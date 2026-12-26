@@ -292,7 +292,7 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_
                 .objects
                 .index_of_uuid(id)
                 .and_then(|i| world.objects.get(i))
-                .map_or(s.owner, |o| o.owner_id)
+                .map_or(s.owner, |o| o.sound_owner())
         } else {
             s.owner
         };
@@ -463,7 +463,18 @@ pub struct SoundManager {
     stops_retry: Vec<u64>,
     /// When the decoded sounds were last held against their limits.
     trimmed: Option<Instant>,
+    /// When the mixer was last told which Sfx voices this manager still
+    /// owns ([`RETAIN_EVERY`]).
+    retained_at: Option<Instant>,
 }
+
+/// How often the mixer is told which world voices of the Sfx channel the
+/// sound manager still plays, so that it fades out any other loop (issue
+/// #6248: a detached attachment's loop sounding on, untracked). A safety
+/// net: the stops the full queue drops are already retried
+/// (`stops_retry`), and no path that loses a stop is reproduced yet. Every
+/// Sfx world voice is this manager's.
+const RETAIN_EVERY: Duration = Duration::from_secs(1);
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
 pub fn cache_file(cache_dir: &Path, id: &Uuid) -> PathBuf {
@@ -514,6 +525,33 @@ impl SoundManager {
             heard: Default::default(),
             stops_retry: Vec::new(),
             trimmed: None,
+            retained_at: None,
+        }
+    }
+
+    /// The Sfx world voices this manager still plays: its sources' and its
+    /// triggered sounds' (previews play on the Ui channel).
+    fn owned_voices(&self) -> Vec<u64> {
+        self.sources
+            .values()
+            .filter_map(|s| s.playing.map(|p| p.voice))
+            .chain(self.triggered.iter().filter_map(|t| t.playing.map(|p| p.voice)))
+            .collect()
+    }
+
+    /// Tell the mixer which Sfx world voices are still ours, at most every
+    /// [`RETAIN_EVERY`] unless `now_anyway`: any other loop fades out, so
+    /// no loop outlives the source that started it.
+    fn retain_owned(&mut self, engine: Option<&AudioEngine>, now: Instant, now_anyway: bool) {
+        let Some(e) = engine else {
+            return;
+        };
+        if !now_anyway && self.retained_at.is_some_and(|at| now.duration_since(at) < RETAIN_EVERY) {
+            return;
+        }
+        // (a list the full queue dropped goes again next frame)
+        if e.retain_world(Channel::Sfx, &self.owned_voices()) {
+            self.retained_at = Some(now);
         }
     }
 
@@ -872,7 +910,7 @@ impl SoundManager {
         }
     }
 
-    /// Stop everything (region change, logout).
+    /// Stop everything (the session ends: logout or disconnect).
     pub fn clear(&mut self, engine: Option<&AudioEngine>) {
         self.stop_previews(engine);
         self.history.sync(std::iter::empty(), Instant::now());
@@ -888,9 +926,27 @@ impl SoundManager {
         }
         self.sources.clear();
         self.triggered.clear();
+        // and whatever Sfx voice was lost track of before: nothing of the
+        // session left sounds once it has ended
+        self.retained_at = None;
+        self.retain_owned(engine, Instant::now(), true);
         self.radius.clear();
         self.audible.clear();
         self.heard = Default::default();
+    }
+
+    /// Send again what [`Self::clear`] could not hand to a full mixer queue
+    /// (its stops and its last retain list). Called on the frames without a
+    /// session, where `update` does not run: a loop of the session left
+    /// would otherwise sound on over the login screen. Nothing once sent.
+    pub fn finish_clear(&mut self, engine: Option<&AudioEngine>) {
+        let Some(e) = engine else {
+            return;
+        };
+        self.stops_retry.retain(|&voice| !e.stop_world(voice));
+        if self.retained_at.is_none() {
+            self.retain_owned(engine, Instant::now(), true);
+        }
     }
 
     // ------------------------------------------------------------ assets
@@ -1172,7 +1228,7 @@ impl SoundManager {
                     .objects
                     .index_of_uuid(id)
                     .and_then(|i| world.objects.get(i))
-                    .map_or(s.owner, |o| if s.owner.is_nil() { o.owner_id } else { s.owner });
+                    .map_or(s.owner, |o| if s.owner.is_nil() { o.sound_owner() } else { s.owner });
                 (world.sound_blocked(id, &owner) || world.sound_blacklisted(s.sound, *id, owner)).then_some(*id)
             })
             .collect();
@@ -1647,7 +1703,7 @@ impl SoundManager {
                 }
             };
             let owner = if s.owner.is_nil() {
-                world.objects.get(idx)?.owner_id
+                world.objects.get(idx)?.sound_owner()
             } else {
                 s.owner
             };
@@ -1678,6 +1734,7 @@ impl SoundManager {
             })
         });
         self.history.sync(attached.chain(triggered), now);
+        self.retain_owned(engine, now, false);
     }
 
     pub fn set_owner(&mut self, object: Uuid, owner: Uuid) {
@@ -1837,6 +1894,24 @@ impl SoundManager {
     pub fn apply_object_sound_at(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, asked: Instant) {
         self.set_radius(object, sound.radius);
         self.attach_at(engine, object, sound.id, sound.gain, sound.flags, asked, false, Instant::now());
+    }
+
+    /// An object's stored sound, once the block that silenced it is lifted.
+    /// Only a loop starts again: it would still be playing. A one-shot is
+    /// over, however recent (set_attached_sound, llviewermessage.cpp, drops
+    /// a blocked sound and never plays it later), so what the block left of
+    /// the source is stopped, its cut-off radius kept for the next sound.
+    pub fn restore_object_sound(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound) {
+        let sound = if sound.flags & FLAG_LOOP != 0 {
+            sound
+        } else {
+            AttachedSound {
+                id: Uuid::nil(),
+                flags: FLAG_STOP,
+                ..sound
+            }
+        };
+        self.apply_object_sound(engine, object, sound);
     }
 
     /// The world sounds playing at a place, nearest first, as the last
@@ -2198,6 +2273,92 @@ mod tests {
         sounds.update(None, &world, &listener, now + Duration::from_millis(10));
         assert_eq!(sounds.voices(), 1);
         assert!(sounds.history.entries().filter(|e| e.stopped.is_none()).all(|e| e.source == other));
+    }
+
+    /// Issue #6248: once its attachment is taken off, a loop's voice is no
+    /// longer among those the manager owns, so the mixer's retain list
+    /// fades it out even if its own stop was lost; another object's loop
+    /// stays owned.
+    #[test]
+    fn a_detached_loops_voice_leaves_the_owned_voices() {
+        let mut world = hud_world();
+        let root = object_id(&world, crate::demo::hud::FIRST);
+        // (another HUD point's root: the demo's child prim hangs from FIRST)
+        let other = object_id(&world, crate::demo::hud::FIRST + 1);
+        let asset = Uuid::from_u128(41);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-detach-retain-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, root, asset, 1.0, FLAG_LOOP);
+        sounds.set_attached(None, other, asset, 1.0, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let detached = sounds.sources[&root].playing.expect("the worn loop plays").voice;
+        let kept = sounds.sources[&other].playing.expect("the other loop plays").voice;
+        assert!(sounds.owned_voices().contains(&detached));
+        // taken off: the region kills the attachment
+        world.objects.remove_idx(world.objects.index_of_uuid(&root).unwrap());
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        let owned = sounds.owned_voices();
+        assert!(!owned.contains(&detached), "{owned:?}");
+        assert!(owned.contains(&kept), "{owned:?}");
+        // the end of the session leaves none
+        sounds.clear(None);
+        assert!(sounds.owned_voices().is_empty());
+    }
+
+    /// Issue #6689: "Block worn sounds" on another resident silences the
+    /// loop their attachment plays (FSAssetBlacklist WORN flag).
+    #[test]
+    fn a_worn_sound_block_silences_another_avatars_attachment_loop() {
+        use crate::world::derender::{Entry, Kind};
+        let mut world = hud_world();
+        let hat = crate::demo::wolf_hat();
+        let idx = world.objects.index_of_uuid(&hat).expect("the wolf's hat");
+        let wolf = world
+            .objects
+            .parent_of(world.objects.get(idx).unwrap())
+            .and_then(|i| world.objects.get(i))
+            .map(|o| o.full_id)
+            .expect("the wolf wears it");
+        let asset = Uuid::from_u128(31);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-worn-block-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, hat, asset, 1.0, FLAG_LOOP);
+        sounds.set_owner(hat, wolf);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 1);
+        world.derender.set_sound_category(
+            wolf,
+            1,
+            true,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(world.sound_blacklisted(asset, hat, wolf));
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0);
     }
 
     fn hud_world() -> World {

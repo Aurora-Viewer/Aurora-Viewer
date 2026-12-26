@@ -15919,7 +15919,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
-| `AURORA_DEMO_SOUND=1`, `ui`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
+| `AURORA_DEMO_SOUND=1`, `ui`, `hud`, `wolf` or `parcel-open\|parcel-local\|parcel-source` | World/HUD/worn chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
 | `AURORA_DEMO_AUDIO_SYSTEM=stuck`, `no-mic` or `no-output`, then `:<seconds>` | The PC's audio system answering nothing, without a microphone or without an output, for 20 s from the start or that long (see Details) |
 | `AURORA_DEMO_SOUND_OCCLUSION=1` | Three looping sounds: in the open, behind a wall, shut in a box; each one's occlusion in the log |
 | `AURORA_SOUND_OCCLUSION=0` or `1` | "Muffle sounds behind walls" forced off or on for this launch, without saving it |
@@ -16465,7 +16465,7 @@ What the inventory must show with these scenarios:
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
   stream playing", the history kept. No sound is played.
-- **`AURORA_DEMO_SOUND=1|ui|hud|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
+- **`AURORA_DEMO_SOUND=1|ui|hud|wolf|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
   sounds; `ui`: the interface sounds alone, with no chime in the world (in a development build, taken from the sound cache of grid
   sessions if it holds them; otherwise, and in a `--release` build, a brief
   tick per sound). Without it the media play muted too: the viewer sends
@@ -16475,6 +16475,12 @@ What the inventory must show with these scenarios:
   objects. Move the camera away or turn it: the chime stays centered at the
   same volume. Effects volume and mute still control it; hiding the HUDs
   does not stop their sounds.
+  With `wolf`, the chime loops on the violet hat of Violet Wolf (the grey
+  avatar a few metres ahead, tagged "Orion Example"), sent by an
+  AttachedSound packet alone (its owner only in the packet, like a worn
+  music player): right-click the wolf, **Block worn sounds**, and the chime
+  stops and stays silent; untick it and the chime comes back (issue #6689).
+  Untick it before closing: blocks are saved like any other.
   The `parcel-*` scenarios place a looping cube just west of the x=128 m
   boundary and our avatar on the northeastern parcel (x=132, y=132).
   `parcel-open`: the neighbour's chime is audible. `parcel-local`: our

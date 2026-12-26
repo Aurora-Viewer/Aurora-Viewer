@@ -2296,13 +2296,73 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
     posing_self && !alt && !build_open && on_own_body
 }
 
-/// Restore sounds suppressed for a block that no longer applies.
+/// The object's stored sound takes an AttachedSound packet (the object's
+/// latest sound intent), with the packet's owner when none is stored (issue
+/// #6689): an ObjectUpdate carries the owner only with a sound, so an object
+/// whose sound came by the packet alone has none, and every later check of
+/// the stored sound (the deferred restore, the block-list recheck) would miss
+/// a per-owner block (a worn, rezzed or gesture sound block, a resident's
+/// sound mute) and restart the blocked sound. The Second Life viewer gives
+/// the sound the packet's owner: process_attached_sound
+/// (indra/newview/llviewermessage.cpp) calls LLViewerObject::setAttachedSound,
+/// whose LLViewerObject::getAudioSource (indra/newview/llviewerobject.cpp)
+/// creates the object's audio source with that owner when it has none. It
+/// keeps the owner on the audio source; Aurora keeps it next to the object's
+/// stored sound, never in `owner_id`, which other features read as the
+/// object's ownership.
+fn store_packet_sound(o: &mut crate::world::objects::Object, sound: uuid::Uuid, gain: f32, flags: u8, owner: uuid::Uuid) {
+    o.sound.id = sound;
+    o.sound.gain = gain;
+    o.sound.flags = flags;
+    o.packet_sound_owner = owner;
+}
+
+/// The block list changed: silence the sounds it now covers, and bring back
+/// those it no longer covers: the loops only, a one-shot blocked meanwhile is
+/// over (`SoundManager::restore_object_sound`). Objects with a full update
+/// pending are left to the pass of `flush_object_sounds` over those.
+fn recheck_sound_blocks(
+    world: &World,
+    suppressed: &mut std::collections::HashSet<uuid::Uuid>,
+    sounds: &mut crate::scene::sounds::SoundManager,
+    engine: Option<&aurora_audio::AudioEngine>,
+) {
+    for o in world.objects.slots.iter().flatten() {
+        // AttachedSound packets can have started a loop after a
+        // nil object snapshot. A new block must stop that loop too.
+        if o.sound_update {
+            continue;
+        }
+        if object_sound_blocked(world, o) {
+            if suppressed.insert(o.full_id) {
+                sounds.apply_object_sound(
+                    engine,
+                    o.full_id,
+                    aurora_net::objects::AttachedSound {
+                        flags: 1 << 5,
+                        ..Default::default()
+                    },
+                );
+            }
+        } else if suppressed.remove(&o.full_id) {
+            sounds.restore_object_sound(engine, o.full_id, o.sound);
+        }
+    }
+}
+
+/// Whether a block covers the object's stored sound.
+fn object_sound_blocked(world: &World, o: &crate::world::objects::Object) -> bool {
+    world.sound_blocked(&o.full_id, &o.sound_owner()) || world.sound_blacklisted(o.sound.id, o.full_id, o.sound_owner())
+}
+
+/// Restore sounds suppressed for a block that no longer applies, a one-shot
+/// only within its patience.
 /// An ancestry unresolved while a sound was suppressed (a parent or
 /// wearer not in the store yet at a crossing) can since have
 /// resolved, leaving the object rezzed while its sound stays
 /// stopped: nothing re-queues it (the parent's arrival does not
-/// touch the child's sound), so the version-change recheck in
-/// `flush_object_sounds` would be the only restore. Objects with a
+/// touch the child's sound), so the version-change recheck
+/// (`recheck_sound_blocks`) would be the only restore. Objects with a
 /// full update pending are left to that flush's own pass.
 fn restore_suppressed_sounds(
     world: &World,
@@ -2327,7 +2387,7 @@ fn restore_suppressed_sounds(
         if o.sound_update {
             continue;
         }
-        if world.sound_blocked(&o.full_id, &o.owner_id) || world.sound_blacklisted(o.sound.id, o.full_id, o.owner_id) {
+        if object_sound_blocked(world, o) {
             continue;
         }
         suppressed.remove(&id);
@@ -5887,9 +5947,7 @@ impl App {
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
                     o.sound_asked = Some(packet_asked);
-                    o.sound.id = sound;
-                    o.sound.gain = gain;
-                    o.sound.flags = flags;
+                    store_packet_sound(o, sound, gain, flags, owner);
                     retained = true;
                 }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
@@ -7654,35 +7712,10 @@ impl App {
             .wrapping_add(self.world.derender.generation);
         let recheck = self.sound_blocks.0 != version;
         self.sound_blocks.0 = version;
-        let blocked = |world: &World, o: &crate::world::objects::Object| {
-            world.sound_blocked(&o.full_id, &o.owner_id) || world.sound_blacklisted(o.sound.id, o.full_id, o.owner_id)
-        };
         if recheck {
             // rare: every object with a sound, but for those whose update is
             // applied below
-            for o in self.world.objects.slots.iter().flatten() {
-                // AttachedSound packets can have started a loop after a
-                // nil object snapshot. A new block must stop that loop too.
-                if o.sound_update {
-                    continue;
-                }
-                if blocked(&self.world, o) {
-                    if self.sound_blocks.1.insert(o.full_id) {
-                        self.scene.sounds.apply_object_sound(
-                            engine,
-                            o.full_id,
-                            aurora_net::objects::AttachedSound {
-                                flags: 1 << 5,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                } else if self.sound_blocks.1.remove(&o.full_id) {
-                    self.scene
-                        .sounds
-                        .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
-                }
-            }
+            recheck_sound_blocks(&self.world, &mut self.sound_blocks.1, &mut self.scene.sounds, engine);
         }
         restore_suppressed_sounds(&self.world, &mut self.sound_blocks.1, &mut self.scene.sounds, engine, now);
         // the objects that got a full update, listed by the store (no walk
@@ -7701,7 +7734,7 @@ impl App {
             let Some(o) = self.world.objects.get(idx) else {
                 continue;
             };
-            if blocked(&self.world, o) {
+            if object_sound_blocked(&self.world, o) {
                 self.sound_blocks.1.insert(o.full_id);
                 self.scene.sounds.apply_object_sound(
                     engine,
@@ -13512,6 +13545,8 @@ impl App {
         if self.in_world() {
             self.update_sounds();
             self.update_attention();
+        } else {
+            self.scene.sounds.finish_clear(self.audio_engine.as_ref());
         }
         if self.in_world() {
             let ml = self
@@ -29059,8 +29094,8 @@ impl ApplicationHandler for App {
                 self.panels.chat = true;
             }
             // AURORA_DEMO_SOUND=1: a looped chime in the world; =hud:
-            // on a linked HUD prim. Interface sounds are enabled too; =ui:
-            // them alone, with no chime.
+            // on a linked HUD prim; =wolf: on Violet Wolf's hat. Interface
+            // sounds are enabled too; =ui: them alone, with no chime.
             if std::env::var_os("AURORA_DEMO_SOUND").is_some() {
                 let (id, clip) = crate::demo::chime();
                 self.scene.sounds.insert(id, clip);
@@ -29075,6 +29110,21 @@ impl ApplicationHandler for App {
                         crate::demo::sound_parcels::events(id, &mode)
                     }
                     "ui" => Vec::new(),
+                    "wolf" => {
+                        let wolf = self
+                            .world
+                            .objects
+                            .iter()
+                            .find(|(_, o)| o.key.local_id == 9001)
+                            .map(|(_, o)| o.full_id);
+                        match wolf {
+                            Some(wolf) => crate::demo::wolf_sound_events(id, wolf),
+                            None => {
+                                log::warn!("AURORA_DEMO_SOUND=wolf: no demo wolf (local id 9001) in the plaza");
+                                Vec::new()
+                            }
+                        }
+                    }
                     _ => crate::demo::sound_events(id),
                 };
                 for ev in events {
@@ -30769,8 +30819,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
-        shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, recheck_sound_blocks, restore_suppressed_sounds,
+        shown_per_drawn, shown_rate, store_packet_sound,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -30932,6 +30982,123 @@ mod tests {
             0,
             "past the original deadline when the asset arrives: no late play"
         );
+    }
+
+    /// Issue #6689: a sound that came by an AttachedSound packet alone, on
+    /// an object whose updates carried no owner, takes the packet's owner,
+    /// so a per-owner sound block keeps it suppressed instead of the
+    /// deferred restore starting it again on the next frame.
+    #[test]
+    fn a_packet_sound_without_a_known_owner_stays_blocked() {
+        use crate::scene::sounds::SoundManager;
+        use crate::world::World;
+        use crate::world::derender::{Entry, Kind};
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        use uuid::Uuid;
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let hat = crate::demo::wolf_hat();
+        let idx = world.objects.index_of_uuid(&hat).unwrap();
+        let wolf = Uuid::from_u128(0x6689);
+        let asset = Uuid::from_u128(81);
+        world.derender.add_sound(
+            wolf,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        let o = world.objects.get_mut_untracked(idx).unwrap();
+        o.owner_id = Uuid::nil();
+        o.sound_update = false;
+        store_packet_sound(o, asset, 0.5, 1, wolf);
+        let o = world.objects.get(idx).unwrap();
+        assert_eq!(o.sound_owner(), wolf, "the packet's owner is kept for the sound");
+        assert!(o.owner_id.is_nil(), "and is not taken for the object's ownership");
+        assert!(world.sound_blacklisted(asset, hat, wolf), "a worn sound of the blocked owner");
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-owner-tests"));
+        let mut suppressed: HashSet<Uuid> = HashSet::from([hat]);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, std::time::Instant::now());
+        assert!(suppressed.contains(&hat), "the blocked sound stays suppressed");
+        // a known owner is never replaced by a packet's
+        let other = Uuid::from_u128(0x6690);
+        let o = world.objects.get_mut_untracked(idx).unwrap();
+        o.owner_id = wolf;
+        store_packet_sound(o, asset, 0.5, 1, other);
+        assert_eq!((o.owner_id, o.sound_owner()), (wolf, wolf));
+    }
+
+    /// Lifting a block brings back the loop it silenced, never a one-shot
+    /// (a worn bumper's last bump): that one is over, and only the next
+    /// bump is heard.
+    #[test]
+    fn an_unblock_restores_a_loop_and_not_a_one_shot() {
+        use crate::scene::sounds::{Listener, SoundManager};
+        use crate::world::World;
+        use crate::world::derender::{Entry, Kind};
+        use glam::Vec3;
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        use uuid::Uuid;
+        let hat = crate::demo::wolf_hat();
+        let wolf = Uuid::from_u128(0x6689);
+        let asset = Uuid::from_u128(82);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let entry = || Entry {
+            name: String::new(),
+            region: String::new(),
+            kind: Kind::Sound(1),
+            date: 0,
+            permanent: false,
+        };
+        for (flags, voices) in [(1, 1), (0, 0)] {
+            let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for event in crate::demo::events() {
+                world.apply(event);
+            }
+            world.derender.set_sound_category(wolf, 1, true, entry());
+            let idx = world.objects.index_of_uuid(&hat).unwrap();
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            o.owner_id = Uuid::nil();
+            o.sound_update = false;
+            o.sound_asked = Some(Instant::now());
+            store_packet_sound(o, asset, 0.5, flags, wolf);
+            let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-unblock-tests"));
+            sounds.insert(asset, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+            let mut suppressed: HashSet<Uuid> = HashSet::from([hat]);
+            // (both passes of a changed block list, in their order)
+            let recheck = |world: &World, suppressed: &mut HashSet<Uuid>, sounds: &mut SoundManager| {
+                recheck_sound_blocks(world, suppressed, sounds, None);
+                restore_suppressed_sounds(world, suppressed, sounds, None, Instant::now());
+            };
+            recheck(&world, &mut suppressed, &mut sounds);
+            assert!(suppressed.contains(&hat), "flags {flags}: silent while blocked");
+            // unblocked
+            world.derender.set_sound_category(wolf, 1, false, entry());
+            recheck(&world, &mut suppressed, &mut sounds);
+            assert!(suppressed.is_empty(), "flags {flags}: no longer held back");
+            let now = Instant::now();
+            sounds.update(None, &world, &listener, now);
+            assert_eq!(sounds.voices(), voices, "flags {flags}: after the unblock");
+            // the next bump is heard
+            sounds.set_attached(None, hat, asset, 0.5, flags);
+            sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+            assert_eq!(sounds.voices(), 1, "flags {flags}: a sound after the unblock");
+        }
     }
 
     #[test]
