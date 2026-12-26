@@ -225,11 +225,10 @@ impl App {
     }
 
     /// Every frame, after the render: ray tracing put aside is said, with
-    /// what makes room for it (room_setting.rs), and that it is back. Not in
-    /// the Legacy Viewer, which traces nothing. `held`: what the textures take,
-    /// in bytes. True when the user has just lowered what they may take: ray
-    /// tracing is tried as soon as there is room (a smaller world the renderer
-    /// sees by itself).
+    /// what makes room for it (room_setting.rs), and that it is back. `held`:
+    /// what the textures take, in bytes. True when the user has just lowered
+    /// what they may take: ray tracing is tried as soon as there is room (a
+    /// smaller world the renderer sees by itself).
     pub(super) fn ray_tracing_aside_frame(&mut self, held: u64) -> bool {
         let aside = self.last_render.ray_tracing_aside;
         self.options_ui.ray_tracing_aside = aside;

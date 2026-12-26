@@ -7979,8 +7979,8 @@ both open states and the selection count. Capture at frame 620.
   in Preferences, it is tried at once; a smaller world (3D render scale,
   the DLSS or FSR mode, the window) or less Texture memory ends the wait,
   and it comes back at the next reading with room.
-  While the Render is paused behind another window (`AURORA_DEMO_BUSY_PAUSE`)
-  it is not tried.
+  While 3D drawing is paused behind another window
+  (`AURORA_DEMO_BUSY_PAUSE`) it is not tried.
   The notification names the settings that can be lowered now, and its
   button opens Preferences › Graphics on the first of them. A photo, a
   360° picture or a film of the Director started meanwhile is taken at once,
