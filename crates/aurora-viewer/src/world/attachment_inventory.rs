@@ -44,6 +44,11 @@ pub struct AttachmentInventory {
 }
 
 impl AttachmentInventory {
+    /// A worn attachment's Current Outfit link is being written.
+    pub fn linking(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn owns(&self, request: Uuid) -> bool {
         self.pending.as_ref().is_some_and(|(id, _)| *id == request)
     }

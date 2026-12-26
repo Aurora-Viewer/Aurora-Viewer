@@ -301,7 +301,7 @@ const MIN_BLOCK: u32 = 4;
 
 /// soft_shadows.wgsl and the shadow lookup it shares with the shading
 /// (shadow_plane.wgsl), as one module.
-fn source() -> &'static str {
+pub(crate) fn source() -> &'static str {
     static SOURCE: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| format!("{}\n{}", include_str!("shaders/soft_shadows.wgsl"), crate::shadow_plane_wgsl()));
     &SOURCE

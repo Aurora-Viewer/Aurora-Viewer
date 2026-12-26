@@ -30,6 +30,7 @@ mod files;
 pub(crate) use files::live_folder;
 mod focus;
 mod folding;
+mod graphemes;
 mod indent;
 mod preprocessor;
 pub mod recovery;
@@ -38,7 +39,8 @@ pub mod settings;
 mod syntax;
 mod view;
 pub use focus::editor_focused;
-pub(crate) use indent::edit_scoped as edit_code;
+pub(crate) use graphemes::align as align_to_character;
+pub(crate) use indent::{edit_scoped as edit_code, read_only as show_code};
 pub(crate) use syntax::highlight as highlight_lsl;
 
 pub enum Action {
@@ -2447,5 +2449,87 @@ print(\"bye\")"
                 errors: vec![]
             })
         ));
+    }
+
+    /// #7113: at an interface scale where the window's margins are not whole
+    /// pixels, its width grew for as long as a side or a corner was held.
+    #[test]
+    fn every_edge_and_corner_follows_the_pointer_both_ways_at_any_interface_scale() {
+        // (x: -1 left, 1 right; y: -1 top, 1 bottom; 0: that axis stays)
+        const GRIPS: [(f32, f32); 8] = [
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (0.0, 1.0),
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (1.0, 1.0),
+        ];
+        let short = "default\n{\n    state_entry()\n    {\n    }\n}\n".to_owned();
+        let long = format!("// {}\n{short}", "a long comment ".repeat(20)).repeat(10);
+        let theme = crate::theme::Theme::default();
+        let screen = Vec2::new(1600.0, 1000.0);
+        for scale in [1.0, 1.02, 1.09, 1.22, 1.25, 1.42, 1.5] {
+            // (without and with the scroll bar)
+            for source in [&short, &long] {
+                for (x, y) in GRIPS {
+                    let ctx = egui::Context::default();
+                    ctx.set_zoom_factor(scale);
+                    let mut settings = settings::ScriptSettings::default();
+                    let mut editors = Editors::default();
+                    let mut time = 0.0;
+                    let mut frame = |editors: &mut Editors, events: Vec<egui::Event>| {
+                        theme.apply(&ctx, 1.0);
+                        time += 1.0 / 60.0;
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        };
+                        crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                            super::super::layout::frame(ui.ctx(), &theme.palette(), false);
+                            editors.show(ui.ctx(), &theme.palette(), &mut settings, &mut Default::default());
+                        }));
+                    };
+                    let t = target(1);
+                    let load = editors.open(t, "Script".into(), true, true, 0).unwrap();
+                    editors.loaded(load, t, Ok(source.clone()));
+                    // (room on every side)
+                    super::super::widgets::place_floater(&ctx, &window(t), egui::pos2(400.0, 200.0), Vec2::new(760.0, 560.0));
+                    for _ in 0..10 {
+                        frame(&mut editors, vec![]);
+                    }
+                    let shown = || ctx.memory(|m| m.area_rect(egui::Id::unique(window(t)))).unwrap();
+                    let start = shown();
+                    let grip = start.center() + Vec2::new(x, y) * start.size() * 0.5;
+                    frame(&mut editors, vec![egui::Event::PointerMoved(grip)]);
+                    frame(
+                        &mut editors,
+                        vec![egui::Event::PointerButton {
+                            pos: grip,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                    // outwards, held still, inwards past the start, held still
+                    for by in [15.0, 40.0, 40.0, 40.0, 40.0, 40.0, 10.0, -20.0, -50.0, -50.0, -50.0, -50.0, -50.0] {
+                        let out = Vec2::new(x, y) * by;
+                        frame(&mut editors, vec![egui::Event::PointerMoved(grip + out)]);
+                        let mut wanted = start;
+                        *if x < 0.0 { &mut wanted.min.x } else { &mut wanted.max.x } += out.x;
+                        *if y < 0.0 { &mut wanted.min.y } else { &mut wanted.max.y } += out.y;
+                        let is = shown();
+                        let off = (is.min - wanted.min).abs().max((is.max - wanted.max).abs()).max_elem();
+                        assert!(
+                            off <= 1.0,
+                            "scale {scale}, grip ({x}, {y}) moved {by}: {is:?} instead of {wanted:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

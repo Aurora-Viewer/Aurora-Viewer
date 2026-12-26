@@ -22,7 +22,7 @@
 //! (`rights::PrimFacts`), and their geometry, copied on the frame thread
 //! then generated on a worker (`generate`).
 
-use super::model::{SourceFace, SourcePrim};
+use super::model::{Pbr, SourceFace, SourcePrim};
 use super::rights::{Context, PrimFacts, Shape};
 use super::storage::Stored;
 use crate::build::BuildTool;
@@ -166,6 +166,8 @@ pub struct PrimInput {
     pub scale: Vec3,
     pub faces: Vec<TextureFace>,
     pub geometry: Geometry,
+    /// Each face's PBR material as it will be written (`Selection::set_pbr`).
+    pub pbr: Vec<Option<Arc<Pbr>>>,
 }
 
 /// Object keys can be reused and the sculpt reference can change while
@@ -182,6 +184,8 @@ pub struct Selection {
     mesh_creator: Option<Uuid>,
     te: Option<Arc<TextureEntry>>,
     face_count: usize,
+    /// Each face's PBR material as the file writes it (`set_pbr`).
+    pbr: Vec<Option<Arc<Pbr>>>,
 }
 
 impl Selection {
@@ -198,7 +202,22 @@ impl Selection {
             mesh_creator,
             te: o.te.clone(),
             face_count,
+            pbr: vec![None; face_count],
         }
+    }
+
+    /// Write `face` with this material instead of its texture entry: only
+    /// one the rights let through, without the textures they do not. False
+    /// when the shape has no such face.
+    pub fn set_pbr(&mut self, face: usize, pbr: Pbr) -> bool {
+        let Some(slot) = self.pbr.get_mut(face) else { return false };
+        *slot = Some(Arc::new(pbr));
+        true
+    }
+
+    /// How many faces its shape has.
+    pub fn face_count(&self) -> usize {
+        self.face_count
     }
 
     /// The file list and the model must see the same texture entries even
@@ -212,7 +231,9 @@ impl Selection {
 /// it waits for (and asked for: the mesh's highest level of detail, the
 /// sculpt map's pixels). The position and rotation are the drawn ones
 /// (getRenderPosition, getRenderRotation), the scale the network's.
-pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instant) -> Result<PrimInput, Waiting> {
+/// `rigging`: the file holds the skin weights (glTF), so a rigged mesh waits
+/// for its skin block too; Collada and OBJ take the geometry without it.
+pub fn input(world: &World, scene: &mut Scene, selected: &Selection, rigging: bool, now: Instant) -> Result<PrimInput, Waiting> {
     let idx = world.objects.index_of(&selected.key).ok_or(Waiting::Properties)?;
     let o = world.objects.get(idx).ok_or(Waiting::Properties)?;
     let volume = selected.volume;
@@ -229,6 +250,9 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
             }
             let best = view.header.actual_lod(3).and_then(|l| view.header.lods[l]);
             if !best.is_some_and(|range| view.bytes.holds(range)) {
+                return Err(Waiting::Mesh);
+            }
+            if rigging && view.header.skin.is_some() && view.skin.is_none() && !view.skin_bad {
                 return Err(Waiting::Mesh);
             }
             Geometry::Mesh(view)
@@ -248,6 +272,7 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
         scale: o.scale,
         faces: selected.faces().copied().collect(),
         geometry,
+        pbr: selected.pbr.clone(),
     })
 }
 
@@ -271,16 +296,18 @@ pub fn generate_all(inputs: Vec<PrimInput>) -> Vec<std::io::Result<SourcePrim>> 
 fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
     let detail = aurora_prim::volume::DETAIL_SCALES[3];
     let te = |i: usize| input.faces.get(i).copied().unwrap_or_default();
+    let pbr = |i: usize| input.pbr.get(i).cloned().flatten();
     let faces = match &input.geometry {
-        Geometry::Volume(params) => volume_faces(aurora_prim::generate_volume(params, detail), &te),
+        Geometry::Volume(params) => volume_faces(aurora_prim::generate_volume(params, detail), &te, &pbr),
         Geometry::Sculpt(params, map) => volume_faces(
             aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &map.pixels),
             &te,
+            &pbr,
         ),
         Geometry::Uploaded(params, map) => {
             let pixels = map.pixels.read()?;
             let mesh = aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &pixels);
-            volume_faces(mesh, &te)
+            volume_faces(mesh, &te, &pbr)
         }
         Geometry::Mesh(view) => {
             let lod = view.lod_section(3).ok_or_else(|| std::io::Error::other("mesh LOD missing"))?;
@@ -294,19 +321,31 @@ fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
                     uvs: f.uvs,
                     indices: f.indices.into_iter().map(u32::from).collect(),
                     te: te(i),
+                    joints: f.joints,
+                    weights: f.weights,
+                    pbr: pbr(i),
                 })
                 .collect()
         }
+    };
+    let skin = match &input.geometry {
+        Geometry::Mesh(view) => view.skin.clone(),
+        _ => None,
     };
     Ok(SourcePrim {
         position: input.position,
         rotation: input.rotation,
         scale: input.scale,
         faces,
+        skin,
     })
 }
 
-fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace) -> Vec<SourceFace> {
+fn volume_faces(
+    mesh: aurora_prim::VolumeMesh,
+    te: &dyn Fn(usize) -> TextureFace,
+    pbr: &dyn Fn(usize) -> Option<Arc<Pbr>>,
+) -> Vec<SourceFace> {
     mesh.faces
         .into_iter()
         .enumerate()
@@ -316,6 +355,8 @@ fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace
             uvs: f.uvs,
             indices: f.indices.into_iter().map(u32::from).collect(),
             te: te(i),
+            pbr: pbr(i),
+            ..Default::default()
         })
         .collect()
 }
@@ -393,10 +434,20 @@ fn a_mesh_waits_for_its_header_and_checks_the_creator_again_when_gathered() {
     assert!(super::rights::prim(&sl, &check(&scene, &sl).unwrap()));
     let selected = Selection::new(prim, None, Some(me));
     let now = Instant::now();
-    assert!(input(&world, &mut scene, &selected, now).is_ok());
+    assert!(input(&world, &mut scene, &selected, false, now).is_ok());
     install(&mut scene, Uuid::new_v4());
-    assert!(matches!(input(&world, &mut scene, &selected, now), Err(Waiting::Mesh)));
-    assert!(input(&world, &mut scene, &Selection::new(prim, None, None), now).is_ok());
+    assert!(matches!(input(&world, &mut scene, &selected, false, now), Err(Waiting::Mesh)));
+    let any = Selection::new(prim, None, None);
+    assert!(input(&world, &mut scene, &any, false, now).is_ok());
+
+    // A rigged mesh whose skin block is not held: only a file with the
+    // rigging (glTF) waits for it.
+    assert!(input(&world, &mut scene, &any, true, now).is_ok(), "not rigged");
+    let mut header = scene.meshes.view(&id).unwrap().header;
+    header.skin = Some((0, 1));
+    scene.meshes.insert_local(id, Arc::new(vec![0]), header, None);
+    assert!(input(&world, &mut scene, &any, false, now).is_ok());
+    assert!(matches!(input(&world, &mut scene, &any, true, now), Err(Waiting::Mesh)));
 }
 
 #[test]
@@ -418,7 +469,7 @@ fn an_unreadable_mesh_or_spilled_sculpt_fails_only_its_own_input() {
     storage.truncate_spill();
 
     // Both the parallel and the dedicated disk path must preserve the order.
-    let mut prim = || input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    let mut prim = || input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
     for geometry in [mesh, Geometry::Uploaded(selected.volume, map)] {
         let first = prim();
         let broken = PrimInput { geometry, ..prim() };
@@ -445,7 +496,7 @@ fn a_face_changed_after_verification_keeps_its_checked_texture_and_parameters() 
     live.color = [0.5; 4];
     assert_ne!(checked[0].texture, live.texture);
 
-    let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    let gathered = input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
     assert_eq!(gathered.faces, checked);
     let exported = generate(gathered).unwrap();
     assert_eq!(exported.faces[0].te, checked[0]);
@@ -462,7 +513,7 @@ fn hollowing_or_filling_a_verified_box_keeps_its_shape_and_face_entries_together
 
         prim.volume.profile.hollow = after;
         assert_ne!(aurora_prim::volume::num_faces(&prim.volume), count);
-        let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+        let gathered = input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
         let exported = generate(gathered).unwrap();
         assert_eq!(exported.faces.len(), count);
         assert!(exported.faces.iter().map(|face| &face.te).eq(selected.faces()));
@@ -478,7 +529,7 @@ fn a_face_arriving_after_verification_cannot_supply_a_new_texture() {
     assert!(selected.faces().next().is_none());
     prim.te = Some(live);
 
-    let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    let gathered = input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
     assert_eq!(generate(gathered).unwrap().faces[0].te, TextureFace::default());
 }
 
@@ -522,7 +573,7 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         None,
     ));
     let now = Instant::now();
-    let gathered = input(&world, &mut scene, &selected, now).unwrap();
+    let gathered = input(&world, &mut scene, &selected, false, now).unwrap();
     assert!(matches!(&gathered.geometry, Geometry::Uploaded(_, pixels) if Arc::ptr_eq(pixels, &checked)));
     assert!(matches!(generate_all(vec![gathered]).as_slice(), [Ok(_)]));
 
@@ -530,5 +581,5 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         texture: Uuid::from_u128(18),
         ..map
     });
-    assert!(matches!(input(&world, &mut scene, &selected, now), Err(Waiting::Properties)));
+    assert!(matches!(input(&world, &mut scene, &selected, false, now), Err(Waiting::Properties)));
 }

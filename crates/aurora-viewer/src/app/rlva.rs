@@ -401,9 +401,6 @@ impl App {
             self.build.drop_selected(&self.world, &invalid);
         }
         let locked_hud = self.world.rlva_has_locked_hud();
-        if locked_hud {
-            self.settings.show_huds = true;
-        }
         self.world.rlva_limit_hud_zoom(locked_hud);
         if self.world.rlva.has("viewwireframe") || locked_hud {
             self.settings.debug.wireframe = false;
@@ -1105,7 +1102,9 @@ impl App {
             self.camera.read_rlva(&self.world.rlva);
             self.reset_camera_view();
         }
-        if self.world.rlva.track_fov_limits(&mut self.settings.camera.fov) && !self.demo {
+        // RLVa remembers the ordinary preference, not the temporary photo lens.
+        let ordinary_fov = self.settings.photo_fov_before.as_mut().unwrap_or(&mut self.settings.camera.fov);
+        if self.world.rlva.track_fov_limits(ordinary_fov) && !self.demo {
             self.settings.save();
         }
     }

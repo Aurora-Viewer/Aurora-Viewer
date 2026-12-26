@@ -206,6 +206,8 @@ pub struct ChatService {
     /// Names the manager waits for.
     names: HashSet<Uuid>,
     views: HashMap<Uuid, DirectView>,
+    /// The last read's number (`next_read`).
+    reads: u64,
     /// Only open conversations with captures awaiting the first refinement.
     provisional_receipts: HashSet<Uuid>,
     /// The History window's read, by resident.
@@ -295,6 +297,14 @@ impl ChatService {
     /// The transcript files the last delete removed.
     pub fn swept_files(&self) -> usize {
         self.swept.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The number of a new read, never used before: the conversation and the
+    /// History window of one resident read the same history, and the answer
+    /// of one was taken for the other's when each counted its own (#6189).
+    fn next_read(&mut self) -> u64 {
+        self.reads += 1;
+        self.reads
     }
 
     /// The History window's stitched transcript, once read.
@@ -644,7 +654,8 @@ impl World {
             v.history.clear();
             v.captures.clear();
             v.placed = None;
-            v.token += 1;
+            // no read's number: the answer under way is dropped
+            v.token = 0;
             v.loading = false;
         }
         self.chat_service.provisional_receipts.clear();
@@ -722,12 +733,13 @@ impl World {
             names: &self.social.avatar_names,
         };
         let read = self.chat_service.manager.begin_view_read(id, Instant::now(), &env);
+        let token = self.chat_service.next_read();
         let Some(v) = self.chat_service.views.get_mut(&id) else {
             return;
         };
         v.stem = stem;
         v.family = family.clone();
-        v.token += 1;
+        v.token = token;
         v.archive_serial = snapshot.archive_serial;
         v.service_allowed = snapshot.service_presentation_allowed;
         let Some(read) = read else {
@@ -738,7 +750,6 @@ impl World {
             return;
         };
         v.loading = true;
-        let token = v.token;
         self.chat_service.dirty = true;
         self.stitched_read(id, token, family, read, SESSION_LIMIT);
     }
@@ -1333,7 +1344,7 @@ impl World {
         let stem = preview_stem(self.direct_stem(id, snapshot.name.as_ref()), fallback_stem.as_deref());
         let family = self.direct_family(id, stem.as_deref());
         self.chat_service.dirty = true;
-        let token = self.chat_service.preview.as_ref().map_or(0, |(_, v)| v.token) + 1;
+        let token = self.chat_service.next_read();
         let view = DirectView {
             token,
             loading: read.is_some(),

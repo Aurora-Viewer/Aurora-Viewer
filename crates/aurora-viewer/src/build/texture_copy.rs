@@ -274,12 +274,43 @@ pub fn material_save_masks(
 }
 
 impl BuildTool {
+    /// The object's half of can_use_objects_material (PERM_COPY and
+    /// PERM_MODIFY, indra/newview/llmaterialeditor.cpp): one the agent may
+    /// modify (LLSelectedTEGetMatData, mIsOverride), whose contents are not
+    /// on their way, no pathfinding object outside the agent's region
+    /// (isPermanentEnforced), whose root gives copy and modify. Asked to
+    /// save its faces' materials as items; a file asks more
+    /// ([`BuildTool::object_exports_materials`]).
+    pub fn object_gives_materials(&self, world: &World, idx: usize) -> bool {
+        let both = OBJECT_COPY | OBJECT_MODIFY;
+        self.can_modify(world, idx)
+            && world
+                .objects
+                .get(idx)
+                .is_some_and(|o| self.contents.objects.get(&o.full_id).is_none_or(|inv| !inv.loading))
+            && !super::linking::permanent(world, idx)
+            && world
+                .objects
+                .get(crate::build::root_of(world, idx))
+                .is_some_and(|root| root.update_flags & both == both)
+    }
+
+    /// The object's half of LLMaterialEditor::canClipboardObjectsMaterial
+    /// (PERM_COPY, PERM_MODIFY and PERM_TRANSFER): asked to write its faces'
+    /// materials to an exported file (app/object_export.rs), which leaves
+    /// the grid's rights behind as a copied material does.
+    pub fn object_exports_materials(&self, world: &World, idx: usize) -> bool {
+        self.object_gives_materials(world, idx)
+            && world
+                .objects
+                .get(crate::build::root_of(world, idx))
+                .is_some_and(|root| root.update_flags & OBJECT_TRANSFER != 0)
+    }
+
     /// LLMaterialEditor::canSaveObjectsMaterial (can_use_objects_material
     /// with PERM_COPY and PERM_MODIFY, ItemSource::AGENT,
     /// indra/newview/llmaterialeditor.cpp): the first face with a material,
-    /// on an object the agent may modify (LLSelectedTEGetMatData, mIsOverride),
-    /// whose contents are not on their way, whose root gives copy and modify;
-    /// and, unless it is the blank material, an item of that asset in the
+    /// on an object that gives it (`object_gives_materials`); and, unless it is the blank material, an item of that asset in the
     /// agent's inventory (Trash and Library included) with copy and modify.
     /// None when it may not be saved. Stricter than the Legacy Viewer: the
     /// group rights of an item do not count (`agent_mask`).
@@ -288,18 +319,7 @@ impl BuildTool {
             .iter()
             .filter(|&&(idx, _)| self.can_modify(world, idx))
             .find_map(|&(idx, face)| BuildTool::gltf_asset(world, idx, face).map(|m| (idx, m)))?;
-        let o = world.objects.get(idx)?;
-        // isInventoryPending; PERM_MODIFY refused on a pathfinding object
-        // outside the agent's region (isPermanentEnforced)
-        if self.contents.objects.get(&o.full_id).is_some_and(|inv| inv.loading) || super::linking::permanent(world, idx) {
-            return None;
-        }
-        let both = OBJECT_COPY | OBJECT_MODIFY;
-        if world
-            .objects
-            .get(crate::build::root_of(world, idx))
-            .is_none_or(|root| root.update_flags & both != both)
-        {
+        if !self.object_gives_materials(world, idx) {
             return None;
         }
         if material == crate::scene::meshes::BLANK_MATERIAL {

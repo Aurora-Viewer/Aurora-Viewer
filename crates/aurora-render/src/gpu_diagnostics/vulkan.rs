@@ -2,14 +2,16 @@
 //! way it opens (main_thread.rs `open_device`, dlss.rs, frame_gen_present.rs,
 //! xr_device.rs), and read once after a loss. Nothing is removed from what
 //! wgpu or those paths ask for. With `AURORA_GPU_MARKERS=1`, the pass
-//! markers' `VK_AMD_buffer_marker` too (not on the XR device).
+//! markers' `VK_AMD_buffer_marker` too (not on the XR device). On the same
+//! ways, the queue that lets the geometry's memory grow in place
+//! (geometry_memory.rs; not on the XR device either).
 use super::model::{FaultStatus, MAX_ADDRESSES, MAX_VENDORS, PASS_COUNT, Report};
 use ash::{amd, ext, vk};
 use std::ffi::CStr;
 use wgpu::hal::api::Vulkan;
 
-/// Whether the device is asked for the driver's fault report, and for
-/// the pass markers.
+/// Whether the device is asked for the driver's fault report, for the pass
+/// markers, and for what the geometry's memory grows in place with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
     /// The driver offers the extension and its `deviceFault` feature.
@@ -26,6 +28,9 @@ pub(crate) struct Plan {
     /// (`VK_AMD_device_coherent_memory`), where offered, so that the GPU's
     /// last writes are not left in its caches by a hang.
     pub(crate) coherent: bool,
+    /// How the geometry's memory grows in place, where offered
+    /// (geometry_memory.rs).
+    pub(crate) geometry: Option<crate::geometry_memory::Binding>,
 }
 
 /// What the device is asked for besides wgpu's own: the features to chain
@@ -41,7 +46,10 @@ impl Plan {
         let off = std::env::var("AURORA_GPU_DEVICE_FAULT").is_ok_and(|v| v.trim() == "0");
         let markers = std::env::var("AURORA_GPU_MARKERS").is_ok_and(|v| v.trim() == "1");
         let offers = Offers::of(adapter);
-        Self::choose(offers.fault, off).with_markers(markers, offers.markers, offers.coherent)
+        Self {
+            geometry: crate::geometry_memory::offered(adapter),
+            ..Self::choose(offers.fault, off).with_markers(markers, offers.markers, offers.coherent)
+        }
     }
 
     fn choose(offered: bool, off: bool) -> Self {
@@ -62,32 +70,42 @@ impl Plan {
 
     /// The device is asked for anything of these.
     pub(crate) fn asks(&self) -> bool {
-        self.enabled || self.markers
+        self.enabled || self.markers || self.geometry.is_some()
+    }
+
+    /// For a device that is not opened by [`crate::geometry_memory::open_hal`].
+    pub(crate) fn without_geometry(&mut self) {
+        self.geometry = None;
     }
 
     /// Not asked for: the device did not open with them.
     pub(crate) fn disable(&mut self) {
+        self.without_geometry();
         self.enabled = false;
         self.markers = false;
         self.coherent = false;
     }
 
-    /// `open` with the fault report (and the markers) while asked for;
-    /// refused with them, once more without (the plan then says so), so
-    /// that nothing else the device was asked for is given up for them.
+    /// `open` with what is asked for; refused with it, again without what
+    /// [`Self::refused`] gives up (the plan then says so), so that nothing
+    /// else the device was asked for is given up for it.
     pub(crate) fn or_without<T, E: std::fmt::Display>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {
-        match open(self) {
-            Err(e) if self.asks() => {
-                self.refused(&e);
-                open(self)
+        loop {
+            match open(self) {
+                Err(e) if self.asks() => self.refused(&e),
+                opened => return opened,
             }
-            opened => opened,
         }
     }
 
     /// The device did not open with them (`e`): not asked for again, and
-    /// the log says why.
+    /// the log says why. The geometry's queue goes first, alone, then the
+    /// fault report and the markers.
     pub(crate) fn refused(&mut self, e: &dyn std::fmt::Display) {
+        if self.geometry.take().is_some() {
+            log::warn!("the GPU device does not open with the geometry's own memory queue ({e}): asked again without it");
+            return;
+        }
         if self.markers && self.enabled {
             log::warn!("the GPU device does not open with the driver's fault report and the pass markers ({e}): asked again without them");
         } else if self.markers {
@@ -167,6 +185,7 @@ pub(crate) fn open(
     descriptor: &wgpu::DeviceDescriptor<'_>,
     plan: &Plan,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    crate::geometry_memory::device_opening();
     if !plan.asks() {
         return pollster::block_on(adapter.request_device(descriptor)).map_err(|e| e.to_string());
     }
@@ -179,11 +198,11 @@ pub(crate) fn open(
     // extension and a feature the adapter offers, the feature outliving
     // the call.
     let opened = super::refusal_as_error(true, || unsafe {
-        hal.open_with_callback(
-            descriptor.required_features,
-            &descriptor.required_limits,
-            &descriptor.memory_hints,
-            Some(Box::new(|args| plan.add(args.extensions, args.create_info, &mut features))),
+        crate::geometry_memory::open_hal(
+            &hal,
+            (descriptor.required_features, &descriptor.required_limits, &descriptor.memory_hints),
+            plan.geometry,
+            Box::new(|args| plan.add(args.extensions, args.create_info, &mut features)),
         )
     })?;
     drop(hal);
@@ -771,6 +790,30 @@ mod tests {
         });
         assert_eq!((opened, asked), (Ok(()), vec![true, false]));
         assert!(alone.markers_asked && alone.markers_offered && !alone.asks());
+    }
+
+    /// A driver that opens with everything but the geometry's queue keeps its
+    /// fault report, and one that refuses that too opens all the same.
+    #[test]
+    fn the_geometrys_queue_is_given_up_before_the_fault_report() {
+        let all = Plan {
+            geometry: Some(crate::geometry_memory::Binding::for_tests()),
+            ..Plan::choose(true, false)
+        };
+        let mut plan = all;
+        let mut asked = Vec::new();
+        let opened = plan.or_without(|p| {
+            asked.push((p.geometry.is_some(), p.enabled));
+            if p.geometry.is_some() { Err("refused") } else { Ok(()) }
+        });
+        assert_eq!((opened, asked), (Ok(()), vec![(true, true), (false, true)]));
+        let mut plan = all;
+        let opened = plan.or_without(|p| if p.asks() { Err("refused") } else { Ok(()) });
+        assert!(opened.is_ok() && plan.offered && !plan.enabled);
+        // for the way that has no place for it, and nothing else given up
+        let mut xr = all;
+        xr.without_geometry();
+        assert_eq!(xr, Plan::choose(true, false));
     }
 
     #[test]

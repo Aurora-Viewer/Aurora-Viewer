@@ -27,8 +27,14 @@ pub const MIN_FOCUS: f32 = 0.3;
 pub const FAR: f32 = 1000.0;
 /// Distances from here are shown as infinity.
 pub const INFINITY: f32 = 100.0;
-/// The apertures the dial steps through (thirds of a stop, like a lens).
-pub const STOPS: [f32; 16] = [1.4, 1.8, 2.0, 2.2, 2.8, 3.5, 4.0, 4.5, 5.6, 6.3, 8.0, 9.0, 11.0, 13.0, 16.0, 22.0];
+/// The apertures the dial steps through: every third of a stop of the
+/// photo's lens (`dof::PHOTO_F_NUMBER`), as engraved on one, a whole stop
+/// every third place.
+pub const STOPS: [f32; 49] = [
+    0.5, 0.56, 0.63, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5, 2.8, 3.2, 3.5, 4.0, 4.5, 5.0, 5.6, 6.3, 7.1, 8.0, 9.0,
+    10.0, 11.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0, 29.0, 32.0, 36.0, 40.0, 45.0, 51.0, 57.0, 64.0, 72.0, 81.0, 90.0, 102.0, 114.0,
+    128.0,
+];
 /// The focal lengths of the keys 1 to 5 (mm, full frame).
 pub const FOCAL_PRESETS: [f32; 5] = [24.0, 35.0, 50.0, 85.0, 135.0];
 /// The exposure scale's reach, in stops either side of Preferences'.
@@ -194,7 +200,7 @@ pub const KEPT_VIEW_MOVE_MAX: f64 = 4.0;
 /// opening of the session, like its tilt (the human's request, 2026-11-18:
 /// leaving the photo mode to change a setting lost the framing), as long as
 /// the avatar has not moved away (`KEPT_VIEW_MOVE_MAX`) and the camera is
-/// still the ordinary one behind it (`restore`, #5098). In global metres
+/// available for restoration (`restore`, #5098, #6239, #6185). In global metres
 /// (`camera::presets::to_global`), so that it holds across a region
 /// crossing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -207,6 +213,8 @@ pub struct KeptView {
     pub fov: f32,
     /// The free camera flew it: the next opening flies it again.
     pub free: bool,
+    /// The object the avatar sat on when the view was kept.
+    pub seat: Option<uuid::Uuid>,
 }
 
 impl KeptView {
@@ -236,37 +244,55 @@ impl KeptView {
     /// The view to put back when the photo mode opens, or None when the
     /// camera stays where it is.
     ///
-    /// `back` only asks whether the avatar is still beside the old shot.
-    /// That put the last photo back over a camera the user had since moved,
-    /// and over a vehicle or a script that locks the camera: `set_view`
-    /// unlocks it, so the view jumps to the last shot (or, once that shot
-    /// is gone after a relog, onto the avatar) and Escape cannot return the
-    /// ordinary follow camera (#5098). A locked camera is never replaced.
-    /// A camera the user moved is replaced only when it is already showing
-    /// this shot. The ordinary camera behind an avatar that has not walked
-    /// away still takes the framing back, which is what leaving the photo
-    /// mode to change a setting is for.
+    /// With Keep the framing enabled, ordinary camera movement between
+    /// openings does not discard the saved composition (#6239, #6185).
+    /// A locked vehicle or scripted camera is not replaced, because
+    /// `set_view` would unlock it (#5098), unless the shot was composed on
+    /// the seat the avatar is still on: composing it there had already taken
+    /// that camera's place, and refusing it lost every shot taken on a
+    /// vehicle or a pose stand with a camera of its own (#6937). Escape gives
+    /// the seat's camera back. A temporary owner (`OpenView::owned`) retains
+    /// its view and lens, even on the saved shot.
     pub fn restore(&self, origin: (u32, u32), avatar: glam::Vec3, reach: f32, open: OpenView) -> Option<(glam::Vec3, glam::Vec3)> {
-        if open.locked {
+        let same_seat = self.seat.is_some() && self.seat == open.seat;
+        if open.owned || (open.locked && !same_seat) {
             return None;
         }
-        let (eye, at) = self.back(origin, avatar, reach)?;
-        if open.moved && !Self::shown(eye, at, open.eye, open.at) {
-            return None;
-        }
-        Some((eye, at))
+        self.back(origin, avatar, reach)
     }
 }
 
 /// Where the camera is as the photo mode opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenView {
-    pub eye: glam::Vec3,
-    pub at: glam::Vec3,
     /// A vehicle's sit camera or a scripted follow camera holds the view.
     pub locked: bool,
-    /// The user moved it off the ordinary camera behind the avatar.
-    pub moved: bool,
+    /// The object the avatar sits on now.
+    pub seat: Option<uuid::Uuid>,
+    /// A temporary owner has the view: the joystick flycam, the Director,
+    /// Avatar Studio, an outfit's portrait, or RLVa.
+    pub owned: bool,
+}
+
+impl OpenView {
+    pub(crate) fn current(camera: &crate::camera::Camera, scripted: bool, temporary_owner: bool, rlva: &crate::world::rlva::Rlva) -> Self {
+        Self {
+            locked: camera.photo_camera_locked(scripted),
+            seat: camera.seat(),
+            owned: camera.photo_camera_flycam()
+                || camera.photo_framing_external_view()
+                || temporary_owner
+                || rlva.camera_preset_locked(uuid::Uuid::nil())
+                || rlva.camera_value("setcam_fov").is_some(),
+        }
+    }
+
+    /// The view is not the user's composition to keep. On a seat it is,
+    /// even over the seat's own camera (#6937): `KeptView::seat` then keeps
+    /// the shot to that seat.
+    pub(crate) fn held(self) -> bool {
+        self.owned || (self.locked && self.seat.is_none())
+    }
 }
 
 /// Escape with the photo window closed, and the Director not flying, is the
@@ -279,11 +305,12 @@ pub fn escape_resets_camera(snapshot_open: bool, director_free: bool) -> bool {
 
 /// The tilt to take back at an opening: the one the viewfinder closed on
 /// (`roll_kept`), with the view it closed on only (`view_back`: a view
-/// dropped because the avatar moved away, #4604, takes its tilt with it),
-/// and unless the camera controls tilted the view meanwhile (`roll_now`,
-/// theirs is kept). None: the roll stays as it is.
+/// dropped because the avatar moved away, #4604, takes its tilt with it).
+/// Whatever the camera controls did to the normal camera meanwhile
+/// (`roll_now`), the shot is the one composed, level included, as its
+/// position is (#6239). None: the roll stays as it is.
 pub fn tilt_back(view_back: bool, roll_now: f32, roll_kept: f32) -> Option<f32> {
-    (view_back && roll_now == 0.0 && roll_kept != 0.0).then_some(roll_kept)
+    (view_back && roll_now != roll_kept).then_some(roll_kept)
 }
 
 /// The viewfinder's settings kept between sessions (the rest of the photo
@@ -679,6 +706,13 @@ pub fn face_focus(camera: glam::Vec3, head: glam::Vec3, forward: glam::Vec3, eye
     outside.lerp(cornea, t * t * (3.0 - 2.0 * t))
 }
 
+/// What a position in the metres of the region whose corner is at `from`
+/// moves by to stay in place in those of the one at `to`.
+pub fn origin_shift(from: (u32, u32), to: (u32, u32)) -> glam::Vec3 {
+    let along = |from: u32, to: u32| (f64::from(from) - f64::from(to)) as f32;
+    glam::Vec3::new(along(from.0, to.0), along(from.1, to.1), 0.0)
+}
+
 /// What the focus holds: an avatar's face, or a point of the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Subject {
@@ -740,14 +774,47 @@ pub fn exposure_at(ev: f32, base: f32) -> f32 {
     (base * ev.exp2()).clamp(*range.start(), *range.end())
 }
 
+/// Where the aperture `f` is on the dial: the index of its stop in `STOPS`,
+/// or a place between two for a value set elsewhere (the slider).
+pub fn stop_place(f: f32) -> f32 {
+    let last = STOPS.len() - 1;
+    let f = f.clamp(STOPS[0], STOPS[last]);
+    let i = STOPS.partition_point(|s| *s <= f).saturating_sub(1).min(last - 1);
+    let (a, b) = (STOPS[i], STOPS[i + 1]);
+    i as f32 + (f / a).ln() / (b / a).ln()
+}
+
+/// The aperture dial turned a stop (`dir` > 0 closes it) from `f`, the depth
+/// of field on or off: past the last stop all is sharp (off), and back.
+pub fn turn_aperture(on: bool, f: f32, dir: i32) -> (bool, f32) {
+    let last = STOPS[STOPS.len() - 1];
+    match (on, dir > 0) {
+        (false, true) => (false, f),
+        (false, false) => (true, last),
+        (true, true) if f >= last => (false, f),
+        _ => (true, step_aperture(f, dir)),
+    }
+}
+
+/// The decimals an f-number is written with, as on a lens: f/11, f/2.8,
+/// f/0.56.
+pub fn aperture_decimals(f: f32) -> usize {
+    if f >= 10.0 {
+        0
+    } else if f < 1.0 && ((f * 10.0).round() / 10.0 - f).abs() > 0.004 {
+        2
+    } else {
+        1
+    }
+}
+
 /// The stop after (`dir` > 0) or before `f` on the dial.
 pub fn step_aperture(f: f32, dir: i32) -> f32 {
-    let i = STOPS
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - f).abs().total_cmp(&(b.1 - f).abs()))
-        .map_or(0, |(i, _)| i);
-    STOPS[(i as i32 + dir).clamp(0, STOPS.len() as i32 - 1) as usize]
+    if dir > 0 {
+        STOPS.into_iter().find(|s| *s > f).unwrap_or(STOPS[STOPS.len() - 1])
+    } else {
+        STOPS.into_iter().rev().find(|s| *s < f).unwrap_or(STOPS[0])
+    }
 }
 
 /// The focal length after a click of the dial: 6 % a click, at least one
@@ -1182,10 +1249,78 @@ mod tests {
     }
 
     #[test]
+    fn the_aperture_dial_goes_by_thirds_of_a_stop_over_the_whole_lens() {
+        assert_eq!((STOPS[0], STOPS[STOPS.len() - 1]), (0.5, 128.0));
+        // a third of a stop is a sixth of a doubling; the engraved numbers
+        // are rounded (f/11 to f/13 is the widest, 1.45 thirds)
+        for pair in STOPS.windows(2) {
+            let thirds = (pair[1] / pair[0]).log2() * 6.0;
+            assert!((0.6..=1.5).contains(&thirds), "f/{} to f/{}: {thirds} thirds", pair[0], pair[1]);
+        }
+        for (i, f) in STOPS.iter().enumerate() {
+            let exact = 0.5 * (i as f32 / 6.0).exp2();
+            assert!((f / exact - 1.0).abs() < 0.06, "stop {i}: f/{f}, exactly f/{exact}");
+        }
+    }
+
+    #[test]
+    fn an_aperture_between_two_stops_is_between_their_marks() {
+        for (i, f) in STOPS.iter().enumerate() {
+            assert!((stop_place(*f) - i as f32).abs() < 1e-3, "f/{f}");
+        }
+        let (a, b) = (stop_place(3.5), stop_place(4.0));
+        assert!(stop_place(3.7) > a + 0.1 && stop_place(3.7) < b - 0.1);
+        // out of the dial: its ends
+        assert_eq!(stop_place(0.1), 0.0);
+        assert_eq!(stop_place(900.0), (STOPS.len() - 1) as f32);
+    }
+
+    #[test]
+    fn all_is_sharp_past_the_last_stop_and_the_dial_comes_back_from_it() {
+        assert_eq!(turn_aperture(true, 2.8, 1), (true, 3.2));
+        assert_eq!(turn_aperture(true, 2.8, -1), (true, 2.5));
+        assert_eq!(turn_aperture(true, 128.0, 1), (false, 128.0));
+        assert_eq!(turn_aperture(false, 128.0, 1), (false, 128.0));
+        assert_eq!(turn_aperture(false, 2.8, -1), (true, 128.0));
+        assert_eq!(turn_aperture(true, 0.5, -1), (true, 0.5));
+    }
+
+    #[test]
+    fn f_numbers_are_written_like_on_a_lens() {
+        let text = |f: f32| format!("{f:.*}", aperture_decimals(f));
+        assert_eq!(text(2.8), "2.8");
+        assert_eq!(text(4.0), "4.0");
+        assert_eq!(text(11.0), "11");
+        assert_eq!(text(0.5), "0.5");
+        assert_eq!(text(0.56), "0.56");
+        assert_eq!(text(0.95), "0.95");
+    }
+
+    #[test]
     fn dials_step_and_stop_at_their_ends() {
-        assert_eq!(step_aperture(2.8, 1), 3.5);
-        assert_eq!(step_aperture(2.7, -1), 2.2);
-        assert_eq!(step_aperture(22.0, 1), 22.0);
+        assert_eq!(step_aperture(2.8, 1), 3.2);
+        assert_eq!(step_aperture(2.8, -1), 2.5);
+        assert_eq!(step_aperture(22.0, 1), 25.0);
+        assert_eq!(step_aperture(128.0, 1), 128.0);
+        assert_eq!(step_aperture(0.5, -1), 0.5);
+        // from between two stops (the slider's), the next one either way
+        assert_eq!(step_aperture(3.8, 1), 4.0);
+        assert_eq!(step_aperture(3.8, -1), 3.5);
+        // however close to one: a tenth away is the slider's step, less is
+        // typed in the full-frame strip or read from a saved lens
+        for (above, below) in [(114.1, 113.9), (114.01, 113.99), (114.0001, 113.9999)] {
+            assert_eq!(step_aperture(above, -1), 114.0, "down from f/{above}");
+            assert_eq!(step_aperture(below, 1), 114.0, "up from f/{below}");
+        }
+        for pair in STOPS.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert_eq!((step_aperture(a, 1), step_aperture(b, -1)), (b, a), "from the stops themselves");
+            assert_eq!(
+                (step_aperture(a * 1.0005, -1), step_aperture(b * 0.9995, 1)),
+                (a, b),
+                "just inside them"
+            );
+        }
         assert_eq!(step_focal(50.0, 1, 10.0..=135.0), 53.0);
         assert_eq!(step_focal(10.0, -1, 10.0..=135.0), 10.0);
         assert_eq!(step_focal(12.0, 1, 10.0..=135.0), 13.0);
@@ -1257,6 +1392,7 @@ mod tests {
             avatar: [256_013.0, 512_020.0, 22.0],
             fov: 0.6,
             free: false,
+            seat: None,
         };
         // the region where it was kept
         let (eye, at) = kept.back((256_000, 512_000), Vec3::new(13.0, 20.0, 22.0), 64.0).unwrap();
@@ -1292,6 +1428,7 @@ mod tests {
             avatar: [256_013.0, 512_020.0, 22.0],
             fov: 0.6,
             free: false,
+            seat: None,
         };
         let origin = (256_000, 512_000);
         // a pose in place (sat down, a step aside): the framing comes back
@@ -1316,9 +1453,13 @@ mod tests {
         // #4604: the view was dropped (the avatar moved away), or "Keep the
         // framing" is off: the photo mode opens level
         assert_eq!(tilt_back(false, 0.0, tilt), None);
-        // the camera controls tilted the view meanwhile: theirs stays
-        assert_eq!(tilt_back(true, 5f32.to_radians(), tilt), None);
-        // it closed level
+        assert_eq!(tilt_back(false, 5f32.to_radians(), tilt), None);
+        // the camera controls tilted the normal camera meanwhile: the shot
+        // comes back as it was composed, level included (AV-5095)
+        assert_eq!(tilt_back(true, 5f32.to_radians(), tilt), Some(tilt));
+        assert_eq!(tilt_back(true, 5f32.to_radians(), 0.0), Some(0.0));
+        // it already has the shot's tilt
+        assert_eq!(tilt_back(true, tilt, tilt), None);
         assert_eq!(tilt_back(true, 0.0, 0.0), None);
     }
 
@@ -1338,11 +1479,10 @@ mod tests {
         assert!(!escape_resets_camera(false, true), "the Director keeps its free camera");
     }
 
-    /// #5098: moving the camera, or a vehicle that locks it, then opening
-    /// the photo window jumped back to the last shot. `back` still finds
-    /// that shot (the avatar has not moved); `restore` must not use it.
+    /// #6239 and #6185: restore the saved shot after ordinary camera
+    /// movement, while preserving the controlled-camera protection (#5098).
     #[test]
-    fn issue_5098_opening_keeps_a_moved_camera_and_a_vehicle_lock() {
+    fn kept_framing_restores_a_moved_camera_but_respects_camera_control() {
         use glam::Vec3;
         let kept = KeptView {
             eye: [256_010.0, 512_020.0, 25.0],
@@ -1350,6 +1490,7 @@ mod tests {
             avatar: [256_013.0, 512_020.0, 22.0],
             fov: 0.6,
             free: true,
+            seat: None,
         };
         let origin = (256_000, 512_000);
         let avatar = Vec3::new(13.0, 20.0, 22.0);
@@ -1357,49 +1498,85 @@ mod tests {
             .back(origin, avatar, 64.0)
             .expect("the avatar stayed, so the old rule would jump");
         let follow = OpenView {
-            eye: Vec3::new(8.0, 20.0, 24.0),
-            at: avatar + Vec3::Z,
             locked: false,
-            moved: false,
+            seat: None,
+            owned: false,
         };
         assert_eq!(
             kept.restore(origin, avatar, 64.0, follow),
             Some(shot),
-            "the ordinary camera takes the framing back"
+            "ordinary camera movement does not discard kept framing"
         );
-        let moved = OpenView {
-            eye: Vec3::new(30.0, 40.0, 28.0),
-            at: Vec3::new(32.0, 40.0, 27.0),
-            locked: false,
-            moved: true,
-        };
-        assert!(kept.restore(origin, avatar, 64.0, moved).is_none(), "a camera the user moved stays");
-        let same = OpenView {
-            eye: shot.0,
-            at: shot.1,
-            locked: false,
-            moved: true,
-        };
-        assert_eq!(kept.restore(origin, avatar, 64.0, same), Some(shot), "already on the shot");
-        let locked = OpenView {
-            eye: Vec3::new(40.0, 10.0, 30.0),
-            at: Vec3::new(42.0, 10.0, 29.0),
-            locked: true,
-            moved: false,
-        };
+        let owned = OpenView { owned: true, ..follow };
+        assert!(
+            kept.restore(origin, avatar, 64.0, owned).is_none(),
+            "an active joystick flycam retains its own view, even on the saved shot"
+        );
+        let locked = OpenView { locked: true, ..follow };
         assert!(kept.restore(origin, avatar, 64.0, locked).is_none(), "a vehicle lock stays");
-        // even when the locked camera happens to sit on the old shot
-        let locked_on_shot = OpenView {
-            eye: shot.0,
-            at: shot.1,
-            locked: true,
-            moved: false,
-        };
-        assert!(kept.restore(origin, avatar, 64.0, locked_on_shot).is_none());
         assert!(
             kept.restore(origin, Vec3::new(40.0, 20.0, 22.0), 64.0, follow).is_none(),
             "walked away"
         );
+    }
+
+    /// #6937: a shot composed on a vehicle or a pose stand that has a camera
+    /// of its own never came back. It does on that same seat; a seat's camera
+    /// is still never replaced by a shot from elsewhere (#5098).
+    #[test]
+    fn issue_6937_a_shot_composed_on_a_seat_comes_back_on_that_seat() {
+        use glam::Vec3;
+        let (stand, boat) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let kept = KeptView {
+            eye: [256_010.0, 512_020.0, 25.0],
+            at: [256_012.0, 512_020.0, 24.5],
+            avatar: [256_013.0, 512_020.0, 22.0],
+            fov: 0.6,
+            free: false,
+            seat: Some(stand),
+        };
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(13.0, 20.0, 22.0);
+        let shot = kept.back(origin, avatar, 64.0);
+        assert!(shot.is_some());
+        let on_stand = OpenView {
+            locked: true,
+            seat: Some(stand),
+            owned: false,
+        };
+        assert_eq!(kept.restore(origin, avatar, 64.0, on_stand), shot, "the same seat");
+        // another seat's camera, or a scripted camera while standing
+        for seat in [Some(boat), None] {
+            let open = OpenView { seat, ..on_stand };
+            assert!(kept.restore(origin, avatar, 64.0, open).is_none(), "locked, seat {seat:?}");
+        }
+        // composed standing, then sat down; composed standing under a
+        // scripted camera, still standing
+        let standing = KeptView { seat: None, ..kept };
+        for seat in [Some(stand), None] {
+            let open = OpenView { seat, ..on_stand };
+            assert!(
+                standing.restore(origin, avatar, 64.0, open).is_none(),
+                "no seat's shot, seat {seat:?}"
+            );
+        }
+        // stood up: the ordinary camera takes it, as any moved camera
+        let stood = OpenView {
+            locked: false,
+            seat: None,
+            owned: false,
+        };
+        assert_eq!(kept.restore(origin, avatar, 64.0, stood), shot);
+        // the photo mode records the view on a seat with its own camera, not
+        // one a script holds while standing, nor a temporary owner's
+        assert!(!on_stand.held(), "a shot on a seat is recorded");
+        assert!(OpenView { seat: None, ..on_stand }.held());
+        assert!(OpenView { owned: true, ..on_stand }.held());
+        // a joystick flycam or the Director keeps its view on the seat too
+        let owned = OpenView { owned: true, ..on_stand };
+        assert!(kept.restore(origin, avatar, 64.0, owned).is_none());
+        // the vehicle drove off with us
+        assert!(kept.restore(origin, Vec3::new(20.0, 20.0, 22.0), 64.0, on_stand).is_none());
     }
 
     #[test]

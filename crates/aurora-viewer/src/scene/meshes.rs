@@ -667,6 +667,8 @@ pub struct MeshView {
     pub header: MeshHeader,
     pub bytes: MeshBytes,
     pub skin: Option<Arc<SkinInfo>>,
+    /// Its skin block did not decode: it will never come.
+    pub skin_bad: bool,
 }
 
 impl MeshView {
@@ -1281,6 +1283,7 @@ impl MeshStreamer {
                 (&self.tangents, &mut self.first_builds, &mut self.builds),
             );
             self.paced += self.builds - before;
+            self.admission.depth.also_started(self.builds - before);
             if started == slots {
                 break;
             }
@@ -1488,6 +1491,7 @@ impl MeshStreamer {
             header: e.header.clone()?,
             bytes: e.bytes.clone(),
             skin: e.skin.clone(),
+            skin_bad: e.skin_bad,
         })
     }
 
@@ -1817,8 +1821,10 @@ impl MeshStreamer {
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
         self.submit_saves(jobs);
-        let room = admission::room(jobs.workers(), jobs.pending(), self.parsing + self.builds);
+        let under_way = self.parsing + self.builds;
+        let room = self.admission.depth.room(jobs.workers(), jobs.pending(), under_way);
         self.update_with_room(jobs, fetcher, viewer_asset, rig, room);
+        self.admission.depth.started(self.parsing + self.builds);
     }
 
     fn update_with_room(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>, room: usize) {
@@ -2197,6 +2203,7 @@ impl MeshStreamer {
                         jobs: jobs.clone(),
                     });
                 self.parsing += usize::from(!extra);
+                self.admission.depth.also_started(usize::from(!extra));
                 jobs.spawn_or(
                     move || {
                         let timer = crate::deep_profile::timer();
@@ -2491,6 +2498,7 @@ impl MeshStreamer {
             e.external &= !(1 << 3);
             self.first_builds += 1;
             self.builds += 1;
+            self.admission.depth.also_started(1);
         }
         Self::attend(&mut self.todo, id, e);
         true

@@ -1,10 +1,12 @@
-//! Helper threads of the render thread.
+//! Helper threads of the render thread, and of the sea's (water_fft.rs).
 //!
 //! `CommandEncoder::finish` replays, validates and tracks every command of
 //! its encoder, and is the largest CPU cost of a frame; the frame's three
 //! encoders are finished at once. Two threads spawned for that every frame
 //! cost a thread creation each and started cold, on whatever core the
 //! system found: these two stay, parked on their channel between frames.
+//! A frame waits for them: they have its threads' priority
+//! (frame_priority.rs), which a thread just started has not yet.
 //!
 //! A helper that dies (its work panicked) is not replaced: its jobs are
 //! then done by the caller, and the job it died on is reported missing.
@@ -42,6 +44,7 @@ impl<J: Send + 'static, R: Send + 'static> Helpers<J, R> {
                     .name(format!("{name}-{i}"))
                     .spawn(move || {
                         for job in inbox {
+                            crate::frame_priority::apply();
                             if outbox.send(work(job)).is_err() {
                                 break;
                             }
@@ -80,9 +83,20 @@ impl<J: Send + 'static, R: Send + 'static> Helpers<J, R> {
     /// Run `a` and `b` on the helpers while `own` runs here; the results in
     /// that order. None for a job whose helper died on it.
     pub fn pair<O>(&self, a: J, b: J, own: impl FnOnce() -> O) -> (Option<R>, Option<R>, O) {
-        let (a, b) = (self.hand(0, a), self.hand(1, b));
+        let ([a, b], own) = self.share([Some(a), Some(b)], own);
+        (a, b, own)
+    }
+
+    /// Run each of `jobs` on the helper of its place while `own` runs here.
+    /// None for a job that is not there, or whose helper died on it.
+    pub fn share<const N: usize, O>(&self, jobs: [Option<J>; N], own: impl FnOnce() -> O) -> ([Option<R>; N], O) {
+        let mut place = 0..;
+        let sent = jobs.map(|job| {
+            let i = place.next()?;
+            Some(self.hand(i, job?))
+        });
         let own = own();
-        (self.take(a), self.take(b), own)
+        (sent.map(|p| self.take(p?)), own)
     }
 }
 
@@ -118,6 +132,16 @@ mod tests {
         for n in 20..70u64 {
             assert_eq!(h.pair(n, n + 1, || n + 2), (Some(n * n), Some((n + 1) * (n + 1)), n + 2));
         }
+    }
+
+    #[test]
+    fn a_job_that_is_not_there_wakes_no_helper() {
+        let h = Helpers::new(2, "test-helper", square);
+        assert_eq!(h.share([None, Some(5)], || 1), ([None, Some(25)], 1));
+        assert_eq!(h.share([Some(3), None], || 2), ([Some(9), None], 2));
+        assert_eq!(h.share([None, None], || 3), ([None, None], 3));
+        // (nothing was left behind for the jobs after)
+        assert_eq!(h.pair(4, 5, || 6), (Some(16), Some(25), 6));
     }
 
     #[test]

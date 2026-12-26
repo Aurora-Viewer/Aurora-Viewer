@@ -6,8 +6,9 @@
 //!
 //! winit reads the connection; a queue only hands its objects what was
 //! read for them, once a frame (`Queue::pump`). The present gate, on the
-//! render thread, reads it itself, a bounded time (`Queue::read_for`):
-//! winit's thread may be waiting for that thread meanwhile. The surfaces
+//! render thread or that of sl-ngx's presenter, reads it itself, a bounded
+//! time (`Queue::read_for`): winit's thread may be waiting for the render
+//! thread meanwhile. The surfaces
 //! are winit's: they are named by their address, and read as objects only
 //! from a window that is open. The object is used before the caller
 //! returns, but for the present gate, which keeps it for its window's

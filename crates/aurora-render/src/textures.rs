@@ -3521,7 +3521,7 @@ mod tests {
         writes.borrow_mut().replay(&mut QueueSink(queue));
         let mut frame = uploads.take_frame();
         queue.submit(frame.take_commands());
-        frame.after_submit();
+        frame.after_submit(queue);
     }
 
     /// Read every level of a slot back from its page.

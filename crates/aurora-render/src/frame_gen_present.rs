@@ -158,15 +158,15 @@ pub(crate) fn open_with_present_queue(
     // nothing. A refusal is wgpu-hal's panic, taken as the error while the
     // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error).
     let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
-        hal_adapter.open_with_callback(
-            descriptor.required_features,
-            &descriptor.required_limits,
-            &descriptor.memory_hints,
-            Some(Box::new(|args: hal::vulkan::CreateDeviceCallbackArgs| {
+        crate::geometry_memory::open_hal(
+            &hal_adapter,
+            (descriptor.required_features, &descriptor.required_limits, &descriptor.memory_hints),
+            fault.geometry,
+            Box::new(|args| {
                 let first = args.queue_create_infos[0];
                 args.queue_create_infos[0] = first.queue_priorities(&PRIORITIES);
                 fault.add(args.extensions, args.create_info, &mut fault_feature);
-            })),
+            }),
         )
     });
     drop(hal_adapter);
@@ -1041,7 +1041,7 @@ impl Pacer {
         draw(&mut encoder, &view, &self.plain, group);
         self.queue.submit([encoder.finish()]);
         let index = done_flag(&self.queue);
-        self.queue.present(image);
+        crate::present_apart::show(&self.queue, image);
         self.note(generated);
         Some(index)
     }
@@ -1738,6 +1738,7 @@ mod raw {
                 .ok()?;
                 let swapchains = [self.swapchain];
                 let indices = [index];
+                let apart = crate::present_apart::showing();
                 let presented = self.swapchain_fn.queue_present(
                     self.queue,
                     &vk::PresentInfoKHR::default()
@@ -1745,6 +1746,7 @@ mod raw {
                         .swapchains(&swapchains)
                         .image_indices(&indices),
                 );
+                drop(apart);
                 if presented == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {
                     crate::present::main_outdated();
                 }

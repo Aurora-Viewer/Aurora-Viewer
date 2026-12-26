@@ -45,8 +45,8 @@ impl Schedule<'_> {
         n.clamp(1, MAX_WORKERS)
     }
 
-    /// Only call on a dedicated compiler thread. On Windows the scene
-    /// workers already run below normal, so let them run before us.
+    /// Only call on a dedicated compiler thread. On Windows the workers of
+    /// the scene, its saves and its writes, below normal, go before us.
     pub(super) fn set_priority(self) {
         #[cfg(windows)]
         if !matches!(self, Self::Immediate) {
