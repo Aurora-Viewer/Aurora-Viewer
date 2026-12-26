@@ -276,7 +276,7 @@ pub fn apply_tab(tool: &mut BuildTool) {
                 tool.ui.layout.organizing = true;
             }
             "grid" => tool.ui.grid_options_open = true,
-            "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::new(None)),
+            "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::default()),
             "permissions" => tool.ui.bulk_perms_open = true,
             "next-owner" => tool.ui.contents_rights = crate::ui::inventory::permissions::Rights::Both,
             "camera" => tool.open_build(Tool::Focus),

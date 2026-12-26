@@ -1,15 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   llmath/llbbox.cpp
+//   [Firestorm] llmath/llbbox.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.cpp
+//   [Firestorm] newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.h
+//   [Firestorm] newview/fsfloaterimport.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   [Firestorm] newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
@@ -45,26 +45,35 @@
 //     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
 //     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
 //     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
-//     shape in edit), Alexie Birman (patch, rez under land group) and Armin
-//     Weatherwax (AW, OpenSim limits)
-//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//     shape in edit), Alexie Birman (patch, rez under land group), Armin
+//     Weatherwax (AW, OpenSim limits) and Kitty Barnett (RLVa:KB, what RLVa
+//     keeps from Delete)
+//   [Firestorm] newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
 //     Firestorm port)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/app_settings/settings.xml,
+//   [Firestorm] newview/app_settings/settings.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//   [Second Life viewer] newview/llselectmgr.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//   newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners) and
+//     Kitty Barnett (RLVa:KB, what RLVa keeps from Delete)
+//   [Alchemy] newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -94,6 +103,8 @@ pub mod contents_drop;
 pub mod costs;
 mod cycle;
 pub mod deep_perms;
+#[cfg(test)]
+mod delete_tests;
 pub mod demo;
 pub mod demo_sim;
 pub mod draw;
@@ -888,6 +899,15 @@ pub struct PendingTake {
     pub warning: crate::ui::context::TakeWarning,
 }
 
+/// A Delete that is waiting for the user's answer: the roots the question
+/// was asked about, by the id they keep when they cross into another region,
+/// and what it warned of (LLSelectMgr::selectDelete).
+#[derive(Debug, Clone)]
+pub struct PendingDelete {
+    roots: Vec<Uuid>,
+    pub warning: crate::ui::context::DeleteWarning,
+}
+
 impl PendingTake {
     pub fn waiting_for_properties(&self) -> bool {
         self.waiting_since.is_some()
@@ -1270,25 +1290,6 @@ pub(crate) fn rekeyed(key: ObjKey, pairs: &[(ObjKey, ObjKey)]) -> ObjKey {
     pairs.iter().fold(key, |k, &(old, new)| if k == old { new } else { k })
 }
 
-/// The local ids a map kept by local id moves from and to after the key
-/// changes `pairs`, for the objects now in `selected`: each chain is taken
-/// whole from its first key, as [`rekeyed`] does, so two crossings in one
-/// frame (A to B, then B to C) move A's entry to C, where pair by pair the
-/// first would be skipped (B is not selected) and the second find nothing
-/// under B.
-pub(crate) fn local_id_moves(pairs: &[(ObjKey, ObjKey)], selected: &HashSet<ObjKey>) -> Vec<(u32, u32)> {
-    pairs
-        .iter()
-        .enumerate()
-        // a chain starts at a key no earlier change led to
-        .filter(|&(i, &(old, _))| !pairs[..i].iter().any(|&(_, new)| new == old))
-        .filter_map(|(_, &(old, _))| {
-            let now = rekeyed(old, pairs);
-            (now.local_id != old.local_id && selected.contains(&now)).then_some((old.local_id, now.local_id))
-        })
-        .collect()
-}
-
 /// [`rekeyed`] on every key of a list.
 pub(crate) fn rekey_all(keys: &mut [ObjKey], pairs: &[(ObjKey, ObjKey)]) {
     for k in keys {
@@ -1362,11 +1363,12 @@ pub struct BuildTool {
     /// Objects used as the reference grid (LLSelectMgr::mGridObjects).
     pub grid_objects: Vec<ObjKey>,
     /// Physics shape and material values of selected prims
-    /// (ObjectPhysicsProperties / GetObjectPhysicsData).
-    pub physics: HashMap<u32, aurora_net::build::PhysicsParams>,
+    /// (ObjectPhysicsProperties / GetObjectPhysicsData), by object: a local
+    /// id names another prim in each region, and changes at a crossing.
+    pub physics: HashMap<Uuid, aurora_net::build::PhysicsParams>,
     /// Materials actually received from the server, rather than defaults
     /// accompanying a GetObjectPhysicsData reply containing only shape type.
-    pub physics_materials_known: HashSet<u32>,
+    pub physics_materials_known: HashSet<Uuid>,
     /// Whether a mesh has a physics shape of its own (the Features tab's
     /// Prim entry), and the collision blocks asked for to find out.
     pub mesh_physics: mesh_physics::MeshPhysics,
@@ -2132,6 +2134,12 @@ impl BuildTool {
         {
             self.link_properties.remove(&id);
         }
+        // each comes in with all its faces, as in `add`
+        for (idx, _) in highlighted_of(world, &units, self.selection_linked) {
+            if let Some(o) = world.objects.get(idx) {
+                self.faces.remove(&o.key);
+            }
+        }
         // one ObjectSelect per region and 254 prims (sendListToRegions)
         for (handle, ids) in self.wire_ids(world, &units, self.selection_linked) {
             self.send(BuildCmd::Select { handle, local_ids: ids });
@@ -2451,27 +2459,6 @@ impl BuildTool {
             rekey_all(&mut pending.prims, pairs);
             rekey_all(&mut pending.waiting, pairs);
         }
-        // the physics panel's values of the selected prims, by local id
-        // (ObjectPhysicsProperties)
-        let selected: HashSet<ObjKey> = highlighted_of(world, &self.selection, self.selection_linked)
-            .into_iter()
-            .filter_map(|(i, _)| world.objects.get(i).map(|o| o.key))
-            .collect();
-        // every entry is taken out before any goes back in, so one move
-        // never lands on the local id another is about to leave
-        let moved: Vec<_> = local_id_moves(pairs, &selected)
-            .into_iter()
-            .filter_map(|(from, to)| {
-                let params = self.physics.remove(&from)?;
-                Some((to, params, self.physics_materials_known.remove(&from)))
-            })
-            .collect();
-        for (to, params, known) in moved {
-            self.physics.insert(to, params);
-            if known {
-                self.physics_materials_known.insert(to);
-            }
-        }
         self.manip.follow_rekeyed(world, pairs);
         if let Some(g) = &mut self.grab.state {
             g.follow_rekeyed(pairs);
@@ -2638,21 +2625,98 @@ impl BuildTool {
         self.contents_changed(from);
     }
 
-    /// Whether `delete` sends anything: objects selected, none of them worn
-    /// (the Second Life viewer's, Firestorm's and Alchemy's
-    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise).
+    /// Whether the Delete key does anything: objects selected, none of them
+    /// worn, and at least one that is ours, modifiable or no one's (the
+    /// Second Life viewer's, Firestorm's and Alchemy's
+    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise). None may
+    /// be one that RLVa keeps from it (rlvCanDeleteOrReturn,
+    /// indra/newview/rlvcommon.cpp, there too in Firestorm and Alchemy).
+    /// Unlike canDoDelete, it does not ask for every face to be selected, nor
+    /// leave out the navmesh objects of other regions (isPermanentEnforced).
     pub fn can_delete(&self, world: &World) -> bool {
-        !self.attachment_selected(world) && !self.roots(world).is_empty()
+        let roots = self.roots(world);
+        !self.attachment_selected(world)
+            && roots
+                .iter()
+                .filter_map(|&r| world.objects.get(r))
+                .any(|o| crate::ui::context::deletable(o.update_flags))
+            && roots.iter().all(|&r| world.rlva_can_delete_or_return(r))
     }
 
-    /// Delete (to the trash): roots only (LLSelectMgr::selectDelete).
+    /// The Delete key: LLSelectMgr::selectDelete (indra/newview/
+    /// llselectmgr.cpp) asks the same question in the Second Life viewer,
+    /// Firestorm and Alchemy when a selected object is locked, not copyable
+    /// or not ours, else deletes at once. The rights are each root's: a
+    /// child prim answers with its root's (LLViewerObject::permMove,
+    /// permCopy and permYouOwner, indra/newview/llviewerobject.cpp).
+    /// Returns the question; the selection stays while it is open.
+    pub fn request_delete(&mut self, world: &mut World) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let roots = self.roots(world);
+        let pending = Self::pending_delete(world, &roots);
+        if pending.is_none() {
+            self.delete(world);
+        }
+        pending
+    }
+
+    fn pending_delete(world: &World, roots: &[usize]) -> Option<PendingDelete> {
+        let objects = || roots.iter().filter_map(|&r| world.objects.get(r));
+        let warning = crate::ui::context::DeleteWarning::from_flags(objects().map(|o| o.update_flags))?;
+        Some(PendingDelete {
+            roots: objects().map(|o| o.full_id).collect(),
+            warning,
+        })
+    }
+
+    /// LLSelectMgr::confirmDelete (indra/newview/llselectmgr.cpp), once the
+    /// user said yes. Like there, what left the selection meanwhile is not
+    /// deleted; unlike there, neither is what the question was not about:
+    /// what joined the selection, or objects that now need a warning it did
+    /// not give, which are asked about again (the returned question).
+    pub fn confirm_delete(&mut self, world: &mut World, pending: &PendingDelete) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let asked: HashSet<Uuid> = pending.roots.iter().copied().collect();
+        let mut roots = self.roots(world);
+        roots.retain(|&r| world.objects.get(r).is_some_and(|o| asked.contains(&o.full_id)));
+        if roots.is_empty() {
+            return None;
+        }
+        if let Some(now) = Self::pending_delete(world, &roots)
+            && !pending.warning.covers(now.warning)
+        {
+            return Some(now);
+        }
+        let deleted: HashSet<usize> = roots.iter().copied().collect();
+        let units: Vec<ObjKey> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|key| world.objects.index_of(key).is_some_and(|i| deleted.contains(&root_of(world, i))))
+            .collect();
+        self.send_delete(world, &roots);
+        self.drop_selected(world, &units);
+        None
+    }
+
+    /// Delete (to the trash), already confirmed when it has to be: roots
+    /// only (LLSelectMgr::confirmDelete).
     /// The active group goes in DeRezObject, like LLSelectMgr::packDeRezHeader
     /// (indra/newview/llselectmgr.cpp), regardless of the parcel group.
     pub fn delete(&mut self, world: &mut World) {
-        if !self.can_delete(world) {
+        let roots = self.roots(world);
+        if self.attachment_selected(world) || roots.is_empty() {
             return;
         }
-        let roots = self.roots(world);
+        self.send_delete(world, &roots);
+        self.deselect_all(world);
+    }
+
+    fn send_delete(&mut self, world: &mut World, roots: &[usize]) {
         let trash = Self::folder_of_type(world, 14);
         let own = world.agent_id;
         let not_owned = roots
@@ -2664,7 +2728,7 @@ impl BuildTool {
                 })
             })
             .count();
-        for (handle, ids) in self.group_by_region(world, &roots) {
+        for (handle, ids) in self.group_by_region(world, roots) {
             self.send(BuildCmd::DeRez {
                 handle,
                 local_ids: ids,
@@ -2683,7 +2747,6 @@ impl BuildTool {
         } else {
             String::new()
         };
-        self.deselect_all(world);
     }
 
     fn take_seat(world: &World) -> Option<usize> {
@@ -3264,6 +3327,19 @@ impl BuildTool {
         }
     }
 
+    /// LLSelectMgr::processObjectPhysicsProperties
+    /// (indra/newview/llselectmgr.cpp): the values of the prims of the region
+    /// that answers; those of a prim gone meanwhile are dropped.
+    pub fn on_physics_properties(&mut self, world: &World, region: RegionHandle, prims: Vec<(u32, aurora_net::build::PhysicsParams)>) {
+        for (local_id, params) in prims {
+            let key = ObjKey { region, local_id };
+            if let Some(o) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) {
+                self.physics.insert(o.full_id, params);
+                self.physics_materials_known.insert(o.full_id);
+            }
+        }
+    }
+
     pub fn on_properties(&mut self, world: &World, props: Vec<ObjectProps>, take_ids: impl IntoIterator<Item = Uuid>) {
         // Retain the active selection, pending Take and this reply when trimming the cache.
         // Clearing everything used to lose the first property replies of a
@@ -3284,6 +3360,12 @@ impl BuildTool {
         if trim {
             self.props.retain(|id, _| keep.contains(id));
             self.link_properties.retain(|id| self.props.contains_key(id));
+            // (the physics of an object still there stay: a replacement under
+            // way reads those of objects out of the selection, and a shape
+            // chosen before a new answer would go with default materials)
+            let held = |id: &Uuid| keep.contains(id) || world.objects.index_of_uuid(id).is_some();
+            self.physics.retain(|id, _| held(id));
+            self.physics_materials_known.retain(held);
         }
     }
 
@@ -3299,6 +3381,7 @@ impl BuildTool {
             .clamp(0.001, 0.25);
         self.last_frame = Some(now);
         self.follow_frame(world.main_origin());
+        self.land.drop_unreachable(world);
         let rekeys = world.take_rekeyed();
         self.follow_rekeyed(world, &rekeys);
         self.update_replacement(world, now);
