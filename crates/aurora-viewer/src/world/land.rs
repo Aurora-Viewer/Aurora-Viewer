@@ -1065,7 +1065,7 @@ impl Land {
             if ask_env {
                 sel.env_key = Some((local_id, env_version));
                 sel.env = EnvState::Loading;
-                self.send(LandCommand::EnvironmentRequest { local_id });
+                self.send(LandCommand::EnvironmentRequest { handle, local_id });
             }
             return;
         }
@@ -1115,7 +1115,7 @@ impl Land {
             });
         }
         if ask_env {
-            self.send(LandCommand::EnvironmentRequest { local_id });
+            self.send(LandCommand::EnvironmentRequest { handle, local_id });
         }
         let stale = match self.covenant_asked {
             Some((h, at)) => h != handle || at.elapsed() >= COVENANT_REFRESH,
@@ -1272,7 +1272,8 @@ impl Land {
             if offset <= 0 {
                 offset += 24 * 3600;
             }
-            self.environment(agent_region, |local_id| LandCommand::EnvironmentUpdate {
+            self.environment(agent_region, |handle, local_id| LandCommand::EnvironmentUpdate {
+                handle,
                 local_id,
                 day_length: length,
                 day_offset: offset,
@@ -1355,12 +1356,11 @@ impl Land {
     /// Environment day length / offset (seconds) or reset, then the answer
     /// replaces what the tab shows.
     ///
-    /// The request goes to the agent's region (its ExtEnvironment
-    /// capability, with only the parcel's local id): for a parcel of another
-    /// region (left by a crossing) it would change the parcel of that id in
-    /// the region entered, so it is refused, and the Environment section
-    /// says why.
-    pub fn environment(&mut self, agent_region: Option<RegionHandle>, c: impl FnOnce(i32) -> LandCommand) {
+    /// Only for land of the agent's region, like the reference viewers: for a
+    /// parcel left by a crossing it is refused, and the Environment section
+    /// says why. The request names the region, for a crossing between here
+    /// and its departure.
+    pub fn environment(&mut self, agent_region: Option<RegionHandle>, c: impl FnOnce(RegionHandle, i32) -> LandCommand) {
         if let Some(sel) = self.sel.as_mut()
             && let Some(local_id) = sel.local_id()
         {
@@ -1370,7 +1370,7 @@ impl Land {
                 return;
             }
             sel.env = EnvState::Loading;
-            let cmd = c(local_id);
+            let cmd = c(sel.handle, local_id);
             if matches!(cmd, LandCommand::EnvironmentReset { .. } | LandCommand::EnvironmentApply { .. }) {
                 self.env_source_changed = true;
                 if let Some(stage) = self.capture.as_mut() {
@@ -1924,7 +1924,7 @@ mod tests {
         assert!(has(&|l| matches!(l, LandCommand::AccessListRequest { local_id: 4, .. })));
         assert!(has(&|l| matches!(l, LandCommand::DwellRequest { .. })));
         assert!(has(&|l| matches!(l, LandCommand::ParcelIdRequest { .. })));
-        assert!(has(&|l| matches!(l, LandCommand::EnvironmentRequest { local_id: 4 })));
+        assert!(has(&|l| matches!(l, LandCommand::EnvironmentRequest { handle: 5, local_id: 4 })));
         assert!(has(&|l| matches!(l, LandCommand::CovenantRequest { handle: 5 })));
         // the ban list arrives in two messages
         // (and one from the parcel of the same number of a neighbour region)
@@ -2068,10 +2068,10 @@ mod tests {
         assert!(land.save_stage(&day, Some(7), None).is_some());
         land.take_commands();
         // the environment section's own requests too (reset, apply, timing)
-        land.environment(Some(8), |local_id| LandCommand::EnvironmentReset { local_id });
+        land.environment(Some(8), |handle, local_id| LandCommand::EnvironmentReset { handle, local_id });
         assert!(land.take_commands().is_empty());
         assert!(matches!(land.sel.as_ref().map(|s| &s.env), Some(EnvState::Failed(_))));
-        land.environment(Some(7), |local_id| LandCommand::EnvironmentReset { local_id });
+        land.environment(Some(7), |handle, local_id| LandCommand::EnvironmentReset { handle, local_id });
         assert_eq!(land.take_commands().len(), 1);
     }
 

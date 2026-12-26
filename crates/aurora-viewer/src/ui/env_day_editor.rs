@@ -127,9 +127,9 @@ pub struct DayEditorUi {
     pub day_length: Option<f64>,
     /// Where the day comes from and goes back to.
     pub context: DayContext,
-    /// The region of the parcel of a parcel context, kept with it: the
-    /// commit goes to the agent's region with only the local id.
-    pub parcel_region: Option<aurora_net::RegionHandle>,
+    /// The region of a parcel or region context, kept with it: the commit is
+    /// for that one.
+    pub region: Option<aurora_net::RegionHandle>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
     pub committed: Option<aurora_llsd::Llsd>,
@@ -262,11 +262,11 @@ impl DayEditorUi {
         *self = DayEditorUi::default();
     }
 
-    /// A parcel context whose parcel is not in the agent's region (left by
-    /// a crossing, About Land closed or not): its commit would change the
-    /// parcel of that local id in the region entered.
-    pub fn parcel_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
-        matches!(self.context, DayContext::Parcel(_)) && self.parcel_region != agent_region
+    /// A parcel or region context that is not in the agent's region (left by
+    /// a crossing, About Land closed or not): its day cannot be changed from
+    /// here.
+    pub fn elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
+        self.context != DayContext::Inventory && self.region != agent_region
     }
 
     /// The day as rendered (cached).
@@ -1169,21 +1169,25 @@ mod window_tests {
 }
 
 #[cfg(test)]
-mod parcel_region_tests {
+mod region_tests {
     use super::*;
 
-    /// The day editor keeps its parcel's region: after About Land closes
-    /// (no selection) and a crossing, the commit is refused.
+    /// The day editor keeps the region of its parcel, or the one whose day it
+    /// is: after About Land closes (no selection) and a crossing, the commit
+    /// is refused.
     #[test]
-    fn a_parcel_day_is_committed_only_in_its_region() {
+    fn a_day_is_committed_only_in_its_region() {
         let mut editor = DayEditorUi {
             context: DayContext::Parcel(4),
-            parcel_region: Some(7),
+            region: Some(7),
             ..Default::default()
         };
-        assert!(!editor.parcel_elsewhere(Some(7)));
-        assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
+        assert!(!editor.elsewhere(Some(7)));
+        assert!(editor.elsewhere(Some(8)), "crossed into another region");
         editor.context = DayContext::Region;
-        assert!(!editor.parcel_elsewhere(Some(8)));
+        assert!(!editor.elsewhere(Some(7)));
+        assert!(editor.elsewhere(Some(8)), "another region's own day");
+        editor.context = DayContext::Inventory;
+        assert!(!editor.elsewhere(Some(8)));
     }
 }

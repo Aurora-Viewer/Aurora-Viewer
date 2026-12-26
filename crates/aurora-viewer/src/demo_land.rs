@@ -622,12 +622,12 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             local_id: *local_id,
             id: Some(PARCEL_UUID),
         })],
-        LandCommand::EnvironmentRequest { local_id } => vec![ev(LandEvent::Environment {
+        LandCommand::EnvironmentRequest { local_id, .. } => vec![ev(LandEvent::Environment {
             handle: super::HANDLE,
             local_id: *local_id,
             result: Ok(environment()),
         })],
-        LandCommand::EnvironmentReset { local_id } => {
+        LandCommand::EnvironmentReset { local_id, .. } => {
             *DAY.lock() = None;
             vec![ev(LandEvent::Environment {
                 handle: super::HANDLE,
@@ -639,6 +639,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             local_id,
             day_length,
             day_offset,
+            ..
         } => {
             if let Some(d) = DAY.lock().as_mut() {
                 if *day_length > 0 {

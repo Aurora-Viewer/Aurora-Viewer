@@ -473,14 +473,15 @@ pub fn environment_reply(c: &LandCommand) -> Option<Vec<NetEvent>> {
     let region = |id: &i32| *id == REGION_PARCEL_ID;
     let mut out = Vec::new();
     match c {
-        LandCommand::EnvironmentRequest { local_id } if region(local_id) => {}
-        LandCommand::EnvironmentReset { local_id } if region(local_id) => {
+        LandCommand::EnvironmentRequest { local_id, .. } if region(local_id) => {}
+        LandCommand::EnvironmentReset { local_id, .. } if region(local_id) => {
             *REGION_DAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(region_day(true));
         }
         LandCommand::EnvironmentUpdate {
             local_id,
             day_length,
             day_offset,
+            ..
         } if region(local_id) => with_day(|d| {
             if *day_length > 0 {
                 d.length = *day_length;
@@ -1205,8 +1206,9 @@ mod tests {
     /// A parcel's environment is not the region's.
     #[test]
     fn only_the_region_environment_is_answered_here() {
-        assert!(environment_reply(&LandCommand::EnvironmentReset { local_id: 3 }).is_none());
+        assert!(environment_reply(&LandCommand::EnvironmentReset { handle: 7, local_id: 3 }).is_none());
         let answer = environment_reply(&LandCommand::EnvironmentRequest {
+            handle: 7,
             local_id: REGION_PARCEL_ID,
         });
         assert!(matches!(

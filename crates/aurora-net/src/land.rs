@@ -336,16 +336,24 @@ pub enum LandCommand {
         position: Vec3,
     },
     /// LLEnvironment::requestParcel: GET ExtEnvironment?parcelid=N (the
-    /// answer is only shown, not applied to the sky).
-    EnvironmentRequest { local_id: i32 },
+    /// answer is only shown, not applied to the sky). Like the changes below,
+    /// to the ExtEnvironment capability of the parcel's own region: a local id
+    /// names another parcel in each.
+    EnvironmentRequest { handle: RegionHandle, local_id: i32 },
     /// updateParcel with the day length / offset (seconds; 0 = unchanged).
-    EnvironmentUpdate { local_id: i32, day_length: i32, day_offset: i32 },
+    EnvironmentUpdate {
+        handle: RegionHandle,
+        local_id: i32,
+        day_length: i32,
+        day_offset: i32,
+    },
     /// resetParcel: back to the region environment.
-    EnvironmentReset { local_id: i32 },
+    EnvironmentReset { handle: RegionHandle, local_id: i32 },
     /// The region's sky altitudes (onAltSliderMouseUp, onBtnRstAltitudes):
     /// updateRegion with the day's length and offset as they are and the
     /// three altitudes of skies 2 to 4.
     EnvironmentAltitudes {
+        handle: RegionHandle,
         local_id: i32,
         day_length: i32,
         day_offset: i32,
@@ -355,6 +363,7 @@ pub enum LandCommand {
     /// settings asset of an inventory item, for the whole day (`track`
     /// None, with the day length / offset) or one track (`trackno`).
     EnvironmentApply {
+        handle: RegionHandle,
         local_id: i32,
         track: Option<i32>,
         asset: Uuid,
@@ -369,6 +378,7 @@ pub enum LandCommand {
     /// "Custom"): `day` is the settings map (LLSettingsDay::getSettings).
     /// `local_id` [`REGION_PARCEL_ID`] addresses the whole region.
     EnvironmentApplyDay {
+        handle: RegionHandle,
         local_id: i32,
         track: Option<i32>,
         day: Llsd,

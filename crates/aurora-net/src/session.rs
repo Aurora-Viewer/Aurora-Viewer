@@ -8204,6 +8204,48 @@ mod event_queue_tests {
         assert_eq!(session.agent_parcel.as_ref().unwrap().env_version, 4);
     }
 
+    /// A parcel's environment is asked of its own region, whatever region the
+    /// agent is in by then; one that is gone fails that parcel's request.
+    #[tokio::test]
+    async fn a_parcel_environment_goes_to_its_own_region() {
+        use crate::land::{LandCommand, LandEvent};
+        use tokio::io::AsyncReadExt;
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (main, neighbour) = ("127.0.0.1:13001".parse().unwrap(), "127.0.0.1:13002".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, neighbour);
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (sim, path) in [(main, "main"), (neighbour, "neighbour")] {
+            session.sims.get_mut(&sim).unwrap().caps = Arc::new(HashMap::from([(
+                "ExtEnvironment".into(),
+                format!("http://{}/{path}", server.local_addr().unwrap()),
+            )]));
+        }
+        let handle = session.sims[&neighbour].handle;
+        for (command, method) in [
+            (LandCommand::EnvironmentRequest { handle, local_id: 42 }, "GET"),
+            (LandCommand::EnvironmentReset { handle, local_id: 42 }, "DELETE"),
+        ] {
+            session.on_command(NetCommand::Land(command));
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = vec![0; 4096];
+            let size = stream.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with(&format!("{method} /neighbour?parcelid=42 ")));
+            crate::test_http::finish(stream);
+        }
+        session.sims.remove(&neighbour);
+        while received.try_recv().is_ok() {}
+        session.on_command(NetCommand::Land(LandCommand::EnvironmentRequest { handle, local_id: 43 }));
+        assert!(received.try_iter().any(|event| matches!(
+            event,
+            (_, NetEvent::Land(LandEvent::Environment { handle: h, local_id: 43, result: Err(_) })) if h == handle
+        )));
+    }
+
     #[tokio::test]
     async fn run_updates_only_send_on_changes_and_resync_after_region_arrival() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));

@@ -475,7 +475,7 @@ fn a_new_environment_source_drops_the_staged_day() {
     harness
         .world
         .land
-        .environment(Some(10), |local_id| LandCommand::EnvironmentReset { local_id });
+        .environment(Some(10), |handle, local_id| LandCommand::EnvironmentReset { handle, local_id });
     harness.frame(vec![]);
     assert!(harness.land.stage.day.is_none());
 }

@@ -332,7 +332,8 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut World,
     }
     if !dragging && s.estate_wide.day_drag.take().is_some() {
         let (day_length, day_offset) = day_seconds(length_h, offset_h);
-        world.estate.change_environment(LandCommand::EnvironmentUpdate {
+        world.estate.change_environment(|handle| LandCommand::EnvironmentUpdate {
+            handle,
             local_id: REGION_PARCEL_ID,
             day_length,
             day_offset,
@@ -382,7 +383,8 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut World,
     let (day_length, day_offset) = summary.map_or((-1, -1), |e| (e.day_length as i32, e.day_offset as i32));
     if !alt_dragging && s.estate_wide.alt_drag.take().is_some() {
         // onAltSliderMouseUp: the day as it is, the three altitudes
-        world.estate.change_environment(LandCommand::EnvironmentAltitudes {
+        world.estate.change_environment(|handle| LandCommand::EnvironmentAltitudes {
+            handle,
             local_id: REGION_PARCEL_ID,
             day_length,
             day_offset,
@@ -435,7 +437,8 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut World,
             .clicked()
             {
                 // onBtnRstAltitudes
-                world.estate.change_environment(LandCommand::EnvironmentAltitudes {
+                world.estate.change_environment(|handle| LandCommand::EnvironmentAltitudes {
+                    handle,
                     local_id: REGION_PARCEL_ID,
                     day_length,
                     day_offset,
@@ -464,7 +467,8 @@ pub(super) fn set_override(v: &View, world: &mut World, allow: bool) {
 
 /// resetRegion (SettingsConfirmReset answered yes).
 pub(super) fn reset_environment(world: &mut World) {
-    world.estate.change_environment(LandCommand::EnvironmentReset {
+    world.estate.change_environment(|handle| LandCommand::EnvironmentReset {
+        handle,
         local_id: REGION_PARCEL_ID,
     });
 }
@@ -1057,7 +1061,8 @@ fn apply_settings(world: &mut World, track: Option<i32>, asset: Uuid, name: Stri
         .clone()
         .flatten()
         .map_or((-1, -1), |e| (e.day_length as i32, e.day_offset as i32));
-    world.estate.change_environment(LandCommand::EnvironmentApply {
+    world.estate.change_environment(|handle| LandCommand::EnvironmentApply {
+        handle,
         local_id: REGION_PARCEL_ID,
         track,
         asset,

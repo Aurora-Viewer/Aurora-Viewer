@@ -326,7 +326,10 @@ fn accept(c: Confirm, parcel: &ParcelInfo, world: &mut World) {
         }
         Confirm::ResetEnvironment => world
             .land
-            .environment(world.main_region, |local_id| LandCommand::EnvironmentReset { local_id }),
+            .environment(world.main_region, |handle, local_id| LandCommand::EnvironmentReset {
+                handle,
+                local_id,
+            }),
     }
 }
 
@@ -996,15 +999,18 @@ fn environment_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut
             _ => (-1, -1),
         };
         let (track, flags) = (f.track, settings_flags(owner_mask));
-        world.land.environment(world.main_region, |local_id| LandCommand::EnvironmentApply {
-            local_id,
-            track,
-            asset,
-            name,
-            flags,
-            day_length,
-            day_offset,
-        });
+        world
+            .land
+            .environment(world.main_region, |handle, local_id| LandCommand::EnvironmentApply {
+                handle,
+                local_id,
+                track,
+                asset,
+                name,
+                flags,
+                day_length,
+                day_offset,
+            });
         *close = true;
     }
 }
