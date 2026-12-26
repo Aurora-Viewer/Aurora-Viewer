@@ -251,7 +251,7 @@ impl Env for WorldEnv<'_> {
 /// stamps a live message's capture and recording with, so that it lands
 /// in the service row's window whatever the computer's clock says (#4233:
 /// 133 s behind, every message shown again from the service).
-fn grid_now() -> u32 {
+pub(super) fn grid_now() -> u32 {
     unix_secs(crate::ui::bars::clock::grid_time(SystemTime::now()))
 }
 
@@ -433,6 +433,7 @@ impl World {
             self.chat_service_reply(reply);
         }
         // sessions that closed take their view along
+        self.keep_offer_times();
         let open: HashSet<Uuid> = self.social.ims.iter().map(|s| s.other).collect();
         self.chat_service.views.retain(|id, _| open.contains(id));
         if !self.chat_service.provisional_receipts.is_empty() {
@@ -645,6 +646,7 @@ impl World {
     /// Delete step 3: every IM session clearForHistoryDeletion (lines and
     /// unread counts), every view's history and the History window.
     fn clear_sessions_for_deletion(&mut self) {
+        self.keep_offer_times();
         for s in &mut self.social.ims {
             s.lines.clear();
             s.unread = 0;
@@ -1223,6 +1225,32 @@ impl World {
     /// has nothing to pair with: its row then shows as a history line,
     /// worded as an offer (`chat_service::offers`).
     pub(super) fn direct_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind) {
+        self.direct_offer_received_at(im, card, None);
+    }
+
+    /// A friendship offer kept from the last session, shown again as an
+    /// offline message: one received online then keeps its receipt time
+    /// `received` and the receipt clock's margin, so that its service row,
+    /// recorded a few seconds after it, still pairs with the card.
+    pub(super) fn direct_kept_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind, received: u32) {
+        self.direct_offer_received_at(im, card, (received != 0).then_some(received));
+    }
+
+    /// The time the service copy of the offer card `card` in `from`'s
+    /// conversation pairs on: an online offer's receipt time once the
+    /// login clock refined it ([`CaptureTiming::refine_receipt`]), for a
+    /// friendship offer kept for the next login. None without a capture
+    /// (chat service off, conversation closed).
+    pub(super) fn offer_capture_time(&self, from: Uuid, card: ChatKind) -> Option<u32> {
+        let view = self.chat_service.views.get(&from)?;
+        view.captures
+            .iter()
+            .rev()
+            .find(|c| c.offer.as_ref().and_then(|o| o.card) == Some(card))
+            .map(|c| c.timing.timestamp)
+    }
+
+    fn direct_offer_received_at(&mut self, im: &aurora_net::InstantMessage, card: ChatKind, received: Option<u32>) {
         let from = im.from_agent_id;
         if !self.is_direct(&from) {
             return;
@@ -1232,9 +1260,17 @@ impl World {
         };
         // the body the server keeps, not an Omnifilter rule's replacement
         let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
-        let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
-        let mut timestamp = if im.offline { im.timestamp } else { 0 };
-        let (now, provisional_receipt) = self.receipt_clock(im.offline);
+        let offline = im.offline && received.is_none();
+        let context = incoming_context(offline.then_some(raw.as_str()), !offline);
+        let mut timestamp = match received {
+            Some(t) => t,
+            None if im.offline => im.timestamp,
+            None => 0,
+        };
+        let (now, provisional_receipt) = match received {
+            Some(_) => (grid_now(), None),
+            None => self.receipt_clock(im.offline),
+        };
         let context = capture_live_message(&raw, &mut timestamp, &context, now);
         let timing = CaptureTiming {
             timestamp,

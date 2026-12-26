@@ -244,6 +244,8 @@ pub(crate) struct Answers<'a> {
     pub accept: (&'a str, &'a str),
     /// Asked before a refusal is sent; None when a refusal sends nothing.
     pub question: Option<&'a str>,
+    /// What "Later" leaves, said under the pointer.
+    pub later_hint: &'a str,
     pub tones: [Color32; 2],
     pub shown: f32,
     pub now: f64,
@@ -306,7 +308,7 @@ pub(crate) fn decide(
             let shown = if row.still { 1.0 } else { ease_out(progress(row.now, since, 0.25)) };
             confirm(ui, over, p, row, row.shown * shown)
         }
-        None => answers(ui, over, p, row.top, row.accept, row.tones, row.shown, row.now, row.still),
+        None => answers(ui, over, p, row),
     };
     let pressed = pressed.or(press)?;
     if row.question.is_none() {
@@ -343,18 +345,17 @@ fn confirm(ui: &mut egui::Ui, over: &egui::Painter, p: &Palette, row: &Answers<'
 }
 
 /// Accept, "Later" and decline, centred under the words; the one pressed.
-#[allow(clippy::too_many_arguments)]
-fn answers(
-    ui: &mut egui::Ui,
-    over: &egui::Painter,
-    p: &Palette,
-    top: Pos2,
-    accept: (&str, &str),
-    tones: [Color32; 2],
-    shown: f32,
-    now: f64,
-    still: bool,
-) -> Option<usize> {
+fn answers(ui: &mut egui::Ui, over: &egui::Painter, p: &Palette, row: &Answers<'_>) -> Option<usize> {
+    let &Answers {
+        top,
+        accept,
+        tones,
+        shown,
+        now,
+        still,
+        later_hint,
+        ..
+    } = row;
     let all = [
         (accept.0, accept.1, ActionKind::Primary),
         ("clock-filled", aurora_i18n::tr!("ui-friend-prompt-later"), ActionKind::Flat),
@@ -371,7 +372,7 @@ fn answers(
         let mut resp = button(ui, p, rect, icon, label, kind, shown);
         rim(&painter, ui, rect, p, i == 0, tones, now, still);
         if i == 1 {
-            resp = resp.on_hover_text(aurora_i18n::tr!("ui-moment-later-hint"));
+            resp = resp.on_hover_text(later_hint);
         }
         if resp.clicked() {
             pressed = Some(i);

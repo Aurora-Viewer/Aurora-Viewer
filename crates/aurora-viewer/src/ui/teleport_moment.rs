@@ -785,6 +785,7 @@ impl TeleportMomentUi {
             accept,
             // (declined, a request sends nothing: there is nothing to ask)
             question: (!offer.request).then(|| aurora_i18n::tr!("ui-teleport-moment-decline")),
+            later_hint: aurora_i18n::tr!("ui-moment-later-hint"),
             tones: [p.teal, p.violet_light],
             shown: a,
             now,

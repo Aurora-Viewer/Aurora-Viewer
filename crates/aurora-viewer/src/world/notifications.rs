@@ -892,7 +892,9 @@ impl Notifications {
             // answer (a friend online, a message, the complexity notice) and
             // a script's question go themselves, and only another offer takes
             // the oldest one's place. The first three go before a script's
-            // question too, which an alert does replace
+            // question too, which an alert does replace. A friendship offer is
+            // the one the bell should not lose (friend_offers.rs): it goes
+            // only when nothing else can make room
             let (older, new) = self.list.split_at(MAX);
             let news = |n: &Notification| !n.interactive() || matches!(n.data, Data::Complexity { .. });
             let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
@@ -902,7 +904,13 @@ impl Notifications {
                 .position(news)
                 .or_else(|| new.iter().all(passing).then_some(MAX))
                 .or_else(|| older.iter().position(script))
-                .unwrap_or(if new.iter().all(|n| news(n) || script(n)) { MAX } else { 0 });
+                .unwrap_or_else(|| {
+                    if new.iter().all(|n| news(n) || script(n)) {
+                        MAX
+                    } else {
+                        older.iter().position(|n| !matches!(n.data, Data::Friend { .. })).unwrap_or(0)
+                    }
+                });
             self.list.remove(i);
         }
         self.next
@@ -1737,6 +1745,28 @@ mod tests {
         n.list.retain(|n| n.id != offer);
         n.name_resident(other);
         assert!(!n.names_resident(offer) && n.names_resident(other));
+    }
+
+    /// A full list of entries that all need an answer drops the oldest
+    /// that is not a friendship offer: the offer stays listed.
+    #[test]
+    fn a_full_list_keeps_a_waiting_friendship_offer() {
+        let mut n = Notifications::default();
+        let from = Uuid::from_u128(7);
+        let offer = Data::Friend {
+            from,
+            tx: Uuid::from_u128(1),
+            offline: false,
+        };
+        let friend = n.push(Kind::Friendship, "", "", offer);
+        let first_request = n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: 1 });
+        for i in 2..=MAX as u64 {
+            n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: i });
+        }
+        assert_eq!(n.list.len(), MAX);
+        assert!(n.list.iter().all(Notification::interactive));
+        assert!(n.list.iter().any(|e| e.id == friend), "the offer stays");
+        assert!(!n.list.iter().any(|e| e.id == first_request), "the oldest other entry goes");
     }
 
     #[test]

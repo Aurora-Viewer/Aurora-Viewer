@@ -64,7 +64,8 @@ impl App {
         };
         self.friend_moment.look = mode == "look";
         // the plaza's resident is on the demo's block list: not for this run
-        if self.frame_count == demo::FIRST_AT
+        // (`kept`: before the offers of the last run are shown again)
+        if (self.frame_count == demo::FIRST_AT || mode == "kept")
             && let Some(blocked) = self.world.mutes.get(&demo::ORION).cloned()
         {
             self.world.mutes.remove(&blocked.id, &blocked.name, 0);

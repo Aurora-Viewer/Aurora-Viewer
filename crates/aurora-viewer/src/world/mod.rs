@@ -188,7 +188,7 @@ pub mod fit_poses;
 pub mod flying_at_exit;
 pub mod footprints;
 mod friend_join;
-mod friend_offers;
+pub mod friend_offers;
 pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
@@ -1098,6 +1098,8 @@ pub struct World {
     pub notifications: notifications::Notifications,
     /// Teleport offers and requests from other residents, and their answers.
     pub teleport_invites: teleport_invites::TeleportInvites,
+    /// Friendship offers kept from the last session (`friend_offers.rs`).
+    pub friend_offers: friend_offers::KeptOffers,
     /// Residents' inventory offers, as cards in their conversations.
     pub inventory_offers: inventory_offers::InventoryOffers,
     /// Scripts' link offers in the notification centre, whose owner's name
@@ -1571,6 +1573,7 @@ impl World {
             group_money: Default::default(),
             notifications: notifications::Notifications::default(),
             teleport_invites: teleport_invites::TeleportInvites::default(),
+            friend_offers: Default::default(),
             inventory_offers: inventory_offers::InventoryOffers::default(),
             link_offers: Vec::new(),
             payments: payments::Payments::default(),
@@ -6151,7 +6154,7 @@ impl World {
         if self.im_blocked(&im) {
             return;
         }
-        if self.anti_spam_im(&im) {
+        if !self.restoring_friend_offer() && self.anti_spam_im(&im) {
             return;
         }
         // processNewMessage: every dialog, before it is handled. The body as
@@ -6504,6 +6507,8 @@ impl World {
                 if !im.offline {
                     self.note_given(im.from_agent_id, true);
                 }
+                // their offer to us still waiting asks nothing any more
+                self.friend_offers_settled(im.from_agent_id);
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {
@@ -7014,11 +7019,17 @@ impl World {
             self.calling_card_declined(*from);
         }
         // friendship_offer_callback: formFriendship on accept
+        let mut befriended = None;
         if matches!(r, notifications::Response::Accept)
             && let Some(notifications::Data::Friend { from, .. }) =
                 self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
         {
+            // an older offer accepted answers the resident's newest
+            if let Some(newest) = self.newest_friend_offer(from).filter(|v| v.notification != id).map(|v| v.id) {
+                return (self.answer_friendship_card(newest, true), None);
+            }
             self.befriend(from);
+            befriended = Some(from);
         }
         let inv = &self.inventory;
         let folder_of = |t: i32| {
@@ -7071,6 +7082,9 @@ impl World {
             calling,
         );
         self.friendship_answered(id, accept);
+        if let Some(from) = befriended {
+            self.friend_offers_settled(from);
+        }
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
         if let Some((asset_type, object)) = discard {
@@ -7335,6 +7349,7 @@ impl World {
     /// notification list since.
     pub fn record_notification_history(&mut self) {
         self.notification_history.poll();
+        self.bring_back_friend_offers();
         self.close_orphan_inventory_offers();
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
