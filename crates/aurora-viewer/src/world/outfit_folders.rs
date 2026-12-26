@@ -52,6 +52,8 @@ pub const MAX_LEVELS: usize = 24;
 
 /// LLFolderType::FT_NONE, the type of a plain folder.
 const FT_NONE: i32 = -1;
+/// LLFolderType::FT_TRASH.
+const FT_TRASH: i32 = 14;
 
 /// A row of the outfit tree: a group or an outfit, `depth` groups below My
 /// Outfits (0 for what My Outfits holds itself).
@@ -68,18 +70,52 @@ pub fn my_outfits(inv: &Inventory) -> Option<Uuid> {
     system_folder(inv, FT_MY_OUTFITS)
 }
 
-/// An outfit folder of our own, wherever it is.
+/// An outfit of our own for a container of My Outfits that holds it: an
+/// outfit folder, or an old-style outfit (`old_style`). The callers check
+/// that the parent is My Outfits or one of its groups.
 fn outfit(inv: &Inventory, id: Uuid) -> bool {
-    inv.folders.get(&id).is_some_and(|f| f.info.type_default == FT_OUTFIT && !f.library)
+    inv.folders.get(&id).is_some_and(|f| f.info.type_default == FT_OUTFIT && !f.library) || old_style(inv, id)
 }
 
-/// A plain folder of our own that is not an old-style outfit:
-/// isOutfitFolder takes a plain folder with more than three items and no
-/// subfolder for an outfit made before outfit folders had their own type.
-fn plain_group(inv: &Inventory, id: Uuid) -> bool {
+/// A plain folder of our own with more than three items and no subfolder:
+/// LLOutfitListBase::isOutfitFolder (indra/newview/lloutfitslist.cpp, the
+/// same in the Second Life viewer, Firestorm and Alchemy) takes it, inside My
+/// Outfits, for an outfit made before outfit folders had their own type,
+/// and lists it with the others. Aurora left it out of the outfits and the
+/// groups alike, so such an outfit vanished once its items loaded (#6367).
+fn old_style(inv: &Inventory, id: Uuid) -> bool {
     inv.folders
         .get(&id)
-        .is_some_and(|f| f.info.type_default == FT_NONE && !f.library && !(f.children.is_empty() && f.items.len() > 3))
+        .is_some_and(|f| f.info.type_default == FT_NONE && !f.library && f.children.is_empty() && f.items.len() > 3)
+}
+
+/// An old-style outfit (`old_style`) that My Outfits lists, at its top or
+/// in a group. It is worn, renamed, pictured, favorited and deleted like
+/// an outfit folder; only overwriting it with the current look stays with
+/// outfit folders, whose links it replaces (its items are the originals).
+pub fn old_style_outfit(inv: &Inventory, id: Uuid) -> bool {
+    old_style(inv, id) && in_my_outfits(inv, id)
+}
+
+/// Our own outfit, which its picture, favorite and name may change
+/// (LLOutfitContextMenu's "folder" rules, `gallery::MenuRules::folder`): an
+/// outfit folder, or an old-style outfit My Outfits lists.
+pub fn own_outfit(inv: &Inventory, id: Uuid) -> bool {
+    inv.folders.get(&id).is_some_and(|f| f.info.type_default == FT_OUTFIT && !f.library) || old_style_outfit(inv, id)
+}
+
+/// Our own outfit still, out of the Trash: a photo taken for it, encoded or
+/// waiting for its turn meanwhile, is saved there (or paid for, the HD
+/// picture) only then. An old-style outfit left with three items or moved
+/// out of My Outfits is a plain folder like any other.
+pub fn takes_picture(inv: &Inventory, id: Uuid) -> bool {
+    let trash = system_folder(inv, FT_TRASH);
+    own_outfit(inv, id) && !actions::ancestors(inv, id).any(|a| Some(a) == trash)
+}
+
+/// A plain folder of our own that is not an old-style outfit (`old_style`).
+fn plain_group(inv: &Inventory, id: Uuid) -> bool {
+    inv.folders.get(&id).is_some_and(|f| f.info.type_default == FT_NONE && !f.library) && !old_style(inv, id)
 }
 
 /// How many groups lead from My Outfits to `id`, `id` included: 0 for My
@@ -452,7 +488,9 @@ pub fn moves_as_outfit(inv: &Inventory, id: Uuid) -> bool {
 /// (`contents_folders`), and refusing would strand such an outfit where it
 /// is.
 pub fn movable(inv: &Inventory, id: Uuid) -> bool {
-    in_my_outfits(inv, id) || (is_group(inv, id) && group_fits(inv, id)) || moves_as_outfit(inv, id)
+    // an old-style outfit moves by Firestorm's rule (`moves_as_outfit`),
+    // not by the outfit folders' difference above
+    (in_my_outfits(inv, id) && !old_style(inv, id)) || (is_group(inv, id) && group_fits(inv, id)) || moves_as_outfit(inv, id)
 }
 
 /// Where a `movable` outfit or group may go: My Outfits or one of its
@@ -703,6 +741,61 @@ pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
     inv.generation = inv.generation.wrapping_add(1);
 }
 
+/// The old-style outfit of `AURORA_DEMO_APPEARANCE=old-style`.
+pub const DEMO_OLD_STYLE: Uuid = Uuid::from_u128(0x6367_0000);
+
+/// Offline fixture for `AURORA_DEMO_APPEARANCE=old-style` (#6367): "Old
+/// style look", a plain folder of My Outfits holding copies of five demo
+/// clothes and no subfolder, as outfits were saved before they had their
+/// own folder type. The Second Life viewer lists it with the outfits.
+pub fn seed_demo_old_style(inv: &mut Inventory, agent: Uuid) {
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
+    let Some(my) = my_outfits(inv) else {
+        return;
+    };
+    inv.folders.insert(
+        DEMO_OLD_STYLE,
+        Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: DEMO_OLD_STYLE,
+                parent: my,
+                name: "Old style look".into(),
+                type_default: FT_NONE,
+                version: 1,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        },
+    );
+    if let Some(f) = inv.folders.get_mut(&my)
+        && !f.children.contains(&DEMO_OLD_STYLE)
+    {
+        f.children.push(DEMO_OLD_STYLE);
+    }
+    let items = (710..717u128)
+        .filter_map(|n| inv.items.get(&Uuid::from_u128(n)).cloned())
+        .take(5)
+        .enumerate()
+        .map(|(at, mut it)| {
+            it.id = Uuid::from_u128(0x6367_0001 + at as u128);
+            it.parent = DEMO_OLD_STYLE;
+            it
+        })
+        .collect();
+    inv.apply(vec![aurora_net::inventory::FolderContents {
+        folder_id: DEMO_OLD_STYLE,
+        owner_id: agent,
+        version: 2,
+        folders: Vec::new(),
+        items,
+    }]);
+}
+
 /// A wardrobe with 320 destination groups for the long Move to folder menu.
 pub fn seed_demo_many(inv: &mut Inventory) {
     let Some(my) = my_outfits(inv) else { return };
@@ -950,13 +1043,105 @@ mod tests {
         // old-style outfit (isOutfitFolder), not a group
         inv.folders.get_mut(&id(743)).expect("spring").items = (900..904).map(Uuid::from_u128).collect();
         assert!(!is_group(&inv, id(743)));
-        assert!(!tree(&inv, "", Sort::default(), Order::List).iter().any(|e| e.id == id(743)));
+        // … that the outfits list (#6367)
+        assert!(tree(&inv, "", Sort::default(), Order::List).contains(&Entry {
+            id: id(743),
+            depth: 0,
+            group: false,
+            outfits: 0,
+        }));
         // the Current Outfit is not under My Outfits
         let cof = super::super::appearance::cof(&inv).expect("current outfit");
         assert!(!container(&inv, cof));
         // a Library outfit is not ours
         inv.folders.get_mut(&id(746)).expect("beach day").library = true;
         assert!(!in_my_outfits(&inv, id(746)));
+    }
+
+    /// LLOutfitListBase::isOutfitFolder: a plain folder of My Outfits with
+    /// more than three items and no subfolder is listed as an outfit, at the
+    /// top or in a group; with three items, or a subfolder, it stays a group;
+    /// outside My Outfits or in the Library it is not ours to list (#6367).
+    #[test]
+    fn old_style_outfits_are_listed_with_the_outfits() {
+        let mut inv = demo();
+        seed_demo_old_style(&mut inv, id(1));
+        let listed = |inv: &Inventory, outfit: Uuid| {
+            tree(inv, "", Sort::default(), Order::Gallery)
+                .iter()
+                .any(|e| e.id == outfit && !e.group)
+        };
+        assert_eq!(inv.folders[&DEMO_OLD_STYLE].items.len(), 5, "the demo's copies");
+        assert!(listed(&inv, DEMO_OLD_STYLE) && old_style_outfit(&inv, DEMO_OLD_STYLE) && in_my_outfits(&inv, DEMO_OLD_STYLE));
+        assert!(!is_group(&inv, DEMO_OLD_STYLE) && !container(&inv, DEMO_OLD_STYLE));
+        assert!(folders(&inv).contains(&DEMO_OLD_STYLE), "kept loaded like the other outfits");
+        // the filter finds it by name
+        assert!(
+            tree(&inv, "old style", Sort::default(), Order::List)
+                .iter()
+                .any(|e| e.id == DEMO_OLD_STYLE)
+        );
+        // in a group, it is one of that group's outfits
+        let my = my_outfits(&inv).expect("My Outfits");
+        inv.folders
+            .get_mut(&my)
+            .expect("My Outfits")
+            .children
+            .retain(|c| *c != DEMO_OLD_STYLE);
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = id(740);
+        inv.folders.get_mut(&id(740)).expect("Club").children.push(DEMO_OLD_STYLE);
+        assert!(listed(&inv, DEMO_OLD_STYLE) && old_style_outfit(&inv, DEMO_OLD_STYLE));
+        let club = tree(&inv, "", Sort::default(), Order::List)
+            .into_iter()
+            .find(|e| e.id == id(740))
+            .expect("Club");
+        assert_eq!(club.outfits, 3);
+        // in the Library, it is not ours
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").library = true;
+        assert!(!listed(&inv, DEMO_OLD_STYLE) && !old_style_outfit(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").library = false;
+        // a subfolder makes it a group of outfits
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").children.push(id(9100));
+        assert!(!old_style_outfit(&inv, DEMO_OLD_STYLE) && is_group(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").children.clear();
+        // three items: a group, as before
+        let kept = inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").items.split_off(3);
+        assert!(!listed(&inv, DEMO_OLD_STYLE) && is_group(&inv, DEMO_OLD_STYLE) && !old_style_outfit(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").items.extend(kept);
+        // outside My Outfits, it is not an outfit of the list
+        let root = inv.root;
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = root;
+        assert!(!old_style_outfit(&inv, DEMO_OLD_STYLE));
+    }
+
+    /// A photo on its way is saved only in what is still an outfit of ours:
+    /// not in an old-style outfit left with three items or moved out of My
+    /// Outfits, nor in any outfit deleted meanwhile.
+    #[test]
+    fn a_photo_on_its_way_is_not_saved_in_what_is_no_outfit_any_more() {
+        let mut inv = demo();
+        seed_demo_old_style(&mut inv, id(1));
+        let trash = system_folder(&inv, FT_TRASH).expect("Trash");
+        let (my, root) = (my_outfits(&inv).expect("My Outfits"), inv.root);
+        let typed = *folders(&inv)
+            .iter()
+            .find(|f| inv.folders[f].info.type_default == FT_OUTFIT)
+            .expect("an outfit folder");
+        assert!(takes_picture(&inv, DEMO_OLD_STYLE) && takes_picture(&inv, typed));
+        // a group of outfits, and a folder that is gone, never do
+        assert!(!takes_picture(&inv, id(740)) && !takes_picture(&inv, id(0xdead)));
+        // an item left it: a plain folder, still writable
+        let kept = inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").items.split_off(3);
+        assert!(actions::mutable(&inv, DEMO_OLD_STYLE) && !takes_picture(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").items.extend(kept);
+        // moved out of My Outfits
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = root;
+        assert!(actions::mutable(&inv, DEMO_OLD_STYLE) && !takes_picture(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = my;
+        assert!(takes_picture(&inv, DEMO_OLD_STYLE));
+        // deleted, still an outfit folder of ours in the Trash
+        inv.folders.get_mut(&typed).expect("outfit").info.parent = trash;
+        assert!(own_outfit(&inv, typed) && !takes_picture(&inv, typed));
     }
 
     #[test]

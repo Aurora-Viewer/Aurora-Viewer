@@ -38,6 +38,9 @@ pub struct GiftLight {
     pub time: f32,
     /// The light's two colours (linear).
     pub colours: [[f32; 3]; 2],
+    /// Something of them is in sight: the wave bends the final picture,
+    /// where the walls in front of them no longer hide anything.
+    pub in_sight: bool,
 }
 
 /// How far before the middle of the chest that is, against how tall they
@@ -68,7 +71,7 @@ pub(crate) struct Band {
 /// The wave in the air that leaves with the light: how long (s) and how far
 /// (m) it goes, its width and how much it bends the view at its strongest
 /// (m, where the resident stands).
-const WAVE_LASTS: f32 = 1.7;
+pub const WAVE_LASTS: f32 = 1.7;
 const WAVE_FAR: f32 = 2.3;
 const WAVE_WIDE: f32 = 0.34;
 const WAVE_BEND: f32 = 0.075;
@@ -105,7 +108,7 @@ impl GiftLight {
         let none = [[0.0; 4]; 2];
         let t = self.time / WAVE_LASTS;
         let clip = view_proj * self.from().extend(1.0);
-        if !(0.0..1.0).contains(&t) || clip.w <= 0.2 {
+        if !self.in_sight || !(0.0..1.0).contains(&t) || clip.w <= 0.2 {
             return none;
         }
         // (heights of the image a metre covers there)
@@ -142,6 +145,7 @@ mod tests {
             toward: Vec3::NEG_Y,
             time,
             colours: [[0.1, 0.8, 0.7], [0.4, 0.2, 1.0]],
+            in_sight: true,
         }
     }
 
@@ -204,5 +208,11 @@ mod tests {
         // (behind the eye: none)
         let away = perspective_infinite_reverse(1.0, 1.0, 0.1) * look_to_mat4(Vec3::ZERO, -Vec3::Y, Vec3::Z);
         assert_eq!(light(0.3).ripple(away, 1.0), [[0.0; 4]; 2]);
+        // behind a wall
+        let hidden = GiftLight {
+            in_sight: false,
+            ..light(0.3)
+        };
+        assert_eq!(hidden.ripple(vp, 16.0 / 9.0), [[0.0; 4]; 2]);
     }
 }
