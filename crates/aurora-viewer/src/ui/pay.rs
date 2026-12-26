@@ -703,6 +703,7 @@ impl PayUi {
             self.give(amount, world, actions);
         }
         if !open || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+            widgets::closed_by_user(ctx, "pay");
             self.payee = None;
         }
     }
@@ -894,7 +895,11 @@ impl PayUi {
         // the terminal of this window only: a hold never passes from the
         // window of an object to the next one
         let window = (d.target.object, d.opened);
+        // nor does an amount waiting for its "Pay": it was asked for the
+        // other object
+        let confirm_id = egui::Id::unique("pay_object_confirm");
         if self.object_window != Some(window) {
+            ctx.data_mut(|data| data.remove::<i32>(confirm_id));
             self.object_window = Some(window);
             self.object_terminal = terminal::Terminal::default();
         }
@@ -902,7 +907,6 @@ impl PayUi {
         let mut open = true;
         let mut close = false;
         let mut result = None;
-        let confirm_id = egui::Id::unique("pay_object_confirm");
         let mut asked: Option<i32> = ctx.data(|data| data.get_temp(confirm_id));
         let available = world.objects.index_of_uuid(&d.target.object).is_some();
         let owner = d.props.as_ref().map(|props| {
@@ -1184,6 +1188,7 @@ impl PayUi {
             }
         });
         if !open || close {
+            widgets::closed_by_user(ctx, "object_payment");
             state.dialog = None;
             state.paid = None;
             self.object_window = None;
@@ -1697,6 +1702,49 @@ mod tests {
                 assert!(state.dialog.is_none(), "classic={classic}, linked={linked}");
             }
         }
+    }
+
+    /// An amount waiting for "Pay" belongs to the window it was asked in: the
+    /// window of the next object starts without a question.
+    #[test]
+    fn a_payment_question_never_passes_to_the_next_object() {
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library);
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        // a prim of the vendor, payable like it
+        let child = world.objects.index_of_uuid(&crate::demo::action_id(974)).unwrap();
+        world.objects.get_mut(child).unwrap().parent_id = 972;
+        let target = |id| {
+            let idx = world.objects.index_of_uuid(&crate::demo::action_id(id)).unwrap();
+            crate::interaction::menu_target(&world, idx, Action::Pay).unwrap()
+        };
+        let (first, second) = (target(972), target(974));
+        assert_ne!(first.object, second.object);
+        let mut state = Interactions::default();
+        let mut frames = widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let mut pay = PayUi::default();
+        let confirm = egui::Id::unique("pay_object_confirm");
+        let asked = |ctx: &egui::Context| ctx.data(|data| data.get_temp::<i32>(confirm));
+        state.open(first);
+        let mut draw = |frames: &mut widgets::elide_tests::Frames, state: &mut Interactions| {
+            for _ in 0..3 {
+                frames.run(Vec::new(), |ui: &mut egui::Ui| {
+                    assert!(pay.show_object(ui.ctx(), &p, state, &world, rules(false)).is_none());
+                });
+            }
+        };
+        draw(&mut frames, &mut state);
+        frames.ctx.data_mut(|data| data.insert_temp(confirm, 500));
+        draw(&mut frames, &mut state);
+        assert_eq!(asked(&frames.ctx), Some(500), "the question waits in its own window");
+        state.open(second);
+        draw(&mut frames, &mut state);
+        assert_eq!(asked(&frames.ctx), None);
     }
 
     /// Issue #1869: a vendor hiding the free amount (llSetPayPrice(PAY_HIDE,

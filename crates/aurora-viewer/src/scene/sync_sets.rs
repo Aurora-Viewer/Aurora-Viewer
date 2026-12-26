@@ -554,8 +554,8 @@ pub struct SyncSets {
     /// Objects moving by themselves (validated each frame, removed lazily).
     pub own_moving: IndexSet,
     pub dirty: IndexSet,
-    /// Camera focus can change the wanted LOD without any object update.
-    pub focus_checks: Vec<usize>,
+    /// A change in projected size or focus can change the LOD of a worn mesh.
+    pub outfit_checks: Vec<usize>,
     pub pending: IndexSet,
     /// Pending objects waiting for a geometry being built or downloaded,
     /// out of the pending round (never in `pending` at the same time).
@@ -604,7 +604,7 @@ impl SyncSets {
     pub fn forget(&mut self, idx: usize) {
         self.own_moving.remove(idx);
         self.dirty.remove(idx);
-        self.focus_checks.retain(|&i| i != idx);
+        self.outfit_checks.retain(|&i| i != idx);
         self.pending.remove(idx);
         self.parked.remove(idx);
         if let Some(t) = self.parked_on.get_mut(idx) {
@@ -810,7 +810,7 @@ impl SyncSets {
         self.pending_next = i;
         list.sources.pending = list.items.len() - before_pending;
         let before_lod = list.items.len();
-        while let Some(idx) = self.focus_checks.pop() {
+        while let Some(idx) = self.outfit_checks.pop() {
             self.push_check(objects, agent, idx, &mut list, state);
         }
         match checks {

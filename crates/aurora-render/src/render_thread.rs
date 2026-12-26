@@ -391,6 +391,7 @@ impl Host {
         // cache, whose device has the same id (#5387)
         let cache = slot.lock().as_ref().map(|(backend, _)| backend.pipeline_cache());
         let spawned = render_thread().spawn(move || {
+            enter_render_thread();
             let _cache = cache.as_ref().map(crate::pipeline_cache::enter);
             let _setup = crate::setup_work::enter(worker.setup());
             let (backend, keep) = for_thread.lock().take()?;
@@ -459,6 +460,23 @@ pub(crate) fn ever_left_behind() -> bool {
 /// and growing: Rust's default 2 MB overflowed (#5946). This much leaves the
 /// renderer room to grow; only the pages the thread touches are used.
 const RENDER_STACK: usize = 16 << 20;
+
+thread_local! {
+    // no destructor and nothing to set up: readable inside the allocator
+    static RENDERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called as a thread that draws or presents the window's frames starts.
+pub(crate) fn enter_render_thread() {
+    RENDERS.set(true);
+}
+
+/// Whether the calling thread draws or presents the window's frames: the
+/// viewer's allocator waits less there for memory the system refused
+/// (allocator/refused.rs).
+pub fn on_render_thread() -> bool {
+    RENDERS.get()
+}
 
 fn render_thread() -> std::thread::Builder {
     std::thread::Builder::new().name("aurora-render".into()).stack_size(RENDER_STACK)

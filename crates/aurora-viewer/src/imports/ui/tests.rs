@@ -862,3 +862,34 @@ fn the_enlarged_preview_keeps_its_size() {
         },
     );
 }
+
+/// The palette button closing the preview's colours forgets that they were
+/// outside; opening them does not.
+#[test]
+fn the_preview_colours_closed_by_their_button_open_inside_the_next_time() {
+    let mut frames = widgets::elide_tests::Frames::new();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&frames.ctx, 1.0);
+    let p = theme.palette();
+    let ctx = frames.ctx.clone();
+    let entry = Uuid::from_u128(6985);
+    let mut prefs = Preferences::default();
+    let id = egui::Id::unique("import_preview_colors");
+    crate::outside::want(&ctx, id, true);
+    let mut draw = |ui: &mut egui::Ui| preview_colors_button(ui, &p, entry, &mut prefs);
+    for _ in 0..3 {
+        frames.run(Vec::new(), &mut draw);
+    }
+    let button = ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("import_preview_palette", entry))))
+        .expect("the palette button")
+        .center();
+    let open = || ctx.data(|data| data.get_temp::<bool>(egui::Id::unique(("import_preview_colors_open", entry))));
+    frames.click(button, &mut draw);
+    frames.run(Vec::new(), &mut draw);
+    assert_eq!(open(), Some(true));
+    assert!(crate::outside::wanted(&ctx, id));
+    frames.click(button, &mut draw);
+    assert_eq!(open(), Some(false));
+    assert!(!crate::outside::wanted(&ctx, id));
+}

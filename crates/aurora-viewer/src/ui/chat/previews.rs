@@ -269,8 +269,6 @@ impl Playing {
 pub struct WebEnv {
     pub paths: Option<aurora_media::PluginPaths>,
     pub browser: aurora_media::BrowserSettings,
-    /// Master × media channel volume (0 when muted), as for the media on
-    /// faces.
     pub volume: f32,
 }
 

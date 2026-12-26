@@ -6,10 +6,11 @@
 //! their queues, GPU uploads, disk caches), `object flow` (arrivals,
 //! outstanding work and visibility), `avatar summary` (how the
 //! avatars are drawn, what they wear and play), `memory summary` (the
-//! process and the GPU by kind). The `cpu summary` line comes from its own
-//! thread (sys_probe.rs). Off without the variable: the counting points read
-//! one flag (`aurora_net::probe::enabled`) and stop there. docs/TESTING.md
-//! #profiling lists the fields.
+//! process and the GPU by kind), and `memory largest` (the largest things
+//! that the renderer keeps on the GPU, by their label). The `cpu summary` line
+//! comes from its own thread (sys_probe.rs). Off without the variable: the
+//! counting points read one flag (`aurora_net::probe::enabled`) and stop there.
+//! docs/TESTING.md #profiling lists the fields.
 
 use crate::scene::{AvatarCounts, AvatarSample};
 use crate::sys_probe::ProcessMemory;
@@ -39,7 +40,7 @@ struct AssetProbes {
     /// The header and skin of downloaded or cached mesh bytes.
     mesh_parse: Hist,
     mesh_cache: [AtomicU64; 2],
-    /// Generated faces (P16 and reference), input corners and worker time
+    /// Generated faces (indexed and unsplit/skipped), input corners and worker time
     /// in nanoseconds. Cached replays bypass tangent generation entirely.
     tangents: Mutex<[u64; 4]>,
     /// Vertices in fours, scalar vertices, worker nanoseconds and vertices
@@ -110,12 +111,12 @@ pub(crate) fn mesh_ordered(start: Option<Instant>, p22: bool, triangles: usize) 
     }
 }
 
-/// Include the cost of a failed fast path in the reference work.
-pub(crate) fn tangents_generated(start: Option<Instant>, p16: bool, corners: usize) {
+/// Record one calculation per face, including the 16-bit unsplit case.
+pub(crate) fn tangents_generated(start: Option<Instant>, indexed: bool, corners: usize) {
     if let Some(start) = start {
         let ns = start.elapsed().as_nanos() as u64;
         let mut totals = ASSETS.tangents.lock();
-        totals[usize::from(!p16)] += 1;
+        totals[usize::from(!indexed)] += 1;
         totals[2] += corners as u64;
         totals[3] += ns;
     }
@@ -183,6 +184,9 @@ pub struct PeriodSample {
     pub missing_roots: Option<usize>,
     pub sync_wait: usize,
     pub visible: usize,
+    /// The mesh files in memory, and those of them that nothing uses, as
+    /// they were last counted.
+    pub mesh_files: Option<crate::scene::meshes::HeldBytes>,
     pub gpu: GpuMemory,
     pub process: Option<ProcessMemory>,
     /// Texture disk cache since the start: JPEG 2000 reads found, missed,
@@ -511,9 +515,9 @@ impl DeepProfile {
             crate::scene::jobs::mesh_order_name(),
             ns as f64 / 1e6
         );
-        let [fast, reference, corners, ns] = p.tangents;
+        let [indexed, other, corners, ns] = p.tangents;
         log::info!(
-            "tangent generation: mode={} p16={fast} reference={reference} corners={corners} worker_ms={:.3}",
+            "tangent generation: mode={} indexed={indexed} unsplit_or_skipped={other} corners={corners} worker_ms={:.3}",
             crate::scene::tangents::generator_name(),
             ns as f64 / 1e6
         );
@@ -660,6 +664,16 @@ fn memory_line(s: &PeriodSample, before: &Before, secs: f32) -> String {
             p.page_faults.wrapping_sub(before.page_faults) as f32 / secs.max(1e-3)
         ),
         None => "process -".to_string(),
+    };
+    let _ = match s.mesh_files {
+        Some(held) => write!(
+            out,
+            " | mesh_files={} mesh_files_mb={:.0} unused_mb={:.0}",
+            held.meshes,
+            mb(held.bytes as u64),
+            mb(held.unused as u64)
+        ),
+        None => write!(out, " | mesh_files=-"),
     };
     let g = &s.gpu;
     match g.video {
@@ -840,12 +854,18 @@ mod tests {
                 private: 2560 << 20,
                 page_faults: 5000,
             }),
+            mesh_files: Some(crate::scene::meshes::HeldBytes {
+                meshes: 4000,
+                bytes: 600 << 20,
+                unused: 200 << 20,
+            }),
             gpu: GpuMemory {
                 video: Some(aurora_render::vram::VideoMemory {
                     budget: 7000 << 20,
                     usage: 4000 << 20,
                     allocated: 3500 << 20,
                     shared_budget: 0,
+                    passing: 0,
                 }),
                 textures: 1200,
                 texture_bytes: 1500 << 20,
@@ -864,12 +884,13 @@ mod tests {
         };
         assert_eq!(
             memory_line(&sample, &before, 10.0),
-            "process working_set=2048 peak=3072 private=2560 page_faults/s=400 | gpu budget=7000 usage=4000 allocated=3500 other=1000 \
+            "process working_set=2048 peak=3072 private=2560 page_faults/s=400 \
+             | mesh_files=4000 mesh_files_mb=600 unused_mb=200 | gpu budget=7000 usage=4000 allocated=3500 other=1000 \
              | textures=1200 texture_mb=1500 pages=40 pages_mb=2000 texture_target_mb=2500 pressure=1 | geometry_mb=500 geometry_used_mb=300"
         );
         assert_eq!(
             memory_line(&PeriodSample::default(), &Before::default(), 10.0),
-            "process - | gpu budget=- | textures=0 texture_mb=0 pages=0 pages_mb=0 texture_target_mb=0 pressure=0 | geometry_mb=0 geometry_used_mb=0"
+            "process - | mesh_files=- | gpu budget=- | textures=0 texture_mb=0 pages=0 pages_mb=0 texture_target_mb=0 pressure=0 | geometry_mb=0 geometry_used_mb=0"
         );
     }
 }

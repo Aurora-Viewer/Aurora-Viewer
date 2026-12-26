@@ -42,17 +42,20 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Farther than this from the agent's region, nothing of a region can be
-/// drawn: the camera may stand as far from the avatar as the draw distance
-/// (`Camera::calc_camera_target`), and it draws that far again,
-/// so the reach is twice the largest draw distance.
+/// drawn. A following camera stays within the draw distance of the avatar
+/// when constraints are on (`Camera::calc_camera_target`), and the view
+/// draws that far again, so the reach is twice the largest draw distance.
+/// A camera aimed at its own focus may stand farther on purpose (unlike
+/// the Second Life viewer and Firestorm); parking still keys off the
+/// agent's region, not that freer camera.
 pub const OUT_OF_REACH: f64 = 2.0 * crate::settings::DRAW_DISTANCE_MAX as f64;
 
-/// The reach for a draw distance: twice it (the camera's offset and the
-/// view), rounded up to 64 m so that a slider drag does not park and unpark
-/// at every pixel, and never beyond [`OUT_OF_REACH`]. Regions left behind
-/// while driving or flying are parked at that distance, not at 2048 m: the
-/// store holds every object of the regions in between otherwise (issues
-/// #4846 and #4712).
+/// The reach for a draw distance: twice it (a following camera's offset
+/// and the view), rounded up to 64 m so that a slider drag does not park
+/// and unpark at every pixel, and never beyond [`OUT_OF_REACH`]. Regions
+/// left behind while driving or flying are parked at that distance, not at
+/// 2048 m: the store holds every object of the regions in between
+/// otherwise (issues #4846 and #4712).
 pub fn reach_for(draw_distance: f32) -> f64 {
     let d = f64::from(draw_distance.clamp(crate::settings::DRAW_DISTANCE_MIN, crate::settings::DRAW_DISTANCE_MAX));
     ((2.0 * d / 64.0).ceil() * 64.0).min(OUT_OF_REACH)

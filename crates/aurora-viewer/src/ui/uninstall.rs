@@ -144,6 +144,9 @@ fn result(ctx: &egui::Context, p: &Palette, st: &mut UninstallUi, actions: &mut 
             });
         });
     });
+    if close {
+        widgets::closed_by_user(ctx, WINDOW);
+    }
     // closed while it runs: the app opens it again with the result
     st.open = open && !close;
 }

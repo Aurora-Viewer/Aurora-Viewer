@@ -7,6 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aurora-mesh = { path = "../aurora-mesh" }
 base64 = "0.23.1"
 flate2 = "1.1.10"
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
@@ -21,7 +22,7 @@ uuid = "1.27.0"
 vorbis_rs = "0.5.6"
 meshopt = "0.7.0"
 parry3d = "0.31.1"
-# AES-256-GCM and HKDF of the sealed cache files (sealed.rs); already in
+# AES-256-GCM, ChaCha20-Poly1305 and HKDF of the sealed cache files (sealed.rs); already in
 # the tree through the voice stack (webrtc), ISC / MIT / Apache-2.0
 ring = "0.17.14"
 aurora-llsd = { path = "../aurora-llsd" }

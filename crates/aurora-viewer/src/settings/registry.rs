@@ -250,25 +250,38 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
+    let hold = next.test_hold.take();
+    let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
+    // the user's own even when a test variable had set this very value
+    if let (Some(hold), Some(entered)) = (&hold, entered) {
+        hold.chosen(key, &entered, settings);
+    }
+    settings.test_hold = hold;
     Ok(())
 }
 
 impl Settings {
     /// What the file does not hold and a change of one setting must not lose.
-    fn keep_session(&mut self, current: &Settings) {
+    pub(super) fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
         self.autoresponse_account = current.autoresponse_account.clone();
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
+        // (without it, the photo's lens would become the user's)
+        self.photo_fov_before = current.photo_fov_before;
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)
         self.autotune_hold = current.autotune_hold;
+        // (nor the test variables')
+        self.test_hold = current.test_hold.clone();
         self.newer_file = current.newer_file.clone();
         self.new_profile = current.new_profile;
+        // (a file that could not be read is still never written over)
+        self.save_blocked = current.save_blocked;
         self.camera_limits_restored = current.camera_limits_restored;
         self.mfa_hash = current.mfa_hash.clone();
         self.mfa_hash_for = current.mfa_hash_for.clone();
@@ -523,6 +536,21 @@ mod tests {
         assert_eq!((s.draw_distance, s.max_avatars), (64.0, 6), "still tuned");
         let saved = s.to_saved();
         assert_eq!((saved.draw_distance, saved.max_avatars), (256.0, 16), "the file keeps the user's");
+    }
+
+    /// Without the user's view angle, the photo's lens would become theirs
+    /// once the photo mode closes, and be saved.
+    #[test]
+    fn the_view_angle_the_photo_mode_holds_survives_a_change() {
+        let mut s = Settings {
+            photo_fov_before: Some(1.0),
+            ..Settings::default()
+        };
+        s.camera.fov = 0.6;
+        set(&mut s, "show_huds", json!(false)).expect("set");
+        assert_eq!(s.photo_fov_before, Some(1.0));
+        assert_eq!(s.camera.fov, 0.6, "still the photo's");
+        assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
     }
 
     #[test]

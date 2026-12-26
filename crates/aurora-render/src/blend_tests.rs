@@ -236,7 +236,7 @@ fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rule
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
         .expect("production cutoff");
     let mut fragments = String::new();
-    for name in ["pick_clip", "fs_pick", "fs_pick_visible"] {
+    for name in ["pick_depth", "pick_clip", "fs_pick", "fs_pick_visible"] {
         let start = object.find(&format!("fn {name}(")).expect("production fragment");
         let end = start + object[start..].find("\n}").expect("fragment end") + 2;
         fragments.push_str(&object[start..end].replace("@location(0) ", ""));
@@ -260,13 +260,13 @@ override WORLD_LEFT_PICK:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct PickOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
-    @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>}};
+    @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>,@location(4) surface:vec2<f32>}};
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(t)/255.0);}}
 {fragments}
 @vertex fn vs(@builtin(vertex_index) v:u32,@builtin(instance_index) r:u32)->PickOut {{
     let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0))[v];
-    return PickOut(vec4<f32>(p,0.5,1.0),vec2<f32>(0.5),vec2<f32>(0.5),r,vec3<f32>(0.0));
+    return PickOut(vec4<f32>(p,0.5,1.0),vec2<f32>(0.5),vec2<f32>(0.5),r,vec3<f32>(0.0),vec2<f32>(0.5,2.0));
 }}
 @fragment fn interaction(v:PickOut)->@location(0) vec4<u32> {{frame.soft.w=select(0.0,1.0,WORLD_LEFT_PICK);return fs_pick(v);}}
 @fragment fn visible(v:PickOut)->@location(0) vec4<u32> {{frame.soft.w=select(0.0,1.0,WORLD_LEFT_PICK);return fs_pick_visible(v);}}
@@ -438,6 +438,11 @@ fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(
                 actual, expected,
                 "left={left}, visible={visible}, kind={kind}, tint={tint}, alpha={alpha}"
             );
+            if expected != 0 {
+                // where the surface is, not the depth it was tested at (0.5)
+                let depth = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().expect("depth"));
+                assert_eq!(f32::from_bits(depth), 0.25);
+            }
         }
     }
 }
@@ -739,6 +744,65 @@ fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1
     let Some(values) = evaluate(&source, &inputs) else { return };
     for ((case, expected), value) in cases.iter().zip(&values) {
         assert_eq!(value, expected, "{case:?}");
+    }
+}
+
+/// In the shadow maps a rigged mesh (hair, clothes) casts by its texture, as
+/// an unrigged one: the nearly clear parts of a hair's cards cast nothing,
+/// where they drew their whole shape on the face (AV-2880). The system
+/// avatar's own parts alone keep the avatar's rule.
+#[test]
+fn rigged_meshes_cast_by_their_texture_in_the_shadow_maps_gpu() {
+    use crate::types::flags::{OBJECT_MASK_PICK, PBR, SKINNED};
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    // the four faces, with the bits the scene gives each of them
+    let faces = [
+        ("unrigged", 0, OBJECT_MASK_PICK),
+        ("rigged", SKINNED, OBJECT_MASK_PICK),
+        ("rigged glTF", SKINNED | PBR, OBJECT_MASK_PICK),
+        ("system avatar", SKINNED, 0),
+    ];
+    let words: Vec<String> = faces.iter().map(|(_, x, w)| format!("vec4<u32>({x}u,0u,0u,{w}u)")).collect();
+    let flags: String = ["FLAG_PBR", "FLAG_SKINNED", "FLAG_OBJECT_MASK_PICK"]
+        .iter()
+        .map(|name| {
+            let line = common.lines().find(|line| line.starts_with(&format!("const {name}:")));
+            format!("{}\n", line.expect("a flag of common.wgsl"))
+        })
+        .collect();
+    // 0 no shadow, 1 one texel in two, 2 a whole one
+    let source = flags
+        + &shader_function(&object, "blend_casts", &[])
+        + &format!(
+            "fn rule(v:vec4<f32>)->f32 {{
+    var faces=array<vec4<u32>,4>({});
+    let f=faces[u32(v.x)];
+    return select(0.0,1.0,blend_casts(f,v.y,v.y*v.z,false))+select(0.0,1.0,blend_casts(f,v.y,v.y*v.z,true));
+}}",
+            words.join(",")
+        );
+    // (the texture's opacity, the face's, and what each face casts there)
+    let cases = [
+        ([0.04, 1.0], [0.0, 0.0, 0.0, 0.0]),
+        ([0.1, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        ([0.59, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        ([0.61, 1.0], [1.0, 1.0, 1.0, 2.0]),
+        ([0.87, 1.0], [1.0, 1.0, 1.0, 2.0]),
+        ([0.89, 1.0], [2.0, 2.0, 2.0, 2.0]),
+        // a dense texture on a face made see-through
+        ([1.0, 0.5], [1.0, 1.0, 1.0, 1.0]),
+        ([1.0, 0.04], [0.0, 0.0, 0.0, 0.0]),
+    ];
+    let inputs: Vec<[f32; 4]> = cases
+        .iter()
+        .flat_map(|([texture, own], _)| (0..faces.len()).map(move |face| [face as f32, *texture, *own, 0.0]))
+        .collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for ((case, expected), values) in cases.iter().zip(values.chunks(faces.len())) {
+        for (((name, ..), expected), value) in faces.iter().zip(expected).zip(values) {
+            assert_eq!(value, expected, "{name}, texture and face opacity {case:?}");
+        }
     }
 }
 

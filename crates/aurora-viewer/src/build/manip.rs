@@ -5,11 +5,13 @@
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
-//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
+//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llworld.cpp, newview/llworld.h, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (FS:KC, pivot point controls) and Kitty
-//     Barnett (RLVa:KB, duplicate check)
+//     with changes by Kadah Coba (FS:KC, pivot point controls), Kitty
+//     Barnett (RLVa:KB, duplicate check) and Armin Weatherwax (AW, OpenSim
+//     limits)
 //   [Alchemy] newview/llselectmgr.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -1961,14 +1963,10 @@ fn drag_update(
     }
 }
 
-/// Highest place an object may be dragged to (LLWorld::getRegionMaxHeight,
-/// MAX_OBJECT_Z).
-const MAX_OBJECT_Z: f32 = 4096.0;
-
 /// The bounds of a world move, from LLManipTranslate::handleHover
 /// (indra/newview/llmaniptranslate.cpp, originally LGPL 2.1): an object's
 /// centre goes no deeper than half its diagonal under the ground
-/// (LLWorld::getMinAllowedZ), no higher than [`MAX_OBJECT_Z`], and a root is
+/// (LLWorld::getMinAllowedZ), no higher than `World::max_object_height`, and a root is
 /// kept in the regions we see (LLWorld::clipToVisibleRegions), so a drag past
 /// the last region stops at its edge instead of sending the object off-world
 /// (#4877). The clip starts from where the object is drawn now, as the Legacy
@@ -1984,7 +1982,7 @@ fn clamp_world_moves(world: &World, movers: &[Mover], mut targets: Vec<(Vec3, Qu
         if let Some(ground) = world.ground_height(to) {
             to.z = to.z.max(ground - 0.5 * m.scale.length());
         }
-        to.z = to.z.min(MAX_OBJECT_Z);
+        to.z = to.z.min(world.max_object_height());
         if m.root && m.parent.is_none() {
             let from = world.objects.get(m.idx).map_or(m.pos, |o| m.region_off + o.position);
             to = world.clip_to_visible_regions(from, to);
@@ -3140,7 +3138,7 @@ mod tests {
 
     #[test]
     fn world_moves_stop_at_the_visible_regions_edge_and_the_height_limits() {
-        let world = hud_world();
+        let mut world = hud_world();
         let now = Instant::now();
         let movers = world
             .objects
@@ -3153,21 +3151,26 @@ mod tests {
             .find_map(|(_, o)| Some(save_movers(&world, &[o.key], false, EditMode::Move, now)).filter(|m| !m.is_empty()))
             .expect("a movable demo object");
         let m = &movers[0];
-        let at = |to: Vec3| clamp_world_moves(&world, &movers, vec![(to, m.rot, m.scale)])[0].0;
+        let clamped = |world: &World, to: Vec3| clamp_world_moves(world, &movers, vec![(to, m.rot, m.scale)])[0].0;
+        let at = |to: Vec3| clamped(&world, to);
         let size = world.objects.get(m.idx).and_then(|o| world.region_offset(o.key.region)).unwrap();
         let region = world.regions.values().next().unwrap();
         let edge = size.x + region.heightmap.size_x as f32;
         // Past the last region: held at its edge, like clipToVisibleRegions.
         let held = at(Vec3::new(edge + 40.0, m.pos.y, m.pos.z));
         assert!(held.x < edge && held.x > m.pos.x, "{held}");
-        // Too high: MAX_OBJECT_Z; underground: half the diagonal below the ground.
-        assert_eq!(at(Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, MAX_OBJECT_Z);
+        // Too high: Second Life's limit; underground: half the diagonal below the ground.
+        assert_eq!(at(Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, 4096.0);
         let ground = world.ground_height(m.pos).unwrap();
         let deep = at(Vec3::new(m.pos.x, m.pos.y, ground - 100.0));
         assert!((deep.z - (ground - 0.5 * m.scale.length())).abs() < 1e-4, "{deep}");
         // Inside the region, the move is left as it is.
         let inside = m.pos + Vec3::new(0.5, 0.5, 1.0);
         assert!(at(inside).abs_diff_eq(inside, 1e-5));
+        // An OpenSim grid: up to 10,000 m (#6079).
+        world.home_grid = Some("example.invalid:8002".into());
+        assert_eq!(clamped(&world, Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, 9000.0);
+        assert_eq!(clamped(&world, Vec3::new(m.pos.x, m.pos.y, 12_000.0)).z, 10_000.0);
     }
 
     fn hud_world() -> World {

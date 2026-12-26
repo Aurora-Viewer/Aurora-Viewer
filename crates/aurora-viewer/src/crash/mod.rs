@@ -19,9 +19,12 @@
 pub mod github;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", test))]
+mod mac_start;
 mod native;
 mod open_files;
 mod os_events;
+pub mod photo;
 pub mod privacy;
 // Bug report form (disabled, see main.rs):
 // mod report;
@@ -30,11 +33,12 @@ mod summary;
 mod threads;
 mod watchdog;
 mod window;
+mod windows_end;
 
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]
-pub(crate) use watchdog::{OPTION_WORDS, WINDOW_STATES};
+pub(crate) use watchdog::{HUNG_AFTER, OPTION_WORDS, WINDOW_STATES};
 pub use watchdog::{State, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
@@ -42,8 +46,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
-use std::time::{Duration, Instant};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -261,6 +265,10 @@ fn start_inner() -> anyhow::Result<()> {
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
+    if record.demo && crate::cli::get().title.as_deref().is_some_and(automation_title) {
+        // best effort: without it a forced kill is reported like any other
+        let _ = std::fs::write(dir.join(AUTOMATION), []);
+    }
     let panic_file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panic.txt"))?;
     native::install(&dir)?;
     watchdog::start(&dir);
@@ -348,11 +356,24 @@ pub fn panic(info: &std::panic::PanicHookInfo<'_>, trace: &std::backtrace::Backt
     }
 }
 
-/// An allocation the allocator could not give (allocator.rs): recorded
-/// with its stack before the standard library aborts. Allocates nothing.
+/// An allocation the allocator could not give, even after `waited_ms`
+/// (allocator/refused.rs): recorded with its stack before the standard
+/// library aborts. Allocates nothing. Threads refused together give up
+/// together: while one writes, another waits for it up to `give_way`, or its
+/// abort would cut that record short. Returns whether it did.
 #[cold]
-pub fn out_of_memory(size: usize) {
-    native::out_of_memory(size);
+pub fn out_of_memory(size: usize, waited_ms: u32, give_way: Duration) -> bool {
+    static WRITING: AtomicBool = AtomicBool::new(false);
+    if !WRITING.swap(true, Ordering::Acquire) {
+        native::out_of_memory(size, waited_ms);
+        WRITING.store(false, Ordering::Release);
+        return false;
+    }
+    let since = std::time::Instant::now();
+    while WRITING.load(Ordering::Acquire) && since.elapsed() < give_way {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !give_way.is_zero()
 }
 
 /// The renderer was dropped and its driver is being unloaded: a fatal
@@ -439,6 +460,7 @@ fn ended_window_refused(dir: &Path) -> bool {
 pub fn gpu_stalled(seconds: u64, setup: Option<&str>, software: bool) {
     CARD_TROUBLED.store(true, Ordering::Relaxed);
     if let Some(session) = SESSION.get() {
+        note_trouble(&session.dir);
         watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup, software));
     }
 }
@@ -467,6 +489,7 @@ pub(crate) const LOSS_CHAIN_S: i64 = 5 * 60;
 pub fn note_state_at_loss(state: &State) {
     if let Some(session) = SESSION.get() {
         write_state_at_loss(&session.dir, state);
+        photo::keep_at_loss(&session.dir, unix_now());
     }
 }
 
@@ -475,7 +498,13 @@ pub fn note_state_at_loss(state: &State) {
 pub fn forget_state_at_loss() {
     if let Some(session) = SESSION.get() {
         let _ = std::fs::remove_file(session.dir.join(STATE_AT_LOSS));
+        photo::keep_at_loss(&session.dir, unix_now());
     }
+}
+
+/// Now, in Unix seconds, as the session's files date things.
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
 fn write_state_at_loss(dir: &Path, state: &State) {
@@ -527,6 +556,8 @@ pub fn gpu_loss_snapshot() {
 /// The public part of the driver's fault report, numbers only
 /// (`Report::encode_public`), read back into the crash report's row.
 pub(crate) const GPU_FAULT: &str = "gpu-fault.txt";
+/// [`GPU_FAULT`] being written, before it is renamed over it.
+const GPU_FAULT_PENDING: &str = "gpu-fault.pending";
 
 /// Its addresses and the driver's texts: kept on the PC, never read into
 /// the crash report.
@@ -544,7 +575,7 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
     // written beside it, then renamed over it (as `save`): a failed write
     // leaves the report written before it whole
     if let Some(session) = SESSION.get() {
-        let pending = session.dir.join("gpu-fault.pending");
+        let pending = session.dir.join(GPU_FAULT_PENDING);
         if std::fs::write(&pending, report.encode_public()).is_ok() {
             let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
         }
@@ -917,6 +948,178 @@ fn ended_by_update(dir: &Path, exit_code: u32, ended: impl FnOnce() -> bool) -> 
     exit_code == 1 && !own_record(dir) && ended()
 }
 
+/// Left in the session of an offline demo started for an automated test (a
+/// title with the [`AUTOMATION_TAG`], docs/TESTING.md): the watcher then reads
+/// the viewer's forced end as the test's own ([`killed_by_test_harness`]).
+const AUTOMATION: &str = "automation";
+
+/// The tag an automated test window carries in its title
+/// (`scripts/automation-window-border.ps1` looks for the same text).
+const AUTOMATION_TAG: &str = "[AUTOMATION - DO NOT TOUCH]";
+
+fn automation_title(title: &str) -> bool {
+    title.contains(AUTOMATION_TAG)
+}
+
+/// A demo viewer of an automated test that the harness ended from outside
+/// (`Stop-Process`, `Process.Kill`: `TerminateProcess` leaves 0xFFFFFFFF, and
+/// `taskkill /F` 1) is no crash: its report would only be a window for each
+/// test run. Only when nothing says the viewer itself had a problem
+/// ([`healthy_until_ended`]): a crash's exception code, a panic, a GPU stall,
+/// a freeze or a window that never answered stay reported.
+/// A viewer that is not an automated test keeps its report, whoever ended it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
+    matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
+}
+
+/// Claims a session the watcher keeps from the reports
+/// ([`killed_by_test_harness`]) before it removes it. The next start's
+/// recovery claims a session it shows the same way, with
+/// `recovery-attempted` created only if absent ([`recover_in`]): whichever
+/// comes first owns the session. Another viewer started meanwhile with the
+/// same crash root then never shows a window for a test's own end, nor a
+/// window whose files are removed under it. `AlreadyExists` when the
+/// recovery came first: the session is left to it. Any other error (the
+/// claim cannot be written) hands nobody the session: the watcher then
+/// reports it as it would without the tag.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn claim_quiet_end(dir: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("recovery-attempted"))
+        .map(drop)
+}
+
+/// Removes a session [`claim_quiet_end`] claimed, so that no recovery can
+/// take it while it goes: first moved aside under another name in the crash
+/// root, so a recovery that read it before the claim finds nothing left at
+/// the path it holds (no marker to create, no note or window to write);
+/// then its record (`session.json`) goes, before the claim it holds is
+/// removed with the rest, so a recovery reading the root meanwhile never
+/// loads it; a record that cannot be removed keeps the claim, as below. A
+/// session that cannot be moved (an antivirus, the search
+/// indexer or an Explorer window holding it open) keeps its folder and its
+/// claim for good: only its record and its other files go. A recovery that
+/// read it before the claim then still finds `recovery-attempted` there and
+/// shows nothing, and what is left is a folder holding one empty file.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remove_quiet_end(dir: &Path) {
+    remove_quiet_end_with(dir, |from, to| std::fs::rename(from, to));
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remove_quiet_end_with(dir: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) {
+    let aside = dir.with_extension("removing");
+    let moved = rename(dir, &aside).is_ok();
+    let dir = if moved { aside } else { dir.to_owned() };
+    let record_gone = match std::fs::remove_file(dir.join("session.json")) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if moved && record_gone {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name() == "recovery-attempted" {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// What a GPU loss leaves in the session, from its first moment on, even
+/// empty: the first loss's overlay snapshot (`overlay-hooks-loss.txt`)
+/// and the state that began a run of losses ([`STATE_AT_LOSS`]), both written
+/// before any recovery; a loss for good (`gpu-lost.txt`, with `failed`); a
+/// recovery that succeeded (`gpu-recoveries.txt`) or a restart that failed
+/// (`gpu-restart-failed.txt`). Not `gpu-fault.txt` by itself: every device
+/// that opens writes it; [`healthy_until_ended`] reads whether it saw a loss.
+#[cfg_attr(not(windows), allow(dead_code))]
+const GPU_LOSS_SIGNS: [&str; 5] = [
+    "overlay-hooks-loss.txt",
+    STATE_AT_LOSS,
+    "gpu-lost.txt",
+    "gpu-recoveries.txt",
+    "gpu-restart-failed.txt",
+];
+
+/// In the session of an automated test viewer only: a freeze or a GPU stall
+/// was seen, even if it ended since. Written the moment it is seen, before
+/// its stacks are read (which takes a while, and `freeze.txt` or
+/// `gpu-stall.txt` only appear once they are): a harness that kills the
+/// viewer during the reading must not find it healthy.
+const TROUBLE_SEEN: &str = "trouble-seen";
+
+/// Marks [`TROUBLE_SEEN`], for an automated test viewer's session.
+pub(crate) fn note_trouble(dir: &Path) {
+    note_trouble_with(dir, |path| std::fs::write(path, []));
+}
+
+/// [`note_trouble`], with the write given. A marker that cannot be written
+/// takes the session out of the automated tests instead (its `automation`
+/// marker removed): it is then reported like any other.
+fn note_trouble_with(dir: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) {
+    if dir.join(AUTOMATION).exists() && write(&dir.join(TROUBLE_SEEN)).is_err() {
+        let _ = std::fs::remove_file(dir.join(AUTOMATION));
+    }
+}
+
+/// No sign that the viewer had a problem before it ended: no record of its
+/// own ([`own_record`]), its window answered (`responsive` of `alive.txt`; a
+/// viewer that never showed a window is a startup hang, not a test's end),
+/// the watchdog saw no freeze, even one the window came out of (it looks
+/// once a second, so a freeze barely longer than 5 s can pass unseen):
+/// `freezes`, written the moment a freeze begins, in `alive.txt` or a copy
+/// of it not yet in place ([`watchdog::freezes_begun`]), `answered_at` of
+/// `alive.txt`, the stacks of one it came out of in
+/// [`watchdog::FREEZE_ANSWERED`]), its start never waited for its window
+/// ([`watchdog::START_STACKS`]),
+/// no failure was being recorded (`failure.txt`, which [`failure`] writes
+/// before `failed`), no freeze or GPU stall was ever seen ([`TROUBLE_SEEN`]),
+/// not even one
+/// whose stacks were still being read when it ended,
+/// and its GPU was never lost ([`GPU_LOSS_SIGNS`]), recovered from or not,
+/// including a loss whose recovery the harness ended halfway, nor reported
+/// lost by the driver ([`GPU_FAULT`], or its copy not yet renamed over it,
+/// saying so: its reader thread can write
+/// it before the frame that sees the lost device writes any of those signs;
+/// the crash report reads it the same way, `summary.rs`). A missing or
+/// unreadable `alive.txt` is no proof of health: the session is reported.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn healthy_until_ended(dir: &Path) -> bool {
+    // `failure.txt` without `failed` yet: killed between the two writes
+    // of `failure`
+    if own_record(dir)
+        || dir.join("failure.txt").exists()
+        || dir.join(TROUBLE_SEEN).exists()
+        || dir.join(watchdog::FREEZE_ANSWERED).exists()
+        || dir.join(watchdog::START_STACKS).exists()
+        || watchdog::freezes_begun(dir).is_some()
+        || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists())
+        || [GPU_FAULT, GPU_FAULT_PENDING].iter().any(|name| {
+            read_limited(&dir.join(name), MAX_RECORD)
+                .ok()
+                .and_then(|text| aurora_render::gpu_diagnostics::Report::decode_public(&text))
+                .is_some_and(|report| report.after_loss())
+        })
+    {
+        return false;
+    }
+    let Ok(alive) = read_limited(&dir.join("alive.txt"), MAX_TRACE) else {
+        return false;
+    };
+    let has = |key: &str| alive.lines().any(|line| line.starts_with(key));
+    has("responsive=") && !has("freezes=") && !has("answered_at=")
+}
+
 /// Whether the session holds a record of its own end: the `failed` marker
 /// (written empty on purpose), or a trace with something in it. Every session
 /// opens `panic.txt`, `native.txt` and `oom.txt` empty at start, as the
@@ -1038,7 +1241,7 @@ fn show_once(dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let record = load(dir)?;
-    collect_os_events_once(dir, record.pid, record.started_unix);
+    collect_os_events_once(dir, record.pid, record.started_unix, record.process_started);
     // What a crash report would publish, kept beside the private files.
     let summary = summary::build(&record, dir);
     if let Err(error) = std::fs::write(dir.join("public-report.md"), format!("# {}\n\n{}", summary.title, summary.body)) {
@@ -1055,11 +1258,12 @@ fn show_once(dir: &Path) -> anyhow::Result<()> {
 
 /// The OS's own GPU reset records around the crash, and on Linux the
 /// kernel's out-of-memory kill of the session's process `pid`, started at
-/// `started`, read once per
+/// `started` (on Windows its own records, by its creation time
+/// `process_started`), read once per
 /// crash by the process that shows the report (the watcher right after the
 /// exit, or the helper a later start spawns), never by the viewer's own
 /// start: the queries may take up to their two-second budget.
-fn collect_os_events_once(dir: &Path, pid: u32, started: u64) {
+fn collect_os_events_once(dir: &Path, pid: u32, started: u64, process_started: u64) {
     if dir.join("os-gpu-events.status").exists() {
         return;
     }
@@ -1071,7 +1275,7 @@ fn collect_os_events_once(dir: &Path, pid: u32, started: u64) {
         .find(|(k, _)| k == "tick")
         .and_then(|(_, v)| v.parse().ok())
         .or_else(|| watchdog::alive_written(dir));
-    os_events::collect(dir, stopped.or(tick), pid, started);
+    os_events::collect(dir, stopped.or(tick), pid, started, process_started);
 }
 
 fn trace(dir: &Path) -> String {
@@ -1117,6 +1321,10 @@ pub fn demo() -> bool {
             demo_overflow(0);
             false
         }
+        // An abort, the fast fail no handler of the process sees (exit code
+        // 0xC0000409 on Windows, whose "Application Error" record the
+        // report reads; SIGABRT elsewhere).
+        Ok("abort") => std::process::abort(),
         Ok("missing" | "recovery") => std::process::exit(9),
         Ok("normal") => true,
         _ => false,
@@ -1170,6 +1378,34 @@ pub fn demo_thread_death() {
     let _ = std::thread::Builder::new()
         .name("aurora-net".into())
         .spawn(|| panic!("Offline thread death demonstration"));
+}
+
+/// `AURORA_DEMO_CRASH=oom-wait`, once the window shows: the system refuses
+/// the main thread 4 MB for 0.6 s, then a background thread for 1.5 s; both
+/// get them and the viewer goes on. `oom-full`: the background thread is then
+/// refused for good, and the viewer ends out of memory after its wait
+/// (allocator/refused.rs).
+pub fn demo_refused_memory() {
+    let full = match demo_mode() {
+        Some("oom-wait") => false,
+        Some("oom-full") => true,
+        _ => return,
+    };
+    // once a session: a recovery's new window comes through here too
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    use crate::allocator::refused::demo;
+    demo(Some(Duration::from_millis(600)));
+    let _ = std::thread::Builder::new().name("aurora-demo-oom".into()).spawn(move || {
+        demo(Some(Duration::from_millis(1500)));
+        // past the window its waits add up in
+        std::thread::sleep(Duration::from_secs(11));
+        if full && !demo(None) {
+            std::alloc::handle_alloc_error(std::alloc::Layout::new::<[u8; 4 << 20]>());
+        }
+    });
 }
 
 /// `AURORA_DEMO_CRASH`'s mode in the offline demo.
@@ -1752,6 +1988,93 @@ mod tests {
         dir
     }
 
+    /// A test viewer's quiet end and another viewer's recovery started at
+    /// that moment never both take the session: the first claim owns it.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_quiet_end_and_the_next_start_never_both_take_a_session() {
+        let root = scratch_root();
+        // No process started at instant 1: these viewers have stopped.
+        // The watcher first: the recovery shows nothing.
+        let quiet = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        assert!(claim_quiet_end(&quiet).is_ok());
+        assert_eq!(
+            claim_quiet_end(&quiet).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists),
+            "claimed once only"
+        );
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        std::fs::remove_dir_all(&quiet).unwrap();
+        // The recovery first: the watcher leaves the session to its window.
+        let recovered = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert_eq!(shown, std::slice::from_ref(&recovered));
+        assert_eq!(
+            claim_quiet_end(&recovered).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(recovered.join("session.json").exists());
+        // A claimed session goes whole, also from the name it was moved to,
+        // and a recovery holding its old path can write nothing there.
+        let quiet = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        assert!(claim_quiet_end(&quiet).is_ok());
+        remove_quiet_end(&quiet);
+        assert!(!quiet.exists() && !quiet.with_extension("removing").exists());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(quiet.join("recovery-attempted"))
+                .is_err()
+        );
+        // One that cannot be moved (held open by another program) keeps its
+        // folder and its claim: a recovery that loaded it before the claim
+        // cannot take it, and nothing else of it is left.
+        let held = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        std::fs::create_dir(held.join("sub")).unwrap();
+        std::fs::write(held.join("sub").join("trace.txt"), "x").unwrap();
+        assert!(claim_quiet_end(&held).is_ok());
+        remove_quiet_end_with(&held, |_, _| Err(std::io::Error::other("held open")));
+        let left: Vec<_> = std::fs::read_dir(&held).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["recovery-attempted"]);
+        assert!(!held.with_extension("removing").exists());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(held.join("recovery-attempted"))
+                .is_err()
+        );
+        shown.clear();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        std::fs::remove_dir_all(&held).unwrap();
+        // Moved aside but its record cannot be removed (here a folder in its
+        // place): the claim stays, so no recovery takes it.
+        let stuck = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        assert!(claim_quiet_end(&stuck).is_ok());
+        let aside = stuck.with_extension("removing");
+        std::fs::remove_file(stuck.join("session.json")).unwrap();
+        std::fs::create_dir(stuck.join("session.json")).unwrap();
+        remove_quiet_end(&stuck);
+        assert!(!stuck.exists());
+        assert!(aside.join("recovery-attempted").exists());
+        shown.clear();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        std::fs::remove_dir_all(&aside).unwrap();
+        // Halfway through, its record gone before its claim: never loaded.
+        let halfway = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        std::fs::remove_file(halfway.join("session.json")).unwrap();
+        shown.clear();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        assert!(!halfway.join("recovery-attempted").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A session whose watcher never started (on Linux there is none) stays
     /// behind: the next launch removes it after a normal close and reports
     /// it once after a crash.
@@ -1960,6 +2283,123 @@ mod tests {
         std::fs::remove_file(dir.join("failed")).unwrap();
         // the helper is not even asked when the exit already says no
         assert!(!ended_by_update(&dir, 3, || panic!("not asked")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The `alive.txt` of a viewer whose window answered, never froze and
+    /// never lost its GPU (what the sessions of a test harness' kills held).
+    const ALIVE_HEALTHY: &str = "tick=100\nresponsive=100\nscreen=world\n";
+
+    #[test]
+    fn only_a_forced_end_of_an_automated_test_viewer_is_kept_from_the_reports() {
+        let dir = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        // the tag of docs/TESTING.md, anywhere in the title
+        assert!(automation_title("Test my-task [AUTOMATION - DO NOT TOUCH]"));
+        assert!(!automation_title("Test my-task"));
+        // not an automated test: the same kill is reported
+        for code in [1, 0xFFFF_FFFF] {
+            assert!(should_report(&dir, code) && !killed_by_test_harness(&dir, code));
+        }
+        // and a freeze seen there leaves nothing new in its session
+        note_trouble(&dir);
+        assert!(!dir.join(TROUBLE_SEEN).exists());
+        std::fs::write(dir.join(AUTOMATION), []).unwrap();
+        // the traces every session opens empty at start are no record
+        for name in ["panic.txt", "native.txt", "oom.txt"] {
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        // no sign of life yet (alive.txt), or a window that never answered:
+        // not proof that the viewer was healthy, so reported
+        for code in [1, 0xFFFF_FFFF] {
+            assert!(!killed_by_test_harness(&dir, code), "no alive.txt");
+        }
+        std::fs::write(dir.join("alive.txt"), "tick=100\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "window never answered");
+        // a window that stopped answering for 5 s, then answered again
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=100\nresponsive=100\nanswered_at=99\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze it came out of");
+        // a freeze begun (the line written before its stacks are read),
+        // and the one the window came out of just before the end (#6627)
+        std::fs::write(dir.join("alive.txt"), "tick=100\nresponsive=100\nfreezes=1\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze begun");
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=100\nresponsive=100\nfreezes=1\nanswered_freeze=1\nanswered_at=99\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze answered just before the end");
+        std::fs::write(dir.join("alive.txt"), ALIVE_HEALTHY).unwrap();
+        // a freeze begun whose sign of life was not in place yet: in the
+        // pending copy, or a copy a refused rename left beside
+        for name in ["alive.pending", "alive-3.tmp"] {
+            std::fs::write(dir.join(name), "tick=101\nresponsive=100\nfreezes=1\n").unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        // the stacks of a freeze it came out of, or of a start that waited
+        // for its window (#6628), even with a healthy sign of life
+        for name in [watchdog::FREEZE_ANSWERED, watchdog::START_STACKS] {
+            std::fs::write(dir.join(name), "Answered at: 99 (freeze 1)\n").unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        // a freeze or a GPU stall seen, its stacks still being read (or
+        // a stall the GPU answered since): only the session of an
+        // automated test viewer is marked
+        note_trouble(&dir);
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "trouble seen");
+        std::fs::remove_file(dir.join(TROUBLE_SEEN)).unwrap();
+        // a marker that cannot be written: no longer an automated test
+        note_trouble_with(&dir, |_| Err(std::io::Error::other("disk full")));
+        assert!(!dir.join(TROUBLE_SEEN).exists() && !dir.join(AUTOMATION).exists());
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "trouble marker not written");
+        std::fs::write(dir.join(AUTOMATION), []).unwrap();
+        // a failure being recorded: `failure.txt` before `failed`
+        std::fs::write(dir.join("failure.txt"), "The render thread terminated unexpectedly.").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "failure.txt");
+        std::fs::remove_file(dir.join("failure.txt")).unwrap();
+        // a GPU loss, from its first moment (killed while it recovers),
+        // lost for good or recovered from: each sign alone, even empty
+        for name in GPU_LOSS_SIGNS {
+            std::fs::write(dir.join(name), []).unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        // the driver's fault report: every device that opens writes one,
+        // so only a report that saw the loss counts
+        std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 0\n").unwrap();
+        assert!(killed_by_test_harness(&dir, 0xFFFF_FFFF), "fault report with no loss");
+        std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 1\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "fault report of a loss");
+        // the report of the loss still pending, the published one healthy
+        std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 0\n").unwrap();
+        std::fs::write(dir.join(GPU_FAULT_PENDING), "f1 1 1 0 0 0 0 1\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "pending fault report of a loss");
+        std::fs::write(dir.join(GPU_FAULT_PENDING), "f1 1 1 0 0 0 0 0\n").unwrap();
+        assert!(killed_by_test_harness(&dir, 0xFFFF_FFFF), "pending fault report with no loss");
+        std::fs::remove_file(dir.join(GPU_FAULT)).unwrap();
+        std::fs::remove_file(dir.join(GPU_FAULT_PENDING)).unwrap();
+        // Stop-Process / Process.Kill (0xFFFFFFFF), taskkill /F (1)
+        for code in [1, 0xFFFF_FFFF] {
+            assert!(killed_by_test_harness(&dir, code), "{code:#X}");
+        }
+        // a crash's exception, a clean code, any other code
+        for code in [0xC000_0005, 0xC000_00FD, 0xCFFF_FFFF, 0, 3] {
+            assert!(!killed_by_test_harness(&dir, code), "{code:#X}");
+        }
+        // the viewer's own record, even with such a code
+        for name in ["native.txt", "panic.txt", "oom.txt", "gpu-stall.txt", "freeze.txt"] {
+            std::fs::write(dir.join(name), b"trace").unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        std::fs::write(dir.join("failed"), []).unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "failed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

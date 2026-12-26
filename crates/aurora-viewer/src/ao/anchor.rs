@@ -91,7 +91,7 @@ impl StandCheck {
 fn priority(joint: i32, base: i32) -> i32 {
     if joint < 0 { base } else { joint }
 }
-fn mask(clip: &aurora_assets::Animation, reference: &aurora_assets::Animation) -> u128 {
+fn mask(clip: &aurora_assets::StoredAnimation, reference: &aurora_assets::StoredAnimation) -> u128 {
     if clip.loop_range().is_none() {
         return 0;
     }
@@ -117,6 +117,9 @@ mod tests {
     use super::*;
     use aurora_assets::anim::{JointMotion, PosKey, RotKey};
     use glam::{Quat, Vec3};
+    fn mask(clip: &aurora_assets::Animation, reference: &aurora_assets::Animation) -> u128 {
+        super::mask(&clip.clone().into(), &reference.clone().into())
+    }
     fn reference() -> aurora_assets::Animation {
         let mut a = crate::demo::idle_animation();
         a.base_priority = 3;
@@ -158,7 +161,7 @@ mod tests {
         let reference = reference();
         let mut full = reference.clone();
         full.base_priority = 4;
-        let bind = |a| Arc::new(BoundAnim::bind(a, &rig));
+        let bind = |a: aurora_assets::Animation| Arc::new(BoundAnim::bind(a, &rig));
         let mut clips = HashMap::from([(State::GroundSit.motion(), bind(reference))]);
         for step in &set.states[&State::Standing].steps {
             for a in &step.members {

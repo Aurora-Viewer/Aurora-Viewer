@@ -339,6 +339,7 @@ pub mod region_flags {
     pub const BLOCK_LAND_RESELL: u32 = 1 << 7;
     pub const SKIP_SCRIPTS: u32 = 1 << 13;
     pub const BLOCK_FLY: u32 = 1 << 19;
+    pub const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
     pub const ESTATE_SKIP_SCRIPTS: u32 = 1 << 21;
     pub const RESTRICT_PUSHOBJECT: u32 = 1 << 22;
     pub const ALLOW_PARCEL_CHANGES: u32 = 1 << 26;
@@ -786,6 +787,12 @@ pub enum NetEvent {
     AvatarRenderInfo {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
+    },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
     },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
@@ -1445,6 +1452,14 @@ pub enum NetEvent {
         id: Uuid,
         parent: Uuid,
         folder: bool,
+        /// The name the server's MoveInventoryItem gives it, if any.
+        name: Option<String>,
+    },
+    /// The simulator took these out of the inventory (RemoveInventoryItem,
+    /// RemoveInventoryFolder, RemoveInventoryObjects).
+    InventoryRemoved {
+        folders: Vec<Uuid>,
+        items: Vec<Uuid>,
     },
     InventoryProgress {
         request: Uuid,
@@ -1672,8 +1687,11 @@ pub enum NetEvent {
         compile: Option<crate::scripts::CompileTarget>,
     },
     /// ObjectPhysicsProperties (event queue): physics shape and material
-    /// values of selected prims.
-    PhysicsProperties(Vec<(u32, crate::build::PhysicsParams)>),
+    /// values of selected prims, by their local ids in region `handle`.
+    PhysicsProperties {
+        handle: RegionHandle,
+        prims: Vec<(u32, crate::build::PhysicsParams)>,
+    },
     /// ParcelProperties answering a ParcelPropertiesRequest of the build
     /// tools (sequence ≥ 1, LLViewerParcelMgr's selection), any region.
     SelectedParcel {
@@ -2613,7 +2631,8 @@ pub enum NetCommand {
         request: Uuid,
         token: Uuid,
     },
-    /// Release a fee offer after its draft changes or is removed.
+    /// Release a fee offer, or the fee request of that id still waiting for
+    /// its turn, after its draft changes or is removed.
     DiscardMeshQuote(Uuid),
     RequestBalance,
     /// Estimate for buying `amount` L$ (XML-RPC getCurrencyQuote on the

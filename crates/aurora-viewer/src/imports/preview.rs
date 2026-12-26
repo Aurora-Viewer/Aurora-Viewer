@@ -736,6 +736,14 @@ pub(super) fn build(
                     parts.extend(overlay);
                 }
             }
+            // the standard body under the mesh, on the same skeleton and
+            // pose as the Weights view's (human request, 2026-12-21); after
+            // the overlay, which marks the joints the mesh's own skins use
+            if draft.preview_body == super::MeshBody::Standard && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
+                let skins = draft.scene.models.iter().filter_map(|model| model.skin.as_ref());
+                let world = mesh_joint_world(&avatars.rig, skins, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
+                parts.extend(standard_body(avatars, &world));
+            }
         }
         Source::Material { value, images } => {
             let mut maps: [Option<Arc<Image>>; 4] = std::array::from_fn(|_| None);
@@ -932,6 +940,31 @@ pub(crate) fn dummy_avatar_parts(avatars: &crate::scene::avatar::AvatarLibrary, 
             material: Material::default(),
             skin: Some(skin.clone()),
         });
+    }
+    parts
+}
+
+/// The standard body a rigged mesh is shown on (the Weights view's model
+/// menu): [`dummy_avatar_parts`] with relaxed hands, at rest on `world`,
+/// the joints the mesh's own parts stand on, so that the two agree with no
+/// pose too.
+pub(crate) fn standard_body(avatars: &crate::scene::avatar::AvatarLibrary, world: &[glam::Mat4]) -> Vec<Part> {
+    let rig = &avatars.rig;
+    let mut parts = dummy_avatar_parts(avatars, 1, "");
+    let mut inverse = rig.default_world_inv.clone();
+    inverse.push(glam::Mat4::IDENTITY);
+    let rest = inverse
+        .iter()
+        .enumerate()
+        .map(|(joint, m)| world.get(joint).map_or(glam::Mat4::IDENTITY, |at| *at * *m))
+        .collect();
+    let skin = Arc::new(aurora_render::preview::Skin {
+        joints: (0..inverse.len()).collect(),
+        inverse_bind: inverse,
+        rest,
+    });
+    for part in &mut parts {
+        part.skin = Some(skin.clone());
     }
     parts
 }
@@ -1167,6 +1200,97 @@ mod tests {
         )
         .expect("masked mesh preview");
         assert!(model.parts.iter().all(|part| part.material.alpha_mode == 2));
+    }
+
+    /// The Weights view's Standard body: the standard avatar under the mesh,
+    /// on the same skeleton (overrides and all), and nothing else in any
+    /// other view or with any other choice.
+    #[test]
+    fn the_standard_body_wears_the_mesh_on_its_own_skeleton_in_the_weights_view_only() {
+        use aurora_assets::import_mesh::Skin;
+        let avatars = crate::scene::avatar::AvatarLibrary::load();
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let model = &mut Arc::make_mut(&mut draft.scene).models[0];
+        model.skin = Some(Skin {
+            names: vec!["mPelvis".into()],
+            inverse_bind: vec![glam::Mat4::IDENTITY],
+            alternate_bind: vec![glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 1.4))],
+            bind_shape: glam::Mat4::IDENTITY,
+            pelvis_offset: 0.0,
+        });
+        for vertex in model.faces.iter_mut().flat_map(|face| &mut face.vertices) {
+            vertex.weights = [1.0, 0.0, 0.0, 0.0];
+        }
+        let faces = model.faces.len();
+        draft.inspector = super::super::mesh::inspector::Inspector::new(&draft.scene);
+        draft.options.skin = true;
+        draft.preview_weights = true;
+        draft.show_joints = false;
+        draft.show_overrides = true;
+        let render = |draft: &super::super::mesh::Draft| {
+            build(
+                &Source::Mesh(Box::new(draft.clone())),
+                0,
+                MaterialShape::default(),
+                Default::default(),
+                &avatars,
+            )
+            .expect("mesh preview")
+        };
+        for body in [super::MeshBody::Skeleton, super::MeshBody::Own] {
+            draft.preview_body = body;
+            assert_eq!(render(&draft).parts.len(), faces, "{body:?}: the mesh alone");
+        }
+        draft.preview_body = super::MeshBody::Standard;
+        let worn = render(&draft);
+        let mesh = &worn.parts[..faces];
+        let body = &worn.parts[faces..];
+        assert!(!body.is_empty(), "the standard body");
+        assert!(body.iter().all(|part| part.guide.is_none() && !part.diagnostic));
+        let rig = &avatars.rig;
+        let skin = body[0].skin.as_ref().expect("posed with the skeleton");
+        assert_eq!(skin.joints.len(), rig.len() + 1);
+        // at rest, its pelvis is where the mesh's is: the file's position
+        // 1.4 m up, as the Weights view's pose takes it
+        let pelvis = rig.pelvis;
+        let body_pelvis = (skin.rest[pelvis] * rig.default_world_inv[pelvis].inverse()).w_axis;
+        let mesh_pelvis = mesh[0].skin.as_ref().expect("skinned").rest[0].w_axis;
+        assert!((body_pelvis - mesh_pelvis).length() < 0.0001, "{body_pelvis} and {mesh_pelvis}");
+        // the floor under its feet
+        let alone = render(&super::super::mesh::Draft {
+            preview_body: super::MeshBody::Skeleton,
+            ..draft.clone()
+        });
+        assert!(super::ui::lowest(&worn) < super::ui::lowest(&alone));
+        // the rig preview marks the joints the mesh uses, not the body's
+        draft.show_joints = true;
+        let marked = render(&draft);
+        let rigged = marked
+            .parts
+            .iter()
+            .filter(|part| {
+                part.guide
+                    .is_some_and(|g| g.color == rig_colors::RIGGED || g.color == rig_colors::SELECTED)
+            })
+            .flat_map(|part| part.vertices.iter().map(|v| v.joints[0]))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(rigged.len() <= 2, "the pelvis alone (and the selected joint): {rigged:?}");
+        draft.show_joints = false;
+        // nowhere else than the Weights view, and only rigged
+        for (weights, physics, skinned) in [(false, false, true), (true, true, true), (true, false, false)] {
+            let mut other = draft.clone();
+            other.preview_weights = weights;
+            other.preview_physics = physics;
+            other.options.skin = skinned;
+            let shown = render(&other);
+            assert!(
+                shown
+                    .parts
+                    .iter()
+                    .all(|part| part.skin.as_ref().is_none_or(|s| s.joints.len() != rig.len() + 1)),
+                "no body: weights {weights}, physics {physics}, skin {skinned}"
+            );
+        }
     }
 
     #[test]
