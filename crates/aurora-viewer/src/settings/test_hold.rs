@@ -249,17 +249,20 @@ impl TestHold {
         }
     }
 
-    /// The setting `key` (`camera.fov`) of `s` was chosen by hand by its
-    /// name, before the bounds of `Settings::sanitized` applied to all of
+    /// The settings named in `keys` were explicitly chosen in `s`,
+    /// before the bounds of `Settings::sanitized` applied to all of
     /// them, which gave `bounded`: a variable's value brought within them
     /// (`AURORA_MAX_AVATARS=300`) is not one the user changed.
-    pub(super) fn chosen(&self, key: &str, s: &Settings, bounded: &Settings) {
+    pub(super) fn chosen(&self, keys: &[&str], s: &Settings, bounded: &Settings) {
         let (Some(live), Some(bounded)) = (document(s), document(bounded)) else {
             return;
         };
         self.learn(&live);
         let mut held = self.lock();
-        release(&mut held, &live, |path, _| path.iter().map(String::as_str).eq(key.split('.')));
+        // Learn and rebase the untouched overrides once for the whole batch.
+        release(&mut held, &live, |path, _| {
+            keys.iter().any(|key| path.iter().map(String::as_str).eq(key.split('.')))
+        });
         for (path, h) in held.iter_mut() {
             h.applied = at(&bounded, path).cloned();
         }

@@ -355,7 +355,7 @@ fn personal_texts_and_this_pc_hardware_are_not_shared() {
 }
 
 #[test]
-fn coordinates_voice_calls_and_typing_stay_local_in_both_directions_and_on_reset() {
+fn personal_and_protective_settings_stay_local_in_both_directions_and_on_reset() {
     let mut s = Settings {
         night_sky_latitude: 12.5,
         night_sky_longitude: -42.0,
@@ -368,13 +368,15 @@ fn coordinates_voice_calls_and_typing_stay_local_in_both_directions_and_on_reset
     s.audio.reject_adhoc_calls = !s.audio.reject_adhoc_calls;
     s.audio.reject_p2p_calls = !s.audio.reject_p2p_calls;
     s.send_typing_state = !s.send_typing_state;
+    s.lookat.aim = crate::world::lookat::Aim::Point;
     let catalog = Catalog::new([
         ("graphics", "night_sky_latitude".into()),
         ("graphics", "night_sky_longitude".into()),
         ("sound", "audio".into()),
         ("chat", "send_typing_state".into()),
+        ("aurora", "lookat.aim".into()),
     ]);
-    let pages = ["graphics", "sound", "chat"];
+    let pages = ["graphics", "sound", "chat", "aurora"];
     let mut code = Code::parse(&export(&s, &catalog, &pages, "")).unwrap();
     assert!(code.values.is_empty(), "{:?}", code.values);
     assert!(Plan::new(&code, &s, &catalog, &Locks::default(), true).changes.is_empty());
@@ -383,7 +385,7 @@ fn coordinates_voice_calls_and_typing_stay_local_in_both_directions_and_on_reset
         .filter(|e| e.changed() && catalog.page(&e.key).is_some())
         .map(|e| (e.key, e.value))
         .collect();
-    assert_eq!(code.values.len(), 9);
+    assert_eq!(code.values.len(), 10);
     let plan = Plan::new(&code, &Settings::default(), &catalog, &Locks::default(), false);
     assert_eq!(plan.refused, code.values.len());
     assert!(plan.changes.is_empty());
@@ -404,6 +406,52 @@ fn importing_a_draw_distance_during_stepping_changes_the_user_value_only_on_appl
     assert_eq!(apply(&plan, &mut s, &["graphics"]), 1);
     assert_eq!(s.draw_stepping, None);
     assert_eq!(s.to_saved().draw_distance, 192.0);
+}
+
+#[test]
+fn importing_the_live_photo_distance_keeps_it_after_the_boost_ends() {
+    for fallback in [false, true] {
+        let mut s = Settings {
+            draw_distance: 192.0,
+            max_avatars: 12,
+            shadows: false,
+            ..Settings::default()
+        };
+        s.photo_held = Some(crate::snapshot::quality::boost(&mut s));
+        assert!(s.shadows && s.draw_distance > 192.0 && s.max_avatars > 12);
+        let distance = s.draw_distance;
+        let mut values = vec![("draw_distance", json!(distance)), ("shadows", json!(true))];
+        if fallback {
+            values.push(("vsync", json!("invalid")));
+        }
+        assert_eq!(registry::set_many(&mut s, &values), 2);
+        let saved = s.to_saved();
+        assert_eq!((saved.draw_distance, saved.shadows, saved.max_avatars), (distance, true, 12));
+        let mut photo = s.photo_held.take().unwrap();
+        photo.retarget(&mut s, crate::graphics_presets::Values::read(&Settings::default()));
+        assert_eq!(s.draw_distance, distance);
+        photo.restore(&mut s);
+        assert_eq!((s.draw_distance, s.shadows, s.max_avatars), (distance, true, 12));
+    }
+}
+
+#[test]
+fn a_batch_can_choose_launch_overrides_without_adopting_the_others() {
+    let mut s = Settings {
+        draw_distance: 128.0,
+        max_avatars: 12,
+        vsync: false,
+        ..Settings::default()
+    };
+    s.hold_over(|s| {
+        s.draw_distance = 192.0;
+        s.max_avatars = 300;
+        s.vsync = true;
+    });
+    let values = [("draw_distance", json!(192.0)), ("vsync", json!(true))];
+    assert_eq!(registry::set_many(&mut s, &values), 2);
+    let saved = s.to_saved();
+    assert_eq!((saved.draw_distance, saved.vsync, saved.max_avatars), (192.0, true, 12));
 }
 
 #[test]

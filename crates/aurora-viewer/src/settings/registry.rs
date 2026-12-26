@@ -254,17 +254,21 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     }
     let mut doc = document(settings);
     patch(&mut doc, key, value)?;
-    let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
+    let next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
+    commit_settings(settings, next, &[key]);
+    Ok(())
+}
+
+fn commit_settings(settings: &mut Settings, mut next: Settings, keys: &[&str]) {
     next.keep_session(settings);
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
     // the user's own even when a test variable had set this very value
     if let (Some(hold), Some(entered)) = (&hold, entered) {
-        hold.chosen(key, &entered, settings);
+        hold.chosen(keys, &entered, settings);
     }
     settings.test_hold = hold;
-    Ok(())
 }
 
 /// Sets several settings at once (a share code, `share.rs`), as `set` does
@@ -278,10 +282,10 @@ pub fn set_many(settings: &mut Settings, values: &[(&str, Value)]) -> usize {
     let mut doc = document(settings);
     let lens = settings.camera.fov;
     let patched = values.iter().all(|(key, value)| patch(&mut doc, key, value.clone()).is_ok());
-    if patched && let Ok(mut next) = serde_json::from_value::<Settings>(doc) {
-        next.keep_session(settings);
-        *settings = next.sanitized();
-        reconcile_import(settings, lens, values.iter().map(|(key, _)| *key));
+    if patched && let Ok(next) = serde_json::from_value::<Settings>(doc) {
+        let keys: Vec<_> = values.iter().map(|(key, _)| *key).collect();
+        commit_settings(settings, next, &keys);
+        reconcile_import(settings, lens, &keys);
         return values.len();
     }
     // one of them is refused: the others still go in, one by one
@@ -289,7 +293,7 @@ pub fn set_many(settings: &mut Settings, values: &[(&str, Value)]) -> usize {
         .iter()
         .filter(|(key, value)| {
             set(settings, key, value.clone())
-                .inspect(|()| reconcile_import(settings, lens, [*key]))
+                .inspect(|()| reconcile_import(settings, lens, &[*key]))
                 .inspect_err(|e| log::warn!("settings: {key} not set ({e})"))
                 .is_ok()
         })
@@ -299,8 +303,12 @@ pub fn set_many(settings: &mut Settings, values: &[(&str, Value)]) -> usize {
 /// An explicit draw distance ends progressive loading just like a manual
 /// edit, even if it equals the live step. A photo keeps its temporary lens
 /// while the user changes the angle they will return to.
-fn reconcile_import<'a>(settings: &mut Settings, lens: f32, keys: impl IntoIterator<Item = &'a str>) {
-    for key in keys {
+fn reconcile_import(settings: &mut Settings, lens: f32, keys: &[&str]) {
+    if let Some(mut photo) = settings.photo_held.take() {
+        photo.sync_chosen(settings, keys);
+        settings.photo_held = Some(photo);
+    }
+    for &key in keys {
         match key {
             "draw_distance" => settings.draw_stepping = None,
             "camera.fov" if settings.photo_fov_before.is_some() => {

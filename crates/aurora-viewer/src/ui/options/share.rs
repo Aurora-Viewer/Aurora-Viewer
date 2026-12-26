@@ -419,7 +419,7 @@ fn import_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
         }
         let ticked = |c: &share::Change| !im.unticked.contains(&c.key) && !locks.locked(&c.key);
         let before: Vec<_> = im.plan.changes.iter().filter(|c| ticked(c)).cloned().collect();
-        let applied = im.plan.apply_if(s, ticked);
+        let applied = write_settings(s, r, |s| im.plan.apply_if(s, ticked));
         let name = code.name.clone();
         st.share.import = None;
         refresh_pages(st, r, &before);
@@ -471,7 +471,9 @@ fn plan_list(ui: &mut egui::Ui, p: &Palette, im: &mut Import) {
                                 }
                             }
                             ui.label(RichText::new(shown(&change.from)).size(12.0).color(p.muted));
-                            ui.label(RichText::new("→").size(12.0).color(p.muted));
+                            if let Some(arrow) = crate::ui::icons::global("arrow-right") {
+                                ui.add(egui::Image::new((arrow.id(), Vec2::splat(14.0))).tint(p.muted));
+                            }
                             if change.key.starts_with("colors.") {
                                 swatch(ui, &change.to);
                             }
@@ -487,6 +489,15 @@ fn plan_list(ui: &mut egui::Ui, p: &Palette, im: &mut Import) {
                 ui.add_space(4.0);
             }
         });
+}
+
+/// Match the Chat toggle: enabling the tab docks a detached Contacts
+/// window. A write to an unrelated setting must leave it detached.
+fn write_settings(s: &mut Settings, r: &mut OptionsResult, write: impl FnOnce(&mut Settings) -> usize) -> usize {
+    let had_contacts = s.show_contacts_tab;
+    let count = write(s);
+    r.show_contacts_tab_on |= !had_contacts && s.show_contacts_tab;
+    count
 }
 
 fn refresh_pages(st: &mut OptionsUi, r: &mut OptionsResult, changes: &[share::Change]) {
@@ -508,7 +519,7 @@ pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) 
     let (mut ready, deferred): (Vec<_>, Vec<_>) = undo.before.into_iter().partition(|c| !locks.locked(&c.key));
     undo.before = deferred;
     let values: Vec<_> = ready.iter().map(|c| (c.key.as_str(), c.from.clone())).collect();
-    let restored = crate::settings::registry::set_many(s, &values);
+    let restored = write_settings(s, r, |s| crate::settings::registry::set_many(s, &values));
     if restored < ready.len() {
         let saved = crate::settings::registry::entries(s, &crate::settings::registry::defaults());
         ready.retain(|c| {
@@ -536,6 +547,39 @@ pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn contacts_dock_only_when_apply_reset_or_undo_turns_the_tab_on() {
+        let catalog = Catalog::new([("chat", "show_contacts_tab".into())]);
+        for (initial, line, reset) in [
+            (false, "show_contacts_tab = true", false),
+            (false, "", true),
+            (true, "show_contacts_tab = false", false),
+        ] {
+            let mut s = Settings {
+                show_contacts_tab: initial,
+                ..Settings::default()
+            };
+            let code = Code::parse(&format!("{}\npages: chat\n{line}", share::HEADER)).unwrap();
+            let plan = Plan::new(&code, &s, &catalog, &Locks::default(), reset);
+            let mut r = OptionsResult::default();
+            assert_eq!(write_settings(&mut s, &mut r, |s| plan.apply_if(s, |_| true)), 1);
+            assert_eq!(s.show_contacts_tab, !initial);
+            assert_eq!(r.show_contacts_tab_on, !initial);
+            let mut st = OptionsUi::default();
+            st.share.undo = Some(Undo { before: plan.changes });
+            let mut r = OptionsResult::default();
+            undo(&mut s, &mut st, &mut r);
+            assert_eq!(s.show_contacts_tab, initial);
+            assert_eq!(r.show_contacts_tab_on, initial);
+            assert!(!r.reset_camera);
+            let mut r = OptionsResult::default();
+            write_settings(&mut s, &mut r, |s| {
+                crate::settings::registry::set_many(s, &[("draw_distance", json!(200.0))])
+            });
+            assert!(!r.show_contacts_tab_on);
+        }
+    }
 
     #[test]
     fn a_locked_camera_undo_can_be_retried_without_resetting_the_other_settings() {

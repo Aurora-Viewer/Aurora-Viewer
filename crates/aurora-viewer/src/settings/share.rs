@@ -29,7 +29,7 @@
 //! - the pages that guard the user ([`NEVER_SHARED`]): privacy, protections,
 //!   RLVa, network and proxy, language and updates, confirmations, chat
 //!   commands and game controls; and selected settings on the other pages
-//!   ([`PROTECTIVE`]: voice, incoming calls, typing notifications, auto-accepting inventory, media
+//!   ([`PROTECTIVE`]: voice, incoming calls, typing notifications, gaze aim, auto-accepting inventory, media
 //!   and music that play by itself or skip the site filter, media on other
 //!   avatars, link previews fetched by themselves, announces and script
 //!   errors on a chat channel, the warnings before items move into an
@@ -143,6 +143,8 @@ const PROTECTIVE: &[&str] = &[
     "audio.reject_adhoc_calls",
     "audio.reject_p2p_calls",
     "send_typing_state",
+    // Only the user chooses how precisely their gaze follows the cursor.
+    "lookat.aim",
     // items given to the user land without asking
     "auto_accept_inventory",
     "auto_accept_inventory_chat",

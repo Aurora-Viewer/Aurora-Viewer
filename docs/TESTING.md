@@ -263,7 +263,7 @@ appearance settings first and check that only those pages and settings are
 in the code, never a Privacy, Protections, RLVa, Network, Language and
 updates, Confirmations, Commands or Game Controls setting (nor a row another
 page borrows from them), night sky coordinates or a protective setting of
-a shared page (voice and call controls, typing notifications, media or
+a shared page (voice and call controls, typing notifications, gaze direction, media or
 music auto-play, media on other avatars, link previews loading by themselves,
 script errors on a chat channel, the warnings before items move into an
 object…); Looks only, Everything changed and None tick the pages;
