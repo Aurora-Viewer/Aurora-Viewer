@@ -98,7 +98,8 @@ pub struct Made {
     pub alpha: Option<Alpha>,
     pub is_lossless: bool,
     /// Every packet that this picture needs was there, whole, sensible, and read as it is: more of the file would not change a pixel. False
-    /// also when a byte of a header had to be guessed.
+    /// also when a byte of a header had to be guessed. It says nothing of what the packets hold: with a block whose own symbols show it
+    /// damaged it stays true, and only `is_complete` is false.
     pub has_enough: bool,
     /// The proof that the file is an encoder's whole work, asked by `Want::proof` and false without it: every tile, every part of a tile
     /// (as long as it says, in order, as many as announced), every packet of every layer, resolution and component, nothing left between

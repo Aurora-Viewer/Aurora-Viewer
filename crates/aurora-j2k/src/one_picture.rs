@@ -4,6 +4,9 @@
 //! in the common style; and it takes their headers at their word. The general one (`general`) reads any file and puts right what is
 //! damaged: it has the last word on all that the fast one refuses.
 
+#[cfg(test)]
+mod tests;
+
 use crate::bands::{self, Work};
 use crate::block::Blocks;
 use crate::codestream::Codestream;
