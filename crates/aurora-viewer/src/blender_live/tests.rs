@@ -1518,7 +1518,8 @@ fn blender_live_exit_waits_for_the_listener_thread() {
             }
             if before == "logged out" {
                 live.reset();
-                assert!(!live.closing.is_empty(), "the thread is still waited for");
+                let ended = Arc::strong_count(&shared) == 1;
+                assert!(ended || !live.closing.is_empty(), "the thread is still waited for");
             }
             assert!(
                 live.close_for_exit(Duration::from_secs(10)),
@@ -1529,6 +1530,52 @@ fn blender_live_exit_waits_for_the_listener_thread() {
             assert!(live.close_for_exit(Duration::ZERO), "nothing left to wait for");
         }
     }
+}
+
+/// Stopped while the add-on does not read a large reply: the listener ends
+/// at once, and its port is free for the next start.
+#[test]
+fn stopping_ends_a_reply_the_addon_does_not_read() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+    )
+    .expect("server");
+    let mut live = Live {
+        server: Some(Server {
+            shared: shared.clone(),
+            thread: Some(thread),
+            _token: None,
+        }),
+        ..Default::default()
+    };
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    stream.write_all(&greeting()).expect("magic");
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().expect("reader"))
+        .read_line(&mut line)
+        .expect("hello");
+    shared.status.lock().shape_capable = true;
+    *shared.shape.lock() = Some(shape::Outgoing {
+        id: Uuid::from_u128(1),
+        data: Arc::new(serde_json::json!({ "points": "0".repeat(64 << 20) })),
+    });
+    stream.write_all(&0u32.to_le_bytes()).expect("heartbeat");
+    let asked = std::time::Instant::now();
+    while shared.shape.lock().is_some() {
+        assert!(asked.elapsed() < Duration::from_secs(5), "the reply is taken");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    live.stop();
+    // (the reply alone would wait 2 s for the add-on)
+    assert!(live.close_for_exit(Duration::from_secs(1)));
 }
 
 /// A listener that does not end (a large snapshot, a blocked reply) holds

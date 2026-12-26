@@ -2199,6 +2199,42 @@ fn shared_material_maps_are_charged_once_with_equivalent_effective_encoding() {
     assert!(imports.has_shared_textures(), "an already uploaded shared dependency is reused");
     assert_eq!(imports.total(&prices()), Some(0));
 }
+/// A material that failed after its maps were paid: its row asks for no map
+/// again, whatever the map holds (the total never did).
+#[test]
+fn a_material_row_asks_no_fee_for_maps_already_uploaded() {
+    let map = LocalImage {
+        path: None,
+        key: Uuid::new_v4(),
+        name: "Map".into(),
+        pixels: image(4, 4),
+        asset: None,
+        empty_alpha: false,
+        from_group: false,
+        stored: None,
+    };
+    let images = [Some(map.clone()), Some(map.clone()), Some(map.clone()), None];
+    let source = Source::Material {
+        value: PbrMaterial::default(),
+        images: Box::new(images),
+    };
+    let mut imports = Imports {
+        choice: Choice::Material,
+        ..Default::default()
+    };
+    imports.entries.push(Entry::new("a.gltf".into(), Ok(source), Default::default()));
+    let options = imports.options(&imports.entries[0]);
+    let row = |imports: &Imports| imports.entry_cost(&imports.entries[0], &prices());
+    assert_eq!((row(&imports), imports.total(&prices())), (Some(30), Some(30)));
+    for (slot, left) in [(1, 20), (2, 10), (0, 0)] {
+        let receipt = Receipt {
+            item: Default::default(),
+            cost: 10,
+        };
+        imports.uploaded.insert(map.upload_key(map_options(options, slot)), receipt);
+        assert_eq!((row(&imports), imports.total(&prices())), (Some(left), Some(left)));
+    }
+}
 #[test]
 fn shared_image_limit_uses_area_pricing_and_failed_selected_rows_block_payment() {
     let mut imports = Imports {

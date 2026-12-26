@@ -122,6 +122,8 @@ pub struct Status {
 #[derive(Default)]
 pub(crate) struct Shared {
     pub stop: AtomicBool,
+    /// The connection being served, to end it from another thread (`close`).
+    pub stream: Mutex<Option<std::net::TcpStream>>,
     /// Counts the add-on's connections: snapshots and levels name the one
     /// they came over.
     pub session: std::sync::atomic::AtomicU64,
@@ -138,6 +140,19 @@ pub(crate) struct Shared {
     pub import_result: Mutex<Option<(Uuid, Result<import::Bundle, String>)>>,
 }
 
+impl Shared {
+    /// Tells the listener thread to stop, and ends what it may wait for: a
+    /// large reply the add-on does not read kept the port up to its time
+    /// limit, so a preview started again at once could not open it.
+    pub fn close(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(stream) = self.stream.lock().take() {
+            // (an error: the add-on is gone already)
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 struct Server {
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -147,7 +162,7 @@ struct Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
+        self.shared.close();
     }
 }
 
