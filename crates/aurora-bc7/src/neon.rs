@@ -14,6 +14,9 @@ pub(crate) use simulated::*;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use std::arch::aarch64::*;
 
+// The lowest byte of a number comes first in memory: what is read as bytes is then used as numbers of any size.
+const _: () = assert!(cfg!(target_endian = "little"));
+
 /// A register of 16 bytes.
 ///
 /// # Safety
