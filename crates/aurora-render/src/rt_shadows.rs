@@ -12446,7 +12446,8 @@ fn rule(v: vec4<f32>) -> f32 {{
     /// traces nothing; one skipped. Told one submit too early, a level goes
     /// before the build without it is done (the rule's one submit of margin:
     /// only the submits before that one traced it); told two too early, it
-    /// goes under a submit that traces it.
+    /// goes under a submit that traces it. (The rule's own types; the order
+    /// of the steps is a copy of [`RtShadows::encode`]'s.)
     #[test]
     fn rt_shadows_a_skeleton_s_level_waits_for_the_card() {
         const SLOTS: usize = 2;

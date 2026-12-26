@@ -23786,8 +23786,8 @@ impl Backend {
         }
         // (the skeletons' levels let go of are held until the card says it
         // is done with the frame that built without them, or a later one:
-        // every accepted frame, traced or not, and only here, never at the
-        // encode, rt_shadows.rs `Finished`)
+        // each frame drawn and accepted, traced or not, and only here, never
+        // at the encode, rt_shadows.rs `Finished`)
         if !rejected && let Some(rt) = &self.rt {
             rt.submitted(&self.queue);
         }

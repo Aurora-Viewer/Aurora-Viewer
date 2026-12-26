@@ -6249,7 +6249,7 @@ both open states and the selection count. Capture at frame 620.
   A renderer made again during the run (a lost device) gives no count.
   With `AURORA_RT_SETTLE=0` (each new face set has its level at once, as
   before) the same run made 12 levels, 24.68 million triangles.
-  Before the avatar's replaced levels were held for a few frames
+  Before the avatar's replaced levels were held until the card is done
   (rt_shadows.rs `Poser::retired`), that run lost the GPU device at its
   second piece, three runs in three (`GPU device lost … a fault in the work
   of that frame`): watch for that line. With `AURORA_PROFILE=1`, the
