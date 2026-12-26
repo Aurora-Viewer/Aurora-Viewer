@@ -167,6 +167,11 @@ impl ReceivedItems {
         }
     }
 
+    /// Offer `offer` is filed elsewhere (a purchase): leave its answer alone.
+    pub fn forget(&mut self, offer: u64) {
+        self.offers.remove(&offer);
+    }
+
     /// `id` is still on its way to its sender's folder (filing or moving).
     pub(crate) fn filing(&self, id: Uuid) -> bool {
         self.pending

@@ -243,6 +243,7 @@ pub mod pointat;
 pub mod portals;
 pub mod poser_consent;
 pub mod profiles;
+pub mod purchases;
 pub mod radar;
 pub mod received_items;
 pub mod recent;
@@ -1018,6 +1019,8 @@ pub struct World {
     inventory_edits: Vec<aurora_net::inventory::operations::Mutation>,
     pub attachment_inventory: attachment_inventory::AttachmentInventory,
     pub received_items: received_items::ReceivedItems,
+    /// Aurora's default folder for in-world purchases.
+    pub purchases: purchases::Purchases,
     /// Playing animations per avatar / animesh.
     pub animations: HashMap<Uuid, Vec<PlayingAnimation>>,
     /// AO remapping applies only to our rendered pose, never movement signals.
@@ -1510,6 +1513,7 @@ impl World {
             inventory_edits: Vec::new(),
             attachment_inventory: Default::default(),
             received_items: Default::default(),
+            purchases: Default::default(),
             animations: HashMap::new(),
             ao_pose: None,
             own_locomotion: Default::default(),
@@ -7071,7 +7075,16 @@ impl World {
             calling,
         );
         self.friendship_answered(id, accept);
-        self.rlva_shared_offer_answer(id, &mut out.0);
+        // a gift RLVa files under #RLV keeps that destination, even when it
+        // arrived as a purchase while shared gifts were off; any other
+        // purchase kept goes to the purchase folder, not its sender's; the
+        // Received-items filing must not take either of them back
+        if self.rlva_shared_offer_answer(id, &mut out.0) {
+            self.purchases.forget(id);
+            self.received_items.forget(id);
+        } else if self.purchase_answer(id, &mut out.0) {
+            self.received_items.forget(id);
+        }
         self.received_items.answer(id, &mut out.0);
         if let Some((asset_type, object)) = discard {
             self.discard_offer(asset_type, object);
