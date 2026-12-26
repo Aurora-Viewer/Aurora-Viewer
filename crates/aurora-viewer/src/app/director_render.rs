@@ -396,8 +396,13 @@ impl App {
         true
     }
 
-    /// Before the frame is sent: Render pressed starts one.
-    pub(super) fn director_render_frame(&mut self, renderer: &Renderer) {
+    /// Before the frame is sent: Render pressed starts one. What a render
+    /// stopped since had asked, and a busy render thread not taken yet, is
+    /// let go: nobody waits for it.
+    pub(super) fn director_render_frame(&mut self, renderer: &mut Renderer) {
+        if !self.director_rendering() && renderer.film_request.is_some_and(|r| r.tag & RENDER_TAG != 0) {
+            renderer.film_request = None;
+        }
         if std::mem::take(&mut self.director.films.render_request) && !self.director_rendering() {
             self.director_render_start(renderer.size());
         }

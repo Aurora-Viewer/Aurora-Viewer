@@ -17228,8 +17228,10 @@ What the inventory must show with these scenarios:
     linear lighting), the demo's closed room was a twentieth as bright as
     without the traced indirect light, and a place's faces blotched by the
     bounced light's grain; without the probes the room was 2.6 times as
-    bright. With `AURORA_RT_SKY_KEPT=0` nothing changes under a sky with an
-    ambiance, whose ambient the probes' sight then darkens either way. The
+    bright. With the probes and `AURORA_RT_SKY_KEPT=0` nothing changes under
+    a sky with an ambiance, whose ambient the probes' sight then darkens
+    either way (without them, `AURORA_GI=0`, `AURORA_RT_SKY_KEPT` is not
+    read and the ambient is kept whole: there it does change). The
     demo: `AURORA_DEMO_NEON_ROOM=closed`
     (and `=1`, the room with its doorway) with `AURORA_RT_SKY_KEPT=0`,
     `AURORA_DEMO_TOD=0` and
