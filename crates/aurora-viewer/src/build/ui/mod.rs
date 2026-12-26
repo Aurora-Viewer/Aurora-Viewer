@@ -165,6 +165,10 @@ pub struct FaceClip {
     /// and the paste keeps the target's own (NormMapNoCopy, SpecMapNoCopy).
     pub normal_kept: bool,
     pub specular_kept: bool,
+    /// The face's media, None inside when it has none
+    /// (TEXTURE_MEDIA_DATA_KEY). None while it is not known: the paste
+    /// keeps the target's own.
+    pub media: Option<Option<crate::media::entry::MediaEntry>>,
 }
 
 /// Object parameters copied with "Copy" of the Object tab (LLPanelObject::onCopyParams).
@@ -358,7 +362,12 @@ pub struct FloaterState {
     texture_edit: Option<texture_preview::Session>,
     /// ObjectMedia data fetched for the selection, and the objects asked.
     pub media_data: HashMap<Uuid, ObjectMediaData>,
-    pub media_asked: HashSet<Uuid>,
+    /// When the media of these objects were last asked for, or first seen
+    /// out of date (`BuildTool::ask_media`).
+    pub media_asked: HashMap<Uuid, std::time::Instant>,
+    /// Our media changes the simulator refused, with their version, for the
+    /// media manager (`MediaManager::change_refused`).
+    pub media_refused: Vec<(Uuid, u32)>,
     /// Blinn-Phong material just sent per (object, face), shown until the
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
@@ -384,6 +393,40 @@ pub struct FloaterState {
     /// That selection is one object (one root, or one prim): its contents
     /// are kept listed whatever the tab (`prefetch_contents`).
     single_object: bool,
+}
+
+impl FloaterState {
+    /// The state for the next session: the windows' places and what they
+    /// show (tabs, channels, filters) stay, everything else goes, so that a
+    /// field added here is not carried over unless it is named below.
+    pub(super) fn session_ended(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self {
+            legacy_window: old.legacy_window,
+            layout: old.layout,
+            material_previews: old.material_previews,
+            tex_tab: old.tex_tab,
+            second: old.second,
+            detached_tabs: old.detached_tabs,
+            detached_shown: old.detached_shown,
+            body_height: old.body_height,
+            sectionless_body: old.sectionless_body,
+            pbr_channel: old.pbr_channel,
+            bp_channel: old.bp_channel,
+            contents_filters: old.contents_filters,
+            contents_filters_open: old.contents_filters_open,
+            bulk_perms_open: old.bulk_perms_open,
+            contents_rights: old.contents_rights,
+            weights_open: old.weights_open,
+            grid_options_open: old.grid_options_open,
+            planar_align: old.planar_align,
+            probe_warned: old.probe_warned,
+            object_profile: old.object_profile,
+            ..Self::default()
+        };
+        // the kinds and rights chosen, not the change under way
+        self.bulk.options = old.bulk.options;
+    }
 }
 
 /// LLFloaterTools::refresh → LLPanelObjectInventory::refresh: with one

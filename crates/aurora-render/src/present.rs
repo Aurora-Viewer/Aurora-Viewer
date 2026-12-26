@@ -408,8 +408,9 @@ pub(crate) fn configure(
     configure_locked(surface, device, lost, config);
 }
 
-/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
-/// paused, the surface configured (also [`configure_main`]'s).
+/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter and
+/// the geometry's own queue paused, the surface configured (also
+/// [`configure_main`]'s).
 fn configure_locked(
     surface: &wgpu::Surface<'_>,
     device: &wgpu::Device,
@@ -419,6 +420,7 @@ fn configure_locked(
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
+    let _still = crate::geometry_memory::paused();
     settled(device, lost, || surface.configure(device, config));
 }
 
