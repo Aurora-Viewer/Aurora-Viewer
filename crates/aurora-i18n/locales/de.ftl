@@ -8402,7 +8402,6 @@ photo-vf-help-first-person-text = Ich-Perspektive und zurück
 photo-vf-help-h = H oder F1
 photo-vf-help-h-text = Diese Hilfe
 photo-vf-help-escape = Esc
-photo-vf-help-escape-text = Schließt das Menü und verlässt dann den Fotomodus
 photo-vf-help-free-camera = Freie Kamera: die Bewegungstasten, rechte Maustaste gedrückt halten zum Umsehen. Der Sucher belegt keine dieser Tasten.
 photo-vf-hints = Liste der Steuerelemente
 photo-vf-shown = Angezeigt
