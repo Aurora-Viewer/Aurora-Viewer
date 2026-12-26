@@ -1,11 +1,12 @@
 //! What the header of a packet says of the blocks of one band.
 
 use super::bits::HeaderBits;
-use super::contributions::{Contributions, write_number};
+use super::contributions::{Contributions, LONGEST_LENGTH, write_number};
 use super::packet::Stop;
 use super::states::{BlockState, NONE, Pair};
 use super::tag_tree::TagTree;
 use crate::codestream::BlockStyle;
+use crate::general::memory::grow_by;
 
 /// The part of a packet header that is about one band.
 pub struct BandHeader<'a, 'b> {
@@ -106,6 +107,7 @@ impl BandHeader<'_, '_> {
             if let Some(contributions) = &mut kept {
                 contributions.add_length(length);
             } else if let Some(lengths) = &mut self.lengths {
+                grow_by(lengths, LONGEST_LENGTH, self.free)?;
                 write_number(lengths, length.into());
             }
             *self.length += length as usize;

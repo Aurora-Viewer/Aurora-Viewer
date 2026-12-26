@@ -69,14 +69,24 @@ pub struct Left {
     pub whole: [u64; GROUP + 1],
 }
 
+/// Words in an array for a block of that shape, and in a line of it.
+fn size_of_array(width: usize, height: usize) -> (usize, usize) {
+    let line = width.div_ceil(8) + 1;
+    (line * (height.div_ceil(4) + 2), line)
+}
+
 impl Samples {
+    /// Bytes that a block of that shape takes with so many planes, at most: the list doubles, and what was in it is copied.
+    pub fn memory(width: usize, height: usize, planes: usize) -> usize {
+        3 * (NOTIONS + planes) * size_of_array(width, height).0 * size_of::<u64>()
+    }
+
     /// Ready for the first plane of a block. Only what a block of that shape uses is cleared: a small one has little else to do.
     pub fn open(&mut self, width: usize, height: usize, is_causal: bool) {
         self.below = if is_causal { 0 } else { !0 };
         if (self.width, self.height) != (width, height) {
             (self.width, self.height) = (width, height);
-            self.line = width.div_ceil(8) + 1;
-            self.size = self.line * (height.div_ceil(4) + 2);
+            (self.size, self.line) = size_of_array(width, height);
             self.words.clear();
             self.words.resize(NOTIONS * self.size, 0);
             for stripe in 0..height.div_ceil(4) {

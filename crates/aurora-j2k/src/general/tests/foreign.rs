@@ -92,7 +92,10 @@ fn what_is_behind_a_file_changes_nothing() {
 fn a_wrong_bit_in_the_marker_or_the_length_of_a_tile_part_costs_nothing() {
     check_all(40, |reader, number| {
         let own = file(number);
-        let (_, right) = reader.read(&own, 0, PROOF).ok()?;
+        let right = match reader.read(&own, 0, PROOF) {
+            Ok((_, pixels)) => pixels,
+            Err(error) => return Some(format!("{number}, as it was made: {error:?}")),
+        };
         let parts = parts(&own);
         for (index, part) in parts.iter().enumerate().take(6) {
             // the marker and its length, then the length of the part; those of the first part may be the end of the main header

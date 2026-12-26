@@ -44,7 +44,8 @@ pub struct Quantiser {
 }
 
 impl Quantiser {
-    /// From what is left of a segment; and whether nothing of it had to be put right.
+    /// From what is left of a segment; and whether that agrees with itself: nothing of it had to be put right, and a quantiser may have
+    /// as many bytes.
     pub fn read(fields: &mut Fields) -> Result<(Quantiser, bool), Error> {
         let style = fields.u8()?;
         let length = fields.0.len();
@@ -88,7 +89,7 @@ impl Quantiser {
             guard_bits: u32::from(style >> 5),
             steps,
         };
-        Ok((quantiser, Some(kind) == stated))
+        Ok((quantiser, Some(kind) == stated && kind.fits(length)))
     }
 
     /// The body of a QCD segment that says all this of the first `bands` bands, one and three more a level.

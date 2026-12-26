@@ -40,6 +40,11 @@ fn the_headers_take_no_more_than_they_say() {
         part(&mut file, 0, 0, &segments, &[]);
         files.push((name, file));
     }
+    // (each component has other steps than the one before)
+    let mut file = one_tile.start();
+    (0..16_384).step_by(2).for_each(|component| file[43 + 3 * component] = 2);
+    part(&mut file, 0, 0, &[], &[]);
+    files.push(("16384 runs of components", file));
     let mut file = one_tile.start();
     (0..20_000).for_each(|number| part(&mut file, 0, number as u8, &[], &[]));
     files.push(("20000 parts", file));

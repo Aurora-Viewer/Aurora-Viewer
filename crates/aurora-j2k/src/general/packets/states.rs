@@ -4,7 +4,7 @@
 //! Eight bytes a block, as soon as some packet of its precinct is not empty, and eight for every three blocks: the nodes of the tag trees.
 //! They are in chunks of memory that never move: growing takes what is asked, without a copy beside what is there.
 
-use crate::general::memory::{Full, copy_lists, held, pay};
+use crate::general::memory::{Full, copy_lists, grow, held, pay};
 
 /// A block, or a node of the two tag trees of a band above their leaves: one number for each tree, that of the layers, then that of the
 /// empty planes. A block that no packet has included yet is a leaf of the first tree, and its first number is that node. (A leaf of the
@@ -124,7 +124,7 @@ impl Pairs {
     }
 
     pub fn held(&self) -> usize {
-        self.chunks.iter().map(held).sum()
+        held(&self.chunks) + self.chunks.iter().map(held).sum::<usize>()
     }
 
     /// Adds `count` pairs of zeros.
@@ -134,9 +134,10 @@ impl Pairs {
             self.current += 1;
         }
         if self.current == self.chunks.len() {
+            grow(&mut self.chunks, free)?;
             // There may be millions of precincts, and there must not be as many chunks: each takes a quarter of what there is, or half of
             // what is left
-            let there = self.held() / size_of::<Pair>();
+            let there: usize = self.chunks.iter().map(Vec::capacity).sum();
             let left = *free / size_of::<Pair>();
             let more = (there / 4).max(512).min(left / 2).max(count);
             pay(free, more * size_of::<Pair>())?;

@@ -7,6 +7,7 @@ use super::maker::by_hand::{Header, full_blocks, hollow_blocks, part};
 use super::maker::codestream::{EOC, segment};
 use super::{ALL, PROOF, Reader};
 use crate::general::{Made, Want};
+use crate::one_picture;
 use crate::picture::{Error, Limits};
 use std::collections::HashSet;
 
@@ -429,9 +430,8 @@ fn deep_blocks_without_a_byte_cost_little() {
     }
 }
 
-/// The headers and the pixels share one budget: what the former hold is no longer there for the latter.
-#[test]
-fn settings_of_many_tiles_leave_less_room_for_the_pixels() {
+/// A file of 40000 tiles, each of which has settings of its own.
+fn settings_of_many_tiles() -> Vec<u8> {
     let header = Header {
         size: (4000, 4000),
         tile: (20, 20),
@@ -448,6 +448,13 @@ fn settings_of_many_tiles_leave_less_room_for_the_pixels() {
     let mut file = header.start();
     (0..header.tile_count()).for_each(|tile| part(&mut file, tile, 0, &own, &[]));
     file.extend(EOC);
+    file
+}
+
+/// The headers and the pixels share one budget: what the former hold is no longer there for the latter.
+#[test]
+fn settings_of_many_tiles_leave_less_room_for_the_pixels() {
+    let file = settings_of_many_tiles();
     let limits = Limits {
         bytes: 64 << 20,
         ..Limits::default()
@@ -455,6 +462,21 @@ fn settings_of_many_tiles_leave_less_room_for_the_pixels() {
     let (result, taken) = cost(|| Reader::default().read_within(&limits, &file, 0, PROOF).map(|_| ()));
     println!("{} bytes, {:.1} MB taken, {result:?}", file.len(), taken.bytes as f64 / 1e6);
     assert!(taken.bytes < 80 * MEGABYTE, "{} bytes for a budget of 64 MB", taken.bytes);
+}
+
+/// The path of the textures looks at the headers of every file before it leaves some to the other one: within the limits as well.
+#[test]
+fn a_look_at_the_headers_takes_no_more_than_the_limits_allow() {
+    let file = settings_of_many_tiles();
+    let limits = Limits {
+        bytes: 16 << 20,
+        ..Limits::default()
+    };
+    let mut decoder = one_picture::Decoder::default();
+    let (result, taken) = cost(|| decoder.picture(&file, 0, &limits).map(|_| ()));
+    println!("{} bytes, {:.1} MB taken, {result:?}", file.len(), taken.bytes as f64 / 1e6);
+    assert_eq!(result, Err(Error::TooLarge));
+    assert!(taken.bytes < 16 * MEGABYTE, "{} bytes for a budget of 16 MB", taken.bytes);
 }
 
 /// What the first reading kept goes back before the search in a main header, which has all the memory.

@@ -17,9 +17,13 @@ use crate::picture::{self, Error, Limits};
 use crate::record::Start;
 use crate::single;
 
+/// Bytes that the headers may take for the fast path: far more than those of a texture do, and far less than what is always allowed
+/// besides the pixels ([`Limits::bytes`]). The other path has the caller's limits for them.
+const HEADERS: usize = 1 << 20;
+
 /// The headers of `file`, if the fast path takes it: `texture` has then read its packets, for a picture halved `discard` times.
 pub(crate) fn on_fast_path(file: &[u8], discard: u32, texture: &mut Texture) -> Option<Codestream> {
-    let headers = Codestream::read(file).ok()?;
+    let headers = Codestream::read_within(file, HEADERS).ok()?;
     texture.read(file, &headers, discard as usize).ok()?;
     // (packets that make sense but do not end where their tile does: a byte of their headers is damaged, unless the file is cut)
     (!headers.is_whole || texture.is_full()).then_some(headers)
@@ -82,6 +86,7 @@ impl Decoder {
             .ok()?;
         let alpha = bands::picture(texture, file, &mut *self.machine, &mut self.work, pixels).ok()?;
         let picture = texture.levels()[0];
+        // (their memory stays)
         pixels.truncate(picture.bytes());
         let has_enough = texture.is_complete();
         Some(Made {
@@ -91,7 +96,7 @@ impl Decoder {
             alpha,
             is_lossless: texture.is_lossless(),
             has_enough,
-            is_complete: has_enough && self.general.is_whole(file, &headers, limits.room(picture.bytes())),
+            is_complete: has_enough && self.general.is_whole(file, &headers, limits.room(texture.size())),
         })
     }
 }

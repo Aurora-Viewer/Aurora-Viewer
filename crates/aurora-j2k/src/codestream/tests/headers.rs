@@ -225,7 +225,7 @@ fn a_picture_without_a_sample_is_none() {
 /// which kind it is as well as the segment does.
 #[test]
 fn a_quantiser_is_of_the_kind_that_its_length_allows() {
-    // whether it is lossless, how many resolutions have their steps, and whether nothing had to be put right
+    // whether it is lossless, how many resolutions have their steps, and whether it agrees with itself
     let read = |kind: u8, length: usize| {
         let body: Vec<u8> = once(0x40 | kind).chain(vec![0x48; length]).collect();
         let (quantiser, was_right) = Quantiser::read(&mut Fields(&body)).ok()?;
@@ -242,8 +242,8 @@ fn a_quantiser_is_of_the_kind_that_its_length_allows() {
         (2, 7, (true, 3, false)),
         (9, 7, (true, 3, false)),
         // no kind has that many bytes: the segment is cut, or has some more
-        (0, 3, (true, 1, true)),
-        (2, 3, (false, 1, true)),
+        (0, 3, (true, 1, false)),
+        (2, 3, (false, 1, false)),
     ] {
         assert_eq!(read(kind, length), Some(expected), "kind {kind}, {length} bytes");
     }

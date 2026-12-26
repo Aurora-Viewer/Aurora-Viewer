@@ -29,18 +29,29 @@ pub fn empty<T>(list: &mut Vec<T>, count: usize) {
 /// Room for one more thing in a list.
 #[inline(always)]
 pub fn grow<T>(list: &mut Vec<T>, free: &mut usize) -> Result<(), Full> {
-    if list.len() < list.capacity() { Ok(()) } else { double(list, free) }
+    grow_by(list, 1, free)
 }
 
-/// Twice as much room, or an eighth more when there is no memory for that.
+/// Room for `count` more, 16 at most.
+#[inline(always)]
+pub fn grow_by<T>(list: &mut Vec<T>, count: usize, free: &mut usize) -> Result<(), Full> {
+    if list.capacity() - list.len() >= count {
+        Ok(())
+    } else {
+        double(list, free)
+    }
+}
+
+/// Twice as much room, or an eighth more when there is no memory for that; and for 16 things more at least.
 #[cold]
 fn double<T>(list: &mut Vec<T>, free: &mut usize) -> Result<(), Full> {
     // (what is there is copied: for a moment it is there twice)
     let bytes = |more: usize| (list.len() + more) * size_of::<T>();
     let room = [list.len(), list.len() / 8].map(|more| more.max(16));
     let more = room.into_iter().find(|&more| bytes(more) <= *free).ok_or_else(Full::now)?;
+    let before = held(list);
     list.reserve_exact(more);
-    pay(free, more * size_of::<T>())
+    pay(free, held(list) - before)
 }
 
 /// Makes `to` the same as `from`, each list in the memory that it has.

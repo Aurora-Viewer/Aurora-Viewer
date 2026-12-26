@@ -136,8 +136,8 @@ pub struct Store {
     /// The bytes of the blocks to which several packets brought some, put together.
     joined: Vec<u8>,
     decoder: BlockDecoder,
-    /// Bytes that were paid for what the decoder holds.
-    decoder_memory: usize,
+    /// Bytes that were paid for each list of the decoder: what the block that takes the most of it does.
+    decoder_memory: [usize; 3],
     /// Bytes that it may still take, said by the caller once the bands are there; and whether they were too few: then its rows are zeros.
     pub memory: usize,
     pub is_full: bool,
@@ -192,7 +192,7 @@ impl Store {
     pub fn held(&self) -> usize {
         let strips = held(&self.strips) + held(&self.free_strips) + self.strips.iter().map(Strip::held).sum::<usize>();
         let blocks = held(&self.bands) + held(&self.listed) + held(&self.cells) + self.joined.capacity();
-        strips + blocks + self.spare.held() + self.decoder_memory
+        strips + blocks + self.spare.held() + self.decoder_memory.iter().sum::<usize>()
     }
 
     /// The first strip of a band was read.
@@ -395,15 +395,14 @@ impl BlockRows<'_> {
     fn decode_alone(&mut self, blocks: &[Listed]) -> Result<(), Full> {
         let store = &mut *self.store;
         for block in blocks {
-            let samples = usize::from(block.width) * usize::from(block.height);
-            let needed = BlockDecoder::memory(samples, block.passes.into(), block.length, block.start.is_none());
-            if needed > store.decoder_memory {
-                pay(&mut store.memory, needed - store.decoder_memory)?;
-                store.decoder_memory = needed;
-            }
             let band = &store.bands[block.band as usize].of;
-            let packets = &self.tiles[band.tile];
             let shape = band.shape((block.width, block.height, block.planes));
+            let needed = BlockDecoder::memory(&shape, block.passes.into(), block.length, block.start.is_none());
+            for (paid, needed) in store.decoder_memory.iter_mut().zip(needed) {
+                pay(&mut store.memory, needed.saturating_sub(*paid))?;
+                *paid = needed.max(*paid);
+            }
+            let packets = &self.tiles[band.tile];
             let pieces = packets.pieces(shape.style, block.last);
             store.has_damage |= !store.decoder.decode(&shape, packets.bytes(self.file), pieces);
             let strip = &mut store.strips[block.strip as usize];

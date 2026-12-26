@@ -108,7 +108,7 @@ fn proof(length: usize) -> u32 {
 /// their states), and there are 15 bits in two bytes when one of them is an FF. That is 1.14 bytes a sample and a plane, and 0.76 for the
 /// sign.
 pub fn most_bytes(samples: usize, passes: u32) -> usize {
-    let planes = (passes as usize + 4) / 3;
+    let planes = planes_of(passes) as usize;
     // (each pass may start with new contexts, and end with the four decisions of its symbols)
     samples * (5 * planes + 4) / 4 + 128 * passes as usize
 }
@@ -164,6 +164,9 @@ const OVERDRAFT: u64 = 1024;
 /// Those that any segment may use without a word: encoders leave a few bytes out where they know what a decoder reads instead.
 const FREE: u64 = 64;
 
+/// Bytes of the lists that a pass may be laid out in: 256 tiles at most, and 1025 decisions. They double, and what was in them is copied.
+const LAID_OUT: usize = 3 * (256 * 16 + 1025 * 4);
+
 /// How the passes of a block went.
 enum Outcome {
     Done,
@@ -184,13 +187,22 @@ impl BlockDecoder {
         }
     }
 
-    /// Bytes that a decoder holds after a block, at most, but for its samples, which are few. `length`: the bytes of the block, that are
-    /// in one piece, or in several ones that have to be put together.
-    pub fn memory(samples: usize, passes: u32, length: usize, is_in_pieces: bool) -> usize {
+    /// Bytes that a decoder holds for a block of that `shape`, at most: for its samples, for its bytes when they are in several pieces that
+    /// have to be put together, and for a segment. Each of these lists is still there for the next block, as large as it is. `length`: the
+    /// bytes of the block.
+    pub fn memory(shape: &BlockShape, passes: u32, length: usize, is_in_pieces: bool) -> [usize; 3] {
+        let (width, height) = (shape.width, shape.height);
+        // (those below the last plane are not decoded)
+        let passes = passes.min(passes_of(shape.planes));
         // (that list doubles, and what was in it is copied)
         let together = if is_in_pieces { 3 * length } else { 0 };
         // a segment as a number, raw or not, and the places of its carries: eight bytes for two
-        together + 6 * length.min(most_bytes(samples, passes)) + 128
+        let segment = 6 * length.min(most_bytes(width * height, passes)) + 128;
+        [
+            Samples::memory(width, height, planes_of(passes) as usize),
+            together,
+            segment + LAID_OUT,
+        ]
     }
 
     /// Decodes a block. `pieces`: where each packet put its bytes in `bytes`, and how many passes they are for. False when a symbol at the
@@ -278,8 +290,7 @@ impl BlockDecoder {
 
     /// Room for the planes of all the passes before number `end`, which are about to be made.
     fn begin(&mut self, end: u32) {
-        // (the first pass is the clean-up of the highest plane)
-        let planes = (end + 1) / 3 + 1;
+        let planes = planes_of(end);
         self.samples.add_planes((planes - self.depth.told) as usize);
         (self.depth.told, self.depth.is_uneven) = (planes, end % 3 == 2);
         self.passes = end;
@@ -444,6 +455,11 @@ impl BlockDecoder {
 /// How many passes a block has at most.
 fn passes_of(planes: u32) -> u32 {
     (3 * planes).saturating_sub(2)
+}
+
+/// And how many planes so many passes go through: the first one is the clean-up of the highest plane.
+fn planes_of(passes: u32) -> u32 {
+    (passes + 1) / 3 + 1
 }
 
 /// How many bits more than those of its `segment`, and [`FREE`] others, the passes have `used`.

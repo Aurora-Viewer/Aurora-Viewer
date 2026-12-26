@@ -149,7 +149,7 @@ impl Settings {
     }
 
     /// Takes a segment that both kinds of headers may hold; one of another kind says nothing of the pixels. `components`: how many there
-    /// are. False when something of the segment had to be put right.
+    /// are. False when something of the segment had to be put right, or when it is longer than what it says.
     pub fn take(&mut self, marker: u16, segment: &[u8], components: usize) -> Result<bool, Error> {
         let mut fields = Fields(segment);
         let mut is_sound = true;
@@ -208,9 +208,9 @@ impl Settings {
                     });
                 }
             }
-            _ => {}
+            _ => return Ok(true),
         }
-        Ok(is_sound)
+        Ok(is_sound && fields.is_empty())
     }
 
     /// Adds what a later header of the same tile says: it counts before what was said until then.

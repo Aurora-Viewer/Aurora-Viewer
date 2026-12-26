@@ -3,7 +3,7 @@
 
 use super::counting::cost;
 use super::maker::bits::{BitWriter, TagTree};
-use super::maker::by_hand::{Header, blocks_of, full_blocks, part};
+use super::maker::by_hand::{Brought, Header, RowOfBlocks, blocks_of, full_blocks, hollow_blocks, part};
 use super::maker::codestream::{EOC, segment};
 use super::steps::{many_components, with_packets};
 use crate::codestream::Codestream;
@@ -104,6 +104,33 @@ fn greedy_tiles() -> Vec<(&'static str, Vec<u8>, usize)> {
     files.push(("a block for each byte", one(1024, 1024).file(&full_blocks(256, 256, 1)), 2));
     let packet = blocks_of(&[0x5A; 7], 256, 256, 1, 109);
     files.push(("blocks of many passes", one(1024, 1024).file(&packet), 2));
+    // the pictures are made of four components: of a fifth one, a proof has the lengths of the pieces
+    let header = Header {
+        components: 5,
+        block_style: 4,
+        guard_bits: 7,
+        depth: 28,
+        ..one(256, 256)
+    };
+    let packets = [&[0; 4][..], &hollow_blocks(64, 64, 1, 100)].concat();
+    files.push(("a piece for each pass, of no use to the picture", header.file(&packets), 2));
+    // (lengths of two bytes after one of a single byte: the last one never fits in a list that has room for one byte more)
+    let brings: Vec<Brought> = (0..64)
+        .map(|block| {
+            let length = |pass: usize| if block + pass == 0 { 5 } else { 130 };
+            (0..100).map(|pass| (1, &[0x5A; 130][..length(pass)])).collect()
+        })
+        .collect();
+    let (packet, body) = RowOfBlocks::new(&[(0, 0); 64]).packet(&brings);
+    let header = Header {
+        components: 5,
+        block_style: 4,
+        guard_bits: 7,
+        depth: 28,
+        ..one(256, 4)
+    };
+    let packets = [&[0; 4][..], &packet, &body].concat();
+    files.push(("longer pieces, of no use to the picture", header.file(&packets), 1));
     let header = Header {
         layers: 4,
         ..one(1200, 1200)
@@ -342,6 +369,13 @@ fn a_tile_takes_no_more_memory_than_it_may() {
             };
             let mut packets = Packets::default();
             let (read, taken) = cost(|| read_in_every_way(&mut packets, &request));
+            // What is left for the blocks, and for the next tile, rests on that. (The precincts that are in a map count for the most that they
+            // may take there.)
+            let (said, kept) = (packets.held(), taken.kept as usize);
+            assert!(
+                said == kept || said > kept && name == "precincts far apart",
+                "{name}: {kept} bytes held, {said} said"
+            );
             (read, taken.bytes as usize)
         };
         let (all, needed) = read(1 << 30);
@@ -351,8 +385,7 @@ fn a_tile_takes_no_more_memory_than_it_may() {
         for parts in [0, 1, 4, 32, 128, 192, 240, 256, 768] {
             let memory = needed * parts / 256;
             let (some, taken) = read(memory);
-            // (the lists of the lists are not counted: a few places each)
-            assert!(taken < memory + 2048, "{name}: {taken} bytes, and not more than {memory}");
+            assert!(taken <= memory, "{name}: {taken} bytes, and not more than {memory}");
             match parts {
                 0..=128 => assert_eq!(some, Err(Error::TooLarge), "{name}, {memory} bytes"),
                 // (a list grows by an eighth when there is no memory for twice as much)

@@ -330,45 +330,72 @@ fn bytes_that_no_pass_can_read_cost_nothing() {
                     decoder.decode(shape, bytes, pieces);
                     decoder
                 });
-                let most = BlockDecoder::memory(shape.width * shape.height, *passes, bytes.len(), middle > 0);
-                assert!(
-                    taken.bytes <= most as isize + (1 << 16),
-                    "{} bytes for {most}: {shape:?}",
-                    taken.bytes
-                );
+                let most: usize = BlockDecoder::memory(shape, *passes, bytes.len(), middle > 0).iter().sum();
+                assert!(taken.bytes <= most as isize, "{} bytes for {most}: {shape:?}", taken.bytes);
             }
         }
     }
 }
 
-/// And no more memory than was said before for the planes that it has, however many passes it announces, in one piece or in many.
+/// And no more memory than was said before for the planes that it has, however many passes it announces, in one piece or in many. (A region
+/// of interest may be 255 planes above the others: its samples then take more than its bytes.) Nor does a decoder that has them all, one
+/// after the other, hold more than what each of its lists may take for one of them.
 #[test]
 fn a_decoder_holds_no_more_than_it_said() {
     let dice = &mut Dice::new(5);
-    let bytes: Vec<u8> = (0..1 << 17).flat_map(|_| dice.bits().to_le_bytes()).collect();
-    for (planes, passes, count) in [(10, 3, 1), (10, 3, 40), (10, 28, 40), (1, 150, 1)] {
+    let noise: Vec<u8> = (0..1 << 17).flat_map(|_| dice.bits().to_le_bytes()).collect();
+    // (in the first one the last plane makes a list twice as long, and in the third one the last piece)
+    let blocks = [
+        ((64, 64), 156, 128, 466, 1, 100),
+        ((64, 64), 10, 0, 3, 1, 1 << 20),
+        ((64, 64), 10, 0, 28, 33, 1 << 20),
+        ((64, 64), 1, 0, 150, 1, 1 << 20),
+        ((64, 64), 280, 255, 1000, 1, 1 << 20),
+        ((1024, 4), 280, 255, 838, 1, 1 << 20),
+        ((1, 1024), 280, 255, 838, 40, 1 << 20),
+    ];
+    let (mut of_all, mut held) = (BlockDecoder::default(), 0);
+    let mut most = [0; 3];
+    for ((width, height), planes, region_shift, passes, count, length) in blocks {
         let shape = BlockShape {
-            width: 64,
-            height: 64,
+            width,
+            height,
             band: 0,
             style: BlockStyle::from_bits(0).expect("a style of Part 1"),
             planes,
-            region_shift: 0,
-            band_planes: planes,
+            region_shift,
+            band_planes: planes - region_shift,
         };
-        let length = bytes.len() / count;
-        let pieces = (0..count).map(|piece| (piece * length..(piece + 1) * length, if piece == 0 { passes } else { 0 }));
-        let (_, taken) = cost(|| {
-            let mut decoder = BlockDecoder::default();
-            decoder.decode(&shape, &bytes, pieces);
-            decoder
-        });
-        let most = BlockDecoder::memory(64 * 64, passes.min(passes_of(planes)), length * count, count > 1);
+        let piece = length / count;
+        let decode = |mut decoder: BlockDecoder| {
+            // (all the bits that it may want, whatever its bytes are)
+            decoder.late = Purse::with(u64::MAX);
+            let pieces = (0..count).map(|number| (number * piece..(number + 1) * piece, if number == 0 { passes } else { 0 }));
+            cost(|| {
+                decoder.decode(&shape, &noise, pieces);
+                decoder
+            })
+        };
+        let said = BlockDecoder::memory(&shape, passes, piece * count, count > 1);
+        let (_, taken) = decode(BlockDecoder::default());
         println!(
-            "{planes} planes, {passes} passes, {count} pieces: {} bytes, {most} said",
+            "{width} x {height}, {planes} planes, {passes} passes, {length} bytes in {count} pieces: {} taken, {said:?} said",
             taken.bytes
         );
-        assert!(taken.bytes <= most as isize + (1 << 16), "{} bytes for {most}", taken.bytes);
+        assert!(
+            taken.bytes <= said.iter().sum::<usize>() as isize,
+            "{} bytes for {said:?}",
+            taken.bytes
+        );
+        most.iter_mut().zip(said).for_each(|(most, said)| *most = said.max(*most));
+        let after;
+        (of_all, after) = decode(of_all);
+        assert!(
+            held + after.bytes <= most.iter().sum::<usize>() as isize,
+            "{held} bytes, then {}, for {most:?}",
+            after.bytes
+        );
+        held += after.kept;
     }
 }
 
