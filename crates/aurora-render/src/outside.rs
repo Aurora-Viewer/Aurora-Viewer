@@ -464,6 +464,7 @@ impl Surfaces {
                             log::warn!("window outside {key:x}: {why}");
                             // (the surface before its window, as an entry
                             // drops them)
+                            let _still = crate::geometry_memory::paused();
                             drop(surface);
                             drop(keep);
                             self.events.push(OutsideEvent::Failed(key, why));
@@ -472,10 +473,11 @@ impl Surfaces {
                 }
                 Change::Close(key) => {
                     // (the entry's surface, then its window's keep-alive;
-                    // sl-ngx's presenter paused while wgpu waits for the
-                    // device to let the swapchain go)
+                    // sl-ngx's presenter and the geometry's own queue paused
+                    // while wgpu waits for the device to let the swapchain go)
                     #[cfg(all(feature = "dlss", target_os = "linux"))]
                     let _paused = crate::dlss::pause_presenter();
+                    let _still = crate::geometry_memory::paused();
                     self.entries.remove(&key);
                     self.events.push(OutsideEvent::Closed(key));
                 }
@@ -675,7 +677,7 @@ impl Entry {
         }
         cmds.push(encoder.finish());
         crate::device_lost::submit_tracked(lost, queue, index, cmds);
-        queue.present(target);
+        crate::present_apart::show(queue, target);
         true
     }
 }
@@ -743,6 +745,17 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     }
     // (the catalogue's pictures are drawn again on a new still every few
     // seconds, one a frame: a picture that moves, as the second camera's)
+    if let (Some(a), Some(b)) = (
+        a.callback.downcast_ref::<crate::ui_moment::Moment>(),
+        b.callback.downcast_ref::<crate::ui_moment::Moment>(),
+    ) {
+        return a == b;
+    }
+    // (what lies under it may move)
+    let over_the_view = |c: &egui::PaintCallback| c.callback.is::<crate::ui_soft::Soft>() || c.callback.is::<crate::ui_pulse::Pulse>();
+    if over_the_view(a) || over_the_view(b) {
+        return false;
+    }
     if crate::look_thumbs::is(a) || crate::look_thumbs::is(b) {
         return false;
     }

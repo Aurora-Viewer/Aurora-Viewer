@@ -10,6 +10,8 @@ pub struct MovementUi {
     pub measured_speed: f32,
     pub motor_status: String,
     pub swim_ready: bool,
+    /// The set's animations are all known (`Catalog::settled`).
+    pub swim_settled: bool,
     pub swim_slots: usize,
     /// One-shot reveal for the explicit offline passage capture scenarios.
     pub demo_reveal_message: bool,
@@ -106,7 +108,7 @@ impl MovementUi {
                 message.scroll_to_me(Some(egui::Align::Center));
             }
         }
-        if !self.swim_ready {
+        if !self.swim_ready && self.swim_settled {
             prefs.swimming = false;
         }
         let swim_slots = self.swim_slots;

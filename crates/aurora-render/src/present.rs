@@ -89,6 +89,16 @@ fn unpaced_order(immediate: bool) -> &'static [PresentMode] {
     }
 }
 
+/// The mode the window is really presented in, for the frame limiter, Help ›
+/// About and the bug reports: Fifo while sl-ngx's presenter has the window
+/// (`presenter`; Linux: DLSS frame generation, or Reflex alone), the only mode
+/// its swapchain has, else `configured`, the renderer's own. While the
+/// presenter runs for Reflex alone, `configured` stays the vsync setting's:
+/// the window gets it back when the presenter stops.
+pub(crate) fn presented(configured: PresentMode, presenter: bool) -> PresentMode {
+    if presenter { PresentMode::Fifo } else { configured }
+}
+
 /// AURORA_PRESENT_MODE value (diagnostics): `immediate`, `mailbox`, `fifo`
 /// or `fifo-relaxed`, whatever the case.
 pub(crate) fn parse(value: &str) -> Option<PresentMode> {
@@ -398,8 +408,9 @@ pub(crate) fn configure(
     configure_locked(surface, device, lost, config);
 }
 
-/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
-/// paused, the surface configured (also [`configure_main`]'s).
+/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter and
+/// the geometry's own queue paused, the surface configured (also
+/// [`configure_main`]'s).
 fn configure_locked(
     surface: &wgpu::Surface<'_>,
     device: &wgpu::Device,
@@ -409,6 +420,7 @@ fn configure_locked(
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
+    let _still = crate::geometry_memory::paused();
     settled(device, lost, || surface.configure(device, config));
 }
 
@@ -931,6 +943,21 @@ mod tests {
         }
         assert_eq!(timeouts.count(at(3699)), (11, 3602));
         assert!(timeouts.recent.len() <= 11);
+    }
+
+    /// Linux, Reflex without frame generation: the window waits for the screen
+    /// whatever the vsync setting, and is the setting's again afterwards.
+    #[test]
+    fn the_mode_reported_is_fifo_while_the_presenter_has_the_window() {
+        for configured in [
+            PresentMode::Mailbox,
+            PresentMode::Immediate,
+            PresentMode::FifoRelaxed,
+            PresentMode::Fifo,
+        ] {
+            assert_eq!(presented(configured, true), PresentMode::Fifo, "{configured:?}");
+            assert_eq!(presented(configured, false), configured);
+        }
     }
 
     #[test]

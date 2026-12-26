@@ -1159,11 +1159,10 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
-/// A friendship offer shows only in the notification centre (logging it
-/// to the conversation is #4891's part C): its row is the conversation's
-/// only trace of it, worded as an offer, live and after a restart.
+/// The card of a friendship offer and its row show once, and the row reads
+/// as an offer after a restart.
 #[test]
-fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
+fn a_received_friendship_offer_and_its_service_row_show_once() {
     let root = temp();
     let now = u64::from(grid_now());
     archive(
@@ -1172,11 +1171,12 @@ fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
     );
     let mut w = world(&root);
     w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
-    open_jane(&mut w);
     settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
     let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
     let worded = format!("{friendship}\nbe my friend");
-    assert_history_notice(&lines(&w), &worded);
     put_away(w);
     assert_history_notice(&restarted(&root), &worded);
 }
@@ -1254,6 +1254,37 @@ fn an_automatic_response_reopened_keeps_its_prefix() {
     let prefixed = aurora_i18n::tr!("world-status-auto-response", value0 = "Busy");
     // the resident's line, as it showed live
     assert_eq!(again[1], (prefixed, Origin::Log, ChatKind::Im));
+}
+
+/// #6189: the History window looked at a resident first, then their
+/// conversation opens: its read is its own, and its history shows.
+#[test]
+fn a_conversation_opened_after_the_history_window_gets_its_own_history() {
+    let root = temp();
+    archive(&root, &[row(1, "from the service")]);
+    let mut w = world(&root);
+    assert!(w.open_direct_preview(JANE, None));
+    w.chat_service_settle();
+    assert!(w.chat_service.take_preview(JANE).is_some());
+    // twice: the conversation closed and opened again reads again
+    for _ in 0..2 {
+        open_jane(&mut w);
+        settle(&mut w);
+        assert!(!w.chat_service.views[&JANE].loading);
+        assert_eq!(texts(&w).len(), 1, "the history shows");
+        assert!(w.chat_service.take_preview(JANE).is_none(), "nothing for the window");
+        w.social.ims.clear();
+        w.poll_chat_service();
+        assert!(!w.chat_service.views.contains_key(&JANE));
+    }
+    // a second look at the window while the conversation reads: each gets its answer
+    open_jane(&mut w);
+    assert!(w.open_direct_preview(JANE, None));
+    settle(&mut w);
+    assert!(!w.chat_service.views[&JANE].loading);
+    assert_eq!(texts(&w).len(), 1);
+    assert_eq!(w.chat_service.take_preview(JANE).map(|m| m.len()), Some(1));
+    clean(&w, &root);
 }
 
 #[test]

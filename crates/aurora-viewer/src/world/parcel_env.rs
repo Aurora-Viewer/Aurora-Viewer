@@ -121,17 +121,67 @@ pub fn read(bytes: &[u8]) -> Vec<Entry> {
     out
 }
 
+/// What was removed before the file's entries came: they stay removed.
+#[derive(Debug, Clone, Default)]
+struct Removed {
+    all: bool,
+    places: Vec<(Uuid, i32)>,
+}
+
+impl Removed {
+    fn holds(&self, place: &Place) -> bool {
+        self.all || self.places.contains(&(place.region, place.local_id))
+    }
+}
+
+/// The file's entries for the parcels `saved` holds none for, but those
+/// removed meanwhile.
+fn add_missing(saved: &mut Vec<Entry>, loaded: Vec<Entry>, removed: &Removed) {
+    for entry in loaded {
+        if !removed.holds(&entry.place) && !saved.iter().any(|e| e.place.same_id(&entry.place)) {
+            saved.push(entry);
+        }
+    }
+}
+
+/// The list to write. Not `whole`: made before the file's entries came, which
+/// it then lacks, but for those `removed` since.
+struct Write {
+    entries: Vec<Entry>,
+    whole: bool,
+    removed: Removed,
+}
+
+/// How long until a file that could not be read is tried again.
+const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How many entries the file holds, readable or not; none when it is not a
 /// list at all.
 fn entry_count(bytes: &[u8]) -> Option<usize> {
     serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(bytes).ok().map(|v| v.len())
 }
 
+/// The account's file on the disk, none when there is none. One with something
+/// this build cannot read is copied aside first, on the disk, as the next save
+/// replaces it without that.
+fn read_file(path: &std::path::Path) -> std::io::Result<Vec<Entry>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let entries = read(&bytes);
+    if entry_count(&bytes) != Some(entries.len()) {
+        crate::atomic_file::write(&crate::tolerant::backup_path(path), &bytes)?;
+    }
+    Ok(entries)
+}
+
 /// The account's file, read and written by a thread of its own
 /// (`favorites.rs`).
 struct Storage {
     loaded: Receiver<Vec<Entry>>,
-    writer: Option<Sender<Vec<Entry>>>,
+    writer: Option<Sender<Write>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -149,6 +199,9 @@ impl Drop for Storage {
 #[derive(Default)]
 pub struct Saves {
     entries: Vec<Entry>,
+    /// The file's entries came.
+    whole: bool,
+    removed: Removed,
     storage: Option<Storage>,
 }
 
@@ -156,25 +209,47 @@ impl Saves {
     /// The account's file, read off the frame thread.
     pub fn load(path: PathBuf) -> Self {
         let (loaded_tx, loaded) = mpsc::unbounded();
-        let (writer, writes) = mpsc::unbounded::<Vec<Entry>>();
+        let (writer, writes) = mpsc::unbounded::<Write>();
         let worker = std::thread::Builder::new()
             .name("aurora-parcel-environments".into())
             .spawn(move || {
-                let file = crate::tolerant::read_list(path.clone());
-                let entries = file.bytes.as_deref().map(read).unwrap_or_default();
-                if file.bytes.is_some_and(|bytes| entry_count(&bytes) != Some(entries.len())) {
-                    // the next save writes the list without what was left out
-                    crate::tolerant::backup(&path);
-                }
-                let _ = loaded_tx.send(entries);
-                crate::save_retry::write_latest("parcels' saved environments", &writes, |entries| {
-                    let Some(path) = &file.save_to else { return Ok(()) };
+                // a file that is there but cannot be read, or not kept aside
+                // when damaged, is not replaced: it is tried again, and the
+                // saves made meanwhile are put in it then
+                let mut waiting: Option<Write> = None;
+                let (mut told, mut closing) = (false, false);
+                let entries = loop {
+                    let error = match read_file(&path) {
+                        Ok(entries) => break entries,
+                        Err(error) => error,
+                    };
+                    if closing {
+                        log::warn!("Cannot read the parcels' saved environments, this session's are not saved: {error}");
+                        return;
+                    }
+                    if !std::mem::replace(&mut told, true) {
+                        log::warn!("Cannot read the parcels' saved environments, tried again: {error}");
+                    }
+                    match writes.recv_timeout(READ_AGAIN) {
+                        Ok(latest) => waiting = Some(latest),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => closing = true,
+                    }
+                };
+                let file = entries.clone();
+                let write = |asked: &Write| {
+                    let mut all = asked.entries.clone();
+                    if !asked.whole {
+                        add_missing(&mut all, file.clone(), &asked.removed);
+                    }
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    let bytes = serde_json::to_vec(entries).map_err(std::io::Error::other)?;
-                    crate::atomic_file::write(path, &bytes)
-                });
+                    let bytes = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
+                    crate::atomic_file::write(&path, &bytes)
+                };
+                let _ = loaded_tx.send(entries);
+                crate::save_retry::write_owed_then_latest("parcels' saved environments", waiting, &writes, write);
             });
         match worker {
             Ok(worker) => Saves {
@@ -211,17 +286,14 @@ impl Saves {
     }
 
     /// The file's entries once read: a save made before they came stays, and
-    /// the file is written again with both (that save's own write held only
-    /// it).
+    /// the file is written again with both.
     pub fn poll(&mut self) {
         if let Some(loaded) = self.storage.as_ref().and_then(|s| s.loaded.try_recv().ok()) {
-            let saved_before = !self.entries.is_empty();
-            for entry in loaded {
-                if !self.entries.iter().any(|e| e.place.same_id(&entry.place)) {
-                    self.entries.push(entry);
-                }
-            }
-            if saved_before {
+            let removed = std::mem::take(&mut self.removed);
+            let changed_before = !self.entries.is_empty() || removed.all || !removed.places.is_empty();
+            self.whole = true;
+            add_missing(&mut self.entries, loaded, &removed);
+            if changed_before {
                 self.changed();
             }
         }
@@ -236,6 +308,9 @@ impl Saves {
         let before = self.entries.len();
         self.entries.retain(|e| !(e.place.region == region && e.place.local_id == local_id));
         if self.entries.len() != before {
+            if !self.whole {
+                self.removed.places.push((region, local_id));
+            }
             self.changed();
         }
     }
@@ -244,13 +319,18 @@ impl Saves {
     pub fn clear(&mut self) {
         if !self.entries.is_empty() {
             self.entries.clear();
+            self.removed.all = !self.whole;
             self.changed();
         }
     }
 
     fn changed(&mut self) {
         if let Some(writer) = self.storage.as_ref().and_then(|s| s.writer.as_ref()) {
-            let _ = writer.send(self.entries.clone());
+            let _ = writer.send(Write {
+                entries: self.entries.clone(),
+                whole: self.whole,
+                removed: self.removed.clone(),
+            });
         }
     }
 }
@@ -825,6 +905,102 @@ mod tests {
         drop(saves);
         let written = read(&std::fs::read(&path).unwrap());
         assert_eq!(written, [entry(place(3), 4), entry(place(4), 2)], "both are in the file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is removed before the file's entries came does not come back
+    /// with them.
+    #[test]
+    fn what_is_removed_before_the_file_is_read_stays_removed() {
+        let dir = std::env::temp_dir().join(format!("aurora-parcel-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name("agni"));
+        let old = serde_json::to_vec(&[entry(place(3), 2), entry(place(4), 2)]).unwrap();
+        // (`polled`: the entries come before the end, or only the worker
+        // puts them together)
+        for (polled, all) in [(false, false), (false, true), (true, false), (true, true)] {
+            std::fs::write(&path, &old).unwrap();
+            let mut saves = Saves::load(path.clone());
+            saves.store(entry(place(3), 4));
+            if all {
+                saves.clear();
+                saves.store(entry(place(5), 1));
+            } else {
+                saves.forget(place(3).region, place(3).local_id);
+            }
+            if polled {
+                while saves.storage.as_ref().is_some_and(|s| s.loaded.is_empty()) {
+                    std::thread::yield_now();
+                }
+                saves.poll();
+            }
+            drop(saves);
+            let left = if all { entry(place(5), 1) } else { entry(place(4), 2) };
+            assert_eq!(read(&std::fs::read(&path).unwrap()), [left], "polled {polled}, all {all}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A list with entries this build cannot read is kept aside, whole, before
+    /// a save writes it without them; one read in full is not.
+    #[test]
+    fn a_file_read_in_part_is_kept_aside() {
+        let folder = std::env::temp_dir().join(format!("aurora-parcel-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("parcels.json");
+        let aside = crate::tolerant::backup_path(&path);
+        let good = serde_json::to_value(entry(place(3), 2)).unwrap();
+        std::fs::write(&path, serde_json::json!([good]).to_string()).unwrap();
+        assert_eq!(read_file(&path).unwrap().len(), 1);
+        assert!(!aside.exists());
+        let newer = serde_json::json!([good, {"name": "of a newer build"}]).to_string();
+        std::fs::write(&path, &newer).unwrap();
+        assert_eq!(read_file(&path).unwrap(), [entry(place(3), 2)]);
+        assert_eq!(std::fs::read(&aside).unwrap(), newer.as_bytes());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// What a file holds is not lost to one bad read: a damaged one is kept
+    /// aside, one that cannot be read is not written over.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("aurora-parcel-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name("agni"));
+        std::fs::write(&path, "[{\"place\"").unwrap();
+        let mut saves = Saves::load(path.clone());
+        saves.store(entry(place(3), 2));
+        drop(saves);
+        assert_eq!(read(&std::fs::read(&path).unwrap()), [entry(place(3), 2)]);
+        assert_eq!(std::fs::read(crate::tolerant::backup_path(&path)).unwrap(), b"[{\"place\"");
+        #[cfg(unix)]
+        {
+            // (a link to itself: neither missing nor readable)
+            let path = dir.join("loop.json");
+            std::os::unix::fs::symlink(&path, &path).unwrap();
+            let mut saves = Saves::load(path.clone());
+            saves.store(entry(place(3), 2));
+            saves.poll();
+            assert_eq!(saves.entries(), [entry(place(3), 2)], "kept for the session");
+            drop(saves);
+            assert!(std::fs::read(&path).is_err(), "not written over");
+            // readable again before the end: this session's save joins it
+            let mut saves = Saves::load(path.clone());
+            saves.store(entry(place(3), 2));
+            let file = dir.join("back.json");
+            std::fs::write(&file, serde_json::to_vec(&[entry(place(4), 5)]).unwrap()).unwrap();
+            std::fs::rename(&file, &path).unwrap();
+            drop(saves);
+            assert_eq!(read(&std::fs::read(&path).unwrap()), [entry(place(3), 2), entry(place(4), 5)]);
+        }
+        // damaged, and its copy refused (a folder in its place): not replaced
+        let path = dir.join("damaged.json");
+        std::fs::write(&path, "[{").unwrap();
+        std::fs::create_dir(crate::tolerant::backup_path(&path)).unwrap();
+        let mut saves = Saves::load(path.clone());
+        saves.store(entry(place(3), 2));
+        drop(saves);
+        assert_eq!(std::fs::read(&path).unwrap(), b"[{");
         let _ = std::fs::remove_dir_all(dir);
     }
 
