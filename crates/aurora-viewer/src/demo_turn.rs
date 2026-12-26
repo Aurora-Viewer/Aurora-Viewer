@@ -22,6 +22,8 @@ pub struct TurnDemo {
     armed: Option<Instant>,
     started: Option<Instant>,
     last: Option<Instant>,
+    /// Turns begun.
+    turns: u32,
 }
 
 /// `<degrees per second>[,<seconds turning>[,<seconds still>]]`: 180, 1 and
@@ -57,6 +59,7 @@ impl TurnDemo {
             armed: None,
             started: None,
             last: None,
+            turns: 0,
         })
     }
 
@@ -70,6 +73,10 @@ impl TurnDemo {
         let started = *self.started.get_or_insert(now);
         let last = self.last.replace(now).unwrap_or(now);
         let secs = |t: Instant| (t - started).as_secs_f32();
+        if secs(now) >= self.turns as f32 * (self.on + self.off) {
+            self.turns += 1;
+            log::info!("demo turn: turn {} begins", self.turns);
+        }
         turned(self.rate, self.on, self.off, secs(last), secs(now))
     }
 }

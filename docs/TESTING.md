@@ -3026,11 +3026,11 @@ picture on the panel's back face; `crowd=<n>` adds n boxes beyond it, each
 with its own picture, that compete for the downloads like the textures of a
 busy region. The log tells at each change whether the picture leaving was
 shown (`demo slideshow: picture 2 leaves after 1.5 s, shown: …` or `NEVER
-SHOWN`, with its state). `1,1.5,net=200,mbps=4,crowd=300`: while the crowd
-loads, a picture's download outlasts its turn; before the fix of #2830 every
-picture left with 0 bytes at every turn until the crowd had loaded, the
-panel staying in the rez grid (about 22 s); now each keeps what its download
-brought and shows from its second turn, now and then its third. Capture with
+SHOWN`, with its state). `1,1.5,net=200,mbps=8,crowd=300`: while the crowd
+loads (some 20 s), a picture's download outlasts its turn; before the fix of
+#2830 every picture left with 0 bytes at every turn until the crowd had
+loaded, the panel staying in the rez grid; now each keeps what its download
+brought and shows from its second or third turn. Capture with
 `AURORA_FPS_LIMIT=60`.
 
 `AURORA_DEMO_TEXTURE_MISSING=1` places two boxes east of the start position
@@ -6738,7 +6738,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442); `shells:<layers>[:white][:inside]`: faint spheres one inside the other, seen from outside or from within (#5563) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
 | `AURORA_ALPHA_FACE_SORT=0\|1` | World/HUD nonrigged alpha face-depth sorting, on by default; 0 retains object-centre sorting for A/B |
-| `AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,size=<m>]` | Streaming stutter test; with `net=`, textures downloaded from a local server |
+| `AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,bw=<Mb/s>][,size=<m>]` | Streaming stutter test; with `net=`, textures downloaded from a local server |
 | `AURORA_DEMO_REZ_EFFECT=1\|loop\|styles\|cold` | The rez effect: objects and an avatar appearing, dressing and leaving in front of the camera; `styles`: its three looks side by side; `cold`: a cold arrival with slow textures |
 | `AURORA_REZ_EFFECT=0\|1` | The rez effect off or on, whatever the setting (Preferences › Aurora) |
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
@@ -7725,7 +7725,8 @@ both open states and the selection count. Capture at frame 620.
   once the loading screen is gone, our avatar and the camera behind it
   turn at that rate (180 if the value is not a number) for the first
   duration (1 s by default), then stay still for the second (3 s), and
-  again: what comes into view has to be synced, listed and textured.
+  again: what comes into view has to be synced, listed and textured. The
+  log says when each turn begins (`demo turn: turn … begins`).
   Combine with a load scene (`AURORA_DEMO_ARRIVAL`, `AURORA_DEMO_CROWD`,
   `AURORA_DEMO_STREAM`) and `AURORA_PROFILE=1`, and read the worst frame
   of each second (`max=`, `max:`, `ft=`).
@@ -8079,7 +8080,7 @@ both open states and the selection count. Capture at frame 620.
   the log, `behind a wall` in the counts). Capture frames 312, 330, 350,
   380 and 450 with each. The log tells each round's grids, lines, glints
   and faces out of the grid (`demo rez: round`).
-- **`AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,size=<m>]`**: n textured
+- **`AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,bw=<Mb/s>][,size=<m>]`**: n textured
   objects (2000 if the value is not a number) that arrive in waves after the
   loading fade, `wave` objects every 250 ms (100 by default, that is ~400 per
   second as on the grid; `wave` = n sends everything at once, like an
@@ -8127,7 +8128,9 @@ both open states and the selection count. Capture at frame 620.
     shown after … s`), then `demo stream: loaded in … s` when nothing is
     left to download or decode; the `texture load:` line gives the
     requests, the bytes and the wait before the first pixels. Use `wave` =
-    n: the measure is that of an arrival.
+    n: the measure is that of an arrival. With `,bw=<Mb/s>` too, the
+    replies share that many megabits a second, in turns of 16 KB, as on
+    a link held by its throughput.
   - With `,size=<m>`, the objects are that large (0.5 m by default) and
     spaced accordingly: their textures cover more of the screen and ask
     for finer levels, as the walls and floors of a region do. 400 objects
@@ -8174,7 +8177,7 @@ both open states and the selection count. Capture at frame 620.
   this machine only), which answers each request after `net` milliseconds
   (200 by default; about 70 for the asset hosts on a good link); with
   `bw=`, the bodies of all its connections share that many megabits a
-  second, one after the other, as on a link held by its throughput (about
+  second, in turns of 16 KB, as on a link held by its throughput (about
   100 on a home link measured on Agni, where 24 requests at a time fill
   it): without it only the round trip limits the downloads. The files
   are those of the `tex` (`.j2c`), `mesh` (`.mesh`, static ones only) and
