@@ -15173,6 +15173,7 @@ poser-misc-short = Other
 poser-subject-tip = Choose who to pose: you, your Animesh or a nearby resident.
 poser-switch-to = Pose { $name }
 poser-pick-joint = Click a joint on the avatar to pose it.
+poser-pick-joint-hidden = Click the eye to show the joints.
 poser-ask-tip = Ask to pose their avatar. Only you will see the pose.
 poser-asked = Asked
 poser-accepted = Accepted

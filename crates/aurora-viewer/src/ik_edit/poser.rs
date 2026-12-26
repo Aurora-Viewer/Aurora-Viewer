@@ -307,7 +307,7 @@ impl State {
     fn armature_shown(&self) -> bool {
         self.config.markers && !self.demo_hidden
     }
-    /// The eye's click, in either window.
+    /// The eye's click, in either window, and the settings' switch.
     fn toggle_armature(&mut self) {
         self.config.markers = !self.armature_shown();
         self.demo_hidden = false;

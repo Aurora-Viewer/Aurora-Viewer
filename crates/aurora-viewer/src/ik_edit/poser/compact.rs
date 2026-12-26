@@ -588,8 +588,10 @@ impl Editor {
                 } else {
                     "poser-other-inner"
                 })
-            } else {
+            } else if self.poser.armature_shown() {
                 aurora_i18n::text("poser-pick-joint")
+            } else {
+                aurora_i18n::text("poser-pick-joint-hidden")
             };
             widgets::paint_elided(
                 ui,

@@ -4,7 +4,7 @@
 use super::super::tests::{projector, render, selected_fixture};
 use super::super::*;
 use super::{COMPACT_SIZE, COMPACT_WINDOW};
-use crate::ui::widgets::elide_tests::{Frames, painted};
+use crate::ui::widgets::elide_tests::{Frames, Text, painted};
 use egui::{Event, Pos2, Rect};
 
 /// The width of the view the avatar is drawn in (`projector`); the window
@@ -94,12 +94,17 @@ impl Bench {
         let gear = self.frames.ctx.data(|d| d.get_temp::<Rect>(id)).expect("the title's gear");
         self.click(gear.center());
     }
-    /// Click the row of the gear's menu that reads `key`.
-    fn press_row(&mut self, key: &'static str) {
+    fn texts(&mut self) -> Vec<Text> {
         let Self { frames, world, editor, p } = self;
         let proj = projector(Vec3::Z);
-        let texts = frames.run(Vec::new(), |ui| editor.show_poser(ui.ctx(), p, world, &proj));
-        let row = painted(&texts, aurora_i18n::text(key)).rect.center();
+        frames.run(Vec::new(), |ui| editor.show_poser(ui.ctx(), p, world, &proj))
+    }
+    fn reads(&mut self, key: &'static str) -> bool {
+        self.texts().iter().any(|t| t.source == aurora_i18n::text(key))
+    }
+    /// Click the row (a menu's, a switch's) that reads `key`.
+    fn press_row(&mut self, key: &'static str) {
+        let row = painted(&self.texts(), aurora_i18n::text(key)).rect.center();
         self.click(row);
     }
     /// Whether a press on the selected joint would be the poser's.
@@ -207,5 +212,35 @@ fn the_hidden_demo_leaves_the_saved_choice_alone() {
     assert!(bench.editor.poser.config.markers, "the setting stays as saved");
     bench.press("poser-markers");
     assert!(bench.armature() > 0, "the eye brings it back");
+    assert!(bench.editor.poser.config.markers);
+}
+
+#[test]
+fn without_a_joint_the_window_never_asks_to_click_a_hidden_one() {
+    let mut bench = Bench::new();
+    // as a click beside the avatar leaves it
+    bench.editor.selected = None;
+    bench.editor.poser.unselected = true;
+    bench.idle();
+    assert!(bench.reads("poser-pick-joint"));
+    bench.press("poser-markers-hide");
+    assert!(!bench.reads("poser-pick-joint"), "there is no joint to click");
+    assert!(bench.reads("poser-pick-joint-hidden"));
+    bench.press("poser-markers");
+    assert!(bench.reads("poser-pick-joint"));
+}
+
+#[test]
+fn the_full_windows_switch_shows_what_the_eye_shows() {
+    let mut bench = Bench::new();
+    bench.editor.poser_demo(&bench.world, 420, "poser-compact-hidden");
+    bench.editor.poser.window_override = Some(false);
+    bench.editor.poser.settings_open = true;
+    bench.frames.screen_size.x = 2000.0;
+    widgets::place_floater(&bench.frames.ctx, "poser", egui::pos2(1000.0, 60.0), egui::vec2(880.0, 760.0));
+    bench.idle();
+    assert_eq!(bench.armature(), 0);
+    bench.press_row("poser-markers");
+    assert!(bench.armature() > 0, "the switch turns on what was hidden");
     assert!(bench.editor.poser.config.markers);
 }

@@ -106,8 +106,8 @@ cancels), Accepted (a click poses them), Declined or No answer.
 window's last row) hides the bones, the joint markers and the handles in one
 click, to judge the pose or a photo's framing without them; the next click
 brings them back with the same joint selected. While they are hidden the
-pose stays, the sliders, undo and reset work, a click on the avatar is the
-world's (a photo's focus), and the two Ctrl + click choices wait, greyed.
+pose stays, the sliders, undo and reset work, a click on the avatar in the
+photo mode sets the focus, and the two Ctrl + click choices wait, greyed.
 
 **Markers on hover** (Settings › Handling, and the compact window's gear):
 the joints and shafts fade in while the pointer is over the avatar being

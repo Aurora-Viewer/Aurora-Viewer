@@ -14954,6 +14954,7 @@ poser-misc-short = その他
 poser-subject-tip = ポーズをつける相手を選択：自分、自分のアニメッシュ、近くの住人
 poser-switch-to = { $name }にポーズをつける
 poser-pick-joint = アバターのジョイントをクリックしてポーズをつけます。
+poser-pick-joint-hidden = 目のボタンをクリックするとジョイントを表示します。
 poser-ask-tip = この人のアバターにポーズをつける許可を求めます。ポーズはあなたにだけ表示されます。
 poser-asked = 依頼済み
 poser-accepted = 承認済み

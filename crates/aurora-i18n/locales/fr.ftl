@@ -15187,6 +15187,7 @@ poser-misc-short = Autres
 poser-subject-tip = Choisir qui faire poser : vous, votre animesh ou un résident proche
 poser-switch-to = Faire poser { $name }
 poser-pick-joint = Cliquez sur une articulation de l'avatar pour la poser.
+poser-pick-joint-hidden = Cliquez sur l'œil pour voir les articulations.
 poser-ask-tip = Demander à faire poser son avatar. Vous seul verrez la pose.
 poser-asked = Demandé
 poser-accepted = Accepté

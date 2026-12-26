@@ -687,8 +687,11 @@ impl Editor {
         widgets::switch_labeled(ui, p, &mut self.poser.dof, aurora_i18n::tr!("poser-dof"));
         ui.add_space(6.0);
         bones::caption(ui, p, aurora_i18n::text("poser-settings-handling"));
-        widgets::switch_labeled(ui, p, &mut self.poser.markers, aurora_i18n::tr!("poser-markers"));
-        ui.add_enabled_ui(self.poser.markers, |ui| {
+        let mut shown = self.poser.armature_shown();
+        if widgets::switch_labeled(ui, p, &mut shown, aurora_i18n::tr!("poser-markers")).changed() {
+            self.poser.toggle_armature();
+        }
+        ui.add_enabled_ui(shown, |ui| {
             widgets::switch_labeled(ui, p, &mut self.poser.markers_hover, aurora_i18n::tr!("poser-markers-hover"));
             widgets::switch_labeled(ui, p, &mut self.poser.part_hints, aurora_i18n::tr!("poser-part-hints"));
             widgets::switch_labeled(ui, p, &mut self.poser.avatar_hints, aurora_i18n::tr!("poser-avatar-hints"));
