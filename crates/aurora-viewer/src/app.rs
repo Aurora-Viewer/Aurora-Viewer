@@ -23691,9 +23691,7 @@ impl App {
                         self.chat_ui.nearby_count = self.chat_ui.nearby_count.max(3);
                         self.chat_ui.nearby_typing = vec![crate::demo::DEMO_NOVA];
                     }
-                    Some(crate::demo::Bubbles::Friend | crate::demo::Bubbles::Legacy) => {
-                        self.world.social.set_typing(crate::demo::DEMO_FRIEND, true)
-                    }
+                    Some(crate::demo::Bubbles::Friend) => self.world.social.set_typing(crate::demo::DEMO_FRIEND, true),
                     _ => {}
                 }
                 // AURORA_DEMO_FLASH: Tess writes now and then
@@ -23907,8 +23905,14 @@ impl App {
                         }
                         // shown and in front even when already open
                         // (LLAvatarActions::share → showInstance), else the
-                        // menu entry seems to do nothing (#627)
-                        ui::chat::ConvAction::OpenInventory => {
+                        // menu entry seems to do nothing (#627). RLVa @share
+                        // refuses it first, and says so, then @showinv
+                        ui::chat::ConvAction::OpenInventory(to) if !self.world.rlva.allows("share", &to.to_string()) => {
+                            self.world
+                                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+                        }
+                        ui::chat::ConvAction::OpenInventory(_) if self.world.rlva.has("showinv") => {}
+                        ui::chat::ConvAction::OpenInventory(_) => {
                             ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                             self.egui_ctx
                                 .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));
@@ -27034,7 +27038,7 @@ impl ApplicationHandler for App {
                     .open(crate::demo::many_conversation(crate::demo::MANY_CONVERSATIONS - 1));
                 ui::widgets::place_floater(&self.egui_ctx, "conversations", egui::pos2(480.0, 420.0), egui::vec2(600.0, 320.0));
             } else if let Some(view) = crate::demo::bubbles_scenario() {
-                // =bubbles[:busy|:group|:local|:legacy]: the window as a
+                // =bubbles[:legacy][:busy|:group|:local]: the window as a
                 // messenger, or its legacy lines (its lines are added once
                 // the login is in)
                 self.panels.chat = true;
@@ -27046,11 +27050,13 @@ impl ApplicationHandler for App {
                     Ok("window") => Some(crate::link_preview::Player::Window),
                     _ => None,
                 };
-                self.chat_ui.demo_style = Some(if view == crate::demo::Bubbles::Legacy {
+                self.chat_ui.demo_style = Some(if crate::demo::bubbles_legacy() {
                     crate::settings::ChatStyle::Legacy
                 } else {
                     crate::settings::ChatStyle::Bubbles
                 });
+                // AURORA_DEMO_CONV_MODERATE: the group's participants listed
+                self.chat_ui.show_profile = view == crate::demo::Bubbles::Group && ui::chat::moderation::demo_mode().is_some();
                 // =aurora[:…]: the workspace, at the scene's width
                 let mut size = egui::vec2(700.0, 560.0);
                 if let Some(scene) = crate::demo::aurora_scenario() {

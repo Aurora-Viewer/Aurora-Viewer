@@ -45,6 +45,9 @@
 //   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/skins/default/xui/en/floater_fs_nearby_chat.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Second Life viewer] newview/skins/default/xui/en/menu_url_http.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -2128,8 +2131,8 @@ pub enum ConvAction {
         to: uuid::Uuid,
         items: Vec<uuid::Uuid>,
     },
-    /// Open the inventory, to drag what to give from it.
-    OpenInventory,
+    /// Open the inventory, to drag from it what to give to this resident.
+    OpenInventory(uuid::Uuid),
     /// The audio output of the call ("" = the system's default).
     SetOutputDevice(String),
     /// List the audio outputs again (their menu opens).
@@ -2695,8 +2698,9 @@ fn name_menu(r: &egui::Response, p: &Palette, world: &World, id: uuid::Uuid, sco
     line_menu::inline(r);
 }
 
-/// Right click on a member of a conversation's members' panel: the name
-/// menu, then a group chat's moderator options (`moderation`).
+/// Right click on a member of a conversation, in the workspace's members'
+/// panel or in the participants of the window of tabs: the name menu, then a
+/// group chat's moderator options (`moderation`).
 fn member_menu(r: &egui::Response, p: &Palette, world: &World, conversation: uuid::Uuid, id: uuid::Uuid) {
     super::contacts::drag::person_source(r, id);
     super::menu::context_menu(r, p, |ui| {
@@ -3221,8 +3225,34 @@ fn tool_resp(ui: &mut egui::Ui, p: &Palette, icons: &super::icons::Icons, icon: 
     resp
 }
 
+/// The least width of the row of the older window's field where the nearby
+/// chat's volume shows its name beside its icon.
+const NAMED_VOLUME_W: f32 = 380.0;
+
 /// Width of the send button at the end of the input.
 const SEND_BTN_W: f32 = 32.0;
+
+/// The least width of a text field in the row of its buttons.
+const FIELD_LEAST_W: f32 = 40.0;
+
+/// What a window's frame takes from the width of its body.
+const BODY_MARGINS: f32 = 22.0;
+
+/// The least width of the nearby chat's row in the Bubbles and Legacy
+/// styles (`classic_pane`), with the buttons the settings show: narrower,
+/// the window cuts Send off.
+fn nearby_row_least(st: &ChatUi) -> f32 {
+    let tool = |shown: bool| if shown { INPUT_H + 4.0 } else { 0.0 };
+    tool(st.recent_emojis.arrow_shown())
+        + tool(true)
+        + tool(st.gifs.usable())
+        + FIELD_LEAST_W
+        + if st.show_channel { channel::RESERVED_WIDTH } else { 0.0 }
+        + 4.0
+        + compose::VOLUME_ICON_W
+        + 4.0
+        + SEND_BTN_W
+}
 
 /// The send button: the accent face of the window's main action, greyed
 /// while there is nothing to send (Enter sends too).
@@ -4702,7 +4732,8 @@ pub fn show(
     // a resize and the messages, laid out for the smaller size first,
     // hopped for a frame. During a call the workspace's column also keeps
     // two whole entries above the call's panel (`ChatUi::column_short`).
-    let mut least = egui::vec2(if style.workspace() { 300.0 } else { 0.0 }, 240.0);
+    let tabs = LIST_W + 8.0 + nearby_row_least(st) + BODY_MARGINS;
+    let mut least = egui::vec2(if style.workspace() { 300.0 } else { tabs }, 240.0);
     // the column grows 1:1 with the window: its shortfall is how much the
     // least height must be above the window's own (the window's rect read
     // only then: nothing more per frame without a call)
@@ -5022,7 +5053,8 @@ fn classic_pane(
         ui.add_space(4.0);
     }
     // profile card
-    if let (true, Some(Some(info))) = (st.show_profile, st.selected.map(|s| world.groups.sessions.get(&s))) {
+    let session = st.selected.and_then(|s| Some((s, world.groups.sessions.get(&s)?)));
+    if let (true, Some((session, info))) = (st.show_profile, session) {
         // participants of a group / conference session
         egui::Frame::new()
             .fill(p.field)
@@ -5051,7 +5083,10 @@ fn classic_pane(
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });
                             let r = ui.add(egui::Label::new(t).sense(egui::Sense::click()));
-                            name_menu(&r, p, world, id, NameScope::Roster);
+                            if id == crate::demo::DEMO_NOVA {
+                                moderation::demo_mark(ui.ctx(), moderation::DemoMark::Row, r.rect);
+                            }
+                            member_menu(&r, p, world, session, id);
                             let tip = if moderator {
                                 aurora_i18n::tr!("ui-chat-moderator-click-profile")
                             } else {
@@ -5130,6 +5165,7 @@ fn classic_pane(
         .horizontal(|ui| {
             // the edges of the lines above, half the theme's spacing between
             ui.spacing_mut().item_spacing.x *= 0.5;
+            let row_w = ui.available_width();
             // the recent emojis' arrow, before the emoji button
             // (`emoji::recent`): up shows the row, down hides it; none when
             // Preferences › Chat chooses the right click or neither
@@ -5161,11 +5197,19 @@ fn classic_pane(
             }
             // leave exactly the send button + spacing (else the row overflows
             // and the resizable window grows every frame)
-            let show_channel = st.selected.is_none() && st.show_channel;
+            let local = st.selected.is_none();
+            let show_channel = local && st.show_channel;
             let channel_w = if show_channel { channel::RESERVED_WIDTH } else { 0.0 };
-            let field_w = (ui.available_width() - SEND_BTN_W - ui.spacing().item_spacing.x - channel_w)
+            // the nearby chat's volume, narrow only its icon
+            let named = row_w > NAMED_VOLUME_W;
+            let volume_w = if local {
+                compose::volume_width(ui, st.volume, named) + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+            let field_w = (ui.available_width() - SEND_BTN_W - ui.spacing().item_spacing.x - channel_w - volume_w)
                 .floor()
-                .max(40.0);
+                .max(FIELD_LEAST_W);
             let hint = input::hint(ui, conv_input, hint, field_w, true);
             input::prepare(ui, conv_input, st.selected.is_none());
             let recalled = st.input_history.entry(st.selected).or_default().recall(ui, conv_input, &mut draft);
@@ -5189,9 +5233,16 @@ fn classic_pane(
             if show_channel {
                 channel::show(ui, p, &mut st.chat_channel, sidebar::control_id("box-channel"));
             }
+            // between the channel and send, where Firestorm's nearby chat
+            // has it (floater_fs_nearby_chat.xml, chat_type, shown by
+            // default: FSShowChatType). Alchemy's chat bar has a menu that
+            // sends the line once as a shout or a whisper
+            // (menu_al_chatbar_gear.xml); Firestorm's stays on the volume.
+            if local {
+                compose::volume_button(ui, p, st, named);
+            }
             let has_text = !draft.trim().is_empty();
             send_clicked = send_button(ui, p, icons, has_text).clicked() && has_text;
-            let local = st.selected.is_none();
             let field = output.response.response;
             // the hint of the keys hides the last line while typing (#3211)
             if !draft.is_empty() && field.has_focus() {
@@ -5257,18 +5308,8 @@ fn classic_pane(
         }
     }
     let anchor = emoji_btn.unwrap_or(resp.rect).left_top();
-    gif_picker::popup(
-        ui.ctx(),
-        p,
-        icons,
-        st,
-        anchor,
-        4.0,
-        &picker_buttons,
-        conv_input,
-        ChatType::Normal,
-        actions,
-    );
+    let chat_type = st.volume.chat_type();
+    gif_picker::popup(ui.ctx(), p, icons, st, anchor, 4.0, &picker_buttons, conv_input, chat_type, actions);
     // the Enter that asked for the keyboard (start_chat) is not one typed in
     // the field (compose.rs, Aurora's style, does the same)
     let focusing = std::mem::take(&mut st.conv_focus_request);
@@ -5299,7 +5340,7 @@ fn classic_pane(
             st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
             match st.selected {
                 None => {
-                    let chat_type = send.chat_type(ChatType::Normal);
+                    let chat_type = send.chat_type(st.volume.chat_type());
                     actions.push(ConvAction::Local(channel::resolve(&text, st.selector_channel(), chat_type)));
                 }
                 Some(to) => actions.push(ConvAction::Im { to, text }),

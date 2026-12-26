@@ -1,16 +1,20 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsparticipantlist.cpp, newview/fsparticipantlist.h,
+//   [Firestorm] newview/fsparticipantlist.cpp, newview/fsparticipantlist.h,
 //   newview/llagent.cpp, newview/llagent.h, newview/llgroupactions.cpp,
 //   newview/llgroupactions.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, ban from all groups) and Kitty
 //     Barnett (SL:KB, group session ejection)
+//   [Firestorm] newview/skins/default/xui/en/menu_participant_list.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
+//     Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -18,8 +22,9 @@
 // See NOTICE.md.
 
 //! A group chat's moderator options, in the right-click menu of a member of
-//! its members' panel: eject them from the group, allow or forbid their
-//! text in the chat, and ban them. Port of FSParticipantList's menu
+//! its members' panel, or of the participants of the window of tabs: eject
+//! them from the group, allow or forbid their text in the chat, and ban
+//! them. Port of FSParticipantList's menu
 //! (indra/newview/fsparticipantlist.cpp: isGroupModerator, hasAbilityToBan,
 //! canBanSelectedMember, menu_participant_list.xml) and
 //! LLGroupActions::canEjectFromGroup (indra/newview/llgroupactions.cpp), both
@@ -195,7 +200,8 @@ pub fn ban_all_entries(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid, 
 }
 
 /// `AURORA_DEMO_CONV_MODERATE=menu|eject|ban|banned|error|ban-all|
-/// unban-all|ban-all-run|profile` (with `AURORA_DEMO_CONV=aurora:group`):
+/// unban-all|ban-all-run|profile` (with `AURORA_DEMO_CONV=aurora:group` or
+/// `bubbles[:legacy]:group`):
 /// we moderate Aurora Builders' chat with every ability, and may manage
 /// bans in the Northern Wolves too; `menu` right-clicks the builder shown
 /// as "Tess" in its members and opens "Moderator options", `eject` and
