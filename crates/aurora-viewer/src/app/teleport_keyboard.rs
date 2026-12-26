@@ -15,11 +15,12 @@
 //!
 //! The teleport screen of the reference viewers takes the keyboard from
 //! whatever had it when it opens (`LLProgressView::setVisible`,
-//! indra/newview/llprogressview.cpp, the same in Firestorm;
-//! `ALFloaterProgressView::setShowProgress`, Alchemy's
-//! indra/newview/alfloaterprogressview.cpp, opens with the focus too), and
-//! lets it go once it has faded out (`LLProgressView::draw`). Aurora's
-//! screen has no focus of its own: the keyboard is let go when it opens.
+//! indra/newview/llprogressview.cpp, the same in Firestorm), and lets it go
+//! once it has faded out (`LLProgressView::draw`). Aurora's screen has no
+//! focus of its own: the keyboard is let go when it opens. Alchemy's own
+//! teleport window (`ALFloaterProgressView::setShowProgress`,
+//! indra/newview/alfloaterprogressview.cpp) opens with the focus too: it is
+//! named as a comparison only, nothing here follows it.
 //!
 //! A teleport inside the region has no screen, and a shortcut can still give
 //! the keyboard to a window under it, so the arrival lets go too of what had
