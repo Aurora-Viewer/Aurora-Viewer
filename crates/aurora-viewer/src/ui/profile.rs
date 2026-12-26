@@ -1267,12 +1267,14 @@ fn save_all(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileActio
             w.classified_sel = Some(Uuid::nil());
             w.tab = TAB_CLASSIFIEDS;
             w.confirm_close = false;
+            w.confirm_delete = false; // (it was about the one shown before)
             return false;
         } else if aurora::tabs::classified_name_error(&e.name).is_some() {
             // (its form says why)
             w.classified_sel = Some(e.id);
             w.tab = TAB_CLASSIFIEDS;
             w.confirm_close = false;
+            w.confirm_delete = false; // (it was about the one shown before)
             return false;
         } else {
             e.location = None;

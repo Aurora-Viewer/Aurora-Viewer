@@ -2000,7 +2000,9 @@ mod tests {
         w.publish = None;
         w.classified_edit = Some((named(id, ""), named(id, "Hats")));
         w.confirm_close = true;
+        w.confirm_delete = true; // asked for another one
         assert!(!save_all(&mut w, Some(5000), &mut actions) && actions.is_empty() && w.publish.is_none());
+        assert!(!w.confirm_delete, "the question does not move to this one");
         assert!(
             w.classified_sel == Some(id) && !w.confirm_close,
             "its form is shown, which says why"
