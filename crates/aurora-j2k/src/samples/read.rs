@@ -2,10 +2,12 @@
 
 #[cfg(target_arch = "x86_64")]
 pub mod avx2;
+#[cfg(any(target_arch = "aarch64", test))]
+pub mod neon;
 pub mod plain;
 #[cfg(target_arch = "x86_64")]
 pub mod sse41;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 mod vectors;
 
 use super::MOST;
