@@ -338,6 +338,8 @@ pub struct RenderJob {
     writer: Writer,
     started: Instant,
     last_window: Instant,
+    /// The interface has had a frame since the film was last asked for one.
+    window_drawn: bool,
     /// The first frame waits for its titles, until then at the latest
     /// (`wait_for_titles`).
     titles_until: Option<Instant>,
@@ -375,6 +377,7 @@ impl RenderJob {
             writer,
             started: now,
             last_window: now,
+            window_drawn: false,
             titles_until: None,
             step: None,
             shown: 0.0,
@@ -432,11 +435,13 @@ impl RenderJob {
         }
         let time = self.film_time(self.next, self.sub);
         let at = self.base.0 + Duration::from_secs_f32(time);
+        // (never two window frames running for the interface: on a slow card,
+        // where one takes this long by itself, the film would stand still)
         let film = self.titles_until.is_none()
             && self.next < self.schedule.count()
             && self.asked.len() < IN_FLIGHT
             && self.backlog.is_empty()
-            && now.saturating_duration_since(self.last_window) < WINDOW_EVERY
+            && (now.saturating_duration_since(self.last_window) < WINDOW_EVERY || self.window_drawn)
             && at <= now;
         let step = if film {
             Step::Film {
@@ -446,6 +451,7 @@ impl RenderJob {
             }
         } else {
             self.last_window = self.last_window.max(now);
+            self.window_drawn = true;
             Step::Window { time: self.shown }
         };
         self.step = Some(step);
@@ -482,6 +488,7 @@ impl RenderJob {
     /// nothing: the frame is waited for once its last is asked.
     pub fn asked(&mut self, n: u64) -> u64 {
         self.shown = self.film_time(n, self.sub);
+        self.window_drawn = false;
         match self.sub_frame(self.sub) {
             Some(s) if !s.last() => self.sub += 1,
             _ => {
@@ -497,6 +504,7 @@ impl RenderJob {
     /// frame is a window's.
     pub fn not_asked(&mut self) {
         self.step = Some(Step::Window { time: self.shown });
+        self.window_drawn = true;
     }
 
     /// A frame back from the renderer (a render's: `RENDER_TAG`): to the
@@ -817,5 +825,37 @@ mod tests {
         // two seconds: at least one window frame every quarter second
         assert!(window >= 7, "{window} window frames");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_card_too_slow_for_a_window_frame_in_time_still_draws_the_film() {
+        // each frame of the viewer takes longer than the window may wait
+        for frame in [WINDOW_EVERY, WINDOW_EVERY * 4] {
+            let root = std::env::temp_dir().join(format!("aurora-render-slow-{}-{}", frame.as_millis(), std::process::id()));
+            let base = Instant::now() - Duration::from_secs(60);
+            let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+            let start = job.started;
+            let (mut film, mut window) = (0, 0);
+            for i in 0..40 {
+                match job.plan(start + frame * i) {
+                    Step::Film { n, .. } => {
+                        assert_eq!(n, film, "each frame once, in order");
+                        film += 1;
+                        let tag = job.asked(n);
+                        job.answer(tag, Some((2, 2, vec![0; 16]))).expect("drawn");
+                    }
+                    // (after the last film frame only the window is drawn)
+                    Step::Window { .. } => window += u64::from(film < job.schedule.count()),
+                }
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !job.backlog.is_empty() && Instant::now() < deadline {
+                    let _ = job.feed();
+                    std::thread::yield_now();
+                }
+            }
+            assert_eq!(film, job.schedule.count(), "{frame:?} a frame: {window} window frames");
+            assert!(window >= film - 1, "the interface keeps its turn: {window} window frames");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }
