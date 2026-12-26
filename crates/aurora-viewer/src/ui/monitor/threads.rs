@@ -26,6 +26,7 @@ fn role(group: &str) -> &'static str {
         "aurora-audio-in" => tr!("monitor-thread-audio-in"),
         "aurora-audio-stream" => tr!("monitor-thread-audio-stream"),
         "aurora-texcache" => tr!("monitor-thread-texcache"),
+        "aurora-meshpack" => tr!("monitor-row-mesh-cache"),
         "aurora-cache" => tr!("monitor-thread-cache"),
         "aurora-trash" => tr!("monitor-thread-trash"),
         "aurora-inventory-cache" => tr!("monitor-thread-inventory"),

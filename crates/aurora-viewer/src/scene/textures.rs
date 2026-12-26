@@ -1825,6 +1825,7 @@ pub struct TextureStreamer {
     card_sharing: bool,
     relief: texture_budget::Relief,
     target_ramp: texture_budget::TargetRamp,
+    passing: texture_budget::Passing,
     last_budget: Instant,
     /// Passes of `recompute_wants` since the step last changed.
     passes_at_step: u32,
@@ -2357,6 +2358,7 @@ impl TextureStreamer {
             card_sharing: false,
             relief: Default::default(),
             target_ramp: Default::default(),
+            passing: Default::default(),
             last_budget: Instant::now(),
             passes_at_step: 0,
             reductions: VecDeque::new(),
@@ -3716,6 +3718,14 @@ impl TextureStreamer {
     /// met with the table full finally gets one). None: not tracked.
     pub fn slot_of(&self, id: &Uuid) -> Option<u32> {
         self.entries.get(id).map(|e| e.slot).or_else(|| self.local_slots.get(id).copied())
+    }
+
+    /// The slot `acquire` would give a texture that something holds already,
+    /// in its order: a built-in one, a local image, a streamed one.
+    pub(super) fn drawn_slot(&self, id: &Uuid) -> Option<u32> {
+        reserved_slot(id)
+            .or_else(|| self.local_slots.get(id).copied())
+            .or_else(|| self.entries.get(id).map(|e| e.slot))
     }
 
     pub fn is_loaded(&self, id: &Uuid) -> bool {
@@ -5557,6 +5567,39 @@ impl TextureStreamer {
         self.background.paused()
     }
 
+    /// The card has no room for all that is shown. (A window behind gives its
+    /// textures back whatever the card has: a sign of that only where it was
+    /// past the driver's budget.)
+    pub(super) fn short(&self) -> bool {
+        self.pressure.called_for() > 0 || self.background.paused()
+    }
+
+    /// The card short or not, the window in front or `behind` since then.
+    #[cfg(test)]
+    pub(super) fn set_short(&mut self, short: bool, behind: bool) {
+        let now = Instant::now();
+        self.pressure = Pressure::new(now);
+        let (used, target) = (2, if short { 1 } else { 3 });
+        let reading = texture_budget::Reading {
+            used,
+            target,
+            settled: true,
+            below: used,
+        };
+        self.pressure.update(now, reading);
+        if behind {
+            self.pressure.hold_max(now);
+        }
+    }
+
+    /// The window behind, on a card with room until the viewer is past the
+    /// driver's budget there.
+    #[cfg(test)]
+    pub(super) fn crowd_behind(&mut self) {
+        self.set_short(false, true);
+        self.background.update(Instant::now(), false, false, true);
+    }
+
     pub(super) fn in_crisis(&self) -> bool {
         self.foreground.stage == Recovery::Reclaim
     }
@@ -5575,6 +5618,7 @@ impl TextureStreamer {
         let (used, live) = (renderer.textures.page_bytes(), renderer.textures.bytes());
         let video = renderer.video_memory.read(&renderer.device);
         self.video_usage = video.map_or(0, |v| v.usage);
+        let video = video.map(|v| self.passing.left_out(v, used, renderer.geometry.passing_bytes()));
         if self.card_sharing && !self.card_asked {
             self.card_asked = true;
             if let Some((luid, total, dedicated)) = renderer.video_memory.card() {
@@ -5708,6 +5752,9 @@ impl TextureStreamer {
         }
         self.stats.target_bytes = target;
         self.stats.pressure = step;
+        // (by the card and not by the setting: what the meshes give back is
+        // then for the textures)
+        renderer.geometry.set_short(step > 0 && target < setting);
         // (the memory short now, not `Background::paused`: that stays set
         // until the window is in front, and a game starting under gaming
         // mode can push the viewer past the budget for a moment)
@@ -6931,10 +6978,17 @@ mod tests {
         changed.clear();
         textures.take_reslotted(&mut changed);
         assert!(changed.is_empty(), "pixel-only reloads keep the same GPU bindings");
+        // what a projector asks each frame (`Scene::projected_texture`)
+        assert_eq!(textures.drawn_slot(&ids[0]), Some(30), "the local image first");
         textures.unregister_local(&ids[0]);
         textures.take_reslotted(&mut changed);
         assert_eq!(changed, [ids[0]]);
         assert_eq!(textures.acquire_known(ids[0], &TexSource::Asset), Some(20));
+        assert_eq!(textures.drawn_slot(&ids[0]), Some(20));
+        textures.entries.get_mut(&ids[0]).unwrap().slot = 25;
+        assert_eq!(textures.drawn_slot(&ids[0]), Some(25), "the slot it was given since");
+        assert_eq!(textures.drawn_slot(&aurora_prim::te::BLANK_TEXTURE), Some(NO_SLOT));
+        assert_eq!(textures.drawn_slot(&Uuid::from_u128(1)), None);
     }
 
     #[test]

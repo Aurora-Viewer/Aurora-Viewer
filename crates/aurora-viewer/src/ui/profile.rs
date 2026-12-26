@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
 //   llui/llfloater.h, newview/llfloaterprofile.cpp,
@@ -16,13 +16,16 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
-//   newview/skins/default/xui/en/panel_profile_pick.xml
+//   [Second Life viewer] newview/skins/default/xui/en/floater_profile.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/skins/default/xui/en/panel_profile_pick.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/rlvhandler.cpp
+//   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -250,8 +253,9 @@ struct Window {
     asked: HashSet<Uuid>,
     /// "Delete…" waiting for a yes.
     confirm_delete: bool,
-    /// Rights we grant this friend, being edited (LLFloaterProfilePermissions).
-    rights_edit: Option<i32>,
+    /// Rights we grant this friend, being edited (LLFloaterProfilePermissions):
+    /// what the friend had when the boxes were filled, and the boxes.
+    rights_edit: Option<(i32, i32)>,
     /// Height under "Info" in the "Second Life" tab (previous frame).
     bottom_h: f32,
     /// Our own profile edited in place (the Aurora window).
@@ -786,6 +790,7 @@ impl ProfileUi {
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else {
             return;
         };
+        let classic = option.split(':').any(|part| part == "classic");
         // several at once: "edit:3", "compact:2"
         for option in option.split(':') {
             match option {
@@ -809,6 +814,21 @@ impl ProfileUi {
                     let pos = ctx.content_rect().center() - size * 0.5;
                     widgets::place_floater(ctx, &aurora::window_id(id), pos, size);
                 }
+                // the narrowest window that keeps the full header (just
+                // above `COMPACT_W`; the classic window's least width), where
+                // the header's status line has to go under the birth date
+                // (#6729)
+                "narrow" => {
+                    let (win, size) = if classic {
+                        (format!("profile-{id}"), Vec2::new(500.0, 650.0))
+                    } else {
+                        (aurora::window_id(id), Vec2::new(660.0, 640.0))
+                    };
+                    let pos = ctx.content_rect().center() - size * 0.5;
+                    widgets::place_floater(ctx, &win, pos, size);
+                }
+                // the app opens the other demo residents too (#6658)
+                "stack" => {}
                 tab => w.tab = tab.parse::<usize>().unwrap_or(TAB_SL).min(TAB_NOTES),
             }
         }
@@ -857,8 +877,15 @@ impl ProfileUi {
         let mut actions = Vec::new();
         let screen = ctx.content_rect();
         let mut pick_picture: Option<(PictureSlot, Uuid)> = None;
-        for (i, w) in self.windows.iter_mut().enumerate() {
+        for w in self.windows.iter_mut() {
             if !world.rlva_shows_name(w.scope, w.id) {
+                // back where it was once the restriction lifts
+                let win_id = if classic {
+                    format!("profile-{}", w.id)
+                } else {
+                    aurora::window_id(w.id)
+                };
+                widgets::floater_held(ctx, &win_id);
                 continue;
             }
             // Done and the close confirmation also work from other tabs. Merge
@@ -906,7 +933,7 @@ impl ProfileUi {
                     pick_picture: &mut pick_picture,
                     friend_rights,
                 };
-                let open = aurora::window(ctx, &mut env, w, i);
+                let open = aurora::window(ctx, &mut env, w);
                 photo_window(ctx, p, world, pics, images, w);
                 close_or_confirm(w, open);
                 if !w.open {
@@ -931,11 +958,13 @@ impl ProfileUi {
             }
             let name = world.social.name_in(w.scope, &w.id);
             world.social.avatar_names.want(&w.id);
-            // floater_profile.xml: 485 x 510 (480 x 510 at least), centered
+            // floater_profile.xml: 485 x 510 (480 x 510 at least), centered;
+            // each next one a step down and right from the last one shown,
+            // the reference viewers' LLFloaterReg cascade (#6658)
             let size = Vec2::new(540.0, 650.0);
-            let pos = screen.center() - size * 0.5 + Vec2::splat(24.0 * (i % 6) as f32);
             let mut open = true;
-            let mut floater = Floater::new(&win_id, name.clone(), pos, size);
+            let mut floater = Floater::new(&win_id, name.clone(), screen.center() - size * 0.5, size)
+                .cascade(widgets::CascadeGroup::Person { classic: true });
             floater.min_size = Vec2::new(500.0, 580.0);
             let own = w.id == world.agent_id;
             let shown = floater.show(ctx, p, &mut open, |ui| {
@@ -1012,8 +1041,15 @@ impl ProfileUi {
             if shown.is_some() && !own {
                 give_drop(ctx, p, &win_id, &name, w.id, &mut actions);
             }
-            if let Some(rights) = w.rights_edit {
-                rights_dialog(ctx, p, w, &name, rights, &mut actions);
+            if let Some((filled, edited)) = w.rights_edit {
+                // fillRightsData: the boxes are filled again when the rights
+                // change elsewhere, and the window closes when they are no
+                // longer a friend
+                w.rights_edit = world.social.friends.get(&w.id).and_then(|friend| {
+                    let given = friend.rights_given;
+                    let edited = if given == filled { edited } else { given };
+                    rights_dialog(ctx, p, w.id, &name, given, edited, &mut actions).map(|edited| (given, edited))
+                });
             }
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
@@ -1542,7 +1578,7 @@ fn second_life_tab(
                 aurora_i18n::tr!("ui-profile-modify-delete-or-take-my-objects"),
             );
             if clicked {
-                w.rights_edit = Some(f.rights_given);
+                w.rights_edit = Some((f.rights_given, f.rights_given));
             }
         }
     });
@@ -1561,18 +1597,34 @@ fn second_life_tab(
     // key row: the UUID, then the online status of the others
     ui.horizontal(|ui| {
         label(ui, p, aurora_i18n::tr!("ui-profile-key"));
-        let key_w = (ui.available_width() - if own { 8.0 } else { 100.0 }).max(80.0);
-        inset(ui, p, key_w, 20.0, |ui| {
-            ui.add(egui::Label::new(RichText::new(id.to_string()).size(11.5).monospace().color(p.ink)).selectable(true));
-        });
-        if !own {
+        let status = (!own).then(|| {
             let status = profiles::online_status(profile, own, friend.map(|f| (f.online, f.rights_has & 1 != 0)));
             let (text, col) = match status {
                 Online::Yes => (aurora_i18n::tr!("ui-profile-connected"), p.success),
                 Online::No => (aurora_i18n::tr!("ui-profile-disconnected"), p.muted),
                 Online::Unknown => (aurora_i18n::tr!("common-unknown"), p.warn),
             };
-            ui.add_sized([80.0, 18.0], egui::Label::new(RichText::new(text).size(12.0).color(col)));
+            RichText::new(text).size(12.0).color(col)
+        });
+        // the status takes the room of its own text (a translation can be
+        // longer than the 80 px it had, and ran out of its box), the key
+        // field the rest; at most half the row, cut with "…" past it (#6729)
+        let room = ui.available_width();
+        let status_w = status.as_ref().map_or(0.0, |t| {
+            let w = egui::WidgetText::from(t.clone())
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                .size()
+                .x;
+            // max before min: clamp panics on a row narrower than 160 points
+            w.max(80.0).min(room * 0.5)
+        });
+        let key_w = (room - if own { 8.0 } else { status_w + 20.0 }).max(80.0);
+        inset(ui, p, key_w, 20.0, |ui| {
+            ui.add(egui::Label::new(RichText::new(id.to_string()).size(11.5).monospace().color(p.ink)).selectable(true));
+        });
+        if let Some(text) = status {
+            let max = ui.available_width().min(status_w).max(20.0);
+            ui.add(widgets::elided_label(ui, text, max));
         }
     });
     ui.add_space(2.0);
@@ -2022,13 +2074,23 @@ fn copy_menu(ui: &mut egui::Ui, p: &Palette, world: &World, scope: NameScope, id
     });
 }
 
-/// LLFloaterProfilePermissions: the rights we grant a friend.
-fn rights_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, name: &str, rights: i32, actions: &mut Vec<ProfileAction>) {
-    let mut r = rights;
+/// LLFloaterProfilePermissions: the rights we grant a friend, `given` as the
+/// friend has them and `edited` as the boxes show them. Returns the boxes'
+/// rights while the window stays open.
+fn rights_dialog(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: Uuid,
+    name: &str,
+    given: i32,
+    edited: i32,
+    actions: &mut Vec<ProfileAction>,
+) -> Option<i32> {
+    let mut r = edited;
     let mut open = true;
     let mut done = false;
     let screen = ctx.content_rect();
-    let win_id = format!("profile-rights-{}", w.id);
+    let win_id = format!("profile-rights-{id}");
     Floater::new(
         &win_id,
         aurora_i18n::tr!("common-rights"),
@@ -2049,7 +2111,7 @@ fn rights_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, name: &str, r
         ] {
             let mut on = r & bit != 0;
             if widgets::checkbox(ui, p, &mut on, label).changed() {
-                r = if on { r | bit } else { r & !bit };
+                r = crate::ui::contacts::rights_after(r, bit, on);
             }
         }
         ui.add_space(4.0);
@@ -2058,14 +2120,33 @@ fn rights_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, name: &str, r
                 done = true;
             }
             if flat_button(ui, p, aurora_i18n::tr!("common-ok")).clicked() {
-                if r != rights {
-                    actions.push(ProfileAction::Net(NetCommand::GrantUserRights { friend: w.id, rights: r }));
-                }
+                actions.extend(rights_actions(id, given, r));
                 done = true;
             }
         });
     });
-    w.rights_edit = if done || !open { None } else { Some(r) };
+    (!done && open).then_some(r)
+}
+
+/// What OK does (onApplyRights): the online status and map rights are sent at
+/// once; the right to modify our objects is asked first, as everywhere else
+/// it changes (confirmModifyRights, which asks when the box is clicked).
+/// Answering No to that question keeps the other changes.
+fn rights_actions(friend: Uuid, given: i32, edited: i32) -> Vec<ProfileAction> {
+    use crate::world::social::rights::MODIFY_OBJECTS;
+    let mut actions = Vec::new();
+    let sent = (edited & !MODIFY_OBJECTS) | (given & MODIFY_OBJECTS);
+    if sent != given {
+        actions.push(ProfileAction::Net(NetCommand::GrantUserRights { friend, rights: sent }));
+    }
+    if edited != sent {
+        actions.push(ProfileAction::ModifyRights {
+            friend,
+            rights: edited,
+            grant: edited & MODIFY_OBJECTS != 0,
+        });
+    }
+    actions
 }
 
 /// LLPanelProfileWeb: [WEB_PROFILE_URL]<username>/?feed_only=true.
@@ -2830,6 +2911,72 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Rights window: a box ticked in one frame and OK clicked in a later
+    /// one send the change, the right to modify our objects asked first.
+    #[test]
+    fn the_rights_window_sends_what_was_ticked() {
+        let friend = Uuid::from_u128(1);
+        let sent = |given, edited| {
+            rights_actions(friend, given, edited)
+                .into_iter()
+                .map(|action| match action {
+                    ProfileAction::Net(NetCommand::GrantUserRights { friend: to, rights }) if to == friend => (rights, None),
+                    ProfileAction::ModifyRights { friend: to, rights, grant } if to == friend => (rights, Some(grant)),
+                    _ => panic!("another action"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sent(1, 1), []);
+        assert_eq!(sent(1, 0), [(0, None)], "the online status taken back");
+        assert_eq!(sent(1, 5), [(5, Some(true))], "the objects: asked, not sent");
+        assert_eq!(sent(5, 1), [(1, Some(false))]);
+        assert_eq!(sent(1, 7), [(3, None), (7, Some(true))], "the map at once, the objects asked");
+    }
+
+    /// Ticking a box, then OK in the frames after it, as a user does.
+    #[test]
+    fn ok_in_the_rights_window_compares_with_what_the_friend_has() {
+        use crate::ui::widgets::elide_tests::Frames;
+        use egui::{Event, Modifiers, PointerButton};
+
+        let p = crate::theme::Theme::default().palette();
+        let friend = Uuid::from_u128(1);
+        let mut frames = Frames::new();
+        let mut edited = Some(1);
+        let mut actions = Vec::new();
+        for label in [aurora_i18n::tr!("ui-profile-see-when-i-am-online"), aurora_i18n::tr!("common-ok")] {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(rights) = edited {
+                    edited = rights_dialog(ui.ctx(), &p, friend, "Jane Doe", 1, rights, &mut actions);
+                }
+            };
+            for _ in 0..3 {
+                frames.run(Vec::new(), &mut draw);
+            }
+            let at = frames
+                .run(Vec::new(), &mut draw)
+                .iter()
+                .find(|t| t.source == label)
+                .expect("the control's text")
+                .rect
+                .center();
+            for pressed in [true, false] {
+                let click = Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frames.run(vec![Event::PointerMoved(at), click], &mut draw);
+            }
+        }
+        assert_eq!(edited, None, "OK closed the window");
+        assert!(matches!(
+            actions[..],
+            [ProfileAction::Net(NetCommand::GrantUserRights { rights: 0, .. })]
+        ));
+    }
 
     #[test]
     fn profile_rich_text_copies_colour_emoji() {
