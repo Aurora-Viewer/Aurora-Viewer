@@ -1594,9 +1594,10 @@ mod tests {
         effects.follow_region(&world, focus, 4.0);
         assert!(effects.sea_grid.is_some(), "kept until we are placed");
         world.apply(arrival(east, 100.0));
+        effects.ground_at = 4.9;
         effects.follow_region(&world, focus, 5.0);
         assert!(effects.sea_grid.is_none() && effects.land.calm(), "placed");
-        assert!(6.0 - effects.ground_at > 0.5, "sampled again at once");
+        assert!(5.0 - effects.ground_at > 0.5, "sampled again at once");
         effects.install_sea_grid(Vec2::ZERO, 3, cells(|_| [10.0; 8]), Vec2::splat(200.0), 6.0);
         effects.follow_region(&world, focus, 6.0);
         assert!(effects.sea_grid.is_some(), "once");
