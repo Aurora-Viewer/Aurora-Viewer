@@ -417,8 +417,14 @@ impl App {
         .to_owned();
         // (`safe_graphics_after_losses`)
         if photo_quality && !self.settings.snapshot.quality {
+            let off = aurora_i18n::tr!("app-gpu-recovered-photo-quality-off");
             text.push('\n');
-            text.push_str(aurora_i18n::tr!("app-gpu-recovered-photo-quality-off"));
+            text.push_str(off);
+            // the viewfinder hides the notices: on its own line too, from
+            // the start of the new window's clock (`egui_state_for`)
+            if self.viewfinder_on() {
+                self.snapshots.vf.note(off, 0.0, 15.0);
+            }
         }
         self.world.notifications.push(
             crate::world::notifications::Kind::Alert,
