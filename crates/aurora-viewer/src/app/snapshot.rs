@@ -162,6 +162,9 @@ enum ProfileStep {
 
 struct Job {
     purpose: Purpose,
+    /// The portrait session that asked for it (`outfit_portrait_stamp`): a
+    /// job outlives its session, and its picture is no other session's.
+    portrait: Option<Uuid>,
     size: (u32, u32),
     tiles: Vec<TilePass>,
     next: usize,
@@ -273,6 +276,9 @@ pub(super) struct PhotoFrame {
     /// How many times taller it is than the viewfinder's view of it
     /// (`snapshot::viewfinder_scale`).
     pub scale: f32,
+    /// How many times its size it is drawn, to be reduced once complete
+    /// (`Job::supersample`).
+    pub reduced: u32,
     /// Its look, placed for the part drawn.
     pub look: Option<aurora_render::looks::PhotoLook>,
     pub context: aurora_render::PhotoContext,
@@ -577,9 +583,16 @@ pub(super) struct Snapshots {
     pub(super) click: Option<aurora_audio::SoundClip>,
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
-    /// The shadow quality, the ambient occlusion and the shader paths kept
-    /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8, bool)>,
+    /// The shadow quality, the ambient occlusion, the shader paths kept
+    /// (`photo_paths`) and the projectors' shadow maps last given to the
+    /// renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
+    /// The studio lights lit the world last frame (`app::placed_lights`).
+    pub(super) placed_lit: bool,
+    /// The move handles of the studio light the panel shows, and where the
+    /// light was when they were grabbed (its slot, global metres).
+    pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
+    pub(super) placed_from: Option<(u8, [f64; 3])>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
     /// levelled meanwhile, the next opening takes it back (feedback 585:
     /// leaving the photo mode to change a setting lost the angle).
@@ -1013,6 +1026,9 @@ impl Default for Snapshots {
             click: None,
             vf_tick_slot: None,
             quality_drawn: None,
+            placed_lit: false,
+            placed_gizmo: Default::default(),
+            placed_from: None,
             roll_kept: 0.0,
             view_kept: None,
             reel: Default::default(),
@@ -1207,6 +1223,7 @@ impl App {
                 // (the tiles' levels of detail: the same depth)
                 height: job.size.1,
                 scale,
+                reduced: job.supersample,
                 look: None,
                 context: aurora_render::PhotoContext::Record,
                 cube_face: false,
@@ -1249,6 +1266,7 @@ impl App {
             },
             height: job.size.1,
             scale,
+            reduced: job.supersample,
             look,
             context: if job.context == ContextPass::Drawn {
                 aurora_render::PhotoContext::Use
@@ -1419,7 +1437,7 @@ impl App {
                 self.inventory_images.photo = None;
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
-            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.portrait, job.size, job.pixels, job.cutout),
         }
     }
 
@@ -1810,6 +1828,7 @@ impl App {
             known: false,
             first: true,
             purpose,
+            portrait: self.outfit_portrait_stamp(),
             size,
             tiles,
             next: 0,
@@ -2569,12 +2588,14 @@ impl App {
         self.photo_luts_update();
         self.photo_quality(renderer);
         self.photo_light();
+        self.placed_update();
         // the photo's shadows and occlusion reach the renderer when they
         // change (the window opening and closing included), not every frame
         let drawn = (
             self.photo_shadow_quality(),
             self.photo_ambient_occlusion(),
             snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+            snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
         );
         if self.snapshots.quality_drawn != Some(drawn) {
             self.snapshots.quality_drawn = Some(drawn);

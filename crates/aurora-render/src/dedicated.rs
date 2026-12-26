@@ -262,10 +262,11 @@ fn usages(usage: wgpu::TextureUsages) -> Option<(vk::ImageUsageFlags, wgpu::Text
     Some((vk_usage, hal))
 }
 
-/// The device-local memory type for a page among those `bits` allows: an
+/// The device-local memory type for a page (or for the geometry's blocks,
+/// geometry_memory.rs) among those `bits` allows: an
 /// exact device-local type first (where wgpu's allocator puts its textures),
 /// else a device-local type without unusual flags.
-fn memory_type(memory: &vk::PhysicalDeviceMemoryProperties, bits: u32) -> Option<u32> {
+pub(crate) fn memory_type(memory: &vk::PhysicalDeviceMemoryProperties, bits: u32) -> Option<u32> {
     let plain = vk::MemoryPropertyFlags::DEVICE_LOCAL
         | vk::MemoryPropertyFlags::HOST_VISIBLE
         | vk::MemoryPropertyFlags::HOST_COHERENT
