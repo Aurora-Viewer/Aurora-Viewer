@@ -112,6 +112,7 @@ mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
 pub mod mesh_inspection;
+mod mesh_pack;
 pub mod meshes;
 pub mod morph;
 pub mod particles;

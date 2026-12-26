@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
 mod tests;
@@ -599,15 +599,16 @@ fn is_better(pack: &Inner, id: &Id, grade: u32) -> bool {
 }
 
 /// Takes a record, whose parts are in `bytes` one after the other: it is found
-/// from now on. `file` goes once it is on the disk. False: it is not taken.
-pub fn put(pack: &Inner, new: &New, bytes: Bytes, file: Option<PathBuf>) -> bool {
+/// from now on. `file` goes once it is on the disk, unless somebody has written there
+/// since that date. False: it is not taken.
+pub fn put(pack: &Inner, new: &New, bytes: Bytes, file: Option<(PathBuf, SystemTime)>) -> bool {
     if !is_better(pack, &new.id, new.grade) {
         return false;
     }
     let Some(mut record) = made(pack, new, bytes, None) else {
         return false;
     };
-    record.file = file.map(|file| Replaced::new(new.id, file));
+    record.file = file.map(|(file, date)| Replaced { id: new.id, file, date });
     let len = record.len;
     // (counted first: it may be taken in, and off, before this comes back)
     let taken = pack.count_in(len).and_then(|()| {

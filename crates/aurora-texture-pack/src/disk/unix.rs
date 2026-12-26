@@ -2,7 +2,7 @@
 
 use super::{Disk, Way};
 use crate::pages::Pages;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
@@ -14,9 +14,9 @@ pub fn open(options: OpenOptions, path: &Path, way: Way, _direct: bool) -> io::R
     if matches!(way, Way::Alone | Way::New) {
         // (`flock`: it holds back those who ask for it, not the readers, and
         // goes with the last copy of the file, closed or its process dead)
-        if file.try_lock().is_err() {
-            // (where files cannot be held, nobody could remove this one later)
-            if way == Way::New {
+        if let Err(e) = file.try_lock() {
+            // (on a drive where files cannot be held, nobody could remove it later)
+            if way == Way::New && matches!(e, TryLockError::Error(_)) {
                 let _ = std::fs::remove_file(path);
             }
             return Err(io::ErrorKind::ResourceBusy.into());

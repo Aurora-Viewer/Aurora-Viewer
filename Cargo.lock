@@ -780,6 +780,7 @@ dependencies = [
  "aurora-prim",
  "aurora-proxy",
  "aurora-render",
+ "aurora-texture-pack",
  "aurora-updater",
  "aurora-version",
  "aurora-voice",
