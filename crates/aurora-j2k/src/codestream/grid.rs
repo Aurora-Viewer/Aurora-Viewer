@@ -35,6 +35,11 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Bytes of memory that one of `count` components takes, at most: each of them may be a run by itself.
+    pub fn memory(count: usize) -> usize {
+        count * (size_of::<Component>() + size_of::<Range<usize>>())
+    }
+
     /// From a SIZ segment, for `count` components.
     pub fn read(segment: &[u8], count: usize) -> Result<Grid, Error> {
         let mut fields = Fields(segment);
@@ -55,7 +60,7 @@ impl Grid {
         if !is_right {
             return Err(Damaged("the size of the picture"));
         }
-        let mut components = vec![];
+        let mut components = Vec::with_capacity(count);
         for _ in 0..count {
             let (depth, across, down) = (fields.u8()?, fields.u8()?, fields.u8()?);
             // the high bit is the sign
@@ -68,8 +73,9 @@ impl Grid {
                 step: (across.into(), down.into()),
             });
         }
-        let mut runs = vec![];
-        for run in components.chunk_by(|one, other| one.step == other.step) {
+        let alike = |one: &Component, other: &Component| one.step == other.step;
+        let mut runs = Vec::with_capacity(components.chunk_by(alike).count());
+        for run in components.chunk_by(alike) {
             let start = runs.last().map_or(0, |last: &Range<usize>| last.end);
             runs.push(start..start + run.len());
         }

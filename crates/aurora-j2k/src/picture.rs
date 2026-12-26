@@ -106,7 +106,8 @@ impl Limits {
             return Err(Error::TooLarge);
         }
         // (no buffer has more than `isize::MAX` bytes, whatever the caller allows)
-        if width.saturating_mul(height) > self.pixels || bytes > self.bytes.min(isize::MAX as u64) {
+        let has_room = width.checked_mul(height).is_some_and(|pixels| pixels <= self.pixels);
+        if !has_room || bytes > self.bytes.min(isize::MAX as u64) {
             HAS_RUN_SHORT.set(true);
             return Err(Error::TooLarge);
         }
