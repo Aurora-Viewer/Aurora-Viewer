@@ -952,17 +952,18 @@ impl ModalGround {
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
-/// The egui modal, the login glass, and whether it can be dragged.
-pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool);
+/// The egui modal, the login glass, whether it can be dragged, and whether it
+/// opens by itself.
+pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool, bool);
 
 impl Modal {
     pub fn new(id: egui::Id) -> Self {
-        Self(egui::Modal::new(id), None, false)
+        Self(egui::Modal::new(id), None, false, false)
     }
     /// For a modal that blurs what is behind it (`aurora_render::blurred_backdrop`)
     /// instead of dimming it.
     pub fn transparent_backdrop(self) -> Self {
-        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2)
+        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2, self.3)
     }
 
     /// Login glass includes the sky and account cards, drawn below the modal.
@@ -981,7 +982,14 @@ impl Modal {
     /// over its whole frame, so its area cannot be `movable`: the drag moves
     /// the anchor's offset instead.
     pub fn movable(self) -> Self {
-        Self(self.0, self.1, true)
+        Self(self.0, self.1, true, self.3)
+    }
+
+    /// A dialog that opens by itself, perhaps while the user types: it takes
+    /// no answer from the keyboard for its first half second (`modal_keys`).
+    pub fn unasked(mut self) -> Self {
+        self.3 = true;
+        self
     }
 
     /// A denser tint for editors with many fields, keeping the skin's glass.
@@ -1051,7 +1059,7 @@ impl Modal {
             frame.fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), (f32::from(p.panel_alpha) * tint) as u8);
         }
         let mut glass_slot = None;
-        let keys = super::modal_keys::begin(ctx, layer);
+        let keys = super::modal_keys::begin(ctx, layer, self.3);
         let response = modal.frame(frame).show(ctx, |ui| {
             // made before the contents: their own widgets keep their drags
             if movable && let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(rect_id)) {

@@ -159,6 +159,7 @@ impl UpdateDemo {
         };
         aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(egui::Id::unique("viewer_update")).layer());
         let response = super::widgets::Modal::new(egui::Id::unique("viewer_update"))
+            .unasked()
             .transparent_backdrop()
             .show(ctx, |ui| {
                 layout(ui, p, logo, width, &heading, |ui, width| {
@@ -643,6 +644,7 @@ pub fn show_real(
     };
     aurora_render::blurred_backdrop(ctx, egui::Modal::default_area(egui::Id::unique("viewer_update")).layer());
     let response = super::widgets::Modal::new(egui::Id::unique("viewer_update"))
+        .unasked()
         .transparent_backdrop()
         .show(ctx, |ui| {
             layout(ui, p, logo, width, &heading, |ui, width| {
