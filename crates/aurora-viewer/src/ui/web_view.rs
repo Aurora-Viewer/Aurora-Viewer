@@ -377,6 +377,20 @@ impl WebView {
         self.nav_pending = true;
     }
 
+    /// The viewer's media volume, for the page: LLViewerMedia::setVolume gives
+    /// it to every media source, the pages of the interface included, with no
+    /// fade with distance for these (LLViewerMediaImpl::updateVolume, the same
+    /// in the three reference viewers). The browser starts muted
+    /// (MediaPluginCEF::mCurVolume), and its page plays on in a rolled-up
+    /// window or behind another tab: the app calls this every frame, for the
+    /// pages that are not drawn too (`App::sync_web_volume`). It is sent only
+    /// when it changes.
+    pub fn set_volume(&mut self, volume: f32) {
+        if let Some(plugin) = &mut self.plugin {
+            plugin.set_volume_immediate(volume);
+        }
+    }
+
     /// Draw the page in `size` points (starting the browser if needed).
     pub fn show(
         &mut self,
@@ -1367,6 +1381,30 @@ mod tests {
 
     fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
         new_window_action(url, target, None)
+    }
+
+    /// The browser starts muted: a window whose page the app does not reach
+    /// (`App::sync_web_volume`) stays silent, and nothing shows it. Each file
+    /// that keeps a page lists it in `web_pages`, and one that the app does
+    /// not call is dead code, which clippy refuses.
+    #[test]
+    fn every_window_with_a_page_gives_it_to_the_app_for_its_volume() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        crate::ui::theme_guard::sources(&src, &mut files);
+        let mut windows = 0;
+        for file in files.iter().filter(|file| !file.ends_with("web_view.rs")) {
+            let source = std::fs::read_to_string(file).expect("a source of the viewer is readable");
+            if source.lines().any(|line| line.trim_end().ends_with(": WebView,")) {
+                windows += 1;
+                assert!(
+                    source.contains("fn web_pages(&mut self)"),
+                    "{}: its page gets no volume: list it in `web_pages`, called by App::sync_web_volume",
+                    file.display()
+                );
+            }
+        }
+        assert!(windows >= 8, "the scan finds the windows with a page: {windows}");
     }
 
     #[test]
