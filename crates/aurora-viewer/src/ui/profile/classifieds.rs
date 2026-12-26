@@ -68,6 +68,15 @@ pub(super) fn funds_error(balance: Option<i32>) -> Option<&'static str> {
     (balance.unwrap_or(0) < MINIMUM_PRICE_FOR_LISTING).then(|| aurora_i18n::tr!("ui-profile-aurora-classified-no-funds"))
 }
 
+/// LLPanelProfileClassified::onSaveClick's checks of a new classified, on
+/// every way to its price: a valid name, and the balance for the lowest price.
+pub(super) fn publishable(name: &str, balance: Option<i32>) -> Result<(), String> {
+    match name_error(name).or_else(|| funds_error(balance)) {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(()),
+    }
+}
+
 /// LLPanelProfileClassified::onPublishFloaterPublishClicked: the price
 /// typed, at least the fee.
 fn publish_price(text: &str) -> Result<i32, String> {
@@ -161,7 +170,8 @@ pub(super) fn publish_new(world: &World, w: &mut Window, actions: &mut Vec<Profi
         publish.error = Some(aurora_i18n::tr!("rlva-blocked").to_owned());
         return;
     }
-    match publish_price(&publish.price) {
+    let name = w.classified_edit.as_ref().map_or("", |(e, _)| e.name.as_str());
+    match publishable(name, world.balance).and_then(|()| publish_price(&publish.price)) {
         Ok(price) => {
             w.publish = None;
             if let Some((e, _)) = w.classified_edit.take() {
@@ -174,7 +184,18 @@ pub(super) fn publish_new(world: &World, w: &mut Window, actions: &mut Vec<Profi
     }
 }
 
-/// The title of the classified changed is refused (isValidName): nothing is
+/// Saving with the window a classified not published yet: its price is asked in
+/// the Classifieds tab, with what already refuses it.
+pub(super) fn ask_price(w: &mut Window, balance: Option<i32>) {
+    let name = w.classified_edit.as_ref().map_or("", |(e, _)| e.name.as_str());
+    let error = publishable(name, balance).err();
+    w.publish.get_or_insert_with(Publish::default).error = error;
+    w.classified_sel = Some(Uuid::nil());
+    w.tab = TAB_CLASSIFIEDS;
+    w.confirm_close = false;
+}
+
+/// The title of the classified changed is refused (isValidName): it is not
 /// saved with the window, whose Classifieds tab opens on the form and says why.
 pub(super) fn title_refused(w: &mut Window) -> bool {
     let Some((e, base)) = &w.classified_edit else {
@@ -238,7 +259,7 @@ fn open_edit(w: &mut Window, e: ClassifiedEdit, base: ClassifiedEdit) {
     w.classified_edit = Some((e, base));
     w.classified_error = None;
     w.publish = None;
-    w.confirm_delete = false;
+    w.confirm_delete = None;
 }
 
 /// Leaves the edit without saving it; a new classified is dropped, the
@@ -649,6 +670,7 @@ mod tests {
     #[test]
     fn a_new_classified_is_sent_only_at_a_price_that_pays_the_fee() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.balance = Some(1000);
         let mut w = Window::new(Uuid::from_u128(1));
         let mut actions = Vec::new();
         let draft = ClassifiedEdit {
@@ -681,6 +703,18 @@ mod tests {
             Some(aurora_i18n::tr!("rlva-blocked"))
         );
         world.rlva_console_input("@showloc=y");
+        // the title and the balance are checked again: a price asked in the
+        // other look can come before the form's own check
+        w.classified_edit.as_mut().unwrap().0.name.clear();
+        publish_new(&world, &mut w, &mut actions);
+        assert!(actions.is_empty() && unpublished(&w), "no title");
+        assert_eq!(w.publish.as_ref().and_then(|p| p.error.as_deref()), name_error(""));
+        w.classified_edit.as_mut().unwrap().0.name = "Workshop".into();
+        world.balance = Some(49);
+        publish_new(&world, &mut w, &mut actions);
+        assert!(actions.is_empty() && unpublished(&w), "no money");
+        assert_eq!(w.publish.as_ref().and_then(|p| p.error.as_deref()), funds_error(Some(49)));
+        world.balance = Some(1000);
         publish_new(&world, &mut w, &mut actions);
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))]
                 if c.price == 120 && c.name == "Workshop" && w.classified_sel == Some(c.id)));

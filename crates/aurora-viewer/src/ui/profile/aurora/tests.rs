@@ -1318,14 +1318,14 @@ fn a_classic_classified_hides_our_place_under_showloc() {
 fn a_new_classic_classified_is_deleted_without_a_word_to_the_server() {
     let (mut f, id) = classic_classifieds();
     classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
-    f.profiles.windows[0].confirm_delete = true;
+    f.profiles.windows[0].confirm_delete = Some(Uuid::nil());
     assert!(classified_click(&mut f, aurora_i18n::tr!("common-yes")).is_empty());
     assert!(f.profiles.windows[0].classified_edit.is_none());
     // a published one is deleted there, with the edit of it
     let w = &mut f.profiles.windows[0];
     w.classified_sel = Some(id);
     classified_click(&mut f, aurora_i18n::tr!("common-edit"));
-    f.profiles.windows[0].confirm_delete = true;
+    f.profiles.windows[0].confirm_delete = Some(id);
     let sent = classified_click(&mut f, aurora_i18n::tr!("common-yes"));
     assert!(matches!(&sent[..], [aurora_net::NetCommand::ClassifiedDelete(d)] if *d == id));
     assert!(f.profiles.windows[0].classified_edit.is_none());
@@ -1356,7 +1356,7 @@ fn closing_over_an_unpublished_classic_classified_says_it_is_lost() {
     assert!(classified_click(&mut f, ok).is_empty());
     let w = &mut f.profiles.windows[0];
     let mut actions = Vec::new();
-    w.answer_close(super::super::CloseChoice::Save, &mut actions);
+    w.answer_close(super::super::CloseChoice::Save, Some(1000), &mut actions);
     assert!(!w.open && matches!(&actions[..], [ProfileAction::Save { .. }]));
 }
 
@@ -1405,14 +1405,14 @@ fn a_classified_without_a_title_is_not_saved_on_closing() {
         w.tab = TAB_SL;
         w.confirm_close = true;
         let mut actions = Vec::new();
-        w.answer_close(super::super::CloseChoice::Save, &mut actions);
+        w.answer_close(super::super::CloseChoice::Save, Some(1000), &mut actions);
         assert!(actions.is_empty(), "classic {classic}: {} sent", actions.len());
         assert!(w.open && !w.confirm_close && has_unsaved(w) && w.tab == TAB_CLASSIFIEDS);
         assert!(text_at(&classified_frame(&mut f), blank).is_some(), "classic {classic}: said");
 
         let w = &mut f.profiles.windows[0];
         w.classified_edit.as_mut().expect("the form").0.name = "Studio".into();
-        w.answer_close(super::super::CloseChoice::Save, &mut actions);
+        w.answer_close(super::super::CloseChoice::Save, Some(1000), &mut actions);
         assert!(!w.open);
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))]
             if c.id == id && c.name == "Studio"));
