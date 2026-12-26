@@ -1413,7 +1413,8 @@ its Camera tab (joysticks, zoom, the four views, object view, mouselook,
 reset, saved positions), `roll` on the same tab with a 15° camera roll
 (the hold-to-roll buttons and the angle button that levels the camera), `movement` on its Movement tab
 (the eight buttons with the keys of the keyboard's layout, walk / run / fly),
-`compact` the window in its compact view (its joysticks, zoom and roll controls),
+`compact` the window in its compact view (its joysticks and zoom, then one row
+with the roll and its angle, the four views, object view, mouselook and reset),
 with "Compact camera controls" on for that run (not saved, nor is its title
 button's switch; #3904),
 `compact-move` the same, then at frame 640 the toolbar's Move pressed on it
