@@ -9693,7 +9693,6 @@ monitor-last-trim = Último recorte hace { $minutes } min: { $files } archivos, 
 monitor-hits-title = Tasa de aciertos de la caché
 monitor-since-open = desde que se abrió esta vista
 monitor-hits-j2k = Texturas (JPEG 2000)
-monitor-hits-bc7 = Texturas ya comprimidas (BC7)
 monitor-reads = { $count } lecturas
 monitor-origins-title = Lecturas y escrituras por origen
 monitor-last-seconds = últimos segundos

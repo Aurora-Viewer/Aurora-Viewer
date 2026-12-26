@@ -9641,7 +9641,6 @@ monitor-last-trim = Ultima riduzione { $minutes } min fa: { $files } file, { $fr
 monitor-hits-title = Percentuale di successi della cache
 monitor-since-open = dall'apertura di questa vista
 monitor-hits-j2k = Texture (JPEG 2000)
-monitor-hits-bc7 = Texture già compresse (BC7)
 monitor-reads = { $count } letture
 monitor-origins-title = Letture e scritture per origine
 monitor-last-seconds = ultimi secondi

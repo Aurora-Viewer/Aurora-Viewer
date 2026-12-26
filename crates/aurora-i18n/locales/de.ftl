@@ -9721,7 +9721,6 @@ monitor-last-trim = Letzte Bereinigung vor { $minutes } Min.: { $files } Dateien
 monitor-hits-title = Cache-Trefferquote
 monitor-since-open = seit diese Ansicht geöffnet wurde
 monitor-hits-j2k = Texturen (JPEG 2000)
-monitor-hits-bc7 = Bereits komprimierte Texturen (BC7)
 monitor-reads = { $count } Lesevorgänge
 monitor-origins-title = Lese- und Schreibvorgänge nach Herkunft
 monitor-last-seconds = letzten Sekunden

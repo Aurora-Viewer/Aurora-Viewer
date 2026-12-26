@@ -9630,7 +9630,6 @@ monitor-last-trim = 上次裁剪於 { $minutes } 分鐘前：{ $files } 個檔�
 monitor-hits-title = 快取命中率
 monitor-since-open = 自本檢視開啟起
 monitor-hits-j2k = 紋理（JPEG 2000）
-monitor-hits-bc7 = 已壓縮紋理（BC7）
 monitor-reads = { $count } 次讀取
 monitor-origins-title = 按來源的讀寫
 monitor-last-seconds = 最近幾秒
