@@ -435,6 +435,9 @@ pub struct EnvSelector {
     failed_local: Vec<Uuid>,
     /// The local environment changed since the last save.
     local_dirty: bool,
+    /// EnvironmentPersistAcrossLogin was off at the last look
+    /// ([`Self::take_to_save`]).
+    not_kept: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -1121,6 +1124,18 @@ impl EnvSelector {
             return false;
         }
         std::mem::take(&mut self.local_dirty)
+    }
+
+    /// The file of the next session is to be written, or to go: the local
+    /// environment changed, or whether it is kept (`persist`,
+    /// EnvironmentPersistAcrossLogin). LLEnvironment::saveToSettings looks at
+    /// the option as the session ends, changed environment or not.
+    pub fn take_to_save(&mut self, persist: bool) -> bool {
+        if self.not_kept == persist {
+            self.not_kept = !persist;
+            self.local_dirty = true;
+        }
+        self.take_local_dirty()
     }
 
     /// A choice changed the local environment: to save.
@@ -2675,7 +2690,28 @@ pub(super) mod tests {
         assert!(OWED.owed(&path).is_none());
         write_session(&path, None);
         assert!(!path.exists() && read_session(&path).is_none());
+        // gone while its write is still owed: no later try makes it
+        std::fs::remove_dir(dir.join("account")).unwrap();
+        std::fs::write(dir.join("account"), b"").unwrap();
+        write_session(&path, Some(&data));
+        assert!(OWED.owed(&path).is_some());
+        write_session(&path, None);
+        std::fs::remove_file(dir.join("account")).unwrap();
+        OWED.retry_now();
+        assert!(!path.exists() && read_session(&path).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The option alone changes what is kept: off, the file goes; on again,
+    /// the environment of now is written.
+    #[test]
+    fn turning_the_option_off_or_on_is_to_save() {
+        let mut sel = region_selector();
+        assert!(!sel.take_to_save(true));
+        assert!(sel.take_to_save(false) && !sel.take_to_save(false));
+        assert!(sel.take_to_save(true) && !sel.take_to_save(true));
+        // off since before the login: a file left from earlier goes
+        assert!(region_selector().take_to_save(false));
     }
 
     #[test]

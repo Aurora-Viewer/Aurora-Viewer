@@ -11605,7 +11605,7 @@ impl App {
     /// (LLEnvironment::saveToSettings; the file goes when there is nothing
     /// to keep or EnvironmentPersistAcrossLogin is off).
     fn save_local_environment(&mut self) {
-        if !self.world.eep.take_local_dirty() {
+        if !self.world.eep.take_to_save(self.settings.env_persist) {
             return;
         }
         let Some(path) = self.local_env_path() else {
