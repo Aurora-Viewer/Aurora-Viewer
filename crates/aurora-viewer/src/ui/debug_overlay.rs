@@ -123,7 +123,7 @@ impl Lines<'_> {
             pos - x + y + z,
             pos + x + y + z,
         ];
-        let clip = corners.map(|point| self.proj.view_proj * point.extend(1.0));
+        let clip = corners.map(|point| self.proj.clip(point));
         let stroke = Stroke::new(self.width, color);
         for (a, b) in [
             (0, 1),
@@ -727,6 +727,7 @@ mod tests {
         let paint = |view_proj: Mat4, pos: Vec3, half: Vec3| {
             let ctx = egui::Context::default();
             let proj = Projector {
+                curvature: aurora_render::curvature::Curvature::FLAT,
                 view_proj,
                 width: 800.0,
                 height: 600.0,
@@ -823,6 +824,7 @@ mod tests {
         let paints_box = |scene: &Scene| {
             let ctx = egui::Context::default();
             let proj = Projector {
+                curvature: aurora_render::curvature::Curvature::FLAT,
                 view_proj: Mat4::IDENTITY,
                 width: 800.0,
                 height: 600.0,

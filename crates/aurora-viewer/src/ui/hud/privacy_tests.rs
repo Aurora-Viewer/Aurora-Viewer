@@ -76,6 +76,7 @@ fn a_bubble_shows_its_tag_under_shownametags() {
     let p = crate::theme::Theme::default().palette();
     let icons = super::super::icons::Icons::default();
     let proj = Projector {
+        curvature: aurora_render::curvature::Curvature::FLAT,
         view_proj: Mat4::from_scale(Vec3::splat(1.0 / 512.0)),
         width: 1600.0,
         height: 900.0,

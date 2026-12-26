@@ -14227,7 +14227,8 @@ impl App {
                 render_fov,
                 [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
-            );
+            )
+            .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
             if self.build.tool == crate::build::Tool::Edit
                 && self.build.hud_selected(&self.world)
                 && let Some(view) = drag_view
@@ -14252,7 +14253,12 @@ impl App {
                     self.camera.fov_y,
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
-                );
+                )
+                // (the bend around the camera as panned, the frame's to come)
+                .bent(aurora_render::curvature::Curvature::new(
+                    self.camera.position,
+                    self.settings.planet_radius(),
+                ));
             }
             let over_ui = self.ui_takes_pointer();
             let mods = crate::build::Mods {
@@ -14434,7 +14440,8 @@ impl App {
                     self.camera.fov_y,
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
-                );
+                )
+                .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
             }
             self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
             if studio_view.is_some() {
@@ -15610,6 +15617,7 @@ impl App {
             hide_sky: self.settings.debug.hidden_types.sky,
             hide_water: self.settings.debug.hidden_types.water,
             curvature: self.settings.planet_radius(),
+            thin_air: self.settings.thin_air_drawn(),
             far_terrain,
             look: None,
             look_thumbs: None,
@@ -16111,7 +16119,10 @@ impl App {
             ui::chat::shortcuts::publish(ui.ctx(), &self.settings.keybinds);
             ui::inventory::publish_shortcuts(ui.ctx(), &self.settings.keybinds);
             let t = Instant::now();
-            let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32]);
+            // (the labels follow the planet's bend, as the world is drawn:
+            // the renderer's, around the same eye)
+            let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32])
+                .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
             // A discarded pass (`request_discard`) is followed by one that
             // gets no input events: what the first pass clicked must survive
             // the second, or a click that changed a row's size is lost.
@@ -30688,7 +30699,7 @@ impl App {
     fn hold_demo_sky_view(&mut self) {
         // AURORA_DEMO_HORIZON: level over the void sea, from the free camera
         // (the avatar's camera stays within reach of the avatar, and the
-        // horizon is seen from up to 3 km), held until the capture
+        // horizon is seen from up to 4 km), held until the capture
         // (AURORA_DEMO_FAR_TERRAIN: over its coast, in the same way)
         if let Some((eye, target)) = crate::demo::far_terrain::view().or_else(crate::demo::horizon::view)
             && self.camera.initialized()
@@ -30699,6 +30710,11 @@ impl App {
             if let Some(free) = self.camera.free_mut() {
                 *free = crate::camera::FreeCamera::from_view(eye, target);
             }
+            // it stands in for a sky scenario's held view (AURORA_DEMO_CLOUDS
+            // for its sky), which would otherwise pull the camera back to its
+            // own every frame
+            self.demo_sky_view = None;
+            return;
         }
         let Some(mut view) = self.demo_sky_view else { return };
         if self.capture.as_ref().is_none_or(|(frames, _)| frames.is_empty()) {

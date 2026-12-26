@@ -56,13 +56,27 @@ fn preset(value: &str) -> Option<&'static str> {
 /// Name, `cloud_shadow` (the cover).
 const PRESETS: [(&str, f32); 4] = [("fair", 0.27), ("broken", 0.37), ("stratocumulus", 0.42), ("overcast", 0.62)];
 
+/// `<azimuth>,<elevation>` (degrees, in the sky's own frame: azimuth 0
+/// along +x, counter-clockwise) as the sun's direction.
+fn parse_sun(value: &str) -> Option<Vec3> {
+    let mut it = value.split(',').map(|x| x.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
+    let (az, el) = (it.next()??.to_radians(), it.next()??.to_radians());
+    Some(Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin()))
+}
+
 fn arr(v: &[f32]) -> Llsd {
     Llsd::Array(v.iter().map(|x| Llsd::Real(*x as f64)).collect())
 }
 
-/// The sky of a preset: a fixed afternoon with the sun 50 degrees up.
+/// The sky of a preset: a fixed afternoon with the sun 50 degrees up, or
+/// the sun of `AURORA_DEMO_CLOUDS_SUN` (a low sun seen from on high, for
+/// planet curvature's thin air).
 fn sky(cloud_shadow: f32) -> Llsd {
-    let sun = Vec3::new(0.45, -0.55, 0.77).normalize();
+    let sun = std::env::var("AURORA_DEMO_CLOUDS_SUN")
+        .ok()
+        .and_then(|v| parse_sun(&v))
+        .unwrap_or(Vec3::new(0.45, -0.55, 0.77))
+        .normalize();
     let q = Quat::from_rotation_arc(Vec3::X, sun);
     let m = Quat::from_rotation_arc(Vec3::X, -sun);
     llsd_map! {
@@ -210,6 +224,16 @@ fn cloud_noise(u: f32, v: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_sun_is_read_as_azimuth_and_elevation() {
+        let sun = super::parse_sun(" 90 , 0 ").unwrap();
+        assert!((sun - glam::Vec3::Y).length() < 1e-5, "{sun}");
+        let up = super::parse_sun("0,90").unwrap();
+        assert!((up - glam::Vec3::Z).length() < 1e-5, "{up}");
+        assert_eq!(super::parse_sun("90"), None);
+        assert_eq!(super::parse_sun("east,5"), None);
+    }
+
     use super::*;
 
     #[test]

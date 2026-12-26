@@ -126,6 +126,7 @@ pub fn clip_world_line(a: glam::Vec4, b: glam::Vec4) -> Option<[glam::Vec4; 2]> 
 }
 
 fn line_plane(a: Vec3, b: Vec3, view: &LabelView) -> Option<[Vec3; 2]> {
+    let (a, b) = (view.curvature.bend(a), view.curvature.bend(b));
     let ends = clip_world_line(view.view_proj * a.extend(1.0), view.view_proj * b.extend(1.0))?;
     Some(ends.map(|c| {
         Vec3::new(
@@ -153,6 +154,7 @@ fn depth_along(line: [Vec3; 2], at: egui::Pos2) -> f32 {
 #[test]
 fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
     let view = LabelView {
+        curvature: crate::curvature::Curvature::FLAT,
         view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1),
         pixels_per_point: 1.5,
         size: [900, 900],
@@ -182,6 +184,7 @@ fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
 #[test]
 fn move_guide_depth_stays_accurate_across_the_camera_plane_in_both_directions() {
     let view = LabelView {
+        curvature: crate::curvature::Curvature::FLAT,
         view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1),
         pixels_per_point: 1.5,
         size: [900, 900],
@@ -451,6 +454,9 @@ pub(crate) struct LabelView {
     /// The last frame showed another view (a teleport, a camera jump, the
     /// scene moved as a whole): the keyed labels' last places do not count.
     pub cut: bool,
+    /// The planet's bend the scene is drawn with: a label stands at the
+    /// depth of where its object is drawn (`Curvature::bend`).
+    pub curvature: crate::curvature::Curvature,
 }
 
 /// `clip` in whole pixels of a surface of `size`, as egui-wgpu's
@@ -530,6 +536,8 @@ fn collect(
                 }
                 if let Some(&At { at, key }) = mark {
                     along = None;
+                    // (where its object is drawn, on the planet's bend)
+                    let at = at.map(|at| view.curvature.bend(at));
                     // (behind the camera: its label is not on screen)
                     let clip = at.map(|at| view.view_proj * at.extend(1.0)).filter(|clip| clip.w > 1e-6);
                     depth = clip.map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
@@ -1348,6 +1356,7 @@ mod tests {
             })
             .create_view(&Default::default());
         let view = LabelView {
+            curvature: crate::curvature::Curvature::FLAT,
             view_proj: Mat4::IDENTITY,
             pixels_per_point: 1.0,
             size: [8, 8],
@@ -1424,6 +1433,7 @@ mod tests {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 800.0 / 600.0, 0.1);
         let look = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
         LabelView {
+            curvature: crate::curvature::Curvature::FLAT,
             view_proj: proj * look,
             pixels_per_point: 1.0,
             size: [800, 600],
@@ -2328,6 +2338,7 @@ mod tests {
         ];
         let [now, last] = case.cameras;
         let view = LabelView {
+            curvature: crate::curvature::Curvature::FLAT,
             view_proj: now,
             pixels_per_point: 1.0,
             size: SURFACE,
