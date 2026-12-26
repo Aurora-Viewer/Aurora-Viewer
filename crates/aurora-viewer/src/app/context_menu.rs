@@ -1113,7 +1113,10 @@ impl App {
                     self.blender_live.object_action = Some((source, crate::blender_live::objects::Action::Derez));
                     return;
                 }
-                match crate::build::delete_asks(&self.world, &[id]) {
+                // (what goes with it when it is part of a selection too:
+                // LLSelectMgr::selectDelete asks about all it deletes)
+                let ids = self.build.action_objects(&self.world, &self.settings.build, id);
+                match crate::build::delete_asks(&self.world, &ids) {
                     Some(warning) => self.delete_confirm = Some((DeleteAsked::Menu(id), warning)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }

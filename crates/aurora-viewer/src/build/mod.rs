@@ -2304,6 +2304,26 @@ impl BuildTool {
         self.select_for_menu_near(world, s, idx, false, true)
     }
 
+    /// The objects [`Self::select_for_action`] would act on for this one:
+    /// the whole selection when it is part of it, else it alone (always with
+    /// "Edit linked", which drops the other parts: `click_select_unit`).
+    pub fn action_objects(&self, world: &World, s: &BuildSettings, id: Uuid) -> Vec<Uuid> {
+        let in_selection = !self.selection_linked
+            && !s.edit_linked
+            && world
+                .objects
+                .index_of_uuid(&id)
+                .and_then(|idx| world.objects.get(root_of(world, idx)))
+                .is_some_and(|o| self.is_selected(&o.key));
+        if !in_selection {
+            return vec![id];
+        }
+        self.roots(world)
+            .into_iter()
+            .filter_map(|r| world.objects.get(r).map(|o| o.full_id))
+            .collect()
+    }
+
     /// The right-click menu closed: drop its selection unless the build
     /// tools took it over (LLSelectMgr::deselectUnused).
     pub fn release_menu_selection(&mut self, world: &World) {

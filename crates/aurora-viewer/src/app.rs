@@ -24385,8 +24385,8 @@ impl App {
                     && let Some(yes) = ui::context::delete_confirm(&ctx, &p, &warning.text())
                 {
                     let ids = match &asked {
-                        DeleteAsked::Menu(id) => std::slice::from_ref(id),
-                        DeleteAsked::Rows(ids) => ids.as_slice(),
+                        DeleteAsked::Menu(id) => &self.build.action_objects(&self.world, &self.settings.build, *id),
+                        DeleteAsked::Rows(ids) => ids,
                     };
                     // what they need a warning for now and it did not give is
                     // asked again, as for the Delete key (confirm_delete)

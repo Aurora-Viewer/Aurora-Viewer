@@ -305,6 +305,29 @@ fn the_menus_question_is_about_the_objects_as_they_are_now() {
     assert!(!asked.covers(delete_asks(&world, &ids).unwrap()), "locked meanwhile");
 }
 
+/// The world menu's Delete takes the whole selection its object is part of:
+/// its question is about all of it, not the object clicked alone.
+#[test]
+fn the_menus_question_counts_the_whole_selection() {
+    let (mut world, mut tool) = fixture(&[A, C]);
+    let mut settings = BuildSettings::default();
+    set_flags(&mut world, C, OURS & !OBJECT_COPY);
+    let idx = |world: &World, local| world.objects.index_of(&key(world, local)).unwrap();
+    let id = |world: &World, local| world.objects.get(idx(world, local)).unwrap().full_id;
+    let ids = tool.action_objects(&world, &settings, id(&world, A));
+    assert_eq!(ids, [id(&world, A), id(&world, C)]);
+    assert!(delete_asks(&world, &ids).is_some(), "C is no copy");
+    // outside the selection, or with "Edit linked" changed since: alone
+    assert_eq!(tool.action_objects(&world, &settings, id(&world, B)), [id(&world, B)]);
+    settings.edit_linked = true;
+    assert_eq!(tool.action_objects(&world, &settings, id(&world, A)), [id(&world, A)]);
+    settings.edit_linked = false;
+    // and that is what the action takes
+    let a = idx(&world, A);
+    assert!(tool.select_for_action(&mut world, &settings, a));
+    assert_eq!(selected(&tool), [A, C]);
+}
+
 /// The number of an object that went is another's: that one is not returned.
 #[test]
 fn a_return_takes_the_objects_asked_about_not_their_numbers() {
