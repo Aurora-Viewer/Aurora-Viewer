@@ -199,8 +199,9 @@ fn report_body(
     ui.add_space(2.0);
     ui.add(egui::Label::new(RichText::new(tr!("uninstall-left-text")).size(12.0).color(p.muted)).wrap());
     ui.add_space(6.0);
+    let open = tr!("uninstall-open-folder");
     for place in &report.remaining {
-        if place_row(ui, p, &place.kinds, &place.path, &[], bases) {
+        if place_row(ui, p, &place.kinds, &place.path, &[], bases, open) {
             actions.push(Action::OpenFolder(place.folder(Path::is_dir)));
         }
     }
@@ -214,19 +215,31 @@ fn report_body(
     ui.add_space(6.0);
     for kept in &report.kept {
         let notes = crate::uninstall::kept_notes(kept, |path| crate::uninstall::shown(path, bases));
-        if place_row(ui, p, &kept.kinds, &kept.path, &notes, bases) {
+        if place_row(ui, p, &kept.kinds, &kept.path, &notes, bases, open) {
             actions.push(Action::OpenFolder(kept.path.clone()));
         }
     }
 }
 
 /// One folder: what it holds, where it is, what is to be said of it, and
-/// its "Open folder" (true when pressed).
-fn place_row(ui: &mut egui::Ui, p: &Palette, kinds: &[Kind], path: &Path, notes: &[String], bases: &[(&'static str, PathBuf)]) -> bool {
+/// its "Open folder" (`open`; true when pressed). The text leaves the
+/// button its width in every language: a wider row would widen the list, and
+/// push the next rows' buttons out of the window.
+fn place_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kinds: &[Kind],
+    path: &Path,
+    notes: &[String],
+    bases: &[(&'static str, PathBuf)],
+    open: &str,
+) -> bool {
+    const ICON: &str = "folder-open-filled";
+    let button = widgets::action_button_keyed_content(ui, ICON, open, None) + widgets::KEYED_PAD + ui.spacing().item_spacing.x;
     let pressed = ui
         .horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - 130.0).max(120.0));
+                ui.set_width((ui.available_width() - button.ceil()).max(120.0));
                 ui.label(RichText::new(crate::uninstall::kinds_label(kinds)).size(12.5).color(p.ink));
                 let shown = crate::uninstall::shown(path, bases);
                 ui.add(egui::Label::new(RichText::new(shown).size(11.5).color(p.muted)).wrap())
@@ -235,8 +248,7 @@ fn place_row(ui: &mut egui::Ui, p: &Palette, kinds: &[Kind], path: &Path, notes:
                     ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.ink)).wrap());
                 }
             });
-            let label = aurora_i18n::tr!("uninstall-open-folder");
-            action_button(ui, p, "folder-open-filled", label, ActionKind::Flat, BUTTON).clicked()
+            action_button(ui, p, ICON, open, ActionKind::Flat, BUTTON).clicked()
         })
         .inner;
     ui.add_space(4.0);
@@ -295,6 +307,25 @@ mod tests {
                     show(ctx, p, st);
                 },
             );
+        }
+    }
+
+    #[test]
+    fn a_long_button_never_widens_the_list() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        for open in ["Open folder", "Ouvrir le dossier", "A label longer than any of today's"] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.allocate_ui(Vec2::new(520.0, 400.0), |ui| {
+                    let right = ui.max_rect().right();
+                    for row in 0..4 {
+                        let notes = ["a note long enough to be wrapped beside the button, twice over: ".repeat(3)];
+                        place_row(ui, &p, &[Kind::Transcripts], Path::new("Documents"), &notes, &[], open);
+                        assert!(ui.min_rect().right() <= right + 0.5, "{open}: row {row} is wider than the list");
+                    }
+                });
+            });
+            output.textures_delta.clear();
         }
     }
 
