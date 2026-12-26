@@ -16096,7 +16096,7 @@ ui-options-auto-replace-defaults = Default lists
 ui-options-auto-replace-delete-title = Delete the list “{ $name }”?
 ui-options-auto-replace-delete-text = { $count ->
     [one] Its keyword is deleted with it.
-   *[other] Its { $count } keywords are deleted with it.
+   *[other] Its { $shown } keywords are deleted with it.
     } This cannot be undone.
 ui-options-auto-replace-defaults-title = Bring back the default lists?
 ui-options-auto-replace-defaults-text = They replace every list here, with the keywords you added or changed. Export the lists you want to keep first.

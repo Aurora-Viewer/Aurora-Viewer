@@ -15866,7 +15866,7 @@ ui-options-auto-replace-import = リストをインポート…
 ui-options-auto-replace-defaults = デフォルトのリスト
 ui-options-auto-replace-delete-title = リスト「{ $name }」を削除しますか？
 ui-options-auto-replace-delete-text = { $count ->
-   *[other] { $count }個のキーワードも削除されます。
+   *[other] { $shown }個のキーワードも削除されます。
     }この操作は元に戻せません。
 ui-options-auto-replace-defaults-title = デフォルトのリストに戻しますか？
 ui-options-auto-replace-defaults-text = ここにあるすべてのリストが、追加や変更をしたキーワードも含めて置き換えられます。残したいリストは先にエクスポートしてください。

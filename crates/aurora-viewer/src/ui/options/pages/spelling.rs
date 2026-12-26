@@ -528,7 +528,11 @@ pub fn frame(ctx: &egui::Context, p: &Palette, options: &mut OptionsUi, open: bo
             };
             (
                 tr!("ui-options-auto-replace-delete-title", name = name.clone()),
-                tr!("ui-options-auto-replace-delete-text", count = list.replacements.len()),
+                tr!(
+                    "ui-options-auto-replace-delete-text",
+                    count = list.replacements.len(),
+                    shown = aurora_i18n::integer(list.replacements.len() as i64)
+                ),
                 "trash-filled",
                 tr!("common-delete"),
             )

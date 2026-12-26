@@ -16110,7 +16110,7 @@ ui-options-auto-replace-defaults = Listes par défaut
 ui-options-auto-replace-delete-title = Supprimer la liste « { $name } » ?
 ui-options-auto-replace-delete-text = { $count ->
     [one] Son mot-clé est supprimé avec elle.
-   *[other] Ses { $count } mots-clés sont supprimés avec elle.
+   *[other] Ses { $shown } mots-clés sont supprimés avec elle.
     } Cette action est irréversible.
 ui-options-auto-replace-defaults-title = Rétablir les listes par défaut ?
 ui-options-auto-replace-defaults-text = Elles remplacent toutes les listes présentes, avec les mots-clés que vous avez ajoutés ou modifiés. Exportez d’abord les listes à garder.
