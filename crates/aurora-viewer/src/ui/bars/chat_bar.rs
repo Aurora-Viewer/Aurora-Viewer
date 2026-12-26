@@ -56,6 +56,7 @@ pub(super) fn show(
         button: super::islands::SLOT + 4.0,
         height: super::islands::HEIGHT,
         widths: Vec::new(),
+        tray_bottom: false,
     };
     let out = dock::chat_island(ui, p, icons, panels, chat, gestures, emoji, row, geo, true, width, committed);
     chat.bar_hovered = ui.rect_contains_pointer(rect);

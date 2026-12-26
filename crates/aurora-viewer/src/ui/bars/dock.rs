@@ -89,6 +89,9 @@ pub struct Geometry {
     pub button: f32,
     pub height: f32,
     pub widths: Vec<f32>,
+    /// The tray sits relative to the bottom dock (or its fallback), so the
+    /// bottom edge reserves room for it; top and side anchors do not.
+    pub tray_bottom: bool,
 }
 
 impl Geometry {
@@ -97,7 +100,7 @@ impl Geometry {
     pub fn reserved(&self) -> f32 {
         // a tray island above the dock (a dock that fills the row) keeps
         // its own row free as well
-        let above = if self.tray.width() > 0.0 {
+        let above = if self.tray_bottom && self.tray.width() > 0.0 {
             (self.dock.top() - self.tray.top()).max(0.0)
         } else {
             0.0
@@ -278,9 +281,10 @@ pub(super) fn anchored_tray(
     button: f32,
     height: f32,
     screen: Rect,
+    occupied: &[Rect],
 ) -> Option<Rect> {
     use crate::ui::toolbar::Bar;
-    if count == 0 {
+    if count == 0 || !screen.contains(anchor.center()) {
         return None;
     }
     let left = screen.left() + MARGIN;
@@ -291,21 +295,22 @@ pub(super) fn anchored_tray(
         return None;
     }
     let row_y = bottom - height;
+    let free = |rect: Rect| screen.contains_rect(rect) && !occupied.iter().any(|blocked| blocked.intersects(rect));
     match bar {
         Bar::Bottom => {
             let after = tray_width(count, button, right - anchor.right() - TRAY_GAP);
             if after > 0.0 {
-                return Some(Rect::from_min_size(
-                    Pos2::new(anchor.right() + TRAY_GAP, row_y),
-                    Vec2::new(after, height),
-                ));
+                let rect = Rect::from_min_size(Pos2::new(anchor.right() + TRAY_GAP, row_y), Vec2::new(after, height));
+                if free(rect) {
+                    return Some(rect);
+                }
             }
             let before = tray_width(count, button, anchor.left() - TRAY_GAP - left);
             if before > 0.0 {
-                return Some(Rect::from_min_size(
-                    Pos2::new(anchor.left() - TRAY_GAP - before, row_y),
-                    Vec2::new(before, height),
-                ));
+                let rect = Rect::from_min_size(Pos2::new(anchor.left() - TRAY_GAP - before, row_y), Vec2::new(before, height));
+                if free(rect) {
+                    return Some(rect);
+                }
             }
             let x = (anchor.center().x - full / 2.0).clamp(left, (right - full).max(left));
             let y = anchor.top() - TRAY_GAP - height;
@@ -314,17 +319,20 @@ pub(super) fn anchored_tray(
         Bar::Top => {
             let x = anchor.left().clamp(left, (right - full).max(left));
             let y = anchor.bottom() + TRAY_GAP;
-            (y + height <= bottom).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height));
+            (y + height <= bottom && screen.contains_rect(rect)).then_some(rect)
         }
         Bar::Left => {
             let x = anchor.right() + TRAY_GAP;
             let y = anchor.top().clamp(screen.top(), (bottom - height).max(screen.top()));
-            (x + full <= right).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height));
+            (x + full <= right && screen.contains_rect(rect)).then_some(rect)
         }
         Bar::Right => {
             let x = anchor.left() - TRAY_GAP - full;
             let y = anchor.top().clamp(screen.top(), (bottom - height).max(screen.top()));
-            (x >= left).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height));
+            (x >= left && screen.contains_rect(rect)).then_some(rect)
         }
     }
 }
@@ -531,18 +539,26 @@ fn geometry_fixed_at(
     let tray_after = tray_width(tray_count, button, right - dock.right() - TRAY_GAP);
     let tray_before = tray_width(tray_count, button, dock.left() - TRAY_GAP - dock_start);
     let tray_above = tray_width(tray_count, button, right - left);
+    let thumbs = Rect::from_min_size(Pos2::new(start, bottom - height), Vec2::new(thumbs_w, height));
     let anchored = tray_anchor.and_then(|anchor| {
         let anchor_rect = tray_order_anchor(&anchor, &widths, dock, height, button);
-        anchored_tray(anchor.bar(), anchor_rect, tray_count, button, height, screen)
+        let rect = anchored_tray(anchor.bar(), anchor_rect, tray_count, button, height, screen, &[dock, chat, thumbs])?;
+        Some((anchor.bar(), rect))
     });
-    let tray = if let Some(rect) = anchored {
-        rect
+    let (tray, tray_bottom) = if let Some((bar, rect)) = anchored {
+        (rect, bar == crate::ui::toolbar::Bar::Bottom)
     } else if tray_after > 0.0 {
-        Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(tray_after, height))
+        (
+            Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(tray_after, height)),
+            true,
+        )
     } else if tray_before > 0.0 {
-        Rect::from_min_size(
-            Pos2::new(dock.left() - TRAY_GAP - tray_before, bottom - height),
-            Vec2::new(tray_before, height),
+        (
+            Rect::from_min_size(
+                Pos2::new(dock.left() - TRAY_GAP - tray_before, bottom - height),
+                Vec2::new(tray_before, height),
+            ),
+            true,
         )
     } else if tray_above > 0.0 {
         // a dock filling its row centres the tray however it aligns its
@@ -556,18 +572,25 @@ fn geometry_fixed_at(
                 Align::Center => ((left + right) / 2.0 - tray_above / 2.0).clamp(left, (right - tray_above).max(left)),
             }
         };
-        Rect::from_min_size(Pos2::new(x, dock.top() - TRAY_GAP - height), Vec2::new(tray_above, height))
+        (
+            Rect::from_min_size(Pos2::new(x, dock.top() - TRAY_GAP - height), Vec2::new(tray_above, height)),
+            true,
+        )
     } else {
-        Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(0.0, height))
+        (
+            Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(0.0, height)),
+            true,
+        )
     };
     Geometry {
         chat,
         dock,
-        thumbs: Rect::from_min_size(Pos2::new(start, bottom - height), Vec2::new(thumbs_w, height)),
+        thumbs,
         tray,
         button,
         height,
         widths,
+        tray_bottom,
     }
 }
 
@@ -690,15 +713,17 @@ pub fn bottom(
         let height = super::chrome::height(&ctx, "bar_chat") + V_PAD * 2.0;
         geo.height = geo.height.max(height);
         // a tray above the dock stays above the (taller) dock, one beside
-        // it keeps its bottom edge
-        let tray_above = geo.tray.width() > 0.0 && geo.tray.bottom() <= geo.dock.top() + 0.5;
+        // it keeps its bottom edge; top and side anchors stay where they are
+        let tray_above = geo.tray_bottom && geo.tray.width() > 0.0 && geo.tray.bottom() <= geo.dock.top() + 0.5;
         geo.dock.min.y = geo.dock.bottom() - geo.height;
-        if tray_above {
-            // both edges move: the tray keeps the dock's height above it
-            geo.tray.max.y = geo.dock.top() - TRAY_GAP;
-            geo.tray.min.y = geo.tray.max.y - geo.height;
-        } else {
-            geo.tray.min.y = geo.tray.bottom() - geo.height;
+        if geo.tray_bottom {
+            if tray_above {
+                // both edges move: the tray keeps the dock's height above it
+                geo.tray.max.y = geo.dock.top() - TRAY_GAP;
+                geo.tray.min.y = geo.tray.max.y - geo.height;
+            } else {
+                geo.tray.min.y = geo.tray.bottom() - geo.height;
+            }
         }
         // (what the islands keep of the screen: `Geometry::reserved`)
         geo.chat.min.y = geo.chat.bottom() - geo.height - lift;
@@ -845,8 +870,16 @@ pub fn bottom(
     if row.editing
         && window_tray
         && let Some(rect) = tray_anchor(&ctx).and_then(|anchor| {
-            let anchor_rect = tray_order_anchor(&anchor, &geo.widths, geo.dock, geo.height, geo.button);
-            anchored_tray(anchor.bar(), anchor_rect, tray_entries.len(), geo.button, geo.height, screen)
+            let anchor_rect = tray_order_anchor(&anchor, &geo.widths, contents, geo.height, geo.button);
+            anchored_tray(
+                anchor.bar(),
+                anchor_rect,
+                tray_entries.len(),
+                geo.button,
+                geo.height,
+                screen,
+                &[contents, geo.chat, geo.thumbs],
+            )
         })
     {
         paint_tray_preview(&ctx, p, rect);
@@ -1033,9 +1066,15 @@ pub(super) fn tray_island(
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     Some((egui::RectAlign::TOP, 10.0)),
                     |ui| {
-                        for member in group {
-                            tray_window_row(ui, &ctx, p, member, front.as_deref());
-                        }
+                        let room = crate::ui::menu::list_room(ui);
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt(("window_tray_group", &entry.id))
+                            .max_height(room)
+                            .show(ui, |ui| {
+                                for member in group {
+                                    tray_window_row(ui, &ctx, p, member, front.as_deref());
+                                }
+                            });
                     },
                 );
                 crate::ui::menu::context_menu_of_button(&resp, p, |ui| {
@@ -1156,7 +1195,7 @@ pub(super) fn tray_island(
                 .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
                 .map(|pos| crate::ui::bar_scale::local_pos(ui.ctx(), pos))
         {
-            let target = tray_slot_at(pos.x, inner.left(), slot, entries.len().min(fits));
+            let target = tray_slot_at(pos.x, inner.left(), slot, groups.len().min(fits));
             let at = Rect::from_min_size(
                 Pos2::new(inner.left() + target as f32 * (slot + GAP), inner.top()),
                 Vec2::new(slot, h),
@@ -1225,7 +1264,9 @@ pub(super) fn tray_island(
     if let Some((id, at)) = drag_done {
         let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
         let fits = ((inner.width() + GAP) / (geo.button + GAP)).floor().max(0.0) as usize;
-        let to = tray_slot_at(at.x, inner.left(), geo.button, entries.len().min(fits));
+        let groups = crate::ui::widgets::tray::grouped(entries.to_vec());
+        let slot = tray_slot_at(at.x, inner.left(), geo.button, groups.len().min(fits));
+        let to = tray_order_slot(entries, &groups, slot);
         crate::ui::widgets::tray::reorder(&ctx, entries, &id, to);
     }
     // the arrow keys while focus is in the tray: left and right move
@@ -1324,6 +1365,15 @@ pub(super) fn tray_island(
 
 /// The tray slot under `x` among `visible` chicklets: the one whose slot
 /// holds the pointer, the ends clamped to the first and last slots.
+/// The flat entry index of the first member of the grouped `slot`.
+fn tray_order_slot(entries: &[&crate::ui::widgets::tray::Entry], groups: &[Vec<&crate::ui::widgets::tray::Entry>], slot: usize) -> usize {
+    groups
+        .get(slot)
+        .and_then(|group| group.first())
+        .and_then(|entry| entries.iter().position(|candidate| candidate.id == entry.id))
+        .unwrap_or(0)
+}
+
 fn tray_slot_at(x: f32, left: f32, slot: f32, visible: usize) -> usize {
     if visible == 0 {
         return 0;
@@ -2267,6 +2317,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let center = |i: usize| {
             let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
@@ -2369,6 +2420,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let center = |i: usize| {
             let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
@@ -2531,6 +2583,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
         let slot_at = |i: usize| Pos2::new(inner.left() + i as f32 * (34.0 + GAP) + 17.0, inner.top() + 17.0);
@@ -2740,6 +2793,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let center = |i: usize| {
             let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
@@ -2940,6 +2994,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let center = |i: usize| {
             let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
@@ -3102,6 +3157,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let mut open = true;
         let frame = |publish: &[&str], open: &mut bool| -> (bool, bool) {
@@ -3248,6 +3304,7 @@ mod tests {
             button: 34.0,
             height: 42.0,
             widths: Vec::new(),
+            tray_bottom: true,
         };
         let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool| {
             let mut out = ctx.run_ui(
@@ -4218,23 +4275,50 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
         let anchor = Rect::from_min_size(Pos2::new(560.0, 760.0), Vec2::new(34.0, 32.0));
         let (button, height) = (28.0, 32.0);
-        let bottom = anchored_tray(Bar::Bottom, anchor, 2, button, height, screen).unwrap();
+        let bottom = anchored_tray(Bar::Bottom, anchor, 2, button, height, screen, &[]).unwrap();
         assert!((bottom.left() - (anchor.right() + TRAY_GAP)).abs() < 0.5);
         assert!((bottom.bottom() - (screen.bottom() - MARGIN)).abs() < 0.5);
         let top_anchor = Rect::from_min_size(Pos2::new(560.0, 8.0), Vec2::new(34.0, 32.0));
-        let top = anchored_tray(Bar::Top, top_anchor, 2, button, height, screen).unwrap();
+        let top = anchored_tray(Bar::Top, top_anchor, 2, button, height, screen, &[]).unwrap();
         assert!((top.top() - (top_anchor.bottom() + TRAY_GAP)).abs() < 0.5);
         let side_anchor = Rect::from_min_size(Pos2::new(583.0, 384.0), Vec2::new(34.0, 32.0));
-        let left = anchored_tray(Bar::Left, side_anchor, 2, button, height, screen).unwrap();
+        let left = anchored_tray(Bar::Left, side_anchor, 2, button, height, screen, &[]).unwrap();
         assert!((left.left() - (side_anchor.right() + TRAY_GAP)).abs() < 0.5);
         let right_anchor = Rect::from_min_size(Pos2::new(583.0, 384.0), Vec2::new(34.0, 32.0));
-        let right = anchored_tray(Bar::Right, right_anchor, 2, button, height, screen).unwrap();
+        let right = anchored_tray(Bar::Right, right_anchor, 2, button, height, screen, &[]).unwrap();
         assert!((right.right() - (right_anchor.left() - TRAY_GAP)).abs() < 0.5);
-        assert!(anchored_tray(Bar::Bottom, anchor, 0, button, height, screen).is_none());
+        assert!(anchored_tray(Bar::Bottom, anchor, 0, button, height, screen, &[]).is_none());
         let edge = Rect::from_min_size(Pos2::new(1100.0, 760.0), Vec2::new(100.0, 32.0));
-        assert!(anchored_tray(Bar::Left, edge, 4, button, height, screen).is_none());
+        assert!(anchored_tray(Bar::Left, edge, 4, button, height, screen, &[]).is_none());
         let right_edge = Rect::from_min_size(Pos2::new(8.0, 384.0), Vec2::new(34.0, 32.0));
-        assert!(anchored_tray(Bar::Right, right_edge, 4, button, height, screen).is_none());
+        assert!(anchored_tray(Bar::Right, right_edge, 4, button, height, screen, &[]).is_none());
+        // occupied dock buttons block both sides, so the tray goes above
+        let blocker = Rect::from_min_size(Pos2::new(0.0, anchor.top()), Vec2::new(1200.0, height));
+        let above = anchored_tray(Bar::Bottom, anchor, 2, button, height, screen, &[blocker]).unwrap();
+        assert!(above.bottom() <= anchor.top() - TRAY_GAP + 0.5);
+        // a marker scrolled off the screen is refused
+        let offscreen = Rect::from_min_size(Pos2::new(1300.0, 760.0), Vec2::new(34.0, 32.0));
+        assert!(anchored_tray(Bar::Bottom, offscreen, 2, button, height, screen, &[]).is_none());
+    }
+
+    /// A top or side anchored tray does not reserve the screen's bottom.
+    #[test]
+    fn only_bottom_relative_trays_add_bottom_reservation() {
+        let base = Geometry {
+            chat: Rect::ZERO,
+            dock: Rect::from_min_size(Pos2::new(400.0, 780.0), Vec2::new(400.0, 32.0)),
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(560.0, 80.0), Vec2::new(100.0, 32.0)),
+            button: 32.0,
+            height: 32.0,
+            widths: Vec::new(),
+            tray_bottom: false,
+        };
+        assert_eq!(base.reserved(), MARGIN + 32.0 + MARGIN);
+        let mut bottom = base.clone();
+        bottom.tray = Rect::from_min_size(Pos2::new(560.0, 740.0), Vec2::new(100.0, 32.0));
+        bottom.tray_bottom = true;
+        assert!(bottom.reserved() > base.reserved());
     }
 
     /// The placement item's rect follows its order in the bar, not a fixed

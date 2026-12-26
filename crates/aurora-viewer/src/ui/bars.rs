@@ -4979,7 +4979,7 @@ pub fn bottom_bar(
     let entries: Vec<&crate::ui::widgets::tray::Entry> = match &snapshot {
         Some(snapshot) => {
             let claimed = crate::ui::widgets::tray::bar_commands(toolbar_settings, layout);
-            crate::ui::widgets::tray::orphans(snapshot, &claimed)
+            crate::ui::widgets::tray::ordered(ui.ctx(), crate::ui::widgets::tray::orphans(snapshot, &claimed))
         }
         None => Vec::new(),
     };
@@ -4990,13 +4990,16 @@ pub fn bottom_bar(
     // the dock does: a tray painting nothing leaves the title bars standing
     let mut painted = false;
     if width > 0.0 {
+        let mut tray_bottom = true;
         let anchored = dock::tray_anchor(ui.ctx()).and_then(|anchor| {
             let at = if anchor.bar() == bar {
                 order_anchor.unwrap_or_else(|| anchor.item_rect())
             } else {
                 anchor.item_rect()
             };
-            dock::anchored_tray(anchor.bar(), at, entries.len(), button, bar_height, screen)
+            let rect = dock::anchored_tray(anchor.bar(), at, entries.len(), button, bar_height, screen, &[resp.response.rect])?;
+            tray_bottom = anchor.bar() == bar;
+            Some(rect)
         });
         if editing && let Some(tray) = anchored {
             // the tray hides while editing; only its placement shows
@@ -5017,9 +5020,10 @@ pub fn bottom_bar(
                 button,
                 height: bar_height,
                 widths: Vec::new(),
+                tray_bottom,
             };
             painted = dock::tray_island(ui, p, icons, &geo, &entries, previews);
-            if painted {
+            if painted && tray_bottom {
                 top = tray.top();
             }
         }
