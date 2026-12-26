@@ -948,9 +948,10 @@ pub struct Controller {
     held_procedural: Vec<ProceduralState>,
     /// Sitting on an object: no body noise (LLVOAvatar::sitOnObject).
     pub sitting: bool,
-    seat_spine: seat_spine::SeatSpine,
     /// An aiming animation is signalled: no body noise either.
     aiming: bool,
+    /// The bend a seat left on the Bento spine, until it is eased back.
+    seat_spine: seat_spine::SeatSpine,
     hands: default_motions::HandMotion,
     /// The live morph weights of the last frame (live_morphs.rs):
     /// expressions and hand poses.
@@ -1022,6 +1023,8 @@ pub(super) struct PoseJoints {
     look: LookJoints<usize>,
     pelvis: Option<usize>,
     legs: [[Option<usize>; 3]; 2],
+    /// `mSpine1` to `mSpine4`.
+    spine: [Option<usize>; 4],
     /// In shape::body_size order. This needs the named chest and pelvis,
     /// even if the look motion uses a different parent or fallback.
     pub(super) body: [Option<usize>; 10],
@@ -1038,6 +1041,7 @@ impl PoseJoints {
                 ["mHipLeft", "mKneeLeft", "mAnkleLeft"].map(joint),
                 ["mHipRight", "mKneeRight", "mAnkleRight"].map(joint),
             ],
+            spine: ["mSpine1", "mSpine2", "mSpine3", "mSpine4"].map(joint),
             body: [
                 "mHipLeft",
                 "mKneeLeft",
@@ -2250,7 +2254,7 @@ impl Controller {
         let mut added_rot: Vec<(usize, Quat)> = Vec::new();
         let mut native_added_rot: Vec<(usize, Quat)> = Vec::new();
         if !hold_pose && !self.control {
-            self.straighten_seat_spine(rig, animation_now);
+            self.straighten_seat_spine(rig, animation_now, now);
         }
         // A native correction may have ended since the previous frame.
         // Empty joints resume the held, uncorrected rotation unless paused.
