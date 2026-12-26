@@ -235,7 +235,7 @@ const ROOTS: &[&str] = &[
     "imports/ui.rs",
 ];
 
-fn sources(path: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn sources(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
             .expect("a source directory can be read")

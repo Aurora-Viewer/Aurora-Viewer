@@ -851,6 +851,11 @@ impl ProfileUi {
             .is_some_and(|w| w.web.running())
     }
 
+    /// The windows' web pages, for their volume (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        self.windows.iter_mut().map(|w| &mut w.web)
+    }
+
     /// The "Feed" page that has the keyboard, if any.
     pub fn focused_web(&mut self) -> Option<&mut WebView> {
         self.windows
