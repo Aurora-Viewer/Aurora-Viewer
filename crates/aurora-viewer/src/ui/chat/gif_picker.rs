@@ -132,6 +132,10 @@ pub(super) struct Out {
 pub struct GifPicker {
     /// Preferences › Chat, given every frame by the app.
     pub settings: gs::Settings,
+    /// What the account may see (the login's ceiling and its maturity
+    /// preference), given every frame by the app: no request asks for a
+    /// filter above it (issue #5835).
+    pub access: aurora_net::search::AgentAccess,
     /// The favourites or the random id changed: the app saves them.
     pub changed: bool,
     /// "Preferences" was clicked (no key): the app opens the GIF settings.
@@ -182,6 +186,8 @@ impl Default for GifPicker {
         let (tx, rx) = mpsc::channel();
         GifPicker {
             settings: gs::Settings::default(),
+            // no login yet: General content, the strictest filter
+            access: aurora_net::search::AgentAccess::default(),
             changed: false,
             open_settings: false,
             demo: false,
@@ -264,15 +270,24 @@ impl GifPicker {
             .unwrap_or(last)
     }
 
+    /// The filter in use: the settings' choice, held at or below the
+    /// account's content access (issue #5835).
+    fn rating(&self) -> Rating {
+        self.settings.rating.at_most(Rating::for_access(self.access))
+    }
+
     /// The request the picker should show at `now`, when it is not the one
     /// shown: None while the typing has not paused, or nothing changed.
     pub(super) fn wanted(&self, now: f64) -> Option<Request> {
         let provider = self.tab();
         let key = self.key(provider)?;
+        // favourites and recent GIFs kept under a wider filter than the
+        // account may use are not asked for again (#5835)
+        let cap = Rating::for_access(self.access);
         let query = if self.favorites {
-            Query::Favorites(self.settings.favorite_ids(provider))
+            Query::Favorites(self.settings.favorite_ids(provider, cap))
         } else if self.recent {
-            Query::Favorites(self.settings.recent_ids(provider))
+            Query::Favorites(self.settings.recent_ids(provider, cap))
         } else {
             let text = self.query.trim();
             if text.is_empty() {
@@ -286,7 +301,9 @@ impl GifPicker {
         let request = Request {
             provider,
             query,
-            rating: self.settings.rating,
+            // never above the account's content access (#5835); a change of
+            // it makes another request
+            rating: self.rating(),
             key,
         };
         (self.asked.as_ref() != Some(&request)).then_some(request)
@@ -575,7 +592,8 @@ impl GifPicker {
 
     /// A GIF was sent: its service counts it.
     pub(super) fn sent(&mut self, gif: &Gif) {
-        self.settings.note_sent(gif.provider, &gif.id);
+        let rating = self.rating();
+        self.settings.note_sent(gif.provider, &gif.id, rating);
         self.changed = true;
         if self.demo {
             return;
@@ -842,7 +860,8 @@ impl GifPicker {
             ui.ctx().request_repaint_after(d);
         }
         if let Some(gif) = star {
-            self.settings.toggle_favorite(gif.provider, &gif.id);
+            let rating = self.rating();
+            self.settings.toggle_favorite(gif.provider, &gif.id, rating);
             self.changed = true;
         }
         if last_row_shown && let Some((request, page)) = self.more() {

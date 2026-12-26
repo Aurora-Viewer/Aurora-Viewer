@@ -60,8 +60,9 @@ impl Provider {
 }
 
 /// How strict the content filter is (GIPHY's `rating`, KLIPY's
-/// `content_filter`).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+/// `content_filter`). Ordered from the strictest to the most open, so that
+/// `min` is the stricter of two.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rating {
     /// GIPHY "g", KLIPY "high".
     Strict,
@@ -73,6 +74,9 @@ pub enum Rating {
 }
 
 impl Rating {
+    /// The three filters, strictest first.
+    pub const ALL: [Rating; 3] = [Rating::Strict, Rating::Moderate, Rating::Relaxed];
+
     fn giphy(self) -> &'static str {
         match self {
             Rating::Strict => "g",
@@ -88,14 +92,51 @@ impl Rating {
             Rating::Relaxed => "low",
         }
     }
+
+    /// The strictest filter an account may ask for (issue #5835): the lower
+    /// of its content ceiling and the maturity preference it holds, which
+    /// `AgentAccess` already keeps within `max`. A General account stays at
+    /// `Strict`: the Second Life Terms of Service (2.1, 2.2) restrict an
+    /// account of 16 or 17 to General content. No choice at all, or an
+    /// unknown one, is General too.
+    pub fn for_access(access: aurora_net::search::AgentAccess) -> Rating {
+        use aurora_net::search::{SIM_ACCESS_ADULT, SIM_ACCESS_MATURE};
+        let seen = access.preferred.min(access.max);
+        if seen >= SIM_ACCESS_ADULT {
+            Rating::Relaxed
+        } else if seen >= SIM_ACCESS_MATURE {
+            Rating::Moderate
+        } else {
+            Rating::Strict
+        }
+    }
+
+    /// `self`, held at most at `cap`: what a request asks for, whatever the
+    /// settings kept.
+    pub fn at_most(self, cap: Rating) -> Rating {
+        self.min(cap)
+    }
 }
 
-/// A GIF kept as a favourite: its service and its id (GIPHY's id, KLIPY's
-/// slug), never its media.
+/// A GIF kept as a favourite or remembered as sent: its service and its id
+/// (GIPHY's id, KLIPY's slug), never its media, and the filter it was seen
+/// under (issue #5835): an account may not ask again for one kept under a
+/// wider filter than it can use.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Favorite {
     pub provider: Provider,
     pub id: String,
+    /// The filter in use when it was kept: the widest content it may show.
+    /// A file saved before the filter was kept has none, and counts as
+    /// `Relaxed` (hidden from an account below it).
+    #[serde(default = "no_filter_saved")]
+    pub rating: Rating,
+}
+
+/// The filter of a favourite or recent GIF saved before it was kept: either
+/// service could have shown it, so it counts as the widest, `Relaxed`.
+fn no_filter_saved() -> Rating {
+    Rating::Relaxed
 }
 
 /// Most favourites kept, per service: one request fetches them all.
@@ -115,6 +156,9 @@ pub struct Settings {
     pub hidden_by_user: bool,
     /// The service of the picker's tab, the last one used.
     pub provider: Provider,
+    /// How strict the service's filter is. The user's choice is kept as it
+    /// is; a request never asks for more than the account's content access
+    /// allows (`Rating::for_access`, issue #5835).
     pub rating: Rating,
     /// The user's own keys, kept in the settings file in plain text.
     pub giphy_key: String,
@@ -123,8 +167,8 @@ pub struct Settings {
     /// services ask for one to count what is sent. Nothing of the account.
     pub customer_id: String,
     pub favorites: Vec<Favorite>,
-    /// The GIFs sent last, newest first: their ids alone, like the
-    /// favourites.
+    /// The GIFs sent last, newest first: their ids and filter alone, like
+    /// the favourites.
     pub recent: Vec<Favorite>,
 }
 
@@ -183,8 +227,9 @@ impl Settings {
     }
 
     /// Add or remove a favourite; the newest first, `MAX_FAVORITES` per
-    /// service at most.
-    pub fn toggle_favorite(&mut self, provider: Provider, id: &str) {
+    /// service at most. `rating`: the filter in use now, kept with it
+    /// (issue #5835).
+    pub fn toggle_favorite(&mut self, provider: Provider, id: &str, rating: Rating) {
         if self.is_favorite(provider, id) {
             self.favorites.retain(|f| !(f.provider == provider && f.id == id));
             return;
@@ -194,6 +239,7 @@ impl Settings {
             Favorite {
                 provider,
                 id: id.to_owned(),
+                rating,
             },
         );
         let mut kept = 0;
@@ -207,13 +253,15 @@ impl Settings {
     }
 
     /// A GIF was sent: first of its service's recent ones, once.
-    pub fn note_sent(&mut self, provider: Provider, id: &str) {
+    /// `rating`: the filter in use now, kept with it (issue #5835).
+    pub fn note_sent(&mut self, provider: Provider, id: &str, rating: Rating) {
         self.recent.retain(|r| !(r.provider == provider && r.id == id));
         self.recent.insert(
             0,
             Favorite {
                 provider,
                 id: id.to_owned(),
+                rating,
             },
         );
         let mut kept = 0;
@@ -226,20 +274,22 @@ impl Settings {
         });
     }
 
-    /// The ids of `provider`'s recent GIFs, newest first.
-    pub fn recent_ids(&self, provider: Provider) -> Vec<String> {
+    /// The ids of `provider`'s recent GIFs, newest first, those kept under
+    /// a filter at or below `cap` only (issue #5835).
+    pub fn recent_ids(&self, provider: Provider, cap: Rating) -> Vec<String> {
         self.recent
             .iter()
-            .filter(|r| r.provider == provider)
+            .filter(|r| r.provider == provider && r.rating <= cap)
             .map(|r| r.id.clone())
             .collect()
     }
 
-    /// The ids of `provider`'s favourites, newest first.
-    pub fn favorite_ids(&self, provider: Provider) -> Vec<String> {
+    /// The ids of `provider`'s favourites, newest first, those kept under a
+    /// filter at or below `cap` only (issue #5835).
+    pub fn favorite_ids(&self, provider: Provider, cap: Rating) -> Vec<String> {
         self.favorites
             .iter()
-            .filter(|f| f.provider == provider)
+            .filter(|f| f.provider == provider && f.rating <= cap)
             .map(|f| f.id.clone())
             .collect()
     }

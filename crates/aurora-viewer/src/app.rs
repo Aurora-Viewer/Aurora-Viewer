@@ -23659,6 +23659,8 @@ impl App {
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise
                 self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
+                // no request above the account's content access (#5835)
+                self.chat_ui.gifs.access = self.world.agent_access();
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
                 self.chat_ui.previews.web = self.chat_ui.previews.playing().then(|| ui::chat::previews::WebEnv {
                     paths: self.media.plugins(&self.settings.media).cloned(),
@@ -27102,10 +27104,16 @@ impl ApplicationHandler for App {
                 }
                 self.chat_ui.gif_open = !matches!(mode, crate::demo::Gifs::NoKey | crate::demo::Gifs::Menu);
                 if mode == crate::demo::Gifs::Recent {
+                    // kept under the filter this account may use now
+                    let rating = self
+                        .settings
+                        .gifs
+                        .rating
+                        .at_most(crate::gif_search::Rating::for_access(self.world.agent_access()));
                     for n in 0..5 {
                         self.settings
                             .gifs
-                            .note_sent(crate::gif_search::Provider::Giphy, &format!("demo{n}"));
+                            .note_sent(crate::gif_search::Provider::Giphy, &format!("demo{n}"), rating);
                     }
                 }
                 self.chat_ui.gifs.demo_scene(mode);
