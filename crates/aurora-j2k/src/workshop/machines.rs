@@ -31,6 +31,15 @@ const LONG: usize = 320;
 /// x1.08 and x1.14, x0.98, x0.97, x0.99 and x1.08.
 const FEW_LANES_FROM: usize = 20_000;
 const FEW_LANES_BLOCKS: usize = 48;
+/// The same on a Mac.
+///
+/// Measured in December 2026 on a virtual M1, one thread, against one block after the other, by lists of 20, 24, 32 and 48 blocks: x1.06,
+/// x1.17, x1.29 and x1.57 at full size (930 to 1,050 bytes a block), x1.07, x1.13, x1.31 and x1.42 at 1/2, x1.00, x1.04, x1.14 and x1.25
+/// at 1/8, x1.06, x1.09, x1.18 and x1.25 at 1/32 (290 bytes).
+#[cfg(any(target_arch = "aarch64", test))]
+const NEON_LANES_FROM: usize = 7_000;
+#[cfg(any(target_arch = "aarch64", test))]
+const NEON_LANES_BLOCKS: usize = 24;
 /// From how many blocks on for each worker it pays to have several open at a time, on any core. (From 12 on the blocks alone are made
 /// faster that way; but they end together, late, and the strips of a texture that many share wait for them.)
 ///
@@ -81,10 +90,12 @@ pub struct LanesRule {
 impl LanesRule {
     fn of(processor: Processor, core: CoreKind) -> LanesRule {
         if processor < Processor::Avx2 {
-            let from = Load {
-                blocks: FEW_LANES_BLOCKS,
-                bytes: FEW_LANES_FROM,
+            let (blocks, bytes) = match processor {
+                #[cfg(any(target_arch = "aarch64", test))]
+                Processor::Neon => (NEON_LANES_BLOCKS, NEON_LANES_FROM),
+                _ => (FEW_LANES_BLOCKS, FEW_LANES_FROM),
             };
+            let from = Load { blocks, bytes };
             return LanesRule { from, long: 0 };
         }
         LanesRule {
@@ -163,7 +174,7 @@ impl Machines {
 mod tests {
     use super::*;
     use CoreKind::{Large, Small};
-    use Processor::{Avx, Avx2, Sse41};
+    use Processor::{Avx, Avx2, Neon, Sse41};
 
     fn sight(bytes: usize, each: usize) -> Load {
         Load {
@@ -188,6 +199,8 @@ mod tests {
         }
         // a few long ones do not fill them
         assert!(suits(Avx, Large, sight(48 * 1300, 1300)) && !suits(Avx, Large, sight(47 * 1300, 1300)));
+        assert!(suits(Neon, Large, sight(24 * 1300, 1300)) && !suits(Neon, Large, sight(23 * 1300, 1300)));
+        assert!(suits(Neon, Small, sight(NEON_LANES_FROM, 200)) && !suits(Neon, Small, sight(NEON_LANES_FROM - 1, 200)));
     }
 
     #[test]
