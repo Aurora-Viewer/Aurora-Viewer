@@ -1676,6 +1676,19 @@ fn set_slot_alpha(alpha: &mut Vec<AlphaKind>, generation: &mut u64, changes: &mu
     }
 }
 
+/// Whether the picture in `slot` has an alpha channel (`has_alpha_channel`).
+fn set_slot_alpha_channel(channels: &mut Vec<bool>, generation: &mut u64, changes: &mut Vec<u32>, slot: u32, has: bool) {
+    let i = slot as usize;
+    if i >= channels.len() {
+        channels.resize(i + 1024, false);
+    }
+    if channels[i] != has {
+        channels[i] = has;
+        *generation += 1;
+        changes.push(slot);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReductionReason {
     MaxResolution,
@@ -2585,6 +2598,21 @@ impl TextureStreamer {
         Some(self.alpha_channel_by_slot.get(slot).copied().unwrap_or(false))
     }
 
+    /// `has_alpha_channel`, where the pictures this viewer paints itself and
+    /// never downloads are always known (the transparent ones have it, blank
+    /// and the default grey do not), and one the full texture table draws
+    /// white is not known yet.
+    pub fn picture_alpha(&self, id: &Uuid) -> Option<bool> {
+        if reserved_slot(id).is_some() {
+            return Some(is_builtin_transparent(id));
+        }
+        // (a local picture asked for before its file was there keeps that entry)
+        if !self.local_slots.contains_key(id) && self.entries.get(id).is_some_and(|e| e.slot == NO_SLOT) {
+            return None;
+        }
+        self.has_alpha_channel(id)
+    }
+
     /// Alpha mode of a face with no stored material, from the format of its
     /// diffuse (LLPanelFace::createDefaultMaterial): one rule for the build
     /// panel and for a local normal or specular map's material.
@@ -2733,6 +2761,14 @@ impl TextureStreamer {
                     &mut self.alpha_changes,
                     slot,
                     made.alpha,
+                );
+                // (the demo's opaque pictures count as made without the channel)
+                set_slot_alpha_channel(
+                    &mut self.alpha_channel_by_slot,
+                    &mut self.generation,
+                    &mut self.alpha_changes,
+                    slot,
+                    made.alpha != AlphaKind::Opaque,
                 );
                 if short {
                     // (its pick mask waits with it: clicks hit the solid
@@ -3420,13 +3456,14 @@ impl TextureStreamer {
     }
     pub fn register_local_image(&mut self, id: Uuid, slot: u32, alpha: AlphaKind, has_alpha: bool) {
         set_slot_alpha(&mut self.alpha_by_slot, &mut self.generation, &mut self.alpha_changes, slot, alpha);
-        if let Some(channel) = self.alpha_channel_by_slot.get_mut(slot as usize)
-            && *channel != has_alpha
-        {
-            *channel = has_alpha;
-            self.generation += 1;
-            self.alpha_changes.push(slot);
-        }
+        // (the list is empty at start-up and after a device loss, and grows here)
+        set_slot_alpha_channel(
+            &mut self.alpha_channel_by_slot,
+            &mut self.generation,
+            &mut self.alpha_changes,
+            slot,
+            has_alpha,
+        );
         self.set_local_slot(id, slot);
     }
 
@@ -5322,14 +5359,13 @@ impl TextureStreamer {
                 self.generation += 1;
                 self.alpha_changes.push(e.slot);
             }
-            if slot >= self.alpha_channel_by_slot.len() {
-                self.alpha_channel_by_slot.resize(slot + 1024, false);
-            }
-            if self.alpha_channel_by_slot[slot] != u.alpha_channel {
-                self.alpha_channel_by_slot[slot] = u.alpha_channel;
-                self.generation += 1;
-                self.alpha_changes.push(e.slot);
-            }
+            set_slot_alpha_channel(
+                &mut self.alpha_channel_by_slot,
+                &mut self.generation,
+                &mut self.alpha_changes,
+                e.slot,
+                u.alpha_channel,
+            );
             u.retire(&mut self.trash);
         }
         for u in waiting {
@@ -8390,6 +8426,51 @@ mod tests {
         assert_eq!(s.has_alpha(&id), Some(false));
         assert_eq!(s.default_alpha_mode(&id), alpha_mode::BLEND, "RGBA, opaque texels");
         assert_eq!(s.has_alpha_channel(&Uuid::from_u128(2)), None, "unknown");
+    }
+
+    #[test]
+    fn the_alpha_of_a_picture_without_a_slot_is_not_known() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(1);
+        let mut full = entry(Some(0), 0.0);
+        full.slot = NO_SLOT;
+        s.entries.insert(id, full);
+        assert_eq!(s.picture_alpha(&id), None);
+        s.entries.insert(id, entry(Some(0), 0.0));
+        assert_eq!(s.picture_alpha(&id), Some(false));
+        assert_eq!(s.picture_alpha(&aurora_prim::te::BLANK_TEXTURE), Some(false));
+        assert_eq!(s.picture_alpha(&aurora_prim::te::TRANSPARENT_TEXTURE), Some(true));
+    }
+
+    #[test]
+    fn the_alpha_of_a_local_picture_is_known_over_an_entry_without_a_slot() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(1);
+        s.alpha_channel_by_slot = vec![false; 40];
+        let mut full = entry(None, 0.0);
+        full.slot = NO_SLOT;
+        s.entries.insert(id, full);
+        assert_eq!(s.picture_alpha(&id), None, "its file is not there yet");
+        for has_alpha in [true, false] {
+            s.register_local_image(id, 30, AlphaKind::Opaque, has_alpha);
+            assert_eq!(s.picture_alpha(&id), Some(has_alpha));
+        }
+        s.unregister_local(&id);
+        assert_eq!(s.picture_alpha(&id), None, "its file is gone again");
+    }
+
+    #[test]
+    fn the_alpha_of_a_local_picture_is_known_in_a_slot_past_the_end_of_the_list() {
+        for has_alpha in [true, false] {
+            let mut s = TextureStreamer::new(PathBuf::new());
+            assert!(s.alpha_channel_by_slot.is_empty());
+            let id = Uuid::from_u128(1);
+            s.register_local_image(id, 30, AlphaKind::Opaque, has_alpha);
+            let before = s.picture_alpha(&id);
+            // another upload, into a later slot, makes the list longer
+            set_slot_alpha_channel(&mut s.alpha_channel_by_slot, &mut s.generation, &mut s.alpha_changes, 5000, true);
+            assert_eq!((before, s.picture_alpha(&id)), (Some(has_alpha), Some(has_alpha)));
+        }
     }
 
     #[test]

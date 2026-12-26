@@ -40,6 +40,7 @@
 //! (menu_viewer.xml) and the secondary floaters (grid options, weights,
 //! media settings).
 
+mod alpha_follow;
 mod color;
 mod common;
 pub(crate) use common::swatch as texture_swatch;
@@ -372,6 +373,13 @@ pub struct FloaterState {
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
     pub legacy_pending: HashMap<(Uuid, u8), (Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
+    /// The last request that sent a face's material, until it is answered.
+    pub(super) legacy_requests: HashMap<(Uuid, u8), u64>,
+    /// Faces given another picture, whose stored alpha mode is still to
+    /// follow it, per (object, face).
+    new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,
+    /// The pictures the user chose a stored alpha mode on, per (object, face).
+    modes_chosen: std::collections::BTreeMap<(Uuid, u8), alpha_follow::ChosenOn>,
     /// "Align planar faces".
     pub planar_align: bool,
     pub bulk_perms_open: bool,
@@ -899,7 +907,12 @@ pub fn show(
     if let Some((target, asset, item)) = tool.ui.slot_drop.take() {
         let sel = texture::selected(tool, world);
         match tool.admit_item(world, item, &texture_preview::admit_targets(target, &sel)) {
-            Ok(()) => tool.apply_texture(world, env, target, asset, &sel),
+            Ok(()) => {
+                tool.apply_texture(world, env, target, asset, &sel);
+                if target == PickTarget::Diffuse {
+                    tool.pictures_dropped(env.scene, world, &sel, asset);
+                }
+            }
             Err(text) => world.system_notice(text, crate::world::notice_topics::Topic::Items),
         }
     }

@@ -122,27 +122,65 @@ impl BuildTool {
 
     /// RenderMaterials PUT of the Blinn-Phong maps of some faces
     /// (`None`: no material). The simulator answers with new material ids
-    /// in the texture entries.
+    /// in the texture entries: until then each material counts as its face's
+    /// own (`legacy_pending`), so that a change made right after it starts from
+    /// it, not from the one before. A refusal ends that
+    /// (`on_legacy_put_reply`).
     pub fn legacy_put(&mut self, world: &World, faces: Vec<(usize, u8, Option<LegacyMaterial>)>) {
-        let mut by_region: HashMap<RegionHandle, Vec<(u8, u32, Option<LegacyMaterial>)>> = HashMap::new();
+        let mut by_region: HashMap<RegionHandle, Vec<(Uuid, (u8, u32, Option<LegacyMaterial>))>> = HashMap::new();
         for (idx, face, m) in faces {
             if !world.rlva_can_edit(idx) {
                 continue;
             }
             let Some(o) = world.objects.get(idx) else { continue };
-            by_region.entry(o.key.region).or_default().push((face, o.key.local_id, m));
+            if let Some(te) = o.te.as_ref().and_then(|te| te.faces.get(face as usize)) {
+                self.ui.legacy_pending.insert((o.full_id, face), (te.material_id, m.clone()));
+            }
+            by_region
+                .entry(o.key.region)
+                .or_default()
+                .push((o.full_id, (face, o.key.local_id, m)));
         }
         for (handle, list) in by_region {
             // getMaxMaterialsPerTransaction default
             for chunk in list.chunks(50) {
-                self.cap(
+                let (objects, puts): (Vec<_>, Vec<_>) = chunk.iter().cloned().unzip();
+                let faces: Vec<_> = objects.into_iter().zip(puts.iter().map(|(face, ..)| *face)).collect();
+                let tag = self.cap(
                     handle,
                     "RenderMaterials",
                     true,
-                    legacy_mat::put_body(chunk),
-                    CapPurpose::LegacyMaterials,
+                    legacy_mat::put_body(&puts),
+                    CapPurpose::LegacyMaterials(faces.clone()),
                 );
+                self.ui.legacy_requests.extend(faces.into_iter().map(|face| (face, tag)));
             }
+        }
+    }
+
+    /// Answer to a `legacy_put`. Refused, the faces still have the material
+    /// they had: the one sent no longer counts, unless another was sent for
+    /// the face since. A face with a new material id keeps it until that
+    /// material is loaded: an answer can be lost after the region stored it. Out
+    /// of view, an object comes back with what the region has.
+    pub(super) fn on_legacy_put_reply(&mut self, world: &World, tag: u64, faces: &[(Uuid, u8)], result: Result<Llsd, String>) {
+        for face in faces {
+            if self.ui.legacy_requests.get(face) != Some(&tag) {
+                continue;
+            }
+            self.ui.legacy_requests.remove(face);
+            let id = world
+                .objects
+                .index_of_uuid(&face.0)
+                .and_then(|idx| world.objects.get(idx)?.te.as_ref()?.faces.get(face.1 as usize))
+                .map(|te| te.material_id);
+            let replaced = |sent_for: Uuid| id.is_some_and(|id| id != sent_for);
+            if result.is_err() && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| !replaced(*sent_for)) {
+                self.ui.legacy_pending.remove(face);
+            }
+        }
+        if let Err(e) = result {
+            self.status = aurora_i18n::tr!("build-materials-send-failed", e = e.to_string());
         }
     }
 
@@ -269,7 +307,7 @@ impl BuildTool {
                     }
                 }
             }
-            (CapPurpose::GltfMaterials | CapPurpose::LegacyMaterials, Err(e)) => {
+            (CapPurpose::GltfMaterials, Err(e)) => {
                 self.status = aurora_i18n::tr!("build-materials-send-failed", e = e.to_string());
             }
             _ => {}
