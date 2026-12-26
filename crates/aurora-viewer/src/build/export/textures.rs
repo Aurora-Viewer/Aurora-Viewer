@@ -21,8 +21,8 @@
 //! (indra/newview/daeexport.cpp, Latif Khalifa and Cinder Biscuits, LGPL
 //! 2.1): a texture that does not arrive within a minute is left out, the
 //! others are still written. The Legacy Viewer saves one texture per frame
-//! from its texture cache; here three at a time, decoded and encoded on
-//! workers.
+//! from its texture cache; here three at a time (`PARALLEL`, and `IN_HAND` for
+//! those that the disk has lost), decoded and encoded on workers.
 //!
 //! A glTF file holds its textures: `TextureSaver::embed` fetches them the
 //! same way, under the same permits, but keeps each as PNG bytes in memory,
@@ -41,8 +41,12 @@ use uuid::Uuid;
 
 /// TEXTURE_DOWNLOAD_TIMEOUT.
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// Textures fetched and written at once.
+/// Textures fetched and written at once, but for those whose file has to come
+/// again.
 const PARALLEL: usize = 3;
+/// With these ones: each has its minute, and the memory holds the pixels of all
+/// those that come back together.
+const IN_HAND: usize = 4 * PARALLEL;
 /// The pixels asked of a texture: its full size (16384 is past the
 /// largest texture a grid serves).
 const FULL_SIZE_PX: f32 = 16384.0;
@@ -138,7 +142,8 @@ impl TextureSaver {
     pub fn poll(&mut self, ctx: &egui::Context, scene: &mut Scene, now: Instant) {
         // (one whose file is to come again leaves its place to the others)
         let at_work = |job: &&Job| job.writing.is_some() || job.again.is_none();
-        while self.active.iter().filter(at_work).count() < PARALLEL
+        while self.active.len() < IN_HAND
+            && self.active.iter().filter(at_work).count() < PARALLEL
             && let Some((id, path, permit)) = self.queue.pop_front()
         {
             self.active.push(Job {
@@ -406,6 +411,28 @@ fn a_texture_whose_pixels_are_not_to_be_had_is_looked_at_again() {
         assert_eq!(saver.finish().written, HashSet::from([comes]));
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// The disk lost every texture of a large object.
+#[test]
+fn only_some_textures_wait_for_their_file_together() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ids: Vec<Uuid> = (0..2 * IN_HAND).map(|_| Uuid::new_v4()).collect();
+    let dir = std::env::temp_dir().join(format!("aurora-export-some-{}", ids[0]));
+    std::fs::create_dir(&dir).unwrap();
+    let mut scene = Scene::new(dir.clone(), Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let files = TextureFiles::new(ids.iter().map(|id| (*id, "stone".to_owned())), ImageFormat::Png);
+    let permits = ids.iter().map(|id| (*id, TexturePermit::Inventory)).collect();
+    let mut saver = TextureSaver::embed(&files, permits);
+    for id in &ids {
+        scene.textures.test_used(*id, 1, Some(0));
+    }
+    let start = Instant::now();
+    for _ in 0..ids.len() {
+        saver.poll(&egui::Context::default(), &mut scene, start);
+    }
+    assert_eq!((saver.active.len(), saver.left()), (IN_HAND, ids.len()));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

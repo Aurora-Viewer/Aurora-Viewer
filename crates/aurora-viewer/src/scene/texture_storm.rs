@@ -1279,18 +1279,25 @@ impl Storm {
         self.target = 1 << 30;
         self.b.s.full_resolution = false;
         let until = Instant::now() + Duration::from_secs(60);
-        let (began, mut quiet) = (self.pictures, 0);
-        for round in 0u32.. {
-            // (a share gives a level back some seconds after there is room, an
-            // arrival its limit too)
-            let by = if round.is_multiple_of(8) { 700 } else { 5 };
-            // (what cannot be had is not asked for again and again)
-            let never = WORLD.iter().filter(|made| !made.sound()).map(|made| made.id);
-            let waits: Vec<_> = never.filter_map(|id| Some((id, self.b.s.entries.get(&id)?.retry_at))).collect();
-            self.passes(Duration::from_secs(by));
-            for (id, at) in waits {
-                if let Some(e) = self.b.s.entries.get_mut(&id) {
-                    e.retry_at = at;
+        let (began, mut quiet, mut steps) = (self.pictures, 0, 0u32);
+        loop {
+            // (the clock waits for the disk, which writes the list of a visit
+            // every two minutes: a slow one would never be done with them, nor
+            // the only worker free to make what nothing shows)
+            let (free, workers) = (self.b.jobs.spare_workers(), self.b.jobs.workers());
+            if free == workers {
+                // (a share gives a level back some seconds after there is room,
+                // an arrival its limit too)
+                let by = if steps.is_multiple_of(8) { 700 } else { 5 };
+                steps += 1;
+                // (what cannot be had is not asked for again and again)
+                let never = WORLD.iter().filter(|made| !made.sound()).map(|made| made.id);
+                let waits: Vec<_> = never.filter_map(|id| Some((id, self.b.s.entries.get(&id)?.retry_at))).collect();
+                self.passes(Duration::from_secs(by));
+                for (id, at) in waits {
+                    if let Some(e) = self.b.s.entries.get_mut(&id) {
+                        e.retry_at = at;
+                    }
                 }
             }
             self.looks(true);
@@ -1299,12 +1306,16 @@ impl Storm {
                 self.network.answers(&shop);
             }
             let restless = self.restless();
-            quiet = if restless.is_none() { quiet + 1 } else { 0 };
+            quiet = match &restless {
+                Some(_) => 0,
+                None => quiet + u32::from(free == workers),
+            };
             if quiet > 12 {
                 break;
             }
-            assert!(Instant::now() < until, "never at rest: {}", restless.unwrap_or_default());
-            if quiet == 0 {
+            let what = restless.unwrap_or_default();
+            assert!(Instant::now() < until, "never at rest ({free} of {workers} workers free): {what}");
+            if quiet == 0 || free < workers {
                 std::thread::sleep(Duration::from_micros(300));
             }
         }

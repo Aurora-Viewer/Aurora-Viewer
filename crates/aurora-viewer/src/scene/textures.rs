@@ -12833,7 +12833,14 @@ mod tests {
         };
         assert_eq!(b.cache().kept(whole).unwrap().head.finest, 0);
         assert!(b.cache().kept(small).is_none());
-        b.s.update(&b.jobs, &b.fetcher, None);
+        // (the pack may be writing, on a slow PC: the next frame asks it again)
+        for _ in 0..1000 {
+            b.s.update(&b.jobs, &b.fetcher, None);
+            if b.s.decodes > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!((b.s.decodes, b.s.load.small, b.s.load.again), (1, 1, 1));
         let made = b.finished();
         b.s.on_job(made);
