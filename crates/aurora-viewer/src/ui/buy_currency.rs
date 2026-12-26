@@ -333,11 +333,12 @@ impl BuyCurrencyUi {
         }
         if self.stage == Stage::Checking {
             if !world.profiles.awaiting(&world.agent_id) {
-                // LLFloaterBuyCurrency::handleBuyCurrency
+                // LLFloaterBuyCurrency::handleBuyCurrency (a profile that
+                // could not be had says nothing: the form, as after the wait)
                 let on_file = world
                     .profiles
                     .get(&world.agent_id)
-                    .is_some_and(crate::world::profiles::payment_info_on_file);
+                    .is_none_or(crate::world::profiles::payment_info_on_file);
                 self.stage = if on_file { Stage::Form } else { Stage::NoPayment };
             } else if self.opened.is_some_and(|t| t.elapsed() >= PROFILE_WAIT) {
                 self.stage = Stage::Form;
@@ -658,6 +659,7 @@ mod tests {
     #[test]
     fn opensim_opens_the_form_without_the_payment_check() {
         let mut world = world();
+        world.agent_id = uuid::Uuid::from_u128(1);
         let mut ui = BuyCurrencyUi::default();
         ui.open(&mut world, Some(HELPER.into()), false);
         assert_eq!(ui.stage, Stage::Form, "no payment method on file in OpenSim");
@@ -665,6 +667,17 @@ mod tests {
         let mut ui = BuyCurrencyUi::default();
         ui.open(&mut world, Some(HELPER.into()), true);
         assert_eq!(ui.stage, Stage::Checking, "Second Life checks the account first");
+        // the profile cannot be had: not taken for an account without one
+        assert_eq!(world.profiles.take_requests(), [world.agent_id]);
+        world.profiles.failed(&world.agent_id);
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let output = ctx.run_ui(egui::RawInput::default(), |root| {
+            ui.show(root.ctx(), &p, &world);
+        });
+        crate::ui::login::test_output(output);
+        assert_eq!(ui.stage, Stage::Form);
         for second_life in [false, true] {
             let mut ui = BuyCurrencyUi::default();
             ui.open(&mut world, None, second_life);

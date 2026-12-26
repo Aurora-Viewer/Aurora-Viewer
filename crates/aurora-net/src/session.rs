@@ -253,6 +253,9 @@ struct Sim {
     eq_task: Option<JoinHandle<()>>,
     /// The number of that event queue (`caps::next_queue`), 0 before the first.
     eq_queue: u64,
+    /// It gave up while the region was a neighbour: started again if the
+    /// agent enters it.
+    eq_lost: bool,
     /// The request of the seed capability, while it is asked for.
     caps_task: Option<JoinHandle<()>>,
     /// The same seed asked again (the region sent it twice), while asked.
@@ -336,6 +339,7 @@ impl Sim {
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_queue: 0,
+            eq_lost: false,
             caps_task: None,
             caps_again_task: None,
             features_task: None,
@@ -395,6 +399,22 @@ impl Sim {
     /// Owed, with no request of its own running to make them good.
     fn features_to_ask(&self) -> bool {
         self.owes_features() && !*self.features_live.lock()
+    }
+
+    fn start_event_queue(&mut self, addr: SocketAddr, url: String, sh: &Shared, tx: &mpsc::UnboundedSender<EqMessage>) {
+        transition::link(|| format!("event queue of region {} started", transition::grid(self.handle)));
+        if let Some(t) = self.eq_task.take() {
+            t.abort();
+        }
+        self.eq_queue = caps::next_queue();
+        self.eq_lost = false;
+        self.eq_task = Some(tokio::spawn(caps::event_queue_loop(
+            sh.caps_http.clone(),
+            url,
+            (addr, self.eq_queue),
+            tx.clone(),
+            sh.stats.clone(),
+        )));
     }
 
     fn bake_event(&self) -> NetEvent {
@@ -1264,6 +1284,17 @@ impl Session<'_> {
         }
         self.main = Some(addr);
         let reset = self.set_seed(addr, seed);
+        // its event queue gave up while it was a neighbour: the agent's
+        // region cannot do without. The reference leaves it stopped, and the
+        // session goes on without teleports nor IM sessions; one that gives
+        // up again ends the session (on_eq_lost). (A new seed has cleared the
+        // capabilities: theirs starts one.)
+        if let Some(sim) = self.sims.get_mut(&addr)
+            && sim.eq_lost
+            && let Some(url) = sim.caps.get("EventQueueGet").cloned()
+        {
+            sim.start_event_queue(addr, url, self.sh, &self.eq_tx);
+        }
         // features owed (deferred, cancelled or replaced by another circuit
         // on its handle): asked with the capabilities it kept; without them
         // (a new seed clears them) World's, another circuit's, are reset
@@ -1622,18 +1653,7 @@ impl Session<'_> {
             )
         });
         if let Some(eq) = caps.get("EventQueueGet").cloned() {
-            transition::link(|| format!("event queue of region {} started", transition::grid(sim.handle)));
-            if let Some(t) = sim.eq_task.take() {
-                t.abort();
-            }
-            sim.eq_queue = caps::next_queue();
-            sim.eq_task = Some(tokio::spawn(caps::event_queue_loop(
-                self.sh.caps_http.clone(),
-                eq,
-                (addr, sim.eq_queue),
-                self.eq_tx.clone(),
-                self.sh.stats.clone(),
-            )));
+            sim.start_event_queue(addr, eq, self.sh, &self.eq_tx);
         }
         let caps = Arc::new(caps);
         sim.caps = caps.clone();
@@ -2989,24 +3009,24 @@ impl Session<'_> {
                         let events = self.sh.events.clone();
                         tokio::spawn(async move {
                             let url = format!("{}/{id}", url.trim_end_matches('/'));
-                            match caps::get_xml(&http, &url).send().await {
-                                Ok(resp) if resp.status().is_success() => {
-                                    if let Ok(v) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
-                                        .await
-                                        .map_err(|_| ())
-                                        .and_then(|b| aurora_llsd::from_xml(&b).map_err(|_| ()))
-                                    {
-                                        match crate::profile::parse_agent_profile(id, &v) {
-                                            Some(p) => {
-                                                let _ = events.send(NetEvent::AvatarProfile(Box::new(p)));
-                                            }
-                                            None => log::debug!("AgentProfile {id}: reply about another avatar"),
-                                        }
-                                    }
+                            let reply = match caps::get_xml(&http, &url).send().await {
+                                Ok(resp) if resp.status().is_success() => crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|b| aurora_llsd::from_xml(&b).map_err(|_| "unreadable".to_owned()))
+                                    .and_then(|v| {
+                                        crate::profile::parse_agent_profile(id, &v).ok_or_else(|| "reply about another avatar".to_owned())
+                                    }),
+                                Ok(resp) => Err(format!("HTTP {}", resp.status())),
+                                Err(e) => Err(e.without_url().to_string()),
+                            };
+                            let _ = events.send(match reply {
+                                Ok(p) => NetEvent::AvatarProfile(Box::new(p)),
+                                Err(e) => {
+                                    log::debug!("AgentProfile {id}: {e}");
+                                    NetEvent::AvatarProfileFailed(id)
                                 }
-                                Ok(resp) => log::debug!("AgentProfile {id}: HTTP {}", resp.status()),
-                                Err(e) => log::debug!("AgentProfile {id}: {}", e.without_url()),
-                            }
+                            });
                         });
                     }
                     None => {
@@ -5201,7 +5221,10 @@ impl Session<'_> {
             return;
         }
         if self.main != Some(addr) {
-            log::warn!("event queue of neighbour {addr} lost: it stays without its events");
+            log::warn!("event queue of neighbour {addr} lost: it stays without its events until the agent enters it");
+            if let Some(sim) = self.sims.get_mut(&addr) {
+                sim.eq_lost = true;
+            }
             return;
         }
         log::warn!("event queue of the agent's region {addr} lost: disconnecting");
@@ -9105,6 +9128,42 @@ mod event_queue_tests {
         let (_, event) = received.try_recv().expect("disconnection");
         // a lost link, not a kick: the viewer offers to reconnect
         assert!(matches!(event, NetEvent::Disconnected { lost: true, .. }), "{event:?}");
+    }
+
+    /// The agent's region cannot do without its event queue: one that gave up
+    /// while the region was a neighbour is started again as the agent enters,
+    /// with the capabilities kept; one that runs is left alone.
+    #[tokio::test]
+    async fn a_neighbours_lost_event_queue_starts_again_when_the_agent_enters() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        let seed = "https://sim.example/seed";
+        let lost = caps::next_queue();
+        let sim = session.sims.get_mut(&neighbour_addr).expect("simulator");
+        sim.seed = Some(seed.into());
+        sim.caps_requested = true;
+        sim.caps = Arc::new(HashMap::from([("EventQueueGet".to_owned(), "http://127.0.0.1:9/queue".to_owned())]));
+        sim.eq_queue = lost;
+        sim.eq_task = Some(finished_task().await);
+        session.on_eq_lost(neighbour_addr, lost);
+        assert!(!session.finished && session.sims[&neighbour_addr].eq_lost);
+
+        session.set_main(neighbour_addr, seed.into());
+        let started = session.sims[&neighbour_addr].eq_queue;
+        assert!(started != lost && !session.sims[&neighbour_addr].eq_lost);
+        // the news of the old one, late: not a loss
+        session.on_eq_lost(neighbour_addr, lost);
+        assert!(!session.finished);
+
+        session.set_main(main_addr, "https://sim.example/main".into());
+        session.set_main(neighbour_addr, seed.into());
+        assert_eq!(session.sims[&neighbour_addr].eq_queue, started);
+        session.on_eq_lost(neighbour_addr, started);
+        assert!(session.finished, "given up again, in the agent's region");
     }
 
     /// #750: the first answer to a neighbour's seed lacks the inventory

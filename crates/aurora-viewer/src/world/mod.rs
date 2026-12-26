@@ -2539,8 +2539,9 @@ impl World {
                     if let Some((source, key)) = self.objects.get(child).map(|o| (o.full_id, o.key)) {
                         self.scripted_camera.clear(source);
                         self.stop_motion_from_source(source);
-                        // (LLViewerRegion::killCacheEntry, each child too: its
-                        // local id may be another object's next)
+                        // (LLViewerRegion::killCacheEntry, Second Life viewer,
+                        // indra/newview/llviewerregion.cpp, each child too:
+                        // its local id may be another object's next)
                         self.gltf_overrides.remove(&key);
                     }
                 }
@@ -5388,6 +5389,10 @@ impl World {
             }
             NetEvent::AvatarProfile(p) => {
                 self.profiles.insert(*p);
+                None
+            }
+            NetEvent::AvatarProfileFailed(id) => {
+                self.profiles.failed(&id);
                 None
             }
             NetEvent::PickInfo(p) => {

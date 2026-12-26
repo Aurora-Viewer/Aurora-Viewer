@@ -105,6 +105,12 @@ impl Profiles {
         self.pending.contains(id) || self.in_flight.contains(id)
     }
 
+    /// Its request failed: nothing is on its way any more. `want` does not
+    /// ask again (it is called every frame), `refresh` does.
+    pub fn failed(&mut self, id: &Uuid) {
+        self.in_flight.remove(id);
+    }
+
     /// Picks, notes or groups that came in their own message (grids without
     /// `AgentProfile`), kept with the profile whichever comes first.
     pub fn merge_picks(&mut self, target: Uuid, picks: Vec<(Uuid, String)>) {
@@ -947,6 +953,21 @@ mod legacy_merge_tests {
         profiles.take_requests();
         profiles.merge_groups(id, vec![other.clone()]);
         assert_eq!(profiles.get(&id).expect("profile").groups, [other]);
+    }
+
+    #[test]
+    fn a_profile_that_never_came_is_no_longer_awaited() {
+        let mut profiles = Profiles::default();
+        let id = Uuid::from_u128(7);
+        profiles.want(id);
+        assert_eq!(profiles.take_requests(), [id]);
+        assert!(profiles.awaiting(&id));
+        profiles.failed(&id);
+        assert!(!profiles.awaiting(&id));
+        profiles.want(id);
+        assert!(profiles.take_requests().is_empty(), "not again every frame");
+        profiles.refresh(id);
+        assert_eq!(profiles.take_requests(), [id]);
     }
 
     #[test]

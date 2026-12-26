@@ -1065,6 +1065,12 @@ fn after_poll(end: PollEnd, held: Duration, errors: &mut u32) -> Next {
     Next::Wait(wait)
 }
 
+/// A media type is written in any case.
+fn is_llsd(content_type: &[u8]) -> bool {
+    const LLSD: &[u8] = b"application/llsd+xml";
+    content_type.get(..LLSD.len()).is_some_and(|t| t.eq_ignore_ascii_case(LLSD))
+}
+
 /// Long-poll `EventQueueGet` until the receiver is dropped, the simulator
 /// closes the queue (404) or too many polls in a row fail.
 pub async fn event_queue_loop(
@@ -1096,7 +1102,7 @@ pub async fn event_queue_loop(
                     let llsd = resp
                         .headers()
                         .get(reqwest::header::CONTENT_TYPE)
-                        .is_some_and(|t| t.as_bytes().starts_with(b"application/llsd+xml"));
+                        .is_some_and(|t| is_llsd(t.as_bytes()));
                     match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
                         Ok(bytes) => {
                             let mut end = (PollEnd::Reply, String::new());
@@ -1236,6 +1242,18 @@ mod tests {
         // a status that is not a gateway one is an error however long it took
         let mut errors = 0;
         assert_eq!(after_poll(PollEnd::Status(403), HELD, &mut errors), Next::Wait(ERROR_RETRY));
+    }
+
+    #[test]
+    fn the_llsd_media_type_is_read_in_any_case() {
+        for (t, llsd) in [
+            ("application/llsd+xml", true),
+            ("Application/LLSD+XML; charset=utf-8", true),
+            ("application/xml", false),
+            ("", false),
+        ] {
+            assert_eq!(is_llsd(t.as_bytes()), llsd, "{t}");
+        }
     }
 
     /// Unreadable LLSD is an error also after a held poll: a queue that
