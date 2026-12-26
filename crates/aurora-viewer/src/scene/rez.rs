@@ -619,12 +619,16 @@ impl Scene {
     /// never downloaded: counted as still loading, one face on them held an
     /// avatar's grid until `AVATAR_GRID_LIMIT` and a rezzed or worn
     /// object's until `OBJECT_LIMIT` (#6537).
+    /// A prim whose geometry will never come (a mesh that cannot be built)
+    /// counts as settled too.
     fn members_loaded(&self, members: &[usize]) -> bool {
         members.iter().all(|&m| {
             let Some(g) = self.gpu.get(m) else {
                 return true;
             };
-            g.geometry_built() && g.faces.iter().all(|f| self.textures.is_settled(&f.tex_id))
+            let failed =
+                |k: super::GeomKey| self.geom_failed(&k) || matches!(k, super::GeomKey::Mesh { id, .. } if self.meshes.failed(&id));
+            (g.geometry_built() || g.wanted_geom.is_some_and(failed)) && g.faces.iter().all(|f| self.textures.is_settled(&f.tex_id))
         })
     }
 
@@ -1580,6 +1584,47 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
     const MS100: Duration = Duration::from_millis(100);
+
+    /// A scene whose first prim is drawn with one face of texture `tex`.
+    fn one_face(tex: Uuid) -> Scene {
+        let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        scene.gpu.resize_with(1, super::super::ObjGpu::default);
+        let mut face = crate::scene::tests::test_face(crate::scene::Pass::Opaque, false);
+        face.tex_id = tex;
+        scene.gpu[0].faces.push(face);
+        scene
+    }
+
+    #[test]
+    fn a_face_that_downloads_nothing_does_not_keep_the_grid() {
+        for tex in [
+            Uuid::nil(),
+            aurora_prim::te::BLANK_TEXTURE,
+            aurora_prim::te::TRANSPARENT_TEXTURE,
+            crate::scene::avatar::IMG_INVISIBLE,
+            aurora_prim::te::WATER_EXCLUSION_TEXTURE,
+            aurora_prim::te::IMG_DEFAULT,
+        ] {
+            assert!(one_face(tex).members_loaded(&[0]), "{tex}");
+        }
+        assert!(!one_face(Uuid::from_u128(0x77)).members_loaded(&[0]), "still downloading");
+    }
+
+    #[test]
+    fn a_mesh_that_cannot_be_built_does_not_keep_the_grid() {
+        let mut scene = one_face(Uuid::nil());
+        let key = super::super::GeomKey::Mesh {
+            id: Uuid::from_u128(0x77),
+            lod: 2,
+            alt: 0,
+        };
+        scene.gpu[0].wanted_geom = Some(key);
+        assert!(!scene.members_loaded(&[0]), "not built yet");
+        // the asset arrived, this LOD could not be decoded
+        scene.geom_insert(key, super::super::GeomState::Failed);
+        assert!(scene.members_loaded(&[0]));
+    }
 
     #[test]
     fn an_avatar_the_world_hid_on_purpose_is_not_an_arrival_when_put_back() {

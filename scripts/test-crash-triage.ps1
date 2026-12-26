@@ -290,6 +290,64 @@ try {
     Assert-Triage ((Get-ReportSignature $bare @()).Frames[2] -eq 'loss not described') 'A loss without its work row has its own group.'
     $linux = Read-CrashReport ((New-Report 'GPU device lost' @() $hangRow).Replace('Windows 11 Pro (26200, x86_64)', 'Linux (CachyOS Linux rolling) (7.0.1, x86_64)'))
     Assert-Triage ((Get-ReportSignature $linux @()).Id -ne $lostSig.Id) 'The same card on another system is another group.'
+    # The triage's endings are the viewer's (GPU_WORK_VERDICTS, in its order).
+    $deviceLost = [IO.File]::ReadAllText("$PSScriptRoot/../crates/aurora-render/src/device_lost.rs")
+    $listed = [regex]::Match($deviceLost, '(?s)pub const GPU_WORK_VERDICTS: .*?= \[(.*?)\n\];').Groups[1].Value
+    $viewerEndings = @([regex]::Matches($listed, '(?m)^\s*"([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
+    $endings = @($GpuLossEndings | ForEach-Object { $_.Ending })
+    Assert-Triage ($viewerEndings.Count -gt 0 -and ($viewerEndings -join '|') -ceq ($endings -join '|')) "The viewer's endings of a loss ($($viewerEndings -join ', ')) must be the triage's ($($endings -join ', '))."
+    # Each ending has its kind, with or without the note the viewer adds.
+    $workRow = '| GPU work at the loss | last submission frame 44795, 12.988 s before, finished, frame 44795 finished 3.456 s before, {0} |'
+    $kinds = @('fault after its frame', 'hang', 'fault', 'hang or fault', 'hang')
+    $byEnding = @()
+    for ($i = 0; $i -lt $viewerEndings.Count; $i++) {
+        foreach ($note in @('', '; noticed after about 1 s (detection latency; actual hang duration unknown)')) {
+            $read = Get-ReportSignature (Read-CrashReport (New-Report 'GPU device lost' @() ($workRow -f "$($viewerEndings[$i])$note"))) @()
+            Assert-Triage ($read.Frames[2] -eq $kinds[$i]) "The ending '$($viewerEndings[$i])$note' must be read as $($kinds[$i]) ($($read.Frames[2]))."
+        }
+        $byEnding += $read.Id
+    }
+    Assert-Triage (@($byEnding | Sort-Object -Unique).Count -eq 4 -and $byEnding[1] -eq $byEnding[4]) 'Each kind of loss is its own group, the two hangs one.'
+    Assert-Triage ($byEnding[1] -eq $lostSig.Id) 'The hangs keep the signature of the issues already filed.'
+    $unknown = Read-CrashReport (New-Report 'GPU device lost' @() ($workRow -f 'an ending of a later version'))
+    Assert-Triage ((Get-ReportSignature $unknown @()).Id -eq (Get-ReportSignature $bare @()).Id) 'An ending the triage does not know is a loss not described.'
+
+    # The issues signed before the triage told these two kinds apart keep
+    # that signature: each is still the reference of its own kind, and of
+    # no other. The ids are those of issues filed then (RTX 50, RX 7000).
+    $filed = @(
+        @{ Gpu = 'NVIDIA GeForce RTX 5090 (Vulkan, driver NVIDIA 621.01, memory 32187 MB dedicated)'; Id = '5d0266431ee56473' },
+        @{ Gpu = 'AMD Radeon RX 7900 XTX (Vulkan, driver AMD 25.11.1)'; Id = '74955fdd4b6636fb' })
+    foreach ($old in $filed) {
+        $after = (New-Report 'GPU device lost' @() ($workRow -f $viewerEndings[0])).Replace('NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)', $old.Gpu)
+        Assert-Triage ((Get-UndescribedSignatureId (Read-CrashReport $after)) -eq $old.Id) "The former signature must be the one filed ($($old.Gpu))."
+    }
+    function New-SignedIssue([int]$Number, [string]$Text, [string]$Id) {
+        $section = Format-TriageSection @() $null @{ Id = $Id; Frames = @('GPU device lost'); Grouped = $true }
+        @{ Number = $Number; Body = (Merge-TriageSection $Text $section); Labels = $signed }
+    }
+    $afterText = New-Report 'GPU device lost' @() ($workRow -f $viewerEndings[0])
+    $eitherText = New-Report 'GPU device lost' @() ($workRow -f $viewerEndings[3])
+    $afterReport = Read-CrashReport $afterText
+    $eitherReport = Read-CrashReport $eitherText
+    $bareText = New-Report 'GPU device lost' @()
+    $bareId = (Get-ReportSignature $bare @()).Id
+    $afterId = (Get-ReportSignature $afterReport @()).Id
+    $eitherId = (Get-ReportSignature $eitherReport @()).Id
+    Assert-Triage ((Get-UndescribedSignatureId $afterReport) -eq $bareId -and (Get-UndescribedSignatureId $eitherReport) -eq $bareId) 'Both kinds were signed as not described.'
+    foreach ($same in @($lost, $fault, $stall, $start, $startKind)) {
+        Assert-Triage ($null -eq (Get-UndescribedSignatureId $same)) 'The other losses keep their signature.'
+    }
+    $formerIssues = @(
+        (New-SignedIssue 24 $bareText $bareId), (New-SignedIssue 21 $eitherText $bareId),
+        (New-SignedIssue 22 $afterText $bareId), (New-SignedIssue 23 $afterText $afterId))
+    Assert-Triage ((Find-DuplicateIssue $formerIssues $afterId 50 $afterReport) -eq 22) 'A fault after its frame must join the open issue signed before.'
+    Assert-Triage ((Find-DuplicateIssue $formerIssues $eitherId 50 $eitherReport) -eq 21) 'An undecided loss must join its own open issue, not the other kind''s.'
+    Assert-Triage ((Find-DuplicateIssue $formerIssues $bareId 50 $bare) -eq 24) 'A loss without its row joins an issue without it, not one signed alike before.'
+    Assert-Triage ($null -eq (Find-DuplicateIssue @($formerIssues[0], $formerIssues[2]) $eitherId 50 $eitherReport)) 'An issue of another kind signed alike must not be the reference.'
+    Assert-Triage ($null -eq (Find-DuplicateIssue @($formerIssues[2]) $afterId 22 $afterReport)) 'An issue triaged again is not its own duplicate.'
+    Assert-Triage ($null -eq (Find-DuplicateIssue @(@{ Number = 22; Body = $formerIssues[2].Body; Labels = @() }) $afterId 50 $afterReport)) 'An issue without the label is no reference, signed before or not.'
+
     # The render pass the card stopped in, where the report names one.
     $passRow = '| GPU pass at the first loss | {0} |'
     $inPass = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'the ray-traced passes [ray-traced]')")
@@ -342,6 +400,8 @@ try {
             @('AMD Radeon RX 9070 XT (Vulkan, driver AMD proprietary driver 26.10.2 (LLPC), memory 16304 MB dedicated)', 'AMD RX 9000'),
             @('AMD Radeon RX 580 Series', 'AMD RX 500'),
             @('AMD Radeon(TM) Graphics (Vulkan)', 'AMD integrated'),
+            @('AMD Radeon (TM) Graphics (Vulkan, driver AMD proprietary driver 25.8.1 (AMD proprietary shader compiler), memory 2816 MB dedicated + 14542 MB shared)', 'AMD integrated'),
+            @('Intel (R) Arc (TM) A770 Graphics (Vulkan)', 'Intel Arc'),
             @('AMD Radeon 780M Graphics', 'AMD integrated'),
             @('Intel(R) Iris(R) Xe Graphics', 'Intel integrated'),
             @('Intel(R) Arc(TM) A770 Graphics', 'Intel Arc'),

@@ -140,6 +140,9 @@ pub enum Blocked {
     AddFolder,
     RemoveFolder,
     Balance,
+    /// A command that a web page outside Second Life's own does not have
+    /// (`web_view::page_action`).
+    FromPage,
 }
 
 #[derive(Debug, Clone, PartialEq)]

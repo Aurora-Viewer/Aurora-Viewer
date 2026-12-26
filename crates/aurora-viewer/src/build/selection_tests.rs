@@ -353,7 +353,7 @@ fn receive_link_properties(world: &World, tool: &mut BuildTool) {
     for (handle, local_ids) in tool.group_by_region(world, &tool.roots(world)) {
         for event in sim.reply(world, &BuildCmd::Select { handle, local_ids }) {
             if let NetEvent::ObjectProperties(props) = event {
-                tool.on_properties(world, props);
+                tool.on_properties(world, props, std::iter::empty());
             }
         }
     }
@@ -3678,4 +3678,74 @@ fn a_create_beside_a_given_up_preview_takes_no_look_of_its_own() {
     tool.note_placed(Vec3::splat(2.0), point + Vec3::X);
     let last = tool.new_asked.back().unwrap();
     assert!(!last.no_defaults && last.pose.is_some(), "another size: its look and place");
+}
+
+/// Inspect open beside a Pay, Buy or Open window of the same object: the row
+/// highlighted in Inspect keeps the root's colour, the others the children's,
+/// in each outline style.
+#[test]
+fn a_window_outline_leaves_the_prims_inspect_marks_as_they_are() {
+    let (world, mut tool, mut settings) = fixture();
+    let (root, child, other) = (object(&world, 99610), object(&world, 99612), object(&world, 99614));
+    settings.show_highlight = true;
+    for (supported, detailed) in [(true, true), (true, false), (false, true), (false, false)] {
+        tool.wireframe_supported = supported;
+        settings.show_detailed_selection = detailed;
+        let mut highlights = tool.prepare_highlights(&world, &settings, false);
+        let window = vec![(root, true), (child, false), (other, false)];
+        tool.add_outlines(&mut highlights, &settings, [(root, false), (child, true)], || window);
+        assert_eq!(highlights.wire.get(&root), Some(&false));
+        assert_eq!(highlights.wire.get(&child), Some(&true));
+        assert!(!highlights.contours.contains_key(&root) && !highlights.contours.contains_key(&child));
+        let drawn = if supported && detailed {
+            &highlights.wire
+        } else {
+            &highlights.contours
+        };
+        assert_eq!(drawn.get(&other), Some(&false), "the window's other prims are outlined");
+    }
+}
+
+/// A Pay, Buy or Open window outlines its object in the selection's style,
+/// with "Show highlight" on, unless something is selected: its prims are not
+/// even gathered then.
+#[test]
+fn a_window_outline_follows_the_selection_options_and_yields_to_a_selection() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let (paid, other) = (object(&world, 99612), object(&world, 99614));
+    let drawn = |tool: &BuildTool, world: &World, settings: &BuildSettings| {
+        let mut highlights = tool.prepare_highlights(world, settings, false);
+        let mut gathered = false;
+        tool.add_window_outline(&mut highlights, settings, || {
+            gathered = true;
+            vec![(paid, true)]
+        });
+        assert_eq!(gathered, settings.show_highlight && tool.selection.is_empty());
+        highlights
+    };
+    settings.show_highlight = true;
+    settings.occlude_selection = false;
+    for (supported, detailed) in [(true, true), (true, false), (false, true), (false, false)] {
+        tool.wireframe_supported = supported;
+        settings.show_detailed_selection = detailed;
+        let highlights = drawn(&tool, &world, &settings);
+        let wire = supported && detailed;
+        assert_eq!(highlights.wire.get(&paid), wire.then_some(&true));
+        assert_eq!(highlights.contours.get(&paid), (!wire).then_some(&true));
+        assert!(!highlights.through_walls, "never seen through walls");
+    }
+
+    settings.show_highlight = false;
+    let highlights = drawn(&tool, &world, &settings);
+    assert!(highlights.wire.is_empty() && highlights.contours.is_empty());
+    settings.show_highlight = true;
+
+    tool.click_select(&mut world, &settings, Some(other), false);
+    assert!(!tool.selection.is_empty());
+    let highlights = drawn(&tool, &world, &settings);
+    assert!(highlights.contours.contains_key(&other));
+    assert!(!highlights.contours.contains_key(&paid) && !highlights.wire.contains_key(&paid));
+    tool.click_select(&mut world, &settings, None, false);
+    assert!(tool.selection.is_empty());
+    assert!(drawn(&tool, &world, &settings).contours.contains_key(&paid));
 }

@@ -168,7 +168,7 @@ fn on() -> bool {
 }
 
 /// The scenario runs: the two settings it shows are on for this launch
-/// whatever the saved ones say (they are off by default), and nothing of
+/// whatever the saved ones say (by default the repair is off), and nothing of
 /// it is saved (app/lod_repair_bar.rs, `State::launch`).
 pub fn forces_settings() -> bool {
     std::env::var_os("AURORA_DEMO").is_some() && on()

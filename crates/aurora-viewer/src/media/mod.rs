@@ -448,6 +448,9 @@ struct ObjMedia {
     /// once per version, like LLVOVolume::processUpdateMessage asks once per
     /// media change, so a failed GET is not asked again until the next one.
     asked_version: Option<u32>,
+    /// The version of our own change shown in `data` (`set_object_media`): an
+    /// answer older than it is not taken.
+    local_version: Option<u32>,
     /// A texture entry temporarily lost media flags while cached media remains.
     flags_lost_since: Option<Instant>,
     data: Option<ObjectMediaData>,
@@ -458,6 +461,15 @@ struct ObjMedia {
     on_own_avatar: bool,
     /// Agent of the last media change ("x-mv:<version>/<agent>").
     changed_by: Uuid,
+}
+
+/// A link clicked in a page shown in the world.
+pub struct PageLink {
+    /// The object whose face shows the page; None for the parcel's media.
+    pub object: Option<uuid::Uuid>,
+    /// The page's address.
+    pub page: String,
+    pub url: String,
 }
 
 /// Inputs of one update.
@@ -527,7 +539,7 @@ pub struct MediaManager {
     /// `secondlife://` links clicked in a page shown on a prim or a HUD,
     /// drained by the app (LLViewerMediaImpl::handleMediaEvent,
     /// MEDIA_EVENT_CLICK_LINK_NOFOLLOW).
-    pub links: Vec<String>,
+    pub links: Vec<PageLink>,
     /// Offline demo: autoplay regardless of the settings.
     force_autoplay: bool,
     /// Periodic state summary in the log.
@@ -905,11 +917,25 @@ impl MediaManager {
     /// media version brings the definitive data); in the demo it is the data.
     pub fn set_object_media(&mut self, object: Uuid, data: ObjectMediaData, demo: bool) {
         if let Some(o) = self.objects.get_mut(&object) {
+            o.local_version = Some(data.version);
             o.data = Some(data.clone());
         }
         if demo {
             self.local_entries.insert(object, data);
             self.local_dirty.push(object);
+        }
+    }
+
+    /// The simulator refused the change of ours made as `version`: what the
+    /// object has is asked for again and taken whatever its version. Until
+    /// then the change goes on playing, and counts as out of date.
+    pub fn change_refused(&mut self, object: &Uuid, version: u32) {
+        if let Some(o) = self.objects.get_mut(object).filter(|o| o.local_version == Some(version)) {
+            (o.local_version, o.fetched_version, o.asked_version) = (None, None, None);
+            if let Some(data) = o.data.as_mut() {
+                data.version = 0;
+            }
+            self.rescan = true;
         }
     }
 

@@ -627,6 +627,9 @@ pub struct OptionsUi {
     /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
     /// later); set by the app with the GPUs.
     pub metalfx_fg: aurora_render::MetalFxSupport,
+    /// Whether direct presentation is offered on this card; set by the app
+    /// with the GPUs.
+    pub direct_present: bool,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
@@ -944,10 +947,16 @@ impl OptionsUi {
     /// scale), and the shadows follow their quality.
     fn after_reset(&mut self, page: Page, s: &mut Settings, r: &mut OptionsResult) {
         s.shadows = s.shadow_quality > 0;
+        r.reset_camera |= matches!(page, Page::Camera);
+        self.after_page_change(page, r);
+    }
+
+    /// Import and undo follow ordinary Preferences edits. Only a reset
+    /// should replace all camera values or infer shadows from quality.
+    fn after_page_change(&mut self, page: Page, r: &mut OptionsResult) {
         r.changed = true;
         r.font_changed |= matches!(page, Page::Appearance);
         r.audio_changed |= matches!(page, Page::Sound | Page::Media);
-        r.reset_camera |= matches!(page, Page::Camera);
         r.ui_scale_changed |= matches!(page, Page::Layout);
         self.cancel_capture();
         self.keyword_sound_text = None;
@@ -2387,12 +2396,14 @@ fn reset_rows(
     r: &mut OptionsResult,
     page: Option<Page>,
 ) {
-    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
-    for each in Page::ALL {
-        if page.is_none_or(|only| only == each) {
-            run_page(&mut cx, each, None);
+    s.choose(|s| {
+        let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
+        for each in Page::ALL {
+            if page.is_none_or(|only| only == each) {
+                run_page(&mut cx, each, None);
+            }
         }
-    }
+    });
 }
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
@@ -2433,6 +2444,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
+        super::widgets::closed_by_user(ctx, WINDOW);
     }
     st.was_open = *open && !super::widgets::floater_minimized(ctx, WINDOW);
     if !st.was_open || st.joystick_capture.as_ref().is_some_and(|capture| !capture.visible()) {

@@ -187,12 +187,14 @@ impl App {
             huds: job.huds,
             photo: job.size,
             cube: None,
+            id: 0,
         });
         Some(PhotoFrame {
             aspect: width as f32 / height.max(1) as f32,
             tile: glam::Mat4::IDENTITY,
             height,
             scale: crate::snapshot::viewfinder_scale(job.size, renderer.size(), self.settings.render_scale_percent),
+            reduced: 1,
             // the Filters tab's looks, on the whole frame
             look: self.director_render_look(size),
             context: aurora_render::PhotoContext::None,

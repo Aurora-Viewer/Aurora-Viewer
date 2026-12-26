@@ -211,6 +211,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
         tool.start_bulk_permissions(world);
     }
     tool.ui.bulk_perms_open = open && !close;
+    if close {
+        widgets::closed_by_user(ctx, "bulk_perms");
+    }
 }
 
 /// Shared bulk-permission controls for object contents and agent inventory.

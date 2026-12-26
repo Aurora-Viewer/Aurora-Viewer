@@ -28,8 +28,8 @@
 //!   (`registry`);
 //! - the pages that guard the user ([`NEVER_SHARED`]): privacy, protections,
 //!   RLVa, network and proxy, language and updates, confirmations, chat
-//!   commands and game controls; and on the other pages the settings that protect the user or
-//!   send something out ([`PROTECTIVE`]: auto-accepting inventory, media
+//!   commands and game controls; and selected settings on the other pages
+//!   ([`PROTECTIVE`]: voice, incoming calls, typing notifications, auto-accepting inventory, media
 //!   and music that play by itself or skip the site filter, media on other
 //!   avatars, link previews fetched by themselves, announces and script
 //!   errors on a chat channel, the warnings before items move into an
@@ -113,6 +113,8 @@ const PERSONAL: &[&str] = &[
     "keywords",
     // the place whose night sky is drawn: where the user may live
     "night_sky_place",
+    "night_sky_latitude",
+    "night_sky_longitude",
     // this PC's graphics card, controllers, media plugins and the notices
     // it dismissed
     "gpu_adapter",
@@ -128,6 +130,19 @@ const PERSONAL: &[&str] = &[
 /// from someone else never lowers a protection (a new resident would tick
 /// "Apply" without recognising them in the preview).
 const PROTECTIVE: &[&str] = &[
+    // Connecting to voice, capturing the microphone and accepting calls
+    // are decisions for the person using this viewer.
+    "audio.voice_enabled",
+    "audio.mic_hold",
+    "audio.stop_mic_when_muted",
+    "audio.mic_gain",
+    "audio.voice_automatic_gain",
+    "audio.voice_echo_cancellation",
+    "audio.voice_noise_suppression",
+    "audio.reject_group_calls",
+    "audio.reject_adhoc_calls",
+    "audio.reject_p2p_calls",
+    "send_typing_state",
     // items given to the user land without asking
     "auto_accept_inventory",
     "auto_accept_inventory_chat",
@@ -399,8 +414,8 @@ pub struct Plan {
 
 impl Plan {
     /// Compares `code` with `settings`. With `reset_others`, the settings of
-    /// the code's pages that it does not name go back to their defaults, so
-    /// that those pages end up as the sender's.
+    /// the code's pages that it does not name go back to their defaults
+    /// when eligible and unlocked.
     pub fn new(code: &Code, settings: &Settings, catalog: &Catalog, locks: &Locks, reset_others: bool) -> Plan {
         let defaults = registry::defaults();
         let entries: BTreeMap<String, registry::Entry> = registry::entries(settings, &defaults)
@@ -463,7 +478,9 @@ impl Plan {
     /// shows the clamped value, and a change that clamps to what the user
     /// already has is no change.
     fn settle(&mut self, settings: &Settings, defaults: &Value) {
-        let mut applied = settings.clone();
+        // Trial values belong to the user, even while the live view has a
+        // temporary draw distance or lens. Leave the session's holds alone.
+        let mut applied = settings.to_saved();
         let values: Vec<(&str, Value)> = self.changes.iter().map(|c| (c.key.as_str(), c.to.clone())).collect();
         registry::set_many(&mut applied, &values);
         let stored: HashMap<String, Value> = registry::entries(&applied, defaults)

@@ -3,6 +3,9 @@
 //   newview/llfloaterbanduration.cpp, newview/llfloaterbanduration.h
 //     Copyright (C) 2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llfloaterland.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -11,9 +14,11 @@
 
 //! "People" of the Aurora About Land (`aurora.rs`): the banned and allowed
 //! residents of LLPanelLandAccess side by side (one at a time in a compact
-//! window), each list with a name field that suggests who is around and the
-//! name search's results (a ban takes one of LLFloaterBanDuration's
-//! durations as a quick pick, and offers who is nearby as chips), rows with
+//! window), each list with a name field that suggests who is around, the
+//! friends and the name search's results, and "Choose", which opens the
+//! resident picker as the panel's Add buttons do (a ban takes one of
+//! LLFloaterBanDuration's durations as a quick pick, and offers who is
+//! nearby as chips), rows with
 //! a round picture, the name and user name, how long the entry lasts and ×. The lists go out at once
 //! as the panels send them (`Land::send_lists`), with an Undo of a few
 //! seconds; the CSV export / import of FS:PP and LLFloaterBanDuration are
@@ -24,12 +29,13 @@ use super::aurora::{Pictures, Size, semibold};
 use super::dialogs::Confirm;
 use super::manage::{card_begin, card_end, missing_power};
 use super::overview::{FOOT_H, GAP, card, foot_face, inside};
-use super::{Dialog, LandUi, View};
+use super::{Dialog, LandUi, PickFor, View};
 use crate::theme::Palette;
-use crate::ui::sheet::names;
+use crate::ui::sheet::{matches, names};
 use crate::ui::widgets;
 use crate::world::World;
-use crate::world::land::{OwnerList, powers};
+use crate::world::land::{OwnerList, add_entry, powers};
+use crate::world::names::NameScope;
 use aurora_net::land::{AL_ACCESS, AL_BAN, AccessEntry, ObjectOwner, PARCEL_MAX_ACCESS_LIST};
 use egui::{Rect, RichText, Sense, Vec2, pos2, vec2};
 use uuid::Uuid;
@@ -101,12 +107,13 @@ pub(super) struct ListUndo {
 }
 
 /// The suggestions under a name field, in this order: who is around
-/// (nearest first), then the name search's results, without the residents
-/// in `skip` (already on that list) and without doubles. Rows are (id,
-/// name, what is said beside it).
+/// (nearest first), the friends of that name (`friend_rows`), then the name
+/// search's results, without the residents in `skip` (already on that list)
+/// and without doubles. Rows are (id, name, what is said beside it).
 pub(super) fn suggestions(
     query: &str,
     near: &[(Uuid, String, String)],
+    friends: &[(Uuid, String, String)],
     found: Option<&[(Uuid, String, String)]>,
     skip: &[Uuid],
 ) -> Vec<(Uuid, String, String)> {
@@ -116,7 +123,7 @@ pub(super) fn suggestions(
     }
     let mut out: Vec<(Uuid, String, String)> = Vec::new();
     let near_hits = near.iter().filter(|(_, name, _)| name.to_lowercase().contains(&q));
-    for row in near_hits.chain(found.unwrap_or_default().iter()) {
+    for row in near_hits.chain(friends).chain(found.unwrap_or_default()) {
         if out.len() >= MAX_SUGGESTIONS {
             break;
         }
@@ -125,6 +132,97 @@ pub(super) fn suggestions(
         }
     }
     out
+}
+
+/// The friends whose display name or user name holds `query`, by name, with
+/// the user name beside it. Both are looked at even when Preferences hides
+/// one, as the grid's name search does. As in the picker's Friends tab, RLVa
+/// @shownames hides none of them: they are known besides the world
+/// (`NameScope::Roster`).
+fn friend_rows(world: &mut World, query: &str) -> Vec<(Uuid, String, String)> {
+    let ids: Vec<Uuid> = world.social.friends.iter().map(|f| f.id).collect();
+    let mut rows: Vec<(Uuid, String, String)> = ids
+        .into_iter()
+        .filter_map(|id| {
+            let (name, user) = names(world, &id);
+            let known = world.social.avatar_names.get_in(NameScope::Roster, &id);
+            let found = matches(query, &name, user.as_deref())
+                || known.is_some_and(|n| matches(query, &n.display_name, Some(&n.username)) || matches(query, &n.user_name(), None));
+            found.then(|| (id, name, user.unwrap_or_default()))
+        })
+        .collect();
+    rows.sort_by_key(|r| crate::natural_order::key(&r.1));
+    rows
+}
+
+/// The parcel selected now (region, local id).
+fn parcel_here(world: &World) -> Option<(aurora_net::RegionHandle, i32)> {
+    world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)))
+}
+
+/// "Choose" of a list: the resident picker, for one resident to allow
+/// (LLPanelLandAccess::onClickAddAccess) or several to ban
+/// (onClickAddBanned).
+pub(super) fn open_picker(s: &mut LandUi, world: &World, kind: u32) {
+    s.pick_for = Some(PickFor::People {
+        kind,
+        parcel: parcel_here(world),
+    });
+    s.picker.open("land_avatar_picker", kind == AL_BAN);
+}
+
+/// Who the resident picker chose for a list of `parcel`: put on it as from
+/// the name field, unless another parcel was selected meanwhile (the
+/// reference viewers' callbacks then change that other one).
+pub(super) fn picked(
+    s: &mut LandUi,
+    world: &mut World,
+    kind: u32,
+    parcel: Option<(aurora_net::RegionHandle, i32)>,
+    ids: &[Uuid],
+    now: i64,
+    now_t: f64,
+) {
+    if parcel.is_some() && parcel == parcel_here(world) {
+        put_on(s, world, kind, ids, now, now_t);
+    } else {
+        log::info!("land: residents chosen for another parcel were dropped");
+    }
+}
+
+/// Put residents on a list, a ban for the duration picked on the page
+/// (LLFloaterBanDuration's question is the page's quick pick), and keep the
+/// change for Undo. Who the list does not take (the parcel's owner, one too
+/// many) is left out of both.
+fn put_on(s: &mut LandUi, world: &mut World, kind: u32, ids: &[Uuid], now: i64, now_t: f64) {
+    let ban = kind == AL_BAN;
+    let time = if ban { ban_time(s.ban_pick, now) } else { 0 };
+    let Some(sel) = world.land.sel.as_ref() else {
+        return;
+    };
+    let Some(owner) = sel.parcel.as_ref().map(|p| p.owner_id) else {
+        return;
+    };
+    let mut after = if ban { sel.bans.clone() } else { sel.access.clone() };
+    let ids: Vec<Uuid> = ids.iter().copied().filter(|id| add_entry(&mut after, &owner, *id, time)).collect();
+    let words = match ids.as_slice() {
+        [] => return,
+        [id] => {
+            let (name, _) = names(world, id);
+            if ban {
+                aurora_i18n::tr!("ui-land-p-did-ban", name = name)
+            } else {
+                aurora_i18n::tr!("ui-land-p-did-allow", name = name)
+            }
+        }
+        _ => aurora_i18n::tr!("ui-land-p-did-ban-several", count = ids.len() as i64),
+    };
+    remember(s, world, kind, &ids, words, now_t);
+    if ban {
+        super::access::add_banned(world, &ids, time);
+    } else {
+        super::access::add_allowed(world, &ids);
+    }
 }
 
 /// The expiry time of a ban of `DURATIONS[pick]` from `now` (0 = always).
@@ -154,7 +252,7 @@ pub(super) fn show(
         return;
     }
     let now_t = ui.input(|i| i.time);
-    let here = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));
+    let here = parcel_here(world);
     if s.list_undo.as_ref().is_some_and(|u| u.until < now_t || Some(u.parcel) != here) {
         s.list_undo = None;
     }
@@ -475,22 +573,7 @@ fn list_card(
         }
     }
     if let Some(id) = taken {
-        let (name, _) = names(world, &id);
-        if ban {
-            remember(s, world, AL_BAN, &[id], aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
-            let time = ban_time(s.ban_pick, v.now);
-            super::access::add_banned(world, &[id], time);
-        } else {
-            remember(
-                s,
-                world,
-                AL_ACCESS,
-                &[id],
-                aurora_i18n::tr!("ui-land-p-did-allow", name = name),
-                now_t,
-            );
-            super::access::add_allowed(world, &[id]);
-        }
+        put_on(s, world, kind, &[id], v.now, now_t);
     }
     ui.add_space(10.0);
 
@@ -642,7 +725,7 @@ fn file_buttons(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &World, k
         free && !list.is_empty(),
     ) {
         let file = if ban { "land_banned_list.csv" } else { "land_access_list.csv" };
-        let csv = super::access::export_csv(list, |id| world.social.name_in(crate::world::names::NameScope::Roster, id));
+        let csv = super::access::export_csv(list, |id| world.social.name_in(NameScope::Roster, id));
         s.file_job = Some(super::files::save(file, csv));
     }
     if widgets::icon_button(
@@ -769,9 +852,10 @@ fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id
     )
 }
 
-/// The name field of a list: suggestions as the name is typed (who is
-/// around, then the name search), Up and Down to move among them, Enter or
-/// a click to take one. Returns the resident taken.
+/// The name field of a list, with "Choose" beside it (the resident picker:
+/// friends, nearby, by name or UUID): suggestions as the name is typed (who
+/// is around, the friends, then the name search), Up and Down to move among
+/// them, Enter or a click to take one. Returns the resident taken.
 #[allow(clippy::too_many_arguments)]
 fn name_field(
     ui: &mut egui::Ui,
@@ -793,32 +877,48 @@ fn name_field(
     let query = if ban { &mut s.ban_query } else { &mut s.allow_query };
     let before = query.clone();
     let mut taken = None;
-    let width = ui.available_width();
-    let r = ui
-        .add_enabled_ui(can, |ui| {
-            // the hint and the name inset and centred, as the other search
-            // fields (`board::search`)
-            let font = egui::FontId::proportional(12.5);
-            let mut margin = widgets::field_text_margin(ui.ctx(), &font);
-            margin.left += 8;
-            widgets::search_text_edit_with_margin(ui, p, query, margin, |edit| {
-                edit.hint_text(RichText::new(hint).size(12.5).color(p.muted))
-                    .font(font)
-                    .desired_width(width - 8.0)
-                    .min_size(vec2(width, 30.0))
-                    .align(egui::Align2::LEFT_CENTER)
-            })
+    let choose = aurora_i18n::tr!("common-choose");
+    let gap = 6.0;
+    let width = (ui.available_width() - widgets::action_button_fit(ui, "users", choose) - gap).max(60.0);
+    let (r, choose) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let r = ui
+                .add_enabled_ui(can, |ui| {
+                    // the hint and the name inset and centred, as the other
+                    // search fields (`board::search`)
+                    let font = egui::FontId::proportional(12.5);
+                    let mut margin = widgets::field_text_margin(ui.ctx(), &font);
+                    margin.left += 8;
+                    widgets::search_text_edit_with_margin(ui, p, query, margin, |edit| {
+                        edit.hint_text(RichText::new(hint).size(12.5).color(p.muted))
+                            .font(font)
+                            .desired_width(width - 8.0)
+                            .min_size(vec2(width, 30.0))
+                            .align(egui::Align2::LEFT_CENTER)
+                    })
+                })
+                .inner;
+            let choose = widgets::action_button_if(ui, p, "users", choose, widgets::ActionKind::Flat, vec2(0.0, 30.0), can)
+                .on_hover_text(aurora_i18n::tr!("ui-land-p-choose-tip"))
+                .clicked();
+            (r, choose)
         })
         .inner;
     let q = query.trim().to_owned();
+    if choose {
+        open_picker(s, world, kind);
+    }
     if q != before.trim() {
         s.people_typed = (kind, now_t);
         s.people_hi = 0;
     }
     // the name search, once the typing pauses (AvatarPickerSearch: 3
-    // characters at least, LLFloaterAvatarPicker::onBtnFind)
+    // characters at least, LLFloaterAvatarPicker::onBtnFind). The picker
+    // shares it: while it is open, the search is the picker's
+    let picking = s.picker.open;
     let searched = world.land.avatar_search.as_ref().map(|(sq, _)| sq.trim().to_owned());
-    if q.chars().count() >= 3 && s.people_typed.0 == kind && searched.as_deref() != Some(q.as_str()) {
+    if !picking && q.chars().count() >= 3 && s.people_typed.0 == kind && searched.as_deref() != Some(q.as_str()) {
         let wait = s.people_typed.1 + SEARCH_PAUSE - now_t;
         if wait <= 0.0 {
             world.land.search_avatars(&q);
@@ -848,7 +948,8 @@ fn name_field(
         Some((sq, None)) if sq.trim() == q => (None, true),
         _ => (None, q.chars().count() >= 3),
     };
-    let rows = suggestions(&q, &near, found.as_deref(), on_list);
+    let friends = friend_rows(world, &q);
+    let rows = suggestions(&q, &near, &friends, found.as_deref(), on_list);
     if r.has_focus() && !rows.is_empty() {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
             s.people_hi = (s.people_hi + 1).min(rows.len() - 1);
@@ -893,7 +994,8 @@ fn name_field(
             taken = Some(*id);
         }
     }
-    if rows.is_empty() || waiting {
+    // (a name the picker keeps from being searched is neither)
+    if (rows.is_empty() || waiting) && !(waiting && picking) {
         let text = if waiting {
             aurora_i18n::tr!("ui-land-p-searching")
         } else if q.chars().count() < 3 {
@@ -1319,7 +1421,7 @@ fn owner_row(
                 if o.is_group {
                     crate::ui::group_profile::request_open(ui.ctx(), o.id);
                 } else {
-                    crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, o.id);
+                    crate::ui::profile::request_open_in(ui.ctx(), NameScope::Roster, o.id);
                 }
             }
             let tag = if o.id == v.agent {
@@ -1440,15 +1542,29 @@ mod tests {
             (a, "Nova Example".to_owned(), "nova.example".to_owned()),
         ];
         // nearby first, then the search, without doubles
-        let rows = suggestions("nov", &near, Some(&found), &[]);
+        let rows = suggestions("nov", &near, &[], Some(&found), &[]);
         assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), vec![a, c]);
         assert_eq!(rows[0].2, "4 m");
         // who is already on the list is not offered
-        let rows = suggestions("nov", &near, Some(&found), &[a]);
+        let rows = suggestions("nov", &near, &[], Some(&found), &[a]);
         assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), vec![c]);
         // nothing typed, nothing offered; the search alone before it answers
-        assert!(suggestions("  ", &near, Some(&found), &[]).is_empty());
-        assert_eq!(suggestions("tess", &near, None, &[]).len(), 1);
+        assert!(suggestions("  ", &near, &[], Some(&found), &[]).is_empty());
+        assert_eq!(suggestions("tess", &near, &[], None, &[]).len(), 1);
+    }
+
+    #[test]
+    fn suggestions_put_friends_between_nearby_and_the_search() {
+        let row = |n: u128, name: &str, extra: &str| (Uuid::from_u128(n), name.to_owned(), extra.to_owned());
+        let near = vec![row(1, "Nova Example", "4 m")];
+        let friends = vec![row(1, "Nova Example", "nova.example"), row(2, "Nova Friend", "nova.friend")];
+        let found = vec![row(2, "Nova Friend", "nova.friend"), row(3, "Nova Two", "nova.two")];
+        let ids = |rows: Vec<(Uuid, String, String)>| rows.iter().map(|r| r.0.as_u128()).collect::<Vec<_>>();
+        // each once, and a friend before the search answers
+        assert_eq!(ids(suggestions("nov", &near, &friends, Some(&found), &[])), [1, 2, 3]);
+        assert_eq!(ids(suggestions("no", &near, &friends, None, &[])), [1, 2]);
+        // a friend already on the list is not offered
+        assert_eq!(ids(suggestions("no", &near, &friends, None, &[Uuid::from_u128(2)])), [1]);
     }
 
     #[test]
@@ -1456,7 +1572,7 @@ mod tests {
         let near: Vec<_> = (0..10u128)
             .map(|i| (Uuid::from_u128(i + 1), format!("Ann {i}"), String::new()))
             .collect();
-        assert_eq!(suggestions("ann", &near, None, &[]).len(), MAX_SUGGESTIONS);
+        assert_eq!(suggestions("ann", &near, &[], None, &[]).len(), MAX_SUGGESTIONS);
     }
 
     #[test]

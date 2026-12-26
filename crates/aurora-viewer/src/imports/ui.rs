@@ -138,6 +138,8 @@ pub(crate) fn factor_swatch(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::
 
 pub enum Action {
     Files,
+    /// The Aurora AO window (the pose menu, for the moves it lacks).
+    OpenAo,
     Choose(Choice),
     Folder,
     Start,
@@ -194,34 +196,56 @@ fn server_message(message: &str) -> &str {
     }
 }
 
+/// `heading`, then what the server said of its refusal, a line each.
+fn refused(heading: &str, reason: &aurora_net::inventory::upload::Rejection) -> String {
+    let mut details = Vec::new();
+    if let Some(status) = reason.status {
+        details.push(aurora_i18n::tr!("import-error-http", status = status));
+    }
+    if !reason.identifier.is_empty() {
+        details.push(aurora_i18n::tr!("import-error-code", code = &reason.identifier));
+    }
+    let explanation = server_message(&reason.identifier);
+    if explanation != reason.identifier {
+        details.push(explanation.to_owned());
+    }
+    for message in &reason.messages {
+        let message = server_message(message).to_owned();
+        if !details.contains(&message) {
+            details.push(message);
+        }
+    }
+    if reason.messages.is_empty() && explanation == reason.identifier {
+        details.push(aurora_i18n::tr!("import-error-no-details").into());
+    }
+    format!("{heading}\n{}", details.join("\n"))
+}
+
+/// Why the price of the mesh `name` could not be had: a queue of files needs
+/// to know which one it was.
+pub fn quote_error(name: &str, reason: Error) -> String {
+    // the account's rights, whatever the file
+    if matches!(reason, Error::MeshPermission) {
+        return error(reason);
+    }
+    let heading = aurora_i18n::tr!("import-price-failed", name = name);
+    match &reason {
+        Error::Refused(details) | Error::Uncertain(details) => refused(&heading, details),
+        // a price request uploads nothing: an answer lost on the way leaves
+        // no doubt about the inventory, as the upload's own words would
+        Error::Rejected | Error::Unknown => heading,
+        _ => format!("{heading}\n{}", error(reason)),
+    }
+}
+
 pub fn error(error: Error) -> String {
     if let Error::Refused(reason) | Error::Uncertain(reason) = &error {
-        let mut details = Vec::new();
-        if let Some(status) = reason.status {
-            details.push(aurora_i18n::tr!("import-error-http", status = status));
-        }
-        if !reason.identifier.is_empty() {
-            details.push(aurora_i18n::tr!("import-error-code", code = &reason.identifier));
-        }
-        let explanation = server_message(&reason.identifier);
-        if explanation != reason.identifier {
-            details.push(explanation.to_owned());
-        }
-        for message in &reason.messages {
-            let message = server_message(message).to_owned();
-            if !details.contains(&message) {
-                details.push(message);
-            }
-        }
-        if reason.messages.is_empty() && explanation == reason.identifier {
-            details.push(aurora_i18n::tr!("import-error-no-details").into());
-        }
         let heading = if matches!(error, Error::Uncertain(_)) {
             aurora_i18n::tr!("import-unknown-outcome")
         } else {
             aurora_i18n::tr!("import-rejected")
         };
-        return format!("{heading}\n{}", details.join("\n"));
+        return refused(heading, reason);
     }
     if let Error::PriceChanged(Some(cost)) = error {
         return aurora_i18n::tr!("import-new-price", cost = cost);
@@ -241,13 +265,31 @@ pub fn error(error: Error) -> String {
 }
 
 fn status(entry: &Entry) -> String {
-    match &entry.status {
+    let said: String = match &entry.status {
+        Status::Ready if entry.unsure.is_some() => String::new(),
         Status::Ready => aurora_i18n::tr!("import-ready").into(),
         Status::Preparing => aurora_i18n::tr!("import-preparing").into(),
         Status::Uploading => aurora_i18n::tr!("import-uploading").into(),
         Status::Done(_) => aurora_i18n::tr!("import-done").into(),
         Status::Cancelled => aurora_i18n::tr!("import-cancelled").into(),
         Status::Error(error) => error.clone(),
+    };
+    match doubt(entry) {
+        Some(doubt) if said.is_empty() => doubt.to_owned(),
+        Some(doubt) => format!("{said}\n{doubt}"),
+        None => said,
+    }
+}
+
+/// What an earlier upload of the row left in doubt, while the row waits to be
+/// sent again: a refusal since does not settle it. None when the row's own
+/// error is that doubt.
+fn doubt(entry: &Entry) -> Option<&str> {
+    let doubt = entry.unsure.as_deref()?;
+    match &entry.status {
+        Status::Error(error) if error == doubt => None,
+        Status::Ready | Status::Cancelled | Status::Error(_) => Some(doubt),
+        Status::Preparing | Status::Uploading | Status::Done(_) => None,
     }
 }
 
@@ -651,7 +693,6 @@ fn preview_colors_fields(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences
 }
 
 fn preview_colors_button(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut Preferences) {
-    let key = egui::Id::unique(("import_preview_colors_open", id));
     let position = ui.next_widget_position();
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -659,10 +700,29 @@ fn preview_colors_button(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut P
             egui::Rect::from_min_size(position, Vec2::splat(20.0)),
         )
     });
-    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     if widgets::icon_button(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors"), true) {
-        open = !open;
+        toggle_preview_colors(ui.ctx(), id);
     }
+    preview_colors_window(ui, p, id, prefs, position);
+}
+
+fn preview_colors_key(id: Uuid) -> egui::Id {
+    egui::Id::unique(("import_preview_colors_open", id))
+}
+
+/// Opens the preview colours' window of row `id`, or closes it.
+fn toggle_preview_colors(ctx: &egui::Context, id: Uuid) {
+    let key = preview_colors_key(id);
+    let mut open = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    widgets::flip_floater(ctx, "import_preview_colors", &mut open);
+    ctx.data_mut(|data| data.insert_temp(key, open));
+}
+
+/// The preview colours' window of row `id` while it is open, beside
+/// `position` (its button's, or the menu's that opened it).
+fn preview_colors_window(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut Preferences, position: egui::Pos2) {
+    let key = preview_colors_key(id);
+    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     if open {
         let mut floater = Floater::new(
             "import_preview_colors",

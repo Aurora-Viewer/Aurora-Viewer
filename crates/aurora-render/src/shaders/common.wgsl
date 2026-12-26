@@ -632,6 +632,8 @@ const PALETTE_STRIDE: u32 = 277u;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var ao_tex: texture_2d<f32>;
 @group(0) @binding(4) var lin_clamp: sampler;
+// Reads the texels as they are: the sun's shadow map (shadow_plane.wgsl).
+@group(0) @binding(48) var point_clamp: sampler;
 @group(0) @binding(5) var water_refl_tex: texture_2d<f32>;
 @group(0) @binding(6) var mirror_tex: texture_2d<f32>;
 @group(0) @binding(7) var scene_tex: texture_2d<f32>;
@@ -2159,15 +2161,6 @@ fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> v
 
 // ------------------------------------------------------------- shadows
 
-// Half-width of the shadow filter in metres, the same in every cascade:
-// with a filter sized in texels, each cascade (texels from ~6 mm to ~7 cm)
-// had its own softness and the cascade borders showed as steps. Firestorm
-// softens its shadows in screen space (RenderShadowBlurSize).
-const SHADOW_PENUMBRA: f32 = 0.03;
-
-// frame.light_mode.z: the shadow filter of before, with its gaps
-// (AURORA_SHADOW_FILTER=gaps, to compare).
-const SHADOW_FILTER_GAPS: u32 = 0x100u;
 // frame.light_mode.z: the shadow lookup of an object offset along its
 // normal-mapped normal, as before (AURORA_SHADOW_FILTER=mapped; object.wgsl
 // shadow_normal).
@@ -2213,9 +2206,10 @@ const TANGENT_UNIT: u32 = 0x800u;
 // frame.light_mode.z: normal maps on the tangents of the vertices where
 // they have some (object.wgsl vertex_tangent; AURORA_TANGENTS)
 const TANGENT_VERTEX: u32 = 0x1000u;
-// frame.light_mode.z: the receiver bias of before, a fixed 0.0005 of the
-// cascade's depth range (AURORA_SHADOW_BIAS=legacy; cascade_shadow)
-const SHADOW_BIAS_LEGACY: u32 = 0x2000u;
+// frame.light_mode.z: the sun's shadow map read as before, every texel
+// against the point's own depth less two texels, on casters drawn with the
+// slope's bias (AURORA_SHADOW_BIAS=texels; cascade_shadow)
+const SHADOW_BIAS_TEXELS: u32 = 0x2000u;
 // frame.light_mode.z: blended faces take the screen-space occlusion and
 // indirect light of what lies behind them, as before (AURORA_BLEND_AO=old;
 // screen_ao)
@@ -2312,19 +2306,67 @@ fn specular_aa_gloss(gloss: f32, variance: f32) -> f32 {
     return clamp(sqrt(e2 / 368.0), 0.0, 1.0);
 }
 
-// Taps per axis for a filter spanning `span` (tile coordinates), so that
-// two taps are never more than a texel apart: 4 when they already are not,
-// up to 7 (a span of six texels, the most `cascade_shadow` gives).
-// Mirrored by `shadow_cull::shadow_taps`, which the tests check.
-fn shadow_taps(span: f32, texel: f32) -> u32 {
-    return clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u);
+// The normal of the face the fragment is on, and how flat its surface is
+// there (1 flat, 0 round), for its shadow (`cascade_shadow`,
+// shadow_plane.wgsl). Zero where the face is not in the shadow map or its
+// plane is not known.
+var<private> shadow_face: vec3<f32> = vec3<f32>(0.0);
+var<private> shadow_flat: f32 = 0.0;
+
+// Whether the shadow map read was drawn with the slope's bias: a probe's
+// face has its own, and AURORA_SHADOW_BIAS=texels draws the cascades so.
+fn shadow_casters_biased() -> bool {
+    return (frame_light_mode_z() & SHADOW_BIAS_TEXELS) != 0u
+        || (in_reflection_pass() && dot(frame.clip_plane.xyz, frame.clip_plane.xyz) < 0.5);
+}
+
+// Sets `shadow_face` and `shadow_flat` for a fragment drawn at `clip` (its
+// builtin position), for the surfaces the shadow map holds: the objects and
+// the terrain. Called where control flow is still uniform (the derivatives
+// need it). `normal`: the vertices', interpolated.
+//
+// Over a flat face one over the clip w is linear on the screen, a x + b y + c,
+// and w is a row of the view projection: so the face's plane is that row's
+// combination of the x, y and w rows, and its normal comes out of three
+// numbers of the fragment. Two derivatives of the position would do, but far
+// from the region's origin (a skybox) its rounding is as large as a pixel's
+// step, and the plane would shake from pixel to pixel.
+fn set_shadow_surface(clip: vec4<f32>, world_pos: vec3<f32>, normal: vec3<f32>) {
+    if (!SHADOW_PATH || frame_params_z() < 0.5) {
+        return;
+    }
+    // the size of the pass's target (the water's reflection and the mirror
+    // have their own)
+    let size = select(frame.screen, frame.sky_star_pass, frame.sky_star_pass.x > 0.0);
+    let gx = dpdx(clip.w) * size.x * 0.5;
+    let gy = -dpdy(clip.w) * size.y * 0.5;
+    // how much the smooth normal turns per metre of surface: nothing over a
+    // flat face, whatever the rounding of the position
+    let n = normal * inverseSqrt(max(dot(normal, normal), 1e-30));
+    let turn = vec2<f32>(length(dpdx(n)), length(dpdy(n)));
+    let step = vec2<f32>(length(dpdx(world_pos)), length(dpdy(world_pos)));
+    if (shadow_casters_biased()) {
+        return;
+    }
+    let at = vec2<f32>(clip.x * size.z * 2.0 - 1.0, 1.0 - clip.y * size.w * 2.0);
+    let gw = clip.w - gx * at.x - gy * at.y;
+    let m = frame.view_proj;
+    let f = gx * vec3<f32>(m[0].x, m[1].x, m[2].x) + gy * vec3<f32>(m[0].y, m[1].y, m[2].y) + gw * vec3<f32>(m[0].w, m[1].w, m[2].w);
+    let l = dot(f, f);
+    if (l > 1e-30) {
+        let bend = turn / max(step, vec2<f32>(1e-4));
+        shadow_face = f * inverseSqrt(l);
+        shadow_flat = plane_flatness(max(bend.x, bend.y));
+    }
 }
 
 // Shadow of one cascade (1 lit, 0 shadowed); -1 when the point is outside
 // its tile, so that a blend never takes light from a cascade that does not
 // see the point.
 fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
-    let bias_n = n * (0.02 + 0.04 * f32(cascade));
+    // from the point itself on a flat face, from a little off the surface
+    // on a round one
+    let bias_n = n * (0.02 + 0.04 * f32(cascade)) * (1.0 - shadow_flat);
     let m = frame.cascade_vp[cascade];
     let lp = m * vec4<f32>(world_pos + bias_n, 1.0);
     let ndc = lp.xyz / lp.w;
@@ -2336,55 +2378,25 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     let texel = 2.0 / f32(textureDimensions(shadow_map).x);
     // half extent of the cascade in metres: orthographic, so the first row
     // of its matrix is the light's right axis divided by it
-    let radius = 1.0 / max(length(vec3<f32>(m[0].x, m[1].x, m[2].x)), 1e-6);
-    let half_uv = SHADOW_PENUMBRA * 0.5 / radius;
-    // The penumbra spans three spacings of 4 taps, a spacing kept between
-    // half a texel and two texels. A bilinear compare tap only blends over
-    // one texel: taps more than a texel apart leave flat steps between their
-    // ramps, which show as parallel lines along every shadow edge (in the
-    // finest cascade, where the penumbra covers four to six texels). There
-    // the same span takes as many taps as it covers texels, at most 7 x 7,
-    // so that the ramps meet: the same penumbra, without the lines.
-    let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);
-    let span = 3.0 * spacing;
-    var taps = shadow_taps(span, texel);
-    if ((frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u) {
-        taps = 4u;
-    }
-    let step = span / f32(taps - 1u);
-    let center = 0.5 * f32(taps - 1u);
-    let tile = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u));
-    let atlas = vec2<f32>(textureDimensions(shadow_map));
-    let tile_scale = vec2<f32>(0.5, atlas.x / (2.0 * atlas.y));
-    // Receiver bias in metres along the light: two texels of the cascade.
-    // The depth range of a cascade is its square plus CASCADE_DEPTH_PAD on
-    // each side (about 810 m for the finest), so a fixed 0.0005 of it was
-    // about 0.4 m: a point only fell in shadow behind a caster more than
-    // 0.4 m nearer the sun, and where that distance crossed 0.4 m (a curved
-    // back under the shoulders, a skirt under the waist) the limit followed
-    // the stored depth texel by texel, as sharp stairs that no filter
-    // softens. The normal offset above and the slope-scaled bias of the
-    // shadow pipelines keep the acne away. The Legacy Viewer biases by a
-    // fixed 0.004 of a shadow range fitted to the scene (RenderShadowBias,
-    // shadowUtil.glsl pcfShadow). (frame.light_mode.z SHADOW_BIAS_LEGACY:
-    // the bias of before, AURORA_SHADOW_BIAS.)
-    let depth_per_metre = length(vec3<f32>(m[0].z, m[1].z, m[2].z));
-    var receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
-    if ((frame_light_mode_z() & SHADOW_BIAS_LEGACY) != 0u) {
-        receiver_bias = 0.0005;
-    }
-    var sum = 0.0;
-    for (var y = 0u; y < taps; y++) {
-        for (var x = 0u; x < taps; x++) {
-            let o = (vec2<f32>(f32(x), f32(y)) - center) * step;
-            // clamped to the centers of the tile's edge texels: the same
-            // result as the clamp-to-edge of a separate texture, never a
-            // texel of the neighbouring tile
-            let t = clamp(uv + o, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
-            sum += textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, ndc.z - receiver_bias);
-        }
-    }
-    return sum / f32(taps * taps);
+    let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
+    let row_z = vec3<f32>(m[0].z, m[1].z, m[2].z);
+    let radius = 1.0 / max(length(row_x), 1e-6);
+    let span = shadow_span(radius, texel);
+    let taps = shadow_taps(span, texel);
+    // On a flat face each texel is compared with its plane; on a round one,
+    // and where there is no face (the water, the snow, the wind's debris),
+    // with the point's own depth, less two texels of the cascade along the
+    // light and as much again per texel of slope. The depth range of a
+    // cascade is its square plus CASCADE_DEPTH_PAD on each side (about 810 m
+    // for the finest), so a fixed 0.0005 of it, as the first versions had,
+    // was about 0.4 m: a point only fell in shadow behind a caster more than
+    // 0.4 m nearer the sun. The Second Life viewer biases by a fixed 0.004 of
+    // a shadow range fitted to the scene (RenderShadowBias, shadowUtil.glsl
+    // pcfShadow).
+    let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
+    let slack = select(2.0, 0.0, shadow_casters_biased());
+    let plane = shadow_plane(shadow_face, shadow_flat, n, slack, row_x, row_y, row_z, 2.0 * radius * texel);
+    return shadow_plane_light(shadow_map, point_clamp, cascade, uv, ndc.z, span, taps, plane);
 }
 
 // The motion of a pixel on the screen from its clip positions, this frame's

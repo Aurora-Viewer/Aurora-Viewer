@@ -358,16 +358,27 @@ struct Locals {
     dithering: u32,
     /// 1 when the history holds the last frame's parts.
     history: u32,
-    /// [`Steady::reproj`].
+    /// [`LabelView::to_last`].
     reproj: [[f32; 4]; 4],
+    /// [`SceneMotion::by_normal`], as 1 or 0.
+    motion_by_normal: u32,
+    _pad: [u32; 3],
+}
+
+/// The scene's motion this frame, for the labels drawn again on frame
+/// generation's frame ([`LabelDepth::render_moved`]).
+pub(crate) struct SceneMotion<'a> {
+    /// The prepass's normals and motion, at the depth's size (renderer.rs
+    /// `motion_view`).
+    pub view: &'a wgpu::TextureView,
+    /// Its readers tell a drawn pixel by its normal (renderer.rs
+    /// `drawn_by_normal`).
+    pub by_normal: bool,
 }
 
 /// What a jittered frame needs to steady the labels over the frames.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Steady {
-    /// This frame's clip space, without the jitter, to the last frame's
-    /// (`camera_reproj` of the renderer).
-    pub reproj: Mat4,
     /// The renderer's frame number: one more at each frame.
     pub frame: u64,
     /// The last frame showed another view (a teleport, a camera cut, the
@@ -639,6 +650,9 @@ pub(crate) struct LabelDepth {
     /// Locals and the scene's depth: made again when that depth is (a
     /// resize, another anti-aliasing).
     bind_group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// This frame's scene motion ([`SceneMotion::view`]), for
+    /// [`Self::render_moved`].
+    motion: Option<wgpu::TextureView>,
     /// False with AURORA_LABEL_OCCLUSION=0: egui-wgpu draws the labels over
     /// the scene, as before.
     enabled: bool,
@@ -663,11 +677,56 @@ pub(crate) fn skip(primitives: &mut [ClippedPrimitive]) {
 struct Moved {
     pipeline: wgpu::RenderPipeline,
     steady_pipeline: wgpu::RenderPipeline,
+    /// [`LabelDepth::layout`]'s entries, then the scene's motion.
+    layout: wgpu::BindGroupLayout,
+    /// A texel without motion, for a frame that drew none: what hides the
+    /// labels then moves with the camera.
+    still: wgpu::TextureView,
+    /// The locals, the scene's depth and its motion: made again when one of
+    /// the two is ([`LabelDepth::prepare`] drops it).
+    group: Option<([wgpu::TextureView; 2], wgpu::BindGroup)>,
 }
 
 /// The labels' vertices, as [`Vertex`] lays them out.
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32x2];
+
+/// What every pass of the labels reads of the frame: the locals and the
+/// scene's depth.
+const FRAME_ENTRIES: [wgpu::BindGroupLayoutEntry; 2] = [
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    },
+    wgpu::BindGroupLayoutEntry {
+        binding: 1,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    },
+];
+
+/// The scene's motion, after [`FRAME_ENTRIES`] in the moved pipelines'.
+const MOTION_ENTRY: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
+    binding: 2,
+    visibility: wgpu::ShaderStages::FRAGMENT,
+    ty: wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    },
+    count: None,
+};
 
 /// The entry points' name for a surface of `format`: egui's colours are in
 /// gamma space, written as they are or turned linear for an sRGB target.
@@ -758,28 +817,7 @@ impl LabelDepth {
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("labels"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &FRAME_ENTRIES,
         });
         // The textures are egui-wgpu's, with their bind groups
         // (`egui_wgpu::Renderer::texture`): this layout is the one it makes
@@ -882,6 +920,7 @@ impl LabelDepth {
             indices: Vec::new(),
             draws: Vec::new(),
             bind_group: None,
+            motion: None,
             enabled: !std::env::var("AURORA_LABEL_OCCLUSION").is_ok_and(|v| v.trim() == "0"),
             steady_enabled: !std::env::var("AURORA_LABEL_STEADY").is_ok_and(|v| v.trim() == "0"),
         }
@@ -896,12 +935,14 @@ impl LabelDepth {
     /// Take `primitives` (what the interface painted for the world, its
     /// glass already turned into meshes) out of egui-wgpu's hands and get
     /// them ready for [`Self::render`], against `depth` (the scene's, of
-    /// this frame). Before `egui_wgpu::Renderer::update_buffers`.
+    /// this frame), and for [`Self::render_moved`], against its `motion`
+    /// too. Before `egui_wgpu::Renderer::update_buffers`.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         depth: &wgpu::TextureView,
+        motion: Option<SceneMotion>,
         primitives: &mut [ClippedPrimitive],
         view: &LabelView,
     ) {
@@ -910,6 +951,13 @@ impl LabelDepth {
         self.draws.clear();
         self.steady_frame = None;
         self.moved_history = None;
+        let motion_by_normal = motion.as_ref().is_some_and(|m| m.by_normal);
+        self.motion = motion.map(|m| m.view.clone());
+        if let Some(moved) = &mut self.moved {
+            // (let go at once: it would keep the old targets' memory)
+            let motion = self.motion.as_ref().unwrap_or(&moved.still);
+            moved.group.take_if(|([d, m], _)| d != depth || m != motion);
+        }
         let steady = view.steady.filter(|_| self.steady_enabled);
         if steady.is_none() {
             // no jitter (none, FXAA, SMAA, MSAA): the frame's own test
@@ -950,13 +998,11 @@ impl LabelDepth {
         queue.write_buffer(&self.vertex_buffer, 0, vertices);
         queue.write_buffer(&self.index_buffer, 0, indices);
         let mut history = false;
-        let mut reproj = Mat4::IDENTITY;
         if let Some(steady) = steady
             && self.make_history(device, view.size)
             && let Some(made) = &self.history
         {
             history = history_holds_last_frame(made.written, steady.frame, steady.reset);
-            reproj = steady.reproj;
             self.steady_frame = Some(steady.frame);
         }
         let [w, h] = view.size.map(|side| side.max(1) as f32);
@@ -967,7 +1013,9 @@ impl LabelDepth {
             // as `egui_wgpu::RendererOptions::default`
             dithering: 1,
             history: u32::from(history),
-            reproj: reproj.to_cols_array_2d(),
+            reproj: view.to_last.to_cols_array_2d(),
+            motion_by_normal: u32::from(motion_by_normal),
+            _pad: [0; 3],
         };
         queue.write_buffer(&self.locals, 0, bytemuck::bytes_of(&locals));
         if !self.bind_group.as_ref().is_some_and(|(of, _)| of == depth) {
@@ -1143,11 +1191,13 @@ impl LabelDepth {
     /// where that frame has it: moved by the camera half the way back to
     /// the last frame (`Vertex::shift`), the scene's avatars and objects
     /// being moved the same way by the interpolation. Each fragment shows
-    /// the part the scene left this frame at the place it was drawn, read
-    /// from there: what hid or showed a label hides or shows it the same,
-    /// and its glass, read at the same place too, carries the blurred scene
-    /// that was under it. The history is read as the frame's pass read it,
-    /// never written. False when nothing was drawn (no labels this frame).
+    /// the part that frame's scene leaves of it: what stands in front of a
+    /// label moved by its own motion, not by the label's, so its place in
+    /// this frame is looked for from there (`stood` in shaders/labels.wgsl).
+    /// A label's glass is read where this frame drew it, and carries the
+    /// blurred scene that was under it. The history is read as the frame's
+    /// pass read it, never written. False when nothing was drawn (no labels
+    /// this frame).
     pub fn render_moved(
         &mut self,
         device: &wgpu::Device,
@@ -1161,8 +1211,12 @@ impl LabelDepth {
             return false;
         }
         if self.moved.is_none() {
-            let groups = [Some(&self.layout), Some(&self.texture_layout)];
-            let steady_groups = [Some(&self.layout), Some(&self.texture_layout), Some(&self.history_layout)];
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("labels moved"),
+                entries: &[FRAME_ENTRIES[0], FRAME_ENTRIES[1], MOTION_ENTRY],
+            });
+            let groups = [Some(&layout), Some(&self.texture_layout)];
+            let steady_groups = [Some(&layout), Some(&self.texture_layout), Some(&self.history_layout)];
             let fragment = |kind: &str| format!("fs_moved_{kind}{}", framebuffer(self.format));
             self.moved = Some(Moved {
                 pipeline: label_pipeline(
@@ -1181,9 +1235,52 @@ impl LabelDepth {
                     ("vs_moved", &fragment("steady_")),
                     &[Some(surface_target(self.format))],
                 ),
+                // (a new texture reads as zeros)
+                still: device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("labels without motion"),
+                        size: wgpu::Extent3d {
+                            width: 1,
+                            height: 1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: crate::gtao::NORMAL_FORMAT,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default()),
+                group: None,
+                layout,
             });
         }
-        let (Some(moved), Some((_, bind_group))) = (&self.moved, &self.bind_group) else {
+        if let (Some(moved), Some((depth, _))) = (&mut self.moved, &self.bind_group) {
+            let motion = self.motion.as_ref().unwrap_or(&moved.still);
+            if moved.group.is_none() {
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("labels moved"),
+                    layout: &moved.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.locals.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(motion),
+                        },
+                    ],
+                });
+                moved.group = Some(([depth.clone(), motion.clone()], bind_group));
+            }
+        }
+        let Some((moved, (_, bind_group))) = self.moved.as_ref().and_then(|m| m.group.as_ref().map(|g| (m, g))) else {
             return false;
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1285,7 +1382,7 @@ mod tests {
         assert!(fits * vertex > 64 * 1024);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let original = labels.vertex_buffer.clone();
-        labels.prepare(&device, &queue, &depth, &mut mesh(fits), &view);
+        labels.prepare(&device, &queue, &depth, None, &mut mesh(fits), &view);
         if refused {
             assert_eq!(labels.vertex_buffer, original);
             assert!(!labels.any());
@@ -1293,7 +1390,7 @@ mod tests {
             assert_eq!(labels.vertex_buffer.size(), 100_000);
             assert!(labels.any());
             let valid = labels.vertex_buffer.clone();
-            labels.prepare(&device, &queue, &depth, &mut mesh(too_many), &view);
+            labels.prepare(&device, &queue, &depth, None, &mut mesh(too_many), &view);
             assert_eq!(labels.vertex_buffer, valid);
             assert!(
                 !labels.any(),
@@ -1302,7 +1399,7 @@ mod tests {
         }
         // The retry delay must not suppress a later frame whose labels
         // already fit the retained buffer.
-        labels.prepare(&device, &queue, &depth, &mut mesh(4), &view);
+        labels.prepare(&device, &queue, &depth, None, &mut mesh(4), &view);
         assert!(labels.any());
         queue.submit([]);
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
@@ -1434,6 +1531,7 @@ mod tests {
         assert_eq!(offset("dithering"), Some(std::mem::offset_of!(Locals, dithering)));
         assert_eq!(offset("history"), Some(std::mem::offset_of!(Locals, history)));
         assert_eq!(offset("reproj"), Some(std::mem::offset_of!(Locals, reproj)));
+        assert_eq!(offset("motion_by_normal"), Some(std::mem::offset_of!(Locals, motion_by_normal)));
     }
 
     /// The history target blends with the source's alpha: the steady entry
@@ -2061,5 +2159,423 @@ mod tests {
             assert!(end_shift(end).distance(want) < 0.5, "{at}: {} against {want}", end_shift(end));
         }
         assert!(end_shift(pa).length() > 2.0 * end_shift(pb).length(), "the near end moves more");
+    }
+
+    /// The scene's motion is bound for frame generation's frame alone: a
+    /// pipeline of the frame's own pass, whose layout has none, is refused at
+    /// its creation, on the GPU only, if its shader reads it.
+    #[test]
+    fn the_moved_entry_points_alone_read_the_scenes_motion() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the shader is valid");
+        let bound = |group, binding| {
+            let at = Some(naga::ResourceBinding { group, binding });
+            module.global_variables.iter().find(|(_, v)| v.binding == at).expect("bound").0
+        };
+        let (motion, history) = (bound(0, MOTION_ENTRY.binding), bound(2, 0));
+        for (k, entry) in module.entry_points.iter().enumerate().filter(|(_, e)| e.name.starts_with("fs_")) {
+            let reads = |of: naga::Handle<naga::GlobalVariable>| !info.get_entry_point(k)[of].is_empty();
+            assert_eq!(reads(motion), entry.name.starts_with("fs_moved_"), "{}: the motion", entry.name);
+            assert_eq!(reads(history), entry.name.contains("steady_"), "{}: the history", entry.name);
+        }
+    }
+
+    /// A label far behind `solid` (a rectangle of the scene in this frame,
+    /// in pixels of a 960 x 540 surface), over the sky.
+    struct Hidden {
+        /// The camera of this frame and the last one.
+        cameras: [Mat4; 2],
+        /// Left and right side of what stands in front of the label.
+        solid: [f32; 2],
+        /// Its distance to the camera, in metres.
+        distance: f32,
+        /// A wall over the whole surface at this distance, behind `solid`
+        /// and in front of the label, without a motion of its own.
+        wall: Option<f32>,
+        /// What the prepass gave it: normal and motion (`scene_motion`), and
+        /// whether its readers go by the normal. None: no motion drawn.
+        motion: Option<([f32; 4], bool)>,
+        /// Pixels of the surface to a texel of the depth (upscaling).
+        texel: u32,
+        /// With the history of temporal anti-aliasing.
+        steady: bool,
+    }
+
+    const SURFACE: [u32; 2] = [960, 540];
+
+    /// [`Hidden`] drawn on the GPU: per pixel along the middle line of the
+    /// surface, whether the scene hides the label, in this frame's own pass
+    /// and on frame generation's frame.
+    fn hidden_on_the_gpu(case: &Hidden) -> [Vec<bool>; 2] {
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("the label test requires a GPU");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let [w, h] = SURFACE;
+        let target = |size: [u32; 2], format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("label test"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        // the scene: `solid` over the wall or an empty depth, with its motion
+        let scene_size = SURFACE.map(|side| side / case.texel);
+        let depth = target(scene_size, wgpu::TextureFormat::Depth32Float).create_view(&Default::default());
+        let normals = target(scene_size, crate::gtao::NORMAL_FORMAT).create_view(&Default::default());
+        let depth_at = |distance: f32| case.cameras[0].project_point3(Vec3::X * distance).z;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("label test scene"),
+            source: wgpu::ShaderSource::Wgsl(
+                "struct Solid { motion: vec4<f32>, depth: vec4<f32> }
+                @group(0) @binding(0) var<uniform> solid: Solid;
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                    let p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0))[i];
+                    return vec4<f32>(p, solid.depth.x, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> { return solid.motion; }"
+                    .into(),
+            ),
+        });
+        let scene = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("label test scene"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(crate::gtao::NORMAL_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let motion = case.motion.map_or([0.0; 4], |(m, _)| m);
+        let bind = |motion: [f32; 4], distance: f32| {
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("label test solid"),
+                contents: bytemuck::cast_slice(&[motion, [depth_at(distance), 0.0, 0.0, 0.0]]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("label test solid"),
+                layout: &scene.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            })
+        };
+        let solid = bind(motion, case.distance);
+        let wall = case.wall.map(|distance| bind([0.0; 4], distance));
+        // the label: opaque white, larger than the surface, so that no side
+        // of its own comes in however far it moves
+        let mut egui = egui_wgpu::Renderer::new(&device, format, Default::default());
+        let texture = egui::TextureId::Managed(0);
+        let white = egui::ColorImage::filled([1, 1], Color32::WHITE);
+        egui.update_texture(
+            &device,
+            &queue,
+            texture,
+            &egui::epaint::ImageDelta::full(white, egui::TextureOptions::NEAREST),
+        );
+        let all = Rect::from_min_max(pos2(-400.0, -400.0), pos2(w as f32 + 400.0, h as f32 + 400.0));
+        let mut mesh = egui::Mesh::with_texture(texture);
+        mesh.add_rect_with_uv(all, Rect::from_min_max(pos2(0.5, 0.5), pos2(0.5, 0.5)), Color32::WHITE);
+        let mut label = [
+            ClippedPrimitive {
+                clip_rect: all,
+                primitive: Primitive::Callback(egui::PaintCallback {
+                    rect: all,
+                    callback: Arc::new(At {
+                        at: Some(Vec3::X * 60.0),
+                        key: None,
+                    }),
+                }),
+            },
+            ClippedPrimitive {
+                clip_rect: all,
+                primitive: Primitive::Mesh(mesh),
+            },
+        ];
+        let [now, last] = case.cameras;
+        let view = LabelView {
+            view_proj: now,
+            pixels_per_point: 1.0,
+            size: SURFACE,
+            jitter: Vec2::ZERO,
+            steady: case.steady.then_some(Steady { frame: 1, reset: false }),
+            to_last: (last.as_dmat4() * now.as_dmat4().inverse()).as_mat4(),
+            frame: 1,
+            cut: false,
+        };
+        let mut labels = LabelDepth::new(&device, format);
+        let motion = case.motion.map(|(_, by_normal)| SceneMotion { view: &normals, by_normal });
+        labels.prepare(&device, &queue, &depth, motion, &mut label, &view);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("label test scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &normals,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&scene);
+            if let Some(wall) = &wall {
+                pass.set_bind_group(0, wall, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_bind_group(0, &solid, &[]);
+            let [left, right] = case.solid.map(|x| x as u32 / case.texel);
+            pass.set_scissor_rect(left, 0, right - left, scene_size[1]);
+            pass.draw(0..3, 0..1);
+        }
+        let pictures = [target(SURFACE, format), target(SURFACE, format)];
+        let views = pictures.each_ref().map(|p| p.create_view(&Default::default()));
+        labels.render(&mut encoder, &views[0], &egui);
+        assert_eq!(labels.moved_history.is_some(), case.steady);
+        assert!(labels.render_moved(&device, &mut encoder, &views[1], &egui));
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let lines = pictures.map(|picture| {
+            let line = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("label test line"),
+                size: crate::readback::readback_size(u64::from(row)),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &picture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: h / 2, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &line,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            line
+        });
+        queue.submit([encoder.finish()]);
+        for line in &lines {
+            line.map_async(wgpu::MapMode::Read, .., |r| r.expect("label readback"));
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("label GPU completion");
+        let refused = pollster::block_on(scope.pop());
+        assert!(refused.is_none(), "{refused:?}");
+        lines.map(|line| {
+            let bytes = line.get_mapped_range(..).expect("label line");
+            bytes[..w as usize * 4].as_chunks::<4>().0.iter().map(|p| p[3] < 128).collect()
+        })
+    }
+
+    /// Frame generation's frame cuts a label where that frame has what
+    /// stands in front of it, not where this frame has it carried along by
+    /// the label: the head of an avatar near the camera, which turns around
+    /// it, hardly moves while the tag far behind crosses the screen, and
+    /// the cut beside the head came and went with every other frame shown.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_label_is_cut_where_the_generated_frame_has_what_hides_it() {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 960.0 / 540.0, 0.1);
+        let camera = |eye: Vec3, toward: Vec3| proj * glam::camera::rh::view::look_at_mat4(eye, eye + toward, Vec3::Z);
+        let now = camera(Vec3::ZERO, Vec3::X);
+        // last frame, the camera stood aside and looked at the point 3 m
+        // ahead: it stays in place, the label 60 m ahead does not
+        let around = |side: f32| {
+            let eye = Vec3::new(0.0, side, 0.0);
+            camera(eye, (Vec3::X * 3.0 - eye).normalize())
+        };
+        let turned = camera(Vec3::ZERO, Vec3::new(1.0, 0.06, 0.0));
+        let head = |last: Mat4| Hidden {
+            cameras: [now, last],
+            solid: [420.0, 520.0],
+            distance: 2.6,
+            wall: None,
+            motion: None,
+            texel: 1,
+            steady: false,
+        };
+        let walks = |dx: f32| Some(([0.0, 0.0, dx / 960.0, 0.0], false));
+        let cases = [
+            ("the camera around a head", head(around(0.12))),
+            ("the other way", head(around(-0.12))),
+            (
+                "with the history",
+                Hidden {
+                    steady: true,
+                    ..head(around(0.12))
+                },
+            ),
+            (
+                "upscaled",
+                Hidden {
+                    texel: 2,
+                    ..head(around(-0.12))
+                },
+            ),
+            (
+                "the camera turns, past a wall",
+                Hidden {
+                    distance: 20.0,
+                    ..head(turned)
+                },
+            ),
+            // the camera still: only the motion says where they go
+            (
+                "a head that walks right",
+                Hidden {
+                    motion: walks(16.0),
+                    ..head(now)
+                },
+            ),
+            (
+                "a head that walks left",
+                Hidden {
+                    motion: walks(-16.0),
+                    ..head(now)
+                },
+            ),
+            // the camera follows it: it stays, and says so with a motion of 0
+            (
+                "a head the camera follows",
+                Hidden {
+                    distance: 30.0,
+                    motion: Some(([0.3, 0.4, 0.0, 0.0], true)),
+                    ..head(turned)
+                },
+            ),
+        ];
+        // The same heads before a wall that hides the label: it stays hidden
+        // along the whole line, also where the generated frame shows a strip
+        // of the wall that the head covers in this frame, and that nothing
+        // of this frame leads to.
+        let before_a_wall = |case: Hidden| Hidden { wall: Some(10.0), ..case };
+        let walled = [
+            ("the camera around a head before a wall", head(around(0.12))),
+            ("the other way before a wall", head(around(-0.12))),
+            (
+                "before a wall, with the history",
+                Hidden {
+                    steady: true,
+                    ..head(around(0.12))
+                },
+            ),
+            (
+                "before a wall, upscaled",
+                Hidden {
+                    texel: 2,
+                    ..head(around(-0.12))
+                },
+            ),
+            (
+                "a head that walks right before a wall",
+                Hidden {
+                    motion: walks(16.0),
+                    ..head(now)
+                },
+            ),
+            (
+                "a head that walks left before a wall",
+                Hidden {
+                    motion: walks(-16.0),
+                    ..head(now)
+                },
+            ),
+        ];
+        let mut seen_through = Vec::new();
+        for (name, case) in walled {
+            let [real, generated] = hidden_on_the_gpu(&before_a_wall(case));
+            for (frame, hidden) in [("real", real), ("generated", generated)] {
+                let shown: Vec<usize> = (0..hidden.len()).filter(|x| !hidden[*x]).collect();
+                if let (Some(first), Some(last)) = (shown.first(), shown.last()) {
+                    seen_through.push(format!("{name}, {frame} frame: {} px from {first} to {last}", shown.len()));
+                }
+            }
+        }
+        for (name, case) in cases {
+            let [real, generated] = hidden_on_the_gpu(&case);
+            let [now, last] = case.cameras;
+            let to_last = (last.as_dmat4() * now.as_dmat4().inverse()).as_mat4();
+            let half_back = |x: f32, distance: f32| {
+                let depth = now.project_point3(Vec3::X * distance).z;
+                half_way_back(to_last, Vec3::new(x / 480.0 - 1.0, 0.0, depth), SURFACE).x
+            };
+            let moved = case.solid.map(|x| match case.motion {
+                Some((m, _)) => x - m[2] * 960.0 * 0.5,
+                None => x + half_back(x, case.distance),
+            });
+            for (frame, hidden, sides) in [("real", &real, case.solid), ("generated", &generated, moved)] {
+                let count = hidden.iter().filter(|h| **h).count();
+                let first = hidden
+                    .iter()
+                    .position(|h| *h)
+                    .unwrap_or_else(|| panic!("{name}, {frame} frame: nothing hidden"));
+                let last = hidden.iter().rposition(|h| *h).unwrap_or(first);
+                assert_eq!(count, last + 1 - first, "{name}, {frame} frame: hidden in one piece");
+                for (found, expected) in [(first as f32, sides[0]), (last as f32 + 1.0, sides[1])] {
+                    assert!(
+                        (found - expected).abs() <= 1.0 + (case.texel - 1) as f32,
+                        "{name}, {frame} frame: hidden from {first} to {}, not {sides:?}",
+                        last + 1
+                    );
+                }
+            }
+            println!("{name}: {moved:?}, label {:.1}", half_back(480.0, 60.0));
+        }
+        assert!(seen_through.is_empty(), "the label shows through the wall: {seen_through:#?}");
     }
 }

@@ -117,6 +117,17 @@ pub struct LodLevel {
     pub error: f32,
 }
 
+impl LodLevel {
+    fn original(faces: &[MeshFace]) -> Self {
+        Self {
+            faces: faces.to_vec(),
+            source_vertices: Vec::new(),
+            triangles: faces.iter().map(|f| f.indices.len() / 3).sum(),
+            error: 0.0,
+        }
+    }
+}
+
 /// The version of the levels this simplifier and `repair` make: raise it
 /// with any change that makes other levels, so that the levels the viewer
 /// kept in its cache are made again. 2 was a trial that left triangles
@@ -127,13 +138,7 @@ pub const VERSION: u32 = 3;
 /// to the coarsest. Never fails: a mesh it cannot reduce comes back as it is.
 pub fn simplify(faces: &[MeshFace], targets: &[LodTarget], options: &LodOptions) -> Vec<LodLevel> {
     let Some(mut work) = Work::build(faces, options) else {
-        let level = LodLevel {
-            faces: faces.to_vec(),
-            source_vertices: Vec::new(),
-            triangles: faces.iter().map(|f| f.indices.len() / 3).sum(),
-            error: 0.0,
-        };
-        return vec![level; targets.len()];
+        return vec![LodLevel::original(faces); targets.len()];
     };
     targets
         .iter()
@@ -451,7 +456,7 @@ type Skin = Option<([u8; 4], [f32; 4])>;
 
 /// What the averaging of the normals holds of one vertex, side by side: a
 /// pass reads and writes the two ends of each edge, wherever they are.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Mix {
     raw: V3,
     area: f32,
@@ -459,6 +464,9 @@ struct Mix {
     /// The weights the vertex takes in the first pass.
     taken: f32,
     next: V3,
+    /// Touched by a link, and whether the first pass preserved the original.
+    mixed: bool,
+    kept: bool,
 }
 
 /// (a vertex without a normal of its own takes its neighbours')
@@ -467,40 +475,23 @@ fn facing(own: V3, other: V3) -> f32 {
     if own == [0.0; 3] { 1.0 } else { dot(own, other).max(0.0) }
 }
 
-/// The passes of `Work::smoothed_normals`: `raw` the normals of the source,
-/// `area` the area around each vertex, `links` the edges that mix two
-/// vertices with their share, `rep` the vertex each one follows. Empty when
+/// The passes of `Work::smoothed_normals`. Each cell starts with its
+/// source normal and incident area. Each link carries one share for both
+/// ends of the edge. Keep this table for all passes instead of building
+/// a second, larger one with two weights per link. Empty when
 /// no vertex is averaged or the first pass turns no normal.
-fn averaged_normals(raw: &[V3], area: &[f32], links: &[(u32, u32, f32)], rep: &[u32], passes: usize) -> Vec<V3> {
-    let nv = raw.len();
-    let mut cells: Vec<Mix> = (0..nv)
-        .map(|x| Mix {
-            raw: raw[x],
-            area: area[x],
-            current: raw[x],
-            taken: 0.0,
-            next: [0.0; 3],
-        })
-        .collect();
-    // each edge with what either end gives: its share of that end's area
-    let mut links: Vec<(u32, u32, f32, f32)> = links
-        .iter()
-        .map(|&(a, b, share)| (a, b, share * area[a as usize], share * area[b as usize]))
-        .collect();
-    let mut mixed = vec![false; nv];
-    // whether a vertex keeps its normal
-    let mut kept = vec![false; nv];
+fn averaged_normals(mut cells: Vec<Mix>, mut links: Vec<(u32, u32, f32)>, rep: &[u32], passes: usize) -> Vec<V3> {
     for pass in 0..passes {
         // (an edge between two triangles is met twice: so is the vertex itself)
         for c in &mut cells {
             c.next = c.current.map(|v| v * 2.0 * c.area);
         }
-        for &(a, b, sa, sb) in &links {
+        for &(a, b, share) in &links {
             let (a, b) = (a as usize, b as usize);
             let (ra, ca) = (cells[a].raw, cells[a].current);
             let (rb, cb) = (cells[b].raw, cells[b].current);
-            let wa = sa * facing(rb, ca);
-            let wb = sb * facing(ra, cb);
+            let wa = share * cells[a].area * facing(rb, ca);
+            let wb = share * cells[b].area * facing(ra, cb);
             for j in 0..3 {
                 cells[a].next[j] += wb * cb[j];
                 cells[b].next[j] += wa * ca[j];
@@ -508,22 +499,22 @@ fn averaged_normals(raw: &[V3], area: &[f32], links: &[(u32, u32, f32)], rep: &[
             if pass == 0 {
                 cells[a].taken += wb;
                 cells[b].taken += wa;
-                mixed[a] = true;
-                mixed[b] = true;
+                cells[a].mixed = true;
+                cells[b].mixed = true;
             }
         }
-        let (mut any, mut turn) = (false, 0f32);
-        for x in 0..nv {
-            if kept[x] || !mixed[x] {
+        let (mut any, mut fixed, mut turn) = (false, false, 0f32);
+        for c in &mut cells {
+            if c.kept || !c.mixed {
                 continue;
             }
-            let c = &mut cells[x];
             let len = dot(c.next, c.next).sqrt();
             // normals that turn that much around a vertex have no mean to
             // show: it keeps its own (one without a normal takes any)
             let whole = c.taken + 2.0 * c.area;
             if pass == 0 && c.raw != [0.0; 3] && (!len.is_finite() || len < TURNING * whole) {
-                kept[x] = true;
+                c.kept = true;
+                fixed = true;
             } else if len.is_finite() && len > 0.0 {
                 c.current = c.next.map(|v| v / len);
                 any = true;
@@ -536,19 +527,17 @@ fn averaged_normals(raw: &[V3], area: &[f32], links: &[(u32, u32, f32)], rep: &[
         if !any || (pass == 0 && turn < STILL * STILL) {
             return Vec::new();
         }
-        if pass == 0 {
+        if pass == 0 && passes > 1 && fixed {
             // nothing moves between two vertices that keep their normals
-            links.retain(|&(a, b, _, _)| !(kept[a as usize] && kept[b as usize]));
+            links.retain(|&(a, b, _)| !(cells[a as usize].kept && cells[b as usize].kept));
         }
     }
-    (0..nv)
-        .map(|x| {
-            let group = rep[x] as usize;
-            if mixed[group] && !kept[group] {
-                cells[group].current
-            } else {
-                raw[x]
-            }
+    cells
+        .iter()
+        .zip(rep)
+        .map(|(cell, &group)| {
+            let other = &cells[group as usize];
+            if other.mixed && !other.kept { other.current } else { cell.raw }
         })
         .collect()
 }
@@ -631,8 +620,8 @@ struct Work<'a> {
     va: Vec<u32>,
     v_next: Vec<u32>,
     vmap: Vec<u32>,
-    /// The pass a triangle last drew the vertex in.
-    v_live: Vec<u32>,
+    /// Vertices drawn by a triangle in the current pass.
+    v_live: Vec<bool>,
     /// Empty when the normals do not count (`shaded`).
     shade: Vec<Shading>,
     /// The normal of each vertex averaged over the width of detail
@@ -643,7 +632,7 @@ struct Work<'a> {
     // per island
     a_head: Vec<u32>,
     isl: Vec<Island>,
-    a_live: Vec<u32>,
+    a_live: Vec<bool>,
     quad: Vec<Quadric>,
 
     // per position
@@ -654,6 +643,10 @@ struct Work<'a> {
     heavy: Vec<bool>,
     pmap: Vec<u32>,
     touched: Vec<bool>,
+    /// A mark identifies the neighbours of the current collapse. A fresh
+    /// value per attempt also discards a partial set on an early return.
+    marks: Vec<u16>,
+    marker: u16,
     fails: Vec<u8>,
     adj_start: Vec<u32>,
     adj_count: Vec<u32>,
@@ -667,12 +660,9 @@ struct Work<'a> {
     dups: Vec<u8>,
     passive: Vec<[u32; 3]>,
 
-    rigged: bool,
     /// The normals count in the error of a collapse.
     shaded: bool,
-    pass: u32,
     max_err: f32,
-    cands: Vec<Cand>,
     sorted: Vec<Cand>,
     ring: Vec<(u32, u8)>,
     /// The collapse each position would rather do as last measured (`n`
@@ -683,9 +673,32 @@ struct Work<'a> {
     /// (a ring too long, an edge that more than two triangles share):
     /// refused again as long as nothing around them changes (`stale`).
     stuck: Vec<bool>,
-    /// The skin of each position of a rigged mesh, read once: it is that
-    /// of the first vertex of its first island, which no collapse changes.
+    /// The skin at each position when it affects the choice of edge.
+    /// No collapse changes the first vertex of the first island.
     p_skin: Vec<Skin>,
+}
+
+/// Only differences in the skin can affect the choice of edge. If
+/// every skinned vertex follows the same joint at full weight, the
+/// shared weight is at least one, so `skin_distance` is always zero.
+/// Incomplete skins already contribute zero. Keep the general path for
+/// infinite weights, for which even a zero distance affects the key.
+fn needs_skin_cost(faces: &[MeshFace], weight: f32) -> bool {
+    if weight <= 0.0 || weight.is_nan() {
+        return false;
+    }
+    let mut joint = None;
+    for face in faces {
+        if face.joints.len() != face.positions.len() || face.weights.len() != face.positions.len() {
+            continue;
+        }
+        for (joints, weights) in face.joints.iter().zip(&face.weights) {
+            if weights[0] != 1.0 || joints[0] != *joint.get_or_insert(joints[0]) || !weight.is_finite() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn position_key(p: V3) -> [u32; 3] {
@@ -799,7 +812,7 @@ impl<'a> Work<'a> {
             va: vec![NONE; nv],
             v_next: vec![NONE; nv],
             vmap: (0..nv as u32).collect(),
-            v_live: vec![0; nv],
+            v_live: Vec::new(),
             shade: Vec::new(),
             smooth: Vec::new(),
             a_head: Vec::new(),
@@ -811,6 +824,8 @@ impl<'a> Work<'a> {
             heavy: Vec::new(),
             pmap: Vec::new(),
             touched: Vec::new(),
+            marks: Vec::new(),
+            marker: 0,
             fails: Vec::new(),
             adj_start: Vec::new(),
             adj_count: Vec::new(),
@@ -820,17 +835,12 @@ impl<'a> Work<'a> {
             tri_p: Vec::new(),
             dups: Vec::new(),
             passive: Vec::new(),
-            rigged: faces
-                .iter()
-                .any(|f| !f.positions.is_empty() && f.weights.len() == f.positions.len() && f.joints.len() == f.positions.len()),
             shaded: options.normal_weight.is_finite()
                 && options.normal_weight > 0.0
                 && faces
                     .iter()
                     .any(|f| !f.positions.is_empty() && f.normals.len() == f.positions.len()),
-            pass: 1,
             max_err: 0.0,
-            cands: Vec::new(),
             sorted: Vec::new(),
             ring: Vec::new(),
             best: Vec::new(),
@@ -853,7 +863,17 @@ impl<'a> Work<'a> {
         }
         w.islands();
         w.quadrics();
-        if w.rigged {
+        // Allocate the pass state only after the last weld, and after
+        // normal smoothing has released its temporary edges and vertices.
+        let np = w.pos.len();
+        w.pmap = (0..np as u32).collect();
+        w.touched = vec![false; np];
+        w.fails = vec![0; np];
+        w.best = vec![NO_CAND; np];
+        w.stale = vec![true; np];
+        w.stuck = vec![false; np];
+        w.marks = vec![0; np];
+        if needs_skin_cost(faces, options.skin_weight) {
             w.p_skin = (0..w.pos.len() as u32).map(|p| w.skin_of(p)).collect();
         }
         Some(w)
@@ -942,12 +962,6 @@ impl<'a> Work<'a> {
 
     fn reset_positions(&mut self) {
         let np = self.pos.len();
-        self.pmap = (0..np as u32).collect();
-        self.touched = vec![false; np];
-        self.fails = vec![0; np];
-        self.best = vec![NO_CAND; np];
-        self.stale = vec![true; np];
-        self.stuck = vec![false; np];
         self.p_open = vec![0; np];
         self.adj_start = vec![0; np];
         self.adj_count = vec![0; np];
@@ -978,7 +992,6 @@ impl<'a> Work<'a> {
             offset += self.adj_count[p as usize];
             self.adj_count[p as usize] = 0;
         }
-        self.adj.clear();
         self.adj.resize(offset as usize, 0);
         for (t, tp) in self.tri_p.iter().enumerate() {
             for (k, &p) in tp.iter().enumerate() {
@@ -1049,30 +1062,30 @@ impl<'a> Work<'a> {
         for &u in &border {
             let p = self.pos[u as usize].p;
             let (a, b) = (p.map(|v| coord(v - reach)), p.map(|v| coord(v + reach)));
-            let mut seen = [[NONE; 3]; 8];
-            let mut cells = 0;
-            for corner in 0..8usize {
-                let c: [u32; 3] = std::array::from_fn(|k| if corner >> k & 1 == 0 { a[k] } else { b[k] });
-                if seen[..cells].contains(&c) {
-                    continue;
-                }
-                seen[cells] = c;
-                cells += 1;
-                let mut i = head[slot(c)];
-                let mut steps = 0;
-                while i != NONE && steps < WELD_WALK {
-                    steps += 1;
-                    let o = border[i as usize];
-                    if o > u {
-                        let q = self.pos[o as usize].p;
-                        let d = (0..3).map(|k| (p[k] - q[k]).abs()).fold(0f32, f32::max);
-                        let (tu, to) = (tol[u as usize], tol[o as usize]);
-                        let same = d <= tu.0.min(to.0);
-                        if same || (d <= tu.1.max(to.1) && mask[u as usize] & mask[o as usize] == 0) {
-                            pairs.push((d, u, o, same));
+            // Only distinct corners, still x first: equal-distance
+            // welds must see the same pairs in the same order.
+            let ends = |i: usize| [a[i], b[i]].into_iter().take(1 + usize::from(a[i] != b[i]));
+            for z in ends(2) {
+                for y in ends(1) {
+                    for x in ends(0) {
+                        let c = [x, y, z];
+                        let mut i = head[slot(c)];
+                        let mut steps = 0;
+                        while i != NONE && steps < WELD_WALK {
+                            steps += 1;
+                            let o = border[i as usize];
+                            if o > u {
+                                let q = self.pos[o as usize].p;
+                                let d = (0..3).map(|k| (p[k] - q[k]).abs()).fold(0f32, f32::max);
+                                let (tu, to) = (tol[u as usize], tol[o as usize]);
+                                let same = d <= tu.0.min(to.0);
+                                if same || (d <= tu.1.max(to.1) && mask[u as usize] & mask[o as usize] == 0) {
+                                    pairs.push((d, u, o, same));
+                                }
+                            }
+                            i = next[i as usize];
                         }
                     }
-                    i = next[i as usize];
                 }
             }
         }
@@ -1128,6 +1141,11 @@ impl<'a> Work<'a> {
     /// texture coordinates (taken from the middle of the face's range, to
     /// keep the sums of the quadrics small).
     fn islands(&mut self) {
+        // A position usually owns one island. Reserve room for seams,
+        // never more than there are vertices.
+        let capacity = self.pos.len().next_power_of_two().min(self.vp.len());
+        self.a_head.reserve_exact(capacity);
+        self.isl.reserve_exact(capacity);
         let mut count = vec![0u8; self.pos.len()];
         self.heavy = vec![false; self.pos.len()];
         for (f, face) in self.faces.iter().enumerate() {
@@ -1178,8 +1196,6 @@ impl<'a> Work<'a> {
                 self.va[x] = a;
             }
         }
-        self.a_live = vec![0; self.a_head.len()];
-        self.quad = vec![Quadric::default(); self.a_head.len()];
     }
 
     /// The normal of each vertex averaged over the surface around it, about
@@ -1203,14 +1219,34 @@ impl<'a> Work<'a> {
     /// A normal that is not a direction (not a number, without a length or
     /// of a length no float holds) counts for nothing in the others.
     fn smoothed_normals(&self, radius: f32) -> Vec<V3> {
+        // At the finest level it is common for every edge to be wider
+        // than the filter. Otherwise the number of short edges gives
+        // the space to reserve for links, one per triangle and edge.
+        let r2 = radius * radius;
+        let short = |tri: &[u32; 3]| {
+            let p = tri.map(|i| self.pos[i as usize].p);
+            (0..3)
+                .filter(|&k| {
+                    let d = sub(p[NEXT[k]], p[k]);
+                    dot(d, d) < r2
+                })
+                .count()
+        };
+        let short_edges = self.tri_p.iter().map(short).sum::<usize>()
+            + self.passive.iter().map(|t| short(&t.map(|x| self.vp[x as usize]))).sum::<usize>();
+        if short_edges == 0 {
+            return Vec::new();
+        }
         let nv = self.vp.len();
-        let mut raw = vec![[0f32; 3]; nv];
+        let mut cells = vec![Mix::default(); nv];
         for (f, face) in self.faces.iter().enumerate() {
             if face.normals.len() == face.positions.len() {
                 for (i, n) in face.normals.iter().enumerate() {
                     let len = dot(*n, *n).sqrt();
                     if len.is_finite() && len > 0.0 {
-                        raw[self.base[f] as usize + i] = n.map(|v| v / len);
+                        let c = &mut cells[self.base[f] as usize + i];
+                        c.raw = n.map(|v| v / len);
+                        c.current = c.raw;
                     }
                 }
             }
@@ -1227,7 +1263,10 @@ impl<'a> Work<'a> {
                     if here.len() == SEAM_WALK {
                         break 'point;
                     }
-                    if let Some(&z) = here.iter().find(|&&z| dot(raw[z as usize], raw[y as usize]) > SAME_NORMAL) {
+                    if let Some(&z) = here
+                        .iter()
+                        .find(|&&z| dot(cells[z as usize].raw, cells[y as usize].raw) > SAME_NORMAL)
+                    {
                         rep[y as usize] = rep[z as usize];
                     }
                     here.push(y);
@@ -1247,9 +1286,8 @@ impl<'a> Work<'a> {
         };
         // the edges that mix two vertices and their share (once per triangle
         // that holds them), the area around each vertex, the mean edge
-        let r2 = radius * radius;
-        let mut links: Vec<(u32, u32, f32)> = Vec::new();
-        let mut area = vec![0f32; nv];
+        let mut links = Vec::with_capacity(short_edges);
+
         let (mut total, mut edges) = (0f64, 0usize);
         for i in 0..count {
             let tv = triangle(i);
@@ -1270,7 +1308,7 @@ impl<'a> Work<'a> {
             let a = dot(n, n).sqrt();
             if a.is_finite() {
                 for x in tv {
-                    area[rep[x as usize] as usize] += a;
+                    cells[rep[x as usize] as usize].area += a;
                 }
             }
         }
@@ -1280,11 +1318,15 @@ impl<'a> Work<'a> {
         let mean = (total / edges.max(1) as f64) as f32;
         let passes = ((0.4 * r2 / (mean * mean)).ceil() as usize).clamp(1, MAX_SMOOTH);
 
-        let smooth = averaged_normals(&raw, &area, &links, &rep, passes);
+        #[cfg(test)]
+        let plain = {
+            let (raw, area): (Vec<_>, Vec<_>) = cells.iter().map(|c| (c.raw, c.area)).unzip();
+            averaged_normals_plain(&raw, &area, &links, &rep, passes)
+        };
+        let smooth = averaged_normals(cells, links, &rep, passes);
         #[cfg(test)]
         {
             held(2);
-            let plain = averaged_normals_plain(&raw, &area, &links, &rep, passes);
             assert!(
                 smooth.len() == plain.len() && smooth.iter().zip(&plain).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)),
                 "the averaged normals differ from those of the plain passes"
@@ -1303,13 +1345,18 @@ impl<'a> Work<'a> {
     }
 
     fn quadrics(&mut self) {
+        // The large per-vertex and per-island arrays are not needed
+        // until the smoothing pass is over.
         if self.shaded {
-            self.shade = vec![Shading::default(); self.vp.len()];
             let detail = self.options.normal_detail;
             if detail.is_finite() && detail > 0.0 {
                 self.smooth = self.smoothed_normals(detail * 0.5);
             }
+            self.shade = vec![Shading::default(); self.vp.len()];
         }
+        self.v_live = vec![false; self.vp.len()];
+        self.a_live = vec![false; self.isl.len()];
+        self.quad = vec![Quadric::default(); self.isl.len()];
         for i in 0..self.tri_v.len() + self.passive.len() {
             let tv = if i < self.tri_v.len() {
                 self.tri_v[i]
@@ -1317,7 +1364,7 @@ impl<'a> Work<'a> {
                 self.passive[i - self.tri_v.len()]
             };
             for x in tv {
-                self.v_live[x as usize] = self.pass;
+                self.v_live[x as usize] = true;
             }
             let islands = tv.map(|x| self.va[x as usize]);
             let [p0, p1, p2] = tv.map(|x| self.pos[self.vp[x as usize] as usize].p);
@@ -1326,7 +1373,7 @@ impl<'a> Work<'a> {
             let len = dot(n, n).sqrt();
             if len <= 0.0 || !len.is_finite() {
                 for a in islands {
-                    self.a_live[a as usize] = self.pass;
+                    self.a_live[a as usize] = true;
                 }
                 continue;
             }
@@ -1366,7 +1413,7 @@ impl<'a> Work<'a> {
             }
             for a in islands {
                 self.quad[a as usize].add(&q);
-                self.a_live[a as usize] = self.pass;
+                self.a_live[a as usize] = true;
             }
             // How the normal varies over the triangle, for each of its
             // vertices: a turn of the normals counts as a length of the
@@ -1435,7 +1482,7 @@ impl<'a> Work<'a> {
         let mut count = 0;
         let mut a = self.pos[u as usize].island;
         while a != NONE {
-            if self.a_live[a as usize] == self.pass {
+            if self.a_live[a as usize] {
                 if count == MAX_ISLANDS {
                     return None;
                 }
@@ -1464,7 +1511,9 @@ impl<'a> Work<'a> {
                 let other = self.isl[b as usize];
                 if other.face == face {
                     let mut e = q.with_uv(geo, lin, other.uv);
-                    if self.shaded {
+                    // The shading term is non-negative. A tie keeps the
+                    // first island, also when choosing a destination.
+                    if self.shaded && (to == NONE || e < best) {
                         e += self.shading(a, b, target.p);
                     }
                     if e < best || to == NONE {
@@ -1490,14 +1539,67 @@ impl<'a> Work<'a> {
     /// [`Self::heir`] over the vertices a triangle draws.
     #[inline]
     fn shading(&self, a: u32, b: u32, p: V3) -> f32 {
+        let x = self.a_head[a as usize];
+        if self.v_next[x as usize] != NONE && self.v_next[self.a_head[b as usize] as usize] != NONE {
+            let error = self.shading_many(x, b, p);
+            #[cfg(test)]
+            assert_eq!(error.to_bits(), self.shading_walk(x, b, p).to_bits(), "split normals");
+            error
+        } else {
+            self.shading_walk(x, b, p)
+        }
+    }
+
+    #[inline]
+    fn shading_walk(&self, mut x: u32, b: u32, p: V3) -> f32 {
         let mut total = 0.0;
-        let mut x = self.a_head[a as usize];
         for _ in 0..MAX_NORMALS {
             if x == NONE {
                 break;
             }
-            if self.v_live[x as usize] == self.pass && self.shade[x as usize].w > 0.0 {
+            if self.v_live[x as usize] && self.shade[x as usize].w > 0.0 {
                 total += self.heir(x, b, p).0;
+            }
+            x = self.v_next[x as usize];
+        }
+        total
+    }
+
+    fn shading_many(&self, mut x: u32, b: u32, p: V3) -> f32 {
+        // A flat-shaded patch has many normals on both ends of an edge.
+        // Each live source sees the same target normals, in the same order.
+        let mut targets = [([0f32; 3], 0f32); MAX_NORMALS];
+        let f = usize::from(self.isl[b as usize].face);
+        let mut y = self.a_head[b as usize];
+        let mut count = 0;
+        for _ in 0..MAX_NORMALS {
+            if y == NONE {
+                break;
+            }
+            if let Some(s) = self.normal_of(f, y) {
+                targets[count] = (s, dot(s, s));
+                count += 1;
+            }
+            y = self.v_next[y as usize];
+        }
+        let mut total = 0.0;
+        for _ in 0..MAX_NORMALS {
+            if x == NONE {
+                break;
+            }
+            let q = &self.shade[x as usize];
+            if self.v_live[x as usize] && q.w > 0.0 {
+                let (geo, lin) = q.at(p);
+                let mut best = f32::INFINITY;
+                for &(normal, len2) in &targets[..count] {
+                    let e = q.w * len2 - 2.0 * dot(normal, lin);
+                    if e < best {
+                        best = e;
+                    }
+                }
+                if best.is_finite() {
+                    total += (geo + best).max(0.0);
+                }
             }
             x = self.v_next[x as usize];
         }
@@ -1554,10 +1656,12 @@ impl<'a> Work<'a> {
         };
         let mut shared = 0.0;
         for i in 0..4 {
-            for j in 0..4 {
-                if ja[i] == jb[j] && wa[i] > 0.0 && wb[j] > 0.0 {
-                    shared += wa[i].min(wb[j]);
-                    break;
+            if wa[i] > 0.0 {
+                for j in 0..4 {
+                    if ja[i] == jb[j] && wb[j] > 0.0 {
+                        shared += wa[i].min(wb[j]);
+                        break;
+                    }
                 }
             }
         }
@@ -1577,7 +1681,8 @@ impl<'a> Work<'a> {
         (face.weights.len() == face.positions.len() && face.joints.len() == face.positions.len()).then(|| (face.joints[i], face.weights[i]))
     }
 
-    /// The collapse each position would rather do, with its cost.
+    /// Measure and sort the collapses. False if every error is over
+    /// `limit`: this pass cannot change the mesh.
     ///
     /// A position's collapse depends on its own fan, its islands and their
     /// quadrics, the shading of its vertices and its failures: what changes
@@ -1585,24 +1690,26 @@ impl<'a> Work<'a> {
     /// collapse refused (`mark_stale`). The others keep the collapse
     /// measured before, the same to the bit; later passes, which touch a
     /// few positions, cost those few.
-    fn evaluate(&mut self) {
-        let mut cands = std::mem::take(&mut self.cands);
+    fn evaluate(&mut self, limit: f32) -> bool {
+        // Stable counting sort by exponent and leading bits of the cost.
+        // Count as we measure. The cached result is already available in
+        // live order for the scatter, so no second list needs to be built.
+        const BUCKETS: usize = 1 << 12;
+        let bucket = |c: &Cand| (c.key.max(0.0).to_bits() >> 19) as usize;
+        let mut count = [0u32; BUCKETS + 1];
         let mut best_of = std::mem::take(&mut self.best);
         let mut stale = std::mem::take(&mut self.stale);
         let mut ring = std::mem::take(&mut self.ring);
-        cands.clear();
-        for i in 0..self.live.len() {
-            let u = self.live[i];
-            let cached = best_of[u as usize];
-            if stale[u as usize] {
+        let mut eligible = false;
+        for &u in &self.live {
+            let c = if stale[u as usize] {
                 let fresh = self.measure(u, &mut ring);
                 best_of[u as usize] = fresh;
                 stale[u as usize] = false;
                 self.stuck[u as usize] = false;
-                if fresh.n != NONE {
-                    cands.push(fresh);
-                }
+                fresh
             } else {
+                let cached = best_of[u as usize];
                 #[cfg(test)]
                 {
                     let fresh = self.measure(u, &mut ring);
@@ -1611,101 +1718,169 @@ impl<'a> Work<'a> {
                         "position {u}: kept collapse differs from a new measure"
                     );
                 }
-                if cached.n != NONE {
-                    cands.push(cached);
-                }
+                cached
+            };
+            if c.n != NONE {
+                // Even a candidate over the limit counts towards the cost
+                // at the rank used by reduce. Only skip the entire sort.
+                eligible |= c.err <= limit;
+                count[bucket(&c) + 1] += 1;
             }
         }
-        self.cands = cands;
+
         self.best = best_of;
         self.stale = stale;
         self.ring = ring;
-    }
-
-    /// The collapse position `u` would rather do (`NO_CAND` for none).
-    fn measure(&self, u: u32, ring: &mut Vec<(u32, u8)>) -> Cand {
-        let skin = if self.rigged { self.options.skin_weight } else { 0.0 };
-        let mut islands = [NONE; MAX_ISLANDS];
-        {
-            let fails = self.fails[u as usize];
-            if fails > MAX_FAILS || self.adj_count[u as usize] > MAX_FAN || self.heavy[u as usize] {
-                return NO_CAND;
-            }
-            let Some(count) = self.live_islands(u, &mut islands) else {
-                return NO_CAND;
-            };
-            let pu = self.pos[u as usize].p;
-            let mut best = [(f32::INFINITY, 0f32, NONE); MAX_FAILS as usize + 1];
-            let keep = usize::from(fails) + 1;
-            let mut consider = |n: u32| {
-                let Some(err) = self.cost(&islands[..count], n, None) else { return };
-                let d = sub(pu, self.pos[n as usize].p);
-                let len2 = dot(d, d);
-                let mut key = err + TIE * len2;
-                if skin > 0.0 {
-                    let s = self.skin_distance(u, n);
-                    key += skin * s * s * len2;
-                }
-                if !key.is_finite() || !err.is_finite() {
-                    return;
-                }
-                let mut entry = (key, err, n);
-                for slot in &mut best[..keep] {
-                    if entry.0 < slot.0 {
-                        std::mem::swap(slot, &mut entry);
-                    }
-                }
-            };
-            if self.p_open[u as usize] == 0 {
-                // a closed fan names each neighbour once as the next corner
-                for &c in self.corners(u) {
-                    consider(self.tri_p[(c >> 2) as usize][NEXT[(c & 3) as usize]]);
-                }
-            } else {
-                // A position on an open edge only moves along it.
-                self.ring_of(u, ring);
-                for &(n, bits) in ring.iter() {
-                    if bits != 3 {
-                        consider(n);
-                    }
-                }
-            }
-            // after a refusal, the next best target
-            let (key, err, n) = best[keep - 1];
-            if n == NONE {
-                return NO_CAND;
-            }
-            Cand { key, err, u, n }
-        }
-    }
-
-    /// Candidates by rising cost: a counting sort on the exponent and the
-    /// first bits of the cost, which is as fine as the order needs to be.
-    fn sort_candidates(&mut self) {
-        const BUCKETS: usize = 1 << 12;
-        let bucket = |c: &Cand| (c.key.max(0.0).to_bits() >> 19) as usize;
-        let mut count = [0u32; BUCKETS + 1];
-        for c in &self.cands {
-            count[bucket(c) + 1] += 1;
+        if !eligible {
+            return false;
         }
         for i in 0..BUCKETS {
             count[i + 1] += count[i];
         }
-        self.sorted.clear();
-        self.sorted.resize(
-            self.cands.len(),
-            Cand {
-                key: 0.0,
-                err: 0.0,
-                u: 0,
-                n: 0,
-            },
-        );
-        for c in &self.cands {
-            let slot = &mut count[bucket(c)];
-            self.sorted[*slot as usize] = *c;
-            *slot += 1;
+        self.sorted.resize(count[BUCKETS] as usize, NO_CAND);
+        for &u in &self.live {
+            let c = self.best[u as usize];
+            if c.n != NONE {
+                let slot = &mut count[bucket(&c)];
+                self.sorted[*slot as usize] = c;
+                *slot += 1;
+            }
         }
+        true
+    }
+
+    /// Four edges from one lit vertex on a single island. Grouping
+    /// adjacent candidates lets the compiler vectorize the two quadratic
+    /// forms without changing the order of sums, comparisons or ties.
+    /// A seam or a split normal sends the group through `cost` instead.
+    #[inline]
+    fn single_costs(&self, pu: V3, ids: [u32; 4], (face, q, shade): (u16, &Quadric, &Shading)) -> Option<[(f32, f32); 4]> {
+        let targets = ids.map(|n| self.pos[n as usize]);
+        let islands = targets.map(|p| self.isl[p.island as usize]);
+        if islands.iter().any(|a| a.next != NONE || a.face != face) {
+            return None;
+        }
+        let vertices = targets.map(|p| self.a_head[p.island as usize]);
+        if vertices.iter().any(|&v| self.v_next[v as usize] != NONE) {
+            return None;
+        }
+        let f = usize::from(face);
+        let start = self.base[f];
+        let normals = self
+            .smooth
+            .get(start as usize..self.base[f + 1] as usize)
+            .unwrap_or(&self.faces[f].normals);
+        if normals.len() != self.faces[f].positions.len() {
+            return None;
+        }
+        let normals = vertices.map(|v| normals[(v - start) as usize]);
+        Some(std::array::from_fn(|i| {
+            let p = targets[i].p;
+            let (geo, lin) = q.at(p);
+            let mut e = q.with_uv(geo, lin, islands[i].uv);
+            let (geo, lin) = shade.at(p);
+            let normal = normals[i];
+            let best = shade.w * dot(normal, normal) - 2.0 * dot(normal, lin);
+            if best.is_finite() {
+                e += (geo + best).max(0.0);
+            }
+            let err = if q.w > 0.0 { e.max(0.0) / q.w } else { 0.0 };
+            let d = sub(pu, p);
+            (err, dot(d, d))
+        }))
+    }
+
+    /// The collapse position `u` would rather do (`NO_CAND` for none).
+    fn measure(&self, u: u32, ring: &mut Vec<(u32, u8)>) -> Cand {
+        let fails = self.fails[u as usize];
+        if fails > MAX_FAILS || self.adj_count[u as usize] > MAX_FAN || self.heavy[u as usize] {
+            return NO_CAND;
+        }
+        let mut islands = [NONE; MAX_ISLANDS];
+        let Some(count) = self.live_islands(u, &mut islands) else {
+            return NO_CAND;
+        };
+        let pu = self.pos[u as usize].p;
+        let skin = if self.p_skin.is_empty() { 0.0 } else { self.options.skin_weight };
+        let mut best = [(f32::INFINITY, 0f32, NONE); MAX_FAILS as usize + 1];
+        let keep = usize::from(fails) + 1;
+        let mut offer = |n: u32, err: f32, len2: f32| {
+            let mut key = err + TIE * len2;
+            if skin > 0.0 {
+                // A skin difference can only increase the cost.
+                if key >= best[keep - 1].0 {
+                    return;
+                }
+                let s = self.skin_distance(u, n);
+                key += skin * s * s * len2;
+            }
+            if !key.is_finite() || !err.is_finite() {
+                return;
+            }
+            let mut entry = (key, err, n);
+            for slot in &mut best[..keep] {
+                if entry.0 < slot.0 {
+                    std::mem::swap(slot, &mut entry);
+                }
+            }
+        };
+        let cost = |n: u32| {
+            let err = self.cost(&islands[..count], n, None)?;
+            let d = sub(pu, self.pos[n as usize].p);
+            Some((err, dot(d, d)))
+        };
+        if self.p_open[u as usize] == 0 {
+            // A closed fan names each neighbour once as the next corner.
+            let single = if count == 1 && self.shaded {
+                let a = islands[0] as usize;
+                let x = self.a_head[a] as usize;
+                (self.v_next[x] == NONE && self.v_live[x] && self.shade[x].w > 0.0)
+                    .then(|| (self.isl[a].face, &self.quad[a], &self.shade[x]))
+            } else {
+                None
+            };
+            for chunk in self.corners(u).chunks(4) {
+                // Repeat the first corner to fill a short final group.
+                // Only real neighbours are offered, in their original order.
+                let ids = std::array::from_fn(|i| {
+                    let &c = chunk.get(i).unwrap_or(&chunk[0]);
+                    self.tri_p[(c >> 2) as usize][NEXT[(c & 3) as usize]]
+                });
+                if let Some(costs) = single.and_then(|source| self.single_costs(pu, ids, source)) {
+                    for i in 0..chunk.len() {
+                        let (err, len2) = costs[i];
+                        #[cfg(test)]
+                        {
+                            let (e, d) = cost(ids[i]).expect("single island");
+                            assert_eq!((err.to_bits(), len2.to_bits()), (e.to_bits(), d.to_bits()));
+                        }
+                        offer(ids[i], err, len2);
+                    }
+                } else {
+                    for &n in &ids[..chunk.len()] {
+                        if let Some((err, len2)) = cost(n) {
+                            offer(n, err, len2);
+                        }
+                    }
+                }
+            }
+        } else {
+            // A position on an open edge only moves along it.
+            self.ring_of(u, ring);
+            for &(n, bits) in ring.iter() {
+                if bits != 3
+                    && let Some((err, len2)) = cost(n)
+                {
+                    offer(n, err, len2);
+                }
+            }
+        }
+        // After a refusal, the next best target.
+        let (key, err, n) = best[keep - 1];
+        if n == NONE {
+            return NO_CAND;
+        }
+        Cand { key, err, u, n }
     }
 
     /// Asks for the memory the collapses a few candidates past `sorted[i]`
@@ -1796,10 +1971,18 @@ impl<'a> Work<'a> {
         let (mut removed, mut dups) = (0u32, 0u32);
         let mut thirds = [NONE; 2];
         let mut flipped = false;
-        // the neighbours of `u` besides `n`
-        let mut ring = [NONE; RING];
+        // Count each neighbour once, even across a non-manifold edge.
+        if self.marker == u16::MAX {
+            self.marks.fill(0);
+            self.marker = 0;
+        }
+        self.marker += 1;
         let mut ring_len = 0;
-        for &c in self.corners(u) {
+        let corners = |p: u32| {
+            let start = self.adj_start[p as usize] as usize;
+            &self.adj[start..start + self.adj_count[p as usize] as usize]
+        };
+        for &c in corners(u) {
             let (t, k) = ((c >> 2) as usize, (c & 3) as usize);
             let tp = self.tri_p[t];
             let (a, b) = (self.pmap[tp[NEXT[k]] as usize], self.pmap[tp[PREV[k]] as usize]);
@@ -1807,12 +1990,12 @@ impl<'a> Work<'a> {
                 continue;
             }
             for m in [a, b] {
-                if m != n && !ring[..ring_len].contains(&m) {
+                if m != n && self.marks[m as usize] != self.marker {
                     if ring_len == RING {
                         self.stuck[u as usize] = true;
                         return None;
                     }
-                    ring[ring_len] = m;
+                    self.marks[m as usize] = self.marker;
                     ring_len += 1;
                 }
             }
@@ -1840,8 +2023,10 @@ impl<'a> Work<'a> {
         }
         // The two positions may share no neighbour besides the corners of
         // the triangles that go: the surface would fold onto itself.
-        let mut common = 0u64;
-        for &c in self.corners(n) {
+        // Clear the mark on the first match, so that a second triangle
+        // cannot count the same shared neighbour twice.
+        let mut common = 0;
+        for &c in corners(n) {
             let tp = self.tri_p[(c >> 2) as usize];
             let k = (c & 3) as usize;
             let (a, b) = (self.pmap[tp[NEXT[k]] as usize], self.pmap[tp[PREV[k]] as usize]);
@@ -1849,33 +2034,55 @@ impl<'a> Work<'a> {
                 continue;
             }
             for m in [a, b] {
-                if let Some(i) = ring[..ring_len].iter().position(|&r| r == m) {
-                    common |= 1 << i;
+                if self.marks[m as usize] == self.marker {
+                    common += 1;
+                    self.marks[m as usize] = 0;
                 }
             }
         }
         let expected = if removed == 2 && thirds[0] != thirds[1] { 2 } else { 1 };
-        if common.count_ones() != expected {
+        if common != expected {
             self.fails[u as usize] += 1;
             self.stale[u as usize] = true;
             return None;
         }
 
-        // Pair the islands, as `cost` did, and hand over their quadrics and vertices.
+        // Pair the islands as `cost` did and hand over their quadrics.
         let (mut from, mut to) = ([NONE; MAX_ISLANDS], [NONE; MAX_ISLANDS]);
         let count = self.live_islands(u, &mut from)?;
-        self.cost(&from[..count], n, Some(&mut to))?;
+        // A single target island leaves no choice within its face.
+        let first = self.pos[n as usize].island;
+        let target = self.isl[first as usize];
+        if target.next == NONE {
+            if from[..count].iter().any(|&a| self.isl[a as usize].face != target.face) {
+                return None;
+            }
+            to[..count].fill(first);
+            #[cfg(test)]
+            {
+                let mut picked = [NONE; MAX_ISLANDS];
+                assert!(self.cost(&from[..count], n, Some(&mut picked)).is_some());
+                assert_eq!(to, picked);
+            }
+        } else {
+            self.cost(&from[..count], n, Some(&mut to))?;
+        }
         for i in 0..count {
             let q = self.quad[from[i] as usize];
             self.quad[to[i] as usize].add(&q);
-            self.a_live[to[i] as usize] = self.pass;
+            self.a_live[to[i] as usize] = true;
             let face = usize::from(self.isl[from[i] as usize].face);
             let mut x = self.a_head[from[i] as usize];
             while x != NONE {
-                self.vmap[x as usize] = if self.shaded && self.v_live[x as usize] == self.pass && self.shade[x as usize].w > 0.0 {
+                self.vmap[x as usize] = if self.shaded && self.v_live[x as usize] && self.shade[x as usize].w > 0.0 {
                     // as `cost` counted it, and the vertex it becomes
                     // answers for its triangles from now on
-                    let y = self.heir(x, to[i], pn).1;
+                    let head = self.a_head[to[i] as usize];
+                    let y = if self.v_next[head as usize] == NONE {
+                        head
+                    } else {
+                        self.heir(x, to[i], pn).1
+                    };
                     let q = self.shade[x as usize];
                     self.shade[y as usize].add(&q);
                     y
@@ -1932,7 +2139,9 @@ impl<'a> Work<'a> {
 
     /// Drop the triangles that collapsed and renew what is derived from them.
     fn compact(&mut self) {
-        self.pass += 1;
+        // Only triangles that survive this pass keep their vertices live.
+        self.v_live.fill(false);
+        self.a_live.fill(false);
         let mut kept = 0;
         for t in 0..self.tri_v.len() {
             let p = self.tri_p[t].map(|p| self.pmap[p as usize]);
@@ -1942,8 +2151,8 @@ impl<'a> Work<'a> {
             let v = self.tri_v[t].map(|x| self.vmap[x as usize]);
             // the islands and the vertices still drawn
             for x in v {
-                self.a_live[self.va[x as usize] as usize] = self.pass;
-                self.v_live[x as usize] = self.pass;
+                self.a_live[self.va[x as usize] as usize] = true;
+                self.v_live[x as usize] = true;
             }
             self.tri_v[kept] = v;
             self.tri_p[kept] = p;
@@ -1968,8 +2177,8 @@ impl<'a> Work<'a> {
                 continue;
             }
             for x in v {
-                self.a_live[self.va[x as usize] as usize] = self.pass;
-                self.v_live[x as usize] = self.pass;
+                self.a_live[self.va[x as usize] as usize] = true;
+                self.v_live[x as usize] = true;
             }
             self.passive[kept] = v;
             kept += 1;
@@ -1993,8 +2202,9 @@ impl<'a> Work<'a> {
                 break;
             }
             let budget = (count - target.max_triangles) as u32;
-            self.evaluate();
-            self.sort_candidates();
+            if !self.evaluate(limit) {
+                break;
+            }
             let sorted = std::mem::take(&mut self.sorted);
             // The level needs about `budget / 2` more collapses, so the
             // costs past the one of that rank belong to no level this fine:
@@ -2059,6 +2269,14 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Gather a single final level. The two large arrays of quadrics can
+    /// give their memory back before the output faces are allocated.
+    fn finish(mut self) -> LodLevel {
+        self.quad = Vec::new();
+        self.shade = Vec::new();
+        self.snapshot()
+    }
+
     fn snapshot(&self) -> LodLevel {
         let mut level = LodLevel {
             faces: Vec::with_capacity(self.faces.len()),
@@ -2066,20 +2284,27 @@ impl<'a> Work<'a> {
             triangles: self.triangles(),
             error: self.max_err.sqrt(),
         };
-        let mut per_face: Vec<Vec<u32>> = vec![Vec::new(); self.faces.len()];
-        for tv in self.tri_v.iter().chain(&self.passive) {
-            per_face[self.face_of(tv[0])].extend_from_slice(tv);
-        }
+        // Both streams stay in face order: compaction is stable and a
+        // collapse maps a vertex only to one in its own material. Consume
+        // the two runs directly, including empty slots and the back sides.
+        let (mut front, mut back) = (self.tri_v.as_slice(), self.passive.as_slice());
         for (f, source) in self.faces.iter().enumerate() {
             let base = self.base[f];
             let mut face = MeshFace {
                 normalized_scale: source.normalized_scale,
                 ..MeshFace::default()
             };
+            let end = self.base[f + 1];
+            let take = |tri: &[u32; 3]| tri[0] < end;
+            let (active, rest) = front.split_at(front.partition_point(take));
+            front = rest;
+            let (passive, rest) = back.split_at(back.partition_point(take));
+            back = rest;
+            let indices = 3 * (active.len() + passive.len());
             let mut remap = vec![NONE; source.positions.len()];
-            let mut order: Vec<u32> = Vec::new();
-            face.indices.reserve(per_face[f].len());
-            for &x in &per_face[f] {
+            let mut order = Vec::with_capacity(indices.min(source.positions.len()));
+            face.indices.reserve_exact(indices);
+            for &x in active.as_flattened().iter().chain(passive.as_flattened()) {
                 let i = (x - base) as usize;
                 if remap[i] == NONE {
                     remap[i] = order.len() as u32;
@@ -2540,6 +2765,41 @@ mod tests {
     }
 
     #[test]
+    fn a_rigid_attachment_keeps_its_skin_without_a_table_of_weights() {
+        let mut rigid = sphere([0.0; 3], 1.0, 24, 12);
+        rigid.joints = vec![[17, 0, 0, 0]; rigid.positions.len()];
+        rigid.weights = vec![[1.0, 0.0, 0.0, 0.0]; rigid.positions.len()];
+        let mut faces = [MeshFace::default(), sphere([3.0; 3], 0.5, 12, 6), rigid];
+        let options = LodOptions::default();
+        let target = count_only(150);
+        let mut fast = Work::build(&faces, &options).unwrap();
+        assert!(fast.p_skin.is_empty());
+        fast.reduce(&target);
+        let level = fast.finish();
+        let mut plain = Work::build(&faces, &options).unwrap();
+        plain.p_skin = (0..plain.pos.len() as u32).map(|p| plain.skin_of(p)).collect();
+        plain.reduce(&target);
+        let reference = plain.finish();
+        assert_eq!(level.source_vertices, reference.source_vertices);
+        assert_eq!(level.faces, reference.faces);
+        assert_eq!(level.error.to_bits(), reference.error.to_bits());
+        assert!(!level.faces[2].weights.is_empty());
+
+        // One different joint or one partial weight is enough to need
+        // the general path, even if it is the very last vertex.
+        let weight = options.skin_weight;
+        assert!(needs_skin_cost(&faces, f32::INFINITY));
+        faces[2].joints.last_mut().unwrap()[0] = 18;
+        assert!(needs_skin_cost(&faces, weight));
+        assert!(!needs_skin_cost(&faces, 0.0));
+        faces[2].joints.last_mut().unwrap()[0] = 17;
+        faces[2].weights.last_mut().unwrap()[0] = 1.0 - f32::EPSILON;
+        assert!(needs_skin_cost(&faces, weight));
+        faces[2].weights.pop();
+        assert!(!needs_skin_cost(&faces, weight));
+    }
+
+    #[test]
     fn every_vertex_comes_from_the_source() {
         let mut source = sphere([0.0; 3], 1.0, 32, 16);
         let count = source.positions.len();
@@ -2571,6 +2831,39 @@ mod tests {
         for (i, &number) in level.source_vertices[0].iter().enumerate() {
             assert!(known.contains(&vertex(face, i)), "vertex {i} is not one of the source");
             assert_eq!(vertex(face, i), vertex(&source[0], number as usize));
+        }
+    }
+
+    #[test]
+    fn a_wrapped_neighbour_mark_keeps_the_same_faces_and_back_sides() {
+        let front = plane(16);
+        let mut back = front.clone();
+        for normal in &mut back.normals {
+            *normal = normal.map(|v| -v);
+        }
+        for triangle in back.indices.as_chunks_mut::<3>().0 {
+            triangle.swap(1, 2);
+        }
+        let source = [front, MeshFace::default(), back, sphere([3.0, 0.0, 0.0], 0.5, 16, 8)];
+        let options = LodOptions::default();
+        let mut plain = Work::build(&source, &options).expect("two-sided sheet and sphere");
+        let mut wrapped = Work::build(&source, &options).expect("same mesh");
+        // The first attempt must discard old marks even if the previous
+        // position was refused halfway through collecting its neighbours.
+        wrapped.marker = u16::MAX;
+        wrapped.marks.fill(1);
+        for target in [count_only(512), count_only(128)] {
+            plain.reduce(&target);
+            wrapped.reduce(&target);
+            let (a, b) = (plain.snapshot(), wrapped.snapshot());
+            assert_ne!(wrapped.marker, u16::MAX);
+            assert_well_formed(&b, &source);
+            assert_eq!(a.faces, b.faces);
+            assert_eq!(a.error.to_bits(), b.error.to_bits());
+            assert_eq!(a.source_vertices, b.source_vertices);
+            assert!(b.faces[1].indices.is_empty());
+            assert!(!b.faces[0].indices.is_empty());
+            assert_eq!(b.faces[0].indices.len(), b.faces[2].indices.len());
         }
     }
 

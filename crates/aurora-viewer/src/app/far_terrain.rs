@@ -12,7 +12,9 @@ impl App {
             _ if self.demo => None,
             crate::settings::GridChoice::SecondLife => Some("agni".to_owned()),
             crate::settings::GridChoice::SecondLifeBeta => Some("aditi".to_owned()),
-            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras()),
+            // a Linden address typed by hand is the same grid as the built-in one
+            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras())
+                .or_else(|| crate::grids::typed_second_life(&self.settings).map(str::to_owned)),
         }
     }
 

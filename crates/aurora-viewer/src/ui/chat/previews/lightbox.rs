@@ -120,6 +120,7 @@ impl Lightbox {
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
+            widgets::closed_by_user(ctx, "link_preview_image");
             return true;
         }
         let size = Vec2::new(640.0, 520.0);

@@ -9,6 +9,7 @@ use crate::settings::Settings;
 use crate::settings::registry::Locks;
 use crate::settings::share::{self, Catalog, Code, LOOKS, Plan, Refused, SHARED_PAGES};
 use crate::theme::Palette;
+use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets;
 use aurora_i18n::tr;
 use egui::{RichText, Vec2};
@@ -66,6 +67,7 @@ struct Import {
     text: String,
     code: Result<Code, Refused>,
     plan: Plan,
+    locks: Locks,
     reset_others: bool,
     /// The settings left unticked, by path.
     unticked: BTreeSet<String>,
@@ -74,8 +76,7 @@ struct Import {
 
 /// The last import, while it can be undone: the values it replaced.
 struct Undo {
-    before: Vec<(String, Value)>,
-    pages: Vec<&'static str>,
+    before: Vec<share::Change>,
 }
 
 #[derive(Default)]
@@ -118,6 +119,7 @@ impl State {
             text: String::new(),
             code: Err(Refused::NotACode),
             plan: Plan::default(),
+            locks: Locks::default(),
             reset_others: false,
             unticked: BTreeSet::new(),
             dirty: false,
@@ -281,7 +283,7 @@ fn export_modal(ctx: &egui::Context, p: &Palette, s: &Settings, st: &mut Options
         );
         ex.dirty |= name.changed();
         ui.add_space(6.0);
-        egui::ScrollArea::vertical()
+        ScrollArea::vertical()
             .id_salt("options_share_text")
             .max_height(150.0)
             .show(ui, |ui| {
@@ -333,7 +335,8 @@ fn import_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
     let Some(im) = &mut st.share.import else {
         return;
     };
-    if im.dirty {
+    if im.dirty || im.locks != locks {
+        im.locks = locks;
         im.code = Code::parse(&im.text);
         im.plan = match &im.code {
             Ok(code) => Plan::new(code, s, &im.rows.catalog, &locks, im.reset_others),
@@ -349,7 +352,7 @@ fn import_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
         title(ui, p, tr!("ui-options-share-import-title"));
         muted(ui, p, tr!("ui-options-share-import-intro"));
         ui.add_space(8.0);
-        egui::ScrollArea::vertical()
+        ScrollArea::vertical()
             .id_salt("options_share_paste")
             .max_height(110.0)
             .show(ui, |ui| {
@@ -393,7 +396,7 @@ fn import_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
         let count = im.plan.changes.iter().filter(|c| !im.unticked.contains(&c.key)).count();
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(count > 0, |ui| {
+            ui.add_enabled_ui(count > 0 && !im.dirty, |ui| {
                 let label = tr!("ui-options-share-apply", count = count);
                 if primary_button_sized(ui, p, &label, Vec2::new(150.0, 26.0)).clicked() {
                     apply = true;
@@ -404,29 +407,29 @@ fn import_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
             }
         });
     });
-    if apply && let Some(im) = st.share.import.take() {
-        let ticked = |c: &share::Change| !im.unticked.contains(&c.key);
-        let mut pages: Vec<&'static str> = im.plan.changes.iter().filter(|c| ticked(c)).map(|c| c.page).collect();
-        pages.dedup();
-        let before = im
-            .plan
-            .changes
-            .iter()
-            .filter(|c| ticked(c))
-            .map(|c| (c.key.clone(), c.from.clone()))
-            .collect();
-        let applied = im.plan.apply_if(s, ticked);
-        for page in pages.iter().filter_map(|key| page_of(key)) {
-            st.after_reset(page, s, r);
+    if apply
+        && !im.dirty
+        && let Ok(code) = &im.code
+    {
+        let fresh = Plan::new(code, s, &im.rows.catalog, &locks, im.reset_others);
+        if fresh != im.plan {
+            im.plan = fresh;
+            ctx.request_repaint();
+            return;
         }
-        let name = im.code.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-        log::info!("settings share: {applied} settings imported on {} pages", pages.len());
+        let ticked = |c: &share::Change| !im.unticked.contains(&c.key) && !locks.locked(&c.key);
+        let before: Vec<_> = im.plan.changes.iter().filter(|c| ticked(c)).cloned().collect();
+        let applied = im.plan.apply_if(s, ticked);
+        let name = code.name.clone();
+        st.share.import = None;
+        refresh_pages(st, r, &before);
+        log::info!("settings share: {applied} settings imported");
         st.share.status = if name.is_empty() {
             tr!("ui-options-share-applied", count = applied)
         } else {
             tr!("ui-options-share-applied-named", count = applied, name = name)
         };
-        st.share.undo = Some(Undo { before, pages });
+        st.share.undo = Some(Undo { before });
     } else if close || modal.should_close() {
         st.share.import = None;
     }
@@ -435,7 +438,7 @@ fn import_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
 /// The changes, page by page: a tick per page (all its settings), then a
 /// tick per setting, old → new.
 fn plan_list(ui: &mut egui::Ui, p: &Palette, im: &mut Import) {
-    egui::ScrollArea::vertical()
+    ScrollArea::vertical()
         .id_salt("options_share_plan")
         .max_height(280.0)
         .show(ui, |ui| {
@@ -486,25 +489,98 @@ fn plan_list(ui: &mut egui::Ui, p: &Palette, im: &mut Import) {
         });
 }
 
+fn refresh_pages(st: &mut OptionsUi, r: &mut OptionsResult, changes: &[share::Change]) {
+    let pages: BTreeSet<_> = changes.iter().map(|c| c.page).collect();
+    for page in pages.into_iter().filter_map(page_of) {
+        st.after_page_change(page, r);
+    }
+}
+
 /// "Undo the last import": the settings it changed back to what they were;
 /// what the user changed since on other settings stays.
 pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
-    let Some(undo) = st.share.undo.take() else {
+    let Some(mut undo) = st.share.undo.take() else {
         return;
     };
     // a restriction that started after the import (RLVa's camera limits)
     // holds its settings: the undo leaves them as they are
     let locks = locks(st);
-    let values: Vec<(&str, Value)> = undo
-        .before
-        .iter()
-        .filter(|(k, _)| !locks.locked(k))
-        .map(|(k, v)| (k.as_str(), v.clone()))
-        .collect();
-    crate::settings::registry::set_many(s, &values);
-    for page in undo.pages.iter().filter_map(|key| page_of(key)) {
-        st.after_reset(page, s, r);
+    let (mut ready, deferred): (Vec<_>, Vec<_>) = undo.before.into_iter().partition(|c| !locks.locked(&c.key));
+    undo.before = deferred;
+    let values: Vec<_> = ready.iter().map(|c| (c.key.as_str(), c.from.clone())).collect();
+    let restored = crate::settings::registry::set_many(s, &values);
+    if restored < ready.len() {
+        let saved = crate::settings::registry::entries(s, &crate::settings::registry::defaults());
+        ready.retain(|c| {
+            let done = saved.iter().any(|e| e.key == c.key && e.value == c.from);
+            if !done {
+                undo.before.push(c.clone());
+            }
+            done
+        });
     }
-    st.share.status = tr!("ui-options-share-undone").to_owned();
-    log::info!("settings share: last import undone");
+    refresh_pages(st, r, &ready);
+    st.share.status = if undo.before.is_empty() {
+        tr!("ui-options-share-undone").to_owned()
+    } else {
+        st.share.undo = Some(undo);
+        if ready.is_empty() {
+            tr!("ui-options-share-undo-deferred").to_owned()
+        } else {
+            tr!("ui-options-share-undo-partial").to_owned()
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_locked_camera_undo_can_be_retried_without_resetting_the_other_settings() {
+        let mut st = OptionsUi::default();
+        let mut s = Settings::default();
+        s.camera.fov = 0.9;
+        s.camera.offset_scale = 1.4;
+        s.draw_distance = 192.0;
+        let mut r = OptionsResult::default();
+        let before = vec![
+            share::Change {
+                page: "camera",
+                key: "camera.fov".into(),
+                from: json!(1.0),
+                to: json!(0.9),
+                reset: false,
+            },
+            share::Change {
+                page: "graphics",
+                key: "draw_distance".into(),
+                from: json!(300.0),
+                to: json!(192.0),
+                reset: false,
+            },
+        ];
+        refresh_pages(&mut st, &mut r, &before);
+        assert!(r.changed && !r.reset_camera);
+        st.share.undo = Some(Undo { before });
+        st.rlva_camera_fov_locked = true;
+        undo(&mut s, &mut st, &mut r);
+        assert_eq!(s.draw_distance, 300.0);
+        assert_eq!(s.camera.fov, 0.9);
+        assert!(st.share.can_undo());
+        assert_eq!(st.share.status, tr!("ui-options-share-undo-partial"));
+        s.draw_distance = 128.0;
+        r = OptionsResult::default();
+        undo(&mut s, &mut st, &mut r);
+        assert!(!r.changed);
+        assert_eq!(st.share.status, tr!("ui-options-share-undo-deferred"));
+        st.rlva_camera_fov_locked = false;
+        undo(&mut s, &mut st, &mut r);
+        assert_eq!(s.camera.fov, 1.0);
+        assert_eq!(s.camera.offset_scale, 1.4);
+        assert_eq!(s.draw_distance, 128.0);
+        assert!(r.changed && !r.reset_camera);
+        assert!(!st.share.can_undo());
+    }
 }

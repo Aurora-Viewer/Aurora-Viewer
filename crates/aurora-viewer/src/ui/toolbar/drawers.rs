@@ -16,7 +16,7 @@
 //! its own on the screen (`Drawer::floating`, drawn by `floating.rs`): it
 //! keeps its buttons by the same rules (each command in one place), and its
 //! button, placed in a bar or not, shows and hides it. The quick import bar
-//! is one (`IMPORT_BAR`), which cannot be deleted.
+//! is one (`IMPORT_BAR`), which is not made again once deleted.
 
 use super::{Align, Bar, ButtonMode, Drag, Edit, Sizing, ToolbarSettings, ToolbarUi, structure};
 use crate::theme::Palette;
@@ -30,7 +30,8 @@ use egui::{Id, Vec2};
 
 pub const PREFIX: &str = "drawer:";
 /// The quick import bar's floating block; the toolbar's "Import bar" (the
-/// `import` command) shows and hides it, and it cannot be deleted.
+/// `import` command) shows and hides it. Deleted, it is not made again
+/// (`ensure_import_bar`).
 pub const IMPORT_BAR: &str = "drawer:import_bar";
 /// The import block's button: the import icon (human request, 2026-11-25).
 pub const IMPORT_ICON: &str = "file-upload-filled";
@@ -783,14 +784,20 @@ pub(super) fn remove_emptied(settings: &mut ToolbarSettings, layout: &Layout, pr
         })
         .map(|(id, _)| id.clone())
         .collect();
-    for id in &removed {
+    remove(settings, layout, &removed);
+}
+
+/// Removes the drawers or floating blocks `ids` with their contents, and
+/// their buttons from the bars (a drawer never holds such a button).
+pub(super) fn remove(settings: &mut ToolbarSettings, layout: &Layout, ids: &[String]) {
+    for id in ids {
         settings.drawers.remove(id);
         settings.appearance.remove(id);
     }
     for bar in Bar::ALL {
         let mut buttons = settings.bar(bar, layout).to_vec();
-        if buttons.iter().any(|button| removed.contains(&button.command)) {
-            buttons.retain(|button| !removed.contains(&button.command));
+        if buttons.iter().any(|button| ids.contains(&button.command)) {
+            buttons.retain(|button| !ids.contains(&button.command));
             settings.set_bar(bar, buttons);
         }
     }

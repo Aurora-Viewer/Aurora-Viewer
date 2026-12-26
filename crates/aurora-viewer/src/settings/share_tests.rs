@@ -355,6 +355,76 @@ fn personal_texts_and_this_pc_hardware_are_not_shared() {
 }
 
 #[test]
+fn coordinates_voice_calls_and_typing_stay_local_in_both_directions_and_on_reset() {
+    let mut s = Settings {
+        night_sky_latitude: 12.5,
+        night_sky_longitude: -42.0,
+        ..Settings::default()
+    };
+    s.audio.voice_enabled = !s.audio.voice_enabled;
+    s.audio.mic_hold = !s.audio.mic_hold;
+    s.audio.stop_mic_when_muted = !s.audio.stop_mic_when_muted;
+    s.audio.reject_group_calls = !s.audio.reject_group_calls;
+    s.audio.reject_adhoc_calls = !s.audio.reject_adhoc_calls;
+    s.audio.reject_p2p_calls = !s.audio.reject_p2p_calls;
+    s.send_typing_state = !s.send_typing_state;
+    let catalog = Catalog::new([
+        ("graphics", "night_sky_latitude".into()),
+        ("graphics", "night_sky_longitude".into()),
+        ("sound", "audio".into()),
+        ("chat", "send_typing_state".into()),
+    ]);
+    let pages = ["graphics", "sound", "chat"];
+    let mut code = Code::parse(&export(&s, &catalog, &pages, "")).unwrap();
+    assert!(code.values.is_empty(), "{:?}", code.values);
+    assert!(Plan::new(&code, &s, &catalog, &Locks::default(), true).changes.is_empty());
+    code.values = registry::entries(&s, &registry::defaults())
+        .into_iter()
+        .filter(|e| e.changed() && catalog.page(&e.key).is_some())
+        .map(|e| (e.key, e.value))
+        .collect();
+    assert_eq!(code.values.len(), 9);
+    let plan = Plan::new(&code, &Settings::default(), &catalog, &Locks::default(), false);
+    assert_eq!(plan.refused, code.values.len());
+    assert!(plan.changes.is_empty());
+}
+
+#[test]
+fn importing_a_draw_distance_during_stepping_changes_the_user_value_only_on_apply() {
+    let mut s = mine();
+    let (steps, live) = crate::settings::draw_stepping::start(None, 300.0, std::time::Duration::from_secs(1), std::time::Instant::now());
+    s.draw_stepping = Some(steps);
+    s.draw_distance = live;
+    let code = Code::parse(&format!("{HEADER}\ndraw_distance = 192.0")).unwrap();
+    let plan = Plan::new(&code, &s, &catalog(), &Locks::default(), false);
+    assert_eq!(plan.changes[0].from, json!(300.0));
+    assert_eq!(plan.changes[0].to, json!(192.0));
+    assert_eq!(s.draw_stepping, Some(steps));
+    assert_eq!(s.draw_distance, live);
+    assert_eq!(apply(&plan, &mut s, &["graphics"]), 1);
+    assert_eq!(s.draw_stepping, None);
+    assert_eq!(s.to_saved().draw_distance, 192.0);
+}
+
+#[test]
+fn imports_keep_the_save_guard_and_the_live_photo_lens() {
+    let mut s = Settings {
+        save_blocked: true,
+        photo_fov_before: Some(1.0),
+        ..Settings::default()
+    };
+    s.camera.fov = 0.6;
+    assert_eq!(registry::set_many(&mut s, &[("camera.fov", json!(0.9))]), 1);
+    assert!(s.save_blocked);
+    assert_eq!(s.camera.fov, 0.6);
+    assert_eq!(s.to_saved().camera.fov, 0.9);
+    let values = [("draw_distance", json!(192.0)), ("vsync", json!("invalid"))];
+    assert_eq!(registry::set_many(&mut s, &values), 1);
+    assert!(s.save_blocked);
+    assert_eq!(s.draw_distance, 192.0);
+}
+
+#[test]
 fn protections_are_never_shared_nor_accepted() {
     let catalog = Catalog::new([
         ("inventory", "auto_accept_inventory".to_owned()),
