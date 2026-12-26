@@ -217,6 +217,33 @@ Japanese, beyond the plural:
   (歩行可能, a navmesh's Walkable). Floating text (an
   object's hover text) is フローティングテキスト.
   A change from one state to another is a 遷移 (遷移時間).
+  More terms, one spelling each:
+  - People is 人物, never 人々. A light, and the lighting of a photo or a
+    portrait, is 光源 (ローカル光源, the photo mode's スタジオ光源, 光源を追加),
+    never ライト nor ライティング. A default value is デフォルト, never 既定.
+  - Bake is ベイク and rebake 再ベイク, never リベーク. A tree is 樹木, water
+    水面, the flycam 飛行カメラ (never フライカム) and the weather 天候.
+  - The Photo window and mode are 撮影モード and taking a picture is 撮影; the
+    picture it takes is a スナップショット, even where the English says photo.
+    A 360° picture is ３６０度写真. An outfit's portrait is its 画像, its paid
+    HD picture a ＨＤ画像, and an inventory item's picture a サムネイル.
+  - A joint of the skeleton is a ジョイント (never ボーン nor 関節), and an
+    animation key a キーフレーム. Firestorm's Movelock is 移動ロック, as in
+    its Japanese interface.
+  - An avatar's name plate is a ネームプレート, as in VRChat, and differs from
+    the classic 名前タグ. Hover tips are ホバーでツールチップ表示.
+  - An asset's or an avatar's key is its ＵＵＩＤ (区画のＵＵＩＤ, リージョンの
+    ＵＵＩＤ), never キー. Instant and private messages are ＩＭ (ＩＭを送信).
+    Shared media (prim media, MOAP) is 共有メディア. A graphics preset is a
+    グラフィックプリセット. The pointer is the カーソル (テキストカーソル in a
+    text field). A state the English writes Off or On reads オフ or オン.
+    Block (an avatar, an owner) is ブロック. Time on the grid is ＳＬＴ.
+  - The region's simulator is the サーバー (リージョンのサーバー), never
+    シミュレーター. Log in is ログイン, the update messages included.
+  - A triangle count is 三角形 (never ポリゴン), land impact ランドインパクト,
+    a lossless texture 無劣化, metallic and roughness メタリック／粗さ.
+  - A path through menus or settings puts each step between 「」 joined by
+    a full-width ＞ (「初期設定」＞「Aurora」＞「通知」), never ›, > nor →.
   The northern lights are オーロラ; the viewer's name stays Aurora in Latin
   letters, including Aurora's own colours and features (Auroraの青緑).
   The active group is アクティブなグループ, never 有効: the tag アクティブ,
