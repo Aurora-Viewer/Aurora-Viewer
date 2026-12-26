@@ -104,7 +104,7 @@ lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "s
 crc32fast = "1.5.2"
 zip = { version = "9.0.1", default-features = false, features = ["deflate-flate2"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
-sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 serde_path_to_error = "0.1.20"
 fancy-regex = "0.20.0"
 # advanced inventory search (ui/inventory/smart.rs): linear-time matching of
