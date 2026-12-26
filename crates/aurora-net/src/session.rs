@@ -59,8 +59,9 @@
 //     with changes by Kitty Barnett (SL:KB, outfit version sync before a
 //     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
 //     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
-//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
-//     and PanteraPolnocy (FS:PP, only the agent's region)
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer),
+//     PanteraPolnocy (FS:PP, only the agent's region) and Hecklezz (FS:TJ,
+//     STUN servers of an OpenSim region)
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
@@ -1791,7 +1792,10 @@ impl Session<'_> {
                     let grid_status_feed = extras["GridStatusRSS"].to_string_value();
                     let grid_status_page = extras["GridStatus"].to_string_value();
                     let currency_base_uri = extras["currency-base-uri"].to_string_value();
-                    let opensim = crate::types::OpenSimExtras::from_llsd(extras);
+                    let opensim = crate::types::OpenSimExtras {
+                        stun_servers: crate::types::stun_servers(&v["stun-servers"]),
+                        ..crate::types::OpenSimExtras::from_llsd(extras)
+                    };
                     let currency_symbol = extras["currency"].to_string_value();
                     let export_supported = extras["ExportSupported"].as_bool();
                     log::info!("SimulatorFeatures received: avatar hover height {avatar_hover_height}");
