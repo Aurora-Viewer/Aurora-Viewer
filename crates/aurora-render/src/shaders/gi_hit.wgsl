@@ -47,10 +47,25 @@ fn hit_reach(lit: HitLight, open: f32) -> f32 {
     return select(traced_share(lit), open, gi.frame.y != 0u);
 }
 
+// The sky's ambient a hit of the indirect light, or of the probes, sends
+// back. The reflection probes' captures hold the bounce of the clouds' share
+// of it already (common.wgsl `shade_pbr`, the irradiance capture), so the
+// hits leave out what a face takes of it from them: that share is bounced
+// once.
+fn sky_sent(lit: HitLight, n: vec3<f32>) -> vec3<f32> {
+    let sky = hemisphere(lit, n);
+    if (lit.clouds.y <= 0.0) {
+        return sky;
+    }
+    // common.wgsl `ll_ambient_lighting`
+    let a = min(abs(dot(n, lit.light.xyz)), 1.0) * 0.5;
+    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0));
+}
+
 fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, snow: f32, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
     let open = gi_sky_share(r);
-    let ambient = hemisphere(lit, s.normal) * hit_reach(lit, open);
+    let ambient = sky_sent(lit, s.normal) * hit_reach(lit, open);
     let direct = hit_direct(lit, s, hit, offset, reach, posed, lamps);
     return gi_shade_hit(lit, s, ray, base, snow, energy, r, open, ambient, direct);
 }

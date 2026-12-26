@@ -2006,6 +2006,9 @@ struct Pipelines {
     refl_terrain: wgpu::RenderPipeline,
     refl_terrain_pbr: wgpu::RenderPipeline,
     refl_obj: wgpu::RenderPipeline,
+    /// Those four for the probes' irradiance capture, whose alpha holds the
+    /// sky's part of each texel (common.wgsl `CAPTURE_SKY_ALPHA`).
+    refl_irradiance: [wgpu::RenderPipeline; 4],
     /// The mirror's blended faces (`fs_reflect_blend`): the rigged ones
     /// writing depth, then the others reading it.
     refl_blend_rigged: wgpu::RenderPipeline,
@@ -10260,6 +10263,31 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("reflection objects", "vs_main", "fs_reflect")
         });
+        let sky_alpha = [("CAPTURE_SKY_ALPHA", 1.0)];
+        let sky_alpha_late = [sky_alpha[0], reflect_late[0]];
+        let irradiance = |label: &'static str, vs: &'static str, fs: &'static str| PipeDesc {
+            constants: &sky_alpha,
+            vb: Vb::Mesh,
+            cull: None,
+            samples: 1,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base(label, vs, fs)
+        };
+        let refl_irradiance = [
+            pipe(PipeDesc {
+                vb: Vb::None,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                ..irradiance("irradiance sky", "vs_sky", "fs_sky")
+            }),
+            pipe(irradiance("irradiance terrain", "vs_terrain", "fs_terrain")),
+            pipe(irradiance("irradiance terrain pbr", "vs_terrain_pbr", "fs_terrain_pbr")),
+            pipe(PipeDesc {
+                constants: &sky_alpha_late,
+                ..irradiance("irradiance objects", "vs_main", "fs_reflect")
+            }),
+        ];
         // the mirror's blended faces, as the main view's with
         // `RiggedBlendDepth::Write` (the Legacy Viewer's rule): the rigged
         // write their depth from 1/255 as they are drawn, the others only
@@ -10566,6 +10594,7 @@ impl Backend {
             refl_terrain: refl_terrain.resolve(&mut done),
             refl_terrain_pbr: refl_terrain_pbr.resolve(&mut done),
             refl_obj: refl_obj.resolve(&mut done),
+            refl_irradiance: refl_irradiance.map(|p| p.resolve(&mut done)),
             refl_blend_rigged: refl_blend_rigged.resolve(&mut done),
             refl_blend: refl_blend.resolve(&mut done),
             shadow: shadow.resolve(&mut done),
@@ -17201,8 +17230,12 @@ impl Backend {
         if rt_gi_now {
             // (common.wgsl `traced_ambient`, `traced_bounced`; without the
             // probes `screen_sky` is 1, and the ambient whole)
-            main.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut);
+            main.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);
             main.light_sets.mode[3] |= 0x200;
+            // (common.wgsl TRACED_LARGER)
+            if self.settings.rt_tuning.larger_bounce {
+                main.light_sets.mode[3] |= 0x20000;
+            }
         }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
@@ -17312,7 +17345,7 @@ impl Backend {
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
-        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], self.settings.probe_cloud_ambient);
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -17460,7 +17493,7 @@ impl Backend {
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
                 // (the mirror shows the room's ambient as the view has it)
-                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut);
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);
                 let side = if n.dot(f.camera_pos - m.point) < 0.0 { -n } else { n };
                 gi_points[1] = Some(m.point + side * 0.5);
             }
@@ -17522,7 +17555,7 @@ impl Backend {
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
                 // (a capture takes the place's ambient as the view has it)
-                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut);
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);
                 gi_points[0] = Some(c.origin);
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)
@@ -19766,7 +19799,7 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
-                traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut),
+                traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
             };
@@ -20260,15 +20293,21 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let p = &self.pipelines;
+                let [sky, terrain, terrain_pbr, objects] = if end == MARK_PROBE_IRRADIANCE_END {
+                    p.refl_irradiance.each_ref()
+                } else {
+                    [&p.refl_sky, &p.refl_terrain, &p.refl_terrain_pbr, &p.refl_obj]
+                };
                 bind_mesh(&mut pass, group);
-                pass.set_pipeline(&self.pipelines.refl_sky);
+                pass.set_pipeline(sky);
                 pass.draw(0..3, 0..1);
                 // the default probe sees sky, terrain and water only
-                draw(&mut pass, &self.pipelines.refl_terrain, rg.refl_terrain_probe);
-                draw(&mut pass, &self.pipelines.refl_terrain_pbr, rg.refl_terrain_pbr_probe);
+                draw(&mut pass, terrain, rg.refl_terrain_probe);
+                draw(&mut pass, terrain_pbr, rg.refl_terrain_pbr_probe);
                 if !c.sky_only {
-                    draw(&mut pass, &self.pipelines.refl_obj, rg.probe);
-                    draw_bin(&mut pass, Some(&self.pipelines.refl_obj), BIN_PROBE, BIN_PROBE);
+                    draw(&mut pass, objects, rg.probe);
+                    draw_bin(&mut pass, Some(objects), BIN_PROBE, BIN_PROBE);
                 }
                 drop(pass);
                 mark(&mut encoder, end);
@@ -21138,7 +21177,7 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
-                        traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut),
+                        traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                     };

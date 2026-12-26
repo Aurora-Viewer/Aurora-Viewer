@@ -659,7 +659,9 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    return sky_pixel(in);
+    let sky = sky_pixel(in);
+    capture_sky = grey_of(sky.rgb);
+    return vec4<f32>(sky.rgb, capture_alpha(sky.a));
 }
 
 @fragment
@@ -1121,7 +1123,8 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // M3 and later (AGX G15/G16) aborts while emitting this pipeline.
     var out = vec4<f32>(0.0);
     if (!reflection_clip(in.world_pos)) {
-        out = vec4<f32>(terrain_color(in), 1.0);
+        let color = terrain_color(in);
+        out = vec4<f32>(color, capture_alpha(1.0));
     } else {
         discard;
     }
@@ -1143,7 +1146,7 @@ fn fs_terrain_pbr(in: TerrainPbrOut) -> @location(0) vec4<f32> {
     if (reflection_clip(in.world_pos)) {
         discard;
     }
-    return shaded.color;
+    return vec4<f32>(shaded.color.rgb, capture_alpha(shaded.color.a));
 }
 
 @fragment

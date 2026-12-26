@@ -3526,12 +3526,12 @@ fn ab_glow_map_off() -> bool {
 /// kept ambient bounced, as they were, while `ambiance` is taken out; the
 /// kept ambient bounced and weighed by the ambient's share while `bounce`
 /// is.
-pub(crate) fn traced_ambient(sky: &crate::types::SkyParams, shut: bool) -> f32 {
+pub(crate) fn traced_ambient(sky: &crate::types::SkyParams, kept: f32) -> f32 {
     let out = ab_out();
     if out.is_some_and(|ab| ab.ambiance) {
         return 1.0;
     }
-    crate::gi::traced_shares(sky, shut, !out.is_some_and(|ab| ab.bounce))
+    crate::gi::traced_shares(sky, kept, !out.is_some_and(|ab| ab.bounce))
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -11060,9 +11060,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(crate::gi::ARRIVING, 2.0);
         let shade = crate::blend_tests::shader_function(&common, "shade_pbr", &[]);
         assert!(
-            shade.contains("col += diffuse_color * amb * ao * mat_ao * mix(1.0, sky, traced_ambient());"),
+            shade.contains("let kept = ao * mix(1.0, sky, traced_ambient());")
+                && shade.contains("mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced);"),
             "{shade}"
         );
+        assert!(crate::blend_tests::shader_function(&common, "ambient_with_bounce", &[]).contains("return kept + bounced;"));
         let ssao = crate::blend_tests::shader_function(&common, "ll_ssao", &[]);
         assert!(ssao.contains("* mix(1.0, screen_sky(frag), traced_ambient());"), "{ssao}");
         // no face takes the bounced light but by its weight
@@ -11095,11 +11097,11 @@ fn rule(v: vec4<f32>) -> f32 {{
             arrives.contains("return select(traced_share(lit), open, gi.frame.y != 0u);"),
             "{arrives}"
         );
-        assert!(hit.contains("hemisphere(lit, s.normal) * hit_reach(lit, open)"));
+        assert!(hit.contains("sky_sent(lit, s.normal) * hit_reach(lit, open)"));
         assert!(hit.contains("let reach = hit_reach(lit, open);"));
         assert_eq!(hit.matches("direct, ambient, reach, around)").count(), 2);
         let gi = norm(include_str!("shaders/rt_gi.wgsl"));
-        assert!(gi.contains("hemisphere(params.lit, s.normal) * hit_reach(params.lit, open)"));
+        assert!(gi.contains("sky_sent(params.lit, s.normal) * hit_reach(params.lit, open)"));
         // never the screen's colour where it holds the kept ambient, and
         // before either use of what the screen shows
         let copy = "        var before = seen_before(hit, dir);\n";
@@ -11123,7 +11125,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let renderer = include_str!("renderer.rs");
         assert_eq!(
             renderer
-                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut);")
+                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);")
                 .count(),
             3
         );

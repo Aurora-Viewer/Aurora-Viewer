@@ -676,69 +676,85 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
     }
 }
 
-// Where the sky's ambient is shut out of closed places (`RtTuning::sky_shut`):
-// the traced light's share of the ambient is the sky's probe ambiance, as
-// the Second Life viewer mixes a probe with the sky's ambient
-// (`min(refParams.x, 1.0)`): a sky of a low ambiance keeps most of its own
-// ambient indoors, one of 1 or more gives the probes the whole, and a sky
-// without one, which that viewer lights with no probe, keeps all of its
-// own.
-#[test]
-fn the_traced_ambient_follows_the_skys_probe_ambiance_where_the_sky_is_shut_out() {
-    let sky = |classic, probe_ambiance: f32| crate::types::SkyParams {
+fn probe_sky(classic: bool, probe_ambiance: f32) -> crate::types::SkyParams {
+    crate::types::SkyParams {
         classic,
         no_post: probe_ambiance == 0.0,
         probe_ambiance,
         ..Default::default()
-    };
-    assert_eq!(ambient_share(&sky(false, 0.15), true), 0.15);
-    assert_eq!(ambient_share(&sky(false, 0.6), true), 0.6);
-    assert_eq!(ambient_share(&sky(false, 1.0), true), 1.0);
-    assert_eq!(ambient_share(&sky(false, 4.0), true), 1.0);
-    // no ambiance: classic (no key) and linear (a key at 0)
-    for none in [sky(true, 0.0), sky(false, 0.0), sky(true, 1.0)] {
-        assert_eq!(ambient_share(&none, true), 0.0);
-    }
-    // (the sky a renderer starts with is a classic one)
-    assert_eq!(ambient_share(&crate::types::SkyParams::default(), true), 0.0);
-    // what the shaders take: the share, and whether the bounced light is of
-    // the light that arrives alone, each read back whatever the other is
-    for s in [sky(true, 0.0), sky(false, 0.0), sky(false, 0.15), sky(false, 1.0), sky(false, 4.0)] {
-        let share = ambient_share(&s, true);
-        assert_eq!(traced_shares(&s, true, false), share);
-        assert_eq!(traced_shares(&s, true, true), share + ARRIVING);
-        // (the shaders' test: `w >= 2.0`)
-        assert!(traced_shares(&s, true, false) < ARRIVING && traced_shares(&s, true, true) >= ARRIVING);
-    }
-    // a sky's file is a resident's: no value of it darkens or blows the light
-    assert_eq!(ambient_share(&sky(false, -2.0), true), 0.0);
-    for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert_eq!(ambient_share(&sky(false, odd), true), 1.0, "{odd}");
     }
 }
 
-// Without that option, the default: a face keeps its whole ambient under
-// every sky, whatever stands over it, as without ray tracing (a closed
-// shopping event under a sky whose ambiance is 2 was black with the probes),
-// and the bounced light of what arrives comes on top.
+// By default a face keeps its whole ambient under every sky, whatever stands
+// over it, as without ray tracing (a closed shopping event under a sky whose
+// ambiance is 2 was black with the probes). What Preferences do not keep is
+// the traced probes' to give, under every sky that has a probe ambiance.
 #[test]
-fn a_face_keeps_its_whole_ambient_unless_the_sky_is_shut_out() {
-    let sky = |classic, probe_ambiance: f32| crate::types::SkyParams {
-        classic,
-        no_post: probe_ambiance == 0.0,
-        probe_ambiance,
-        ..Default::default()
-    };
-    let odd = [f32::NAN, f32::INFINITY, -2.0];
-    for ambiance in [0.0, 0.15, 0.6, 1.0, 2.0, 4.0].into_iter().chain(odd) {
-        for classic in [false, true] {
-            let s = sky(classic, ambiance);
-            assert_eq!(ambient_share(&s, false), 0.0, "{ambiance} {classic}");
-            assert_eq!(traced_shares(&s, false, false), 0.0);
-            assert_eq!(traced_shares(&s, false, true), ARRIVING);
+fn a_face_keeps_of_its_ambient_what_the_slider_says() {
+    for ambiance in [0.15, 0.6, 1.0, 2.0, 4.0, f32::NAN, f32::INFINITY, -2.0] {
+        let s = probe_sky(false, ambiance);
+        for (kept, share) in [(1.0, 0.0), (0.75, 0.25), (0.0, 1.0), (7.0, 0.0), (-1.0, 1.0), (f32::NAN, 0.0)] {
+            assert_eq!(ambient_share(&s, kept), share, "{ambiance} {kept}");
+            // what the shaders take: the share, and whether the bounced
+            // light is of what arrives alone, each read back whatever the
+            // other is (their test: `w >= 2.0`)
+            assert_eq!(traced_shares(&s, kept, false), share);
+            assert_eq!(traced_shares(&s, kept, true), share + ARRIVING);
         }
     }
-    // the event's sky, shut out: all of the ambient is the traced light's
-    assert_eq!(ambient_share(&sky(false, 2.0), true), 1.0);
-    assert!(!crate::types::RtTuning::default().sky_shut);
+    // no ambiance, classic (no key) or linear (a key at 0): that viewer
+    // lights every place with the whole ambient
+    for none in [probe_sky(true, 0.0), probe_sky(false, 0.0), probe_sky(true, 1.0)] {
+        assert_eq!(ambient_share(&none, 0.0), 0.0);
+    }
+    assert_eq!(crate::types::RtTuning::default().sky_kept, 1.0);
+}
+
+// The clouds' share of the ambient bounces once: what a face takes of it
+// from the reflection probes, the hits leave out.
+#[test]
+fn the_hits_leave_out_the_clouds_share_the_probes_carry() {
+    for (ambiance, carried) in [(0.0, 0.0), (0.15, 0.0225), (1.0, 1.0), (2.0, 1.0)] {
+        let s = probe_sky(false, ambiance);
+        assert!((cloud_carried(&s, true) - carried).abs() < 1e-6, "{ambiance}");
+        assert_eq!(cloud_carried(&s, false), 0.0);
+    }
+    assert_eq!(cloud_carried(&probe_sky(true, 1.0), true), 0.0);
+    for odd in [f32::NAN, f32::INFINITY, -1.0] {
+        assert_eq!(cloud_carried(&probe_sky(false, odd), true), 0.0, "{odd}");
+    }
+}
+
+/// common.wgsl `larger_of`, of two greys.
+fn larger_of(p: f32, t: f32) -> f32 {
+    let d = t - p;
+    if d <= 0.0 {
+        return p;
+    }
+    let k = (0.1 * p).max(1e-6);
+    p + if d < k { d * d / (2.0 * k) } else { d - 0.5 * k }
+}
+
+// The larger of the probes' light and the traced: a face is never darker
+// than without ray tracing, no light is counted twice, and nothing steps as
+// one passes the other.
+#[test]
+fn the_larger_bounce_is_never_under_the_probes_nor_over_the_larger() {
+    let shader = include_str!("../shaders/common.wgsl").replace("\r\n", "\n");
+    let source = crate::blend_tests::shader_function(&shader, "larger_of", &[]);
+    assert!(source.contains("let k = max(0.1 * lp, 1e-6);"), "{source}");
+    assert!(source.contains("select(d - 0.5 * k, d * d / (2.0 * k), d < k)"), "{source}");
+    for p in [0.0, 0.001, 0.02, 0.5, 3.0] {
+        let mut last = larger_of(p, 0.0);
+        assert_eq!(last, p);
+        for i in 1..4000 {
+            let t = i as f32 * 0.001;
+            let out = larger_of(p, t);
+            let most = p.max(t);
+            assert!(out >= p && out <= most + 1e-6, "{p} {t}: {out}");
+            assert!(out >= most - 0.05 * p - 1e-5, "{p} {t}: {out}");
+            assert!(out >= last && out - last <= 0.001 + 1e-5, "no step at {p} {t}");
+            last = out;
+        }
+    }
 }

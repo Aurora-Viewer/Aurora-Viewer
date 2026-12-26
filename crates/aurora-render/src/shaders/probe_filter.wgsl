@@ -83,8 +83,7 @@ fn face_dir(face: u32, uv: vec2<f32>) -> vec3<f32> {
 // reflectionmipF.glsl: each mip is the bilinear downsample of the previous
 // one (the source view holds that single mip, all six faces).
 fn mip_texel(face: u32, uv: vec2<f32>) -> vec4<f32> {
-    let c = textureSampleLevel(src_faces, lin, uv, i32(face), 0.0).rgb;
-    return vec4<f32>(c, 1.0);
+    return textureSampleLevel(src_faces, lin, uv, i32(face), 0.0);
 }
 
 // The Legacy Viewer keeps every stage of its probes (the capture, each mip,
@@ -112,6 +111,13 @@ fn legacy_store(c: vec3<f32>) -> vec3<f32> {
     let bits = bitcast<vec3<u32>>(max(c, vec3<f32>(0.0))) & vec3<u32>(0xFFFE0000u, 0xFFFE0000u, 0xFFFC0000u);
     // the largest finite value of the format
     return min(bitcast<vec3<f32>>(bits), vec3<f32>(65024.0, 65024.0, 64512.0));
+}
+
+// A stored alpha, the luminance of the sky's part of an irradiance capture
+// (common.wgsl `capture_sky`): as red is stored, so that it stays level with
+// the colour it is taken from.
+fn legacy_store_part(texel: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(legacy_store(texel.rgb), legacy_store(vec3<f32>(texel.a)).r);
 }
 
 const PI: f32 = 3.1415926536;
@@ -208,7 +214,7 @@ fn irradiance_texel(face: u32, uv: vec2<f32>, lod_offset: f32) -> vec4<f32> {
     let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.y) > 0.999);
     let t = normalize(cross(up, n));
     let b = cross(n, t);
-    var color = vec3<f32>(0.0);
+    var color = vec4<f32>(0.0);
     for (var i = 0u; i < IRR_SAMPLES; i++) {
         let xi = hammersley2d(i, IRR_SAMPLES);
         let cos_t = sqrt(1.0 - xi.y);
@@ -218,9 +224,9 @@ fn irradiance_texel(face: u32, uv: vec2<f32>, lod_offset: f32) -> vec4<f32> {
         let dir = normalize(t * (sin_t * cos(phi)) + b * (sin_t * sin(phi)) + n * cos_t);
         var lod = 0.5 * log2(6.0 * IRR_WIDTH * IRR_WIDTH / (f32(IRR_SAMPLES) * pdf)) + IRR_LOD_BIAS;
         lod = clamp(lod, 0.0, MAX_PROBE_LOD);
-        color += textureSampleLevel(src_cube, lin, dir, max(lod + lod_offset, 0.0)).rgb;
+        color += textureSampleLevel(src_cube, lin, dir, max(lod + lod_offset, 0.0));
     }
-    return vec4<f32>(max(color / f32(IRR_SAMPLES), vec3<f32>(0.0)), 1.0);
+    return max(color / f32(IRR_SAMPLES), vec4<f32>(0.0));
 }
 
 fn texel_uv(id: vec3<u32>, dims: vec2<u32>) -> vec2<f32> {
@@ -233,16 +239,16 @@ fn cs_mip(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= dims.x || id.y >= dims.y) {
         return;
     }
-    var c = mip_texel(id.z, texel_uv(id, dims)).rgb;
+    var c = mip_texel(id.z, texel_uv(id, dims));
     if (LEGACY_FORMAT || LDR_FORMAT) {
         // the four texels averaged, each as it was stored (the capture
         // included: the Legacy Viewer draws it into that format too)
         let p = vec2<i32>(id.xy) * 2;
         let f = i32(id.z);
-        c = (legacy_store(textureLoad(src_faces, p, f, 0).rgb) + legacy_store(textureLoad(src_faces, p + vec2<i32>(1, 0), f, 0).rgb)
-            + legacy_store(textureLoad(src_faces, p + vec2<i32>(0, 1), f, 0).rgb) + legacy_store(textureLoad(src_faces, p + vec2<i32>(1, 1), f, 0).rgb)) * 0.25;
+        c = (legacy_store_part(textureLoad(src_faces, p, f, 0)) + legacy_store_part(textureLoad(src_faces, p + vec2<i32>(1, 0), f, 0))
+            + legacy_store_part(textureLoad(src_faces, p + vec2<i32>(0, 1), f, 0)) + legacy_store_part(textureLoad(src_faces, p + vec2<i32>(1, 1), f, 0))) * 0.25;
     }
-    textureStore(dst, vec2<i32>(id.xy), i32(id.z), vec4<f32>(legacy_store(c), 1.0));
+    textureStore(dst, vec2<i32>(id.xy), i32(id.z), legacy_store_part(c));
 }
 
 // The mip being written gives the roughness: its size against PROBE_RES.
@@ -262,15 +268,18 @@ fn cs_irradiance(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= dims.x || id.y >= dims.y) {
         return;
     }
-    textureStore(dst, vec2<i32>(id.xy), i32(id.z), vec4<f32>(legacy_store(irradiance_texel(id.z, texel_uv(id, dims), CAPTURE_LOD_OFFSET).rgb), 1.0));
+    textureStore(dst, vec2<i32>(id.xy), i32(id.z), vec4<f32>(legacy_store(irradiance_texel(id.z, texel_uv(id, dims), CAPTURE_LOD_OFFSET).rgb), 0.0));
 }
 
-// The same from the irradiance capture.
+// The same from the irradiance capture. Alpha: the luminance of the part
+// that does not come from the sky (common.wgsl `irradiance_lit`).
 @compute @workgroup_size(8, 8, 1)
 fn cs_irradiance_capture(@builtin(global_invocation_id) id: vec3<u32>) {
     let dims = textureDimensions(dst);
     if (id.x >= dims.x || id.y >= dims.y) {
         return;
     }
-    textureStore(dst, vec2<i32>(id.xy), i32(id.z), vec4<f32>(legacy_store(irradiance_texel(id.z, texel_uv(id, dims), IRR_CAPTURE_LOD_OFFSET).rgb), 1.0));
+    let texel = legacy_store_part(irradiance_texel(id.z, texel_uv(id, dims), IRR_CAPTURE_LOD_OFFSET));
+    let lit = max(dot(texel.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) - texel.a, 0.0);
+    textureStore(dst, vec2<i32>(id.xy), i32(id.z), vec4<f32>(texel.rgb, lit));
 }

@@ -45,7 +45,7 @@ use glam::Vec3;
 /// (rt_shadows.rs `TraceLight::lit`), then [`SKY_ROWS`], then
 /// [`SNOW_ROWS`].
 pub(crate) const ROWS: usize = 5 + SKY_ROWS + SNOW_ROWS;
-pub(crate) const SKY_ROWS: usize = 11;
+pub(crate) const SKY_ROWS: usize = 12;
 pub(crate) const SNOW_ROWS: usize = 3;
 pub(crate) type HitLightU = [[f32; 4]; ROWS];
 pub(crate) type SkyRows = [[f32; 4]; SKY_ROWS];
@@ -162,7 +162,9 @@ pub(crate) fn snow_rows(s: &SnowFrame, on: bool) -> SnowRows {
 
 /// `HitLight` from `sunlit` on. `shadow_lift`: the share of the sun's
 /// light its shadows let through (the frame uniform's `soft.y`).
-pub(crate) fn sky_rows(s: &SkyParams, shadow_lift: f32) -> SkyRows {
+/// `probe_clouds`: whether the reflection probes' captures keep the clouds'
+/// share of the ambient (`RenderSettings::probe_cloud_ambient`).
+pub(crate) fn sky_rows(s: &SkyParams, shadow_lift: f32, probe_clouds: bool) -> SkyRows {
     let max_y = s.max_y.max(1.0);
     let light_atten = (s.blue_density + Vec3::splat(s.haze_density * 0.25)) * (s.density_multiplier * max_y);
     let combined = (s.blue_density + Vec3::splat(s.haze_density)).max(Vec3::splat(1e-6));
@@ -211,6 +213,12 @@ pub(crate) fn sky_rows(s: &SkyParams, shadow_lift: f32) -> SkyRows {
         s.ambient.extend(s.density_multiplier).to_array(),
         s.blue_horizon.extend(s.haze_horizon).to_array(),
         s.blue_density.extend(s.haze_density).to_array(),
+        [
+            crate::probes::cloud_ambient(s.cloud_shadow),
+            crate::gi::cloud_carried(s, probe_clouds),
+            0.0,
+            0.0,
+        ],
     ]
 }
 
@@ -332,7 +340,7 @@ mod tests {
     fn the_rows_give_back_the_atmosphere_of_the_view() {
         let s = sky();
         let sun_dir = s.light_norm;
-        let rows = sky_rows(&s, 0.0);
+        let rows = sky_rows(&s, 0.0, true);
         for rel in [
             Vec3::new(30.0, -12.0, 4.0),
             Vec3::new(-400.0, 250.0, -20.0),
@@ -351,19 +359,19 @@ mod tests {
     #[test]
     fn the_model_follows_the_sky() {
         let mut s = sky();
-        assert_eq!(sky_rows(&s, 0.0)[0][3], 1.0);
+        assert_eq!(sky_rows(&s, 0.0, true)[0][3], 1.0);
         s.classic = false;
         s.no_post = true;
-        assert_eq!(sky_rows(&s, 0.0)[0][3], 2.0);
+        assert_eq!(sky_rows(&s, 0.0, true)[0][3], 2.0);
         s.no_post = false;
-        assert_eq!(sky_rows(&s, 0.0)[0][3], 0.0);
+        assert_eq!(sky_rows(&s, 0.0, true)[0][3], 0.0);
     }
 
     #[test]
     fn the_coloured_ambient_is_the_sky_ambient_at_seven_tenths() {
         let mut s = sky();
         s.colored_ambient = true;
-        let rows = sky_rows(&s, 0.25);
+        let rows = sky_rows(&s, 0.25, true);
         let tmp = 0.25 + 0.75 * 0.27 * 0.5;
         assert!((rows[1][0] - tmp * 0.7).abs() < 1e-6);
         assert_eq!(rows[1][3], 1.0);
@@ -374,13 +382,13 @@ mod tests {
     fn the_rows_end_with_the_sky_of_the_dome_and_a_studio_sky_has_none() {
         let mut s = sky();
         s.sunlight = Vec3::new(1.2, 1.1, 0.9);
-        let rows = sky_rows(&s, 0.0);
+        let rows = sky_rows(&s, 0.0, true);
         assert_eq!(rows[6][2..], [s.dome_offset, s.dome_radius]);
         assert_eq!(rows[7], [1.2, 1.1, 0.9, s.cloud_shadow]);
         assert_eq!(rows[8], [0.25, 0.25, 0.25, s.density_multiplier]);
         assert_eq!(rows[9], [0.5, 0.6, 0.7, s.haze_horizon]);
         assert_eq!(rows[10], [0.24, 0.45, 0.76, s.haze_density]);
         s.studio_aurora[0][3] = 1.0;
-        assert_eq!(sky_rows(&s, 0.0)[6][3], 0.0);
+        assert_eq!(sky_rows(&s, 0.0, true)[6][3], 0.0);
     }
 }

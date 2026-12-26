@@ -75,6 +75,10 @@ struct HitLight {
     air_horizon: vec4<f32>,
     // rgb: the blue density, w: the haze density.
     air_density: vec4<f32>,
+    // The clouds' share of the ambient (probes.rs `cloud_ambient`), x its
+    // value, y how much of it the reflection probes carry (gi.rs
+    // `cloud_carried`): gi_hit.wgsl `sky_sent`.
+    clouds: vec4<f32>,
     // Aurora Weather's lying snow, for the hits (rt_snow.wgsl;
     // rt_hit_light.rs `snow_rows`): xy the weather memory's corner, z its
     // side (m; 0: no snow), w how far the snow is drawn (m).

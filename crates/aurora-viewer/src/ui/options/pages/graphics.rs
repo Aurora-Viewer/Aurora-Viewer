@@ -364,13 +364,35 @@ fn ray_tracing(cx: &mut Cx) {
                 tr!("ui-options-gi-probes-bounces-help"),
                 &field!(rt_gi_probes),
             );
-            // (off by default: the Second Life viewer lights a closed place
-            // with the sky's ambient, which most places are built for)
+            // (all of it by default: the Second Life viewer lights a closed
+            // place with the sky's ambient, which most places are built for)
             cx.greyed(!cx.s.ray_tracing.indirect || !cx.s.rt_gi_probes);
+            cx.experimental().row(
+                tr!("ui-options-gi-sky-kept"),
+                tr!("ui-options-gi-sky-kept-help"),
+                &field!(rt_gi_sky_kept),
+                |ui, s| {
+                    let mut percent = s.rt_gi_sky_kept * 100.0;
+                    let changed = ui
+                        .add(
+                            egui::Slider::new(&mut percent, 0.0..=100.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(1.0)
+                                .suffix(" %")
+                                .trailing_fill(true),
+                        )
+                        .changed();
+                    if changed {
+                        s.rt_gi_sky_kept = (percent / 100.0).clamp(0.0, 1.0);
+                    }
+                    changed
+                },
+            );
+            cx.greyed(!cx.s.ray_tracing.indirect);
             cx.experimental().toggle(
-                tr!("ui-options-gi-sky-shut"),
-                tr!("ui-options-gi-sky-shut-help"),
-                &field!(rt_gi_sky_shut),
+                tr!("ui-options-gi-larger-bounce"),
+                tr!("ui-options-gi-larger-bounce-help"),
+                &field!(rt_gi_larger_bounce),
             );
             cx.greyed(false);
             let ssr = cx.s.ssr;

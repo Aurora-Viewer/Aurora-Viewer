@@ -1206,7 +1206,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                     direct = d;
                 }
                 let open = gi_sky_share(gathered);
-                let ambient = hemisphere(params.lit, s.normal) * hit_reach(params.lit, open);
+                let ambient = sky_sent(params.lit, s.normal) * hit_reach(params.lit, open);
                 one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
             }
             facing = s.normal;

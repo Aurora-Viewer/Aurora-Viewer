@@ -464,7 +464,12 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(rt && rt_lights, "rt-lamps", Some(u32::from(s.rt_shadow_lamps)));
     word(rt && rt_indirect, "rt-indirect", None);
     word(rt && rt_indirect && s.rt_gi_probes, "rt-gi-probes", None);
-    word(rt && rt_indirect && s.rt_gi_probes && s.rt_gi_sky_shut, "rt-sky-shut", None);
+    word(
+        rt && rt_indirect && s.rt_gi_probes,
+        "rt-sky-kept",
+        Some(hundredths(s.rt_gi_sky_kept)),
+    );
+    word(rt && rt_indirect && s.rt_gi_larger_bounce, "rt-larger-bounce", None);
     word(rt && rt_reflections && s.ssr, "rt-reflections", None);
     // Anti-aliasing, graphics card, frames per second, parcels
     // FSR and DLSS (`aa7`) set the world's size in the render scale's place;
@@ -982,7 +987,8 @@ mod tests {
             rt_lamp_softness: 4.0,
             rt_shadow_lamps: 64,
             rt_gi_probes: true,
-            rt_gi_sky_shut: true,
+            rt_gi_sky_kept: 1.0,
+            rt_gi_larger_bounce: true,
             antialiasing: 7,
             dlss: true,
             metalfx_reactive: true,

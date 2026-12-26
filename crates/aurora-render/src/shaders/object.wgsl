@@ -3624,7 +3624,7 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
         if (reflection_clip(in.world_pos) || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && late.color.a < rec.params.w)) {
             discard;
         }
-        return vec4<f32>(late.color.rgb, 1.0);
+        return vec4<f32>(late.color.rgb, capture_alpha(1.0));
     }
     if (reflection_clip(in.world_pos)) {
         discard;
@@ -3634,7 +3634,7 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
         discard;
     }
     let s = shade_material(in, m);
-    return vec4<f32>(s.color.rgb, 1.0);
+    return vec4<f32>(s.color.rgb, capture_alpha(1.0));
 }
 
 // The mirror's blended faces (lace, sheer cloth, hair strands, lashes,

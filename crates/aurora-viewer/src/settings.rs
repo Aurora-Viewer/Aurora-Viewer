@@ -2447,15 +2447,19 @@ pub struct Settings {
     /// How many of the nearest lamps cast traced shadows.
     pub rt_shadow_lamps: u8,
     /// The traced indirect light's global illumination probes (aurora-render
-    /// `RtTuning::probes`): more bounces, and no sky's light in a closed
-    /// room with `rt_gi_sky_shut`. On by default; read only with the traced
+    /// `RtTuning::probes`): more bounces, and less of the sky's light in a
+    /// closed room as `rt_gi_sky_kept` goes down. On by default; read only with the traced
     /// indirect light.
     pub rt_gi_probes: bool,
-    /// The sky's ambient light is shut out of the places the probes find
-    /// closed (aurora-render `RtTuning::sky_shut`). Off by default: a place
-    /// keeps the ambient it has without ray tracing, as the Second Life
-    /// viewer lights it; read only with the probes.
-    pub rt_gi_sky_shut: bool,
+    /// How much of the sky's ambient light the places the probes find closed
+    /// keep, 0 to 1 (aurora-render `RtTuning::sky_kept`). All of it by
+    /// default: a place keeps the ambient it has without ray tracing, as the
+    /// Second Life viewer lights it; read only with the probes.
+    pub rt_gi_sky_kept: f32,
+    /// A face takes the larger of the reflection probes' light and the
+    /// traced bounce, not their sum (`RtTuning::larger_bounce`); read only
+    /// with the traced indirect light.
+    pub rt_gi_larger_bounce: bool,
     /// The ray tracing quality, 0 Low, 1 Medium, 2 High (`RT_QUALITY_HIGH`,
     /// the default and Deluxe (RT)'s image): every traced effect stays on,
     /// traced with fewer samples, at a coarser grid for the indirect light
@@ -3627,7 +3631,8 @@ impl Default for Settings {
             deluxe_rt_warned: false,
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
-            rt_gi_sky_shut: false,
+            rt_gi_sky_kept: 1.0,
+            rt_gi_larger_bounce: true,
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
             rt_quality: RT_QUALITY_HIGH,
@@ -5232,9 +5237,14 @@ impl Settings {
             // out of the launch by AURORA_GI=0, the hits know nothing of
             // what stands over a face, and a choice saved with them on would
             // light a closed room with the sky's ambient bounce after bounce)
-            sky_shut: self.rt_gi_probes
-                && !aurora_render::RtTuning::probes_off_from_env()
-                && aurora_render::RtTuning::sky_shut_from_env().unwrap_or(self.rt_gi_sky_shut),
+            sky_kept: if self.rt_gi_probes && !aurora_render::RtTuning::probes_off_from_env() {
+                aurora_render::RtTuning::sky_kept_from_env()
+                    .unwrap_or(self.rt_gi_sky_kept)
+                    .clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            larger_bounce: aurora_render::RtTuning::larger_bounce_from_env().unwrap_or(self.rt_gi_larger_bounce),
             ..aurora_render::RtTuning::default()
         };
         let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
@@ -6113,21 +6123,27 @@ mod tests {
     #[test]
     fn the_skys_ambient_stays_indoors_by_default_and_a_saved_choice_reaches_the_renderer() {
         use super::Settings;
-        // (AURORA_RT_SKY_SHUT sets it for a launch, a test's included, and
+        // (AURORA_RT_SKY_KEPT sets it for a launch, a test's included, and
         // AURORA_GI=0 leaves the probes out of one)
-        let asked =
-            |saved: bool| !aurora_render::RtTuning::probes_off_from_env() && aurora_render::RtTuning::sky_shut_from_env().unwrap_or(saved);
-        assert!(!Settings::default().rt_gi_sky_shut);
-        assert_eq!(Settings::default().render_settings().rt_tuning.sky_shut, asked(false));
+        let asked = |saved: f32| {
+            if aurora_render::RtTuning::probes_off_from_env() {
+                1.0
+            } else {
+                aurora_render::RtTuning::sky_kept_from_env().unwrap_or(saved)
+            }
+        };
+        let kept = |json: &str| {
+            let saved: Settings = serde_json::from_str(json).expect("preferences");
+            saved.render_settings().rt_tuning.sky_kept
+        };
+        assert_eq!(Settings::default().rt_gi_sky_kept, 1.0);
         // preferences saved before the setting existed
-        let old: Settings = serde_json::from_str("{}").expect("older preferences");
-        assert!(!old.rt_gi_sky_shut);
-        let shut: Settings = serde_json::from_str(r#"{"rt_gi_sky_shut":true}"#).expect("preferences");
-        assert!(shut.rt_gi_sky_shut);
-        assert_eq!(shut.render_settings().rt_tuning.sky_shut, asked(true));
-        // read only with the probes, as the greyed switch says
-        let no_probes: Settings = serde_json::from_str(r#"{"rt_gi_sky_shut":true,"rt_gi_probes":false}"#).expect("preferences");
-        assert!(!no_probes.render_settings().rt_tuning.sky_shut);
+        assert_eq!(kept("{}"), asked(1.0));
+        assert_eq!(kept(r#"{"rt_gi_sky_kept":0.25}"#), asked(0.25));
+        assert_eq!(kept(r#"{"rt_gi_sky_kept":-3.0}"#), asked(0.0));
+        // read only with the probes, as the greyed slider says
+        assert_eq!(kept(r#"{"rt_gi_sky_kept":0.25,"rt_gi_probes":false}"#), 1.0);
+        assert!(Settings::default().rt_gi_larger_bounce);
     }
 
     #[test]

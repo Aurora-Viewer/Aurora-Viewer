@@ -630,40 +630,41 @@ pub struct CascadeGpu {
     pub plan: [u32; 4],
 }
 
-/// How much of its ambient a face takes from the traced global illumination
-/// (the sky's ambient by the share of the sky the probes see, and the light
-/// the faces around bounce), the rest being the sky's ambient as it is,
-/// whatever stands over the face: the sky's reflection probe ambiance, 1 at
-/// most. The Second Life viewer mixes a probe's irradiance with the sky's
-/// ambient by it (reflectionProbeF.glsl `tapIrradianceMap`: `mix(amblit,
-/// col, min(refParams.x, 1.0))`, `refParams.x` the sky's ambiance where the
-/// probe has none of its own, LLReflectionMapManager::updateUniforms), and a
-/// place is lit for that: under a sky with no sun, a strong ambient and an
-/// ambiance of 0.15, a shop takes 85 % of that ambient indoors, and with the
-/// probes' sight of the sky alone it was left a third as bright. A sky
-/// without an ambiance takes no probe in that viewer (classic and linear
-/// lighting, `classic_mode`, RenderSkyAutoAdjustLegacy off as it ships): its
-/// ambient reaches every place whole, so none of it is the traced light's
-/// here either, and a shop built under such a sky keeps the light it was
-/// built with.
+/// How much of its ambient a face takes by the traced probes' sight of the
+/// sky, the rest being kept whatever stands over it: what Preferences do not
+/// keep of the sky's light (`kept`, `RtTuning::sky_kept`, 1 for all of it).
 ///
-/// That share only where the sky's ambient is `shut` out of closed places
-/// (`RtTuning::sky_shut`, Preferences' option). Otherwise none, under every
-/// sky: a face keeps the ambient it has without ray tracing whatever stands
-/// over it, and the traced light adds what is bounced ([`traced_shares`]).
-/// The probes find a room closed that the Second Life viewer lights, its
-/// automatic probes taking the sky through walls: a shopping event in a
-/// closed building, under a sky whose ambiance of 2 asks that viewer for a
-/// bright interior, was left black but for its vendor boards, and what was
-/// left of its light showed as grain on every face.
-pub fn ambient_share(sky: &crate::types::SkyParams, shut: bool) -> f32 {
-    if !shut || sky.classic || sky.no_post {
+/// Whole by default: a face keeps the ambient it has without ray tracing,
+/// and the traced light adds what is bounced ([`traced_shares`]). The probes
+/// find a room closed that the Second Life viewer lights, its automatic
+/// probes taking the sky through walls: a shopping event in a closed
+/// building, under a sky whose ambiance of 2 asks that viewer for a bright
+/// interior, was left black but for its vendor boards, and what was left of
+/// its light showed as grain on every face. At 0 a closed room is lit by its
+/// lamps, its glow and the light that comes in alone, under every sky with a
+/// probe ambiance.
+///
+/// None under a sky without an ambiance (classic and linear lighting): that
+/// viewer takes no probe there and its ambient reaches every place whole.
+pub fn ambient_share(sky: &crate::types::SkyParams, kept: f32) -> f32 {
+    if sky.classic || sky.no_post || !kept.is_finite() {
         return 0.0;
     }
-    if !sky.probe_ambiance.is_finite() {
-        return 1.0;
+    1.0 - kept.clamp(0.0, 1.0)
+}
+
+/// How much of the bounce of the clouds' share of the ambient
+/// (probes.rs `cloud_ambient`) a face takes from the reflection probes, and
+/// the traced hits leave out (gi_hit.wgsl `sky_sent`): the probes' weight,
+/// the ambiance times its mix with the sky's own ambient, 1 at most. None
+/// under a sky without an ambiance, or with captures that hold none
+/// (`probe_clouds` false).
+pub fn cloud_carried(sky: &crate::types::SkyParams, probe_clouds: bool) -> f32 {
+    if !probe_clouds || sky.classic || sky.no_post || !sky.probe_ambiance.is_finite() {
+        return 0.0;
     }
-    sky.probe_ambiance.clamp(0.0, 1.0)
+    let ambiance = sky.probe_ambiance.max(0.0);
+    (ambiance * ambiance.min(1.0)).min(1.0)
 }
 
 /// Added to [`ambient_share`] in what the shaders take of it (common.wgsl
@@ -694,8 +695,8 @@ pub const ARRIVING: f32 = 2.0;
 /// kept ambient bounces as light and a face takes the bounced light by
 /// `ambient_share`, the Second Life viewer's weight of a probe's
 /// irradiance, so none under a sky without an ambiance.
-pub fn traced_shares(sky: &crate::types::SkyParams, shut: bool, arriving: bool) -> f32 {
-    ambient_share(sky, shut) + if arriving { ARRIVING } else { 0.0 }
+pub fn traced_shares(sky: &crate::types::SkyParams, kept: f32, arriving: bool) -> f32 {
+    ambient_share(sky, kept) + if arriving { ARRIVING } else { 0.0 }
 }
 
 /// `GiUniforms` of gi_common.wgsl (its size is checked against naga's).

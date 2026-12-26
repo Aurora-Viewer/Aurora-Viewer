@@ -1512,16 +1512,20 @@ pub struct RtTuning {
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
     /// The traced indirect light's global illumination probes (gi.rs):
-    /// more bounces, and the sky's light shut out of closed rooms where
-    /// `sky_shut` asks for it. `AURORA_GI=0` leaves them out whatever this
+    /// more bounces, and the sky's light kept out of closed rooms as far as
+    /// `sky_kept` asks for it. `AURORA_GI=0` leaves them out whatever this
     /// says.
     pub probes: bool,
-    /// The sky's ambient is shut out of the places the probes find closed
-    /// (gi.rs `ambient_share`), which their lamps, their glow and the light
-    /// that comes in then light alone. Off by default: a place keeps the
-    /// ambient it has without ray tracing, as it was built for. The
-    /// probes' alone: the viewer leaves it off without them.
-    pub sky_shut: bool,
+    /// How much of the sky's ambient the places the probes find closed keep
+    /// (gi.rs `ambient_share`), 0 to 1. 1 by default: a place keeps the
+    /// ambient it has without ray tracing, as it was built for; at 0 its
+    /// lamps, its glow and the light that comes in light it alone. The
+    /// probes' alone: the viewer leaves it at 1 without them.
+    pub sky_kept: f32,
+    /// Where the reflection probes hold the light of a place's lamps and
+    /// the traced light bounces it too, a face takes the larger of the two
+    /// (common.wgsl `ambient_with_bounce`), not their sum.
+    pub larger_bounce: bool,
     // The traced indirect light's cost, set by the ray tracing quality
     // (High is the default, as before the qualities: Medium 3, 1024, 2;
     // Low 4, 512, 1). Each lowers its cost and keeps it on.
@@ -1550,7 +1554,8 @@ impl Default for RtTuning {
             sun_more: 64,
             projectors: true,
             probes: true,
-            sky_shut: false,
+            sky_kept: 1.0,
+            larger_bounce: true,
             gi_step: 2,
             gi_probe_updates: crate::gi::BUDGET,
             gi_neighbours: 2,
@@ -1601,11 +1606,16 @@ impl RtTuning {
         std::env::var("AURORA_GI").is_ok_and(|v| v.trim() == "0")
     }
 
-    /// `AURORA_RT_SKY_SHUT=0|1` (docs/TESTING.md): whether the sky's
-    /// ambient is shut out of closed places for this launch, in place of
-    /// Preferences'.
-    pub fn sky_shut_from_env() -> Option<bool> {
-        switch_named(std::env::var("AURORA_RT_SKY_SHUT").ok()?.as_str())
+    /// `AURORA_RT_SKY_KEPT=<0 to 100>` (docs/TESTING.md): `sky_kept` for
+    /// this launch in percent, in place of Preferences'.
+    pub fn sky_kept_from_env() -> Option<f32> {
+        percent_named(std::env::var("AURORA_RT_SKY_KEPT").ok()?.as_str())
+    }
+
+    /// `AURORA_RT_LARGER_BOUNCE=0|1` (docs/TESTING.md): `larger_bounce` for
+    /// this launch, in place of Preferences'.
+    pub fn larger_bounce_from_env() -> Option<bool> {
+        switch_named(std::env::var("AURORA_RT_LARGER_BOUNCE").ok()?.as_str())
     }
 }
 
@@ -1613,6 +1623,12 @@ impl RtTuning {
 /// [`RenderSettings::probe_cloud_ambient`] for this launch.
 pub fn probe_cloud_ambient_from_env() -> Option<bool> {
     switch_named(std::env::var("AURORA_PROBE_CLOUD_AMBIENT").ok()?.as_str())
+}
+
+/// A percentage, 0 to 100, as a share of 1.
+fn percent_named(value: &str) -> Option<f32> {
+    let percent: f32 = value.trim().parse().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
 }
 
 fn switch_named(value: &str) -> Option<bool> {
