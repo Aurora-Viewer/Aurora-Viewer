@@ -572,6 +572,9 @@ impl App {
             log::warn!("director: the video memory stays past the driver's budget behind, the recording ends");
             self.director.out_of_memory = true;
             self.director_record_stop();
+            // the interface is back, on the tab that says why
+            self.director.d.stop();
+            ui::director::set_tab(&self.egui_ctx, ui::director::Tab::Output);
             return;
         }
         let Some((recording, _)) = &self.director.recording else {
