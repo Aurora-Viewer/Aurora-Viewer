@@ -5,6 +5,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/llchathistory.cpp, newview/llchathistory.h,
 //   newview/llfloaterconversationpreview.cpp,
 //   newview/llfloaterconversationpreview.h, newview/lllogchat.cpp,
 //   newview/lllogchat.h
@@ -71,6 +72,10 @@ pub struct HistoryUi {
     /// None for the nearby chat, a group or a conference, whose lines keep
     /// the names the file gives.
     peer: Option<uuid::Uuid>,
+    /// The name cache's `generation` the page's senders were last looked
+    /// up at: a group member's name cached since gives their lines a sender
+    /// (`resolve_log_senders`, #6539).
+    names_seen: u64,
 }
 
 struct Stitched {
@@ -296,6 +301,14 @@ impl HistoryUi {
     }
 
     fn poll(&mut self, world: &World) {
+        // the senders a page loaded without: their names may be cached now
+        let names = &world.social.avatar_names;
+        if self.names_seen != names.generation {
+            self.names_seen = names.generation;
+            if crate::world::transcripts::resolve_log_senders(names, None, self.lines.iter_mut()) > 0 {
+                self.clock.edited();
+            }
+        }
         if let Some(entries) = self.stitched.as_ref().and_then(|s| s.entries.as_ref())
             && self.loaded != Some(self.page)
         {
@@ -371,6 +384,7 @@ impl HistoryUi {
         pics: &HashMap<uuid::Uuid, egui::TextureHandle>,
         world: &World,
         want_names: &mut HashSet<uuid::Uuid>,
+        wanted_pics: &mut HashSet<uuid::Uuid>,
     ) -> Option<HistoryAction> {
         if !self.open {
             // the thread and its file handle go with the window
@@ -438,7 +452,7 @@ impl HistoryUi {
                                 ui.label(RichText::new(aurora_i18n::tr!("ui-history-none")).size(12.5).color(p.muted));
                             });
                         }
-                        Some(Some(_)) => self.lines_area(ui, p, icons, emoji, pics, world, want_names, h),
+                        Some(Some(_)) => self.lines_area(ui, p, icons, emoji, pics, world, want_names, wanted_pics, h),
                     }
                 });
         });
@@ -577,6 +591,7 @@ impl HistoryUi {
         pics: &HashMap<uuid::Uuid, egui::TextureHandle>,
         world: &World,
         want_names: &mut HashSet<uuid::Uuid>,
+        wanted_pics: &mut HashSet<uuid::Uuid>,
         height: f32,
     ) {
         let needle = self.search.as_ref().map(|s| s.text.to_lowercase()).unwrap_or_default();
@@ -586,8 +601,6 @@ impl HistoryUi {
             .and_then(|s| s.current)
             .filter(|s| self.loaded == Some(s.page))
             .map(|s| s.message);
-        // nothing is looked up for the lines of a transcript
-        let mut no_pictures = HashSet::new();
         let own_name = world.own_name();
         let menu = ui.layer_id().id.with(("history_line_menu", self.page));
         let mut env = LineEnv {
@@ -598,7 +611,10 @@ impl HistoryUi {
             world,
             names: NAMES,
             want_names,
-            wanted: &mut no_pictures,
+            // the pictures of the senders in sight (LLChatHistoryHeader's icon,
+            // which LLFloaterConversationPreview uses too), wherever else
+            // they are shown or not (#6539)
+            wanted: wanted_pics,
             own_name: &own_name,
             plain_history: true,
             // the transcripts as they were said
@@ -808,6 +824,127 @@ mod tests {
         assert!(!notice.text.contains("Tester"), "{}", notice.text);
         // and nothing rewrites it again when it is drawn
         assert!(!notice.wording(NameScope::World).rewritten);
+    }
+
+    /// A page loaded before its writer's name was cached: once the name
+    /// comes, the window gives the line its sender by itself and asks for
+    /// their picture, with no conversation window beside it (#6539).
+    #[test]
+    fn the_window_finds_a_late_sender_and_asks_for_their_picture() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let bob = uuid::Uuid::from_u128(0x6539);
+        let entry = crate::world::chat_log::Entry {
+            stamp: String::new(),
+            time: None,
+            from: "Bob (bob.smith)".into(),
+            text: "hello".into(),
+        };
+        let mut ui = HistoryUi {
+            open: true,
+            index: Some(Some(Index {
+                pages: 1,
+                messages: 1,
+                bytes: 0,
+            })),
+            loaded: Some(0),
+            lines: world.history_lines(vec![entry], false, false, None).into(),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let icons = crate::ui::icons::Icons::default();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        // a few frames of the window alone: the pictures it asked for
+        let mut frames = |ui: &mut HistoryUi, world: &World| {
+            let (mut names, mut wanted) = (HashSet::new(), HashSet::new());
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |root| {
+                    let ctx = root.ctx().clone();
+                    ui.show(&ctx, &p, &icons, &mut emoji, &HashMap::new(), world, &mut names, &mut wanted);
+                }));
+            }
+            wanted
+        };
+        assert!(frames(&mut ui, &world).is_empty());
+        assert!(ui.lines[0].source.is_nil());
+        let before = ui.clock.revision;
+        world.social.avatar_names.on_legacy(bob, "Bob", "Smith");
+        assert!(frames(&mut ui, &world).contains(&bob));
+        assert_eq!(ui.lines[0].source, bob);
+        let found = ui.clock.revision;
+        assert_ne!(found, before);
+        // another name: the lines are not touched again
+        world.social.avatar_names.on_legacy(uuid::Uuid::from_u128(5), "Alice", "Liddell");
+        frames(&mut ui, &world);
+        assert_eq!(ui.clock.revision, found);
+    }
+
+    /// A page of a hundred residents asks for the pictures of those in
+    /// sight, not of the whole page, though every row is measured; the
+    /// others are asked for once the page scrolls to them (#6539).
+    #[test]
+    fn the_window_asks_for_the_pictures_of_the_senders_in_sight() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = |i: u128| uuid::Uuid::from_u128(0x6539_0000 + i);
+        let mut entries = Vec::new();
+        for i in 0..100 {
+            world.social.avatar_names.on_legacy(id(i), &format!("Member{i}"), "Tester");
+            entries.push(crate::world::chat_log::Entry {
+                stamp: String::new(),
+                time: None,
+                from: format!("Member{i} Tester"),
+                text: "hello".into(),
+            });
+        }
+        let mut ui = HistoryUi {
+            open: true,
+            index: Some(Some(Index {
+                pages: 1,
+                messages: 100,
+                bytes: 0,
+            })),
+            loaded: Some(0),
+            lines: world.history_lines(entries, false, false, None).into(),
+            ..Default::default()
+        };
+        assert!((0..100).all(|i| ui.lines[i as usize].source == id(i)));
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let icons = crate::ui::icons::Icons::default();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let mut frames = |ui: &mut HistoryUi| {
+            let (mut names, mut wanted) = (HashSet::new(), HashSet::new());
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |root| {
+                    let ctx = root.ctx().clone();
+                    ui.show(&ctx, &p, &icons, &mut emoji, &HashMap::new(), &world, &mut names, &mut wanted);
+                }));
+            }
+            wanted
+        };
+        // every row out of sight is measured at once, whatever the PC's speed
+        crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
+        // the page opens at its end
+        let end = frames(&mut ui);
+        // the oldest line, then the frames once the view is there
+        ui.view.scroll_to(0);
+        frames(&mut ui);
+        let top = frames(&mut ui);
+        crate::ui::chat::view::measure_rows_per_frame(None);
+        assert!(end.contains(&id(99)) && !end.contains(&id(0)));
+        assert!(end.len() < 30, "{} asked for at the end", end.len());
+        assert!(top.contains(&id(0)) && !top.contains(&id(99)));
+        assert!(top.len() < 30, "{} asked for at the top", top.len());
     }
 
     /// The window on a private conversation resolves its lines' names when

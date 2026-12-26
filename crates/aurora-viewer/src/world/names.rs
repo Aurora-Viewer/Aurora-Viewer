@@ -334,7 +334,21 @@ impl AvatarName {
     pub fn has_user_name(&self, name: &str) -> bool {
         let name = name.trim();
         let bare = name.strip_suffix(" Resident").unwrap_or(name);
-        !name.is_empty() && self.user_name().eq_ignore_ascii_case(bare)
+        if name.is_empty() {
+            return false;
+        }
+        // `user_name`, compared without building it: a transcript's senders
+        // are looked for among every cached name
+        let (f, l) = (&self.legacy_first, &self.legacy_last);
+        if l.is_empty() || l == "Resident" {
+            let user = if f.is_empty() { &self.display_name } else { f };
+            return user.eq_ignore_ascii_case(bare);
+        }
+        let (bare, f, l) = (bare.as_bytes(), f.as_bytes(), l.as_bytes());
+        bare.len() == f.len() + 1 + l.len()
+            && bare[f.len()] == b' '
+            && bare[..f.len()].eq_ignore_ascii_case(f)
+            && bare[f.len() + 1..].eq_ignore_ascii_case(l)
     }
 
     /// LLAvatarName::getLegacyName: "Firstname Lastname" with the last name
@@ -670,6 +684,18 @@ impl AvatarNames {
         self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
     }
 
+    /// `find_id_by_name` among `ids` only: the names a reply has just
+    /// cached (`World::resolve_history_senders`), without going through the
+    /// whole cache. Queues nothing either.
+    pub fn find_id_by_name_among(&self, name: &str, ids: &[Uuid]) -> Option<Uuid> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        ids.iter()
+            .copied()
+            .find(|id| self.cache.get(id).is_some_and(|n| n.has_user_name(name)))
+    }
+
     /// `from`, given as `id`'s complete name ("Jane Doe (janedoe)"),
     /// without its username: the display name alone, as chat shows it while
     /// Preferences › Chat hides usernames (`World::chat_name`). None when
@@ -919,6 +945,46 @@ mod tests {
         // a transcript's complete name, through its legacy name
         assert_eq!(names.find_id_by_name(&build_legacy_name("Bob (bob.smith)", true)), Some(bob));
         assert_eq!(names.find_id_by_name(&build_legacy_name("Jane Doe (janedoe)", false)), Some(jane));
+    }
+
+    /// `has_user_name` answers as a comparison with `user_name` would.
+    #[test]
+    fn a_user_name_is_compared_as_it_is_written() {
+        let residents = [
+            named("Bob", "bob.smith", "Bob", "Smith", false),
+            named("Jane", "janedoe", "janedoe", "Resident", false),
+            named("Zoé", "zoe", "Zoé", "Été", false),
+            named("Lone", "lone", "", "", false),
+            named("Odd", "odd", "", "Smith", false),
+        ];
+        let written = [
+            "Bob Smith",
+            "BOB SMITH",
+            "BobS mith",
+            "Bob  Smit",
+            "Bob",
+            "Smith",
+            "Bob Smith Resident",
+            "janedoe",
+            "JaneDoe Resident",
+            "Zoé Été",
+            "zoé Été",
+            "Zoe Ete",
+            "Lone",
+            "Resident",
+        ];
+        for r in &residents {
+            for name in written {
+                let bare = name.strip_suffix(" Resident").unwrap_or(name);
+                assert_eq!(
+                    r.has_user_name(name),
+                    r.user_name().eq_ignore_ascii_case(bare),
+                    "{name:?} for {r:?}"
+                );
+            }
+        }
+        assert!(residents[0].has_user_name("BOB SMITH") && !residents[0].has_user_name("BobS mith"));
+        assert!(residents[2].has_user_name("zoé Été") && !residents[2].has_user_name("Zoe Ete"));
     }
 
     #[test]

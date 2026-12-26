@@ -4983,6 +4983,7 @@ impl World {
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
                 self.refresh_inventory_offer_names(&who);
+                self.resolve_history_senders(&who);
                 self.refresh_link_offer_owners(Some(&who));
                 None
             }
@@ -4990,6 +4991,7 @@ impl World {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
                 let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
                 self.refresh_inventory_offer_names(&who);
+                self.resolve_history_senders(&who);
                 self.refresh_link_offer_owners(Some(&who));
                 None
             }
@@ -5000,6 +5002,7 @@ impl World {
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
                 self.refresh_inventory_offer_names(&[name.id]);
+                self.resolve_history_senders(&[name.id]);
                 self.refresh_link_offer_owners(Some(&[name.id]));
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {

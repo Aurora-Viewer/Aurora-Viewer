@@ -462,7 +462,9 @@ fn sender_picture(
         }
         return;
     }
-    if !avatar.is_nil() {
+    // asked for once in sight, not while the row is only measured
+    // (`draw_line`)
+    if !avatar.is_nil() && ui.is_visible() {
         env.wanted.insert(avatar);
     }
     super::super::widgets::avatar_disc(ui, p, rect, env.pics.get(&avatar), name, logged);
