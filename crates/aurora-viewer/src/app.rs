@@ -24404,18 +24404,20 @@ impl App {
                 if let Some((asked, warning)) = self.delete_confirm.clone()
                     && let Some(yes) = ui::context::delete_confirm(&ctx, &p, &warning.text())
                 {
+                    // (of the rows, those the deletion still takes)
                     let ids = match &asked {
-                        DeleteAsked::Menu(id) => &self.build.action_objects(&self.world, &self.settings.build, *id),
-                        DeleteAsked::Rows(ids) => ids,
+                        _ if !yes => Vec::new(),
+                        DeleteAsked::Menu(id) => self.build.action_objects(&self.world, &self.settings.build, *id),
+                        DeleteAsked::Rows(ids) => self.selectable(ids).unwrap_or_default(),
                     };
                     // what they need a warning for now and it did not give is
                     // asked again, as for the Delete key (confirm_delete)
-                    let again = crate::build::delete_asks(&self.world, ids).filter(|now| yes && !warning.covers(*now));
+                    let again = crate::build::delete_asks(&self.world, &ids).filter(|now| !warning.covers(*now));
                     self.delete_confirm = again.map(|now| (asked.clone(), now));
                     match asked {
                         _ if again.is_some() => {}
                         DeleteAsked::Menu(id) if yes => ui::context::request(&ctx, ui::context::CtxAction::DeleteConfirmed(id)),
-                        DeleteAsked::Rows(ids) if yes => self.delete_objects(&ids),
+                        DeleteAsked::Rows(_) if !ids.is_empty() => self.delete_objects(&ids),
                         _ => {}
                     }
                 }

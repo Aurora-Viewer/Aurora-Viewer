@@ -536,12 +536,16 @@ impl App {
                 // the rows chosen, never the rest of a selection of the build
                 // tools one of them is in; a linked part's row is that part
                 // alone (FSPanelAreaSearchList kills the row's own object)
-                for id in ids {
-                    // (gone with a row of the same linkset before it)
-                    if let Some(idx) = self.world.objects.index_of_uuid(&id) {
-                        let part = context_menu::linkset_root(&self.world, idx) != idx;
-                        self.derender_one(id, true, part);
-                    }
+                let rows: Vec<(Uuid, Uuid)> = ids
+                    .iter()
+                    .filter_map(|id| {
+                        let idx = self.world.objects.index_of_uuid(id)?;
+                        let root = self.world.objects.get(context_menu::linkset_root(&self.world, idx))?;
+                        Some((*id, root.full_id))
+                    })
+                    .collect();
+                for (id, part) in blacklisted(&rows) {
+                    self.derender_one(id, true, part);
                 }
             }
             Action::Buy(id) => self.on_ctx_action(CtxAction::Buy(id)),
@@ -585,7 +589,7 @@ impl App {
     /// the options beside it, or RLVa, leave every one out (LLSelectMgr::
     /// canSelectObject, where the action then does nothing without a word).
     /// None too once they are all gone: what is selected then stays.
-    fn selectable(&mut self, ids: &[Uuid]) -> Option<Vec<Uuid>> {
+    pub(super) fn selectable(&mut self, ids: &[Uuid]) -> Option<Vec<Uuid>> {
         if self.replace_holds() {
             return None;
         }
@@ -913,10 +917,34 @@ fn for_build(
         .collect()
 }
 
+/// What the blacklist takes of these rows, each with its linkset's root: the
+/// row's object, and whether it is a linked part taken alone. A part whose
+/// root is chosen too goes with it, whichever row comes first: one entry
+/// brings the whole linkset back.
+fn blacklisted(rows: &[(Uuid, Uuid)]) -> Vec<(Uuid, bool)> {
+    rows.iter()
+        .filter(|(id, root)| id == root || !rows.iter().any(|(other, _)| other == root))
+        .map(|(id, root)| (*id, id != root))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use glam::Quat;
+
+    #[test]
+    fn a_part_chosen_with_its_root_is_blacklisted_with_it_in_any_order() {
+        let [root, part, other_root, other_part] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let whole = vec![(root, false)];
+        assert_eq!(blacklisted(&[(root, root), (part, root)]), whole);
+        assert_eq!(blacklisted(&[(part, root), (root, root)]), whole);
+        assert_eq!(
+            blacklisted(&[(other_part, other_root), (root, root)]),
+            [(other_part, true), (root, false)],
+            "a part chosen without its root stays alone"
+        );
+    }
 
     #[test]
     fn area_search_asks_for_the_nearest_first_and_only_for_what_is_missing() {
