@@ -1166,3 +1166,40 @@ fn the_profile_menus_never_invite_ourselves() {
         }
     }
 }
+
+/// The classic window has no classified form: one left unsaved by the Aurora
+/// window is shown in its Classifieds tab, with what keeps it from being saved.
+#[test]
+fn the_classic_window_shows_the_classified_that_could_not_be_saved() {
+    let mut f = PhotoFixture::new(true, false);
+    f.world.agent_id = f.id;
+    let listed = vec![(Uuid::from_u128(5), "Hats".to_owned())];
+    f.world.profiles.classified_lists.insert(f.id, listed);
+    let w = &mut f.profiles.windows[0];
+    w.tab = TAB_CLASSIFIEDS;
+    let edit = super::super::ClassifiedEdit {
+        id: Uuid::from_u128(5),
+        ..Default::default()
+    };
+    w.classified_edit = Some((
+        edit.clone(),
+        super::super::ClassifiedEdit {
+            name: "Hats".into(),
+            ..edit
+        },
+    ));
+    let mut out = f.frame_actions(Vec::new()).0;
+    for _ in 0..7 {
+        out = f.frame_actions(Vec::new()).0;
+    }
+    let shown = |out: &egui::FullOutput, text: &str| frame_texts(out).iter().any(|t| t == text);
+    let blank = aurora_i18n::tr!("ui-profile-aurora-classified-blank-name");
+    assert!(shown(&out, blank), "the reason is shown");
+    // put back as it was: the classic list again
+    let w = &mut f.profiles.windows[0];
+    if let Some((e, base)) = &mut w.classified_edit {
+        *e = base.clone();
+    }
+    f.frame_actions(Vec::new());
+    assert!(!shown(&f.frame_actions(Vec::new()).0, blank));
+}

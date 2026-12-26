@@ -941,7 +941,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
 
 /// LLPanelProfileClassified::onSaveClick's checks of a new classified, on
 /// every way to its price: a valid name, and the balance for the lowest price.
-fn publishable(name: &str, balance: Option<i32>) -> Result<(), String> {
+pub(in crate::ui::profile) fn publishable(name: &str, balance: Option<i32>) -> Result<(), String> {
     if let Some(error) = classified_name_error(name) {
         return Err(error.to_owned());
     }
@@ -952,16 +952,17 @@ fn publishable(name: &str, balance: Option<i32>) -> Result<(), String> {
 }
 
 /// Another classified to edit, `edit` and what it was: refused while the one
-/// open has unsaved changes, which is shown instead.
+/// open has unsaved changes, which is shown instead. A question to delete one
+/// goes either way: it was about the classified shown until then.
 fn edit_classified(w: &mut Window, edit: (ClassifiedEdit, ClassifiedEdit)) {
     let unsaved = w.classified_edit.as_ref().filter(|(e, base)| e != base).map(|(e, _)| e.id);
+    w.confirm_delete = false;
     if let Some(open) = unsaved.filter(|open| *open != edit.0.id) {
         w.classified_sel = Some(open);
         return;
     }
     w.classified_sel = Some(edit.0.id);
     w.classified_edit = Some(edit);
-    w.confirm_delete = false;
 }
 
 /// The classified `id` is gone: its form too, but not another one's, which
@@ -1984,24 +1985,28 @@ mod tests {
         let mut w = Window::new(own);
         let mut actions = Vec::new();
         w.classified_edit = Some((named(Uuid::nil(), "Hats"), ClassifiedEdit::default()));
-        w.answer_close(CloseChoice::Save, &mut actions);
+        w.answer_close(CloseChoice::Save, Some(MINIMUM_PRICE_FOR_LISTING), &mut actions);
         assert!(w.open && actions.is_empty());
         assert!(w.publish.as_ref().is_some_and(|publish| publish.error.is_none()));
+        // without the money, the question says so at once
+        w.answer_close(CloseChoice::Save, Some(0), &mut actions);
+        assert!(w.open && actions.is_empty());
+        assert!(w.publish.as_ref().is_some_and(|publish| publish.error.is_some()));
         w.classified_edit = Some((named(Uuid::nil(), ""), named(Uuid::nil(), "x")));
-        assert!(!save_all(&mut w, &mut actions));
+        assert!(!save_all(&mut w, Some(5000), &mut actions));
         assert!(w.publish.as_ref().is_some_and(|publish| publish.error.is_some()));
         // one already published
         let id = Uuid::from_u128(5);
         w.publish = None;
         w.classified_edit = Some((named(id, ""), named(id, "Hats")));
         w.confirm_close = true;
-        assert!(!save_all(&mut w, &mut actions) && actions.is_empty() && w.publish.is_none());
+        assert!(!save_all(&mut w, Some(5000), &mut actions) && actions.is_empty() && w.publish.is_none());
         assert!(
             w.classified_sel == Some(id) && !w.confirm_close,
             "its form is shown, which says why"
         );
         w.classified_edit = Some((named(id, "Caps"), named(id, "Hats")));
-        assert!(save_all(&mut w, &mut actions));
+        assert!(save_all(&mut w, Some(5000), &mut actions));
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))] if c.name == "Caps"));
 
         assert!(publishable("Hats", Some(MINIMUM_PRICE_FOR_LISTING)).is_ok());
@@ -2019,7 +2024,11 @@ mod tests {
         };
         let mut w = Window::new(Uuid::from_u128(1));
         w.classified_edit = Some((named(first, "Caps"), named(first, "Hats")));
+        // (its Delete was pressed first)
+        w.classified_sel = Some(second);
+        w.confirm_delete = true;
         edit_classified(&mut w, (named(second, "Shoes"), named(second, "Shoes")));
+        assert!(!w.confirm_delete, "the question does not move to the other one");
         assert!(w.classified_edit.as_ref().is_some_and(|(e, _)| e.name == "Caps"));
         assert_eq!(w.classified_sel, Some(first), "the unsaved one is shown");
         w.classified_edit = Some((named(first, "Hats"), named(first, "Hats")));
