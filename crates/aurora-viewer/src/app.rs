@@ -632,9 +632,12 @@ pub struct App {
     fullscreen_applied: bool,
     /// The start waits for its splash to be on the screen (macOS, `resumed`).
     start_waits: bool,
-    /// The window of a lost GPU device, kept on screen until the new one has
+    /// Windows of lost GPU devices, kept on screen until the new one has
     /// presented its first image (gpu_recovery.rs).
-    retired_window: Option<Arc<Window>>,
+    retired_windows: Vec<Arc<Window>>,
+    /// Retired window IDs, kept after the windows are hidden so their late
+    /// focus events cannot reach the replacement's handlers.
+    retired_window_ids: Vec<WindowId>,
     /// The staging memory of the renderers a GPU recovery replaced, while a
     /// job may still hold it (a cache read started before the loss): a quit
     /// whose wait for the jobs runs out leaves what is still alive of it to
@@ -1142,6 +1145,12 @@ pub struct App {
     screen_rate: crate::screen_rate::ScreenRate,
     /// The window has the keyboard focus (background frame cap).
     focused: bool,
+    /// A `Focused(true)` came for the main window: `focused` starts `true`
+    /// before any, and Windows sends none to a window that opens behind
+    /// another (keep_awake::wanted).
+    focus_heard: bool,
+    /// The display kept awake while a viewer window is in front (#5698).
+    keep_awake: crate::keep_awake::KeepAwake,
     /// Autotune while it runs or holds its values (app/autotune.rs).
     autotune: autotune::State,
     /// Loading / teleport screen background (last view, blurred).
@@ -2487,7 +2496,8 @@ impl App {
             fullscreen_restore: None,
             fullscreen_applied: false,
             start_waits: false,
-            retired_window: None,
+            retired_windows: Vec::new(),
+            retired_window_ids: Vec::new(),
             retired_staging: Vec::new(),
             current_window: Weak::new(),
             exit_windows_hidden: false,
@@ -2765,6 +2775,8 @@ impl App {
             named_teleport: Default::default(),
             screen_rate: Default::default(),
             focused: true,
+            focus_heard: false,
+            keep_awake: Default::default(),
             autotune: Default::default(),
             backdrop,
             want_scene_capture: false,
@@ -8711,6 +8723,38 @@ impl App {
         }
     }
 
+    /// The keys, modifiers and buttons held are let go of, as
+    /// LLViewerWindow::handleFocusLost does: their releases may never come,
+    /// the focus gone or the window replaced (`replace_renderer`).
+    fn let_go_of_input(&mut self) {
+        self.super_held = false;
+        self.ime_preedit = false;
+        self.options_ui.cancel_joystick_capture();
+        self.alt_codes.reset();
+        self.chat_ui.cancel_gesture_key();
+        self.gesture_state.manager.release(None);
+        self.numeric_drag.cancel();
+        self.build.reset_selection_wheel();
+        self.down.clear();
+        // (the release of a button held when the focus goes never comes)
+        self.alt_cursor.left_button(false);
+        self.confine_window_drag_cursor(false);
+        self.alt = false;
+        self.alt_graph = false;
+        // LLViewerWindow::handleFocusLost -> LLKeyboard::resetKeys
+        self.modifier_levels = 0;
+        self.ctrl = false;
+        self.command = false;
+        self.shift = false;
+        self.right_drag = false;
+        self.mic_button_held = false;
+        self.drop_clicks();
+        self.on_left_release();
+        if self.temp_run.take().is_some() && !self.always_run {
+            self.send(NetCommand::SetAlwaysRun(false));
+        }
+    }
+
     fn request_exit(&mut self) {
         if self
             .gfx
@@ -8933,6 +8977,8 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        // at once: a quit that shuts down from here waits without a frame
+        self.keep_awake.update(false, Instant::now());
         if let Some(window) = self.current_window.upgrade() {
             // (a capture's window is not the user's either: opened neither
             // maximized nor where they left theirs)
@@ -8955,7 +9001,7 @@ impl App {
             }
             window.set_visible(false);
         }
-        if let Some(window) = &self.retired_window {
+        for window in &self.retired_windows {
             window.set_visible(false);
         }
     }
@@ -16768,8 +16814,23 @@ impl App {
             // a recovery's old window goes once its successor is on screen;
             // hidden first, as a render thread left behind in the driver
             // keeps it (`Renderer::new`)
-            if let Some(old) = self.retired_window.take() {
+            let retired_present = !self.retired_windows.is_empty();
+            for old in self.retired_windows.drain(..) {
                 old.set_visible(false);
+            }
+            // Only a recovery recomputes focus here. At initial startup, keep
+            // the sentinel: the first real focus event is not a return and must
+            // not trigger the login form's account refresh.
+            if let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
+                retired_present,
+                gfx.window.has_focus(),
+                false,
+                self.exit_windows_hidden,
+                self.outside.focused(),
+            ) {
+                self.focused = focused;
+                self.focus_heard = focus_heard;
+                self.keep_awake.update(wanted, Instant::now());
             }
             crate::splash::shown();
             crate::crash::watch_window(&gfx.window);
@@ -29497,7 +29558,23 @@ impl ApplicationHandler for App {
         crate::wide_chars::attach(id, &mut event);
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
-        if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
+        let live = self.current_window.upgrade().is_some_and(|window| window.id() == id) || self.outside.size_of(id).is_some();
+        if crate::keep_awake::retired_event_is_filtered(&self.retired_window_ids, id, live)
+            && !matches!(&event, WindowEvent::CloseRequested)
+        {
+            if let WindowEvent::Focused(_) = &event
+                && let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
+                    !self.retired_windows.is_empty(),
+                    self.current_window.upgrade().is_some_and(|window| window.has_focus()),
+                    self.retired_windows.iter().any(|old| old.has_focus()),
+                    self.exit_windows_hidden,
+                    self.outside.focused(),
+                )
+            {
+                self.focused = focused;
+                self.focus_heard = focus_heard;
+                self.keep_awake.update(wanted, Instant::now());
+            }
             return;
         }
         // an item in hand between two windows: the press of the click that
@@ -29808,6 +29885,7 @@ impl ApplicationHandler for App {
                 // the window's first focus, at its start, is not a return
                 let returned = !self.focused;
                 self.focused = true;
+                self.focus_heard = true;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
@@ -29831,36 +29909,11 @@ impl ApplicationHandler for App {
                 if !from_outside {
                     self.own_modifiers = ModifiersState::empty();
                 }
-                self.super_held = false;
-                self.ime_preedit = false;
-                self.options_ui.cancel_joystick_capture();
-                self.alt_codes.reset();
-                self.chat_ui.cancel_gesture_key();
-                self.gesture_state.manager.release(None);
-                self.numeric_drag.cancel();
-                self.build.reset_selection_wheel();
                 self.focused = false;
-                self.down.clear();
-                // (the release of a button held when the focus goes never comes)
-                self.alt_cursor.left_button(false);
-                self.confine_window_drag_cursor(false);
-                self.alt = false;
-                self.alt_graph = false;
-                // LLViewerWindow::handleFocusLost -> LLKeyboard::resetKeys
-                self.modifier_levels = 0;
-                self.ctrl = false;
-                self.command = false;
-                self.shift = false;
-                self.right_drag = false;
-                self.mic_button_held = false;
-                self.drop_clicks();
-                self.on_left_release();
+                self.let_go_of_input();
                 // LLViewerWindow::handleFocusLost: the cursor shown and free
                 // again, also in mouselook (taken back with the focus)
                 self.release_cursor(true);
-                if self.temp_run.take().is_some() && !self.always_run {
-                    self.send(NetCommand::SetAlwaysRun(false));
-                }
             }
             WindowEvent::KeyboardInput { event: ke, .. } => {
                 self.last_input = Instant::now();
@@ -30360,6 +30413,12 @@ impl ApplicationHandler for App {
             self.resumed(event_loop);
             return;
         }
+        // (before the return below: Quit's hidden windows let go of it)
+        self.keep_awake.enabled = self.settings.keep_display_awake;
+        self.keep_awake.update(
+            crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
+            Instant::now(),
+        );
         if self.exit_windows_hidden {
             // A hidden window need not receive redraws. Finish the last scene
             // capture if requested, then only pump LogoutReply and the quit timer.

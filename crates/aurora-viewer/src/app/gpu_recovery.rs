@@ -392,7 +392,7 @@ impl App {
 
     /// After a GPU device loss: a new window and renderer, the session and
     /// the world kept, the scene reloaded on the new device. The old window
-    /// stays on screen until the new one has presented (`retired_window`).
+    /// stays on screen until the new one has presented (`retired_windows`).
     /// False when no new renderer could be made: the caller closes as before.
     pub(super) fn recover_from_gpu_loss(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> bool {
         let Some(started) = self.replace_renderer(event_loop, safe) else {
@@ -536,6 +536,15 @@ impl App {
     /// safe graphics level when `safe`. When it began, or None when no new
     /// renderer could be made.
     fn replace_renderer(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> Option<Instant> {
+        self.gfx.as_ref()?;
+        // a key or a button held at the loss may be released in the retired
+        // window, whose events are not read: the avatar would walk on
+        self.own_modifiers = Default::default();
+        self.let_go_of_input();
+        // from the old window, while it is ours: Wayland keeps its pointer
+        // lock otherwise, and refuses the new one. Mouselook takes the cursor
+        // again once the new window is on screen (`hold_cursor_from`).
+        self.release_cursor(true);
         let old = self.gfx.take()?;
         let started = Instant::now();
         let plan = WindowPlan {
@@ -587,12 +596,21 @@ impl App {
         // window's surface, before it
         self.present_gate.close();
         drop(renderer);
-        self.retired_window = Some(window);
+        self.retired_window_ids.push(window.id());
+        self.retired_windows.push(window);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
         self.present_gate.open(event_loop, &window, &mut renderer);
+        let (focused, focus_heard) =
+            crate::keep_awake::focus_after_window_event(window.has_focus(), self.retired_windows.iter().any(|old| old.has_focus()));
+        self.focused = focused;
+        self.focus_heard = focus_heard;
+        self.keep_awake.update(
+            crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
+            Instant::now(),
+        );
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
