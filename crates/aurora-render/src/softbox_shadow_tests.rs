@@ -60,6 +60,18 @@ fn strip(h: f32, left: f32, right: f32) -> Vec<Vec3> {
     casters
 }
 
+/// A torso, and an arm `height` metres up laid over its edge as the lamp sees it.
+fn arm_over_torso(height: f32) -> Vec<Vec3> {
+    let mut casters = block(Vec3::new(-0.8, -0.3, 0.6), Vec3::new(-0.4, 0.3, 0.85));
+    // (the edge is 2.15 m under the lamp)
+    let edge = -0.4 * (3.0 - height) / 2.15;
+    casters.extend(block(
+        Vec3::new(edge - 0.045, -0.3, height),
+        Vec3::new(edge + 0.035, 0.3, height + 0.08),
+    ));
+    casters
+}
+
 /// The six sides of a block from the corner `low` to the corner `high`, and
 /// the floor z = 0.
 fn block(low: Vec3, high: Vec3) -> Vec<Vec3> {
@@ -321,32 +333,70 @@ impl Gpu {
     /// The light on the floor every centimetre of x from `from` to `to`, under
     /// a softbox of radius `radius`, with the map facing two ways.
     fn places(&self, radius: f32, casters: &[Vec3], from: f32, to: f32) -> Vec<Place> {
-        use rayon::prelude::*;
         let count = ((to - from) * 100.0).round() as usize;
-        let at = |i: usize| Vec3::new(from + i as f32 * 0.01, 0.0, 0.0);
-        let exact: Vec<f32> = (0..=count).into_par_iter().map(|i| exact(radius, casters, at(i))).collect();
+        let line: Vec<Vec3> = (0..=count).map(|i| Vec3::new(from + i as f32 * 0.01, 0.0, 0.0)).collect();
+        self.read(radius, casters, &line)
+    }
+
+    /// The light at the places `floor` of the floor, under a softbox of radius
+    /// `radius`: all of them with the map facing one way, then another.
+    fn read(&self, radius: f32, casters: &[Vec3], floor: &[Vec3]) -> Vec<Place> {
+        use rayon::prelude::*;
+        let exact: Vec<f32> = floor.par_iter().map(|at| exact(radius, casters, *at)).collect();
         [0.0, 2.5]
             .into_iter()
             .flat_map(|angle| {
                 let turned = Quat::from_rotation_z(angle);
                 let casters: Vec<Vec3> = casters.iter().map(|c| turned * *c).collect();
-                let points: Vec<(Vec3, f32)> = (0..=count)
-                    .flat_map(|i| (0..TURNS).map(move |turn| (turned * at(i), turn as f32 / TURNS as f32)))
+                let points: Vec<(Vec3, f32)> = floor
+                    .iter()
+                    .flat_map(|at| (0..TURNS).map(move |turn| (turned * *at, turn as f32 / TURNS as f32)))
                     .collect();
                 let lit = self.light_of(radius, &casters, Vec3::Z, &points);
-                (0..=count)
-                    .map(|i| {
-                        let lit = &lit[i * TURNS..(i + 1) * TURNS];
-                        Place {
-                            x: at(i).x,
-                            exact: exact[i],
-                            lit: lit.iter().sum::<f32>() / TURNS as f32,
-                            grain: deviation(lit),
-                        }
+                floor
+                    .iter()
+                    .zip(&exact)
+                    .zip(lit.chunks(TURNS))
+                    .map(|((at, exact), lit)| Place {
+                        at: *at,
+                        exact: *exact,
+                        lit: lit.iter().sum::<f32>() / TURNS as f32,
+                        grain: deviation(lit),
                     })
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// The light on the floor of a skybox `altitude` metres up, under a lamp
+    /// `distance` metres above it, at `x` from the edge of a plate `height`
+    /// metres over the floor (under it for `x` below 0).
+    fn under_plate(&self, altitude: f32, distance: f32, height: f32, x: f32) -> f32 {
+        let up = skybox(altitude);
+        let m = lamp_at(up + Vec3::Z * distance, Quat::IDENTITY);
+        let casters: Vec<Vec3> = plate(height).iter().map(|c| up + *c).collect();
+        let points: Vec<(Vec3, f32)> = (0..TURNS).map(|i| (up + Vec3::X * x, i as f32 / TURNS as f32)).collect();
+        self.light_from(m, LIGHT, &casters, Vec3::Z, &points).iter().sum::<f32>() / TURNS as f32
+    }
+
+    /// The dots in a shadow, under a softbox of radius `radius`: the pixels more
+    /// than 5 % of the light off the mean of all the turns, in a thousand. Over
+    /// a square of the floor of `count` places a side, 4 cm apart, from the
+    /// corner `from`.
+    fn dots(&self, radius: f32, casters: &[Vec3], (from, count): (Vec3, usize)) -> f32 {
+        let points: Vec<(Vec3, f32)> = (0..count * count)
+            .map(|i| from + 0.04 * Vec3::new((i / count) as f32, (i % count) as f32, 0.0))
+            .flat_map(|at| (0..TURNS).map(move |turn| (at, turn as f32 / TURNS as f32)))
+            .collect();
+        let lit = self.light_of(radius, casters, Vec3::Z, &points);
+        let dots: usize = lit
+            .chunks(TURNS)
+            .map(|lit| {
+                let mean = lit.iter().sum::<f32>() / TURNS as f32;
+                lit.iter().filter(|l| (**l - mean).abs() > 0.05).count()
+            })
+            .sum();
+        1000.0 * dots as f32 / lit.len() as f32
     }
 
     /// The largest grain (the standard deviation over the turns) on the floor
@@ -441,7 +491,7 @@ fn crosses(from: Vec3, ray: Vec3, t: [Vec3; 3]) -> bool {
 /// The light at a place: the exact one, the filter's mean over the turns, and
 /// its standard deviation over them.
 struct Place {
-    x: f32,
+    at: Vec3,
     exact: f32,
     lit: f32,
     grain: f32,
@@ -459,7 +509,7 @@ struct Worst {
 impl Worst {
     fn add(&mut self, scene: &str, places: &[Place]) {
         for place in places {
-            let at = || format!("{scene}, at {}: {}, exactly {}", place.x, place.lit, place.exact);
+            let at = || format!("{scene}, at {}: {}, exactly {}", place.at, place.lit, place.exact);
             for (worst, value) in [
                 (&mut self.grain, place.grain),
                 (&mut self.light, place.lit - place.exact),
@@ -668,19 +718,36 @@ fn a_surface_alone_is_lit_whole_by_a_softbox_in_a_skybox_gpu() {
 fn a_softbox_shadow_is_crisp_where_things_touch_in_a_skybox_gpu() {
     on_gpu(|gpu| {
         for altitude in [1000.0, 2500.0, 4000.0_f32] {
-            let up = skybox(altitude);
-            let m = lamp_at(up + Vec3::new(0.0, 0.0, 3.0), Quat::IDENTITY);
-            let light = |height: f32, x: f32| {
-                let casters: Vec<Vec3> = plate(height).iter().map(|c| up + *c).collect();
-                let at = up + Vec3::new(x, 0.0, 0.0);
-                let points: Vec<(Vec3, f32)> = (0..TURNS).map(|i| (at, i as f32 / TURNS as f32)).collect();
-                gpu.light_from(m, LIGHT, &casters, Vec3::Z, &points).iter().sum::<f32>() / TURNS as f32
-            };
+            let light = |height: f32, x: f32| gpu.under_plate(altitude, 3.0, height, x);
             let (low, dark, lit) = (light(0.03, -0.05), light(0.1, -0.05), light(0.1, 0.05));
             assert!(low < 0.05, "{altitude} m up, a plate at 3 cm: {low} under it");
             assert!(
                 dark < 0.05 && lit > 0.95,
                 "{altitude} m up, a plate at 10 cm: {dark} under it, {lit} beside it"
+            );
+        }
+    });
+}
+
+/// What the filter pays for a clean floor in a skybox: what stands within a step
+/// of a 32-bit float of the floor, in the lamp's map, is no caster, and that is
+/// more centimetres the farther the lamp is. A plate as low as the first of each
+/// pair casts nothing; the second, a little higher, casts its shadow whole.
+#[test]
+fn a_low_contact_shadow_is_lost_far_from_the_lamp_in_a_skybox_gpu() {
+    on_gpu(|gpu| {
+        for (altitude, distance, lost, kept) in [
+            (2500.0, 6.0, 0.03, 0.05),
+            (4000.0, 10.0, 0.05, 0.08),
+            (2040.0, 14.0, 0.08, 0.12_f32),
+        ] {
+            let (none, whole) = (
+                gpu.under_plate(altitude, distance, lost, -0.05),
+                gpu.under_plate(altitude, distance, kept, -0.05),
+            );
+            assert!(
+                none > 0.95 && whole < 0.05,
+                "{altitude} m up, {distance} m from the lamp: {none} under a plate at {lost} m, {whole} at {kept} m"
             );
         }
     });
@@ -983,27 +1050,42 @@ fn a_softbox_shadow_is_too_dark_where_two_edges_overlap_gpu() {
 /// dark, for the reason of the test above, but less and over a wider band.
 /// Farther back, inside the shadow, what the hidden edge of the torso stops: the
 /// rays that come out from under the arm over the floor are lit. How much of
-/// each and over what width, so that it is known.
+/// each over the whole floor, and how wide in x, so that it is known: the nearer
+/// the arm is to the light, the more.
 #[test]
 fn a_softbox_shadow_errs_beside_an_arm_that_hides_the_edge_of_a_torso_gpu() {
     on_gpu(|gpu| {
-        let mut casters = block(Vec3::new(-0.8, -0.3, 0.6), Vec3::new(-0.4, 0.3, 0.85));
-        casters.extend(block(Vec3::new(-0.38, -0.3, 1.2), Vec3::new(-0.3, 0.3, 1.28)));
-        // the most too light and too dark, and over how many centimetres each
-        // is more than 0.03
-        for (radius, light, light_cm, dark, dark_cm) in [(0.5, 0.3, 29, 0.07, 10), (1.0, 0.32, 60, 0.11, 32)] {
-            let places = gpu.places(radius, &casters, -1.4, 1.0);
-            for turned in places.chunks(places.len() / 2) {
-                let wide = |off: fn(&Place) -> f32| turned.iter().filter(|place| off(place) > 0.03).count();
-                let (over, under) = (wide(|place| place.lit - place.exact), wide(|place| place.exact - place.lit));
-                assert!(
-                    over <= light_cm && under <= dark_cm,
-                    "radius {radius}: too light over {over} cm, too dark over {under} cm"
-                );
-            }
+        // every 2 cm of x in a row, a row every 4 cm of y
+        const ROW: usize = 160;
+        let floor: Vec<Vec3> = (0..66)
+            .flat_map(|j| (0..ROW).map(move |i| Vec3::new(-2.0 + 0.02 * i as f32, -1.3 + 0.04 * j as f32, 0.0)))
+            .collect();
+        // the most grain, then the most too light and too dark, each with the
+        // centimetres in a row where it is more than 0.03
+        for (radius, height, grain, (light, light_cm), (dark, dark_cm)) in [
+            (0.5, 1.2, 0.03, (0.34, 56), (0.07, 10)),
+            (0.5, 1.4, 0.035, (0.39, 60), (0.14, 22)),
+            (0.5, 1.6, 0.05, (0.43, 58), (0.2, 36)),
+            (0.5, 1.8, 0.04, (0.47, 58), (0.23, 54)),
+            (1.0, 1.2, 0.03, (0.37, 72), (0.11, 34)),
+            (1.0, 1.4, 0.04, (0.42, 70), (0.155, 50)),
+            (1.0, 1.6, 0.045, (0.45, 70), (0.185, 70)),
+            (1.0, 1.8, 0.05, (0.48, 72), (0.2, 92)),
+        ] {
+            let places = gpu.read(radius, &arm_over_torso(height), &floor);
+            let widest = |off: fn(&Place) -> f32| {
+                let stretches = places.chunks(ROW).flat_map(|row| row.split(|place| off(place) <= 0.03));
+                2 * stretches.map(<[Place]>::len).max().unwrap_or(0)
+            };
+            let (over, under) = (widest(|place| place.lit - place.exact), widest(|place| place.exact - place.lit));
+            let name = format!("radius {radius}, an arm {height} m up");
+            assert!(
+                over <= light_cm && under <= dark_cm,
+                "{name}: too light over {over} cm, too dark over {under} cm"
+            );
             let mut worst = Worst::default();
-            worst.add(&format!("radius {radius}"), &places);
-            worst.check(0.03, light, dark);
+            worst.add(&name, &places);
+            worst.check(grain, light, dark);
         }
     });
 }
@@ -1047,42 +1129,38 @@ fn a_softbox_shadow_is_too_light_at_the_foot_of_a_post_gpu() {
     });
 }
 
-/// An arm in the light, alone or over a torso, and a thin stand: a pixel whose
-/// search misses it is lit whole, a white dot in the shadow. The deviation
-/// hides a few strong dots in many even pixels, so they are counted: the
-/// pixels more than 5 % of the light off the mean of all the turns, in a
-/// thousand, over a floor of 1.6 m by 1.6 m.
+/// An arm in the light, alone or over a torso, a thin stand and a pole: a pixel
+/// whose search misses it is lit whole, a white dot in the shadow. The deviation
+/// hides a few strong dots in many even pixels, so they are counted: the pixels
+/// more than 5 % of the light off the mean of all the turns, in a thousand, over
+/// a floor of 1.6 m by 1.6 m, or 2.4 m by 2.4 m for what is so near the light
+/// that its shadow is wider than the first.
 #[test]
 fn a_softbox_shadow_has_few_dots_under_thin_casters_gpu() {
     on_gpu(|gpu| {
         let arm = |height: f32, half: f32, width: f32| block(Vec3::new(-0.3 - width, -half, height), Vec3::new(-0.3, half, height + 0.08));
         let mut over_torso = arm(1.2, 0.3, 0.08);
         over_torso.extend(block(Vec3::new(-0.8, -0.3, 0.6), Vec3::new(-0.4, 0.3, 0.85)));
+        // the first place of each floor, and how many follow it each way
+        let (near, wide) = ((Vec3::new(-0.6, -0.8, 0.0), 40), (Vec3::new(-1.6, -1.2, 0.0), 60));
         let scenes = [
-            ("an arm 0.4 m up", arm(0.4, 0.3, 0.08)),
-            ("an arm 0.8 m up", arm(0.8, 0.3, 0.08)),
-            ("an arm 1.2 m up", arm(1.2, 0.3, 0.08)),
-            ("an arm over a torso", over_torso),
-            ("a stand 4 cm wide", arm(1.0, 1.0, 0.04)),
+            ("an arm 0.4 m up", arm(0.4, 0.3, 0.08), near),
+            ("an arm 0.8 m up", arm(0.8, 0.3, 0.08), near),
+            ("an arm 1.2 m up", arm(1.2, 0.3, 0.08), near),
+            ("an arm 1.4 m up", arm(1.4, 0.3, 0.08), wide),
+            ("an arm 1.6 m up", arm(1.6, 0.3, 0.08), wide),
+            ("an arm 1.8 m up", arm(1.8, 0.3, 0.08), wide),
+            ("an arm 2.0 m up", arm(2.0, 0.3, 0.08), wide),
+            ("an arm over a torso", over_torso, near),
+            ("a stand 4 cm wide", arm(1.0, 1.0, 0.04), near),
+            ("a pole 5 cm wide 1.8 m up", arm(1.8, 1.0, 0.05), wide),
         ];
         // (the larger the light, the more reads the search has: a size between is
         // here too)
         let mut rates = Vec::new();
         for radius in [0.5, 0.75, 1.0] {
-            for (name, casters) in &scenes {
-                let places = (0..40).flat_map(|i| (0..40).map(move |j| Vec3::new(-0.6 + 0.04 * i as f32, -0.8 + 0.04 * j as f32, 0.0)));
-                let points: Vec<(Vec3, f32)> = places
-                    .flat_map(|at| (0..TURNS).map(move |turn| (at, turn as f32 / TURNS as f32)))
-                    .collect();
-                let lit = gpu.light_of(radius, casters, Vec3::Z, &points);
-                let dots: usize = lit
-                    .chunks(TURNS)
-                    .map(|lit| {
-                        let mean = lit.iter().sum::<f32>() / TURNS as f32;
-                        lit.iter().filter(|l| (**l - mean).abs() > 0.05).count()
-                    })
-                    .sum();
-                let rate = 1000.0 * dots as f32 / lit.len() as f32;
+            for (name, casters, floor) in &scenes {
+                let rate = gpu.dots(radius, casters, *floor);
                 rates.push((rate, format!("radius {radius}, {name}: {rate}")));
             }
         }
@@ -1091,6 +1169,48 @@ fn a_softbox_shadow_has_few_dots_under_thin_casters_gpu() {
             rates.iter().all(|(rate, _)| *rate < 1.0),
             "dots in a thousand:\n{}",
             list.join("\n")
+        );
+    });
+}
+
+/// Where the reads are too few: an arm over a torso, both in the way of a pixel,
+/// which has its reads to share between two heights; an arm four fifths of the
+/// way to the light; a row of slats, whose edges are closer together than the
+/// reads of the filter. The dots left, counted as in the test above, so that
+/// they are known: a change that adds to them fails.
+#[test]
+fn a_softbox_shadow_has_some_dots_under_layers_and_rows_of_thin_casters_gpu() {
+    on_gpu(|gpu| {
+        let slats: Vec<Vec3> = (0..8)
+            .map(|i| -0.4 + 0.1 * i as f32)
+            .flat_map(|x| block(Vec3::new(x, -0.5, 1.5), Vec3::new(x + 0.04, 0.5, 1.54)))
+            .collect();
+        let near_light = block(Vec3::new(-0.38, -0.3, 2.4), Vec3::new(-0.3, 0.3, 2.48));
+        let wide = (Vec3::new(-1.6, -1.2, 0.0), 60);
+        let mut failed = Vec::new();
+        // the most dots in a thousand with a softbox of 1 m, 1.5 m and 2 m
+        for (name, casters, floor, most) in [
+            ("an arm 1.4 m up over a torso", arm_over_torso(1.4), wide, [0.5, 1.0, 2.3]),
+            ("an arm 1.6 m up over a torso", arm_over_torso(1.6), wide, [1.8, 3.4, 8.5]),
+            ("an arm 1.8 m up over a torso", arm_over_torso(1.8), wide, [3.9, 9.8, 18.5]),
+            ("an arm 2.0 m up over a torso", arm_over_torso(2.0), wide, [9.8, 16.3, 35.5]),
+            ("an arm 2.4 m up", near_light, wide, [8.3, 1.0, 1.0]),
+            (
+                "eight slats 4 cm wide 1.5 m up",
+                slats,
+                (Vec3::new(-0.6, -0.6, 0.0), 30),
+                [16.5, 49.0, 128.0],
+            ),
+        ] {
+            let rates = [0.5, 0.75, 1.0].map(|radius| gpu.dots(radius, &casters, floor));
+            if rates.iter().zip(most).any(|(rate, most)| *rate > most) {
+                failed.push(format!("{name}: {rates:?}, {most:?} at most"));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "dots in a thousand with 1 m, 1.5 m and 2 m:\n{}",
+            failed.join("\n")
         );
     });
 }
