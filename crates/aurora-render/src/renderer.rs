@@ -24004,11 +24004,7 @@ impl Backend {
                     taa: self.taa_bytes,
                     taa_pixels: u64::from(w) * u64::from(h),
                     blend_lists: if exact_mode {
-                        crate::blend_exact::first_bytes(
-                            pixels,
-                            self.device.features(),
-                            self.device.limits().max_storage_buffer_binding_size,
-                        )
+                        crate::blend_exact::unbound_bytes(pixels, self.device.features())
                     } else {
                         0
                     },

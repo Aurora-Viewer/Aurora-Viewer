@@ -3116,8 +3116,9 @@ pub struct TargetMemory {
     pub taa: u64,
     pub taa_pixels: u64,
     /// The lists of the exact blend order (`blend_exact.rs`) for the world's
-    /// pixels while that order is on, whether this view has made them yet or
-    /// not: a view makes them with its first blended face.
+    /// pixels while that order is on, whether this view has made them or not:
+    /// a view makes them with its first blended face, and one too large for a
+    /// binding of the device has none (`Renderer::blend_lists_fit`).
     pub blend_lists: u64,
 }
 

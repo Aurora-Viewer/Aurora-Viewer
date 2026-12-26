@@ -269,6 +269,18 @@ pub(crate) fn first_bytes(pixels: u64, features: wgpu::Features, max_binding: u6
     fronts_size(pixels, pool_start(pixels), max_binding).map_or(0, |fronts| fronts + pixels * targets)
 }
 
+/// Those of a view of `pixels` with a binding of any size: what a pixel of
+/// a smaller view takes, one that can have its lists where this one has none.
+pub(crate) fn unbound_bytes(pixels: u64, features: wgpu::Features) -> u64 {
+    first_bytes(pixels, features, u64::MAX)
+}
+
+/// Whether a view of `pixels` can have its lists with bindings of
+/// `max_binding`.
+pub(crate) fn fits(pixels: u64, max_binding: u64) -> bool {
+    fronts_size(pixels, pool_start(pixels), max_binding).is_some()
+}
+
 /// Times the cut of the pixels goes into the depth of the pass of the
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
@@ -673,6 +685,17 @@ mod tests {
         assert_eq!(first_bytes(uhd, wgpu::Features::empty(), 1 << 31), uhd * 100 + 64);
         // not made at all
         assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 27), 0);
+    }
+
+    #[test]
+    fn a_window_too_large_for_its_lists_still_says_what_a_pixel_of_them_takes() {
+        // bindings of 128 MB: a 4K window has no lists, a 720p film has them
+        let (uhd, hd) = (3840 * 2160, 1280 * 720);
+        let max = 1 << 27;
+        assert!(!fits(uhd, max) && fits(hd, max));
+        let film = unbound_bytes(uhd, WIDE_RANGE).div_ceil(uhd) * hd;
+        let real = first_bytes(hd, WIDE_RANGE, max);
+        assert!(film >= real && film - real <= hd, "{film} for {real}");
     }
 
     #[test]

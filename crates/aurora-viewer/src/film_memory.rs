@@ -70,6 +70,16 @@ pub fn film_pixel(measured: Option<TargetMemory>, per_pixel: u64) -> u64 {
     })
 }
 
+/// The window's targets as a film's are to be counted: without the lists of
+/// the exact blend order when a film of its size can have none (`lists_fit`,
+/// `Renderer::blend_lists_fit`), whether the window has them or not.
+pub fn film_targets(measured: Option<TargetMemory>, lists_fit: bool) -> Option<TargetMemory> {
+    measured.map(|m| TargetMemory {
+        blend_lists: if lists_fit { m.blend_lists } else { 0 },
+        ..m
+    })
+}
+
 /// What a render takes beside what the viewer holds, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Need(u64);
@@ -217,6 +227,20 @@ mod tests {
         // nothing measured, or no targets at all yet
         assert_eq!(film_pixel(None, PER_PIXEL), PER_PIXEL);
         assert_eq!(film_pixel(Some(TargetMemory::default()), PER_PIXEL), PASS_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn a_film_too_large_for_the_exact_blend_lists_does_not_count_them() {
+        let window = TargetMemory {
+            world: 200,
+            world_pixels: 1,
+            blend_lists: 108,
+            ..Default::default()
+        };
+        let pixel = |fit| film_pixel(film_targets(Some(window), fit), PER_PIXEL);
+        assert_eq!(pixel(true), 308 + PASS_OUTPUT_BYTES);
+        assert_eq!(pixel(false), 200 + PASS_OUTPUT_BYTES);
+        assert_eq!(film_targets(None, true), None);
     }
 
     #[test]

@@ -397,7 +397,9 @@ impl App {
     /// holds.
     fn director_render_need(&self, renderer: &Renderer, size: (u32, u32)) -> Need {
         let shutter = self.director.d.motion_blur.is_some();
-        let per_pixel = film_memory::film_pixel(self.photo_target_memory(), self.photo_pixel_cost(renderer).0);
+        let lists_fit = renderer.blend_lists_fit(u64::from(size.0) * u64::from(size.1));
+        let targets = film_memory::film_targets(self.photo_target_memory(), lists_fit);
+        let per_pixel = film_memory::film_pixel(targets, self.photo_pixel_cost(renderer).0);
         Need::new(size, per_pixel, shutter)
     }
 
