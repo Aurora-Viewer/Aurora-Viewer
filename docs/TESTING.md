@@ -277,7 +277,9 @@ says it is not a code. After Apply, "Undo the last import" puts back only
 the settings it changed. Check that the camera angle changes without
 resetting the camera offsets. Lock a camera setting after import and try
 Undo. Other values should return immediately, and Undo should stay
-available for the locked setting until it can be restored.
+available for the locked setting until it can be restored in that session.
+Logging out or starting a new session clears the preview and Undo, even
+if a setting was still locked or the same account logs in again.
 
 **Saved graphics presets (#1218).** `AURORA_DEMO_BARS=profiles` installs three
 demo profiles, including two with identical quality; add `AURORA_DEMO_OPTIONS=graphics` to inspect

@@ -2408,6 +2408,10 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    // Clear the previous session's preview and Undo before drawing the page.
+    if *open {
+        st.share.sync_session(s);
+    }
     if *open && !st.was_open {
         st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
         // (AURORA_PROFILE: the page a `slow frame` of the opening drew)

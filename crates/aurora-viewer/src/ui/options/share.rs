@@ -2,7 +2,7 @@
 //! (`settings/share.rs` says what one holds). "Share…" picks the pages and
 //! copies the code; "Import…" takes a pasted code, lists every change page
 //! by page, old value then new, and applies the settings ticked only once
-//! the user confirms. The last import can be undone until the viewer closes.
+//! the user confirms. The last import can be undone in the same session.
 
 use super::{OptionsResult, OptionsUi, Page};
 use crate::settings::Settings;
@@ -81,6 +81,7 @@ struct Undo {
 
 #[derive(Default)]
 pub struct State {
+    session: Option<crate::settings::interface_account::Session>,
     export: Option<Export>,
     import: Option<Import>,
     undo: Option<Undo>,
@@ -91,6 +92,18 @@ pub struct State {
 }
 
 impl State {
+    /// A logout or a new login invalidates the whole import, including
+    /// deferred Undo entries and any preview still showing the old values.
+    pub(super) fn sync_session(&mut self, s: &Settings) {
+        let session = s.interface_account.as_ref().map(|binding| binding.session());
+        if self.session != session {
+            *self = Self {
+                session,
+                ..Self::default()
+            };
+        }
+    }
+
     pub fn open_export(&mut self, s: &Settings) {
         let rows = Rows::new();
         let counts = share::counts(s, &rows.catalog);
@@ -510,6 +523,7 @@ fn refresh_pages(st: &mut OptionsUi, r: &mut OptionsResult, changes: &[share::Ch
 /// "Undo the last import": the settings it changed back to what they were;
 /// what the user changed since on other settings stays.
 pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
+    st.share.sync_session(s);
     let Some(mut undo) = st.share.undo.take() else {
         return;
     };
@@ -547,6 +561,60 @@ pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn undo_belongs_to_the_interface_session_that_imported_the_values() {
+        let dir = std::env::temp_dir().join(format!("aurora-share-{}", uuid::Uuid::new_v4()));
+        let catalog = Catalog::new([("aurora", "classic_bars".into()), ("layout", "show_bug_report".into())]);
+        let code = Code::parse(&format!("{}\nclassic_bars = true\nshow_bug_report = true", share::HEADER)).unwrap();
+        for destination in ["same session", "logout", "other account", "new login"] {
+            let mut s = Settings {
+                classic_bars: false,
+                show_bug_report: false,
+                ..Settings::default()
+            };
+            s.select_interface_account(dir.join("first"));
+            let mut st = OptionsUi::default();
+            st.share.sync_session(&s);
+            let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
+            assert_eq!(plan.apply_if(&mut s, |_| true), 2);
+            st.share.undo = Some(Undo { before: plan.changes });
+            st.share.status = "imported".into();
+            // No resolved toolbar in this fixture, so logout writes no file.
+            s.toolbar = None;
+            match destination {
+                "logout" => s.release_interface_account(),
+                "other account" => {
+                    s.select_interface_account(dir.join("second"));
+                }
+                "new login" => {
+                    s.select_interface_account(dir.join("first"));
+                }
+                _ => {}
+            }
+            let mut r = OptionsResult::default();
+            undo(&mut s, &mut st, &mut r);
+            let restored = destination == "same session";
+            assert_eq!((s.classic_bars, s.show_bug_report), (!restored, !restored), "{destination}");
+            assert_eq!(r.changed, restored);
+            assert!(!st.share.can_undo());
+            if !restored {
+                assert!(st.share.status.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn login_discards_a_preview_and_undo_from_before_login() {
+        let mut s = Settings::default();
+        let mut st = State::default();
+        st.open_import();
+        st.undo = Some(Undo { before: Vec::new() });
+        s.select_interface_account(std::env::temp_dir().join(format!("aurora-share-{}", uuid::Uuid::new_v4())));
+        st.sync_session(&s);
+        assert!(st.import.is_none());
+        assert!(!st.can_undo());
+    }
 
     #[test]
     fn applying_and_undoing_scale_leave_the_unselected_auto_switch_temporary() {
