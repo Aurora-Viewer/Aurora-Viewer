@@ -444,32 +444,33 @@ fn picture_ended(entries: &mut [Entry], error: Option<&str>) {
     }
 }
 
-/// Which outfit change the batch is about to make.
-#[derive(Clone, Copy)]
-enum WearKind {
-    /// The outfit is already worn and clean: nothing is sent.
-    AlreadyWorn,
-    /// A different outfit from the one before.
-    Batch,
-    /// The same outfit worn once more, after another change came in
-    /// between.
-    Again,
-    /// The outfit the user had before the batch, put back at its end.
-    RestoreOriginal,
+/// Whether the skeleton is reset the first time a batch outfit's look
+/// reports loaded (`Signals::loaded`), before the SETTLE wait and the
+/// portrait.
+///
+/// Timing (not at wear-send):
+/// - A refused wear never reaches loaded, so the pose is left alone.
+/// - By the time the look is loaded, the outgoing outfit's attachments are
+///   gone and their deformer animations have stopped; resetting at send
+///   time let those still-running deformers write offsets back onto the
+///   cleared skeleton before detach.
+/// - The incoming outfit's deformers are still playing: `reset_skeleton`
+///   with animations kept on clears the held pose only, and they re-apply
+///   during SETTLE before the shot.
+/// - After the camera adjustment pass (`adjusted`), do not reset again:
+///   deformers may already have eased out, and a second clear would wipe
+///   the settled pose the portrait needs.
+fn should_reset_skeleton_on_first_loaded(adjusted: bool, was_ready: bool, now_loaded: bool) -> bool {
+    !adjusted && !was_ready && now_loaded
 }
 
-/// Whether our own skeleton is reset before the wear is sent. The joint
-/// offsets and the pose that one outfit's deformers leave behind would
-/// otherwise carry into the next outfit and deform its portrait (and the
-/// user's own avatar once the original outfit is back). The reset keeps
-/// the animations running (`reset_skeleton(.., false)`), so the deformers
-/// the new outfit plays are applied again on top of the clean skeleton.
-/// It is also done on a repeated wear: the same outfit's animations still
-/// play, so nothing it needs is lost, and whatever the change that came
-/// in between left behind is dropped. Nothing is sent when the outfit is
-/// already worn, so nothing is reset either.
-fn should_reset_skeleton_before_wear(kind: WearKind) -> bool {
-    !matches!(kind, WearKind::AlreadyWorn)
+/// Whether the skeleton is reset when the batch puts the user's starting
+/// outfit back successfully (`Finished { restored: true }`). Same idea as
+/// the batch path: only once the original base (and body parts) are worn
+/// again, so the last batch outfit's deformers are gone and the restored
+/// outfit's still-running ones re-apply on a clean skeleton.
+fn should_reset_skeleton_after_restore(restored: bool) -> bool {
+    restored
 }
 
 /// An outfit change may be sent.
@@ -864,7 +865,11 @@ impl App {
                         || self.world.bakes_locally()
                         || self.world.appearance_cof_version(&self.world.agent_id) > cof,
                 };
-                let ready_since = if signals.loaded() { ready_since.or(Some(now)) } else { None };
+                let now_loaded = signals.loaded();
+                if should_reset_skeleton_on_first_loaded(adjusted, ready_since.is_some(), now_loaded) {
+                    self.reset_skeleton(self.world.agent_id, false);
+                }
+                let ready_since = if now_loaded { ready_since.or(Some(now)) } else { None };
                 let failed = !signals.pending && !worn_base && !self.appearance_ui.message.is_empty();
                 match load_step(&signals, now.saturating_duration_since(since), ready_since.map(|t| now - t)) {
                     _ if failed => Some(State::Failed(self.appearance_ui.message.clone())),
@@ -1050,10 +1055,9 @@ impl App {
                 b.before = before;
             }
         }
-        let kind = if again { WearKind::Again } else { WearKind::Batch };
-        if should_reset_skeleton_before_wear(kind) {
-            self.reset_skeleton(self.world.agent_id, false);
-        }
+        // Skeleton reset waits until the look first loads (see
+        // `should_reset_skeleton_on_first_loaded`): a refuse here must not
+        // clear the pose, and outgoing deformers must finish detaching.
         let wear = self.outfit_wear_followed(outfit);
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
@@ -1070,7 +1074,7 @@ impl App {
         if worn || self.appearance_ui.pending.is_some() {
             return Some(loading(true, true, cof));
         }
-        // refused before anything was sent
+        // refused before anything was sent: no skeleton reset
         Some(if self.appearance_ui.message.is_empty() {
             State::Skipped(window::Skip::Refused)
         } else {
@@ -1125,6 +1129,7 @@ impl App {
         };
         let start = b.start;
         let parts = b.start_parts.clone();
+        let reset_skeleton = matches!(phase, Phase::Finished { restored: true });
         b.phase = phase;
         match phase {
             Phase::Restoring {
@@ -1133,9 +1138,10 @@ impl App {
                 if let Some(start) = start {
                     log::info!("outfit batch: putting {start} back");
                     b.last_wear = Some(now);
-                    if should_reset_skeleton_before_wear(WearKind::RestoreOriginal) {
-                        self.reset_skeleton(self.world.agent_id, false);
-                    }
+                    // Skeleton reset waits until restore succeeds (see
+                    // `should_reset_skeleton_after_restore`): a refuse must
+                    // not clear the pose, and the last batch outfit's
+                    // deformers must finish detaching.
                     self.apply_appearance_action(model::Action::Wear(start, false));
                 }
             }
@@ -1152,6 +1158,9 @@ impl App {
             }
             Phase::Finished { restored } => log::info!("outfit batch: finished, starting outfit back: {restored}"),
             _ => {}
+        }
+        if should_reset_skeleton_after_restore(reset_skeleton) {
+            self.reset_skeleton(self.world.agent_id, false);
         }
     }
 
@@ -1426,14 +1435,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_skeleton_is_reset_only_before_a_wear_that_is_sent() {
-        assert!(should_reset_skeleton_before_wear(WearKind::Batch), "a new outfit");
-        assert!(!should_reset_skeleton_before_wear(WearKind::AlreadyWorn), "nothing is sent");
-        assert!(should_reset_skeleton_before_wear(WearKind::Again), "a repeated wear");
-        assert!(
-            should_reset_skeleton_before_wear(WearKind::RestoreOriginal),
-            "the original outfit back"
-        );
+    fn the_skeleton_resets_when_a_sent_wear_first_loads_not_when_refused_or_adjusted() {
+        // Refused / not yet loaded: leave the pose alone.
+        assert!(!should_reset_skeleton_on_first_loaded(false, false, false));
+        // First time the look is loaded after a sent wear: clear held pose.
+        assert!(should_reset_skeleton_on_first_loaded(false, false, true));
+        // Already settling: do not reset every frame.
+        assert!(!should_reset_skeleton_on_first_loaded(false, true, true));
+        // After the camera adjustment pass: deformers may have stopped.
+        assert!(!should_reset_skeleton_on_first_loaded(true, false, true));
+        assert!(!should_reset_skeleton_on_first_loaded(true, true, true));
+    }
+
+    #[test]
+    fn the_skeleton_resets_only_when_the_starting_outfit_is_restored() {
+        assert!(should_reset_skeleton_after_restore(true));
+        assert!(!should_reset_skeleton_after_restore(false), "a failed restore");
     }
 
     #[test]
