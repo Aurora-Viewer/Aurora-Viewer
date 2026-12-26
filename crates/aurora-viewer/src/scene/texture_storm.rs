@@ -210,7 +210,7 @@ fn made(way: Way) -> Option<(Arc<Look>, u64)> {
             ..
         } if discard == level => Some((
             Arc::new(Look::of(&mips, (alpha, alpha_channel))),
-            sculpt.map_or(0, |map| print(&map.pixels)),
+            sculpt.map_or(0, |(map, _)| print(&map.pixels)),
         )),
         _ => None,
     };
@@ -1391,6 +1391,7 @@ impl Storm {
                 let map = e.sculpt.as_ref().unwrap_or_else(|| panic!("{} has no shape", name()));
                 let (_, shape) = made((texture, version, 0, files[version].len())).expect("a picture");
                 assert_eq!(print(&map.pixels), shape, "{}", name());
+                assert!(e.sculpt_part.is_none(), "{} has its whole map", name());
             }
         }
     }

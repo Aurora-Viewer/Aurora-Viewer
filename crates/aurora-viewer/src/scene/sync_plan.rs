@@ -208,7 +208,7 @@ impl SyncState for FrameState<'_> {
                 GeomKey::Sculpt { hash, lod } => {
                     let due = g.sculpt_wait.is_some_and(|t| {
                         self.textures.sculpt_map(&t).is_some()
-                            || self.textures.is_unavailable(&t) && {
+                            || self.textures.sculpt_unavailable(&t) && {
                                 let placeholder = GeomKey::SculptPlaceholder { hash, lod };
                                 g.geom != Some(placeholder)
                                     && !matches!(
@@ -1219,6 +1219,11 @@ mod tests {
         // still loading: nothing to build, as there (no event for the
         // texture: not parked)
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        // (its rest alone, whatever the card shows of it, or all of it)
+        textures.test_used(map, 1, Some(3));
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        assert!(textures.demo_missing(&map));
+        assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         textures.test_missing(map);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         let entry = |state| GeomEntry {
