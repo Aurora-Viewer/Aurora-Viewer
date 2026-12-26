@@ -1614,6 +1614,427 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn command_search_enter_runs_the_exact_world_map_label_once() {
+        assert!(crate::settings::Settings::default().command_search);
+        let (panels, action) = search_and_enter(aurora_i18n::tr!("common-world-map"), Default::default(), false);
+        assert!(panels.world_map);
+        assert!(!panels.minimap);
+        assert!(action.is_none());
+    }
+
+    #[test]
+    fn command_search_routes_preferences_presets_and_saved_places() {
+        use crate::ui::command_search::{Action, Sources};
+        use crate::ui::options::Page;
+        use crate::world::landmarks::SavedPlace;
+        let places = [SavedPlace {
+            name: "Boreal Beach".into(),
+            asset: uuid::Uuid::from_u128(44),
+            favorite: true,
+            folders: "Trips".into(),
+        }];
+        let sources = Sources {
+            places: &places,
+            can_teleport: true,
+            can_show_map: true,
+            ..Default::default()
+        };
+        let (_, action) = search_and_enter(
+            &format!("{} {}", aurora_i18n::tr!("common-preferences"), Page::Privacy.name()),
+            sources,
+            false,
+        );
+        assert_eq!(action, Some(Action::Preferences(Page::Privacy, 0)));
+        let (_, action) = search_and_enter("Trips Boreal Beach", sources, false);
+        assert_eq!(
+            action,
+            Some(Action::Teleport {
+                asset: places[0].asset,
+                name: places[0].name.clone()
+            })
+        );
+        let (_, action) = search_and_enter(&format!("{} Boreal", aurora_i18n::tr!("common-show-on-map")), sources, false);
+        assert_eq!(action, Some(Action::ShowOnMap(places[0].asset)));
+        let blocked = Sources {
+            can_show_map: false,
+            ..sources
+        };
+        let (_, action) = search_and_enter(&format!("{} Boreal", aurora_i18n::tr!("common-show-on-map")), blocked, false);
+        assert!(action.is_none());
+        let (_, action) = search_and_enter("Boreal Beach", sources, true);
+        assert!(action.is_none());
+        let (panels, _) = search_and_enter(aurora_i18n::tr!("texture-library-title"), sources, false);
+        assert!(panels.texture_library);
+        use crate::world::env_select::{SettingsCatalog, SettingsChoice, SettingsKind};
+        for kind in [SettingsKind::Sky, SettingsKind::Water, SettingsKind::Day] {
+            let choice = SettingsChoice {
+                item: uuid::Uuid::from_u128(45),
+                asset: uuid::Uuid::from_u128(46),
+                name: "Evening preset".into(),
+            };
+            let mut catalog = SettingsCatalog::default();
+            match kind {
+                SettingsKind::Sky => catalog.sky.push(choice.clone()),
+                SettingsKind::Water => catalog.water.push(choice.clone()),
+                SettingsKind::Day => catalog.day.push(choice.clone()),
+            }
+            let environment_sources = Sources {
+                environments: Some(&catalog),
+                ..sources
+            };
+            let (_, action) = search_and_enter("Evening preset", environment_sources, false);
+            assert_eq!(
+                action,
+                Some(Action::Environment(crate::ui::environment::EnvAction::Pick(kind, choice.asset)))
+            );
+        }
+    }
+
+    /// The toolbar's own commands are rows of the wolf menu (#5313), and the
+    /// palette lists each of them once: a section of its own for them listed
+    /// them twice. Preferences tabs may share a label and are left out.
+    #[test]
+    fn command_search_lists_each_toolbar_command_once() {
+        let preferences = aurora_i18n::tr!("common-preferences");
+        for id in [
+            "inventory_dual",
+            "texture_library",
+            "group_titles",
+            "webbrowser",
+            "quickprefs",
+            "snapshot_to_disk",
+            "photo_roll",
+            "360capture",
+            "water_walk",
+        ] {
+            let command = crate::ui::toolbar::command(id).expect("a toolbar command");
+            let rows = palette_rows(command.label());
+            let found = rows
+                .iter()
+                .filter(|(path, label)| label == command.label() && path.first().map(String::as_str) != Some(preferences))
+                .count();
+            assert_eq!(found, 1, "{id}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn command_search_enter_typed_with_the_last_letter_runs_the_row_it_selects() {
+        let (panels, action) = search_frames(aurora_i18n::tr!("common-world-map"), Default::default(), false, true);
+        assert!(panels.world_map, "Enter in the same frame as the query's last key");
+        assert!(!panels.minimap);
+        assert!(action.is_none());
+    }
+
+    /// Enter before anything is typed, or with the first letters in one
+    /// frame (a slow frame, a paste), keeps the field's focus: the query
+    /// typed after it still filters, and its Enter runs the row.
+    #[test]
+    fn command_search_enter_on_an_empty_query_keeps_the_field() {
+        let query = aurora_i18n::tr!("common-world-map");
+        let text = || egui::Event::Text(query.to_owned());
+        let early = vec![vec![], vec![], vec![enter_key()], vec![text()], vec![], vec![enter_key()]];
+        let (panels, action) = palette_frames(early, Default::default(), false);
+        assert!(panels.world_map, "Enter on the empty query, then the query and Enter");
+        assert!(action.is_none());
+        let at_once = vec![vec![], vec![], vec![text(), enter_key()], vec![], vec![]];
+        let (panels, action) = palette_frames(at_once, Default::default(), false);
+        assert!(panels.world_map, "the whole query and Enter in one frame");
+        assert!(!panels.minimap);
+        assert!(action.is_none());
+    }
+
+    fn saved(name: &str, n: u128) -> crate::world::landmarks::SavedPlace {
+        crate::world::landmarks::SavedPlace {
+            name: name.into(),
+            asset: uuid::Uuid::from_u128(n),
+            favorite: true,
+            folders: String::new(),
+        }
+    }
+
+    #[test]
+    fn command_search_enter_runs_the_lit_place_after_the_list_changed() {
+        use crate::ui::command_search::Action;
+        // a landmark arrives before the lit one, under the same query
+        let result = enter_after_list_change(&[saved("Beach Zulu", 2)], &[saved("Beach Alpha", 1), saved("Beach Zulu", 2)]);
+        assert_eq!(
+            result,
+            Some(Action::Teleport {
+                asset: uuid::Uuid::from_u128(2),
+                name: "Beach Zulu".into()
+            })
+        );
+    }
+
+    #[test]
+    fn command_search_enter_runs_nothing_when_the_lit_place_left_for_a_namesake() {
+        // two landmarks of the same name in the same folder: the lit one is
+        // deleted before Enter, which must not teleport to the other one
+        let result = enter_after_list_change(&[saved("Beach", 1), saved("Beach", 2)], &[saved("Beach", 2)]);
+        assert_eq!(result, None);
+    }
+
+    /// "beach" typed with `before` listed, the first result lit, the list
+    /// replaced by `after`, then Enter: what the palette runs.
+    fn enter_after_list_change(
+        before: &[crate::world::landmarks::SavedPlace],
+        after: &[crate::world::landmarks::SavedPlace],
+    ) -> Option<crate::ui::command_search::Action> {
+        use crate::ui::command_search::{CommandSearch, Sources};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = CommandSearch::default();
+        search.toggle(&ctx, false);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut result = None;
+        for (events, places) in [
+            (vec![], before),
+            (vec![egui::Event::Text("beach".into())], before),
+            (vec![], before),
+            (vec![], after),
+            (vec![enter], after),
+        ] {
+            let sources = Sources {
+                places,
+                can_teleport: true,
+                can_show_map: true,
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                if search.is_open()
+                    && let (_, Some(action)) = search.show(ui.ctx(), &p, &mut panels, &status, sources)
+                {
+                    result = Some(action);
+                }
+            }));
+        }
+        result
+    }
+
+    fn search_and_enter(
+        query: &str,
+        sources: crate::ui::command_search::Sources<'_>,
+        hide_location: bool,
+    ) -> (Panels, Option<crate::ui::command_search::Action>) {
+        search_frames(query, sources, hide_location, false)
+    }
+
+    /// The rows the palette lists for `query`, greyed ones too, by path and
+    /// label.
+    fn palette_rows(query: &str) -> Vec<(Vec<String>, String)> {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let settings = crate::settings::Settings::default();
+        let mut panels = Panels::from_settings(&settings);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        search.toggle(&ctx, false);
+        let status = status(false, false);
+        for events in [vec![], vec![], vec![egui::Event::Text(query.to_owned())], vec![]] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+        }
+        menu::listed()
+    }
+
+    fn enter_key() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// The palette opened, `query` typed, then Enter: on a frame of its own,
+    /// or with the query's last letter (`together`: the rest of the query
+    /// typed on the frame before, as a person types it).
+    fn search_frames(
+        query: &str,
+        sources: crate::ui::command_search::Sources<'_>,
+        hide_location: bool,
+        together: bool,
+    ) -> (Panels, Option<crate::ui::command_search::Action>) {
+        let text = |s: &str| egui::Event::Text(s.to_owned());
+        let frames = if together {
+            let last = query.char_indices().last().map_or(0, |(i, _)| i);
+            vec![
+                vec![],
+                vec![],
+                vec![text(&query[..last])],
+                vec![text(&query[last..]), enter_key()],
+                vec![],
+                // no second Enter: only the one typed with the last letter
+                // may have run the row
+                vec![],
+            ]
+        } else {
+            vec![vec![], vec![], vec![text(query)], vec![], vec![enter_key()], vec![enter_key()]]
+        };
+        palette_frames(frames, sources, hide_location)
+    }
+
+    #[test]
+    fn command_search_gives_the_keyboard_back_after_a_command() {
+        // a text field has the keyboard, the palette opens from it and runs
+        // World Map: the field has it again, as after Escape
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        panels.world_map = false;
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        let field = egui::Id::unique("chat field");
+        let mut draft = String::new();
+        let query = egui::Event::Text(aurora_i18n::tr!("common-world-map").to_owned());
+        let frames = [vec![], vec![], vec![], vec![query], vec![], vec![enter_key()], vec![], vec![]];
+        for (n, events) in frames.into_iter().enumerate() {
+            if n == 1 {
+                assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+                search.toggle(&ctx, true);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut draft).id(field));
+                if n == 0 {
+                    edit.request_focus();
+                }
+                if search.is_open() {
+                    let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+                }
+            }));
+        }
+        assert!(panels.world_map && !search.is_open());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        assert!(search.take_chat_refocus());
+        assert!(draft.is_empty(), "the query stays the palette's");
+    }
+
+    #[test]
+    fn command_search_opened_again_between_two_frames_starts_over() {
+        // Escape and the palette's key before the next frame: an empty field
+        // with the keyboard, not the last query without it
+        let world_map = aurora_i18n::tr!("common-world-map");
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        let text = |t: &str| egui::Event::Text(t.to_owned());
+        let frames = [
+            vec![],
+            vec![],
+            vec![text("zzz")],
+            vec![],
+            vec![],
+            vec![],
+            vec![text(world_map)],
+            vec![],
+        ];
+        search.toggle(&ctx, false);
+        for (n, events) in frames.into_iter().enumerate() {
+            if n == 4 {
+                search.dismiss(&ctx);
+                search.toggle(&ctx, false);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+        }
+        assert!(crate::ui::menu::listed().iter().any(|(_, label)| label == world_map));
+    }
+
+    #[test]
+    fn command_search_never_lights_another_row_before_the_exact_match() {
+        let world_map = aurora_i18n::tr!("common-world-map");
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        search.toggle(&ctx, false);
+        let frames = [vec![], vec![], vec![egui::Event::Text(world_map.to_owned())], vec![], vec![]];
+        for (n, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+            let lit = crate::ui::menu::lit();
+            assert!(lit.is_none() || lit.as_deref() == Some(world_map), "frame {n}: {lit:?}");
+            if n == 4 {
+                assert_eq!(lit.as_deref(), Some(world_map));
+            }
+        }
+    }
+
+    /// The palette opened, then these frames of input; what it ran.
+    fn palette_frames(
+        frames: Vec<Vec<egui::Event>>,
+        sources: crate::ui::command_search::Sources<'_>,
+        hide_location: bool,
+    ) -> (Panels, Option<crate::ui::command_search::Action>) {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let settings = crate::settings::Settings::default();
+        let mut panels = Panels::from_settings(&settings);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        panels.world_map = false;
+        panels.minimap = false;
+        search.toggle(&ctx, false);
+        let mut status = status(false, false);
+        status.location_hidden = hide_location;
+        let mut result = None;
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                if search.is_open() {
+                    let (_, action) = search.show(ui.ctx(), &p, &mut panels, &status, sources);
+                    if let Some(action) = action {
+                        assert!(result.replace(action).is_none(), "a selection may only run once");
+                    }
+                }
+            }));
+        }
+        (panels, result)
+    }
+
     /// Two frames of the islands in a screen `width` wide (16:9), the
     /// pointer at `pointer`; the areas' rectangles by name, and what the
     /// last frame painted.

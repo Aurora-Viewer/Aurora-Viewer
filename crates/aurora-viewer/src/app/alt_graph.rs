@@ -78,6 +78,19 @@ fn ctrl_alt_character<'a>(
     })
 }
 
+/// Whether a Ctrl+Alt chord is a shortcut in the window it was pressed in:
+/// one `triggered` runs everywhere, while the key given to Command Search
+/// (`command_search`) is one only where the palette opens or closes now
+/// (`palette_here`: the viewer's own window, nothing over it that keeps the
+/// palette shut, `command_search_reachable`), so elsewhere, a window
+/// outside or a modal dialog, it types its character instead of doing
+/// nothing; a text field focused there keeps it
+/// even while the palette is open in the viewer's window.
+#[cfg(any(target_os = "windows", test))]
+fn bound_in(triggered: bool, command_search: bool, palette_here: bool) -> bool {
+    triggered || (command_search && palette_here)
+}
+
 impl App {
     /// The character a Ctrl+Alt press types in the viewer's own window.
     #[cfg(target_os = "windows")]
@@ -87,27 +100,34 @@ impl App {
         }
         // a focused text field, not any focused widget (a button reached with
         // Tab, a list): only a text field takes the character
-        self.ctrl_alt_text_in(key, self.egui_ctx.text_edit_focused())
+        self.ctrl_alt_text_in(key, self.egui_ctx.text_edit_focused(), true)
     }
 
     /// The character a Ctrl+Alt press types in the window it was pressed
     /// in, whose text field has the keyboard when `text_field`: the viewer's
-    /// own window, or a window outside (`outside_ctrl_alt_text`).
+    /// own window (`main_window`), or a window outside (`outside_ctrl_alt_text`).
     #[cfg(target_os = "windows")]
-    pub(super) fn ctrl_alt_text_in(&self, key: &KeyEvent, text_field: bool) -> Option<String> {
+    pub(super) fn ctrl_alt_text_in(&self, key: &KeyEvent, text_field: bool, main_window: bool) -> Option<String> {
         use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         if key.state != ElementState::Pressed || self.options_ui.capture.is_some() {
             return None;
         }
         let bound = match key.physical_key {
-            winit::keyboard::PhysicalKey::Code(code) => self
-                .settings
-                .keybinds
-                .triggered(
-                    &crate::keybinds::Input::key(crate::keybinds::binding_code(code, &key.logical_key)),
-                    self.key_mods(key),
+            winit::keyboard::PhysicalKey::Code(code) => {
+                let input = crate::keybinds::Input::key(crate::keybinds::binding_code(code, &key.logical_key));
+                let mods = self.key_mods(key);
+                let keys = &self.settings.keybinds;
+                // Command Search is left out of `triggered` (it has its own
+                // dispatch), but a Ctrl+Alt key given to it is a shortcut too,
+                // where the palette opens
+                bound_in(
+                    keys.triggered(&input, mods).is_some(),
+                    self.command_search_enabled() && keys.command_search_key(input, mods),
+                    // an open palette closes on its key while it is drawn
+                    // (`command_search_input`)
+                    main_window && ((self.command_search.is_open() && self.windows_drawn()) || self.command_search_reachable()),
                 )
-                .is_some(),
+            }
             _ => false,
         };
         let base = key.key_without_modifiers();
@@ -395,7 +415,7 @@ mod tests {
 
 #[cfg(test)]
 mod ctrl_alt_text_tests {
-    use super::ctrl_alt_character;
+    use super::{bound_in, ctrl_alt_character};
     #[test]
     fn iso_ctrl_alt_text_recovers_layout_symbols_without_typing_shortcuts() {
         // (text field focused, chord not bound)
@@ -412,5 +432,21 @@ mod ctrl_alt_text_tests {
         // a chord bound to a shortcut runs it, as the Legacy Viewer's left
         // Ctrl+Alt reaches its accelerators (German Ctrl+Alt+M: µ)
         assert_eq!(ctrl_alt_character(Some("µ"), Some("m"), true, true, true, true), None);
+    }
+
+    #[test]
+    fn a_command_search_key_is_a_shortcut_only_where_the_palette_opens() {
+        assert!(bound_in(true, false, false), "another shortcut runs in every window");
+        assert!(bound_in(false, true, true));
+        assert!(
+            !bound_in(false, true, false),
+            "no palette here (a window outside, a modal over the viewer): no shortcut"
+        );
+        assert!(!bound_in(false, false, true));
+        // German Ctrl+Alt+Q (@) given to Command Search: the viewer's own
+        // window opens the palette, a window outside types @
+        let typed = |main_window| ctrl_alt_character(Some("@"), Some("q"), true, true, true, bound_in(false, true, main_window));
+        assert_eq!(typed(true), None);
+        assert_eq!(typed(false), Some("@"));
     }
 }

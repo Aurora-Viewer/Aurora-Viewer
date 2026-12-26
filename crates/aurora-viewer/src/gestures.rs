@@ -160,6 +160,11 @@ impl Manager {
         self.choose(&matching)
     }
 
+    /// Whether an active gesture plays from this key and mask ([`Self::keys`]).
+    pub(crate) fn uses_key(&self, key: u8, mask: u32) -> bool {
+        self.keys().any(|(_, k, m, _)| k == key && m == mask)
+    }
+
     /// The keys the active gestures play from, none while gestures are off:
     /// the item, its key and mask, and its trigger. For the toolbar's
     /// shortcut window, which names the gesture a shortcut takes a key from.

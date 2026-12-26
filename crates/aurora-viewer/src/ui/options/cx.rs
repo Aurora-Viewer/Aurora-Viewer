@@ -217,8 +217,9 @@ macro_rules! fields {
 pub(super) use {field, fields};
 
 /// Folds a text for the search: lower case, without accents (é → e, œ → oe),
-/// as people type a setting's name.
-pub(super) fn fold(text: &str) -> String {
+/// as people type a setting's name. The menus' search folds the same way
+/// (`ui::menu`).
+pub(crate) fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         match c {

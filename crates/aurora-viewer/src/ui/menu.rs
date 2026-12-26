@@ -33,6 +33,7 @@ mod command;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
+use super::options::cx::fold;
 use super::widgets::dyn_once;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
@@ -258,9 +259,13 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 }
 
 /// The height left in the menu for a list from `ui`'s cursor on, and the
-/// menu's bottom edge ([`side_room`]).
+/// menu's bottom edge ([`side_room`]). A menu at a place of its own
+/// (`popup_at`: the Command Search palette, its top fixed under the top of
+/// the screen) has the room under that top: as tall as the screen, its list
+/// would push it up to the top for a broad query and back down for a narrow
+/// one.
 fn list_room(ui: &Ui) -> f32 {
-    let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().height(), |side| side.room);
+    let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().bottom() - ui.max_rect().top(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();
     (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H)
@@ -387,8 +392,11 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
         .unwrap_or_default();
     let over = over_windows(ctx);
     // FSMenuBackgroundAlpha (LLMenuGL::draw), `ui::surface_opacity`
-    let opacity = crate::ui::surface_opacity::menus();
-    if p.panel_alpha == 255 && distinct.is_empty() && opacity >= 1.0 {
+    let menus = crate::ui::surface_opacity::menus();
+    // Command Search may have an opacity of its own (Appearance › Skin)
+    let palette = crate::ui::surface_opacity::command_search().map(|o| (crate::ui::command_search::layer(), o));
+    let opacity_of = |layer: LayerId| palette.filter(|(l, _)| *l == layer).map_or(menus, |(_, o)| o);
+    if p.panel_alpha == 255 && distinct.is_empty() && menus >= 1.0 && palette.is_none_or(|(_, o)| o >= 1.0) {
         return;
     }
     let tint = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), p.panel_alpha);
@@ -397,10 +405,8 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
         .into_iter()
         .filter(|layer| layer.order == egui::Order::Foreground)
         .collect();
-    let (blur, tint_alpha) = crate::ui::surface_opacity::glass(p.panel_alpha, opacity);
-    let faded_tint = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), tint_alpha);
     for layer in &layers {
-        crate::ui::surface_opacity::fade_after(ctx, *layer, egui::layers::ShapeIdx(0), p, opacity);
+        crate::ui::surface_opacity::fade_after(ctx, *layer, egui::layers::ShapeIdx(0), p, opacity_of(*layer));
     }
     ctx.graphics_mut(|graphics| {
         for layer in layers {
@@ -410,6 +416,9 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
             if list.is_empty() {
                 continue;
             }
+            let opacity = opacity_of(layer);
+            let (blur, tint_alpha) = crate::ui::surface_opacity::glass(p.panel_alpha, opacity);
+            let faded_tint = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), tint_alpha);
             list.mutate_shape(egui::layers::ShapeIdx(0), |first| {
                 if let Some((rect, radius, fade)) = stock_frame(&first.shape, tint, frame_border(p)) {
                     let mut frame = std::mem::replace(&mut first.shape, egui::Shape::Noop);
@@ -829,9 +838,39 @@ fn popup_at_dyn(
         .style(style(p))
         .open_bool(open)
         .show(noted(&mut *body));
+    // egui lists a popup open by a flag of its own nowhere (`Popup::is_any_open`)
+    // in the viewer's own window only: a window outside has no palette
+    if *open && id != super::command_search::popup_id() && ctx.viewport_id() == egui::ViewportId::ROOT {
+        let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(menu_open_id(), now));
+    }
     let hovered = ctx.data(|d| d.get_temp::<RowTrack>(rows_id())).and_then(|t| t.hovered);
     ctx.data_mut(|d| d.remove::<RowTrack>(rows_id()));
     hovered
+}
+
+/// egui temp data: the last frame a menu row was clicked in.
+fn row_chosen_id() -> Id {
+    Id::unique("aurora_menu_row_chosen")
+}
+
+/// A menu row, in a menu or one of its sub-menus, was clicked in this frame.
+pub(crate) fn row_chosen(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(row_chosen_id())) == Some(now)
+}
+
+/// egui temp data: the last frame a menu of `popup_at` was drawn open in.
+fn menu_open_id() -> Id {
+    Id::unique("aurora_menu_open")
+}
+
+/// A menu of `popup_at` (a right-click menu, the text field's, the mic
+/// panel; not Command Search) was open in the last frame drawn: keys reach
+/// the viewer before the frame that draws it.
+pub(crate) fn menu_open_recently(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(menu_open_id())).is_some_and(|at| at + 1 >= now)
 }
 
 /// What the left of a row shows.
@@ -928,7 +967,11 @@ fn row_presented(
     if !filter_row(ui, p, label) {
         return hidden(ui);
     }
-    let keyed = if enabled && sense.senses_click() { keyboard_row() } else { None };
+    let keyed = if enabled && sense.senses_click() {
+        keyboard_row(label)
+    } else {
+        None
+    };
     let font = FontId::proportional(12.5);
     let ink = if enabled { p.ink } else { p.muted_dim };
     let galley = ui.painter().layout_no_wrap(display.to_owned(), font.clone(), ink);
@@ -1069,6 +1112,10 @@ fn row_presented(
                 super::widgets::paint_ink_centered(painter, tag, pill.center(), p.teal);
             }
         }
+    }
+    if resp.clicked() {
+        let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(row_chosen_id(), now));
     }
     resp
 }
@@ -1332,11 +1379,15 @@ const TAG_PAD: f32 = 6.0;
 /// Entry with a detail at its right end (where a landmark leads); true when
 /// clicked (the menu closes).
 pub fn item_detail(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str) -> bool {
-    let clicked = row(ui, p, icon, label, true, End::Keys(detail), false).clicked();
+    item_detail_if(ui, p, icon, label, detail, true)
+}
+
+pub(crate) fn item_detail_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail: &str, enabled: bool) -> bool {
+    let clicked = row(ui, p, icon, label, enabled, End::Keys(detail), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
     }
-    clicked
+    clicked && enabled
 }
 
 /// Entry with a small teal tag at its right end (a suggestion); true when
@@ -1607,9 +1658,7 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
     }
     // a search lists the entries of an available sub-menu in place
     if enabled && filtering() {
-        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.path.push(label.to_owned())));
-        body(ui);
-        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.path.pop()));
+        search_path(label, || body(ui));
         return hidden(ui);
     }
     let open = enabled && sub_menu_open(ui);
@@ -1973,18 +2022,50 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 /// last, the paths whose heading was drawn, the entries shown; then the
 /// keyboard selection: the rows that can be selected so far, the selected
 /// one, the one the pointer moved onto, and whether Enter clicks it or the
-/// arrows moved it this frame.
+/// arrows moved it this frame. The selected row is found by what it is (its
+/// path, label and `row_identity`, `keys`) rather than by its place, so that a list that
+/// changes under an unchanged query (a landmark or a preset arriving) never
+/// lets Enter run another row than the one lit.
 struct Filter {
     words: Vec<String>,
     path: Vec<String>,
     shown: Option<Vec<String>>,
-    headed: Vec<Vec<String>>,
+    headed: std::collections::HashSet<Vec<String>>,
     matches: usize,
     selectable: usize,
-    selected: usize,
+    selected: Selected,
+    /// The rows drawn so far, by what they are.
+    keys: Vec<RowKey>,
+    /// How many rows drawn so far had each path, label and identity.
+    repeats: std::collections::HashMap<RowKey, usize>,
+    /// The identity of the rows being drawn (`row_identity`).
+    identity: Option<String>,
+    /// The row found for `selected` this frame.
+    found: Option<usize>,
     pointed: Option<usize>,
+    prefer_exact: bool,
+    exact: Option<usize>,
     activate: bool,
     scroll: bool,
+}
+
+/// What a selectable row is: its sub-menus, its label, what it stands for
+/// when its label may be shared (a landmark's asset, `row_identity`), and
+/// how many rows before it had the same ones.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct RowKey {
+    path: Vec<String>,
+    label: String,
+    identity: Option<String>,
+    repeat: usize,
+}
+
+/// The selected row: by its place after the query or the arrows changed
+/// it, else by what it is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Selected {
+    At(usize),
+    Row(RowKey),
 }
 
 /// A filtered row that the arrow keys can select.
@@ -1997,14 +2078,37 @@ struct KeyRow {
 }
 
 /// The next selectable row of the filtered menu, `None` when not filtering.
-fn keyboard_row() -> Option<KeyRow> {
+fn keyboard_row(label: &str) -> Option<KeyRow> {
     FILTER.with_borrow_mut(|f| {
         let f = f.as_mut()?;
         let index = f.selectable;
         f.selectable += 1;
+        if f.prefer_exact && f.exact.is_none() && query_words(label) == f.words {
+            f.exact = Some(index);
+        }
+        let mut key = RowKey {
+            path: f.path.clone(),
+            label: label.to_owned(),
+            identity: f.identity.clone(),
+            repeat: 0,
+        };
+        let seen = f.repeats.entry(key.clone()).or_insert(0);
+        key.repeat = *seen;
+        *seen += 1;
+        let selected = f.found.is_none()
+            && match &f.selected {
+                Selected::At(at) => index == *at,
+                Selected::Row(row) => key == *row,
+            };
+        if selected {
+            f.found = Some(index);
+            #[cfg(test)]
+            LIT.with_borrow_mut(|lit| *lit = Some(label.to_owned()));
+        }
+        f.keys.push(key);
         Some(KeyRow {
             index,
-            selected: index == f.selected,
+            selected,
             activate: f.activate,
             scroll: f.scroll,
         })
@@ -2037,33 +2141,85 @@ struct SearchState {
     query: String,
     frame: u64,
     selected: usize,
+    /// What the selected row was on the last frame.
+    selected_row: Option<RowKey>,
     /// Selectable rows drawn on the last frame.
     count: usize,
     /// The search field, whose focus the keys need.
     field: Option<Id>,
+    /// Enter came with the key that changed the query: it clicks the row
+    /// that query selects, on the next frame.
+    enter_pending: bool,
+    /// The query changed: the row it selects is scrolled into view on the
+    /// next frame (the exact match may be far down the list).
+    reveal: bool,
 }
 
 thread_local! {
     static FILTER: std::cell::RefCell<Option<Filter>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The rows the last filtered frame listed, greyed ones too, by path and
+    /// label.
+    static LISTED: std::cell::RefCell<Vec<(Vec<String>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The row the last filtered frame lit on this thread.
+    static LIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The row the last filtered frame lit on this thread.
+#[cfg(test)]
+pub(crate) fn lit() -> Option<String> {
+    LIT.with_borrow(Clone::clone)
+}
+
+/// The rows the last filtered frame listed on this thread, by path and label.
+#[cfg(test)]
+pub(crate) fn listed() -> Vec<(Vec<String>, String)> {
+    LISTED.with_borrow(Clone::clone)
+}
+
 /// A [`searchable`] menu is being filtered: its rows not matching, its
 /// separators and its titles are not drawn.
-fn filtering() -> bool {
+pub(crate) fn filtering() -> bool {
     FILTER.with_borrow(Option::is_some)
 }
 
-/// The words of a query, lower case.
+/// The rows `body` draws stand for `identity` (a landmark's or a preset's
+/// asset): the selection follows that, so Enter never runs another place
+/// of the same name and folder in its stead.
+pub(crate) fn row_identity(identity: &str, body: impl FnOnce()) {
+    let before = FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.identity.replace(identity.to_owned())));
+    body();
+    if let Some(before) = before {
+        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.identity = before));
+    }
+}
+
+pub(crate) fn search_path(label: &str, body: impl FnOnce()) {
+    let pushed = !label.is_empty() && filtering();
+    if pushed {
+        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.path.push(label.to_owned())));
+    }
+    body();
+    if pushed {
+        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.path.pop()));
+    }
+}
+
+/// The words of a query, folded as the Preferences search folds them: lower
+/// case and without accents, so "preferences" finds "Préférences".
 fn query_words(query: &str) -> Vec<String> {
-    query.split_whitespace().map(str::to_lowercase).collect()
+    fold(query).split_whitespace().map(str::to_owned).collect()
 }
 
 /// Every word of the query is in the entry's label or in the name of one of
 /// the sub-menus it is in ("home" finds Go Home and Set Home to Here, "world
 /// map" the Map of World).
 fn entry_matches(words: &[String], path: &[String], label: &str) -> bool {
-    let label = label.to_lowercase();
-    let path: Vec<String> = path.iter().map(|s| s.to_lowercase()).collect();
+    let label = fold(label);
+    let path: Vec<String> = path.iter().map(String::as_str).map(fold).collect();
     words
         .iter()
         .all(|w| label.contains(w.as_str()) || path.iter().any(|s| s.contains(w.as_str())))
@@ -2084,7 +2240,7 @@ enum Above {
 
 /// The lead of an entry of `path`, the previous one having been drawn
 /// under `shown` (`None`: the first entry), and the paths already headed.
-fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut Vec<Vec<String>>) -> Above {
+fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut std::collections::HashSet<Vec<String>>) -> Above {
     if shown.as_deref() == Some(path) {
         return Above::Nothing;
     }
@@ -2092,10 +2248,11 @@ fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut Vec<Vec<
     if path.is_empty() {
         return if first { Above::Nothing } else { Above::Divider };
     }
-    if headed.iter().any(|h| h == path) {
+    // a set: a broad search over many saved-place folders heads hundreds
+    if headed.contains(path) {
         return Above::Divider;
     }
-    headed.push(path.to_vec());
+    headed.insert(path.to_vec());
     Above::Heading(path.join(" › "))
 }
 
@@ -2110,6 +2267,8 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
             return None;
         }
         f.matches += 1;
+        #[cfg(test)]
+        LISTED.with_borrow_mut(|listed| listed.push((f.path.clone(), label.to_owned())));
         Some(above(&f.path, &mut f.shown, &mut f.headed))
     });
     match lead {
@@ -2143,40 +2302,78 @@ fn hidden(ui: &mut Ui) -> egui::Response {
 /// down arrows move the selection (wrapping around) and Enter clicks it.
 /// Aurora's own: the Legacy Viewer's menus have no search.
 pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
-    let id = ui.layer_id().id.with("aurora_menu_search");
+    searchable_with_prompt(ui, p, aurora_i18n::tr!("common-search"), false, body);
+}
+
+/// The search of the menu on the layer `popup` starts over at its next
+/// frame: for a popup closed and opened again between two frames, which the
+/// frame count alone takes for one that stayed open.
+pub(crate) fn restart_search(ctx: &egui::Context, popup: Id) {
+    ctx.data_mut(|d| d.remove::<SearchState>(search_state_id(popup)));
+}
+
+fn search_state_id(popup: Id) -> Id {
+    popup.with("aurora_menu_search")
+}
+
+pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, prefer_exact: bool, body: impl FnOnce(&mut Ui)) {
+    let id = search_state_id(ui.layer_id().id);
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let mut state = ui.data(|d| d.get_temp::<SearchState>(id)).unwrap_or_default();
-    let opened = state.frame + 1 < frame;
+    let opened = state.field.is_none() || state.frame + 1 < frame;
     if opened {
         state = SearchState::default();
     }
     // taken before the field sees them, and only while it has the keyboard
     // (Tab onto its clear button leaves Enter to that button): a one-line
-    // field has no use for the arrows, and Enter, even with nothing found,
-    // would only drop its focus
+    // field has no use for the arrows, and Enter, even on an empty query or
+    // with nothing found, would only drop its focus; the arrows only move
+    // through a filtered list
     let focused = state.field.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
-    let (down, up, enter) = if !focused || query_words(&state.query).is_empty() {
+    let (down, up, enter) = if !focused {
         (false, false, false)
     } else {
+        let filtering = !query_words(&state.query).is_empty();
         ui.input_mut(|i| {
-            let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
-            let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
-            let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) && state.count > 0;
+            let down = filtering && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            let up = filtering && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
             (down, up, enter)
         })
     };
     let before = state.query.clone();
     let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let field = ui.horizontal(|ui| super::widgets::clearable_search_box(ui, p, &mut state.query, aurora_i18n::tr!("common-search"), w));
+    let field = ui.horizontal(|ui| super::widgets::clearable_search_box(ui, p, &mut state.query, prompt, w));
     if opened {
         field.inner.request_focus();
     }
     state.field = Some(field.inner.id);
-    state.selected = if state.query == before {
-        step_selection(state.selected, state.count, down, up)
+    let query_changed = state.query != before;
+    let selected = if query_changed {
+        // where an exact match wins, which row that is shows only once all
+        // are drawn: none is lit on this frame, not the first one instead
+        Selected::At(if prefer_exact { usize::MAX } else { 0 })
+    } else if down || up {
+        Selected::At(step_selection(state.selected, state.count, down, up))
     } else {
-        0
+        state.selected_row.clone().map_or(Selected::At(state.selected), Selected::Row)
     };
+    // Enter typed with the query's last key clicks what that query selects,
+    // once its rows are known (on the next frame)
+    // (an Enter with the keys that changed the query waits for its rows,
+    // even when the query before had none)
+    let activate = ((enter && state.count > 0) || state.enter_pending) && !query_changed;
+    let scroll = down || up || state.reveal;
+    state.enter_pending = enter && query_changed;
+    state.reveal = query_changed;
+    if state.enter_pending || state.reveal {
+        ui.ctx().request_repaint();
+    }
+    if query_words(&state.query).is_empty() {
+        // the unfiltered menu lists no rows of the search: an Enter on the
+        // next frame finds none to click
+        state.count = 0;
+    }
     state.frame = frame;
     let (key, rect) = (keep_open_id(ui.layer_id()), field.response.rect);
     ui.ctx().data_mut(|d| {
@@ -2189,17 +2386,27 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
         body(ui);
         return;
     }
+    #[cfg(test)]
+    LISTED.with_borrow_mut(Vec::clear);
+    #[cfg(test)]
+    LIT.set(None);
     FILTER.set(Some(Filter {
         words,
         path: Vec::new(),
         shown: None,
-        headed: Vec::new(),
+        headed: std::collections::HashSet::new(),
         matches: 0,
         selectable: 0,
-        selected: state.selected,
+        selected,
+        keys: Vec::new(),
+        repeats: Default::default(),
+        identity: None,
+        found: None,
         pointed: None,
-        activate: enter,
-        scroll: down || up,
+        prefer_exact,
+        exact: None,
+        activate,
+        scroll,
     }));
     // a broad query lists more entries than the window holds: they scroll
     // and the field stays in place (the popup, sized on the last frame,
@@ -2217,7 +2424,24 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     let found = filter.as_ref().is_some_and(|f| f.matches > 0);
     if let Some(f) = filter {
         state.count = f.selectable;
-        state.selected = f.pointed.unwrap_or(state.selected);
+        // a lit destination (`row_identity`) that is gone lights nothing:
+        // the arrows start again from its place, and Enter clicks nothing
+        // (not a place of the same name, nor the one that moved up) until
+        // the arrows, the pointer or a new query light one; another row
+        // that is gone (a label that changed) leaves its place lit
+        let lost = f.pointed.is_none() && f.found.is_none() && matches!(&f.selected, Selected::Row(row) if row.identity.is_some());
+        state.selected = f
+            .pointed
+            .or(f.exact.filter(|_| query_changed))
+            .or(f.found)
+            .unwrap_or(if query_changed {
+                0
+            } else {
+                state.selected.min(f.selectable.saturating_sub(1))
+            });
+        if !lost {
+            state.selected_row = f.keys.get(state.selected).cloned();
+        }
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
     if !found {
@@ -2368,6 +2592,19 @@ mod tests {
         assert!(!entry_matches(&words("teleport home"), &[], "Go Home"));
     }
 
+    /// The search folds accents and case on both sides, as the Preferences
+    /// search does: a French label is found typed without its accents, and
+    /// the other way round.
+    #[test]
+    fn search_ignores_accents() {
+        assert!(entry_matches(&words("preferences"), &[], "Préférences"));
+        assert!(entry_matches(&words("PRÉFÉRENCES"), &[], "Preferences"));
+        assert!(entry_matches(&words("reperes"), &["Monde".to_owned()], "Repères"));
+        assert!(entry_matches(&words("parametres"), &["Paramètres".to_owned()], "Graphiques"));
+        assert!(entry_matches(&words("l'eau"), &[], "Marcher sur l’eau"));
+        assert!(!entry_matches(&words("preferences"), &[], "Profil"));
+    }
+
     #[test]
     fn search_arrows_wrap_around_the_entries_found() {
         assert_eq!(step_selection(0, 3, true, false), 1);
@@ -2386,9 +2623,60 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_open_by_its_flag_is_seen_until_a_frame_after_it_closes() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let frame = |open: bool| {
+            let mut open = open;
+            let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                let _ = popup_at(ui.ctx(), Id::unique("menu"), egui::pos2(10.0, 10.0), &mut open, &p, |ui| {
+                    ui.label("row");
+                });
+            }));
+        };
+        assert!(!menu_open_recently(&ctx));
+        frame(true);
+        assert!(menu_open_recently(&ctx));
+        assert!(menu_open_recently(&ctx), "until the next frame is drawn");
+        // closed by a click in that frame: shut for the next key
+        frame(false);
+        assert!(!menu_open_recently(&ctx));
+    }
+
+    #[test]
+    fn a_clicked_row_is_noted_for_its_frame() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut pos = egui::Pos2::ZERO;
+        let mut noted = Vec::new();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for step in 0..4 {
+            let events = match step {
+                1 => vec![egui::Event::PointerMoved(pos), button(pos, true)],
+                2 => vec![button(pos, false)],
+                _ => vec![],
+            };
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                pos = row(ui, &p, "", "row", true, End::None, false).rect.center();
+                noted.push(row_chosen(ui.ctx()));
+            }));
+        }
+        assert_eq!(noted, [false, false, true, false]);
+    }
+
+    #[test]
     fn search_heads_each_path_once() {
         let path = |s: &str| -> Vec<String> { s.split('/').filter(|w| !w.is_empty()).map(String::from).collect() };
-        let (mut shown, mut headed) = (None, Vec::new());
+        let (mut shown, mut headed) = (None, std::collections::HashSet::new());
         let mut next = |s: &str| above(&path(s), &mut shown, &mut headed);
         // Me, Me › Health, back in Me, then the top level
         assert_eq!(next("Me"), Above::Heading("Me".into()));
@@ -2399,7 +2687,7 @@ mod tests {
         assert_eq!(next(""), Above::Divider);
         assert_eq!(next("World"), Above::Heading("World".into()));
         // a top-level entry found first has nothing above it
-        let (mut shown, mut headed) = (None, Vec::new());
+        let (mut shown, mut headed) = (None, std::collections::HashSet::new());
         assert_eq!(above(&[], &mut shown, &mut headed), Above::Nothing);
     }
 

@@ -1,0 +1,320 @@
+use super::bars::{self, BarAction, StatusInfo};
+use super::options::Page;
+use super::{Panels, menu};
+use crate::theme::Palette;
+use crate::world::landmarks::SavedPlace;
+use aurora_i18n::tr;
+use uuid::Uuid;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Preferences(Page, usize),
+    Teleport { asset: Uuid, name: String },
+    ShowOnMap(Uuid),
+    Environment(super::environment::EnvAction),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sources<'a> {
+    pub places: &'a [SavedPlace],
+    pub can_teleport: bool,
+    pub can_show_map: bool,
+    pub environments: Option<&'a crate::world::env_select::SettingsCatalog>,
+}
+
+/// The palette's width, wider than a menu so that long paths stay readable.
+const WIDTH: f32 = 520.0;
+
+pub(crate) fn popup_id() -> egui::Id {
+    egui::Id::unique("command_search")
+}
+
+/// The palette's layer, where `menu::glaze` gives it its own opacity.
+pub(crate) fn layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, popup_id())
+}
+
+#[derive(Default)]
+pub(crate) struct CommandSearch {
+    open: bool,
+    previous_focus: Option<egui::Id>,
+    /// It was opened from the chat bar, which "Shown when typing" puts
+    /// away while it has no keyboard (`ChatUi::bar_shown`): the focus given
+    /// back is the bar's own request then (`take_chat_refocus`).
+    chat_bar: bool,
+    /// The chat bar takes the keyboard back on the next frame drawn.
+    refocus_chat: bool,
+    /// The frame it last closed on, by a click outside or a choice.
+    closed_frame: Option<u64>,
+}
+
+/// Whether the palette, closed in this frame, gives the keyboard back to
+/// where it was opened from, as Escape does (`dismiss`): a row chosen with
+/// the pointer or Enter does, whatever it ran (a menu command, a window's
+/// or a status's check, a preset); Preferences, Teleport and Show on Map
+/// open their own window or question, which keeps it; a click outside
+/// leaves the focus where it clicked.
+fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
+    !clicked_outside
+        && !matches!(
+            action,
+            Some(Action::Preferences(..) | Action::Teleport { .. } | Action::ShowOnMap(_))
+        )
+}
+
+impl CommandSearch {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens or dismisses it; `chat_bar`: the chat bar has the keyboard.
+    pub(crate) fn toggle(&mut self, ctx: &egui::Context, chat_bar: bool) {
+        if self.open {
+            self.dismiss(ctx);
+        } else {
+            self.previous_focus = ctx.memory(|m| m.focused());
+            // a dismissal not drawn yet does not take the keyboard from it,
+            // and the bar it was to go back to still gets it at the next one
+            self.chat_bar = std::mem::take(&mut self.refocus_chat) || chat_bar;
+            // empty and with the keyboard, also right after a dismissal
+            menu::restart_search(ctx, popup_id());
+            self.open = true;
+        }
+    }
+
+    /// The chat bar it was opened from is to take the keyboard back
+    /// (`ChatUi::focus_request`), once.
+    pub(crate) fn take_chat_refocus(&mut self) -> bool {
+        std::mem::take(&mut self.refocus_chat)
+    }
+
+    pub(crate) fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The app's frame on which `show` left it closed.
+    pub(crate) fn mark_closed(&mut self, frame: u64) {
+        self.closed_frame = Some(frame);
+    }
+
+    /// It closed on this frame: the click that closed it is not also one
+    /// that opens it.
+    pub(crate) fn closed_on(&self, frame: u64) -> bool {
+        self.closed_frame == Some(frame)
+    }
+
+    /// Closes it and gives the keyboard back to where it was opened from:
+    /// Escape, its key again, or the viewer's window losing the focus.
+    pub(crate) fn dismiss(&mut self, ctx: &egui::Context) {
+        if !self.open {
+            return;
+        }
+        let chat_bar = self.chat_bar;
+        if let Some(id) = self.previous_focus.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        self.close();
+        self.refocus_chat = chat_bar;
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        panels: &mut Panels,
+        status: &StatusInfo<'_>,
+        sources: Sources<'_>,
+    ) -> (BarAction, Option<Action>) {
+        let mut bar = BarAction::None;
+        let mut action = None;
+        let screen = ctx.content_rect();
+        let width = WIDTH.min(screen.width());
+        let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
+        menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
+            ui.set_min_width(width);
+            menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
+                bars::main_menus(ui, p, panels, status, &mut bar, true);
+                preferences(ui, p, &mut action);
+                if let Some(catalog) = sources.environments {
+                    environments(ui, p, catalog, &mut action);
+                }
+                if !status.location_hidden {
+                    saved_places(ui, p, &sources, &mut action);
+                }
+            });
+        });
+        if !self.open {
+            // a click that chose no row closed it from outside
+            // (`PopupCloseBehavior::CloseOnClickOutside`); a row in a
+            // sub-menu is a choice too, though it lies outside the palette
+            let clicked_outside = ctx.input(|i| i.pointer.any_click()) && !menu::row_chosen(ctx);
+            let previous = self.previous_focus.take();
+            if restores_focus(clicked_outside, action.as_ref()) {
+                if let Some(id) = previous {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                self.refocus_chat = self.chat_bar;
+            }
+            self.chat_bar = false;
+        }
+        (bar, action)
+    }
+
+    pub(crate) fn demo_input(&mut self, frame: u64, input: &mut egui::RawInput) {
+        let Some(query) = demo_query().filter(|query| !matches!(*query, "closed" | "off")) else {
+            return;
+        };
+        let (query, run) = [",run", ",confirm"]
+            .into_iter()
+            .find_map(|suffix| query.strip_suffix(suffix))
+            .map_or((query, false), |q| (q, true));
+        match frame {
+            620 => self.open = true,
+            630 => input.events.push(egui::Event::Text(query.to_owned())),
+            650 if run => input.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }),
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn demo_query() -> Option<&'static str> {
+    static QUERY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    QUERY.get_or_init(|| std::env::var("AURORA_DEMO_COMMAND_SEARCH").ok()).as_deref()
+}
+
+pub(crate) fn demo_confirm() -> bool {
+    demo_query().is_some_and(|query| query.ends_with(",confirm"))
+}
+
+fn preferences(ui: &mut egui::Ui, p: &Palette, action: &mut Option<Action>) {
+    menu::submenu(ui, p, "settings-filled", tr!("common-preferences"), true, |ui| {
+        for page in Page::ALL {
+            let tabs = page.tabs();
+            if (tabs.len() <= 1 || menu::filtering()) && menu::item(ui, p, page.icon(), page.name()) {
+                *action = Some(Action::Preferences(page, 0));
+            }
+            if tabs.len() > 1 {
+                menu::submenu(ui, p, page.icon(), page.name(), true, |ui| {
+                    for (index, tab) in tabs.iter().enumerate() {
+                        if menu::item(ui, p, "", tab) {
+                            *action = Some(Action::Preferences(page, index));
+                        }
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_select::SettingsCatalog, action: &mut Option<Action>) {
+    use crate::world::env_select::SettingsKind;
+    for (kind, label, icon) in [
+        (SettingsKind::Sky, tr!("ui-environment-sky-environment"), "sun-filled"),
+        (SettingsKind::Water, tr!("ui-environment-water-environment"), "droplet-filled"),
+        (SettingsKind::Day, tr!("extra-day-night"), "sunset-2-filled"),
+    ] {
+        menu::submenu(ui, p, icon, label, true, |ui| {
+            for choice in catalog.list(kind) {
+                menu::row_identity(&choice.asset.to_string(), || {
+                    if menu::item(ui, p, icon, &choice.name) {
+                        *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &mut Option<Action>) {
+    for (favorite, label, icon) in [
+        (true, tr!("common-favorites"), "star-filled"),
+        (false, tr!("common-landmarks"), "map-pin-filled"),
+    ] {
+        if !sources.places.iter().any(|place| place.favorite == favorite) {
+            continue;
+        }
+        menu::submenu(ui, p, icon, label, true, |ui| {
+            let matching = || sources.places.iter().filter(|place| place.favorite == favorite);
+            for place in matching() {
+                menu::search_path(&place.folders, || {
+                    menu::row_identity(&place.asset.to_string(), || {
+                        if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
+                            *action = Some(Action::Teleport {
+                                asset: place.asset,
+                                name: place.name.clone(),
+                            });
+                        }
+                    });
+                });
+            }
+            if !sources.can_show_map {
+                return;
+            }
+            menu::submenu(ui, p, "map", tr!("common-show-on-map"), true, |ui| {
+                for place in matching() {
+                    menu::search_path(&place.folders, || {
+                        menu::row_identity(&place.asset.to_string(), || {
+                            if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
+                                *action = Some(Action::ShowOnMap(place.asset));
+                            }
+                        });
+                    });
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, restores_focus};
+    use crate::ui::options::Page;
+
+    #[test]
+    fn a_choice_that_acts_in_place_gives_the_keyboard_back() {
+        let preset = Action::Environment(crate::ui::environment::EnvAction::Shared);
+        assert!(restores_focus(false, Some(&preset)));
+        // a menu command or a window's check row: no action of the palette's
+        assert!(restores_focus(false, None));
+        // their own window or question keeps it
+        assert!(!restores_focus(false, Some(&Action::Preferences(Page::Graphics, 0))));
+        assert!(!restores_focus(false, Some(&Action::ShowOnMap(uuid::Uuid::nil()))));
+        let teleport = Action::Teleport {
+            asset: uuid::Uuid::nil(),
+            name: String::new(),
+        };
+        assert!(!restores_focus(false, Some(&teleport)));
+        // a click outside: where it clicked
+        assert!(!restores_focus(true, None));
+    }
+
+    #[test]
+    fn the_chat_bar_takes_the_keyboard_back_once_after_escape() {
+        let ctx = egui::Context::default();
+        let mut search = super::CommandSearch::default();
+        search.toggle(&ctx, true);
+        search.dismiss(&ctx);
+        assert!(search.take_chat_refocus());
+        assert!(!search.take_chat_refocus());
+        search.toggle(&ctx, false);
+        search.dismiss(&ctx);
+        assert!(!search.take_chat_refocus(), "opened elsewhere");
+        // dismissed, then opened again before a frame is drawn
+        search.toggle(&ctx, true);
+        search.dismiss(&ctx);
+        search.toggle(&ctx, false);
+        assert!(!search.take_chat_refocus(), "the palette open again keeps the keyboard");
+        // and the bar it left still gets it back from that one
+        search.dismiss(&ctx);
+        assert!(search.take_chat_refocus());
+        // the viewer's window losing the focus with nothing open
+        search.dismiss(&ctx);
+        assert!(!search.take_chat_refocus());
+    }
+}
