@@ -50,6 +50,7 @@ pub(crate) mod vulkan {
         pub(crate) fn asks(&self) -> bool {
             false
         }
+        pub(crate) fn without_geometry(&mut self) {}
         pub(crate) fn disable(&mut self) {}
         pub(crate) fn refused(&mut self, _e: &dyn std::fmt::Display) {}
         pub(crate) fn or_without<T, E>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {

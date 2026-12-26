@@ -510,6 +510,28 @@ mod tests {
         }
     }
 
+    /// A colour left being tried at logout sends nothing, then or once the
+    /// next session selects something else.
+    #[test]
+    fn a_color_being_tried_ends_with_the_session() {
+        let (mut world, mut tool, _) = fixture(ColorTarget::Diffuse);
+        tool.color_event(&mut world, Event::Preview([1.0; 3]));
+        tool.ui.edits.insert("name", "typed".into());
+        tool.ui.confirm = Some(super::super::Confirm::DeleteMedia);
+        tool.ui.tex_tab = 1;
+        tool.open_build(crate::build::Tool::Create);
+        tool.open = true;
+        tool.main_open = true;
+        tool.session_ended();
+        assert!(!tool.open && !tool.main_open && tool.tool_windows().is_empty());
+        assert!(tool.ui.color_edit.is_none() && !tool.ui.color_picker.is_open());
+        assert!(tool.ui.edits.is_empty() && tool.ui.confirm.is_none() && tool.selection.is_empty());
+        assert_eq!(tool.ui.tex_tab, 1, "the tab shown last stays");
+        tool.cancel_color_picker(&mut world);
+        tool.commit_color_edit();
+        assert!(tool.color_preview.is_empty() && tool.out.is_empty());
+    }
+
     #[test]
     fn accepting_a_prepared_color_sends_once_and_cancel_drops_unsent_previews() {
         let (mut world, mut tool, _) = fixture(ColorTarget::Diffuse);

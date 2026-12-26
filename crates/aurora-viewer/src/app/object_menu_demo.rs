@@ -1,7 +1,8 @@
 //! AURORA_DEMO_OBJECT_MENU: the object menu entries on offline objects
 //! (demo_object_menu.rs): the bell's menu, a script action and its window,
 //! Return, Put on, owner particle filtering, Link and Take multiple on a kept
-//! selection, Drop of the worn backpack (with AURORA_DEMO_WORN=1).
+//! selection, the Delete key's question about a locked object, Drop of the
+//! worn backpack (with AURORA_DEMO_WORN=1).
 use super::*;
 use crate::demo::object_menu::{self as fixture, BELL, CRATE, SPARKLES};
 use crate::ui::context::CtxAction;
@@ -40,7 +41,21 @@ impl App {
                 }
                 self.flush_build();
             }
-            700 => {
+            // the bell alone, locked, for the Delete key of the build tools
+            650 if mode == "delete-key" => {
+                self.build.open_build(crate::build::Tool::Edit);
+                let idx = self.world.objects.index_of(&key(BELL));
+                if let Some(object) = idx.and_then(|i| self.world.objects.get_mut(i)) {
+                    object.update_flags &= !ui::context::flags::OBJECT_MOVE;
+                }
+                self.build.click_select(&mut self.world, &self.settings.build, idx, false);
+                self.flush_build();
+            }
+            740 if mode == "delete-key" => {
+                self.build.ui.object_delete = self.build.request_delete(&mut self.world);
+                self.flush_build();
+            }
+            700 if mode != "delete-key" => {
                 let now = Instant::now();
                 if matches!(mode, "profile-no-mod" | "profile-other")
                     && let Some(index) = self.world.objects.index_of(&key(BELL))
