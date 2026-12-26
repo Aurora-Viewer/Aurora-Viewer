@@ -1296,9 +1296,13 @@ impl Storm {
         (self.card.full, self.card.crowded, self.hidden) = (None, false, false);
         self.target = 1 << 30;
         self.b.s.full_resolution = false;
-        let mut until = Instant::now() + Duration::from_secs(60);
+        // (a full machine may leave a worker no time at all for more than a
+        // minute, while this thread goes on: the time when one of them is at work
+        // does not count, for ten minutes at most)
+        let (mut left, last) = (Duration::from_secs(60), Instant::now() + Duration::from_secs(600));
         let (began, mut quiet, mut steps) = (self.pictures, 0, 0u32);
         loop {
+            let step = Instant::now();
             // (the clock waits for the disk, which writes the list of a visit
             // every two minutes: a slow one would never be done with them, nor
             // the only worker free to make what nothing shows)
@@ -1323,17 +1327,19 @@ impl Storm {
             if let Some(shop) = self.b.s.shop.clone() {
                 self.network.answers(&shop);
             }
+            // (a first picture, a finer one, and one more for each error at worst:
+            // more of them, and the same is made again and again)
+            let made = self.pictures - began;
+            assert!(made <= 6 * WORLD.len(), "{made} pictures to be at rest");
             let under_way = self.under_way();
             let over = under_way.is_none();
             let restless = under_way.or_else(|| self.left_to_do());
+            let mut spent = step.elapsed();
             if over {
                 // (the workers end what they have before the next frame: each
-                // one gives everything again to a disk that takes nothing, on
-                // threads that a full machine leaves little time to, and the
-                // clock waits for them. This time does not count)
-                let since = Instant::now();
+                // one gives everything again to a disk that takes nothing, and
+                // the clock waits for them)
                 self.waits_for_jobs();
-                until += since.elapsed();
             }
             quiet = match &restless {
                 Some(_) => 0,
@@ -1343,14 +1349,17 @@ impl Storm {
                 break;
             }
             let what = restless.unwrap_or_default();
-            assert!(Instant::now() < until, "never at rest ({free} of {workers} workers free): {what}");
+            let time = !left.is_zero() && Instant::now() < last;
+            assert!(time, "never at rest ({free} of {workers} workers free): {what}");
             if quiet == 0 {
+                let since = Instant::now();
                 std::thread::sleep(Duration::from_micros(300));
+                spent += since.elapsed();
+            }
+            if free == workers {
+                left = left.saturating_sub(spent);
             }
         }
-        // (a first picture, a finer one, and one more for each error at worst)
-        let made = self.pictures - began;
-        assert!(made <= 6 * WORLD.len(), "{made} pictures to be at rest");
         self.finds();
     }
 
@@ -1423,8 +1432,8 @@ impl Storm {
 
     fn waits_for_jobs(&self) {
         // (the workers come after all the rest: on a full machine, a job of
-        // some milliseconds may wait for tens of seconds)
-        let until = Instant::now() + Duration::from_secs(120);
+        // some milliseconds may wait for minutes)
+        let until = Instant::now() + Duration::from_secs(600);
         while self.b.jobs.idle_workers() == 0 {
             assert!(Instant::now() < until, "a job never ends");
             std::thread::sleep(Duration::from_micros(200));
