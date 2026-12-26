@@ -10,6 +10,8 @@ const CHOICES: usize = 40;
 struct Bench {
     frames: Frames,
     choices: usize,
+    /// What ends the name of every entry.
+    ending: &'static str,
     value: usize,
     button: Rect,
     button_id: Id,
@@ -23,6 +25,8 @@ struct Bench {
     painted: Vec<egui::Shape>,
     /// Where the third entry was drawn last.
     third: Rect,
+    /// How far the entries reach past the right side of their room.
+    over: f32,
     /// The entries fully in view, once the list is drawn.
     shown: Vec<usize>,
 }
@@ -34,6 +38,7 @@ impl Bench {
         let mut bench = Self {
             frames,
             choices: CHOICES,
+            ending: "",
             value,
             button: Rect::NOTHING,
             button_id: Id::NULL,
@@ -42,6 +47,7 @@ impl Bench {
             layouts: 0,
             painted: Vec::new(),
             third: Rect::NOTHING,
+            over: 0.0,
             shown: Vec::new(),
         };
         bench.idle(2);
@@ -51,13 +57,14 @@ impl Bench {
     fn frame(&mut self, events: Vec<Event>) {
         let (mut shown, value, button, button_id) = (Vec::new(), &mut self.value, &mut self.button, &mut self.button_id);
         let (greyed, plain, mut layouts) = (self.greyed.then_some(*value), self.plain, 0);
-        let (choices_len, third) = (self.choices, &mut self.third);
+        let (choices_len, ending, third, mut over) = (self.choices, self.ending, &mut self.third, 0.0);
         self.painted = self.frames.shapes(events, |ui| {
             shown.clear(); // a pass before this one was not shown
+            over = 0.0;
             layouts += 1;
             let mut choices = |ui: &mut egui::Ui| {
                 for i in 0..choices_len {
-                    let label = format!("choice {i}");
+                    let label = format!("choice {i}{ending}");
                     let entry = ui.add_enabled_ui(greyed != Some(i), |ui| {
                         if plain {
                             ui.selectable_value(value, i, label)
@@ -69,6 +76,7 @@ impl Bench {
                     if i == 2 {
                         *third = entry.rect;
                     }
+                    over = f32::max(over, entry.rect.right() - ui.clip_rect().right());
                     if !ui.is_sizing_pass() && ui.clip_rect().contains_rect(entry.rect) {
                         shown.push(i);
                     }
@@ -83,7 +91,7 @@ impl Bench {
             (*button, *button_id) = (list.response.rect, list.response.id);
         });
         self.layouts = self.layouts.max(layouts);
-        self.shown = shown;
+        (self.shown, self.over) = (shown, over);
     }
 
     fn idle(&mut self, frames: usize) {
@@ -425,6 +433,30 @@ fn a_short_list_looks_as_egui_draws_it() {
                 bench.look(0.0)
             });
             assert_eq!(ours, egui, "{choices} entries at {scale}");
+        }
+    }
+}
+
+#[test]
+fn a_list_shows_entries_wider_than_its_button_whole() {
+    for scale in [0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0] {
+        for choices in [4, CHOICES] {
+            let [ours, egui] = [false, true].map(|plain| {
+                let mut bench = Bench::new(0);
+                bench.frames.ctx.set_zoom_factor(scale);
+                (bench.plain, bench.choices, bench.ending) = (plain, choices, ", with a name longer than the button");
+                bench.idle(2);
+                bench.click(bench.button.center());
+                bench.idle(60);
+                assert!(bench.is_open());
+                bench
+            });
+            let widths = [ours.list().width(), egui.list().width()];
+            let what = format!("{choices} entries at {scale}: {widths:?}, over {} and {}", ours.over, egui.over);
+            assert!(ours.list().width() > ours.button.width() + 50.0, "{what}");
+            assert!(ours.over <= 0.0, "{what}");
+            // (nor wrapped)
+            assert_eq!(ours.third.height(), egui.third.height(), "{what}");
         }
     }
 }
