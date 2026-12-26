@@ -52,6 +52,8 @@ mod cutout;
 mod shadow_plane_tests;
 #[cfg(test)]
 mod softbox_shadow_tests;
+#[cfg(test)]
+mod softbox_share_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]

@@ -3707,6 +3707,24 @@ fn projector_specular(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
     return ret;
 }
 
+// Where a face that sends the view along `ref_dir` from `world_pos` shows the
+// image of projector `i` (spotLightF): the place in the image (0 to 1) of what it
+// meets on the plane the projector emits from, and 1; zero if it is beside it.
+fn projector_image_at(i: i32, world_pos: vec3<f32>, ref_dir: vec3<f32>) -> vec3<f32> {
+    let pj = frame.projectors[i];
+    let ds = dot(ref_dir, pj.dir.xyz);
+    if (ds < 0.0) {
+        let plane = pj.origin.xyz + pj.dir.xyz * (pj.params.x + 0.01);
+        let hit = world_pos + ref_dir * dot(plane - world_pos, pj.dir.xyz) / ds;
+        let stc = pj.matrix * vec4<f32>(hit, 1.0);
+        let uv = stc.xy / stc.w;
+        if (stc.z > 0.0 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+            return vec3<f32>(uv, 1.0);
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
 // Points of a disk of radius 1, spread evenly (soft_shadows.wgsl DISK).
 const SOFT_DISK: array<vec2<f32>, 32> = array(
     vec2<f32>(0.176776695, 0.000000000), vec2<f32>(-0.176776695, 0.000000000),
@@ -3867,14 +3885,79 @@ fn softbox_plane(n: vec3<f32>, toward: vec3<f32>) -> vec3<f32> {
     return plane * clamp(height / (2.0 * SOFTBOX_LIFT), 0.0, 1.0);
 }
 
+// Where the shadow map `k` of a projector is in the atlas: its corner, and its
+// side (texels).
+fn projector_square(k: u32) -> vec3<f32> {
+    let size = f32(textureDimensions(shadow_map).x) * 0.5;
+    let half = size * 0.5;
+    if (k < 4u) {
+        return vec3<f32>(size + f32(k % 2u) * half, size + f32(k / 2u) * half, half);
+    }
+    return vec3<f32>(f32((k - 4u) % 4u) * half, 2.0 * size + f32((k - 4u) / 4u) * half, half);
+}
+
+// The share of the light of projector `i`, a softbox of radius `light` whose map
+// is the `k`th, that reaches a surface of normal `n` (softbox_shadow.wgsl).
+// `square`: `projector_square`; `turn`: how far the reads of the map are turned.
+fn softbox_share(i: i32, k: u32, world_pos: vec3<f32>, n: vec3<f32>, square: vec3<f32>, light: f32, turn: f32) -> f32 {
+    let plane = softbox_plane(n, frame.projectors[i].origin.xyz - world_pos);
+    return softbox_light(shadow_map, frame.spot_vp[k], world_pos, plane, square.xy, square.z, light, turn);
+}
+
+// What the shadow in each map takes of a softbox's light at this fragment: 0,
+// nothing, to 1, all of it. (16: projector_shadows.rs MAX_PROJECTOR_SHADOWS)
+var<private> softbox_taken: array<f32, 16>;
+
+// Works out `softbox_taken`, before the lights of a fragment: its diffuse light,
+// its highlights and a wet avatar's film each ask for the same lamps at the same
+// point, and the filter, which reads the map up to 320 times, runs once for all of
+// them. It is in the shader once too: with a copy of it in each of those functions,
+// keeping what the first had found cost a plain face a fifth more. So every surface
+// that takes the projectors' light calls this first, or no softbox casts a shadow
+// on it (softbox_share_tests.rs).
+//
+// `n` is the normal that takes the light. On a face turned from a lamp that light
+// is multiplied by zero, and the map is not read. But a shiny face may show the
+// lamp's image there: `mirrored` is where it sends the view (zero: it is not shiny).
+// And other normals than `n` may take the light: `everywhere`. `frag` is the pixel
+// drawn, which turns the reads.
+fn softbox_prepare(world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>, mirrored: vec3<f32>, everywhere: bool) {
+    if (!SHADOW_PATH || frame_params_z() < 0.5 || distance(world_pos, frame.camera_pos.xyz) >= frame.cascade_splits.z) {
+        return;
+    }
+    let traced = local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u;
+    let turn = fog_ign(photo_pixel(frag));
+    var spots = projector_walk(light_walk(world_pos, frag));
+    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+        let light = frame.projectors[i].params.z;
+        let slot = frame.projectors[i].tex.y;
+        if (light <= 0.0 || slot == 0u || (traced && light_traced(i))) {
+            continue;
+        }
+        // out of reach, or beside the beam (a little more than it, since the
+        // light itself is cut by another matrix)
+        let at = frame.lights[i].pos_radius;
+        let lp = frame.spot_vp[slot - 1u] * vec4<f32>(world_pos, 1.0);
+        if (distance(world_pos, at.xyz) >= at.w || lp.w <= 0.0 || max(abs(lp.x), abs(lp.y)) > 1.01 * lp.w) {
+            continue;
+        }
+        let faced = dot(n, frame.projectors[i].origin.xyz - world_pos) > 0.0;
+        if (!faced && !everywhere && projector_image_at(i, world_pos, mirrored).z == 0.0) {
+            continue;
+        }
+        let share = softbox_share(i, slot - 1u, world_pos, n, projector_square(slot - 1u), light, turn);
+        softbox_taken[slot - 1u] = 1.0 - share;
+    }
+}
+
 // Light left by the shadow map of projector `i` (1: lit, or no map), as
 // spotLightF.glsl with sampleSpotShadow / pcfSpotShadow (shadowUtil.glsl):
 // the configured budget extends the Legacy Viewer's two-map limit without
 // reducing each map's resolution (projector_shadows.rs). These shadows stop
 // with the sun's (the last tenth of its shadow distance). A light with a
-// size takes its own filter (softbox_shadow.wgsl), with the soft shadows on
-// or off; `frag`: the pixel drawn, which turns its samples.
-fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> f32 {
+// size has its own filter, with the soft shadows on or off
+// (`softbox_prepare`).
+fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let slot = frame.projectors[i].tex.y;
     if (!SHADOW_PATH || frame_params_z() < 0.5 || slot == 0u) {
         return 1.0;
@@ -3898,19 +3981,13 @@ fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>)
     // a map is a quarter of the atlas wide: its texel in map coordinates
     let texel = 4.0 / f32(textureDimensions(shadow_map).x);
     let dims = vec2<f32>(textureDimensions(shadow_map));
-    let size = dims.x * 0.5;
-    let half = size * 0.5;
-    var origin: vec2<f32>;
-    if (k < 4u) {
-        origin = vec2<f32>(size + f32(k % 2u) * half, size + f32(k / 2u) * half);
-    } else {
-        origin = vec2<f32>(f32((k - 4u) % 4u) * half, 2.0 * size + f32((k - 4u) / 4u) * half);
-    }
+    let square = projector_square(k);
+    let origin = square.xy;
+    let half = square.z;
     var s = -1.0;
     let light = frame.projectors[i].params.z;
     if (SOFTBOX_PATH && light > 0.0) {
-        s = softbox_light(shadow_map, frame.spot_vp[k], world_pos,
-            softbox_plane(n, frame.projectors[i].origin.xyz - world_pos), origin, half, light, fog_ign(photo_pixel(frag)));
+        s = 1.0 - softbox_taken[k];
     } else if (SOFT_PATH && frame_soft().z > 0.0) {
         s = projector_soft(k, world_pos + n * 0.04, n, uv, ndc.z, lp.w, origin, half, dims, texel);
     }
@@ -3991,7 +4068,7 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
         beam = local_share(frag);
         at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
     } else {
-        at.shadow = projector_shadow(i, world_pos, n, frag);
+        at.shadow = projector_shadow(i, world_pos, n);
         beam = vec3<f32>(at.shadow);
     }
     at.color = lt.color_falloff.rgb * c.rgb * c.a * beam;

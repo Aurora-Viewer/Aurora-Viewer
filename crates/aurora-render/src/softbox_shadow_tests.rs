@@ -29,16 +29,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
-/// The same for points that each lie on a triangle of a mesh: `faces` holds, for
-/// each, the triangle's normal and the mesh's smooth one. PLANE is the plane
-/// that the viewer gives the filter there (`viewer_plane`), whose names this
-/// declares as `projector_shadow` has them.
+/// The same for points that each lie on a triangle of a mesh, as the viewer asks
+/// the filter for their light (common.wgsl `softbox_share`, whose names this
+/// declares): `faces` holds, for each, the triangle's normal and the mesh's
+/// smooth one.
 const MESH_HARNESS: &str = "
 struct Lamp { m: mat4x4<f32>, n: vec4<f32>, map: vec4<f32> }
 struct Apex { origin: vec4<f32> }
-struct Frame { projectors: array<Apex, 1> }
+struct Frame { projectors: array<Apex, 1>, spot_vp: array<mat4x4<f32>, 1> }
 @group(0) @binding(0) var<uniform> lamp: Lamp;
-@group(0) @binding(1) var map: texture_depth_2d;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> light: array<f32>;
 @group(0) @binding(4) var<storage, read> faces: array<vec4<f32>>;
@@ -49,28 +49,20 @@ var<private> frame: Frame;
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= arrayLength(&points)) { return; }
-    let i = 0;
-    let world_pos = points[id.x].xyz;
+    let p = points[id.x];
     shadow_face = faces[2u * id.x].xyz;
     shadow_smooth = faces[2u * id.x + 1u].xyz;
-    let n = shadow_smooth;
     frame.projectors[0].origin = vec4<f32>(lamp.n.xyz, 0.0);
-    light[id.x] = softbox_light(map, lamp.m, world_pos, PLANE, lamp.map.xy, lamp.map.z, lamp.map.w, points[id.x].w);
+    frame.spot_vp[0] = lamp.m;
+    light[id.x] = softbox_share(0, 0u, p.xyz, shadow_smooth, lamp.map.xyz, lamp.map.w, p.w);
 }
 ";
 
-/// The plane that `projector_shadow` (common.wgsl) gives the softbox's filter,
-/// word for word, and the functions that it calls.
-fn viewer_plane() -> (String, String) {
+/// `softbox_share` and what it calls (common.wgsl), but the filter.
+fn viewer_share() -> String {
     let common = crate::common_wgsl().replace("\r\n", "\n");
-    let call = "softbox_light(shadow_map, frame.spot_vp[k], world_pos,";
-    let plane = common
-        .split(call)
-        .nth(1)
-        .and_then(|rest| rest.split(", origin, half, light").next());
-    let plane = plane.expect("the call of the filter").trim().to_owned();
-    let functions = ["softbox_face", "softbox_plane"].map(|name| crate::blend_tests::shader_function(&common, name, &[]));
-    (plane, functions.concat())
+    let functions = ["softbox_face", "softbox_plane", "softbox_share"].map(|name| crate::blend_tests::shader_function(&common, name, &[]));
+    functions.concat()
 }
 
 const CASTERS: &str = "
@@ -257,10 +249,7 @@ impl Gpu {
             }],
         });
         let harness = match faces {
-            Some(_) => {
-                let (plane, functions) = viewer_plane();
-                MESH_HARNESS.replace("PLANE", &plane) + &functions
-            }
+            Some(_) => MESH_HARNESS.to_owned() + &viewer_share(),
             None => HARNESS.to_owned(),
         };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
