@@ -1215,6 +1215,8 @@ pub struct Scene {
     /// (`snapshot::Hold`): the sync places and moves what it visits at it,
     /// not at the clock's.
     pub held_at: Option<Instant>,
+    /// The instant the arriving objects fade at (`edge_fade::arrivals_at`).
+    pub arrivals_at: Option<Instant>,
     /// The avatars and linksets chosen for the photo, every prim and
     /// attachment, outlined while choosing (`snapshot::isolate`).
     pub photo_marks: std::collections::HashSet<usize>,
@@ -2486,6 +2488,7 @@ impl Scene {
             hidden_types_applied: Default::default(),
             objects_unloaded: false,
             held_at: None,
+            arrivals_at: None,
             photo_marks: Default::default(),
             poser_part: None,
             fit_clip: None,
@@ -4593,7 +4596,11 @@ impl Scene {
         // the objects fading in after their arrival
         let on = self.edge_fade.on;
         let gpu = &self.gpu;
-        for (idx, arrive) in self.arrivals.step(on, now, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty())) {
+        let arrivals_at = self.arrivals_at.unwrap_or(now);
+        for (idx, arrive) in self
+            .arrivals
+            .step(on, arrivals_at, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty()))
+        {
             if let Some(g) = self.gpu.get_mut(idx) {
                 g.arrive = arrive;
                 renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
