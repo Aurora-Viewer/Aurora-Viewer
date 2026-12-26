@@ -246,6 +246,27 @@ impl Simulation {
         clicks < 0.0 && distance < MIN_DISTANCE
     }
 
+    /// The eye has less than `reach` left to go around this subject standing
+    /// still, `dt` being a frame: never when the script holds it at the
+    /// place `reset` gave.
+    pub fn rests(&self, p: &Params, subject: Vec3, rotation: Quat, dt: f32, reach: f32) -> bool {
+        if p.position_locked && p.position != Some(self.position) {
+            return false;
+        }
+        // Half a second ahead, in steps of a frame: the pull and the turn
+        // behind the subject work against each other, and settle at a place
+        // that depends on the step. The slowest lag (3 s) covers at least
+        // this part of what is left in that time.
+        let dt = dt.clamp(1.0 / 240.0, 0.1);
+        let steps = (0.5 / dt).ceil();
+        let moved = reach * super::interpolant(3.0, steps * dt);
+        let mut ahead = self.clone();
+        (0..steps as u32).all(|_| {
+            ahead.update(p, subject, rotation, dt);
+            ahead.eye.distance(self.eye) <= moved
+        })
+    }
+
     pub fn update(&mut self, p: &Params, subject: Vec3, rotation: Quat, dt: f32) {
         self.position_locked = p.position_locked;
         if p.distance != self.last_distance {
@@ -587,5 +608,40 @@ mod tests {
         slow_sim.reset(-Vec3::X * 3.0, Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY);
         slow_sim.update(&slow, subject, Quat::IDENTITY, 0.2);
         assert!(slow_sim.focus.x < sim.focus.x);
+    }
+    #[test]
+    fn a_camera_rests_where_its_own_steps_hold_it() {
+        // held behind the subject while the locked focus is off to a side:
+        // one long step ends metres from where the frames' steps settle
+        let p = Params {
+            distance: 3.0,
+            focus: Some(Vec3::Y * 10.0),
+            focus_locked: true,
+            focus_offset: Vec3::X,
+            position_lag: 0.1,
+            position_threshold: 0.0,
+            behind_angle: 0.0,
+            behind_lag: 0.0,
+            ..Default::default()
+        };
+        for step in [1.0 / 144.0, 1.0 / 60.0, 1.0 / 30.0] {
+            let mut sim = Simulation::default();
+            sim.reset(-Vec3::X * 3.0, Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY);
+            assert!(!sim.rests(&p, Vec3::ZERO, Quat::IDENTITY, step, 0.01), "just started");
+            for _ in 0..(10.0 / step) as u32 {
+                sim.update(&p, Vec3::ZERO, Quat::IDENTITY, step);
+            }
+            let eye = sim.eye;
+            sim.update(&p, Vec3::ZERO, Quat::IDENTITY, step);
+            assert!(sim.eye.distance(eye) < 0.001);
+            assert!(sim.rests(&p, Vec3::ZERO, Quat::IDENTITY, step, 0.01), "held by its own steps");
+
+            // held by the script where the reset put it, with no place given
+            let held = Params {
+                position_locked: true,
+                ..p
+            };
+            assert!(!sim.rests(&held, Vec3::ZERO, Quat::IDENTITY, step, 0.01));
+        }
     }
 }

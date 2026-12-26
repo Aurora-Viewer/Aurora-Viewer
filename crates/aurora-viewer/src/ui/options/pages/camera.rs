@@ -1,11 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Liny Odell (camera kept after teleport), nya
 //     (Exodus Viewer, mouselook combat options) and JogiTE Clip (patch
 //     provided, camera kept after teleport)
+//   [Megapahit] newview/skins/default/xui/en/panel_preferences_move.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -286,6 +291,45 @@ fn mouselook(cx: &mut Cx) {
             tr!("ui-options-camera-follow-eyes-tip"),
             &field!(camera.mouselook_follow_eyes),
         );
+        // OTSEnabled and its offsets (Megapahit viewer,
+        // panel_preferences_move.xml "Over-The-Shoulder")
+        cx.toggle(
+            tr!("ui-options-camera-over-the-shoulder"),
+            tr!("ui-options-camera-over-the-shoulder-tip"),
+            &field!(camera.over_the_shoulder),
+        );
+        let off = !cx.s.camera.over_the_shoulder;
+        cx.subs(off, |cx| {
+            use crate::camera::{OTS_DISTANCE_RANGE, OTS_FOCUS_RANGE, OTS_HEIGHT_RANGE, OTS_SIDE_RANGE};
+            cx.slider(
+                tr!("ui-options-camera-ots-distance"),
+                tr!("ui-options-camera-ots-distance-tip"),
+                &field!(camera.ots_distance),
+                OTS_DISTANCE_RANGE,
+                " m",
+            );
+            cx.slider(
+                tr!("ui-options-camera-ots-side"),
+                tr!("ui-options-camera-ots-side-tip"),
+                &field!(camera.ots_side),
+                OTS_SIDE_RANGE,
+                " m",
+            );
+            cx.slider(
+                tr!("ui-options-camera-ots-height"),
+                tr!("ui-options-camera-ots-height-tip"),
+                &field!(camera.ots_height),
+                OTS_HEIGHT_RANGE,
+                " m",
+            );
+            cx.slider(
+                tr!("ui-options-camera-ots-focus"),
+                tr!("ui-options-camera-ots-focus-tip"),
+                &field!(camera.ots_focus_distance),
+                OTS_FOCUS_RANGE,
+                " m",
+            );
+        });
         cx.toggle(
             tr!("ui-options-camera-alt-right-click-menu"),
             tr!("ui-options-camera-alt-right-click-menu-tip"),
