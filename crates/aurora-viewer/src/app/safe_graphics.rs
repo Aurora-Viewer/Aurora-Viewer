@@ -164,7 +164,8 @@ struct Backup {
 
 impl Backup {
     /// What to keep aside of `s`: the user's own values, never those a test
-    /// variable of this launch holds.
+    /// variable of this launch holds, nor those the viewer holds for a while
+    /// (a photo's quality, the draw distance steps, Autotune).
     fn read(s: &crate::settings::Settings) -> Backup {
         Self::live(&s.own())
     }
@@ -312,7 +313,8 @@ pub(super) struct Job {
 }
 
 /// The user's own values ([`Backup::read`]) where a test variable of this
-/// launch may hold others; `None` without one: they are those drawn with.
+/// launch, or the viewer for a while, may hold others; `None` without either:
+/// they are those drawn with.
 fn own_beside_live(s: &crate::settings::Settings) -> Option<Box<Backup>> {
     match s.own() {
         std::borrow::Cow::Owned(own) => Some(Box::new(Backup::live(&own))),
@@ -1050,10 +1052,15 @@ fn keep_aside(
 ) {
     let (queue, path) = files;
     // read before the level is applied: what it replaces in the file, the
-    // user's own settings where a test variable gives this launch others
+    // user's own settings where a test variable gives this launch others,
+    // or the viewer holds others for a while
     let on_potato = potato_changes_nothing(&settings.own());
     let answer = queue_keep_aside(queue, path, on_potato, Backup::read(settings), why, done);
     job.queued(Step::KeepAside { answer }, card);
+    // the draw distance steps end here: at 64 m, the level's own distance,
+    // they would climb on to the user's, and a save before the next frame
+    // would write that one over the level's
+    settings.draw_stepping = None;
     Preset::Potato.apply(settings);
 }
 
@@ -1561,6 +1568,123 @@ mod tests {
         assert_eq!(Backup::read(&settings), Backup::read(&own));
         assert_eq!(Backup::live(&settings), Backup::read(&own));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `own` in each state where the viewer draws with other values for a
+    /// while: a photo's quality, the draw distance steps, Autotune.
+    fn held_for_a_while(own: &crate::settings::Settings) -> [(&'static str, crate::settings::Settings); 3] {
+        use crate::settings::{autotune, draw_stepping};
+        let mut photo = own.clone();
+        photo.photo_held = Some(crate::snapshot::quality::boost(&mut photo));
+        let mut stepped = own.clone();
+        let (steps, first) = draw_stepping::start(None, own.draw_distance, Duration::from_secs(20), Instant::now());
+        (stepped.draw_stepping, stepped.draw_distance) = (Some(steps), first);
+        let mut tuned = own.clone();
+        let mut hold = autotune::Hold::new(&tuned);
+        let lower = autotune::Tuned {
+            draw_distance: 48.0,
+            max_avatars: 2,
+        };
+        hold.write(&mut tuned, lower);
+        tuned.autotune_hold = Some(hold);
+        for held in [&photo, &stepped, &tuned] {
+            assert_ne!(held.draw_distance, own.draw_distance, "drawn with another");
+        }
+        [("photo quality", photo), ("draw distance steps", stepped), ("Autotune", tuned)]
+    }
+
+    /// The safe graphics, forced or chosen (Use), while the viewer holds
+    /// other values than the user's for a while: the user's own are kept
+    /// aside, and Restore gives those back, never a photo's 512 m and
+    /// MSAA 8x or the first step's 32 m.
+    #[test]
+    fn values_held_for_a_while_are_never_kept_aside() {
+        let mut own = crate::settings::Settings::default();
+        Preset::High.apply(&mut own);
+        (own.draw_distance, own.max_complexity) = (200.0, 123_000);
+        for (what, held) in held_for_a_while(&own) {
+            for forced in [true, false] {
+                let (dir, queue, path) = files();
+                let mut settings = held.clone();
+                let (mut job, mut card) = (Job::default(), None);
+                let (done, woke) = woken();
+                if forced {
+                    force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+                } else {
+                    assert!(!use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done));
+                }
+                woke.recv_timeout(Duration::from_secs(10)).expect("written");
+                job.settle(&mut settings, &mut card, safe_start);
+                assert_eq!(card, Some(SafeGraphics::Active), "{what}, forced {forced}");
+                let kept = read_backup(&path).expect("kept aside");
+                assert_eq!(kept, Backup::read(&own), "{what}, forced {forced}");
+                // given back at the next start
+                let mut next = crate::settings::Settings::default();
+                Preset::Potato.apply(&mut next);
+                kept.write(&mut next);
+                assert_eq!(Values::read(&next), Values::read(&own), "{what}, forced {forced}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    /// The safe graphics forced while the draw distance climbs, at 64 m, the
+    /// Potato level's own distance: the steps end, and the file has the
+    /// level's distance at once, or the next start would find the level left
+    /// by hand and drop the settings kept aside.
+    #[test]
+    fn the_draw_distance_steps_end_with_the_forced_safe_graphics() {
+        use crate::settings::draw_stepping::Stepping;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let (user, step) = (256.0, 64.0);
+        settings.draw_stepping = Some(Stepping {
+            user,
+            step,
+            next: Instant::now(),
+        });
+        settings.draw_distance = step;
+        let (mut job, mut card) = (Job::default(), None);
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+        woke.recv_timeout(Duration::from_secs(10)).expect("written");
+        assert_eq!(settings.draw_stepping, None);
+        let saved = settings.to_saved();
+        assert_eq!(saved.draw_distance, step);
+        assert!(!left_by_hand(true, Preset::matching(&saved)));
+        assert_eq!(read_backup(&path).expect("kept aside").values.draw_distance, user);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A user on Potato since earlier safe graphics: values the viewer holds
+    /// for a while are no change of theirs, and the settings kept aside then
+    /// stay.
+    #[test]
+    fn values_held_for_a_while_never_replace_the_settings_kept_aside() {
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        let mut own = crate::settings::Settings::default();
+        Preset::Potato.apply(&mut own);
+        for (what, held) in held_for_a_while(&own) {
+            for forced in [true, false] {
+                let (dir, queue, path) = files();
+                write_backup(&path, &Backup::read(&high)).unwrap();
+                let mut settings = held.clone();
+                let (mut job, mut card) = (Job::default(), None);
+                let (done, woke) = woken();
+                if forced {
+                    force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+                } else {
+                    use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done);
+                }
+                woke.recv_timeout(Duration::from_secs(10)).expect("checked");
+                job.settle(&mut settings, &mut card, safe_start);
+                assert_eq!(read_backup(&path), Some(Backup::read(&high)), "{what}, forced {forced}");
+                assert_eq!(card, Some(SafeGraphics::Active), "{what}, forced {forced}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
     }
 
     /// A launch with `AURORA_GRAPHICS_PRESET=low`, High saved: a level chosen
