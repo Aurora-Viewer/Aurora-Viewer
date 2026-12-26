@@ -24160,82 +24160,11 @@ impl App {
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
                 let mut open = self.panels.inventory;
-                if !self.panels.inventory_dual {
-                    self.inventory_ui.windows.append(&mut self.dual_inventory_ui.windows);
-                }
-                if !self.inventory_ui.merchant_requested {
-                    self.inventory_ui.merchant_requested = true;
-                    self.send(NetCommand::RequestInventoryMerchant);
-                }
-                timed!(
-                    "prepare_inventory_marketplace_commands",
-                    self.prepare_inventory_marketplace_commands()
-                );
-                let inventory_actions = timed!(
-                    "inventory::show",
-                    ui::inventory::show(
-                        &ctx,
-                        &p,
-                        &self.skin.icons,
-                        &mut self.world,
-                        &mut self.inventory_ui,
-                        self.panels.inventory_dual.then_some(&mut self.dual_inventory_ui),
-                        &mut self.settings.inventory,
-                        &mut open,
-                        self.appearance_ui.pending.is_some(),
-                        &self.ui_images,
-                        &self.inventory_hover_images.ready,
-                        &self.avatar_pics,
-                        &self.settings.script_editor,
-                        // the inventory scenarios were written for the Legacy window,
-                        // but for Aurora's own
-                        if self.demo && ui::inventory::aurora_demo_active() {
-                            false
-                        } else {
-                            self.settings.classic_inventory || (self.demo && ui::inventory::legacy_demo())
-                        },
-                    )
-                );
-                for ia in inventory_actions {
-                    match ia {
-                        ui::inventory::InvAction::TeleportLandmark(asset) => a.landmark = Some(asset),
-                        ui::inventory::InvAction::Panel { editor, action } => match *action {
-                            ui::inventory::InvAction::TeleportLandmark(asset) => a.landmark = Some(asset),
-                            other => self.apply_inventory_action_from(editor, other),
-                        },
-                        other => timed!("apply_inventory_action", self.apply_inventory_action(other)),
-                    }
-                }
+                self.inventory_windows(&ctx, &p, &mut open, &mut a.landmark);
                 self.panels.inventory = open;
-                ui::inventory::default_permissions::show(
-                    &ctx,
-                    &p,
-                    &mut self.inventory_ui.default_permissions_open,
-                    &mut self.settings.inventory.creation_permissions,
-                    &mut self.settings.imports,
-                );
-                ui::inventory::view::set_picker_sort(&ctx, self.settings.inventory.sort);
                 timed!("show_gestures", self.show_gestures(&ctx, &p));
                 timed!("show_texture_library", self.show_texture_library(&ctx, &p));
-                // the dual-panel layout, from the toolbar or the window's button
-                self.settings.inventory.dual_panel = self.panels.inventory_dual;
-                // LLFloaterPermsDefault::ok: changed defaults are posted again
-                let objects = self.settings.inventory.creation_permissions;
-                if objects.objects != inventory_preferences.creation_permissions.objects && self.in_world() {
-                    if self.build.default_object_perms.is_some() {
-                        self.build.default_object_perms = Some(objects.objects);
-                    }
-                    self.send(NetCommand::SetDefaultObjectPerms {
-                        masks: objects.object_masks(),
-                        initial: false,
-                    });
-                }
-                self.inventory_ui.preferences_dirty |= self.settings.inventory != inventory_preferences;
-                self.inventory_ui.preferences_dirty |= self.settings.imports != import_preferences;
-                if self.inventory_ui.preferences_dirty && !ctx.input(|input| input.pointer.any_down()) {
-                    self.inventory_ui.preferences_dirty = false;
-                    timed!("settings.save", self.settings.save());
-                }
+                self.inventory_settings_follow(&ctx, &inventory_preferences, &import_preferences);
                 if self.panels.appearance {
                     let worn = timed!("outfit_attachment_items", self.world.outfit_attachment_items());
                     let commands = timed!(
