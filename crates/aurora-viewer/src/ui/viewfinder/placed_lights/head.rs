@@ -162,7 +162,9 @@ mod tests {
             brightness: 0.8,
             ..Default::default()
         };
-        assert_eq!(summary(&l, 2.04), "80% · 2.0 m");
+        // the decimal separator is that of the run's language
+        let expected = tr!("photo-placed-summary", brightness = "80", distance = number(2.0, 1));
+        assert_eq!(summary(&l, 2.04), expected);
         l.on = false;
         assert_eq!(summary(&l, 2.04), tr!("photo-vf-off"));
     }
