@@ -387,17 +387,20 @@ fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f
 
 // Linear blend skinning.
 fn skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>, invariant_position: bool) -> mat4x4<f32> {
-    let ws = max(w.x + w.y + w.z + w.w, 1e-4);
     let start = product_start(rec.identity.z, j);
-    if (start != 0u) {
-        let offset = select(2u * product_plane_size(), 0u, invariant_position);
-        return weighted_products(start - 1u + offset, j, w, ws);
+    if (invariant_position & (start != 0u)) {
+        let ws = max(w.x + w.y + w.z + w.w, 1e-4);
+        return weighted_products(start - 1u, j, w, ws);
+    }
+    if (!(w.y > 0.01 || w.z > 0.01 || w.w > 0.01)) {
+        return joint_matrix(rec, j.x);
     }
     var m = joint_matrix(rec, j.x) * w.x;
-    if (w.y > 0.0) { m += joint_matrix(rec, j.y) * w.y; }
-    if (w.z > 0.0) { m += joint_matrix(rec, j.z) * w.z; }
-    if (w.w > 0.0) { m += joint_matrix(rec, j.w) * w.w; }
-    return m * (1.0 / ws);
+    var ws = w.x;
+    if (w.y > 0.01) { m += joint_matrix(rec, j.y) * w.y; ws += w.y; }
+    if (w.z > 0.01) { m += joint_matrix(rec, j.z) * w.z; ws += w.z; }
+    if (w.w > 0.01) { m += joint_matrix(rec, j.w) * w.w; ws += w.w; }
+    return m * (1.0 / max(ws, 1e-4));
 }
 
 // `m` with its translation counted from `eye`.
@@ -449,7 +452,7 @@ fn prev_skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> 
 }
 
 fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
-    let model = prev_models[in.instance];
+    let model = prev_models[instance_records[in.instance]];
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
         let skin = prev_skin_matrix(rec, in.joints, in.weights);
         if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
@@ -476,7 +479,7 @@ fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> ma
 }
 
 // The world-space passes do not use @invariant. Their matrix products
-// may contract multiply-adds, so never reuse the eye's rounded products.
+// may contract multiply-adds, so preserve the original operations there.
 fn skinned_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
     return placed_model(rec, in, vec3<f32>(0.0), false);
 }
@@ -812,14 +815,14 @@ fn diffuse_uv(st: vec2<f32>, rec: DrawRecord, clock: vec2<u32>) -> vec2<f32> {
 // also sit at the water surface. Reuse the terrain vertices and depth.
 @vertex
 fn vs_land_overlay(in: VsIn) -> VsOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     var out: VsOut;
     out.snow = 0.0;
     out.rest_wet = vec4<f32>(0.0);
     out.waterline = vec4<f32>(0.0);
     out.rest_down = vec3<f32>(0.0, 0.0, -1.0);
     out.world_pos = (rec.model * vec4<f32>(in.pos, 1.0)).xyz;
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     if (rec.params.x > 0.5) {
         out.world_pos.z = max(out.world_pos.z, rec.params.y);
     }
@@ -830,7 +833,7 @@ fn vs_land_overlay(in: VsIn) -> VsOut {
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     if (depth_contact_none(rec)) {
         // (no texel of it is written: one point outside the view)
         var none: VsOut;
@@ -902,7 +905,7 @@ fn vs_main(in: VsIn) -> VsOut {
     if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u && !animated) {
         out.uv_n = ll_uv(st, rec.mat_uv, rec.legacy.x);
         out.uv_s = ll_uv(st, rec.spec_uv, rec.legacy.y);
-    } else if ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0) {
+    } else if ((rec.flags.x & FLAG_PBR) != 0u) {
         // one KHR transform per map (LLFetchedGLTFMaterial::bind), packed in
         // the legacy fields: normal, metallic-roughness, emissive
         out.uv_n = pbr_uv(st, rec.mat_uv, rec.legacy.x);
@@ -946,7 +949,7 @@ fn vs_main(in: VsIn) -> VsOut {
             out.tangent_sign = tw.w;
         }
     }
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     out.view_depth = distance(ep.xyz, frame.camera_pos.xyz - frame.eye.xyz);
     return out;
 }
@@ -986,7 +989,7 @@ fn fs_hud(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
 // Depth prepass (opaque geometry and terrain): position only.
 @vertex
 fn vs_depth(in: VsIn) -> DepthOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
@@ -994,7 +997,7 @@ fn vs_depth(in: VsIn) -> DepthOut {
     var out: DepthOut;
     out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     return out;
 }
 
@@ -1056,7 +1059,7 @@ fn normal_composition(rec: DrawRecord) -> f32 {
 
 @vertex
 fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
@@ -1085,7 +1088,7 @@ struct DepthMaskOut {
 
 @vertex
 fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     if (depth_contact_none(rec)) {
         // (as vs_main)
         var none: DepthMaskOut;
@@ -1101,7 +1104,7 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
     out.motion_prev = motion[1];
@@ -2058,15 +2061,21 @@ fn avatar_wet_lobes(w: WetLobes, v: vec3<f32>, l: vec3<f32>) -> f32 {
 //   sheen, with no beads.
 // It dries in patches. Under the water it only darkens (skin against water
 // hardly reflects). What lets light through stays as see-through as it was.
-fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
+struct WetDerivs {
+    drx: vec3<f32>,
+    dry: vec3<f32>,
+    dwx: vec3<f32>,
+    dwy: vec3<f32>,
+    dz: f32,
+};
+
+fn avatar_wet_on(m_in: Material, in: VsOut, wet_d: WetDerivs) -> Material {
     var m = m_in;
-    // (the screen derivatives the beads' domes need, taken before any
-    // branch)
-    let drx = dpdx(in.rest_wet.xyz);
-    let dry = dpdy(in.rest_wet.xyz);
-    let dwx = dpdx(in.world_pos);
-    let dwy = dpdy(in.world_pos);
-    let dz = fwidth(in.world_pos.z);
+    let drx = wet_d.drx;
+    let dry = wet_d.dry;
+    let dwx = wet_d.dwx;
+    let dwy = wet_d.dwy;
+    let dz = wet_d.dz;
     let rec = records[in.record];
     var live = 0.0;
     // in the air (1) or under the water (0)
@@ -2088,7 +2097,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     if (max(in.rest_wet.w, live) <= 0.002 || hud_pass || (rec.flags.x & FLAG_FULLBRIGHT) != 0u) { return m; }
     // drying in patches: some places hold the water longer than others
     let w = clamp(max(live, in.rest_wet.w * (0.85 + 0.3 * avatar_wet_patches(in.rest_wet.xyz))), 0.0, 1.0);
-    let pbr = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
+    let pbr = (rec.flags.x & FLAG_PBR) != 0u;
     // what the surface does with water, from its material: 1 soaks it up,
     // 0 sealed; and whether it lets light through here (hair, fur)
     let strand = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < 0.99);
@@ -2619,13 +2628,22 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
-    return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
+    let wd = WetDerivs(dpdx(in.rest_wet.xyz), dpdy(in.rest_wet.xyz), dpdx(in.world_pos), dpdy(in.world_pos), fwidth(in.world_pos.z));
+    let base = eval_material_base(in, front);
+    if (in.snow <= 0.001 && in.rest_wet.w <= 0.002 && in.waterline.w <= 0.0) {
+        return base;
+    }
+    return avatar_snow_on(avatar_wet_on(base, in, wd), in, front, d);
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
+    let dp1 = dpdx(in.world_pos);
+    let dp2 = dpdy(in.world_pos);
+    let duv1 = dpdx(in.uv_t);
+    let duv2 = dpdy(in.uv_t);
     set_shadow_surface(in.clip, in.world_pos, in.normal);
     portal_clip(records[in.record], in.world_pos);
-    rez_fw = fwidth(in.world_pos);
+    rez_fw = abs(dp1) + abs(dp2);
     let rec = records[in.record];
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
@@ -2638,16 +2656,19 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // A glTF face with just its base colour keeps the UV, tint and
     // coverage rules of glTF, even when the light is diffuse only.
     let lean = read_skip() || ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w < 0.0);
+    let transparent_empty = ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (base_s.a * rec.base_color.a < 0.004) && (rec.emissive.w <= 0.0) && ((rec.flags.x & FLAG_PBR) == 0u || all(rec.emissive.rgb <= vec3<f32>(0.0)));
+    let wboit_fast = WBOIT_MACOS && in_blend_shade && rec.legacy.w <= 0.0 && (rec.flags.x & FLAG_PBR) == 0u;
+    let skip_maps = wboit_fast || transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && in.view_depth > 6.0) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
-    var mr_s = vec4<f32>(1.0);
+    var mr_s = select(vec4<f32>(1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
     var em_s = vec4<f32>(1.0);
-    if (!lean || rec.tex.y != 1u) {
+    if (!skip_maps && (!lean || rec.tex.y != 1u)) {
         nrm_s = sample_tex(rec.tex.y, in.uv_n);
     }
-    if (!lean || rec.tex.z != 0u) {
+    if (!skip_maps && (!lean || rec.tex.z != 0u)) {
         mr_s = sample_tex(rec.tex.z, in.uv_s);
     }
-    if (!lean || rec.tex.w != 0u) {
+    if (!transparent_empty && (!lean || rec.tex.w != 0u)) {
         em_s = sample_tex(rec.tex.w, in.uv_e);
     }
     var n = normalize(in.normal);
@@ -2662,13 +2683,13 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     }
     m.geo_n = n;
     m.n = n;
-    if (!lean || rec.tex.y != 1u) {
-        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
+    if (!skip_maps && (!lean || rec.tex.y != 1u)) {
+        let mapped = perturb_normal_d(n, dp1, dp2, duv1, duv2, in.tangent, in.tangent_sign, front, nrm_s.xyz);
         if (rec.tex.y != 1u) {
             m.n = mapped;
         }
     }
-    m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
+    m.occlusion = select(normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w), 1.0, wboit_fast);
     // glTF: G = roughness, B = metallic
     m.metallic = clamp(rec.params.y * mr_s.b, 0.0, 1.0);
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
@@ -2746,7 +2767,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         let grain = toksvig_variance(length(wide)) * share;
         m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));
     }
-    if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
+    if (!wboit_fast && (frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
                 m.legacy_spec.a = specular_aa_gloss(m.legacy_spec.a, n_var);
@@ -3706,7 +3727,7 @@ fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(
         discard;
     }
     // premultiplied alpha
-    return vec4<f32>(c.rgb * c.a, c.a);
+    return vec4<f32>(rain_veiled(c.rgb, in.world_pos) * c.a, c.a);
 }
 
 // Blended faces: invisible fragments leave before the lighting, as in
@@ -3766,8 +3787,8 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if (c.a < 0.004) {
         discard;
     }
-    // premultiplied alpha, behind the distant rain's veil in front of it
-    return vec4<f32>(rain_veiled(c.rgb, in.world_pos) * c.a, c.a);
+    // premultiplied alpha
+    return vec4<f32>(c.rgb * c.a, c.a);
 }
 
 // ST_BEGIN
@@ -4092,8 +4113,7 @@ const BLEND_SLOTS: u32 = 6u;
 const BLEND_PAGES: u32 = 6u;
 const BLEND_MOST: u32 = 42u;
 // Words of a pixel's head: the count of its strong fragments, in the low
-// half, under the glows of its slots 4 and 5; its 24-bit cut above the
-// count at the last cut (when it fits); the glows of its
+// half, under the glows of its slots 4 and 5; its cut; the glows of its
 // slots 0 to 3; its pages (`BLEND_LINK_BITS`).
 const BLEND_HEAD_COUNT: u32 = 0u;
 const BLEND_HEAD_CUT: u32 = 1u;
@@ -5479,7 +5499,7 @@ fn pick_depth(in: PickOut) -> u32 {
 
 @vertex
 fn vs_pick(in: VsIn) -> PickOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PickOut;
@@ -5488,7 +5508,7 @@ fn vs_pick(in: VsIn) -> PickOut {
     let st = face_st(in, rec);
     out.st = st;
     out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     out.world_pos = ep.xyz + frame.eye.xyz;
     return out;
 }
@@ -5614,14 +5634,14 @@ fn layer_push(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> f32 {
 
 @vertex
 fn vs_shadow(in: VsIn) -> ShadowOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let model = skinned_model(rec, in);
     let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: ShadowOut;
     out.clip = shadow_params.vp * wp;
     out.clip.z += layer_push(rec, in, model);
     out.uv = diffuse_uv(face_st(in, rec), rec, shadow_params.anim_clock.zw);
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     out.world_pos = wp.xyz;
     return out;
 }

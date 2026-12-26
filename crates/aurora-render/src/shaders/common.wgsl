@@ -97,6 +97,9 @@ enable wgpu_binding_array;
 // viewer shaders (skyV.glsl, cloudsV/F.glsl, waterFogF.glsl), Copyright (C)
 // Linden Research, Inc., LGPL 2.1.
 
+alias hf = f32;
+alias hv3 = vec3<f32>;
+const WBOIT_MACOS: bool = true;
 const MAX_LIGHTS: u32 = 64u;
 const CASCADES: u32 = 3u;
 const PI: f32 = 3.14159265359;
@@ -741,6 +744,7 @@ struct AvatarData {
     products: array<mat4x4<f32>>,
 };
 @group(1) @binding(5) var<storage, read> avatar_data: AvatarData;
+@group(1) @binding(7) var<storage, read> instance_records: array<u32>;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)
@@ -1279,6 +1283,8 @@ fn probe_mix(col0_in: vec3<f32>, col1_in: vec3<f32>, w0: f32, w1: f32, dw1: f32,
 // `automatic`: false for water, which only samples the default probe and
 // the manual ones. Same sums, in the same order, as sample_probes_ex, which
 // AURORA_PROBE_WALK=0 brings back to compare.
+var<private> in_blend_shade: bool = false;
+
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool, amblit: vec3<f32>) -> ProbePair {
     var out: ProbePair;
     out.b = vec4<f32>(0.0);
@@ -1750,7 +1756,7 @@ fn water_fog_segment(delta:vec3<f32>,kd:f32,start_depth:f32,end_depth:f32)->Wate
     let path=length(delta);
     if(kd<=0.0 || path<0.0001){return WaterFog(vec3<f32>(0.0),vec3<f32>(1.0));}
     let tint=frame.water_fog.rgb/max(max(frame.water_fog.r,frame.water_fog.g),max(frame.water_fog.b,0.001));
-    let sigma=(vec3<f32>(0.14,0.055,0.032)+(vec3<f32>(1.0)-tint)*0.03)*kd;
+    let sigma=(vec3<f32>(0.14, 0.055, 0.032)+(vec3<f32>(1.0)-tint)*0.03)*kd;
     let transmission=exp(-sigma*path);
     let luma=vec3<f32>(0.2126,0.7152,0.0722);
     let illumination=clamp(0.08+dot(frame.sky_zenith.rgb,luma)*0.7
@@ -1858,7 +1864,8 @@ const FOG_SHELTERED_SKY: f32 = 0.25;
 
 fn fog_mode() -> u32 {
     if (!WEATHER_PATH) { return FOG_MODE_OFF; }
-    return u32(frame_fog_mode()) & 3u;
+    let mode = u32(frame_fog_mode()) & 3u;
+    return mode;
 }
 
 fn fog_shelter_on() -> bool {
@@ -2388,6 +2395,15 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
     let row_z = vec3<f32>(m[0].z, m[1].z, m[2].z);
     let radius = 1.0 / max(length(row_x), 1e-6);
+    if (in_blend_shade && WBOIT_MACOS && !in_reflection_pass()) {
+        let tile = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u));
+        let atlas = vec2<f32>(textureDimensions(shadow_map));
+        let tile_scale = vec2<f32>(0.5, atlas.x / (2.0 * atlas.y));
+        let depth_per_metre = length(row_z);
+        let receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
+        let t = clamp(uv, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, ndc.z - receiver_bias);
+    }
     let span = shadow_span(radius, texel);
     let taps = shadow_taps(span, texel);
     // On a flat face each texel is compared with its plane; on a round one,
@@ -3338,28 +3354,49 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
         col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
     }
-    // local lights
     var local = vec3<f32>(0.0);
+    let diff_pi_h = hv3(diffuse_color * (1.0 / PI));
+    let f0_h = hv3(f0);
+    let n_h = hv3(n);
+    let v_h = hv3(v);
+    let nv_h = hf(nv);
+    let a_h = hf(a);
+    let fast_matte = WBOIT_MACOS && (a > 0.45 || in_blend_shade);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
+    var blend_lights_done = 0u;
+    var blend_iters = 0u;
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        if (in_blend_shade && (blend_lights_done >= 8u || blend_iters >= 16u)) { break; }
+        blend_iters += 1u;
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;
-        let dist = length(to_l);
         let radius = lt.pos_radius.w;
-        if (dist < radius) {
-            let ll = to_l / max(dist, 1e-4);
-            let lnl = max(dot(n, ll), 0.0);
-            if (lnl > 0.0) {
-                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                let h = normalize(ll + v);
-                let nh = max(dot(n, h), 0.0);
-                let vh = max(dot(v, h), 0.0);
-                let f = f_schlick(f0, vh);
-                let spec = d_ggx(nh, a) * v_smith(nv, lnl, a) * f;
-                let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-                local += (kd + spec) * lt.color_falloff.rgb * lnl * atten;
+        let dist2 = dot(to_l, to_l);
+        if (dist2 < radius * radius) {
+            let dist = sqrt(dist2);
+            let ll_f = to_l / max(dist, 1e-4);
+            let lnl_f = max(dot(n, ll_f), 0.0);
+            if (lnl_f > 0.0) {
+                let atten_f = ll_light_atten(dist / radius, lt.color_falloff.w);
+                if (atten_f < select(0.04, 0.055, WBOIT_MACOS)) { continue; }
+                let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
+                if (fast_matte) {
+                    let ll_h = hv3(ll_f);
+                    let lnl_h = max(dot(n_h, ll_h), hf(0.0));
+                    let atten_h = hf(atten_f);
+                    blend_lights_done += 1u;
+                    local += vec3<f32>(diff_pi_h + f0_h * hf(0.12)) * lcol_f * (f32(lnl_h) * f32(atten_h));
+                } else {
+                    let h_f = normalize(ll_f + v);
+                    let nh_f = max(dot(n, h_f), 0.0);
+                    let vh_f = max(dot(v, h_f), 0.0);
+                    let f_f = f_schlick(f0, vh_f);
+                    let spec_f = d_ggx(nh_f, a) * v_smith(nv, lnl_f, a) * f_f;
+                    let kd_f = (vec3<f32>(1.0) - f_f) * diffuse_color * (1.0 / PI);
+                    local += (kd_f + spec_f) * lcol_f * (lnl_f * atten_f);
+                }
             }
         }
     }
@@ -3408,7 +3445,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         // normal, each probe mixed with the sky ambient by its ambiance
         // (sampleProbeAmbient), and pbrIbl radiance from the probes (ambient
         // occlusion only), in one walk of the probes
-        let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), !legacy, true, hemi);
+        let want_spec_probe = !legacy;
+        let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), want_spec_probe, true, hemi);
         if (s.a.w > 0.0) {
             amb = s.a.rgb * probe_pass_ambiance();
         }
@@ -3456,6 +3494,10 @@ fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, vt: vec3<f32>, vt_s
     let dp2 = dpdy(p);
     let duv1 = dpdx(uv);
     let duv2 = dpdy(uv);
+    return perturb_normal_d(n, dp1, dp2, duv1, duv2, vt, vt_sign, front, map);
+}
+
+fn perturb_normal_d(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, vt: vec3<f32>, vt_sign: f32, front: bool, map: vec3<f32>) -> vec3<f32> {
     if (dot(vt, vt) > 1e-12) {
         // (after the derivatives, which need uniform control flow)
         // materialF.glsl / pbropaqueF.glsl getNormal: B = sign * cross(N, T)
@@ -4272,25 +4314,37 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = ll_pbr_diffuse_color(base, metallic);
     let nv = max(dot(n, v), 1e-4);
+    let fast_matte = WBOIT_MACOS && (ra > 0.45 || in_blend_shade);
+    let diff_pi = diffuse_color / PI;
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
+    var classic_iters = 0u;
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        if (in_blend_shade && classic_iters >= 8u) { break; }
+        classic_iters += 1u;
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;
-        let dist = length(to_l);
         let radius = lt.pos_radius.w;
-        if (dist < radius) {
+        let dist2 = dot(to_l, to_l);
+        if (dist2 < radius * radius) {
+            let dist = sqrt(dist2);
             let ll = to_l / max(dist, 1e-4);
             let lnl = max(dot(n, ll), 0.0);
             if (lnl > 0.0) {
-                let h = normalize(ll + v);
-                let f = f_schlick(f0, max(dot(v, h), 0.0));
-                let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
-                let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-                let intensity = ll_light_atten(dist / radius, lt.color_falloff.w) * lt.color_falloff.rgb;
-                col += intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
+                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
+                if (atten < select(0.04, 0.055, WBOIT_MACOS)) { continue; }
+                let intensity = atten * lt.color_falloff.rgb;
+                if (fast_matte) {
+                    col += intensity * clamp(lnl * (diff_pi + f0 * 0.12), vec3<f32>(0.0), vec3<f32>(10.0));
+                } else {
+                    let h = normalize(ll + v);
+                    let f = f_schlick(f0, max(dot(v, h), 0.0));
+                    let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
+                    let diff = (vec3<f32>(1.0) - f) * diff_pi;
+                    col += intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
+                }
             }
         }
     }

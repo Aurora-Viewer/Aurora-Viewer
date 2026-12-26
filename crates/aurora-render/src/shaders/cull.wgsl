@@ -519,6 +519,7 @@ fn face_mask(i: u32) -> u32 {
     if (past && (face_edge == 0u || gone == EDGE_GONE)) {
         return 0u;
     }
+    let distant = frame.edge.w > 0.0 && r > 0.0 && d > frame.edge.z && r < d * frame.edge.w && !is_avatar && o.avatar == NO_OBJECT && (o.flags & OBJ_RIGGED) == 0u;
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
     let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
@@ -538,12 +539,12 @@ fn face_mask(i: u32) -> u32 {
     if (!viewed && !shadow_reach && !reflect_reach && !captured && !shelters) {
         return 0u;
     }
-    // tiny objects far away (small object culling)
-    let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
+    // tiny objects far away (small object culling); avatars and worn attachments stay whole
+    let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || o.avatar != NO_OBJECT;
     if (!large && !captured) {
         return 0u;
     }
-    let in_view = viewed && large && gone < EDGE_GONE;
+    let in_view = viewed && large && !distant && gone < EDGE_GONE;
     let casts = shadow_reach && large;
     let reflects = reflect_reach && large;
     if (in_view && (f.bits & FACE_FIRST) != 0u) {

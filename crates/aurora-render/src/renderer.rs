@@ -1157,7 +1157,7 @@ fn fsr_ratio(aa: AntiAliasing) -> Option<f32> {
 /// reads the same (`dlss_inputs`) (read once).
 fn fsr_blend_motion() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(!cfg!(target_os = "macos"), |v| v.trim() != "0"))
 }
 
 /// What an impostor card writes of the mesh normals' target where TAA reads
@@ -1856,6 +1856,7 @@ struct Pipelines {
     fold: pipeline_fold::Folder,
     /// `Exact`, between runs of blended faces: the cut of each pixel into
     /// the depth of the pass (`fs_blend_cut`).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     blend_cut: wgpu::RenderPipeline,
     /// `Exact`, over the screen: the light of the blended fragments over
     /// what is drawn (`fs_blend_over`), then their glow (`fs_blend_glow`).
@@ -2072,6 +2073,7 @@ struct GpuTimer {
     /// start, and no GPU time came out (Apple M6, 2026-12-01). Empty
     /// elsewhere: Vulkan orders the copy after the passes.
     slot_sets: Vec<wgpu::QuerySet>,
+    slot_active: bool,
     /// Metal: the slots whose frame is submitted, with the GPU's word that
     /// it is done (`Queue::on_submitted_work_done`).
     awaiting: Vec<(usize, Arc<AtomicBool>)>,
@@ -2613,6 +2615,7 @@ impl GpuTimer {
             pass_marks,
             slot_written: Default::default(),
             slot_sets,
+            slot_active: false,
             awaiting: Vec::new(),
             resolved: Vec::new(),
             last_elements: None,
@@ -2745,6 +2748,41 @@ impl GpuTimer {
                                 times[1 + e.len()..].copy_from_slice(&d);
                                 self.compare.add(self.slot_prepass[slot].get(), times);
                             }
+                        } else {
+                            let span = |a: u32, b: u32| {
+                                let v = if ts[a as usize] > 0 && ts[b as usize] > ts[a as usize] {
+                                    ms(a, b)
+                                } else {
+                                    0.0
+                                };
+                                if v.is_finite() && (0.0..500.0).contains(&v) { v } else { 0.0 }
+                            };
+                            let sh_start = if ts[MARK_SHADOW_BEGIN as usize] > 0 { MARK_SHADOW_BEGIN } else { 0 };
+                            let sh = if ts[MARK_SHADOWS_END as usize] > 0 {
+                                span(sh_start, MARK_SHADOWS_END) + span(MARK_SHADOWS_END, MARK_DEPTH_END)
+                            } else {
+                                span(0, MARK_DEPTH_END)
+                            };
+                            let ssao = span(MARK_DEPTH_END, MARK_SSAO_END);
+                            let obj = span(MARK_TERRAIN_END, MARK_OBJECTS_END);
+                            let tr = span(MARK_GLOW_END, MARK_BLEND_END);
+                            let used = sh + ssao + obj + tr;
+                            let post = if all.is_finite() && all >= used && all < 500.0 {
+                                all - used
+                            } else {
+                                0.0
+                            };
+                            if !(all.is_finite() && (0.0..500.0).contains(&all)) {
+                                self.last_ms = Some(used);
+                            }
+                            let mut e = [0.0; GpuElement::ALL.len()];
+                            e[GpuElement::ShadowsDepth as usize] = sh;
+                            e[GpuElement::Effects as usize] = ssao;
+                            e[GpuElement::Objects as usize] = obj;
+                            e[GpuElement::Transparent as usize] = tr;
+                            e[GpuElement::Post as usize] = post;
+                            self.last_elements = Some(e);
+                            self.last_ssao = Some(ssao);
                         }
                     }
                 }
@@ -2769,9 +2807,11 @@ impl GpuTimer {
                 if let Some(set) = self.slot_sets.get(idx) {
                     self.query_set = set.clone();
                 }
+                self.slot_active = true;
                 return Some(idx);
             }
         }
+        self.slot_active = false;
         None
     }
 }
@@ -3132,6 +3172,17 @@ fn ts_begin(t: &Option<GpuTimer>) -> Option<wgpu::RenderPassTimestampWrites<'_>>
         query_set: &t.query_set,
         beginning_of_pass_write_index: Some(0),
         end_of_pass_write_index: None,
+    })
+}
+
+fn ts_span(t: &Option<GpuTimer>, a: Option<u32>, b: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    if a.is_none() && b.is_none() {
+        return None;
+    }
+    t.as_ref().filter(|t| !t.marks && t.slot_active).map(|t| wgpu::RenderPassTimestampWrites {
+        query_set: &t.query_set,
+        beginning_of_pass_write_index: a,
+        end_of_pass_write_index: b,
     })
 }
 
@@ -3504,6 +3555,8 @@ pub(crate) struct Backend {
     records_key: (u64, u64),
     /// The culling's masks it was made with (`GpuCull::masks`).
     masks_made: u64,
+    instance_records: wgpu::Buffer,
+    instance_records_cpu: Vec<u32>,
     /// Shadow atlas: one tile per cascade (see `make_shadow_atlas`).
     shadow_view: wgpu::TextureView,
     /// The shadow map of the probe being captured, its matrix for the shaders
@@ -4460,7 +4513,7 @@ fn cull_cmds_to_view(view_proj: Mat4, list: &[DrawCmd]) -> Vec<DrawCmd> {
     let planes = crate::gpu_cull::view_planes(view_proj).map(|p| p.to_array());
     list.iter()
         .filter(|c| {
-            c.bounds[3] <= 0.0 || crate::gpu_cull::sphere_in(&planes, Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]), c.bounds[3])
+            c.bounds[3] == 0.0 || crate::gpu_cull::sphere_in(&planes, Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]), c.bounds[3].abs())
         })
         .copied()
         .collect()
@@ -4484,6 +4537,7 @@ fn begin_scene_b<'a>(
         last,
         write_depth.then_some(wgpu::StoreOp::Store),
         t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+        None,
     )
 }
 
@@ -4495,6 +4549,7 @@ fn begin_scene_b_into<'a>(
     label: &'static str,
     last: bool,
     into: Option<&'a wgpu::TextureView>,
+    ts: Option<wgpu::RenderPassTimestampWrites<'a>>,
 ) -> wgpu::RenderPass<'a> {
     match (&t.color_msaa, into) {
         (Some(msaa), Some(into)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4513,11 +4568,11 @@ fn begin_scene_b_into<'a>(
                 depth_ops: None,
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: ts,
             occlusion_query_set: None,
             multiview_mask: None,
         }),
-        _ => begin_scene_b(encoder, t, label, last, false),
+        _ => begin_scene_b_on(encoder, t, label, last, None, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss), ts),
     }
 }
 
@@ -4531,6 +4586,7 @@ fn begin_scene_b_on<'a>(
     last: bool,
     depth_store: Option<wgpu::StoreOp>,
     depth: &wgpu::TextureView,
+    ts: Option<wgpu::RenderPassTimestampWrites<'a>>,
 ) -> wgpu::RenderPass<'a> {
     let (view, resolve) = match &t.color_msaa {
         Some(msaa) => (msaa, Some(&t.color)),
@@ -4560,7 +4616,7 @@ fn begin_scene_b_on<'a>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: ts,
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -4724,7 +4780,14 @@ fn paths_used(u: &FrameU) -> ShaderPaths {
 /// compile time) and the tests of those that are on taken out
 /// (`ShaderPaths::apply`).
 pub(crate) fn common_shader_for(paths: ShaderPaths) -> std::borrow::Cow<'static, str> {
-    paths.apply(&crate::common_shader_text()).into()
+    let src: std::borrow::Cow<'static, str> = paths.apply(&crate::common_shader_text()).into();
+    #[cfg(not(target_os = "macos"))]
+    return std::borrow::Cow::Owned(
+        src.replace("const WBOIT_MACOS: bool = true;", "const WBOIT_MACOS: bool = false;")
+            .replace("@group(1) @binding(7) var<storage, read> instance_records: array<u32>;\n", ""),
+    );
+    #[cfg(target_os = "macos")]
+    src
 }
 
 /// An older object.wgsl loaded by AURORA_SHADER_RELOAD can lack these
@@ -4743,9 +4806,15 @@ pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'stati
 /// does not read it again), and the selection's wires
 /// where the device has the barycentrics.
 pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) -> String {
+    let f16_on = features.contains(wgpu::Features::SHADER_F16);
+    let common = if f16_on {
+        common_shader_for(paths).replace("alias hf = f32;\nalias hv3 = vec3<f32>;", "alias hf = f16;\nalias hv3 = vec3<f16>;")
+    } else {
+        common_shader_for(paths).into_owned()
+    };
+    let f16_dir = if f16_on { "enable f16;\n" } else { "" };
     let src = format!(
-        "{}\n{}\n{}\n{}",
-        common_shader_for(paths),
+        "{f16_dir}{common}\n{}\n{}\n{}",
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
         concat!(
@@ -7641,6 +7710,20 @@ impl Backend {
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: if cfg!(target_os = "macos") && device.limits().max_storage_buffers_per_shader_stage >= 9 {
+                    wgpu::ShaderStages::VERTEX
+                } else {
+                    wgpu::ShaderStages::NONE
+                },
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("records"),
@@ -7744,7 +7827,13 @@ impl Backend {
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
         let cull = GpuCull::new(&device);
-        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
+        let instance_records = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance records"),
+            size: 65536 * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0, &instance_records);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
@@ -8227,6 +8316,8 @@ impl Backend {
             records_bind_group,
             records_key: scene.records_key,
             masks_made: cull.masks().1,
+            instance_records,
+            instance_records_cpu: Vec::new(),
             shadow_view,
             shadow_buffers,
             probe_shadow_view,
@@ -8409,7 +8500,13 @@ impl Backend {
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu, masks: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn make_records_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        scene: &SceneGpu,
+        masks: &wgpu::Buffer,
+        instance_records: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("records"),
             layout,
@@ -8441,6 +8538,10 @@ impl Backend {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: masks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: instance_records.as_entire_binding(),
                 },
             ],
         })
@@ -8885,7 +8986,12 @@ impl Backend {
             })
         });
         let ssr_parts = ssr.then(|| {
-            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
+            let f16_dir = if device.features().contains(wgpu::Features::SHADER_F16) {
+                "enable f16;\n"
+            } else {
+                ""
+            };
+            let src = format!("{f16_dir}{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ssr"),
                 bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
@@ -8976,6 +9082,12 @@ impl Backend {
         let opaque = fold_pipe(
             pipeline_fold::Slot::Opaque,
             PipeDesc {
+                depth_write: samples > 1,
+                depth_compare: if samples == 1 {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::GreaterEqual
+                },
                 gbuf,
                 albedo,
                 ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -8989,6 +9101,12 @@ impl Backend {
             pipeline_fold::Slot::Opaque2s,
             PipeDesc {
                 cull: None,
+                depth_write: samples > 1,
+                depth_compare: if samples == 1 {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::GreaterEqual
+                },
                 gbuf,
                 albedo,
                 ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -9991,7 +10109,10 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_FACE_CULL", 1.0), ("LAYER_BEHIND", 2.0)],
+                constants: &[
+                    ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 2.0),
+                ],
                 ..base("prepass contact", depth_vs, "fs_opaque")
             })
         });
@@ -12661,7 +12782,19 @@ impl Backend {
                     ];
                     // (also those made later from the same files: SSR, the
                     // fog or the stochastic transparency turned on after)
-                    modules.push(("SSR", format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"))));
+                    modules.push((
+                        "SSR",
+                        format!(
+                            "{}{}\n{}",
+                            if device.features().contains(wgpu::Features::SHADER_F16) {
+                                "enable f16;\n"
+                            } else {
+                                ""
+                            },
+                            common_shader_for(paths),
+                            include_str!("shaders/ssr.wgsl")
+                        ),
+                    ));
                     modules.push(("fog", crate::fog::shader_source()));
                     modules.push(("stochastic transparency", crate::oit_stochastic::st_scene_source(&device)));
                     for (label, source) in &modules {
@@ -12830,7 +12963,9 @@ impl Backend {
         } else {
             s.shadow_resolution
         };
-        let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
+        let res = asked
+            .clamp(512, 8192)
+            .min(self.device.limits().max_texture_dimension_2d / 2);
         let max_dimension = self.device.limits().max_texture_dimension_2d;
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
         let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
@@ -16348,6 +16483,17 @@ impl Backend {
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
         params.shadows &= self.shader_paths.shadows();
+        #[cfg(target_os = "macos")]
+        for list in [
+            &mut draw_lists.opaque,
+            &mut draw_lists.opaque_two_sided,
+            &mut draw_lists.mask,
+            &mut draw_lists.mask_two_sided,
+        ] {
+            if list.len() > 1 {
+                list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record));
+            }
+        }
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -16570,7 +16716,7 @@ impl Backend {
         // binds the new ones, this one's faces then fade as they did)
         let (masks, masks_made) = self.cull.masks();
         if scene.records_key != self.records_key || masks_made != self.masks_made {
-            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks);
+            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks, &self.instance_records);
             self.records_key = scene.records_key;
             self.masks_made = masks_made;
         }
@@ -17984,9 +18130,28 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
+        if crate::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            let min_dist = f32::from_bits(crate::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed));
+            let min_ratio = f32::from_bits(crate::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed));
+            let eye_pos = fu.camera_pos;
+            let mut idx = 0usize;
+            for (list, _) in &main_lists {
+                for c in *list {
+                    let r = c.bounds[3];
+                    if r > 0.0 {
+                        let dist = eye_pos.distance(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
+                        if dist > min_dist && r < dist * min_ratio {
+                            cpu[idx].index_count = 0;
+                        }
+                    }
+                    idx += 1;
+                }
+            }
+        }
         // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let occl = self.settings.occlusion
+        let occl = !cfg!(target_os = "macos")
+            && self.settings.occlusion
             && (main_count > 0 || gpu.is_some())
             && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
         if occl {
@@ -17995,7 +18160,7 @@ impl Backend {
             cull.clear();
             for (l, kind) in main_lists {
                 cull.extend(l.iter().map(|c| CullDraw {
-                    sphere: c.bounds,
+                    sphere: [c.bounds[0], c.bounds[1], c.bounds[2], c.bounds[3].abs()],
                     kind,
                     _pad: [0; 3],
                 }));
@@ -18178,6 +18343,126 @@ impl Backend {
                 usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let stride = std::mem::size_of::<DrawIndexedIndirect>();
+            let mut sort_range = |r: (u64, u32)| {
+                if r.1 > 1 {
+                    let a = (r.0 as usize) / stride;
+                    let b = (a + r.1 as usize).min(self.indirect_cpu.len());
+                    self.indirect_cpu[a..b].sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.first_instance));
+                }
+            };
+            let main_coalesce_ranges = [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s];
+            for r in main_coalesce_ranges {
+                sort_range(r);
+            }
+            for r in [rg.refl_water, rg.water_air, rg.probe, rg.probe_shadow] {
+                sort_range(r);
+            }
+            for &r in &rg.shadow {
+                sort_range(r);
+            }
+            for &r in &rg.shadow_alpha {
+                sort_range(r);
+            }
+            for &r in &rg.spot {
+                sort_range(r);
+            }
+            let slots = scene.record_slots.max(1);
+            self.instance_records_cpu = (0..slots as u32).collect();
+            let mut coalesce_range = |r: (u64, u32)| {
+                if r.1 == 0 {
+                    return;
+                }
+                let a = (r.0 as usize) / stride;
+                let b = (a + r.1 as usize).min(self.indirect_cpu.len());
+                let mut lead: Option<usize> = None;
+                for idx in a..b {
+                    let d = self.indirect_cpu[idx];
+                    if d.index_count == 0 || d.instance_count == 0 {
+                        continue;
+                    }
+                    let base = self.instance_records_cpu.len() as u32;
+                    for k in 0..d.instance_count {
+                        self.instance_records_cpu.push(d.first_instance + k);
+                    }
+                    if let Some(li) = lead {
+                        let l = &mut self.indirect_cpu[li];
+                        if l.index_count == d.index_count
+                            && l.first_index == d.first_index
+                            && l.base_vertex == d.base_vertex
+                            && l.first_instance + l.instance_count == base
+                        {
+                            l.instance_count += d.instance_count;
+                            self.indirect_cpu[idx].instance_count = 0;
+                            continue;
+                        }
+                    }
+                    self.indirect_cpu[idx].first_instance = base;
+                    lead = Some(idx);
+                }
+            };
+            if !occl {
+                for r in [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s] {
+                    coalesce_range(r);
+                }
+            }
+            let mut shadow_ranges = vec![rg.probe_shadow];
+            shadow_ranges.extend_from_slice(&rg.shadow);
+            shadow_ranges.extend_from_slice(&rg.shadow_alpha);
+            shadow_ranges.extend_from_slice(&rg.shadow_terrain);
+            shadow_ranges.extend_from_slice(&rg.spot);
+            shadow_ranges.extend_from_slice(&rg.spot_terrain);
+            for r in shadow_ranges {
+                coalesce_range(r);
+            }
+            for d in &mut self.indirect_cpu[main_count..] {
+                if d.instance_count > 0 && (d.first_instance as usize + d.instance_count as usize) > self.instance_records_cpu.len() {
+                    let base = self.instance_records_cpu.len() as u32;
+                    for k in 0..d.instance_count {
+                        self.instance_records_cpu.push(d.first_instance + k);
+                    }
+                    d.first_instance = base;
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let slots = scene.record_slots.max(1) as usize;
+            if self.instance_records_cpu.len() < slots {
+                self.instance_records_cpu = (0..slots as u32).collect();
+            }
+        }
+        let ir_bytes = (self.instance_records_cpu.len() * 4) as u64;
+        if ir_bytes > self.instance_records.size() {
+            let mut sz = self.instance_records.size();
+            while sz < ir_bytes {
+                sz *= 2;
+            }
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let next = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("instance records"),
+                size: sz,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            if pollster::block_on(scope.pop()).is_none() {
+                let bg = Self::make_records_bg(
+                    &self.device,
+                    &self.records_layout,
+                    &scene,
+                    self.cull.masks().0,
+                    &next,
+                );
+                self.instance_records = next;
+                self.records_bind_group = bg;
+            }
+        }
+        if ir_bytes > 0 && ir_bytes <= self.instance_records.size() {
+            self.queue
+                .write_buffer(&self.instance_records, 0, bytemuck::cast_slice(&self.instance_records_cpu));
         }
         if needed > 0 {
             self.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&self.indirect_cpu));
@@ -18365,11 +18650,76 @@ impl Backend {
         };
         // draw commands recorded (AURORA_PROFILE)
         let calls = std::cell::Cell::new(0u32);
+        let emit_indirect_from = |pass: &mut wgpu::RenderPass, buf: &wgpu::Buffer, off: u64, count: u32| {
+            #[cfg(target_os = "macos")]
+            if std::ptr::eq(buf, &self.indirect) {
+                let stride = std::mem::size_of::<DrawIndexedIndirect>();
+                let main_bytes = (main_count * stride) as u64;
+                if occl && off < main_bytes {
+                    for idx in 0..count {
+                        pass.draw_indexed_indirect(&self.indirect, off + u64::from(idx) * stride as u64);
+                    }
+                    calls.set(calls.get() + count);
+                    return;
+                }
+                let start = (off as usize) / stride;
+                let end = (start + count as usize).min(self.indirect_cpu.len());
+                let slice = &self.indirect_cpu[start..end];
+                if let Some((first, rest)) = slice.split_first() {
+                    let mut cur = *first;
+                    let mut emitted = 0u32;
+                    for next in rest {
+                        if cur.index_count == next.index_count
+                            && cur.first_index == next.first_index
+                            && cur.base_vertex == next.base_vertex
+                            && cur.first_instance + cur.instance_count == next.first_instance
+                        {
+                            cur.instance_count += next.instance_count;
+                        } else {
+                            if cur.index_count > 0 && cur.instance_count > 0 {
+                                pass.draw_indexed(
+                                    cur.first_index..cur.first_index + cur.index_count,
+                                    cur.base_vertex,
+                                    cur.first_instance..cur.first_instance + cur.instance_count,
+                                );
+                                emitted += 1;
+                            }
+                            cur = *next;
+                        }
+                    }
+                    if cur.index_count > 0 && cur.instance_count > 0 {
+                        pass.draw_indexed(
+                            cur.first_index..cur.first_index + cur.index_count,
+                            cur.base_vertex,
+                            cur.first_instance..cur.first_instance + cur.instance_count,
+                        );
+                        emitted += 1;
+                    }
+                    calls.set(calls.get() + emitted);
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+                for idx in 0..count {
+                    pass.draw_indexed_indirect(buf, off + u64::from(idx) * stride);
+                }
+                calls.set(calls.get() + count);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                pass.multi_draw_indexed_indirect(buf, off, count);
+                calls.set(calls.get() + 1);
+            }
+        };
+        let emit_indirect = |pass: &mut wgpu::RenderPass, off: u64, count: u32| {
+            emit_indirect_from(pass, &self.indirect, off, count);
+        };
         let draw_from = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, buf: &wgpu::Buffer, r: (u64, u32)| {
             if r.1 > 0 {
-                calls.set(calls.get() + 1);
                 pass.set_pipeline(pipe);
-                pass.multi_draw_indexed_indirect(buf, r.0, r.1);
+                emit_indirect_from(pass, buf, r.0, r.1);
             }
         };
         let draw = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r| draw_from(pass, pipe, &self.indirect, r);
@@ -18643,8 +18993,17 @@ impl Backend {
             } else {
                 ONE_PASS
             };
+            let n_sh = passes.len();
             for (i, steps) in passes.iter().enumerate() {
-                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
+                let ts = if i == 0 && take_first() {
+                    ts_begin(&self.timer)
+                } else {
+                    ts_span(
+                        &self.timer,
+                        (i == 0).then_some(MARK_SHADOW_BEGIN),
+                        (i + 1 == n_sh).then_some(MARK_SHADOWS_END),
+                    )
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow"),
                     color_attachments: &[],
@@ -18690,8 +19049,7 @@ impl Backend {
                             if count > 0 || gpu_on {
                                 pass.set_pipeline(pipe);
                                 if count > 0 {
-                                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                                    calls.set(calls.get() + 1);
+                                    emit_indirect(&mut pass, off, count);
                                 }
                                 draw_bin(&mut pass, None, bin, bin);
                             }
@@ -18750,8 +19108,7 @@ impl Backend {
                                 }
                                 pass.set_pipeline(objects);
                                 if count > 0 {
-                                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                                    calls.set(calls.get() + 1);
+                                    emit_indirect(&mut pass, off, count);
                                 }
                                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
                             }
@@ -19135,7 +19492,21 @@ impl Backend {
             self.occlusion.encode_prepare(&self.device, &mut encoder, &self.indirect);
         }
         {
-            let ts = if take_first() { ts_begin(&self.timer) } else { None };
+            let snow_depth_runs = snow_in_prepass && self.targets.snow_mask.is_some();
+            let depth_end_slot = if !occl && !snow_depth_runs {
+                Some(MARK_DEPTH_END)
+            } else {
+                None
+            };
+            let ts = if take_first() {
+                if self.timer.as_ref().is_some_and(|t| t.marks) {
+                    ts_begin(&self.timer)
+                } else {
+                    ts_span(&self.timer, Some(0), depth_end_slot)
+                }
+            } else {
+                ts_span(&self.timer, Some(MARK_SHADOWS_END), depth_end_slot)
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
                 color_attachments: normal_target(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)).as_slice(),
@@ -19260,6 +19631,11 @@ impl Backend {
                     hiz,
                 );
             }
+            let pre2_ts = if !(snow_in_prepass && self.targets.snow_mask.is_some()) {
+                ts_span(&self.timer, None, Some(MARK_DEPTH_END))
+            } else {
+                None
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass 2"),
                 color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
@@ -19271,7 +19647,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: pre2_ts,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -19307,6 +19683,7 @@ impl Backend {
                     store: wgpu::StoreOp::Store,
                 },
             }));
+            let snow_ts = ts_span(&self.timer, None, Some(MARK_DEPTH_END));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("deep snow depth"),
                 color_attachments: &atts,
@@ -19318,7 +19695,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: snow_ts,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -19517,7 +19894,7 @@ impl Backend {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: ts_span(&self.timer, None, Some(MARK_SSAO_END)),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -20172,8 +20549,7 @@ impl Backend {
                 pass.set_pipeline(&self.pipelines.shadow);
                 let (off, count) = rg.probe_shadow;
                 if count > 0 {
-                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                    calls.set(calls.get() + 1);
+                    emit_indirect(&mut pass, off, count);
                 }
                 draw_bin(&mut pass, None, BIN_PROBE_SHADOW, BIN_PROBE_SHADOW);
                 draw(&mut pass, &self.pipelines.shadow_terrain, rg.probe_shadow_terrain);
@@ -20496,8 +20872,7 @@ impl Backend {
                 });
                 let (off, count) = rg.spot[k];
                 if count > 0 {
-                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                    calls.set(calls.get() + 1);
+                    emit_indirect(&mut pass, off, count);
                 }
                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
             }
@@ -20586,8 +20961,7 @@ impl Backend {
                     pass.set_bind_group(3, group, &[]);
                     let (off, count) = rg.spot[k];
                     if count > 0 {
-                        pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                        calls.set(calls.get() + 1);
+                        emit_indirect(&mut pass, off, count);
                     }
                     draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
                 }
@@ -20766,6 +21140,7 @@ impl Backend {
                 Some(d) => (d, wgpu::LoadOp::Clear(0.0)),
                 None => (&self.targets.depth_ss, wgpu::LoadOp::Load),
             };
+            let sa_ts = ts_span(&self.timer, Some(MARK_TERRAIN_END), Some(MARK_OBJECTS_END));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene a"),
                 color_attachments: &atts,
@@ -20777,7 +21152,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: sa_ts,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -21574,7 +21949,14 @@ impl Backend {
             });
             fsr_before_blend = mask_copy.is_some();
             let whole = water_copy.is_none() && mask_copy.is_none();
-            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && whole, into);
+            let mut pass = begin_scene_b_into(
+                &mut encoder,
+                &self.targets,
+                "scene b",
+                last && whole,
+                into,
+                ts_span(&self.timer, Some(MARK_GLOW_END), (!split && !st_on && whole).then_some(MARK_BLEND_END)),
+            );
             bind_mesh(&mut pass, &self.groups.b);
             if let Some((ssr, gbg)) = reflections {
                 pass.set_pipeline(ssr);
@@ -21613,7 +21995,14 @@ impl Backend {
                 } else {
                     "scene b, reflections on"
                 };
-                pass = begin_scene_b(&mut encoder, &self.targets, label, last, false);
+                pass = begin_scene_b_into(
+                    &mut encoder,
+                    &self.targets,
+                    label,
+                    last,
+                    None,
+                    ts_span(&self.timer, None, (!split && !st_on).then_some(MARK_BLEND_END)),
+                );
                 bind_mesh(&mut pass, water_copy.map_or(&self.groups.b, |(water_group, _)| water_group));
             }
             let (water_pipe, water_unclipped) = match &folded_water {
@@ -21744,7 +22133,15 @@ impl Backend {
                 };
                 draw_covered(&mut pass, pipe, rigged, 0, min);
             }
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
+            let mut pass = begin_scene_b_on(
+                &mut encoder,
+                &self.targets,
+                "scene b blend",
+                true,
+                None,
+                self.targets.depth_msaa.as_ref().unwrap_or(&self.targets.depth_ss),
+                ts_span(&self.timer, None, Some(MARK_BLEND_END)),
+            );
             bind_mesh(&mut pass, &self.groups.b);
             rest(&mut pass);
         }
@@ -21792,24 +22189,39 @@ impl Backend {
                 // the faces come nearest first: between runs of them, the cut
                 // of each pixel goes into the depth, and what lies under it
                 // in the next runs is left out before its shader
-                let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
-                let mut from = 0u32;
-                for to in crate::blend_exact::runs(bn) {
-                    if from > 0 {
-                        pass.set_pipeline(&self.pipelines.blend_cut);
-                        pass.draw(0..3, 0..1);
-                        calls.set(calls.get() + 1);
-                    }
+                #[cfg(target_os = "macos")]
+                {
                     draw_sided(
                         &mut pass,
                         match folded_blend {
                             Some(pipeline_fold::Blended::Exact(once)) => once,
                             _ => &self.pipelines.blend_once,
                         },
-                        (b0 + u64::from(from) * stride, to - from),
-                        from,
+                        (b0, bn),
+                        0,
                     );
-                    from = to;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+                    let mut from = 0u32;
+                    for to in crate::blend_exact::runs(bn) {
+                        if from > 0 {
+                            pass.set_pipeline(&self.pipelines.blend_cut);
+                            pass.draw(0..3, 0..1);
+                            calls.set(calls.get() + 1);
+                        }
+                        draw_sided(
+                            &mut pass,
+                            match folded_blend {
+                                Some(pipeline_fold::Blended::Exact(once)) => once,
+                                _ => &self.pipelines.blend_once,
+                            },
+                            (b0 + u64::from(from) * stride, to - from),
+                            from,
+                        );
+                        from = to;
+                    }
                 }
             }
             order.count_pool(&mut encoder);
@@ -21845,8 +22257,15 @@ impl Backend {
                     if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass =
-                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
+                        let mut pass = begin_scene_b_on(
+                            &mut encoder,
+                            t,
+                            "scene b rigged blend",
+                            false,
+                            Some(wgpu::StoreOp::Discard),
+                            layers,
+                            None,
+                        );
                         bind_mesh(&mut pass, &self.groups.blend);
                         blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
                     }
@@ -21881,8 +22300,15 @@ impl Backend {
                     if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass =
-                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
+                        let mut pass = begin_scene_b_on(
+                            &mut encoder,
+                            t,
+                            "scene b rigged blend",
+                            false,
+                            Some(wgpu::StoreOp::Discard),
+                            layers,
+                            None,
+                        );
                         bind_mesh(&mut pass, &self.groups.blend);
                         let mut from = 0;
                         for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
@@ -21944,7 +22370,15 @@ impl Backend {
             }
         }
         if split {
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
+            let mut pass = begin_scene_b_on(
+                &mut encoder,
+                &self.targets,
+                "scene b blend",
+                true,
+                None,
+                self.targets.depth_msaa.as_ref().unwrap_or(&self.targets.depth_ss),
+                ts_span(&self.timer, None, Some(MARK_BLEND_END)),
+            );
             bind_mesh(&mut pass, &self.groups.b);
             if let Some(order) = exact {
                 // the fronts sorted and laid over what is drawn
@@ -23284,7 +23718,7 @@ impl Backend {
                 pass.set_vertex_buffer(1, scene.skin.slice(..));
                 pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
                 pass.set_pipeline(&self.pipelines.shore);
-                pass.multi_draw_indexed_indirect(&self.indirect, rg.shore.0, rg.shore.1);
+                emit_indirect(&mut pass, rg.shore.0, rg.shore.1);
             }
             self.water_shore.encode(&self.device, &mut encoder, request.tag);
         }

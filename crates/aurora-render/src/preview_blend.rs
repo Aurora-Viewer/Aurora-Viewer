@@ -135,7 +135,7 @@ impl Order {
                 "fs_once",
                 &[
                     target(blend_exact::HAZE_FORMAT, Some(blend_exact::once_blend())),
-                    target(blend_exact::range_format(device.features()), Some(blend_exact::range_blend())),
+                    target(blend_exact::range_format(device.features()), Some(blend_exact::exact_range_blend())),
                 ],
             ),
             compose: pipeline(

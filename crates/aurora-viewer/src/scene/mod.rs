@@ -845,6 +845,8 @@ struct CullCtx<'a> {
     /// The CPU lists are built: the rain's shelter map takes what stands
     /// still in its square, shadows or not (`DrawLists::shelter_casters`).
     shelter: bool,
+    /// Distant culling `(min_distance, max_radius_to_distance_ratio)` for main view.
+    distant_cull: (f32, f32),
 }
 
 /// An object that passed the tests: its culling sphere and the views it
@@ -852,6 +854,7 @@ struct CullCtx<'a> {
 struct ObjVis {
     sphere: (Vec3, f32),
     in_view: bool,
+    distant: bool,
     casts: bool,
     reflects: bool,
     /// In the probe captures' list: they measure from the probe, which the
@@ -894,8 +897,10 @@ fn object_visibility(
     if d - sr > ctx.draw_distance && !g.is_avatar {
         return None;
     }
-    // (left out of the photo's picture only: out of the view, the rest
-    // as the entire scene, #2316)
+    let (dc_dist, dc_ratio) = ctx.distant_cull;
+    let distant = dc_ratio > 0.0 && sr > 0.0 && d > dc_dist && sr < d * dc_ratio && !g.is_avatar && avatar.is_none() && !g.rigged;
+    // Keep faces eligible in shared CPU lists so a second camera near a
+    // main-camera-distant object still receives its blended faces.
     let in_view = !g.unseen && ctx.view.sphere_visible(sc, sr);
     let casts = ctx.shadows && d - sr < ctx.shadow_distance;
     let reflects = ctx.reflections && d - sr < ctx.reflection_distance;
@@ -913,14 +918,15 @@ fn object_visibility(
     if !in_view && !casts && !reflects && !probes && !shelters {
         return None;
     }
-    // tiny objects far away are culled (LL-like small object culling)
-    let large = ctx.view.pixel_size(sc, sr) >= 1.5 || g.is_avatar;
+    // tiny objects far away are culled (LL-like small object culling); avatars and worn attachments stay whole
+    let large = ctx.view.pixel_size(sc, sr) >= 1.5 || g.is_avatar || avatar.is_some();
     if !large && !probes {
         return None;
     }
     Some(ObjVis {
         sphere: (sc, sr),
         in_view: in_view && large,
+        distant,
         casts: casts && large,
         reflects: reflects && large,
         probes,
@@ -7075,6 +7081,14 @@ impl Scene {
             shadows,
             reflections,
             shelter: full,
+            distant_cull: if aurora_render::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+                (
+                    f32::from_bits(aurora_render::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                    f32::from_bits(aurora_render::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                )
+            } else {
+                (0.0, 0.0)
+            },
         };
 
         // objects in parallel
@@ -7312,6 +7326,7 @@ impl Scene {
             let Some(ObjVis {
                 sphere: (sc, sr),
                 in_view,
+                distant,
                 casts,
                 reflects,
                 probes,
@@ -7327,7 +7342,17 @@ impl Scene {
             else {
                 return;
             };
-            if in_view {
+            let _ = distant;
+            let (dc_dist, dc_ratio) = ctx.distant_cull;
+            let d_now = (sc - view.eye).length();
+            let distant_draw = dc_ratio > 0.0
+                && sr > 0.0
+                && d_now > dc_dist
+                && sr < d_now * dc_ratio
+                && !g.is_avatar
+                && avatar.is_none()
+                && !g.rigged;
+            if in_view && !distant_draw {
                 l.visible += 1;
             }
             // texture usage and blend order on the object's own bounds: its
@@ -7379,9 +7404,12 @@ impl Scene {
             // its faces below: each level over the pixels its fade keeps
             // (object.wgsl `glow_amount`). Without it a lamp's glow dims
             // where the old level still covers the new one (lod_fade.rs)
+            // Negative radius marks avatar draws so the CPU distant filter
+            // skips them (matching gpu_cull.rs); occlusion takes `.abs()`.
+            let cmd_r = if avatar.is_some() || g.rigged { -sr.abs() } else { sr };
             for f in self.lod_fade.old_faces(idx) {
                 if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
-                    let cmd = f.cmd.with_bounds(sc, sr);
+                    let cmd = f.cmd.with_bounds(sc, cmd_r);
                     if f.glow_pool {
                         l.glow_alpha.push(cmd);
                     } else {
@@ -7392,7 +7420,7 @@ impl Scene {
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = face_in_view(f);
-                let cmd = f.cmd.with_bounds(sc, sr);
+                let cmd = f.cmd.with_bounds(sc, cmd_r);
                 let pass = f.pass;
                 // blended faces glow in their sorted place; hidden faces do not glow
                 if f.glow && in_view && pass != Pass::Blend && pass != Pass::Hidden {
@@ -12057,6 +12085,7 @@ mod tests {
             shadows: true,
             reflections: true,
             shelter: false,
+            distant_cull: (0.0, 0.0),
         };
         let gview = GpuCullView {
             first_person: None,
@@ -12084,6 +12113,8 @@ mod tests {
             None,
             flags,
         );
+        frame.edge[2] = ctx.distant_cull.0;
+        frame.edge[3] = ctx.distant_cull.1;
         frame.water = [[0.0, 0.0, 0.0, 1.0]; 6];
         frame.probe = frame.water;
         frame.probe_eye = [0.0, 0.0, 0.0, 1e9];

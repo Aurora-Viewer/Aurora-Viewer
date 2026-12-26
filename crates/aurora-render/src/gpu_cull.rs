@@ -541,7 +541,17 @@ impl CullFrame {
             dist: [view.shadow_distance, view.reflection_distance, view.pixel_scale, merge_size],
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
-            edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            edge: {
+                let (dc_dist, dc_ratio) = if crate::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+                    (
+                        f32::from_bits(crate::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                        f32::from_bits(crate::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                [view.edge[0], view.edge[1], dc_dist, dc_ratio]
+            },
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
         }
@@ -767,6 +777,7 @@ pub fn face_bins_from(
     if past && (edge == 0 || gone == EDGE_GONE) {
         return (0, false);
     }
+    let distant = frame.edge[3] > 0.0 && r > 0.0 && d > frame.edge[2] && r < d * frame.edge[3] && !is_avatar && o.avatar == NO_OBJECT && o.flags & object_flags::RIGGED == 0;
     let fl = frame.sizes[3];
     let viewed = o.flags & object_flags::UNSEEN == 0
         && sphere_in(&frame.planes, c, r)
@@ -792,12 +803,12 @@ pub fn face_bins_from(
     if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
         return (0, false);
     }
-    // small object culling is the camera's too
-    let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
+    // small object culling is the camera's too; avatars and worn attachments stay whole
+    let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || o.avatar != NO_OBJECT;
     if !large && !captured {
         return (0, false);
     }
-    let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
+    let (in_view, casts, reflects) = (viewed && large && !distant && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
     let visible = in_view && f.bits & FACE_FIRST != 0;
     let p = f.bits & pass::BITS;
     if p == pass::HIDDEN {

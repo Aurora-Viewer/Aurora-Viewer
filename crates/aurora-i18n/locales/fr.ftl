@@ -18621,3 +18621,10 @@ import-li-reason-near = Fixé par le téléchargement : surtout le niveau { $lev
 import-li-reason-download = Fixé par le téléchargement : les données que les viewers chargent pour l’afficher.
 import-li-reason-physics = Fixé par la physique : sa forme de collision est lourde à simuler.
 import-li-levels-head = D’où vient le poids du téléchargement
+
+ui-options-distant-cull-hint = Ignorer les petits objets éloignés au-delà de la distance de début d’élimination pour améliorer la fluidité dans les régions chargées.
+ui-options-distant-cull-distance = Distance de début d’élimination lointaine
+ui-options-distant-cull-distance-hint = Distance en mètres au-delà de laquelle les petits objets sous le seuil de taille sont ignorés (25 m par défaut).
+ui-options-distant-cull-ratio = Seuil des petits objets éloignés
+ui-options-distant-cull-ratio-hint = Rapport minimal rayon/distance conservé visible (0,25 % par défaut ; des valeurs plus élevées ignorent des objets éloignés plus grands).
+ui-options-distant-cull = Élimination des petits objets éloignés
