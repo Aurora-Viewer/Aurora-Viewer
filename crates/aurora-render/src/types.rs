@@ -2801,7 +2801,8 @@ pub struct FrameParams {
     /// number, another for each film.
     pub film_job: Option<u64>,
     /// This frame is one of that film's: the film's time since the one
-    /// before it, which the exposure eases by.
+    /// before it, which the exposure eases by. Set from its request
+    /// (`FilmRequest::dt`).
     pub film_dt: Option<f32>,
     /// The view is of another place than the last frame's (a teleport's
     /// arrival): the local exposure takes its level at once.

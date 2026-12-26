@@ -248,6 +248,8 @@ impl App {
             job.not_asked();
             return None;
         }
+        // (before `asked`: the film then stands at this frame)
+        let dt = job.dt();
         let tag = job.asked(n);
         let size = job.size;
         let (width, height) = size;
@@ -256,6 +258,7 @@ impl App {
             size: Some(job.size),
             huds: job.huds,
             shutter,
+            dt: Some(dt),
         });
         self.snapshots.capturing = Some(SnapshotSpec {
             width,
@@ -411,6 +414,7 @@ impl App {
             size: None,
             huds,
             shutter: None,
+            dt: None,
         });
         films.live_asked = Some((tag, Instant::now()));
         self.director.record_pending = true;

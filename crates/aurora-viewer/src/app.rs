@@ -12892,10 +12892,7 @@ impl App {
             now.duration_since(self.last_frame).as_secs_f32().min(0.1)
         };
         // (the Director's offline render: one frame of its film at a time)
-        // (read here: once the frame is asked of the renderer, `photo_frame`,
-        // the film stands at it and has no step left)
-        let film_dt = self.director_render_dt();
-        let dt = film_dt.unwrap_or(dt);
+        let dt = self.director_render_dt().unwrap_or(dt);
         // the photo mode's frozen world: the camera and the interface keep
         // the frame's time, what moves in the world gets none
         let frozen = self.photo_world_frozen();
@@ -15459,7 +15456,8 @@ impl App {
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
-            film_dt: film_dt.filter(|_| gfx.renderer.film_request.is_some()),
+            // (the renderer's to set, from the film frame it draws)
+            film_dt: None,
             exposure_cut: std::mem::take(&mut self.exposure_cut),
             camera_pos: render_eye,
             near: if studio_view.is_some() {

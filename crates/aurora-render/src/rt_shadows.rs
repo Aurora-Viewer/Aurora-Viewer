@@ -8220,7 +8220,13 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                     // about its own direction alone (past a quarter turn, all
                     // of it): `turned` leaves the top of its image in the
                     // plane it was in
-                    rolled = if top.dot(up) < 0.0 { 1.0 } else { top.dot(aim.cross(up)).abs() };
+                    // (nothing where it stands: the product alone leaves
+                    // a rounding, and any motion reads as a lamp that moves)
+                    rolled = match top.dot(up) {
+                        _ if *top == up => 0.0,
+                        d if d < 0.0 => 1.0,
+                        _ => top.dot(aim.cross(up)).abs(),
+                    };
                 }
                 places.insert(l.source_id, (l.position, aim, up));
             }
@@ -11107,11 +11113,13 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(reach.contains("return mix(1.0, open, traced_share(lit));"), "{reach}");
         let diffuse = crate::blend_tests::shader_function(&light, "hit_diffuse", &[]);
         assert!(
-            diffuse.contains("let bounced = around * select(traced_share(lit), 1.0, bounce_of_arriving(lit));"),
-            "{diffuse}"
+            crate::blend_tests::shader_function(&light, "bounced_share", &[])
+                .contains("return select(traced_share(lit), 1.0, bounce_of_arriving(lit));")
         );
-        // (its one use of the light around, for the three models)
-        assert_eq!(diffuse.matches("around").count(), 2, "{diffuse}");
+        // (as its callers give it, for the three models: a reflection weighs
+        // it against the probes' with its share taken, as the view does)
+        assert_eq!(diffuse.matches("bounced").count(), 5, "{diffuse}");
+        assert!(norm(include_str!("shaders/rt_reflect.wgsl")).contains("(occlusion * params.indirect.x * bounced_share(params.lit));"));
         // the indirect light's hits and the probes': the sky's ambient that
         // arrives
         let hit = norm(include_str!("shaders/gi_hit.wgsl"));
@@ -11123,7 +11131,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         );
         assert!(hit.contains("sky_sent(lit, s.normal) * hit_reach(lit, open)"));
         assert!(hit.contains("let reach = hit_reach(lit, open);"));
-        assert_eq!(hit.matches("direct, ambient, reach, around)").count(), 2);
+        assert!(hit.contains("let bounced = around * bounced_share(lit);"));
+        assert_eq!(hit.matches("direct, ambient, reach, bounced)").count(), 2);
         let gi = norm(include_str!("shaders/rt_gi.wgsl"));
         assert!(gi.contains("sky_sent(params.lit, s.normal) * hit_reach(params.lit, open)"));
         // never the screen's colour where it holds the kept ambient, and
@@ -13869,6 +13878,22 @@ fn rule(v: vec4<f32>) -> f32 {{
             assert!((next[0].apex[3] - rolled).abs() < 1e-5, "{by}: {:?}", next[0].apex);
             let still = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
             assert!(still[0].apex[3].abs() < 1e-6, "{:?}", still[0].apex);
+        }
+        // standing still at any angle, it has not moved at all
+        for i in 0..64 {
+            let a = i as f32 * 0.37;
+            let askew = Projector::new(
+                at,
+                glam::Quat::from_euler(glam::EulerRot::XYZ, a, 1.7 * a, 0.6 * a),
+                glam::Vec3::splat(0.5),
+                10.0,
+                glam::Vec3::new(1.0, 0.0, 0.0),
+                0,
+            );
+            let mut places = HashMap::new();
+            traced_lights(&[light(Some(askew))], &mut places, crate::RtTuning::default());
+            let still = traced_lights(&[light(Some(askew))], &mut places, crate::RtTuning::default());
+            assert_eq!([still[0].source[2], still[0].image[3], still[0].apex[3]], [0.0; 3], "{a}");
         }
         // where a ray landed counts a projector inside its beam alone, where
         // the bounce arrives wherever the beam lands (rt_gi.wgsl)

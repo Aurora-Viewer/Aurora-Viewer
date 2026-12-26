@@ -15388,6 +15388,22 @@ impl Backend {
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
         }
+        // another place than the last frame's: each view that is there takes its
+        // level at once, whichever of them this frame draws
+        if packet.params.exposure_cut {
+            self.local_exposure.cut();
+            if let Some(second) = &mut self.second {
+                second.backend.local_exposure.cut();
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if packet.params.exposure_cut
+            && let Some(world) = &mut self.xr_world
+        {
+            for eye in &mut world.backends {
+                eye.local_exposure.cut();
+            }
+        }
         // a lost device draws nothing until the app replaces the renderer
         // (app/gpu_recovery.rs): the frame goes to `render_view`, which
         // retires it as a skipped one, not to the headset's eyes and mirror
@@ -15775,9 +15791,6 @@ impl Backend {
             self.wait_for_sub_frames();
         }
         self.motion_cut |= motion_cut;
-        if params.exposure_cut {
-            self.local_exposure.cut();
-        }
         self.shift_weather(world_shift);
         let mut stats = RenderStats::default();
         if let Some(t) = &mut self.timer {

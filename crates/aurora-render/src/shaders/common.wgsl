@@ -3152,13 +3152,9 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 
 // How much of its ambient a face takes from the traced global illumination
 // (`screen_sky` of the sky's ambient), the rest the sky's ambient as it is,
-// whatever stands over the face: the sky's reflection probe ambiance, 1 at
-// most (gi.rs `ambient_share`), as the Second Life viewer mixes a probe's
-// irradiance with the sky's ambient (reflectionProbeF.glsl
-// `tapIrradianceMap`). A place under a sky of a low ambiance is lit for the
-// sky's ambient indoors too: by the probes' sight of the sky alone, a shop
-// under a sky with no sun was left a third as bright, lit by little more
-// than the bounced light's grain. None under a sky without an ambiance,
+// whatever stands over the face: what Preferences do not keep of the sky's
+// light (gi.rs `ambient_share`), whatever the sky's reflection probe
+// ambiance. None under a sky without an ambiance,
 // whose ambient that viewer gives every place whole (`classic_mode`), and
 // none under any sky while the sky's light is kept whole in closed places
 // (`RtTuning::sky_kept` 1, the default): a face then keeps the ambient it

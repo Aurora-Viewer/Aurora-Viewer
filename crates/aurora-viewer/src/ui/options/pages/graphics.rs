@@ -35,7 +35,7 @@ fn percent(ui: &mut egui::Ui, share: &mut f32) -> bool {
                 .custom_parser(aurora_i18n::parse_number)
                 .step_by(1.0)
                 .fixed_decimals(0)
-                .suffix(" %")
+                .suffix(aurora_i18n::tr!("ui-options-share-suffix"))
                 .trailing_fill(true),
         )
         .changed();

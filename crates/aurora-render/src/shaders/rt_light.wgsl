@@ -428,6 +428,12 @@ fn sky_reach(lit: HitLight, open: f32) -> f32 {
     return mix(1.0, open, traced_share(lit));
 }
 
+// How much of the light the faces around bounce a hit takes, as the view's
+// pixels do (common.wgsl `traced_bounced`).
+fn bounced_share(lit: HitLight) -> f32 {
+    return select(traced_share(lit), 1.0, bounce_of_arriving(lit));
+}
+
 // The diffuse colour a hit's surface sends back, lit as the view's pixels
 // are by the frame's sky (object.wgsl `fs_main`), so that a face shaded
 // here and the same face copied from the screen agree: a reflection or the
@@ -436,9 +442,9 @@ fn sky_reach(lit: HitLight, open: f32) -> f32 {
 // `ambient`: the sky's ambient there in the tone-mapped model, what hides
 // the sky from the face taken out of it; `open`: the share of the sky's
 // ambient that reaches the face (`sky_reach`), for the classic models, whose
-// ambient is the sky's own; `around`: the light the faces around bounce
-// onto it, over
-// pi (common.wgsl `screen_indirect`).
+// ambient is the sky's own; `bounced`: the light the faces around bounce
+// onto it, over pi (common.wgsl `screen_indirect`), the share of it a face
+// takes (`bounced_share`).
 //
 // A sky with a reflection probe ambiance (`lit.sunlit.w` 0), common.wgsl
 // `shade_pbr`: the sunlight over pi on a PBR face, a third of it on a
@@ -449,14 +455,10 @@ fn sky_reach(lit: HitLight, open: f32) -> f32 {
 // Not here: the ambient occlusion and the sun through a tinted pane, which
 // are the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
-               ambient: vec3<f32>, open: f32, around: vec3<f32>) -> vec3<f32> {
+               ambient: vec3<f32>, open: f32, bounced: vec3<f32>) -> vec3<f32> {
     let model = lit.sunlit.w;
     // common.wgsl `shadow_lift`
     let lifted = d.free + (1.0 - d.free) * lit.more.y;
-    // (the bounced light as the view's pixels take it, common.wgsl
-    // `traced_bounced`; the caller's `ambient` and `open` by `sky_reach` or
-    // `hit_reach`)
-    let bounced = around * select(traced_share(lit), 1.0, bounce_of_arriving(lit));
     if (model < 0.5) {
         if (pbr) {
             return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced);

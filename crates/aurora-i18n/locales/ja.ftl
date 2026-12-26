@@ -6315,6 +6315,7 @@ ui-options-probe-range-help = 描画距離の範囲内で、周囲のどこま�
 ui-options-probe-refresh = プローブ更新レート
 ui-options-probe-refresh-help = すべてのプローブがキャプチャを持ったあと、１秒あたりに何面のプローブ面が再キャプチャされるか。低いほどグラフィックス時間を節約できますが、反射はシーンの変化にゆっくり追従します。新規プローブはレートにかかわらず直ちにキャプチャされます。
 ui-options-probe-refresh-suffix = { "／秒" }
+ui-options-share-suffix = { "％" }
 ui-options-probe-cloud-ambient = プローブに曇り空の光を残す
 ui-options-probe-cloud-ambient-help = 閉じた部屋にも、Second Lifeビューアと同じように曇り空の光が少し残ります。オフにすると、環境光を反射プローブから取る空の下では、光源のない部屋は真っ黒になることがあります
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = 一度に読み込むページ／動画の最大数（PluginInstancesTotal）

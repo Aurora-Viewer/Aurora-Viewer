@@ -26,7 +26,7 @@ const FAILED: u8 = 2;
 const POOL: usize = 4;
 
 /// What a film asks of the renderer for one frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FilmRequest {
     /// The caller's number for the frame: its answer carries it.
     pub tag: u64,
@@ -40,6 +40,10 @@ pub struct FilmRequest {
     /// stays open (shutter.rs): this one's place among them. Only the last
     /// is read back and answered, with their average.
     pub shutter: Option<Shutter>,
+    /// An offline frame: the film's time since the one before it
+    /// (`FrameParams::film_dt`). Kept here, as the request waits for a
+    /// frame the render thread takes, while the film's clock has gone on.
+    pub dt: Option<f32>,
 }
 
 /// A sub-frame of an offline film frame (shutter.rs).

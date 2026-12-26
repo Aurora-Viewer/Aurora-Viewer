@@ -17216,10 +17216,10 @@ What the inventory must show with these scenarios:
     compare the two with HDR on.
   - `ambiance` (with the traced indirect light, and the sky's light kept
     out of closed rooms, `AURORA_RT_SKY_KEPT=0`): a face takes from the
-    traced light the share of its ambient that the sky's reflection probe
-    ambiance says, 1 at most, and keeps the rest of the sky's ambient
-    whatever stands over it, as the Second Life viewer mixes its probes
-    with it (gi.rs `ambient_share`; the view's pixels and what a
+    traced light the share of its ambient that `AURORA_RT_SKY_KEPT` does
+    not keep, whatever the sky's reflection probe ambiance (none under a
+    classic or a linear sky), and keeps the rest of the sky's ambient
+    whatever stands over it (gi.rs `ambient_share`; the view's pixels and what a
     reflection shows alike), and the bounced light is of the light that
     arrives alone (`bounce`); then all of the ambient from the traced
     light and the kept ambient bounced, as before. With the global
@@ -17228,12 +17228,12 @@ What the inventory must show with these scenarios:
     linear lighting), the demo's closed room was a twentieth as bright as
     without the traced indirect light, and a place's faces blotched by the
     bounced light's grain; without the probes the room was 2.6 times as
-    bright. Nothing changes under a sky
-    whose ambiance is 1 or more. The demos: `AURORA_DEMO_NEON_ROOM=closed`
+    bright. With `AURORA_RT_SKY_KEPT=0` nothing changes under a sky with an
+    ambiance, whose ambient the probes' sight then darkens either way. The
+    demo: `AURORA_DEMO_NEON_ROOM=closed`
     (and `=1`, the room with its doorway) with `AURORA_RT_SKY_KEPT=0`,
     `AURORA_DEMO_TOD=0` and
-    `AURORA_DEMO_SKY=0.8,0.8,1.83,0.15,0`, or
-    `AURORA_DEMO_SKY=1.08,0.8,2.04` for a sky without an ambiance; with
+    `AURORA_DEMO_SKY=1.08,0.8,2.04`, a sky without an ambiance; with
     `AURORA_GI=0` for the same without the probes, and against
     `AURORA_RT_GI=0`, the lighting without the traced indirect light,
     whose brightness the room keeps (the logged `average luminance`).
@@ -18472,8 +18472,8 @@ What the inventory must show with these scenarios:
   tracing and as the Second Life viewer lights a closed place, and the
   traced light adds what the sun, the lamps and a glow bounce, which the
   probes still carry round corners (gi.rs `ambient_share`). At 0, the sky's
-  ambient is darkened where the probes find the sky hidden, by the share
-  the sky's reflection probe ambiance gives (`ambiance` of
+  ambient is darkened where the probes find the sky hidden, whole under
+  any sky with a reflection probe ambiance (`ambiance` of
   `AURORA_RT_AB`): a closed place is then lit by its lamps, its glow and
   the light that comes in alone. A shopping event in a closed building,
   under a sky whose ambiance is 2, was black but for its vendor boards

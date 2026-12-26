@@ -6430,6 +6430,7 @@ ui-options-probe-range-help = Jusqu’où autour de vous la scène reçoit des s
 ui-options-probe-refresh = Actualisation des sondes
 ui-options-probe-refresh-help = Combien de faces de sondes sont recapturées par seconde une fois que chaque sonde a sa capture. Plus bas économise du temps graphique ; les reflets suivent plus lentement les changements de la scène. Les nouvelles sondes sont capturées aussitôt, quel que soit le taux.
 ui-options-probe-refresh-suffix = { " /s" }
+ui-options-share-suffix = { " %" }
 ui-options-probe-cloud-ambient = Garder la lumière du ciel nuageux dans les sondes
 ui-options-probe-cloud-ambient-help = Les pièces fermées gardent un peu de la lumière d’un ciel nuageux, comme dans la visionneuse Second Life. Désactivé, une pièce sans aucune lumière peut devenir noire sous un ciel dont la lumière ambiante vient des sondes de réflexion
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = Nombre maximal de pages / vidéos chargées en même temps (PluginInstancesTotal)

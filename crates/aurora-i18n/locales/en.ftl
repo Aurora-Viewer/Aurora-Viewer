@@ -6421,6 +6421,7 @@ ui-options-probe-range-help = How far around you the scene gets reflection probe
 ui-options-probe-refresh = Probe refresh rate
 ui-options-probe-refresh-help = How many probe faces are recaptured a second once every probe has its capture. Lower saves graphics time; reflections follow changes in the scene more slowly. New probes are captured at once, whatever the rate.
 ui-options-probe-refresh-suffix = { " /s" }
+ui-options-share-suffix = { " %" }
 ui-options-probe-cloud-ambient = Keep cloudy sky light in probes
 ui-options-probe-cloud-ambient-help = Closed rooms keep a little of the light a cloudy sky gives, as in the Second Life viewer. Off, a room with no light of its own can go black under a sky that takes its ambient light from the reflection probes.
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = Maximum pages / videos loaded at once (PluginInstancesTotal)

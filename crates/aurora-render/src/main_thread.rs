@@ -2323,6 +2323,7 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    params.film_dt = film.dt;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
                     if film.shutter.is_none_or(|s| s.last()) {

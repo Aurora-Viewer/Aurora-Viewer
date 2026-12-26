@@ -51,6 +51,7 @@ fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, ba
 fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow: f32,
                 energy: f32, r: GiRead, open: f32, ambient: vec3<f32>, direct: Direct) -> vec3<f32> {
     let around = gi_bounced(r) * energy;
+    let bounced = around * bounced_share(lit);
     // (the classic models' ambient)
     let reach = hit_reach(lit, open);
     let lod = 2.0 + log2(1.0 + length(ray));
@@ -65,10 +66,10 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
         let mirrored = sky_mirrored(lit, along, packed.y) * open + around;
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
-        return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, reach, around)
+        return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, reach, bounced)
             + fresnel * mirrored + glow;
     }
-    var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, reach, around);
+    var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, reach, bounced);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, diffuse);
         diffuse = diffuse * mix(m.w, 1.0, snow) + m.xyz * (1.0 - snow) * (sky_along(lit, along) * open + around);

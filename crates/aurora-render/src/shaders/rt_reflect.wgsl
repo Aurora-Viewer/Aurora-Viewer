@@ -277,7 +277,7 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f
     let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;
     let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
     let ambient = ambient_at(params.lit, hit, s.normal);
-    var around = gi_bounced(r) * (occlusion * params.indirect.x);
+    var around = gi_bounced(r) * (occlusion * params.indirect.x * bounced_share(params.lit));
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
         let lit = ambient.lit * open;
         around = larger_of(lit, around, base) - lit;
