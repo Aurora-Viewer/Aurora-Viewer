@@ -380,7 +380,7 @@ impl Window {
         self.confirm_close = false;
     }
 
-    /// The tab was `before` until this frame's click: the web page lets the
+    /// The tab was `before` until now (a click, the toolbar's Picks): the web page lets the
     /// keyboard go, and a question to delete does not follow to another tab's
     /// pick or classified (both tabs share it).
     fn tab_changed(&mut self, before: usize) {
@@ -757,14 +757,16 @@ impl ProfileUi {
                 // unsaved edits: the profile comes forward with its question
                 w.raise |= w.confirm_close;
             } else {
-                w.tab = TAB_PICKS;
+                let before = std::mem::replace(&mut w.tab, TAB_PICKS);
+                w.tab_changed(before);
                 w.raise = true;
             }
             return;
         }
         self.open(world, me);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == me) {
-            w.tab = TAB_PICKS;
+            let before = std::mem::replace(&mut w.tab, TAB_PICKS);
+            w.tab_changed(before);
         }
     }
 
@@ -3283,9 +3285,11 @@ mod tests {
             ui.toggle_picks(&ctx, &mut world, classic);
             assert!(ui.picks_shown(me), "classic {classic}: opens on Picks");
             // another tab shown: the button switches to Picks, the window stays
-            ui.windows[0].tab = TAB_SL;
+            ui.windows[0].tab = TAB_CLASSIFIEDS;
+            ui.windows[0].confirm_delete = true;
             ui.toggle_picks(&ctx, &mut world, classic);
             assert!(ui.picks_shown(me), "classic {classic}: switches to Picks");
+            assert!(!ui.windows[0].confirm_delete, "a classified's question is not a pick's");
             // minimized on Picks: it expands rather than closes
             crate::ui::widgets::minimize_floater(&ctx, &win_id);
             ui.toggle_picks(&ctx, &mut world, classic);
