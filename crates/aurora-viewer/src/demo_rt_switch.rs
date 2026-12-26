@@ -5,6 +5,10 @@
 //! made on a worker thread (aurora-render's renderer.rs `RtBuild`): the
 //! frames go on meanwhile, and the log gives the longest frame before and
 //! after each step.
+//!
+//! `cycle:<frame>:<every>`: from that frame, ray tracing with all its
+//! effects turned on, then off, and so on every `every` frames: the ray
+//! tracer let go while the frames that trace it are still on the GPU.
 
 use std::time::Instant;
 
@@ -16,6 +20,8 @@ const WATCHED: u64 = 240;
 pub enum Step {
     Shadows,
     Effects,
+    /// Ray tracing and its effects, on or off (`cycle`).
+    All(bool),
 }
 
 pub struct RtSwitch {
@@ -28,14 +34,18 @@ pub struct RtSwitch {
     /// The frame and the time of the first step, until the ray tracer
     /// draws.
     waiting: Option<(u64, Instant)>,
+    /// `cycle`: the next switch's frame, the frames between two, and whether
+    /// it turns ray tracing on.
+    cycle: Option<(u64, u64, bool)>,
 }
 
 /// None when the variable is unset or unreadable (logged).
 pub fn from_env() -> Option<RtSwitch> {
     let v = std::env::var("AURORA_DEMO_RT_SWITCH").ok()?;
+    let cycle = parse_cycle(&v);
     let steps = parse(&v);
-    if steps.is_empty() {
-        log::warn!("AURORA_DEMO_RT_SWITCH: `{v}` not read (expected <frame> or <frame>:<frame>)");
+    if steps.is_empty() && cycle.is_none() {
+        log::warn!("AURORA_DEMO_RT_SWITCH: `{v}` not read (expected <frame>, <frame>:<frame> or cycle:<frame>:<every>)");
         return None;
     }
     Some(RtSwitch {
@@ -44,7 +54,14 @@ pub fn from_env() -> Option<RtSwitch> {
         longest: 0.0,
         report: None,
         waiting: None,
+        cycle,
     })
+}
+
+fn parse_cycle(v: &str) -> Option<(u64, u64, bool)> {
+    let (at, every) = v.trim().strip_prefix("cycle:")?.split_once(':')?;
+    let (at, every) = (at.trim().parse().ok()?, every.trim().parse().ok()?);
+    (every > 0).then_some((at, every, true))
 }
 
 /// The steps in their order: one frame, or two that follow each other far
@@ -62,6 +79,17 @@ impl RtSwitch {
     /// Once per frame: `tracing` says the ray tracer drew the last frame
     /// (`Renderer::rt_tracing`). The step to apply now, if any.
     pub fn tick(&mut self, frame: u64, now: Instant, tracing: bool) -> Option<Step> {
+        if let Some((at, every, on)) = self.cycle {
+            if frame < at {
+                return None;
+            }
+            self.cycle = Some((frame + every, every, !on));
+            log::info!(
+                "demo rt switch: ray tracing turned {} at frame {frame} (traced: {tracing})",
+                if on { "on" } else { "off" }
+            );
+            return Some(Step::All(on));
+        }
         let spent = self.last.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32() * 1000.0);
         let next = self.steps.first().copied();
         // (the frames before the first step, then those after each)
@@ -82,6 +110,7 @@ impl RtSwitch {
             let what = match step {
                 Step::Shadows => "the sun's shadows",
                 Step::Effects => "the effects",
+                Step::All(_) => "ray tracing",
             };
             log::info!(
                 "demo rt switch: the longest of the {WATCHED} frames after {what} were turned on took {:.1} ms (frame {due})",
@@ -99,6 +128,8 @@ impl RtSwitch {
             Step::Effects => {
                 log::info!("demo rt switch: the lights' shadows, the indirect light and the reflections turned on at frame {frame}")
             }
+            // (a `cycle`'s, returned above)
+            Step::All(_) => {}
         }
         self.longest = 0.0;
         self.report = Some((at.max(frame) + WATCHED, step));
@@ -126,6 +157,25 @@ mod tests {
     }
 
     #[test]
+    fn a_cycle_turns_on_and_off_in_turn() {
+        assert_eq!(parse_cycle("cycle:700:300"), Some((700, 300, true)));
+        assert_eq!(parse_cycle("cycle:700:0"), None);
+        assert_eq!(parse_cycle("700:1000"), None);
+        let mut d = RtSwitch {
+            steps: Vec::new(),
+            last: None,
+            longest: 0.0,
+            report: None,
+            waiting: None,
+            cycle: parse_cycle("cycle:700:300"),
+        };
+        let now = Instant::now();
+        let steps: Vec<_> = (0..1700u64).filter_map(|f| d.tick(f, now, false).map(|s| (f, s))).collect();
+        let want = [(700, true), (1000, false), (1300, true), (1600, false)];
+        assert_eq!(steps, want.map(|(f, on)| (f, Step::All(on))));
+    }
+
+    #[test]
     fn each_step_comes_once_at_its_frame() {
         let mut d = RtSwitch {
             steps: parse("700:1000"),
@@ -133,6 +183,7 @@ mod tests {
             longest: 0.0,
             report: None,
             waiting: None,
+            cycle: None,
         };
         let start = Instant::now();
         let mut steps = Vec::new();

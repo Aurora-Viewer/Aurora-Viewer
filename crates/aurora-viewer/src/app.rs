@@ -13841,6 +13841,7 @@ impl App {
             match step {
                 Step::Shadows => rt.enabled = true,
                 Step::Effects => (rt.lights, rt.indirect, rt.reflections) = (true, true, true),
+                Step::All(on) => (rt.enabled, rt.lights, rt.indirect, rt.reflections) = (on, on, on, on),
             }
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
