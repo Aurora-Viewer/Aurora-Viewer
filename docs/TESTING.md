@@ -21598,6 +21598,7 @@ rendered Gerstner spectrum at all qualities and several depths.
 
 | Variable | Purpose |
 |---|---|
+| `AURORA_DEMO_LATE_LAND=<s>` | The demo region's land comes that many seconds in, over a second or so, as after a teleport: with `AURORA_DEMO_WATER=high:sea` the sea must stay calm until then, then its waves grow |
 | `AURORA_DEMO_WATER=medium` | Offline coast, moving hull, pillars, wading and submerged avatars |
 | `AURORA_DEMO_WATER=off:exclusion` | Invisible water exclusion above/below the surface; use `medium` for enhanced water |
 | `AURORA_DEMO_WATER_ACTIONS=dive` | Local native water animation and jump/entry preview |
