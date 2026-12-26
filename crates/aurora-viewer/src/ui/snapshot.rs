@@ -440,7 +440,7 @@ impl SnapshotUi {
         ui.set_width(WIDTH - 24.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         if self.pano {
-            self.pano_preview(ui, p, view);
+            self.pano_preview(ui, p, view, 300.0);
         } else if preview(ui, p, s, view) {
             out.push(Action::Refresh);
         }
@@ -478,9 +478,14 @@ impl SnapshotUi {
         ui.spacing_mut().item_spacing.y = 6.0;
         let before = s.clone();
         let freeze = self.freeze;
-        // (the viewfinder is the preview of a photo; a panorama is shown here)
+        let measured = egui::Id::unique("photo_drawer_under");
+        let under = ui.data(|d| d.get_temp::<f32>(measured)).unwrap_or(0.0).max(DRAWER_UNDER);
+        // (the viewfinder is the preview of a photo; a panorama is shown here,
+        // lower on a short screen: the tabs, their page at its smallest and
+        // what is under it keep their room)
         if self.pano {
-            self.pano_preview(ui, p, view);
+            let room = screen.bottom() - ui.cursor().top() - under - 160.0;
+            self.pano_preview(ui, p, view, room.max(80.0));
         }
         if self.reveal_dof {
             self.tab = Tab::Focus;
@@ -496,8 +501,6 @@ impl SnapshotUi {
         }
         ui.add_space(4.0);
         let (tab, look) = (self.tab, Look::Drawer);
-        let measured = egui::Id::unique("photo_drawer_under");
-        let under = ui.data(|d| d.get_temp::<f32>(measured)).unwrap_or(0.0).max(DRAWER_UNDER);
         let salt = match tab {
             Tab::Photo => "photo",
             Tab::Camera => "camera",
@@ -548,10 +551,10 @@ impl SnapshotUi {
     }
 
     /// The 360° format's preview: the last panorama in the panorama viewer
-    /// (2:1, the room's width), or a line telling to press the shutter.
-    fn pano_preview(&mut self, ui: &mut egui::Ui, p: &Palette, view: &View) {
+    /// (2:1, the room's width, `tallest` points high at most), or a line telling to press the shutter.
+    fn pano_preview(&mut self, ui: &mut egui::Ui, p: &Palette, view: &View, tallest: f32) {
         let width = ui.available_width();
-        let size = Vec2::new(width, (width / 2.0).min(300.0));
+        let size = Vec2::new(width, (width / 2.0).min(tallest));
         match &view.pano {
             Some(shown) => {
                 if self.pano_serial != shown.serial || self.pano_view.is_none() {
@@ -801,7 +804,7 @@ impl SnapshotUi {
                 ui.set_width(CLASSIC_PREVIEW);
                 ui.spacing_mut().item_spacing.y = 6.0;
                 if self.pano {
-                    self.pano_preview(ui, p, view);
+                    self.pano_preview(ui, p, view, 300.0);
                 } else if preview(ui, p, s, view) {
                     out.push(Action::Refresh);
                 }
@@ -1080,15 +1083,16 @@ impl SnapshotUi {
         if look == Look::Window {
             section(ui, p, "camera-filled", aurora_i18n::tr!("photo-section-camera"));
         }
-        if self.pano && look == Look::Drawer {
-            not_in_360(ui, p);
-        }
         // (a 360° picture is six faces of 90°)
         ui.add_enabled_ui(!self.pano, |ui| {
             if focal(ui, p, fov, default_fov) {
                 out.push(Action::Saved);
             }
         });
+        // (under the focal length: the rest of the tab still acts)
+        if self.pano && look == Look::Drawer {
+            not_in_360(ui, p);
+        }
         let mut free = |ui: &mut egui::Ui| {
             switch_setting(ui, p, look, aurora_i18n::tr!("photo-free-camera"), None, |ui| {
                 ui.add_enabled_ui(!view.free_refused, |ui| widgets::switch(ui, p, &mut self.free.on));
@@ -3700,6 +3704,7 @@ mod tests {
         }
         let catalog = crate::world::env_select::SettingsCatalog::default();
         let error = ("The photo could not be saved: the disk is full. ".repeat(5), true);
+        let gallery: Vec<(PathBuf, Option<egui::TextureHandle>)> = (0..4).map(|i| (format!("{i}.png").into(), None)).collect();
         let mut wrong = Vec::new();
         for language in ["en", "fr"] {
             aurora_i18n::select(language, None);
@@ -3716,6 +3721,7 @@ mod tests {
                             folder: r"C:\Users\Somebody\OneDrive\Pictures\Aurora Viewer\Photos of the winter",
                             busy: (state == "busy").then(|| (0.5, "Saving".to_owned())),
                             message: (state == "error").then_some(&error),
+                            gallery: &gallery,
                             ..test_view(&catalog)
                         };
                         let (place, take) = drawer_place(screen, text, tab, pano, &view);
@@ -3723,7 +3729,14 @@ mod tests {
                         let width = place.width() - side_panel::WIDTH - 26.0;
                         // (letters twice as large widen it, to its left, rather than be cut)
                         let more = if text > 1.0 { 80.0 } else { 0.0 };
-                        if place.bottom() > screen.bottom() || !(-1.0..=more + 1.0).contains(&width) || !place.contains_rect(take) {
+                        // (egui slides a panel too tall for its place up: its top tells)
+                        let edge = if text > 1.0 { 0.0 } else { 8.0 };
+                        let slid = (place.top() - side_panel::TOP).abs() > 0.5;
+                        if slid
+                            || place.bottom() > screen.bottom() - edge
+                            || !(-1.0..=more + 1.0).contains(&width)
+                            || !place.contains_rect(take)
+                        {
                             wrong.push(format!(
                                 "{language}, {size:?}, text {text}, {tab:?}, 360 {pano}, {state}: {place:?}"
                             ));
