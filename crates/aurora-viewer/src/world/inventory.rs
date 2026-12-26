@@ -1174,24 +1174,30 @@ impl Inventory {
                 _ => {}
             }
         }
+        let answered = if folders.is_empty() {
+            HashSet::new()
+        } else {
+            self.being_read(true)
+        };
         self.remove(&gone);
         // the reads of the folders gone with them are not to be filed
-        for id in reading.into_iter().filter(|id| !self.folders.contains_key(id)) {
+        for id in answered.into_iter().filter(|id| !self.folders.contains_key(id)) {
             self.removed_while_read.entry(id).or_default().insert(id);
         }
     }
 
     /// The folders a read on its way may answer for: those asked for, and
     /// those under them not read yet, whose contents a recursive read brings
-    /// along (`FetchInventoryTree`).
-    fn being_read(&self) -> HashSet<Uuid> {
+    /// along (`FetchInventoryTree`); with `read_too`, the others under them as
+    /// well.
+    fn being_read(&self, read_too: bool) -> HashSet<Uuid> {
         let asked = |folder: &Folder| folder.state == FetchState::Fetching;
         let mut below: Vec<Uuid> = self.folders.iter().filter(|(_, f)| asked(f)).map(|(id, _)| *id).collect();
         let mut reading: HashSet<Uuid> = below.iter().copied().collect();
         let mut seen = reading.clone();
         while let Some(folder) = below.pop().and_then(|id| self.folders.get(&id)) {
             for id in folder.children.iter().filter(|id| seen.insert(**id)) {
-                if self.folders.get(id).is_some_and(|f| f.state != FetchState::Fetched) {
+                if read_too || self.folders.get(id).is_some_and(|f| f.state != FetchState::Fetched) {
                     reading.insert(*id);
                 }
                 below.push(*id);
@@ -1206,7 +1212,7 @@ impl Inventory {
         if ids.is_empty() {
             return HashSet::new();
         }
-        let reading = self.being_read();
+        let reading = self.being_read(false);
         for folder in reading.iter().filter(|id| Some(**id) != except) {
             self.removed_while_read.entry(*folder).or_default().extend(ids);
         }
@@ -1259,7 +1265,7 @@ impl Inventory {
             self.waiting_moves.insert(id, waiting);
             return;
         }
-        let reading = self.being_read();
+        let reading = self.being_read(false);
         self.changed_while_read
             .extend([from, parent].into_iter().filter(|id| reading.contains(id)));
         if folder {
@@ -1309,7 +1315,7 @@ impl Inventory {
     /// model could not apply; one not read yet waits for its first read.
     fn read_again(&mut self, id: Uuid) {
         match self.folders.get(&id).map(|folder| folder.state) {
-            Some(FetchState::Fetching) => {
+            Some(FetchState::Fetching | FetchState::Unknown) if self.being_read(false).contains(&id) => {
                 self.changed_while_read.insert(id);
             }
             Some(FetchState::Fetched) if !self.too_big.contains(&id) => {

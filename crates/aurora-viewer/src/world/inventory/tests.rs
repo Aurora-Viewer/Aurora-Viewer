@@ -2826,10 +2826,14 @@ fn a_read_older_than_a_server_removal_does_not_bring_it_back() {
 /// what the simulator removed from them meanwhile, or them, stays away.
 #[test]
 fn a_recursive_read_older_than_a_server_removal_does_not_bring_it_back() {
-    for removed_folder in [false, true] {
+    for (removed_folder, state) in [
+        (false, FetchState::Unknown),
+        (true, FetchState::Unknown),
+        (true, FetchState::Fetched),
+    ] {
         let mut inv = simulator_inventory();
         inv.folders.get_mut(&id(10)).expect("folder").state = FetchState::Fetching;
-        inv.folders.get_mut(&id(11)).expect("folder").state = FetchState::Unknown;
+        inv.folders.get_mut(&id(11)).expect("folder").state = state;
         let nested = inv.folders[&id(11)].info.clone();
         if removed_folder {
             inv.server_removed(&[id(11)], &[]);
@@ -2856,6 +2860,19 @@ fn a_recursive_read_older_than_a_server_removal_does_not_bring_it_back() {
         assert_eq!(inv.items.contains_key(&id(21)), !removed_folder);
         assert!(!inv.items.contains_key(&id(30)));
     }
+    // one not known, moved to such a folder: the older read is asked again
+    let mut inv = simulator_inventory();
+    inv.folders.get_mut(&id(10)).expect("folder").state = FetchState::Fetching;
+    inv.folders.get_mut(&id(11)).expect("folder").state = FetchState::Unknown;
+    inv.server_moved(id(97), id(11), false, None);
+    let old = FolderContents {
+        folder_id: id(11),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items: Vec::new(),
+    };
+    assert_eq!(inv.apply(vec![old]), [id(11)]);
 }
 
 /// An item removed, then given again in another folder: the older read of its
