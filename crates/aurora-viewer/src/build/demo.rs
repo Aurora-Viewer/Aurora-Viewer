@@ -375,7 +375,10 @@ pub fn texture_inventory(world: &mut World) {
                 library: false,
             },
         );
-        if let Some(folder) = world.inventory.folders.get_mut(&parent) {
+        // (the picker scenarios and `alpha_pictures` may both call this)
+        if let Some(folder) = world.inventory.folders.get_mut(&parent)
+            && !folder.children.contains(&id)
+        {
             folder.children.push(id);
         }
     }
@@ -1197,6 +1200,38 @@ mod tests {
         assert!(uses_cycle_objects("rect,1,2, keep:99610"));
         assert!(!uses_cycle_objects("rect-ctrl,object:996140"));
         assert!(!uses_cycle_objects("create,object:99614"));
+    }
+
+    #[test]
+    fn the_demo_pictures_are_listed_once_when_added_twice() {
+        use crate::world::inventory::{FetchState, Folder};
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let root = uuid::Uuid::from_u128(1);
+        world.inventory.root = root;
+        world.inventory.folders.insert(
+            root,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: root,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let listed = |world: &crate::world::World| {
+            let folders = world.inventory.folders.iter();
+            let mut listed: Vec<_> = folders.map(|(id, f)| (*id, f.children.clone(), f.items.clone())).collect();
+            listed.sort();
+            listed
+        };
+        super::texture_inventory(&mut world);
+        let once = listed(&world);
+        assert_eq!(world.inventory.folders[&root].children.len(), 1);
+        super::texture_inventory(&mut world);
+        assert_eq!(listed(&world), once);
     }
 
     #[test]

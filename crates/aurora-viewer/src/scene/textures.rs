@@ -2606,7 +2606,8 @@ impl TextureStreamer {
         if reserved_slot(id).is_some() {
             return Some(is_builtin_transparent(id));
         }
-        if self.entries.get(id).is_some_and(|e| e.slot == NO_SLOT) {
+        // (a local picture asked for before its file was there keeps that entry)
+        if !self.local_slots.contains_key(id) && self.entries.get(id).is_some_and(|e| e.slot == NO_SLOT) {
             return None;
         }
         self.has_alpha_channel(id)
@@ -8423,6 +8424,23 @@ mod tests {
         assert_eq!(s.picture_alpha(&id), Some(false));
         assert_eq!(s.picture_alpha(&aurora_prim::te::BLANK_TEXTURE), Some(false));
         assert_eq!(s.picture_alpha(&aurora_prim::te::TRANSPARENT_TEXTURE), Some(true));
+    }
+
+    #[test]
+    fn the_alpha_of_a_local_picture_is_known_over_an_entry_without_a_slot() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(1);
+        s.alpha_channel_by_slot = vec![false; 40];
+        let mut full = entry(None, 0.0);
+        full.slot = NO_SLOT;
+        s.entries.insert(id, full);
+        assert_eq!(s.picture_alpha(&id), None, "its file is not there yet");
+        for has_alpha in [true, false] {
+            s.register_local_image(id, 30, AlphaKind::Opaque, has_alpha);
+            assert_eq!(s.picture_alpha(&id), Some(has_alpha));
+        }
+        s.unregister_local(&id);
+        assert_eq!(s.picture_alpha(&id), None, "its file is gone again");
     }
 
     #[test]
