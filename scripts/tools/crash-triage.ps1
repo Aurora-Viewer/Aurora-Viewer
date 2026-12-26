@@ -66,7 +66,7 @@ function Read-CrashReport([string]$Body) {
         if ($line -match '^### (.+)$') { $section = $Matches[1]; $inFence = $false; continue }
         if ($line -eq '```text') { $inFence = $true; continue }
         if ($line -eq '```') { $inFence = $false; continue }
-        if ($line -match '^\| (Version|Crash|System|GPU|GPU work at the loss|GPU pass at the first loss|End of session|Exit code|Window|Risk factors|Stack walk) \| (.+) \|$') {
+        if ($line -match '^\| (Version|Crash|System|GPU|GPU work at the loss|GPU pass at the first loss|GPU pass at a later loss|End of session|Exit code|Window|Risk factors|Stack walk) \| (.+) \|$') {
             $value = $Matches[2]
             switch ($Matches[1]) {
                 'Version' { if ($value -match '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]*)?$') { $report.Version = $value } }
@@ -89,6 +89,14 @@ function Read-CrashReport([string]$Body) {
                 # markers on: a pass of the fixed list or between two
                 # frames; $null for a row that says why there is none.
                 'GPU pass at the first loss' {
+                    if ($value -cmatch ' \[([a-z-]{1,32})\]$' -and $GpuPasses -ccontains $Matches[1]) { $report.GpuPass = "pass $($Matches[1])" }
+                    elseif ($value.StartsWith("after the frame's last pass, ")) { $report.GpuPass = 'between frames' }
+                }
+                # The same at a loss after a recovery ("loss 2: ..."): used
+                # where the first loss names no pass.
+                'GPU pass at a later loss' {
+                    if ($report.GpuPass -or $value -cnotmatch '^loss \d{1,4}: (.+)$') { break }
+                    $value = $Matches[1]
                     if ($value -cmatch ' \[([a-z-]{1,32})\]$' -and $GpuPasses -ccontains $Matches[1]) { $report.GpuPass = "pass $($Matches[1])" }
                     elseif ($value.StartsWith("after the frame's last pass, ")) { $report.GpuPass = 'between frames' }
                 }

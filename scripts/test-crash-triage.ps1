@@ -369,6 +369,20 @@ try {
         $without = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f $noPass)")
         Assert-Triage ((Get-ReportSignature $without @()).Id -eq $lostSig.Id) "A report without a pass ($noPass) must stay in the group of those before the row."
     }
+    # The pass of a loss after a recovery, where the first loss names none.
+    $laterRow = '| GPU pass at a later loss | {0} |'
+    $later = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($laterRow -f 'loss 2: the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $later @()).Id -eq $inPassSig.Id) 'A pass named at a later loss groups as one named at the first.'
+    $laterBetween = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($laterRow -f "loss 3: after the frame's last pass, or at the next frame's start (the markers cannot tell which)")")
+    Assert-Triage ($laterBetween.GpuPass -ceq 'between frames') 'A later loss between two frames must be read.'
+    $both = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'the ray-traced passes [ray-traced]')`n$($laterRow -f 'loss 2: scene pass A [scene-a]')")
+    Assert-Triage ($both.GpuPass -ceq 'pass ray-traced') 'The first loss''s pass goes before a later one''s.'
+    $unread = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'not read: Vulkan did not confirm the loss')`n$($laterRow -f 'loss 2: scene pass A [scene-a]')")
+    Assert-Triage ($unread.GpuPass -ceq 'pass scene-a') 'A first loss without a pass leaves it to the later one.'
+    foreach ($noPass in @('loss 2: on; not read yet', 'loss 2: not read: Vulkan did not confirm the loss', 'the ray-traced passes [ray-traced]', 'loss x: the ray-traced passes [ray-traced]', 'loss 2: the ray-traced passes [evil]')) {
+        $without = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($laterRow -f $noPass)")
+        Assert-Triage ((Get-ReportSignature $without @()).Id -eq $lostSig.Id) "A later loss without a pass ($noPass) must stay in the group of those before the row."
+    }
     $startPass = Read-CrashReport (New-Report 'GPU device lost' @() "| GPU work at the loss | nothing submitted yet (lost while starting) |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
     Assert-Triage ((Get-ReportSignature $startPass @()).Id -eq (Get-ReportSignature $startKind @()).Id) 'A loss at startup has no pass.'
     # The triage's list is the viewer's (PASSES, in its order).
