@@ -5675,7 +5675,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Хмара + смужка
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Хмара частинок, доки аватар і його приєднані об'єкти не завантажаться (як у класичному переглядачі), або показувати їх у міру завантаження; смужка прогресу під іменем
 ui-environment-clouds = Хмари
-common-numpad = Цифрова клавіатура
 build-ui-tools-link-number = { "Номер у зв'язці: " }{ $n }
 ui-inventory-properties-anyone = Будь-хто:
 common-object = Об'єкт

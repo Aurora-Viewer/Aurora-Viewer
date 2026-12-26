@@ -5724,7 +5724,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Облако и индикатор
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Показывать облако частиц, пока аватар и вложения не загрузятся, как в классическом вьюере, или показывать их по мере загрузки. Индикатор прогресса под именем.
 ui-environment-clouds = Облака
-common-numpad = Цифровой блок
 build-ui-tools-link-number = { "Номер связи: " }{ $n }
 ui-inventory-properties-anyone = Все:
 common-object = Объект

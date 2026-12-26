@@ -5569,7 +5569,6 @@ demo-nova-example = Nova 示例
 ui-options-cloud-bar = 粒子雲 + 進度條
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = 化身及其附件載入完成前顯示粒子雲（與傳統檢視器相同），或在載入時顯示它們；進度條顯示在名稱下方
 ui-environment-clouds = 雲層
-common-numpad = 數字鍵盤
 build-ui-tools-link-number = { "聯結編號：" }{ $n }
 ui-inventory-properties-anyone = 任何人：
 common-object = 物件

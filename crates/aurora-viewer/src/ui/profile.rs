@@ -251,8 +251,9 @@ struct Window {
     classifieds_asked: bool,
     /// Pick / classified / parcel details already asked for.
     asked: HashSet<Uuid>,
-    /// "Delete…" waiting for a yes.
-    confirm_delete: bool,
+    /// The pick or classified whose "Delete…" waits for a yes: asked while
+    /// that one is shown, never of another.
+    confirm_delete: Option<Uuid>,
     /// Rights we grant this friend, being edited (LLFloaterProfilePermissions):
     /// what the friend had when the boxes were filled, and the boxes.
     rights_edit: Option<(i32, i32)>,
@@ -375,13 +376,18 @@ enum CloseChoice {
 }
 
 impl Window {
-    fn answer_close(&mut self, choice: CloseChoice, actions: &mut Vec<ProfileAction>) {
+    fn answer_close(&mut self, choice: CloseChoice, balance: Option<i32>, actions: &mut Vec<ProfileAction>) {
         match choice {
-            CloseChoice::Save if !save_all(self, actions) => return,
+            CloseChoice::Save if !save_all(self, balance, actions) => return,
             CloseChoice::Save | CloseChoice::Ignore => self.open = false,
             CloseChoice::Cancel => {}
         }
         self.confirm_close = false;
+    }
+
+    /// "Delete…" was pressed on `shown`, and not answered yet.
+    fn asks_delete(&self, shown: Option<Uuid>) -> bool {
+        shown.is_some() && self.confirm_delete == shown
     }
 
     fn new(id: Uuid) -> Window {
@@ -403,7 +409,7 @@ impl Window {
             classified_sel: None,
             classifieds_asked: false,
             asked: HashSet::new(),
-            confirm_delete: false,
+            confirm_delete: None,
             rights_edit: None,
             bottom_h: 200.0,
             editing: false,
@@ -970,7 +976,7 @@ impl ProfileUi {
             let shown = floater.show(ctx, p, &mut open, |ui| {
                 w.pick_wait_notice(ui, p, world, &mut actions);
                 if w.confirm_close {
-                    unsaved_bar(ui, p, w, &mut actions);
+                    unsaved_bar(ui, p, w, world.balance, &mut actions);
                     ui.add_space(4.0);
                 }
                 let before = w.tab;
@@ -1011,6 +1017,30 @@ impl ProfileUi {
                 match w.tab {
                     TAB_FEED => feed_tab(ui, &c, w, web),
                     TAB_PICKS => picks_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
+                    // this window has no form of its own: one left unsaved by
+                    // the Aurora window is finished in Aurora's, which says
+                    // why it could not be saved and asks the price
+                    TAB_CLASSIFIEDS if own && classified_waits(w) => {
+                        let mut env = aurora::Env {
+                            p,
+                            emoji,
+                            pics,
+                            images,
+                            banners: &self.banners,
+                            world,
+                            want_names,
+                            web,
+                            wanted_pics: &mut self.wanted_pics,
+                            wanted_images: &mut self.wanted_images,
+                            actions: &mut actions,
+                            pick_picture: &mut pick_picture,
+                            friend_rights,
+                        };
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt(("classified-waits", w.id))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| aurora::tabs::classifieds(ui, &mut env, w, true));
+                    }
                     TAB_CLASSIFIEDS => classifieds_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
                     TAB_RL => first_life_tab(
                         ui,
@@ -1190,7 +1220,7 @@ struct TabCtx<'a> {
 }
 
 /// "Save changes?" shown when closing with edits.
-fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
+fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileAction>) {
     egui::Frame::new()
         .fill(p.warn.gamma_multiply(0.18))
         .corner_radius(ui.visuals().window_corner_radius)
@@ -1205,17 +1235,17 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
-                        w.answer_close(CloseChoice::Cancel, actions);
+                        w.answer_close(CloseChoice::Cancel, balance, actions);
                     }
                     if flat_button(ui, p, aurora_i18n::tr!("common-ignore")).clicked() {
-                        w.answer_close(CloseChoice::Ignore, actions);
+                        w.answer_close(CloseChoice::Ignore, balance, actions);
                     }
                     if ui
                         .add_enabled_ui(!w.pick_save_waits(), |ui| flat_button(ui, p, aurora_i18n::tr!("common-save")))
                         .inner
                         .clicked()
                     {
-                        w.answer_close(CloseChoice::Save, actions);
+                        w.answer_close(CloseChoice::Save, balance, actions);
                     }
                 });
             });
@@ -1225,8 +1255,12 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
 /// Some text or pick of the window is edited and not saved.
 fn has_unsaved(w: &Window) -> bool {
     let pick_dirty = w.pick_edit.as_ref().is_some_and(|(e, base)| e != base);
-    let classified_dirty = w.classified_edit.as_ref().is_some_and(|(e, base)| e != base);
-    w.about.dirty() || w.fl_about.dirty() || w.notes.dirty() || pick_dirty || classified_dirty
+    w.about.dirty() || w.fl_about.dirty() || w.notes.dirty() || pick_dirty || classified_waits(w)
+}
+
+/// A classified of the window is edited and not saved, or asked its price.
+fn classified_waits(w: &Window) -> bool {
+    w.publish.is_some() || w.classified_edit.as_ref().is_some_and(|(e, base)| e != base)
 }
 
 /// The close button was pressed when `open` is false:
@@ -1244,7 +1278,9 @@ fn close_or_confirm(w: &mut Window, open: bool) {
     }
 }
 
-fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
+/// Sends every edit of the window; false when one has to wait, and stays.
+/// `balance`: a new classified cannot be published without it.
+fn save_all(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileAction>) -> bool {
     if !w.save_pick(actions) {
         return false;
     }
@@ -1263,10 +1299,23 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
     if let Some((e, base)) = &mut w.classified_edit
         && e != base
     {
+        // LLPanelProfileClassified::onSaveClick checks the name first
+        // (isValidName): not saved, the form stays open and says why
         if e.id.is_nil() {
-            // a new classified is paid: its price is asked first
-            // (LLPanelProfileClassified::onSaveClick)
-            w.publish.get_or_insert_with(Publish::default);
+            // a new classified is paid: its price is asked first, and the
+            // window stays open on that question
+            let publish = w.publish.get_or_insert_with(Publish::default);
+            publish.error = aurora::tabs::publishable(&e.name, balance).err();
+            w.classified_sel = Some(Uuid::nil());
+            w.tab = TAB_CLASSIFIEDS;
+            w.confirm_close = false;
+            return false;
+        } else if aurora::tabs::classified_name_error(&e.name).is_some() {
+            // (its form says why)
+            w.classified_sel = Some(e.id);
+            w.tab = TAB_CLASSIFIEDS;
+            w.confirm_close = false;
+            return false;
         } else {
             e.location = None;
             *base = e.clone();
@@ -2291,9 +2340,9 @@ fn picks_tab(
                 .add_enabled(w.pick_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
             {
-                w.confirm_delete = true;
+                w.confirm_delete = w.pick_sel;
             }
-            if w.confirm_delete {
+            if w.asks_delete(w.pick_sel) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-delete-this-favorite"))
                         .size(12.0)
@@ -2305,10 +2354,10 @@ fn picks_tab(
                     }
                     w.pick_edit = None;
                     w.pick_sel = None;
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
             }
         });
@@ -2340,7 +2389,7 @@ fn picks_tab(
         } else if before != w.pick_sel {
             // another pick: an unsaved new one is dropped
             w.pick_edit = None;
-            w.confirm_delete = false;
+            w.confirm_delete = None;
         }
         ui.add_space(6.0);
         ui.vertical(|ui| {
@@ -2623,9 +2672,9 @@ fn classifieds_tab(
                 .add_enabled(w.classified_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
             {
-                w.confirm_delete = true;
+                w.confirm_delete = w.classified_sel;
             }
-            if w.confirm_delete {
+            if w.asks_delete(w.classified_sel) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-delete-this-classified"))
                         .size(12.0)
@@ -2635,10 +2684,10 @@ fn classifieds_tab(
                     if let Some(id) = w.classified_sel.take() {
                         actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
                     }
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
             }
         });
@@ -3741,18 +3790,18 @@ mod tests {
         edit.desc = "New description".into();
         let expected = edit.pos;
         actions.clear();
-        assert!(!save_all(&mut w, &mut actions)); // Done or Save while waiting
+        assert!(!save_all(&mut w, None, &mut actions)); // Done or Save while waiting
         close_or_confirm(&mut w, false);
-        w.answer_close(CloseChoice::Save, &mut actions);
+        w.answer_close(CloseChoice::Save, None, &mut actions);
         assert!(w.open && w.confirm_close && has_unsaved(&w) && actions.is_empty());
-        w.answer_close(CloseChoice::Cancel, &mut actions);
+        w.answer_close(CloseChoice::Cancel, None, &mut actions);
         assert!(w.open && !w.confirm_close && w.pick_save_waits());
         info.pos_global = expected + DVec3::new(0.0, 0.0, 0.001);
         info.parcel = Uuid::from_u128(43);
         w.follow_pick(&info);
         assert!(actions.is_empty() && has_unsaved(&w)); // receiving is never saving
         close_or_confirm(&mut w, false);
-        w.answer_close(CloseChoice::Save, &mut actions);
+        w.answer_close(CloseChoice::Save, None, &mut actions);
         assert!(!w.open && !w.confirm_close);
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::PickUpdate(pick))]
             if pick.parcel == info.parcel && pick.pos_global == info.pos_global && pick.desc == "New description"));
@@ -3775,7 +3824,7 @@ mod tests {
         blocked.pick_edit.as_mut().unwrap().0 = draft;
         close_or_confirm(&mut blocked, false);
         actions.clear();
-        blocked.answer_close(CloseChoice::Ignore, &mut actions);
+        blocked.answer_close(CloseChoice::Ignore, None, &mut actions);
         assert!(!blocked.open && !blocked.confirm_close && actions.is_empty());
     }
 

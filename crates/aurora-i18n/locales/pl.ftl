@@ -5680,7 +5680,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Chmura + pasek
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Chmura cząsteczek, dopóki awatar i jego dodatki się nie wczytają (jak w Legacy Viewer), albo pokazywanie ich w trakcie wczytywania; pasek postępu pod imieniem
 ui-environment-clouds = Chmury
-common-numpad = Numpad
 build-ui-tools-link-number = { "Numer części: " }{ $n }
 ui-inventory-properties-anyone = Każdy:
 common-object = Obiekt
