@@ -104,6 +104,15 @@ fn row_locked(inv: &Inventory, agent: Uuid, id: Uuid, required: u32) -> bool {
         .is_some_and(|item| lacks_rights(item, agent, required))
 }
 
+/// Why a row is greyed out under the rights `required` (`row_locked`).
+fn locked_text(required: u32) -> &'static str {
+    if required & actions::TRANSFER == 0 {
+        aurora_i18n::tr!("ui-texture-picker-copy-only")
+    } else {
+        aurora_i18n::tr!("build-ui-texture-drop-restricted")
+    }
+}
+
 /// A drop that needs copy and transfer (`drop_target_copy_transfer`): a
 /// library texture, or one whose owner may copy and transfer it.
 fn copy_and_transfer(inv: &Inventory, item: &aurora_net::inventory::InvItem) -> bool {
@@ -219,6 +228,9 @@ pub struct TexturePicker {
     /// (LLFloaterTexturePicker::onBtnSetToDefault, onBtnBlank, onBtnNone:
     /// `setCanApply(true, true)` and the list's selection cleared).
     preset: bool,
+    /// Open over the photo mode's viewfinder (`open_items`): a window of its
+    /// own, kept where it is put there, over the viewfinder's controls.
+    over_photo: bool,
     pub(crate) generation: u64,
 }
 
@@ -375,6 +387,7 @@ impl TexturePicker {
         self.tentative = false;
         self.highlight_confirms = !current.is_nil();
         self.preset = false;
+        self.over_photo = false;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -397,6 +410,18 @@ impl TexturePicker {
         self.default = default;
         self.allow_none = allow_none;
         self.extra_buttons = true;
+    }
+
+    /// For the photo mode's light texture, which keeps what was chosen, not
+    /// its asset: the inventory's textures with the rights `required`, the
+    /// images of this PC, and "None". No other preset, no bake and no UUID
+    /// field: nothing without an item or a local image behind it.
+    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
+        self.open(title, current);
+        self.allow_none = true;
+        self.allow_local = true;
+        self.required_permissions = required;
+        self.over_photo = true;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.
@@ -677,17 +702,27 @@ impl TexturePicker {
         let size = Vec2::new(320.0, 720.0);
         // Adopt the portrait default once for layouts saved by the wider picker.
         // Later manual resizing remains part of the user's persisted layout.
-        let layout_id = egui::Id::unique("texture_picker").with("portrait_default");
+        // Over the viewfinder it starts at the left: the subject is in the
+        // middle, the light panel on the right.
+        let (window, corner) = if self.over_photo {
+            ("photo_light_texture", egui::pos2(24.0, screen.center().y - size.y * 0.5))
+        } else {
+            ("texture_picker", screen.center() - size * 0.5)
+        };
+        let layout_id = egui::Id::unique(window).with("portrait_default");
         let adopt_default = ctx.data_mut(|data| {
             let adopted = data.get_persisted::<bool>(layout_id).unwrap_or(false);
             data.insert_persisted(layout_id, true);
             !adopted
         });
         if adopt_default {
-            widgets::size_floater(ctx, "texture_picker", size);
+            widgets::size_floater(ctx, window, size);
         }
-        let mut floater = Floater::new("texture_picker", self.title.clone(), screen.center() - size * 0.5, size);
+        let mut floater = Floater::new(window, self.title.clone(), corner, size);
         floater.min_size = Vec2::new(320.0, 480.0);
+        if self.over_photo {
+            floater.order = egui::Order::Foreground;
+        }
         let preview_texture = self.preview_texture();
         floater.show(ctx, p, &mut open, |ui| {
             let radius = ui.visuals().window_corner_radius;
@@ -914,6 +949,8 @@ impl TexturePicker {
                 // reopening or a live text-size change.
                 let base = if self.extra_buttons {
                     if self.materials { 200.0 } else { 240.0 }
+                } else if self.allow_none {
+                    122.0
                 } else {
                     90.0
                 };
@@ -1252,7 +1289,7 @@ impl TexturePicker {
                             );
                         let response = if cut { response.on_hover_text(&name) } else { response };
                         let response = if locked {
-                            response.on_hover_text(aurora_i18n::tr!("build-ui-texture-drop-restricted"))
+                            response.on_hover_text(locked_text(required))
                         } else {
                             response
                         };
@@ -1318,11 +1355,15 @@ impl TexturePicker {
             let local_top = ui.cursor().top();
             if local_tab {
                 // LLFloaterTexturePicker's local mode: Add, Remove, Upload.
+                // (no Upload over the photo mode, which hides the importer it
+                // opens)
+                let upload = !self.over_photo;
                 ui.add_space(6.0);
                 let chosen_local = self.selected.filter(|asset| world.local_assets.contains_key(asset));
                 ui.horizontal(|ui| {
                     let gap = ui.spacing().item_spacing.x;
-                    let size = Vec2::new((ui.available_width() - 2.0 * gap) / 3.0, 26.0);
+                    let buttons = if upload { 3.0 } else { 2.0 };
+                    let size = Vec2::new((ui.available_width() - (buttons - 1.0) * gap) / buttons, 26.0);
                     let flat = widgets::ActionKind::Flat;
                     if widgets::action_button(ui, p, "plus", aurora_i18n::tr!("common-add"), flat, size)
                         .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-add-tip"))
@@ -1340,9 +1381,10 @@ impl TexturePicker {
                         self.selected = None;
                         self.uuid_text.clear();
                     }
-                    if widgets::action_button_if(ui, p, "file-upload-filled", aurora_i18n::tr!("import-upload"), flat, size, enabled)
-                        .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-upload-tip"))
-                        .clicked()
+                    if upload
+                        && widgets::action_button_if(ui, p, "file-upload-filled", aurora_i18n::tr!("import-upload"), flat, size, enabled)
+                            .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-upload-tip"))
+                            .clicked()
                         && let Some(id) = chosen_local
                     {
                         world.local_asset_requests.push(LocalAssetRequest::Upload(id));
@@ -1420,11 +1462,17 @@ impl TexturePicker {
                         self.uuid_from_user = true;
                     }
                 });
+            } else if self.allow_none {
+                let size = Vec2::new(ui.available_width(), 26.0);
+                if widgets::flat_button_sized(ui, p, aurora_i18n::tr!("common-none-2"), size).clicked() {
+                    self.select(Uuid::nil(), None, true);
+                    self.preset = true;
+                }
             }
             let message = if self.pipette_error {
                 // the greyed-out rows' own reason
                 if self.pipette_restricted {
-                    aurora_i18n::tr!("build-ui-texture-drop-restricted")
+                    locked_text(self.required_permissions)
                 } else if self.materials {
                     aurora_i18n::tr!("picker-pipette-no-material")
                 } else {

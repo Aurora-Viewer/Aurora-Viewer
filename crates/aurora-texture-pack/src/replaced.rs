@@ -12,9 +12,10 @@
 //! (75,000 of them: 24 to 53 ms), and only those that it had then are removed. A
 //! file that comes later stays, like those that are left at the exit: it does no
 //! harm, since the pack answers first, and it leaves with the others when the
-//! viewer makes room in that folder. One in which somebody has written since its
-//! record was given stays too: what the pack had no room for is there. And so does
-//! one whose record no longer answers from the disk when its turn comes.
+//! viewer makes room in that folder. One in which somebody has written since it was
+//! read stays too: what the pack had no room for is there, or what another viewer
+//! received. And so does one whose record no longer answers from the disk when its
+//! turn comes.
 
 use crate::Id;
 use std::collections::HashMap;
@@ -29,25 +30,21 @@ pub struct Replaced {
     /// The texture of the record.
     pub id: Id,
     pub file: PathBuf,
-    /// When the record was given.
-    pub given: SystemTime,
+    /// The date that the file had when it was read, or the time when there was
+    /// nothing more to lose in it: whoever writes there since leaves a later one.
+    pub date: SystemTime,
 }
 
 impl Replaced {
-    /// By a record that is given now.
-    pub fn new(id: Id, file: PathBuf) -> Replaced {
-        let given = SystemTime::now();
-        Replaced { id, file, given }
-    }
-
-    /// Whether the record has all that is in the file: nobody has written there
-    /// since. (No, when the disk does not say, or when the PC's clock was set back in
-    /// between: then the file stays. The time that a write leaves may be some 15 ms
-    /// late: what comes that soon after its record goes with the file, and is made or
-    /// downloaded again.)
-    fn has_all(&self) -> bool {
-        let written = self.file.metadata().and_then(|about| about.modified());
-        self.given <= SystemTime::now() && written.is_ok_and(|at| at <= self.given)
+    /// The bytes of the file, if the record has all that is there: nobody has
+    /// written in it since that date. (None when the disk does not say, or when that
+    /// date is still to come, the PC's clock having been set back: then the file
+    /// stays. The time that a write leaves may be some 15 ms late: what comes that
+    /// soon after goes with the file, and is made or downloaded again.)
+    fn bytes(&self) -> Option<u64> {
+        let about = self.file.metadata().ok()?;
+        let is_same = self.date <= SystemTime::now() && about.modified().is_ok_and(|at| at <= self.date);
+        is_same.then_some(about.len())
     }
 }
 
@@ -56,20 +53,18 @@ impl Replaced {
 pub struct Folders(HashMap<PathBuf, Vec<u64>>);
 
 impl Folders {
-    /// Removes a file, if it was there and nothing is lost with it.
-    pub fn remove(&mut self, replaced: &Replaced) {
+    /// Removes a file, if it was there and nothing is lost with it: gives its bytes
+    /// then.
+    pub fn remove(&mut self, replaced: &Replaced) -> Option<u64> {
         let file = &replaced.file;
-        let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
-            return;
-        };
+        let (folder, name) = (file.parent()?, file.file_name()?);
         if !self.0.contains_key(folder) {
             self.0.insert(folder.into(), names(folder));
         }
-        let had = |names: &Vec<u64>| names.binary_search(&hash(name)).is_ok();
-        if self.0.get(folder).is_some_and(had) && replaced.has_all() {
-            // (another viewer may have done it)
-            let _ = std::fs::remove_file(file);
-        }
+        self.0.get(folder)?.binary_search(&hash(name)).ok()?;
+        let len = replaced.bytes()?;
+        // (another viewer may have done it)
+        std::fs::remove_file(file).is_ok().then_some(len)
     }
 }
 
