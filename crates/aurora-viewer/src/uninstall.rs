@@ -349,6 +349,15 @@ pub fn known_bases() -> Vec<(&'static str, PathBuf)> {
     }
 }
 
+/// The chat history folders the user chose; in the demo, those of
+/// `AURORA_DEMO_UNINSTALL_CHAT` when it is set (several separated as in
+/// `PATH`): the demo's settings, shared by every worktree, stay as they are.
+pub fn transcript_folders(settings: &crate::settings::Settings) -> Vec<PathBuf> {
+    std::env::var_os("AURORA_DEMO")
+        .and_then(|_| std::env::var_os("AURORA_DEMO_UNINSTALL_CHAT"))
+        .map_or_else(|| settings.chat_log_locations(), |folders| std::env::split_paths(&folders).collect())
+}
+
 /// Where the viewer keeps its files, from the path helpers the viewer
 /// itself uses (the demo's subfolders are inside them). `chosen_cache` and
 /// `transcripts`: the folders the user chose in the preferences.
@@ -507,7 +516,7 @@ pub fn command_line() -> i32 {
     let plan = plan(system.as_ref(), &logins);
     let (steps, blender) = run(&plan, system.as_mut());
     let chosen_cache: Vec<PathBuf> = crate::cache_location::root_for(&settings.cache_location).into_iter().collect();
-    let transcripts = settings.chat_log_locations();
+    let transcripts = transcript_folders(&settings);
     let report = Report {
         remaining: remaining(folder_candidates(&chosen_cache, &transcripts, &blender), Path::exists),
         steps,

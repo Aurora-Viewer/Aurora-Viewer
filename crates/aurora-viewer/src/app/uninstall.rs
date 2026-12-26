@@ -83,12 +83,7 @@ impl App {
         {
             chosen_cache.push(next);
         }
-        let transcripts: Vec<PathBuf> = self
-            .settings
-            .chat_log_locations()
-            .into_iter()
-            .filter_map(|p| super::folders::chat_log_root(&p.to_string_lossy()))
-            .collect();
+        let transcripts = uninstall::transcript_folders(&self.settings);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("aurora-uninstall".into()).spawn(move || {
