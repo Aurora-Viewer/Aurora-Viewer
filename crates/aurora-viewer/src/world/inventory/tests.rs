@@ -2822,6 +2822,73 @@ fn a_read_older_than_a_server_removal_does_not_bring_it_back() {
     assert!(inv.items.contains_key(&id(30)));
 }
 
+/// A recursive read answers for the folders under the one asked for as well:
+/// what the simulator removed from them meanwhile, or them, stays away.
+#[test]
+fn a_recursive_read_older_than_a_server_removal_does_not_bring_it_back() {
+    for removed_folder in [false, true] {
+        let mut inv = simulator_inventory();
+        inv.folders.get_mut(&id(10)).expect("folder").state = FetchState::Fetching;
+        inv.folders.get_mut(&id(11)).expect("folder").state = FetchState::Unknown;
+        let nested = inv.folders[&id(11)].info.clone();
+        if removed_folder {
+            inv.server_removed(&[id(11)], &[]);
+        } else {
+            inv.server_removed(&[], &[id(30)]);
+        }
+        let item = |n| InvItem {
+            id: id(n),
+            parent: id(11),
+            ..Default::default()
+        };
+        let read = |folder, folders, items| FolderContents {
+            folder_id: id(folder),
+            owner_id: Uuid::nil(),
+            version: 9,
+            folders,
+            items,
+        };
+        inv.apply(vec![
+            read(10, vec![nested], Vec::new()),
+            read(11, Vec::new(), vec![item(21), item(30)]),
+        ]);
+        assert_eq!(inv.folders.contains_key(&id(11)), !removed_folder);
+        assert_eq!(inv.items.contains_key(&id(21)), !removed_folder);
+        assert!(!inv.items.contains_key(&id(30)));
+    }
+}
+
+/// An item removed, then given again in another folder: the older read of its
+/// old folder still leaves it out, and that of its new one is asked again.
+#[test]
+fn an_item_given_again_stays_where_the_simulator_put_it() {
+    let mut inv = simulator_inventory();
+    for folder in [10, 11] {
+        inv.folders.get_mut(&id(folder)).expect("folder").state = FetchState::Fetching;
+    }
+    let item = |parent| InvItem {
+        id: id(30),
+        parent: id(parent),
+        ..Default::default()
+    };
+    inv.server_removed(&[], &[id(30)]);
+    inv.server_updated(Vec::new(), vec![item(11)]);
+    let read = |folder, items| FolderContents {
+        folder_id: id(folder),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items,
+    };
+    assert!(inv.apply(vec![read(10, vec![item(10)])]).is_empty());
+    assert_eq!(inv.items[&id(30)].parent, id(11));
+    assert_eq!(inv.apply(vec![read(11, Vec::new())]), [id(11)]);
+    assert_eq!(inv.items[&id(30)].parent, id(11));
+    // (a folder lists its items once it is read)
+    assert!(inv.apply(vec![read(11, vec![item(11)])]).is_empty());
+    assert!(inv.folders[&id(11)].items.contains(&id(30)));
+}
+
 /// A read on its way when the simulator moves or removes an item may be
 /// older than the change: it is read again instead of undoing it.
 #[test]

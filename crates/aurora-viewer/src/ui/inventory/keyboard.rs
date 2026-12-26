@@ -259,6 +259,14 @@ fn keep_shown(st: &mut InventoryUi, dragging: bool) {
     let shown: HashSet<Uuid> = shown_order(st).iter().copied().filter(kept).chain(st.reveal).collect();
     st.selection.retain(|id| shown.contains(id));
     st.selected = st.selected.filter(|id| shown.contains(id));
+    // nor does the menu opened on a row stay once that row is gone
+    if let Some((row, _)) = st.row_menu
+        && !st.background_menu
+        && !shown.contains(&row)
+        && !shown_order(st).contains(&row)
+    {
+        st.row_menu = None;
+    }
     // a copied folder still waiting compares the selection with these: rows
     // gone from the list are not the user's change
     if let Some(pin) = &mut st.copied_pin
@@ -538,6 +546,14 @@ mod tests {
         st.selected = Some(id(1));
         select_keys::select_all(&mut st);
         assert_eq!(st.selected, Some(id(3)));
+        // the menu of a row goes with it, that of the empty space stays
+        for (row, background, stays) in [(4, false, true), (5, false, false), (5, true, true)] {
+            st.row_menu = Some((id(row), egui::Pos2::ZERO));
+            st.background_menu = background;
+            list_results(&mut st, &[3, 4]);
+            keep_shown(&mut st, false);
+            assert_eq!(st.row_menu.is_some(), stays, "{row} {background}");
+        }
     }
 
     /// The row a change reveals stays selected before its folder is read, but

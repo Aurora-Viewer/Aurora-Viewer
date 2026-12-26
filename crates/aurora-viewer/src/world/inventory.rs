@@ -598,6 +598,7 @@ impl Inventory {
             self.missing_items.remove(&it.id);
             self.gave_up_at.remove(&it.id);
             self.give_up_rounds.remove(&it.id);
+            self.listed_again(it.id, it.parent);
             self.preserve_favorite(&mut it);
             self.preserve_thumbnail(&mut it);
             calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
@@ -699,11 +700,12 @@ impl Inventory {
     pub fn server_updated(&mut self, folders: Vec<InvFolder>, mut items: Vec<InvItem>) {
         items.retain(|item| !item.id.is_nil());
         for id in folders.iter().map(|f| f.id).chain(items.iter().map(|item| item.id)) {
-            // there (again), and where the simulator says
+            // where the simulator says
             self.waiting_moves.remove(&id);
-            for gone in self.removed_while_read.values_mut() {
-                gone.remove(&id);
-            }
+        }
+        for folder in &folders {
+            self.listed_again(folder.id, folder.parent);
+            self.listed_again(folder.id, folder.id);
         }
         for item in &mut items {
             self.preserve_favorite(item);
@@ -1163,7 +1165,7 @@ impl Inventory {
         for id in parents {
             let Some(folder) = self.folders.get_mut(&id) else { continue };
             match folder.state {
-                FetchState::Fetching => {
+                _ if reading.contains(&id) => {
                     self.changed_while_read.insert(id);
                 }
                 FetchState::Fetched if folder.info.version >= 0 => {
@@ -1179,22 +1181,45 @@ impl Inventory {
         }
     }
 
+    /// The folders a read on its way may answer for: those asked for, and
+    /// those under them not read yet, whose contents a recursive read brings
+    /// along (`FetchInventoryTree`).
+    fn being_read(&self) -> HashSet<Uuid> {
+        let asked = |folder: &Folder| folder.state == FetchState::Fetching;
+        let mut below: Vec<Uuid> = self.folders.iter().filter(|(_, f)| asked(f)).map(|(id, _)| *id).collect();
+        let mut reading: HashSet<Uuid> = below.iter().copied().collect();
+        let mut seen = reading.clone();
+        while let Some(folder) = below.pop().and_then(|id| self.folders.get(&id)) {
+            for id in folder.children.iter().filter(|id| seen.insert(**id)) {
+                if self.folders.get(id).is_some_and(|f| f.state != FetchState::Fetched) {
+                    reading.insert(*id);
+                }
+                below.push(*id);
+            }
+        }
+        reading
+    }
+
     /// The reads on their way, but that of `except`, no longer file `ids`.
     /// Returns the folders being read.
-    fn drop_from_reads(&mut self, ids: &[Uuid], except: Option<Uuid>) -> Vec<Uuid> {
+    fn drop_from_reads(&mut self, ids: &[Uuid], except: Option<Uuid>) -> HashSet<Uuid> {
         if ids.is_empty() {
-            return Vec::new();
+            return HashSet::new();
         }
-        let reading: Vec<Uuid> = self
-            .folders
-            .iter()
-            .filter(|(id, folder)| folder.state == FetchState::Fetching && Some(**id) != except)
-            .map(|(id, _)| *id)
-            .collect();
-        for folder in &reading {
+        let reading = self.being_read();
+        for folder in reading.iter().filter(|id| Some(**id) != except) {
             self.removed_while_read.entry(*folder).or_default().extend(ids);
         }
         reading
+    }
+
+    /// `id` is in `parent` (again): a read of that folder from before does not
+    /// know it and is asked again, while those of the others still leave it
+    /// out.
+    fn listed_again(&mut self, id: Uuid, parent: Uuid) {
+        if self.removed_while_read.get_mut(&parent).is_some_and(|gone| gone.remove(&id)) {
+            self.changed_while_read.insert(parent);
+        }
     }
 
     /// LLInventoryModel::processMoveInventoryItem: the simulator moved an
@@ -1234,11 +1259,9 @@ impl Inventory {
             self.waiting_moves.insert(id, waiting);
             return;
         }
-        for id in [from, parent] {
-            if self.folders.get(&id).is_some_and(|f| f.state == FetchState::Fetching) {
-                self.changed_while_read.insert(id);
-            }
-        }
+        let reading = self.being_read();
+        self.changed_while_read
+            .extend([from, parent].into_iter().filter(|id| reading.contains(id)));
         if folder {
             if let Some(f) = self.folders.get(&id) {
                 let mut moved = f.info.clone();
