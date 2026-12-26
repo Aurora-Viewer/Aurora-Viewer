@@ -114,9 +114,9 @@ fn gi_probe_seen(probe: vec3<f32>, point: vec3<f32>) -> bool {
 // the Second Life viewer adds as an even fill and no sky lights (gi.rs
 // `traced_shares`). Without the probes nothing tells what stands over the
 // face: the share of the ambient that is the traced light's
-// (`traced_share`: all of it under a sky whose ambiance is 1, as it was;
-// none under a sky without an ambiance, whose rooms were lit 2.6 times as
-// bright as that viewer's by their own fill). `sky_reach` where the kept
+// (`traced_share`: none, the viewer keeping all of the ambient without the
+// probes; under a sky without an ambiance a room was lit 2.6 times as
+// bright as that viewer's by its own fill). `sky_reach` where the kept
 // ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
 fn hit_reach(lit: HitLight, open: f32) -> f32 {
     if (!bounce_of_arriving(lit)) {

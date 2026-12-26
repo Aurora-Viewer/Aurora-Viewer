@@ -17327,7 +17327,7 @@ impl Backend {
         if rt_gi_now {
             // (common.wgsl `traced_ambient`, `traced_bounced`; without the
             // probes `screen_sky` is 1, and the ambient whole)
-            main.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);
+            main.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
             main.light_sets.mode[3] |= 0x200;
             // (common.wgsl TRACED_LARGER)
             if self.settings.rt_tuning.larger_bounce {
@@ -17591,7 +17591,7 @@ impl Backend {
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
                 // (the mirror shows the room's ambient as the view has it)
-                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
                 let side = if n.dot(f.camera_pos - m.point) < 0.0 { -n } else { n };
                 gi_points[1] = Some(m.point + side * 0.5);
             }
@@ -17653,7 +17653,7 @@ impl Backend {
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
                 // (a capture takes the place's ambient as the view has it)
-                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept);
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
                 gi_points[0] = Some(c.origin);
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)
@@ -19907,7 +19907,7 @@ impl Backend {
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                 larger_bounce: self.settings.rt_tuning.larger_bounce,
-                traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept),
+                traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
             };
@@ -21286,7 +21286,7 @@ impl Backend {
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
                         larger_bounce: self.settings.rt_tuning.larger_bounce,
-                        traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept),
+                        traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                     };

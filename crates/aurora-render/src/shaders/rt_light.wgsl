@@ -421,9 +421,8 @@ fn bounce_of_arriving(lit: HitLight) -> bool {
 // of the sky (gi_sample.wgsl `gi_sky_share`), as the view's pixels take it
 // (common.wgsl `screen_sky` by `traced_ambient`): the ambient the face
 // keeps whatever stands over it, and the probes' sight of the sky for the
-// rest. All of the sky's ambient under a sky without a probe ambiance. For
-// a hit that is shown (a reflection's); one of the indirect light takes
-// gi_hit.wgsl `hit_reach`.
+// rest. For a hit that is shown (a reflection's); one of the indirect light
+// takes gi_hit.wgsl `hit_reach`.
 fn sky_reach(lit: HitLight, open: f32) -> f32 {
     return mix(1.0, open, traced_share(lit));
 }

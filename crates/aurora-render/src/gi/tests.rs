@@ -688,24 +688,16 @@ fn probe_sky(classic: bool, probe_ambiance: f32) -> crate::types::SkyParams {
 // By default a face keeps its whole ambient under every sky, whatever stands
 // over it, as without ray tracing (a closed shopping event under a sky whose
 // ambiance is 2 was black with the probes). What Preferences do not keep is
-// the traced probes' to give, under every sky that has a probe ambiance.
+// the traced probes' to give, whatever the sky: the share knows none.
 #[test]
 fn a_face_keeps_of_its_ambient_what_the_slider_says() {
-    for ambiance in [0.15, 0.6, 1.0, 2.0, 4.0, f32::NAN, f32::INFINITY, -2.0] {
-        let s = probe_sky(false, ambiance);
-        for (kept, share) in [(1.0, 0.0), (0.75, 0.25), (0.0, 1.0), (7.0, 0.0), (-1.0, 1.0), (f32::NAN, 0.0)] {
-            assert_eq!(ambient_share(&s, kept), share, "{ambiance} {kept}");
-            // what the shaders take: the share, and whether the bounced
-            // light is of what arrives alone, each read back whatever the
-            // other is (their test: `w >= 2.0`)
-            assert_eq!(traced_shares(&s, kept, false), share);
-            assert_eq!(traced_shares(&s, kept, true), share + ARRIVING);
-        }
-    }
-    // no ambiance, classic (no key) or linear (a key at 0): that viewer
-    // lights every place with the whole ambient
-    for none in [probe_sky(true, 0.0), probe_sky(false, 0.0), probe_sky(true, 1.0)] {
-        assert_eq!(ambient_share(&none, 0.0), 0.0);
+    for (kept, share) in [(1.0, 0.0), (0.75, 0.25), (0.0, 1.0), (7.0, 0.0), (-1.0, 1.0), (f32::NAN, 0.0)] {
+        assert_eq!(ambient_share(kept), share, "{kept}");
+        // what the shaders take: the share, and whether the bounced light is
+        // of what arrives alone, each read back whatever the other is (their
+        // test: `w >= 2.0`)
+        assert_eq!(traced_shares(kept, false), share);
+        assert_eq!(traced_shares(kept, true), share + ARRIVING);
     }
     assert_eq!(crate::types::RtTuning::default().sky_kept, 1.0);
 }

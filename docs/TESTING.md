@@ -17214,11 +17214,9 @@ What the inventory must show with these scenarios:
     off the view draws no emission on opaque PBR faces (common.wgsl
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
-  - `ambiance` (with the traced indirect light, and the sky's light kept
-    out of closed rooms, `AURORA_RT_SKY_KEPT=0`): a face takes from the
+  - `ambiance` (with the traced indirect light): a face takes from the
     traced light the share of its ambient that `AURORA_RT_SKY_KEPT` does
-    not keep, whatever the sky's reflection probe ambiance (none under a
-    classic or a linear sky), and keeps the rest of the sky's ambient
+    not keep, under every sky, and keeps the rest of the sky's ambient
     whatever stands over it (gi.rs `ambient_share`; the view's pixels and what a
     reflection shows alike), and the bounced light is of the light that
     arrives alone (`bounce`); then all of the ambient from the traced
@@ -17228,12 +17226,11 @@ What the inventory must show with these scenarios:
     linear lighting), the demo's closed room was a twentieth as bright as
     without the traced indirect light, and a place's faces blotched by the
     bounced light's grain; without the probes the room was 2.6 times as
-    bright. With the probes and `AURORA_RT_SKY_KEPT=0` nothing changes under
-    a sky with an ambiance, whose ambient the probes' sight then darkens
-    either way (without them, `AURORA_GI=0`, `AURORA_RT_SKY_KEPT` is not
-    read and the ambient is kept whole: there it does change). The
-    demo: `AURORA_DEMO_NEON_ROOM=closed`
-    (and `=1`, the room with its doorway) with `AURORA_RT_SKY_KEPT=0`,
+    bright. With the probes and `AURORA_RT_SKY_KEPT=0` nothing changes: the
+    probes' sight darkens the ambient either way (without them,
+    `AURORA_GI=0`, `AURORA_RT_SKY_KEPT` is not read and the ambient is kept
+    whole: there it does change). The demo: `AURORA_DEMO_NEON_ROOM=closed`
+    (and `=1`, the room with its doorway) with `AURORA_RT_SKY_KEPT=100`,
     `AURORA_DEMO_TOD=0` and
     `AURORA_DEMO_SKY=1.08,0.8,2.04`, a sky without an ambiance; with
     `AURORA_GI=0` for the same without the probes, and against
@@ -17245,12 +17242,12 @@ What the inventory must show with these scenarios:
     ambient a face keeps whatever stands over it, and a face takes that
     bounced light whole under every sky (gi.rs `traced_shares`); then the
     kept ambient bounces as light and a face takes the bounced light by
-    the ambient's share, the Second Life viewer's weight of a probe, so
-    none under a sky without an ambiance. Under a sky whose ambiance is
+    the ambient's share, so none with `AURORA_RT_SKY_KEPT=100`. Under a
+    sky whose ambiance is
     under 1 every hit is lit by the pass, none copied from the screen (in
     the demo room, the indirect light's trace 0.37 ms for 0.32). Look in
     the demos of `ambiance` for the neons' glow on the wall, which only
-    the first state has under a sky without an ambiance.
+    the first state has.
 
   The reflections' names:
   - `grain`: a normal map whose texels are no larger than a pixel widens
@@ -18474,10 +18471,9 @@ What the inventory must show with these scenarios:
   tracing and as the Second Life viewer lights a closed place, and the
   traced light adds what the sun, the lamps and a glow bounce, which the
   probes still carry round corners (gi.rs `ambient_share`). At 0, the sky's
-  ambient is darkened where the probes find the sky hidden, whole under
-  any sky with a reflection probe ambiance (`ambiance` of
-  `AURORA_RT_AB`): a closed place is then lit by its lamps, its glow and
-  the light that comes in alone. A shopping event in a closed building,
+  ambient is darkened where the probes find the sky hidden, under every
+  sky, a classic one included: a closed place is then lit by its lamps,
+  its glow and the light that comes in alone. A shopping event in a closed building,
   under a sky whose ambiance is 2, was black but for its vendor boards
   that way, and what was left of its light showed as grain. Under such a
   sky (`AURORA_DEMO_TOD=0 AURORA_DEMO_SKY=1.5,0.8,0.4,2`, frame 4000, the

@@ -3153,12 +3153,9 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 // How much of its ambient a face takes from the traced global illumination
 // (`screen_sky` of the sky's ambient), the rest the sky's ambient as it is,
 // whatever stands over the face: what Preferences do not keep of the sky's
-// light (gi.rs `ambient_share`), whatever the sky's reflection probe
-// ambiance. None under a sky without an ambiance,
-// whose ambient that viewer gives every place whole (`classic_mode`), and
-// none under any sky while the sky's light is kept whole in closed places
-// (`RtTuning::sky_kept` 1, the default): a face then keeps the ambient it
-// has without ray tracing.
+// light (gi.rs `ambient_share`), under every sky alike. None while the sky's
+// light is kept whole in closed places (`RtTuning::sky_kept` 1, the
+// default): a face then keeps the ambient it has without ray tracing.
 // `frame.sky_optics.w` holds it, and 2 more for `traced_bounced` (gi.rs
 // `traced_shares`); 1 without the traced indirect light.
 fn traced_ambient() -> f32 {
@@ -4280,7 +4277,7 @@ fn ll_ssao(irr: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     let occluded = min(irr * 0.6, vec3<f32>(0.18));
     let effect = occluded - vec3<f32>(0.2 * (occluded.r + occluded.g + occluded.b) / 3.0);
     // (and the traced probes' sight of the sky, `screen_sky`, by
-    // `traced_ambient`: none of it under a classic or a linear sky)
+    // `traced_ambient`)
     return mix(effect, irr, ao) * mix(1.0, screen_sky(frag), traced_ambient());
 }
 

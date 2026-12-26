@@ -641,13 +641,15 @@ pub struct CascadeGpu {
 /// building, under a sky whose ambiance of 2 asks that viewer for a bright
 /// interior, was left black but for its vendor boards, and what was left of
 /// its light showed as grain on every face. At 0 a closed room is lit by its
-/// lamps, its glow and the light that comes in alone, under every sky with a
-/// probe ambiance.
+/// lamps, its glow and the light that comes in alone.
 ///
-/// None under a sky without an ambiance (classic and linear lighting): that
-/// viewer takes no probe there and its ambient reaches every place whole.
-pub fn ambient_share(sky: &crate::types::SkyParams, kept: f32) -> f32 {
-    if sky.classic || sky.no_post || !kept.is_finite() {
+/// Under every sky alike, one without an ambiance (classic and linear
+/// lighting) included: that viewer's ambient reaches every place whole there,
+/// which is what keeping all of it gives. Left out of the choice, such a sky
+/// lit a closed room at 0 brighter at the library's Midnight, a classic sky,
+/// than at its Midday.
+pub fn ambient_share(kept: f32) -> f32 {
+    if !kept.is_finite() {
         return 0.0;
     }
     1.0 - kept.clamp(0.0, 1.0)
@@ -693,10 +695,9 @@ pub const ARRIVING: f32 = 2.0;
 ///
 /// Without `arriving` (the diagnosis `AURORA_RT_AB=bounce` taken out): the
 /// kept ambient bounces as light and a face takes the bounced light by
-/// `ambient_share`, the Second Life viewer's weight of a probe's
-/// irradiance, so none under a sky without an ambiance.
-pub fn traced_shares(sky: &crate::types::SkyParams, kept: f32, arriving: bool) -> f32 {
-    ambient_share(sky, kept) + if arriving { ARRIVING } else { 0.0 }
+/// `ambient_share`, so none of it while all of the ambient is kept.
+pub fn traced_shares(kept: f32, arriving: bool) -> f32 {
+    ambient_share(kept) + if arriving { ARRIVING } else { 0.0 }
 }
 
 /// `GiUniforms` of gi_common.wgsl (its size is checked against naga's).
