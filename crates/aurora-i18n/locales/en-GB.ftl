@@ -319,8 +319,6 @@ ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Let other residents know your favourite places in Second Life.
-
 ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add it to your Favourites.
 
 common-favorites = Favourites
@@ -431,8 +429,6 @@ report-abuse-category-55 = Harassment > Targeted behaviour intended to disrupt
 ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from green to red based on the complexity limit (like the Legacy Viewer); grey for yourself
 
 ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
-
-ui-profile-delete-this-favorite = Delete this favourite?
 
 common-remove-from-favorites = Remove from favourites
 
@@ -614,8 +610,6 @@ script-color-hint = Possible colour: click to open the colour picker.
 radar-opt-color-names = Colour names by distance
 
 ui-options-reset-windows-text = Every window is reset to its default place and size, and a minimised window opens expanded. Your settings are kept. You can still undo for a few seconds.
-
-ui-options-aurora-profiles-help = A header with an image, badges and actions, with content in cards, or Legacy Viewer-style windows with tabs such as Second Life, Feed and Favourites. Both styles apply to avatars and groups.
 
 ui-options-aurora-rez-effect-help = An object or avatar appearing while you watch: a glowing grid while it loads, then a line of light that reveals it. Or grey until it has loaded, like the Legacy Viewer. Off with Reduce animations.
 

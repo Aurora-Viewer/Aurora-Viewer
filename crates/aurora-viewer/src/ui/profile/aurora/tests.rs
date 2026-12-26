@@ -618,6 +618,188 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
     }
 }
 
+/// The server's list comes back without the pick being edited, and the next
+/// one's details are not here yet: the draft, the delete question and the
+/// image picker of the first pick go with it, in both styles, instead of
+/// staying up over the second. The same with another tab shown.
+#[test]
+fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
+    use aurora_net::profile::PickInfo;
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let one = vec![(second, "Workshop".to_owned())];
+    for classic in [false, true] {
+        for (left, tab) in [(one.clone(), TAB_PICKS), (Vec::new(), TAB_PICKS), (one.clone(), TAB_NOTES)] {
+            let mut f = PhotoFixture::new(classic, false);
+            f.world.agent_id = f.id;
+            let pick = PickInfo {
+                id: first,
+                creator: f.id,
+                parcel: Uuid::from_u128(3),
+                name: "Beach".into(),
+                ..Default::default()
+            };
+            f.world
+                .profiles
+                .merge_picks(f.id, vec![(first, "Beach".into()), (second, "Workshop".into())]);
+            f.world.profiles.picks.insert(first, pick.clone());
+            f.world.profiles.parcels.insert(pick.parcel, Default::default());
+            let w = &mut f.profiles.windows[0];
+            w.tab = TAB_PICKS;
+            w.editing = true;
+            w.pick_sel = Some(first);
+            w.follow_pick(&pick);
+            w.pick_edit.as_mut().unwrap().0.name = "Sunny beach".into();
+            w.confirm_pick = Some(first);
+            // asked on the other tab, about a classified that stays
+            let sale = Uuid::from_u128(4);
+            w.classified_sel = Some(sale);
+            w.confirm_classified = Some(sale);
+            f.profiles.open_picker(super::super::PictureSlot::Pick(f.id), pick.snapshot);
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert!(w.confirm_pick == Some(first) && w.pick_edit.as_ref().is_some_and(|(e, _)| e.name == "Sunny beach"));
+            assert!(f.profiles.picker.open, "still listed: nothing changes");
+
+            let next = left.first().map(|(id, _)| *id);
+            f.world.profiles.merge_picks(f.id, left);
+            f.profiles.windows[0].tab = tab;
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert_eq!(w.pick_sel, next, "classic {classic}");
+            assert!(w.pick_edit.is_none(), "classic {classic}: the draft of the pick that left");
+            assert!(w.confirm_pick.is_none(), "classic {classic}: a question about the pick that left");
+            assert_eq!(w.confirm_classified, Some(sale), "classic {classic}: the classified's own question");
+            assert!(!f.profiles.picker.open, "classic {classic}: a picker for the pick that left");
+        }
+    }
+}
+
+/// Our classifieds "Beach house" (1), its form open on a changed text, and
+/// "Workshop" (2), whose card is selected.
+fn classified_form_beside_another() -> (PhotoFixture, Uuid, Uuid) {
+    use aurora_net::ClassifiedInfo;
+    let (edited, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    for (id, name) in [(edited, "Beach house"), (other, "Workshop")] {
+        let listing = ClassifiedInfo {
+            id,
+            creator: f.id,
+            name: name.into(),
+            ..Default::default()
+        };
+        f.world.profiles.classified_saved(f.id, listing);
+    }
+    crate::ui::widgets::place_floater(&f.ctx, &window_id(f.id), pos2(400.0, 10.0), Vec2::new(800.0, 960.0));
+    let w = &mut f.profiles.windows[0];
+    w.tab = TAB_CLASSIFIEDS;
+    let draft = super::super::ClassifiedEdit {
+        id: edited,
+        name: "Beach house".into(),
+        ..Default::default()
+    };
+    let changed = super::super::ClassifiedEdit {
+        desc: "Now with a pier".into(),
+        ..draft.clone()
+    };
+    w.classified_edit = Some((changed, draft));
+    w.classified_sel = Some(other); // its head clicked while the form is open
+    (f, edited, other)
+}
+
+/// Clicks what `find` sees, scrolled to when it is lower, and returns the
+/// actions of the click.
+fn scroll_and_click(f: &mut PhotoFixture, find: impl Fn(&egui::FullOutput) -> Option<Rect>) -> Vec<ProfileAction> {
+    let seen = (0..40).find_map(|_| {
+        let mut out = f.frame_actions(Vec::new()).0;
+        for _ in 0..7 {
+            out = f.frame_actions(Vec::new()).0;
+        }
+        let seen = find(&out).map(|r| r.center()).filter(|c| c.y < 940.0);
+        if seen.is_none() {
+            f.frame_actions(vec![
+                egui::Event::PointerMoved(pos2(800.0, 800.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        seen
+    });
+    let mut actions = Vec::new();
+    for events in click_at(seen.expect("in the window")) {
+        actions.extend(f.frame_actions(events).1);
+    }
+    actions
+}
+
+/// Delete in the question about the classified `name`.
+fn confirm_delete(f: &mut PhotoFixture, name: &str) -> Vec<ProfileAction> {
+    let question = aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name);
+    scroll_and_click(f, |out| {
+        let row = text_at(out, &question)?;
+        out.shapes.iter().find_map(|s| {
+            let one = egui::FullOutput {
+                shapes: vec![s.clone()],
+                ..Default::default()
+            };
+            text_at(&one, aurora_i18n::tr!("common-delete")).filter(|r| (r.center().y - row.center().y).abs() < 6.0)
+        })
+    })
+}
+
+/// Delete in the form of a classified asks about that one, and deletes it,
+/// another card selected meanwhile or not.
+#[test]
+fn delete_in_a_classified_form_asks_about_the_one_it_edits() {
+    let (mut f, edited, other) = classified_form_beside_another();
+    // the form's Delete, above the other card's
+    scroll_and_click(&mut f, |out| text_at(out, aurora_i18n::tr!("common-delete")));
+    let w = &f.profiles.windows[0];
+    assert_eq!(w.classified_sel, Some(other), "the other card stays selected");
+    assert_eq!(
+        w.confirm_classified,
+        Some(edited),
+        "the question is about the classified in the form"
+    );
+    let actions = confirm_delete(&mut f, "Beach house");
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, ProfileAction::Net(NetCommand::ClassifiedDelete(id)) if *id == edited)),
+        "the one of the form is deleted"
+    );
+    let w = &f.profiles.windows[0];
+    assert!(w.classified_edit.is_none(), "its form closes");
+    assert_eq!(w.classified_sel, Some(other), "the other card stays selected");
+}
+
+/// Deleting a classified keeps the text typed in the form of another one.
+#[test]
+fn deleting_a_classified_keeps_the_form_of_another() {
+    let (mut f, edited, other) = classified_form_beside_another();
+    f.profiles.windows[0].confirm_classified = Some(other);
+    let actions = confirm_delete(&mut f, "Workshop");
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, ProfileAction::Net(NetCommand::ClassifiedDelete(id)) if *id == other)),
+        "the one asked about is deleted"
+    );
+    let w = &f.profiles.windows[0];
+    assert!(w.classified_sel.is_none() && w.confirm_classified.is_none());
+    assert!(
+        w.classified_edit
+            .as_ref()
+            .is_some_and(|(e, _)| e.id == edited && e.desc == "Now with a pier"),
+        "the other form keeps its text"
+    );
+}
+
 #[test]
 fn an_inventory_texture_dropped_on_our_profile_picture_changes_it_at_once() {
     let mut f = PhotoFixture::new(false, false);

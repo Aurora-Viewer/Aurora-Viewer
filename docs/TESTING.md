@@ -13539,7 +13539,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `AURORA_CAPTURE_FRAMES=780` so that the screenshot is in. Nothing ever
   leaves the demo; a real report is only made on the grid.
 - **`AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack]`**: a
-  profile window (tab 0 Second Life / Profile, 1 Feed / Web, 2 Favorites,
+  profile window (tab 0 Second Life / Profile, 1 Feed / Web, 2 Picks,
   3 Classifieds, 4 Real life / First life, 5 Notes). The window is the
   Aurora one unless Preferences › Aurora › Profiles is on the classic
   window. `:edit` opens our own profile in edit mode; `:classic` selects the
@@ -13547,7 +13547,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `friend:classic:3` for Classifieds). `self:classic:2:new-pick` clicks
   **New…** on our classic Picks tab, beside our two picks: the new pick's
   form shows, selected at the end of the list (#4685).
-  Click a picture to check its read-only enlarged preview. `:compact` gives the
+  Click a picture of another resident, or our own pick in the Aurora style
+  outside edit mode, to check its read-only enlarged preview; on our own
+  classic Picks tab (`self:classic:2`) the click opens the image picker,
+  which closes when another pick is selected (#7048). `:compact` gives the
   window the width of the compact layout (380 px). `:narrow` gives it the
   narrowest width that keeps the full header, just above the compact layout
   (660 px; 500 px, the classic window's least width, with `:classic`, which
