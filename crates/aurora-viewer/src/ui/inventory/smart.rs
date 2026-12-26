@@ -290,6 +290,10 @@ pub struct Subject<'a> {
     pub name: &'a str,
     pub desc: &'a str,
     pub parent_name: &'a str,
+    /// The parent's stored name, lowercase, when its label is localized
+    /// (a system folder): Folder rules match either, so rules saved in
+    /// another language, or before folders were localized, keep matching.
+    pub parent_stored: &'a str,
     pub creator: Uuid,
     /// Inventory type, with snapshots (17) counted as textures (6).
     pub kind: i32,
@@ -451,7 +455,7 @@ fn run(test: &Test, s: &Subject) -> bool {
             Field::Name => pattern.is_match(s.name),
             Field::Description => !s.folder && pattern.is_match(s.desc),
             Field::Uuid => pattern.is_match(&s.id.to_string()),
-            Field::Folder => pattern.is_match(s.parent_name),
+            Field::Folder => pattern.is_match(s.parent_name) || (!s.parent_stored.is_empty() && pattern.is_match(s.parent_stored)),
             _ => false,
         },
         Test::Creators(ids) => !s.folder && ids.contains(&s.creator),
@@ -487,6 +491,7 @@ mod tests {
             name,
             desc: "",
             parent_name: "",
+            parent_stored: "",
             creator: Uuid::nil(),
             kind: 6,
             owner_mask: 0,
@@ -508,6 +513,25 @@ mod tests {
 
     fn hit(rule: Rule, name: &str) -> bool {
         Matcher::new(&one(rule), &HashMap::new(), 0, 0).matches(&subject(name))
+    }
+
+    #[test]
+    fn a_folder_rule_matches_a_system_folder_by_its_label_or_its_stored_name() {
+        let in_folder = |text: &str, parent_name: &str, parent_stored: &str| {
+            let s = Subject {
+                parent_name,
+                parent_stored,
+                ..subject("shirt")
+            };
+            Matcher::new(&one(Rule::text(Field::Folder, Op::Is, text)), &HashMap::new(), 0, 0).matches(&s)
+        };
+        // the type 5 `Clothing` folder shown as "Habits" in French: a rule
+        // saved before the label was localized, or in English, still matches
+        assert!(in_folder("Clothing", "habits", "clothing"));
+        assert!(in_folder("Habits", "habits", "clothing"));
+        // a resident folder named "Habits" has no other name
+        assert!(!in_folder("Clothing", "habits", ""));
+        assert!(in_folder("Habits", "habits", ""));
     }
 
     #[test]

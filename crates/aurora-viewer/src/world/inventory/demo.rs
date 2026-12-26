@@ -393,6 +393,89 @@ pub fn seed_system_folders(inv: &mut Inventory) {
     }
 }
 
+/// The root's system folders under the names the grid gives them (the
+/// demo's skeleton stores translated names, which are never localized
+/// again), with the legacy Friends and All under Calling Cards and a
+/// resident folder named like Clothing's label, for localized system
+/// folder names (`AURORA_DEMO_INVENTORY=aurora-official-system-folders`).
+/// Returns the Clothing folder.
+pub fn seed_official_folder_names(inv: &mut Inventory) -> Option<Uuid> {
+    const OFFICIAL: [(i32, &str); 20] = [
+        (0, "Textures"),
+        (1, "Sounds"),
+        (2, "Calling Cards"),
+        (3, "Landmarks"),
+        (5, "Clothing"),
+        (6, "Objects"),
+        (7, "Notecards"),
+        (10, "Scripts"),
+        (13, "Body Parts"),
+        (14, "Trash"),
+        (15, "Photo Album"),
+        (16, "Lost And Found"),
+        (20, "Animations"),
+        (21, "Gestures"),
+        (23, "Favorites"),
+        (46, "Current Outfit"),
+        (48, "My Outfits"),
+        (49, "Meshes"),
+        (56, "Settings"),
+        (57, "Materials"),
+    ];
+    let root = inv.root;
+    let mut found = HashMap::new();
+    for (kind, name) in OFFICIAL {
+        // the first folder of the type at the root, by key for a stable pick
+        let mut ids: Vec<Uuid> = inv
+            .folders
+            .values()
+            .filter(|f| f.info.parent == root && f.info.type_default == kind)
+            .map(|f| f.info.id)
+            .collect();
+        ids.sort();
+        if let Some(id) = ids.first().copied()
+            && let Some(folder) = inv.folders.get_mut(&id)
+        {
+            folder.info.name = name.to_owned();
+            found.insert(kind, id);
+        }
+    }
+    // the names changed under the views' caches
+    inv.generation += 1;
+    let mut added = Vec::new();
+    if let Some(cards) = found.get(&2).copied() {
+        let friends = Uuid::from_u128(31_900);
+        added.push((friends, cards, "Friends".to_owned()));
+        added.push((Uuid::from_u128(31_901), friends, "All".to_owned()));
+    }
+    // a resident folder that reads like Clothing's label: Move To and
+    // completions tell the two apart, and `~/Clothing` still opens the
+    // system one
+    added.push((
+        Uuid::from_u128(31_902),
+        root,
+        aurora_i18n::tr!("inventory-system-folder-clothing").to_owned(),
+    ));
+    inv.created_folders(
+        added
+            .iter()
+            .map(|(id, parent, name)| InvFolder {
+                id: *id,
+                parent: *parent,
+                name: name.clone(),
+                type_default: -1,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    for (id, _, _) in &added {
+        if let Some(folder) = inv.folders.get_mut(id) {
+            folder.state = FetchState::Fetched;
+        }
+    }
+    found.get(&5).copied()
+}
+
 /// A Marketplace inbox separate from the normal inventory, for tab validation.
 pub fn seed_received(inv: &mut Inventory, agent: Uuid) {
     // the agent's inventory, as the login gives it

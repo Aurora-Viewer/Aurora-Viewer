@@ -982,6 +982,9 @@ struct Entry {
     id: Uuid,
     parent: Uuid,
     name: String,
+    /// A folder's stored name, lowercase, when its label (`name`) is
+    /// localized; empty otherwise. Only Folder rules use it.
+    stored: String,
     desc: String,
     date: i64,
     group: u8,
@@ -1197,10 +1200,13 @@ impl ViewCache {
         } else {
             2
         };
+        let name = folder_name(inv, id).to_lowercase();
+        let stored = rules::name(inv, id).to_lowercase();
         Entry {
             id,
             parent: f.info.parent,
-            name: folder_name(inv, id).to_lowercase(),
+            stored: if stored == name { String::new() } else { stored },
+            name,
             desc: String::new(),
             // dated from its items (`date_folders`)
             date: self.folder_dates.get(&id).copied().unwrap_or(0),
@@ -1220,6 +1226,7 @@ impl ViewCache {
             id,
             parent: it.parent,
             name: it.name.to_lowercase(),
+            stored: String::new(),
             desc: it.desc.to_lowercase(),
             date: it.created_at,
             group: 3,
@@ -1412,6 +1419,36 @@ impl ViewCache {
                 renamed.push(*id);
             } else if shape.favorite != f.info.favorite {
                 starred = true;
+            }
+        }
+        // A folder's shown name can depend on the names of the two folders
+        // above it (`All` in `Calling Cards/Friends`), so a rename also
+        // refreshes the folders one and two levels below, and so does a
+        // late `Calling Cards` or `Friends` arriving above folders already
+        // listed (other new folders cannot change a label below them).
+        let mut above: IdSet = renamed.iter().copied().collect();
+        above.extend(added.iter().copied().filter(|id| {
+            inv.folders
+                .get(id)
+                .is_some_and(|f| f.info.type_default == 2 || f.info.name == "Calling Cards" || f.info.name == "Friends")
+        }));
+        if !above.is_empty() {
+            let mut below: Vec<Uuid> = Vec::new();
+            for _ in 0..2 {
+                let level: Vec<Uuid> = inv
+                    .folders
+                    .iter()
+                    .filter(|(id, f)| above.contains(&f.info.parent) && self.shapes.contains_key(*id))
+                    .map(|(id, _)| *id)
+                    .collect();
+                above = level.iter().copied().collect();
+                below.extend(level);
+            }
+            renamed.extend(below);
+            renamed.sort_unstable();
+            renamed.dedup();
+            if renamed.len() > UPDATE_MAX {
+                return false;
             }
         }
         let removed: Vec<Uuid> = if inv.folders.len() == self.shapes.len() + added.len() {
@@ -1859,11 +1896,11 @@ impl ViewCache {
         // an empty query or a name rule does not list the links again; a
         // Link rule of the query says what it wants of them instead.
         let worn_links = (tab == WORN_TAB && !smart.is_some_and(|q| q.uses(SmartField::Link))).then_some(filters.links);
-        let folder_names: HashMap<Uuid, &str> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
+        let folder_names: HashMap<Uuid, (&str, &str)> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
             self.entries
                 .values()
                 .filter(|e| e.folder)
-                .map(|e| (e.id, e.name.as_str()))
+                .map(|e| (e.id, (e.name.as_str(), e.stored.as_str())))
                 .collect()
         } else {
             HashMap::new()
@@ -1915,7 +1952,8 @@ impl ViewCache {
                             folder: true,
                             name: &e.name,
                             desc: "",
-                            parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
+                            parent_name: folder_names.get(&e.parent).map_or("", |n| n.0),
+                            parent_stored: folder_names.get(&e.parent).map_or("", |n| n.1),
                             creator: Uuid::nil(),
                             kind: -1,
                             owner_mask: 0,
@@ -1960,7 +1998,8 @@ impl ViewCache {
                         folder: false,
                         name: &e.name,
                         desc: &e.desc,
-                        parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
+                        parent_name: folder_names.get(&e.parent).map_or("", |n| n.0),
+                        parent_stored: folder_names.get(&e.parent).map_or("", |n| n.1),
                         creator: original.creator,
                         kind: if original.inv_type == 17 { 6 } else { original.inv_type },
                         owner_mask: rules::held(inv, original),
@@ -4308,8 +4347,8 @@ mod tests {
         for id in &cold.order {
             let (a, b) = (&warm.entries[id], &cold.entries[id]);
             assert_eq!(
-                (&a.name, &a.desc, a.date, a.parent, a.trash, a.outfit, a.library, a.group),
-                (&b.name, &b.desc, b.date, b.parent, b.trash, b.outfit, b.library, b.group),
+                (&a.name, &a.stored, &a.desc, a.date, a.parent, a.trash, a.outfit, a.library, a.group),
+                (&b.name, &b.stored, &b.desc, b.date, b.parent, b.trash, b.outfit, b.library, b.group),
                 "entry {id} after step {step}"
             );
         }
@@ -4485,6 +4524,76 @@ mod tests {
                 assert_same_view(&mut warm, &inv, sort, &facts, step);
             }
         }
+    }
+
+    /// `All` in `Calling Cards/Friends` is shown translated; renaming
+    /// `Friends` changes the label of `All` below it, so the followed view
+    /// must refresh it too. The interface language belongs to the whole
+    /// process, so this test runs again, alone, in a test process of its own.
+    #[test]
+    fn renaming_a_folder_refreshes_the_labels_that_depend_on_it() {
+        const ALONE: &str = "AURORA_TEST_FRENCH_RENAME_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::renaming_a_folder_refreshes_the_labels_that_depend_on_it");
+            let name = path.split_once("::").map_or(path, |(_, rest)| rest);
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the French run failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the French run ran this test:\n{stdout}");
+            return;
+        }
+        aurora_i18n::select("fr", Some("fr"));
+        let (mut inv, facts) = fixture();
+        let root = inv.root;
+        folder(&mut inv, 20, root, 2, "Calling Cards");
+        folder(&mut inv, 21, id(20), -1, "Friends");
+        folder(&mut inv, 22, id(21), -1, "All");
+        inv.generation += 1;
+        let sort = Sort::default();
+        let mut warm = ViewCache::default();
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(22)].name, "tout");
+        if let Some(f) = inv.folders.get_mut(&id(21)) {
+            f.info.name = "Buddies".into();
+        }
+        inv.generation += 1;
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(21)].name, "buddies");
+        assert_eq!(warm.entries[&id(22)].name, "all", "the label of the folder below follows");
+        assert_same_view(&mut warm, &inv, sort, &facts, 0);
+        // a rename two levels up: Calling Cards loses its standard name,
+        // so Friends and All below it lose their labels
+        if let Some(f) = inv.folders.get_mut(&id(21)) {
+            f.info.name = "Friends".into();
+        }
+        inv.generation += 1;
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(22)].name, "tout");
+        if let Some(f) = inv.folders.get_mut(&id(20)) {
+            f.info.name = "Cards".into();
+        }
+        inv.generation += 1;
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(21)].name, "friends");
+        assert_eq!(warm.entries[&id(22)].name, "all", "two levels below follow too");
+        assert_same_view(&mut warm, &inv, sort, &facts, 1);
+        // a parent that arrives after its child: All is listed first,
+        // under a Friends the view does not know yet
+        let (mut inv, facts) = fixture();
+        let root = inv.root;
+        folder(&mut inv, 20, root, 2, "Calling Cards");
+        folder(&mut inv, 22, id(21), -1, "All");
+        let mut warm = ViewCache::default();
+        warm.prepare(&inv, sort);
+        folder(&mut inv, 21, id(20), -1, "Friends");
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(22)].name, "tout", "the late parent's child is labelled again");
+        assert_same_view(&mut warm, &inv, sort, &facts, 2);
     }
 
     /// A folder above several folders dated in one change is dated once for

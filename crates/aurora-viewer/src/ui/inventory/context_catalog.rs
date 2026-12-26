@@ -1381,7 +1381,7 @@ fn restore_label(inv: &Inventory, ids: &[Uuid], editing: bool) -> String {
     let origins: Vec<Option<Uuid>> = ids.iter().map(|id| inv.trash_origins.origin(inv, *id)).collect();
     match origins.first() {
         Some(Some(first)) if !editing && origins.iter().all(|o| *o == Some(*first)) => {
-            aurora_i18n::tr!("inventory-restore-to", folder = rules::name(inv, *first))
+            aurora_i18n::tr!("inventory-restore-to", folder = folder_name(inv, *first))
         }
         _ if !editing && origins.iter().any(Option::is_some) => aurora_i18n::tr!("inventory-restore-to-origins").to_owned(),
         _ => aurora_i18n::tr!("ui-inventory-context-restore-object").to_owned(),

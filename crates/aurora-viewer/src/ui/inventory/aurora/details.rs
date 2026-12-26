@@ -346,12 +346,9 @@ pub(super) fn strip(
     if clicked.double_clicked() {
         context::double_click(inv, id, st, prefs, facts, actions);
     }
-    let name = rules::name(inv, id);
-    let name = if id == inv.root || id == inv.lib_root {
-        folder_name(inv, id)
-    } else {
-        name
-    };
+    // the label the list shows: localized for system folders, else the
+    // stored name (items too)
+    let name = folder_name(inv, id);
     body.add(egui::Label::new(sheet::semibold(&body, &name, 13.0, p.ink)).truncate());
     if let Some(folder) = inv.folders.get(&id) {
         body.label(egui::RichText::new(rows::kind_name(inv, id)).size(12.0).color(p.muted));
@@ -752,12 +749,9 @@ fn details_below(
     actions: &mut Vec<InvAction>,
     id: Uuid,
 ) {
-    // The name, and its renaming.
-    let name = if id == inv.root || id == inv.lib_root {
-        folder_name(inv, id)
-    } else {
-        rules::name(inv, id)
-    };
+    // The name as the list shows it, and its renaming (which starts from
+    // the stored name).
+    let name = folder_name(inv, id);
     ui.horizontal(|ui| {
         let rename = st.pending.is_none() && rules::renameable(inv, id);
         let room = ui.available_width() - if rename { 30.0 } else { 0.0 };
