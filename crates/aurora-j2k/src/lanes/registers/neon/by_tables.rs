@@ -1,6 +1,6 @@
 //! By shifts whose count differs from lane to lane, and by tables of up to four registers.
 
-use super::{N16, Neon, zeros_above};
+use super::{N16, Neon, low_bytes};
 use crate::lanes::look::Look;
 use crate::lanes::registers::{Register, inlined};
 use crate::lanes::step::nibbles;
@@ -256,7 +256,7 @@ impl Way<Neon> for ByTables {
     #[inline(always)]
     fn look_around<const CLEANUP: bool, const SIGNS: bool>(unit: &Unit<Neon>, look: &Look<Neon>, around: &mut Around<Neon>) {
         // SAFETY: the same.
-        let above = unsafe { N16(zeros_above(around.sample)) };
+        let above = unsafe { N16(low_bytes(around.sample.map(|bit| vclzq_u32(cast(bit.0))))) };
         // (the table has nothing for 32)
         let up = look_up_2(&look.way.up, above) ^ look.byte::<128>();
         around.place = Place { above, up };

@@ -8,7 +8,7 @@ use crate::witness::blocks::Dice;
 use std::ops::{BitAnd, BitOr, BitXor};
 
 /// Bytes where nothing is rare: the values at the ends of what a byte, a half or a word holds come as often as the others.
-fn bytes<const N: usize>(dice: &mut Dice) -> [u8; N] {
+pub fn bytes<const N: usize>(dice: &mut Dice) -> [u8; N] {
     let mut bytes = [0; N];
     let ends = dice.one_in(2);
     for byte in &mut bytes {
@@ -23,12 +23,12 @@ fn bytes<const N: usize>(dice: &mut Dice) -> [u8; N] {
 
 /// # Safety
 /// The processor has the instructions of these registers. That holds for all that follow.
-unsafe fn register<R: Register, const N: usize>(Plain(bytes): Plain<N>) -> R {
+pub unsafe fn register<R: Register, const N: usize>(Plain(bytes): Plain<N>) -> R {
     assert_eq!(N, R::BYTES);
     // SAFETY: asked of the caller; so many bytes.
     unsafe { R::read(bytes.as_ptr()) }
 }
-unsafe fn plain<R: Register, const N: usize>(register: R) -> Plain<N> {
+pub unsafe fn plain<R: Register, const N: usize>(register: R) -> Plain<N> {
     assert_eq!(N, R::BYTES);
     let mut bytes = [0; N];
     // SAFETY: so many bytes.
@@ -79,8 +79,8 @@ unsafe fn try_register<R: Register, const N: usize>(name: &str) {
                 mul_16 mul_top_16 mul_32
                 max_8 max_16 min_16 min_32
                 is_8 is_16 is_32 is_above_8
-                look_up zip_low_8 zip_high_8 zip_low_16 zip_high_16 zip_low_32 zip_high_32 zip_low_64 zip_high_64 first_then_second
-                pack_32 pack_16 pack_unsigned_32 pack_unsigned_16
+                look_up zip_low_8 zip_high_8 zip_low_16 zip_high_16 zip_low_32 zip_high_32 zip_low_64 zip_high_64
+                pack_32 pack_16
                 after_word before_word first_pairs
             }
             // (-32768 is not to come twice)
@@ -97,7 +97,6 @@ unsafe fn try_register<R: Register, const N: usize>(name: &str) {
                 down_32: 1 16 31;
                 down_64: 1 9 63;
                 down_signed_16: 1 15;
-                down_signed_32: 1 16 31;
             }
             numbers! { is_zero; tops_8; zeros_32; pairs; meets b; }
             all! { all_8 all_16 all_32 all_64 }
@@ -112,8 +111,21 @@ unsafe fn try_register<R: Register, const N: usize>(name: &str) {
 
             let low = b & Plain::all_8(0x7F);
             same!(where_some_8, register::<R, N>(a).where_some_8(register(low)), a.where_some_8(low));
-            let weights = Plain::all_16(0x0102);
-            same!(weigh, register::<R, N>(a).weigh(register(weights)), a.weigh(weights));
+            let mask = Plain::<N>(c.0.map(|byte| if byte % 2 == 0 { 0 } else { 0xFF }));
+            for mask in [mask, c] {
+                same!(
+                    or_where,
+                    register::<R, N>(a).or_where(register(mask), register(b)),
+                    a.or_where(mask, b)
+                );
+            }
+            let bit = Plain::<N>(c.0.map(|byte| 1 << (byte % 8)));
+            same!(has_8, register::<R, N>(a).has_8(register(bit)), a.has_8(bit));
+            let places = Plain::<N>(b.0.map(|byte| if byte > 127 { byte } else { byte % 16 }));
+            same!(pick, register::<R, N>(a).pick(register(places)), a.pick(places));
+            let tops = R::tops_of_words([a, b, c, d].map(|plain| register::<R, N>(plain)));
+            let tops = register::<R, N>(plain::<R, N>(tops) & Plain::all_8(0x80));
+            same!(tops_of_words, tops, Plain::tops_of_words([a, b, c, d]) & Plain::all_8(0x80));
 
             // memory
             let (first, second) = (bytes::<16>(&mut dice), bytes::<16>(&mut dice));
@@ -148,18 +160,6 @@ unsafe fn try_register<R: Register, const N: usize>(name: &str) {
             set(&mut right, place, half);
             assert!(four.map(|register| plain::<R, N>(register)) == right, "{name}");
 
-            // a word that has one bit, or none
-            let one = |dice: &mut Dice| Plain::<N>(bytes(dice)).every_word(|word| if word % 9 == 0 { 0 } else { 1 << (word % 32) });
-            let four = [0; 4].map(|_| one(&mut dice));
-            let right = Plain::places(four, &());
-            let found = plain::<R, N>(R::places(four.map(|four| register(four)), &R::own()));
-            for (found, right) in found.0.into_iter().zip(right.0) {
-                assert!(
-                    found == right || found > 128 && right > 128 && found % 2 == 1,
-                    "{name}: {found} for the place {right}"
-                );
-            }
-
             // two parts of an interval of 16 bits at most, from any place on
             let interval = |dice: &mut Dice| Plain::<N>(bytes(dice)).every_word(|word| (word >> 16 | 1) << (word % 15));
             let sums = [0; 4].map(|_| interval(&mut dice));
@@ -193,7 +193,7 @@ unsafe fn try_register<R: Register, const N: usize>(name: &str) {
 }
 
 impl<const N: usize> Plain<N> {
-    fn every_word(self, of: impl Fn(u32) -> u32) -> Self {
+    pub fn every_word(self, of: impl Fn(u32) -> u32) -> Self {
         let mut out = self;
         for word in out.0.as_chunks_mut::<4>().0 {
             *word = of(u32::from_le_bytes(*word)).to_le_bytes();
@@ -237,4 +237,32 @@ fn every_register_does_what_the_plain_ones_do() {
     for_every_kind!(try_registers);
     // SAFETY: they are everywhere.
     unsafe { try_register::<Pair<Plain<16>>, 32>("two plain ones") }
+}
+
+#[test]
+fn the_ones_of_a_word_are_counted_and_found() {
+    fn try_words<K: Kind>(name: &str) {
+        if !K::COUNTS {
+            return;
+        }
+        let mut dice = Dice::new(13);
+        let ends = [0, 1, 1 << 63, u64::MAX, 0xFF, 0xFF << 56, u64::MAX / 255, (u64::MAX / 255) << 7];
+        for i in 0..1_000 {
+            // many ones, or few
+            let mut few = || (0..i % 4).fold(dice.bits(), |word, _| word & dice.bits());
+            let word = ends.get(i).copied().unwrap_or_else(&mut few);
+            // SAFETY: this processor is one of them.
+            unsafe {
+                let ones = K::ones(word);
+                let right = [0, 1, 2, 3, 4, 5, 6, 7].map(|byte| (word << (56 - 8 * byte)).count_ones() as u8);
+                assert_eq!(ones.to_le_bytes(), right, "{name}: {word:X}");
+                let mut left = word;
+                for n in 0..=64 {
+                    assert_eq!(K::nth(word, ones, n), left.isolate_lowest_one(), "{name}: number {n} of {word:X}");
+                    left &= left.wrapping_sub(1);
+                }
+            }
+        }
+    }
+    for_every_kind!(try_words);
 }

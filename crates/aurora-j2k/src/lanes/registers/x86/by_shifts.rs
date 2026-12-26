@@ -5,7 +5,7 @@ use crate::lanes::look::Look;
 use crate::lanes::registers::{Register, inlined};
 use crate::lanes::tables::Table;
 use crate::lanes::unit::{Unit, bytes_of, words_of};
-use crate::lanes::way::{Around, Way, neighbours_of_words, occupied_words};
+use crate::lanes::way::{Around, Way, by_words};
 use std::arch::x86_64::*;
 
 pub struct ByShifts;
@@ -137,11 +137,11 @@ impl<const PEXT: bool> Way<Avx2<PEXT>> for ByShifts {
 
     #[inline(always)]
     fn neighbours<const CLEANUP: bool, const WORD: u32, const HALF: u16>(windows: &Self::Windows, look: &Look<Avx2<PEXT>>) -> X32 {
-        neighbours_of_words::<_, false, WORD, HALF>(windows, look)
+        by_words::neighbours::<_, false, WORD, HALF>(windows, look)
     }
     #[inline(always)]
     fn occupied(windows: &Self::Windows, look: &Look<Avx2<PEXT>>) -> X32 {
-        occupied_words(windows, look)
+        by_words::occupied(windows, look)
     }
 
     #[inline(always)]

@@ -218,7 +218,6 @@ unsafe impl Register for N16 {
         down_32 vshrq_n_u32
         down_64 vshrq_n_u64
         down_signed_16 vshrq_n_s16
-        down_signed_32 vshrq_n_s32
     }
     #[inline(always)]
     fn up_64_by(self, count: u32) -> Self {
@@ -257,7 +256,6 @@ unsafe impl Register for N16 {
         is_above_8 vcgtq_s8
         has_8 vtstq_u8
         where_some_8 where_some
-        weigh weigh
         look_up look_up
         pick vqtbl1q_u8
         zip_low_8 vzip1q_u8
@@ -268,12 +266,9 @@ unsafe impl Register for N16 {
         zip_high_32 vzip2q_u32
         zip_low_64 vzip1q_u64
         zip_high_64 vzip2q_u64
-        first_then_second first_then_second
         first_pairs vzip1q_u64
         pack_32 pack_32
         pack_16 pack_16
-        pack_unsigned_32 pack_unsigned_32
-        pack_unsigned_16 pack_unsigned_16
     }
     #[inline(always)]
     fn or_where(self, mask: Self, other: Self) -> Self {
@@ -304,14 +299,6 @@ unsafe impl Register for N16 {
     type Own = ();
     #[inline(always)]
     unsafe fn own() {}
-    #[inline(always)]
-    fn places(words: [Self; 4], _own: &()) -> Self {
-        // SAFETY: the same.
-        unsafe {
-            // (without a bit there are 32 of them: 255)
-            N16(vsubq_u8(vdupq_n_u8(31), zeros_above(words)))
-        }
-    }
     #[inline(always)]
     fn raise(self, other: Self, _own: &()) -> [Self; 3] {
         // SAFETY: the same.
@@ -349,12 +336,6 @@ unsafe fn where_some(bytes: uint8x16_t, other: uint8x16_t) -> uint8x16_t {
     // SAFETY: asked of the caller.
     unsafe { vandq_u8(bytes, vtstq_u8(other, other)) }
 }
-/// The low byte, then both of them once more.
-#[inline(always)]
-unsafe fn weigh(halves: uint16x8_t, _weights: uint16x8_t) -> uint16x8_t {
-    // SAFETY: asked of the caller.
-    unsafe { vpadalq_u8(vandq_u16(halves, vdupq_n_u16(0xFF)), cast(halves)) }
-}
 #[inline(always)]
 unsafe fn mul_top_16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
     // SAFETY: asked of the caller.
@@ -362,11 +343,6 @@ unsafe fn mul_top_16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
         let (low, high) = (vmull_u16(vget_low_u16(a), vget_low_u16(b)), vmull_high_u16(a, b));
         vuzp2q_u16(cast(low), cast(high))
     }
-}
-#[inline(always)]
-unsafe fn first_then_second(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
-    // SAFETY: asked of the caller.
-    unsafe { vcombine_u8(vget_low_u8(a), vget_high_u8(b)) }
 }
 #[inline(always)]
 unsafe fn pack_32(a: int32x4_t, b: int32x4_t) -> int16x8_t {
@@ -377,22 +353,6 @@ unsafe fn pack_32(a: int32x4_t, b: int32x4_t) -> int16x8_t {
 unsafe fn pack_16(a: int16x8_t, b: int16x8_t) -> int8x16_t {
     // SAFETY: asked of the caller.
     unsafe { vqmovn_high_s16(vqmovn_s16(a), b) }
-}
-#[inline(always)]
-unsafe fn pack_unsigned_32(a: int32x4_t, b: int32x4_t) -> uint16x8_t {
-    // SAFETY: asked of the caller.
-    unsafe { vqmovun_high_s32(vqmovun_s32(a), b) }
-}
-#[inline(always)]
-unsafe fn pack_unsigned_16(a: int16x8_t, b: int16x8_t) -> uint8x16_t {
-    // SAFETY: asked of the caller.
-    unsafe { vqmovun_high_s16(vqmovun_s16(a), b) }
-}
-/// How many zeros each word has above its highest one, a byte each.
-#[inline(always)]
-unsafe fn zeros_above(words: [N16; 4]) -> uint8x16_t {
-    // SAFETY: asked of the caller.
-    unsafe { low_bytes(words.map(|word| vclzq_u32(cast(word.0)))) }
 }
 /// The lowest byte of each word.
 #[inline(always)]

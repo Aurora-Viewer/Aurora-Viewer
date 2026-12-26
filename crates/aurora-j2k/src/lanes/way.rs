@@ -7,13 +7,17 @@
 //!   So this way also has its own answers to what a step looks up: the context of a sample, that of its sign, what a state stands for.
 //!   Those of the two others are here.
 
+#[cfg(any(target_arch = "x86_64", test))]
 mod by_bytes;
+#[cfg(any(target_arch = "x86_64", test))]
+pub mod by_words;
 
 use super::look::Look;
-use super::registers::{Kind, Register, inlined};
+use super::registers::{Kind, Register};
 use super::step::nibbles;
 use super::tables::{self, START, Table};
 use super::unit::Unit;
+#[cfg(any(target_arch = "x86_64", test))]
 pub use by_bytes::ByBytes;
 
 pub trait Way<K: Kind>: 'static {
@@ -102,38 +106,6 @@ pub trait Way<K: Kind>: 'static {
         let more = is_unlikely.is_above_8(look.byte::<255>());
         likely.add_8(more | look.byte::<2>()).add_8(unlikely.without(more))
     }
-}
-
-/// [`Way::neighbours`], from windows that are words. In a significance pass, those that are `FROM_BIT_16` have their first fifteen bits
-/// from there on, and anything below; the others are like those of a clean-up: all their 18 bits from bit 0 on, and anything above.
-#[inline(always)]
-pub fn neighbours_of_words<K: Kind, const FROM_BIT_16: bool, const WORD: u32, const HALF: u16>(
-    windows: &[K::Lanes; 4],
-    look: &Look<K>,
-) -> K::Lanes {
-    const { assert!(WORD == HALF as u32) }
-    // (the bits of the low byte, twice as heavy, fall between those of the high byte)
-    let weights = look.half::<0x0102>();
-    let two = inlined(
-        #[inline(always)]
-        |i: usize| {
-            let halves = if FROM_BIT_16 {
-                windows[i].down_32::<16>().pack_unsigned_32(windows[i + 1].down_32::<16>()) & look.half::<HALF>()
-            } else {
-                let kept = look.word::<WORD>();
-                (windows[i] & kept).pack_unsigned_32(windows[i + 1] & kept)
-            };
-            halves.weigh(weights)
-        },
-    );
-    two(0).pack_unsigned_16(two(2))
-}
-/// [`Way::occupied`], from such windows.
-#[inline(always)]
-pub fn occupied_words<K: Kind>(windows: &[K::Lanes; 4], look: &Look<K>) -> K::Lanes {
-    let all = look.word::<0x3FFFF>();
-    let [a, b, c, d] = *windows;
-    (a & all).pack_32(b & all).pack_unsigned_16((c & all).pack_32(d & all))
 }
 
 /// The sample of each lane, and what is around it.

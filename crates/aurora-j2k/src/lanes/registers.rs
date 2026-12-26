@@ -13,7 +13,8 @@
 //! - `plain`, for the tests: the same operations written out. They say what each of them does, hold the others to it, and show that the
 //!   machine asks for nothing else.
 //!
-//! What another processor needs to have the lanes: a [`Register`], and a [`Kind`] whose way is `ByBytes`.
+//! What another processor needs to have the lanes: a [`Register`], with what windows of words ask for ([`ForWords`]), and a [`Kind`] whose
+//! way is `ByBytes`.
 
 #[cfg(any(target_arch = "aarch64", test))]
 pub mod neon;
@@ -162,7 +163,6 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     fn down_64<const N: i32>(self) -> Self;
     /// The sign comes in at the top.
     fn down_signed_16<const N: i32>(self) -> Self;
-    fn down_signed_32<const N: i32>(self) -> Self;
     /// By 64, nothing is left.
     fn up_64_by(self, count: u32) -> Self;
     fn down_64_by(self, count: u32) -> Self;
@@ -205,8 +205,6 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     }
     /// What it has where `other` is not zero, and zero elsewhere. No byte of `other` has its top bit set.
     fn where_some_8(self, other: Self) -> Self;
-    /// In each half, twice its low byte and its high one. `weights` is 0102, in hexadecimal, all over.
-    fn weigh(self, weights: Self) -> Self;
 
     // Order.
 
@@ -226,14 +224,10 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     fn zip_high_32(self, other: Self) -> Self;
     fn zip_low_64(self, other: Self) -> Self;
     fn zip_high_64(self, other: Self) -> Self;
-    /// The first pair of `self` and the second one of `other`.
-    fn first_then_second(self, other: Self) -> Self;
     /// The numbers of `self`, then those of `other`, in half the room. They are signed, and what does not fit becomes the nearest that
-    /// does: signed as well, or not.
+    /// does.
     fn pack_32(self, other: Self) -> Self;
     fn pack_16(self, other: Self) -> Self;
-    fn pack_unsigned_32(self, other: Self) -> Self;
-    fn pack_unsigned_16(self, other: Self) -> Self;
     /// A byte for each word, in the order of [`Register::pack_16`], that has its top bit; the others may be anything.
     #[inline(always)]
     fn tops_of_words([a, b, c, d]: [Self; 4]) -> Self {
@@ -252,9 +246,6 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     /// # Safety
     /// The processor has the instructions.
     unsafe fn own() -> Self::Own;
-    /// Where the only bit of each word is, a byte each, in the order of [`Register::pack_16`]. For a word without any: an odd byte whose
-    /// top bit is set.
-    fn places(words: [Self; 4], own: &Self::Own) -> Self;
     /// Both moved up by as many places as it takes for their sum to reach bit 30: it has at most 16 bits from its highest one on, is not
     /// zero, and has nothing above that bit. The third one is for [`Register::raised_by`].
     fn raise(self, other: Self, own: &Self::Own) -> [Self; 3];
@@ -263,6 +254,23 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     /// In the first side: the second word of each pair, right above the bits of its first word. Those are so many, 32 at most, with nothing
     /// above them; and if there is none, the second word is zero.
     fn closed_up(self, first: [u32; 2]) -> [u64; 2];
+}
+
+/// What the lanes ask for as well where the windows of their samples are words (`way::by_words`): everywhere but on ARM processors.
+#[cfg(any(target_arch = "x86_64", test))]
+pub trait ForWords: Register {
+    /// The sign comes in at the top.
+    fn down_signed_32<const N: i32>(self) -> Self;
+    /// In each half, twice its low byte and its high one. `weights` is 0102, in hexadecimal, all over.
+    fn weigh(self, weights: Self) -> Self;
+    /// The first pair of `self` and the second one of `other`.
+    fn first_then_second(self, other: Self) -> Self;
+    /// Like [`Register::pack_32`] and [`Register::pack_16`]: signed numbers, and the nearest one that has no sign.
+    fn pack_unsigned_32(self, other: Self) -> Self;
+    fn pack_unsigned_16(self, other: Self) -> Self;
+    /// Where the only bit of each word is, a byte each, in the order of [`Register::pack_16`]. For a word without any: an odd byte whose
+    /// top bit is set.
+    fn places(words: [Self; 4], own: &Self::Own) -> Self;
 }
 
 /// A closure as it is. Those that use registers need `#[inline(always)]`, which may stand before an argument, but not behind the sign of a

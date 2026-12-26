@@ -102,7 +102,6 @@ instructions! {
     vmaxvq_u32(a: uint32x4_t) -> u32 { a.0.into_iter().fold(u32::MIN, u32::max) }
     vmaxvq_s32(a: int32x4_t) -> i32 { a.0.into_iter().fold(i32::MIN, i32::max) }
     vminvq_u8(a: uint8x16_t) -> u8 { a.0.into_iter().fold(u8::MAX, u8::min) }
-    vmaxvq_u8(a: uint8x16_t) -> u8 { a.0.into_iter().fold(u8::MIN, u8::max) }
     vaddvq_u16(a: uint16x8_t) -> u16 { a.0.into_iter().fold(0, u16::wrapping_add) }
     vaddvq_u32(a: uint32x4_t) -> u32 { a.0.into_iter().fold(0, u32::wrapping_add) }
     vaddlvq_u8(a: uint8x16_t) -> u16 { a.0.into_iter().map(u16::from).sum() }
@@ -129,7 +128,6 @@ instructions! {
     vshrq_n_s8<N of 1 8: 1 7 8>(a: int8x16_t) -> int8x16_t { each(|i| a[i] >> N.min(7)) }
     vshrq_n_s16<N of 1 16: 1 8 15 16>(a: int16x8_t) -> int16x8_t { each(|i| a[i] >> N.min(15)) }
     vshrq_n_s32<N of 1 32: 1 16 31 32>(a: int32x4_t) -> int32x4_t { each(|i| a[i] >> N.min(31)) }
-    vshrq_n_u8<N of 1 8: 1 2 7 8>(a: uint8x16_t) -> uint8x16_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
     vshrq_n_u16<N of 1 16: 1 8 15 16>(a: uint16x8_t) -> uint16x8_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
     vshrq_n_u32<N of 1 32: 1 16 31 32>(a: uint32x4_t) -> uint32x4_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
     vshrq_n_u64<N of 1 64: 1 32 63 64>(a: uint64x2_t) -> uint64x2_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
@@ -174,16 +172,12 @@ instructions! {
     vpaddq_s32(a: int32x4_t, b: int32x4_t) -> int32x4_t {
         each(|i| [a, b][i / 2][2 * (i % 2)].wrapping_add([a, b][i / 2][2 * (i % 2) + 1]))
     }
-    vpadalq_u8(a: uint16x8_t, b: uint8x16_t) -> uint16x8_t {
-        each(|i| a[i].wrapping_add(u16::from(b[2 * i]) + u16::from(b[2 * i + 1])))
-    }
     vabsq_s16(a: int16x8_t) -> int16x8_t { each(|i| a[i].wrapping_abs()) }
     vabsq_s32(a: int32x4_t) -> int32x4_t { each(|i| a[i].wrapping_abs()) }
     vnegq_s8(a: int8x16_t) -> int8x16_t { each(|i| a[i].wrapping_neg()) }
     vnegq_s32(a: int32x4_t) -> int32x4_t { each(|i| a[i].wrapping_neg()) }
 
     // products: the low part, both, or the top one of twice the product, to the nearest
-    vmlsq_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t { each(|i| a[i].wrapping_sub(b[i].wrapping_mul(c[i]))) }
     vmulq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t { each(|i| a[i].wrapping_mul(b[i])) }
     vmulq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t { each(|i| a[i].wrapping_mul(b[i])) }
     vmulq_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t { each(|i| a[i].wrapping_mul(b[i])) }
@@ -225,10 +219,8 @@ instructions! {
     vqtbl3q_u8(a: uint8x16x3_t, b: uint8x16_t) -> uint8x16_t { each(|i| looked_up([a.0, a.1, a.2], b[i])) }
     vqtbl4q_u8(a: uint8x16x4_t, b: uint8x16_t) -> uint8x16_t { each(|i| looked_up([a.0, a.1, a.2, a.3], b[i])) }
     vget_low_u8(a: uint8x16_t) -> uint8x8_t { each(|i| a[i]) }
-    vget_high_u8(a: uint8x16_t) -> uint8x8_t { each(|i| a[8 + i]) }
     vget_low_u16(a: uint16x8_t) -> uint16x4_t { each(|i| a[i]) }
     vget_low_s16(a: int16x8_t) -> int16x4_t { each(|i| a[i]) }
-    vcombine_u8(a: uint8x8_t, b: uint8x8_t) -> uint8x16_t { each(|i| [a, b][i / 8][i % 8]) }
     vextq_u8<N of 0 15: 0 1 4 8 12 15>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
         each(|i| { let from = N as usize + i; [a, b][from / 16][from % 16] })
     }
@@ -262,16 +254,12 @@ instructions! {
     vmovl_high_s16(a: int16x8_t) -> int32x4_t { each(|i| a[4 + i].into()) }
     vqmovn_s32(a: int32x4_t) -> int16x4_t { each(|i| a[i].clamp(i16::MIN.into(), i16::MAX.into()) as i16) }
     vqmovn_s16(a: int16x8_t) -> int8x8_t { each(|i| a[i].clamp(i8::MIN.into(), i8::MAX.into()) as i8) }
-    vqmovun_s32(a: int32x4_t) -> uint16x4_t { each(|i| a[i].clamp(0, u16::MAX.into()) as u16) }
     vqmovun_s16(a: int16x8_t) -> uint8x8_t { each(|i| a[i].clamp(0, u8::MAX.into()) as u8) }
     vqmovn_high_s32(a: int16x4_t, b: int32x4_t) -> int16x8_t {
         each(|i| if i < 4 { a[i] } else { b[i - 4].clamp(i16::MIN.into(), i16::MAX.into()) as i16 })
     }
     vqmovn_high_s16(a: int8x8_t, b: int16x8_t) -> int8x16_t {
         each(|i| if i < 8 { a[i] } else { b[i - 8].clamp(i8::MIN.into(), i8::MAX.into()) as i8 })
-    }
-    vqmovun_high_s32(a: uint16x4_t, b: int32x4_t) -> uint16x8_t {
-        each(|i| if i < 4 { a[i] } else { b[i - 4].clamp(0, u16::MAX.into()) as u16 })
     }
     vqmovun_high_s16(a: uint8x8_t, b: int16x8_t) -> uint8x16_t {
         each(|i| if i < 8 { a[i] } else { b[i - 8].clamp(0, u8::MAX.into()) as u8 })

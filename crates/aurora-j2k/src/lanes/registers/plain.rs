@@ -1,7 +1,7 @@
 //! The operations of the registers written out, for the tests: they say what each of them does, and the other registers are held to it. The
 //! whole machine runs on them as well, on any x86-64 processor.
 
-use super::{Kind, Register};
+use super::{ForWords, Kind, Register};
 use crate::lanes::way::ByBytes;
 use std::ops::{BitAnd, BitOr, BitXor};
 
@@ -199,7 +199,6 @@ unsafe impl<const N: usize> Register for Plain<N> {
         down_32 4 |a, n| a >> n;
         down_64 8 |a, n| a >> n;
         down_signed_16 2 |a, n| (signed::<2>(a) >> n) as u64;
-        down_signed_32 4 |a, n| (signed::<4>(a) >> n) as u64;
     }
     fn up_64_by(self, count: u32) -> Self {
         self.every::<8>(|a| a.checked_shl(count).unwrap_or(0))
@@ -232,7 +231,6 @@ unsafe impl<const N: usize> Register for Plain<N> {
         is_32 4 |a, b| mask(a == b);
         is_above_8 1 |a, b| mask(signed::<1>(a) > signed::<1>(b));
         where_some_8 1 |a, b| if b == 0 { 0 } else { a };
-        weigh 2 |a, _weights| 2 * (a & 0xFF) + (a >> 8);
     }
 
     fn look_up(self, places: Self) -> Self {
@@ -271,20 +269,11 @@ unsafe impl<const N: usize> Register for Plain<N> {
     fn zip_high_64(self, other: Self) -> Self {
         self.order::<8>(other, |i| [1, 3][i])
     }
-    fn first_then_second(self, other: Self) -> Self {
-        self.order::<8>(other, |i| [0, 3][i])
-    }
     fn pack_32(self, other: Self) -> Self {
         self.pack::<4>(other, SIGNED_16)
     }
     fn pack_16(self, other: Self) -> Self {
         self.pack::<2>(other, SIGNED_8)
-    }
-    fn pack_unsigned_32(self, other: Self) -> Self {
-        self.pack::<4>(other, (0, 0xFFFF))
-    }
-    fn pack_unsigned_16(self, other: Self) -> Self {
-        self.pack::<2>(other, (0, 0xFF))
     }
     fn after_word(self, before: Self) -> Self {
         let mut out = self.0;
@@ -310,11 +299,6 @@ unsafe impl<const N: usize> Register for Plain<N> {
 
     type Own = ();
     unsafe fn own() {}
-    fn places(words: [Self; 4], _own: &()) -> Self {
-        let place = |word: Self| word.every::<4>(|bit| if bit == 0 { 0x81 } else { bit.trailing_zeros().into() });
-        let [a, b, c, d] = words.map(place);
-        a.pack_32(b).pack_unsigned_16(c.pack_32(d))
-    }
     fn raise(self, other: Self, _own: &()) -> [Self; 3] {
         let count = self.add_32(other).every::<4>(|sum| {
             assert!(sum != 0 && sum < 1 << 31, "{sum:x} is not to be raised");
@@ -338,5 +322,24 @@ unsafe impl<const N: usize> Register for Plain<N> {
             );
             low | high << first[i]
         })
+    }
+}
+
+impl<const N: usize> ForWords for Plain<N> {
+    shifts! { down_signed_32 4 |a, n| (signed::<4>(a) >> n) as u64; }
+    each! { weigh 2 |a, _weights| 2 * (a & 0xFF) + (a >> 8); }
+    fn first_then_second(self, other: Self) -> Self {
+        self.order::<8>(other, |i| [0, 3][i])
+    }
+    fn pack_unsigned_32(self, other: Self) -> Self {
+        self.pack::<4>(other, (0, 0xFFFF))
+    }
+    fn pack_unsigned_16(self, other: Self) -> Self {
+        self.pack::<2>(other, (0, 0xFF))
+    }
+    fn places(words: [Self; 4], _own: &()) -> Self {
+        let place = |word: Self| word.every::<4>(|bit| if bit == 0 { 0x81 } else { bit.trailing_zeros().into() });
+        let [a, b, c, d] = words.map(place);
+        a.pack_32(b).pack_unsigned_16(c.pack_32(d))
     }
 }
