@@ -364,6 +364,27 @@ pub fn asset_export_allowed(item: &InvItem, agent: Uuid, grid: ExportGrid) -> bo
     }
 }
 
+/// Whether an inventory item lets its PBR material be written to an exported
+/// file. No reference viewer exports an object's materials: the asset rule
+/// above, and what their nearest feature asks, copying an object's material
+/// to give it to another, which takes an item with copy, modify and transfer
+/// rights (LLMaterialEditor::canClipboardObjectsMaterial,
+/// can_use_objects_material, indra/newview/llmaterialeditor.cpp). A material
+/// of ours that came back restricted, or was made from a no-transfer texture,
+/// is not written.
+pub fn material_export_allowed(item: &InvItem, agent: Uuid, grid: ExportGrid) -> bool {
+    asset_export_allowed(item, agent, grid) && agent_mask(item, agent) & (COPY | MODIFY | TRANSFER) == COPY | MODIFY | TRANSFER
+}
+
+/// Whether an inventory item lets its texture be written as a map of a PBR
+/// material: the material editor takes only textures with copy and transfer
+/// rights for its maps (LLMaterialEditor::postBuild,
+/// setFilterPermissionMasks, indra/newview/llmaterialeditor.cpp). Beside the
+/// rule of the texture itself ([`asset_export_allowed`], or its uploader).
+pub fn material_map_export_allowed(item: &InvItem, agent: Uuid) -> bool {
+    agent_mask(item, agent) & (COPY | TRANSFER) == COPY | TRANSFER
+}
+
 /// Whether the agent may write one wearable's slider values to an appearance
 /// XML file (the Export XML button of the shape, physics and layer editors,
 /// and nothing else). The Second Life viewer's editors have no such button,

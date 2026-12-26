@@ -16561,6 +16561,8 @@ object-export-gltf-png = A glTF file holds its textures inside, as PNG.
 object-export-object-info = Object information
 object-export-prims = Exportable prims: { $count } / { $total }
 object-export-textures = Exportable textures: { $count } / { $total }
+object-export-materials = Exportable PBR materials: { $count }/{ $total }
+object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its color when the texture is not saved.
 object-export-waiting = Reading the objects’ properties and shapes…
 object-export-nothing = None of these prims can be saved: only the prims you own and created yourself can (a mesh or a sculpt map uploaded by you too).
 object-export-options = Options
@@ -16584,6 +16586,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
     [one] { $count } texture could not be saved.
    *[other] { $count } textures could not be saved.
+    }
+object-export-materials-missing = { $count ->
+    [one] { $count } PBR material could not be read.
+   *[other] { $count } PBR materials could not be read.
     }
 particle-editor-title = Particle editor
 particle-editor-menu-tip = Select an object you own to tune its particles.
