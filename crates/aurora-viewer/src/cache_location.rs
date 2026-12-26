@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(own_roots_from(None, "", marker.to_str()), [last.join(ROOT_NAME)]);
         // the same folder once
         let same = used.join(ROOT_NAME);
-        assert_eq!(own_roots_from(Some(&same), "used", same.to_str()), [same.clone()]);
+        assert_eq!(own_roots_from(Some(&same), "used", same.to_str()), std::slice::from_ref(&same));
         // the default folder has its own row, and no other folder is ours
         assert!(own_roots_from(None, " ", Some("some/default/cache")).is_empty());
         assert!(own_roots_from(None, "", Some("")).is_empty());

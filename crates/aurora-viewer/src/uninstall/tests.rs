@@ -643,8 +643,14 @@ fn a_chosen_chat_folder_is_never_offered_for_deletion_nor_hides_another_row() {
         assert!(remaining.iter().all(|r| r.path != *users), "{} is not Aurora's", users.display());
     }
     let row = |path: &Path| kept.iter().find(|k| k.path == path).expect("a folder of the user's");
-    assert_eq!((row(&root).kinds.as_slice(), row(&root).shared), ([Kind::Transcripts].as_slice(), true));
-    assert_eq!((row(&photos).kinds.as_slice(), row(&photos).shared), ([Kind::Photos].as_slice(), false));
+    assert_eq!(
+        (row(&root).kinds.as_slice(), row(&root).shared),
+        ([Kind::Transcripts].as_slice(), true)
+    );
+    assert_eq!(
+        (row(&photos).kinds.as_slice(), row(&photos).shared),
+        ([Kind::Photos].as_slice(), false)
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -690,7 +696,7 @@ fn a_folder_of_the_users_says_what_is_auroras_and_who_else_uses_it() {
             ([Kind::Photos].as_slice(), &settings.join("photos/Aurora Viewer"), false, true),
         ]
     );
-    assert_eq!(kept[0].own, [own.clone()]);
+    assert_eq!(kept[0].own, std::slice::from_ref(&own));
     assert!(kept[1].own.is_empty());
     let notes = |kept: &Kept| kept_notes(kept, |path| path.display().to_string());
     assert_eq!(notes(&kept[0]).len(), 1);

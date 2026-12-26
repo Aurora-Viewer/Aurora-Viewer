@@ -420,7 +420,11 @@ pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, V
 /// `remaining`. Two spellings of a folder, or a link to it, are that folder.
 pub fn kept(folders: Vec<(Kind, PathBuf, bool)>, remaining: &[Remaining]) -> Vec<Kept> {
     // (a drive that cannot resolve a path still says that it exists)
-    let resolved = |path: &Path| std::fs::canonicalize(path).ok().or_else(|| path.exists().then(|| path.to_path_buf()));
+    let resolved = |path: &Path| {
+        std::fs::canonicalize(path)
+            .ok()
+            .or_else(|| path.exists().then(|| path.to_path_buf()))
+    };
     let listed: Vec<PathBuf> = remaining.iter().filter_map(|place| resolved(&place.path)).collect();
     let mut out: Vec<(PathBuf, Kept)> = Vec::new();
     for (kind, path, shared) in folders {
