@@ -357,7 +357,6 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::joystick::{Controller, GamepadButton, GamepadStyle, Motion, Snapshot};
-    use std::time::Instant;
 
     fn gamepad_settings() -> Settings {
         Settings {
@@ -479,7 +478,7 @@ mod tests {
         let settings = gamepad_settings();
         let mut snapshot = Snapshot {
             devices: vec![device()],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         let mut controller = Controller::default();
@@ -567,7 +566,7 @@ mod tests {
                 let settings = defaults.clone();
                 let mut snap = Snapshot {
                     devices: vec![d.clone()],
-                    updated: Some(Instant::now()),
+                    updated: super::super::test_stamp(),
                     ..Default::default()
                 };
                 let mut controller = Controller::default();
@@ -590,7 +589,7 @@ mod tests {
         for (flycam, down_button, up_button) in [(false, 8, 4), (true, 8, 4)] {
             let mut snap = Snapshot {
                 devices: vec![d.clone()],
-                updated: Some(Instant::now()),
+                updated: super::super::test_stamp(),
                 ..Default::default()
             };
             let mut controller = Controller::default();
@@ -619,7 +618,7 @@ mod tests {
         s.first_person.zoom_in_button = super::super::AUTO_RIGHT_TRIGGER;
         let mut snap = Snapshot {
             devices: vec![device()],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         let mut controller = Controller::default();
@@ -672,7 +671,7 @@ mod tests {
         let s = gamepad_settings();
         let mut snap = Snapshot {
             devices: vec![device()],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         let mut c = Controller::default();
@@ -701,7 +700,7 @@ mod tests {
     fn sample(settings: &Settings, flycam: bool, axis: usize, value: f32) -> Motion {
         let mut snapshot = Snapshot {
             devices: vec![device()],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         let mut controller = Controller::default();
@@ -746,7 +745,7 @@ mod tests {
         let mut gamepad = Settings::gamepad_defaults();
         let mut snapshot = Snapshot {
             devices: vec![device(), Device::new("raw".into(), "Raw joystick".into(), 8)],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         assert!(!gamepad.enabled);
@@ -810,7 +809,7 @@ mod tests {
         let settings = gamepad_settings();
         let mut snapshot = Snapshot {
             devices: vec![device()],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         let mut controller = Controller::default();
@@ -858,7 +857,7 @@ mod tests {
         assert_eq!(super::super::gamepad_dpad_binding(&device, 0), Some(47));
         let mut snapshot = Snapshot {
             devices: vec![device],
-            updated: Some(Instant::now()),
+            updated: super::super::test_stamp(),
             ..Default::default()
         };
         let mut controller = Controller::default();

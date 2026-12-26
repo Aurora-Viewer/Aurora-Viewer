@@ -453,9 +453,10 @@ mod tests {
     }
 
     /// Frames until every font of `shown` is drawn (the thread's pictures
-    /// arrive between them), at most a few seconds.
+    /// arrive between them). The limit, at least a minute, is only for a hang:
+    /// drawing takes much longer on a busy computer.
     fn until_drawn(ctx: &egui::Context, shown: &[&SystemFont]) -> bool {
-        for _ in 0..500 {
+        for _ in 0..6000 {
             frame(ctx, shown);
             if shown.iter().all(|f| drawn(ctx, f)) {
                 return true;

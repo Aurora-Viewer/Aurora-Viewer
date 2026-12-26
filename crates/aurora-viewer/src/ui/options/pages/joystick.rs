@@ -1210,7 +1210,7 @@ mod tests {
         let state = OptionsUi {
             joystick: crate::joystick::Snapshot {
                 devices: vec![crate::joystick::Device::new("test".into(), "Test controller".into(), 8)],
-                updated: Some(Instant::now()),
+                updated: crate::joystick::test_stamp(),
                 ..Default::default()
             },
             ..Default::default()
@@ -1224,7 +1224,7 @@ mod tests {
         state: &mut OptionsUi,
         events: Vec<egui::Event>,
     ) -> (Vec<Text>, bool) {
-        state.joystick.updated = Some(Instant::now());
+        state.joystick.updated = crate::joystick::test_stamp();
         let defaults = crate::settings::Settings::default();
         let mut result = OptionsResult::default();
         let mut changed = false;
@@ -1262,7 +1262,7 @@ mod tests {
         state: &mut OptionsUi,
         events: Vec<egui::Event>,
     ) -> (Vec<Text>, bool) {
-        state.joystick.updated = Some(Instant::now());
+        state.joystick.updated = crate::joystick::test_stamp();
         let defaults = crate::settings::Settings::default();
         let mut result = OptionsResult::default();
         let mut changed = false;
@@ -1479,7 +1479,7 @@ mod tests {
         events: Vec<egui::Event>,
         channel: usize,
     ) -> (Vec<Text>, bool) {
-        state.joystick.updated = Some(Instant::now());
+        state.joystick.updated = crate::joystick::test_stamp();
         let mut changed = false;
         let texts = frames.run(events, |ui| {
             ui.set_width(700.0);

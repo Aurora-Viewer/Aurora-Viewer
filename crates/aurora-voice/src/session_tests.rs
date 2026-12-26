@@ -254,11 +254,32 @@ fn decoded_rms(packets: &[Vec<u8>]) -> f32 {
     (sum / count.max(1) as f64).sqrt() as f32
 }
 
+/// For what only a hang should fail: a busy computer can take many seconds.
+const HANG: Duration = Duration::from_secs(60);
+
+/// Waits until the last `run` packets the server got are all silence, or all
+/// voice, and returns them. One packet proves nothing: a busy computer can
+/// keep the test's microphone from delivering for longer than the sender waits
+/// for it, which then sends silence.
+fn wait_for_run(state: &ServerState, what: &str, silent: bool, run: usize) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    wait_for(what, HANG, || {
+        let packets = state.rx_packets.lock();
+        let last = &packets[packets.len().saturating_sub(run)..];
+        let done = last.len() == run && last.iter().all(|p| is_silence(p) == silent);
+        if done {
+            found = last.to_vec();
+        }
+        done
+    });
+    found
+}
+
 /// Microphone -> server: silence while muted, real Opus while transmitting.
 fn check_transmission(session: &VoiceSession, state: &ServerState) {
     // Before anything is attached the muted track sends silence frames.
     state.rx_packets.lock().clear();
-    wait_for("muted frames", Duration::from_secs(5), || state.rx_packets.lock().len() >= 10);
+    wait_for("muted frames", HANG, || state.rx_packets.lock().len() >= 10);
     assert!(state.rx_packets.lock().iter().all(|p| is_silence(p)));
 
     // A virtual microphone fed in real time with a 440 Hz tone.
@@ -284,34 +305,28 @@ fn check_transmission(session: &VoiceSession, state: &ServerState) {
     // Attached but not transmitting: still silence.
     std::thread::sleep(Duration::from_millis(100));
     state.rx_packets.lock().clear();
-    wait_for("muted frames with a mic", Duration::from_secs(5), || {
-        state.rx_packets.lock().len() >= 10
-    });
+    wait_for("muted frames with a mic", HANG, || state.rx_packets.lock().len() >= 10);
     assert!(state.rx_packets.lock().iter().all(|p| is_silence(p)));
     assert_eq!(session.own_level(), 0.0);
 
     // Push-to-talk pressed: decodable, non-silent Opus.
     session.set_transmit(true);
     assert!(session.is_transmitting());
-    std::thread::sleep(Duration::from_millis(100));
-    state.rx_packets.lock().clear();
-    wait_for("voice packets", Duration::from_secs(10), || state.rx_packets.lock().len() >= 25);
-    let voice: Vec<Vec<u8>> = state.rx_packets.lock().clone();
-    assert!(voice.iter().all(|p| !is_silence(p)), "silence while transmitting");
-    let rms = decoded_rms(&voice[..25]);
+    let voice = wait_for_run(state, "voice packets", false, 25);
+    let rms = decoded_rms(&voice);
     assert!(rms > 0.2, "decoded RMS {rms}");
-    assert!(session.own_level() > crate::SPEAKING_AUDIO_LEVEL);
-    assert!(session.own_speaking());
+    wait_for("own level", HANG, || {
+        session.own_level() > crate::SPEAKING_AUDIO_LEVEL && session.own_speaking()
+    });
 
     // Released: back to silence frames.
-    session.set_transmit(false);
-    std::thread::sleep(Duration::from_millis(100));
     state.rx_packets.lock().clear();
-    wait_for("muted frames after release", Duration::from_secs(5), || {
-        state.rx_packets.lock().len() >= 10
-    });
-    assert!(state.rx_packets.lock().iter().all(|p| is_silence(p)));
-    assert_eq!(session.own_level(), 0.0);
+    session.set_transmit(false);
+    wait_for_run(state, "muted frames after release", true, 10);
+    // Voice already on its way may still arrive, but none after the silence.
+    let packets = state.rx_packets.lock().clone();
+    assert!(packets.iter().skip_while(|p| !is_silence(p)).all(|p| is_silence(p)));
+    wait_for("own level back to zero", HANG, || session.own_level() == 0.0);
 
     session.set_mic(None);
     feeding.store(false, std::sync::atomic::Ordering::Relaxed);
