@@ -435,6 +435,11 @@ impl Updater {
     /// it waits for the end of the check.)
     fn require(&mut self, release: Release, generation: u64, settings: &mut Settings) {
         let current = generation == self.generation || self.replaced == Some(generation);
+        // what the check under way finds stands: the one it replaced, told
+        // later, cannot put its own release back
+        if generation == self.generation {
+            self.replaced = None;
+        }
         if current && !self.quiet_check && matches!(self.state, State::Checking | State::Rollback) {
             self.release = Some(release);
             self.follow_grace(settings);
@@ -1369,6 +1374,37 @@ mod tests {
                 updater.poll(&mut settings, &mut info, rt.handle());
                 assert!(updater.required() && updater.blocks_login());
             }
+        }
+    }
+
+    /// The replaced check and the one under way both find a required update:
+    /// the newer check's release stands, whichever is told last.
+    #[test]
+    fn the_new_channels_required_update_stands_over_the_replaced_checks() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for newest_first in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), false);
+            let left = updater.generation;
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            let mut info = LoginInfo::preview_release("0.2.0");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            let mut told = [("v0.3.0", left), ("v0.4.0", updater.generation)];
+            if newest_first {
+                told.reverse();
+            }
+            for (tag, generation) in told {
+                let release = release(tag, true);
+                updater.tx.send(Event::Required { release, generation }).expect("event");
+            }
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert_eq!(updater.release.as_ref().map(|r| r.tag.as_str()), Some("v0.4.0"), "{newest_first}");
+            assert!(updater.required());
         }
     }
 
