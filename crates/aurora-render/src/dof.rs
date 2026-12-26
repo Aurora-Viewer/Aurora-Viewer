@@ -402,6 +402,8 @@ mod tests {
         /// The largest blur, in the view's pixels.
         largest: f32,
         planes: &'a [Plane],
+        /// A cut-out photo: nothing is drawn where it is dark.
+        cutout: bool,
     }
 
     /// A plane, dark on its left half and light on its right one, out of
@@ -426,6 +428,7 @@ mod tests {
                     light: true,
                 },
             ],
+            cutout: false,
         };
         drawn(device, queue, &scene)
     }
@@ -433,6 +436,11 @@ mod tests {
     /// The scene through the depth of field, reduced to the view's size: the
     /// light along its middle row.
     fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Vec<f32> {
+        drawn_with_alpha(device, queue, scene).into_iter().map(|[light, _]| light).collect()
+    }
+
+    /// The same, with the image's alpha (what shows through a cut-out photo).
+    fn drawn_with_alpha(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Vec<[f32; 2]> {
         let scale = scene.scale;
         let side = scene.side * scale;
         let (near, focus) = (0.1, 8.0);
@@ -443,8 +451,15 @@ mod tests {
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
         let (input, input_view) = view("test scene", HDR, read | wgpu::TextureUsages::COPY_DST);
         // (half floats: 0 and 1)
+        let (one, through) = (0x3C00, if scene.cutout { 0x3C00 } else { 0 });
         let pixels: Vec<[u16; 4]> = (0..side * side)
-            .map(|i| if plane_at(i % side).light { [0x3C00; 4] } else { [0; 4] })
+            .map(|i| {
+                if plane_at(i % side).light {
+                    [one, one, one, one - through]
+                } else {
+                    [0, 0, 0, through]
+                }
+            })
             .collect();
         queue.write_texture(
             input.as_image_copy(),
@@ -511,7 +526,8 @@ fn plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
             pass.set_pipeline(&plane);
             let mut from = 0;
             for p in scene.planes {
-                let depth = near / focus * (1.0 + p.circle / infinity);
+                let empty = scene.cutout && !p.light;
+                let depth = if empty { 0.0 } else { near / focus * (1.0 + p.circle / infinity) };
                 pass.set_viewport(from as f32, 0.0, (p.to - from) as f32, side as f32, depth, depth);
                 pass.draw(0..3, 0..1);
                 from = p.to;
@@ -579,23 +595,23 @@ fn plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
                 buffer: &post,
                 glow: &input_view,
             },
-            false,
+            scene.cutout,
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(
                 r#"
 @group(0) @binding(0) var image: texture_2d<f32>;
-@group(0) @binding(1) var<storage, read_write> row: array<f32>;
+@group(0) @binding(1) var<storage, read_write> row: array<vec2<f32>>;
 @compute @workgroup_size(1)
 fn read(@builtin(global_invocation_id) id: vec3<u32>) {
     let side = arrayLength(&row);
     let scale = textureDimensions(image).x / side;
-    var sum = 0.0;
+    var sum = vec2<f32>(0.0);
     // (the middle eight rows: the gather's grain evened out)
     for (var y = 0u; y < scale * 8u; y++) {
         for (var x = 0u; x < scale; x++) {
-            sum += textureLoad(image, vec2<u32>(id.x, side / 2u - 4u) * scale + vec2<u32>(x, y), 0).r;
+            sum += textureLoad(image, vec2<u32>(id.x, side / 2u - 4u) * scale + vec2<u32>(x, y), 0).ra;
         }
     }
     row[id.x] = sum / f32(scale * scale * 8u);
@@ -613,7 +629,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         });
         let row = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: u64::from(scene.side) * 4,
+            size: u64::from(scene.side) * 8,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -709,6 +725,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                     light: false,
                 },
             ],
+            cutout: false,
         };
         let row = drawn(device, queue, &scene);
         let (mut short, mut long) = ((0.0, 0), (0.0, 0));
@@ -807,6 +824,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
                     scale: 1,
                     largest: 60.0,
                     planes: &planes,
+                    cutout: false,
                 };
                 drawn(&device, &queue, &scene)
             };
@@ -823,6 +841,197 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         assert!(wrong.is_empty(), "{} columns\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Where the light of a blurred foreground is wrong by more than `most`:
+    /// the worst of the columns from `from` to `to`, against `expected`.
+    fn worst(row: &[f32], from: u32, to: u32, most: f32, expected: impl Fn(u32) -> f32) -> Option<String> {
+        let off = |x: u32| row[x as usize] - expected(x);
+        let x = (from..to).max_by(|&a, &b| off(a).abs().total_cmp(&off(b).abs()))?;
+        (off(x).abs() > most).then(|| format!("{:.3} at column {x} instead of {:.3}", row[x as usize], expected(x)))
+    }
+
+    /// The light a foreground up to `silhouette` has left at the column `x`,
+    /// on either side of it: half of it at the silhouette itself.
+    fn across_the_silhouette(x: u32, silhouette: u32, circle: f32) -> f32 {
+        let past = (x as f32 + 0.5 - silhouette as f32) / circle;
+        if past < 0.0 {
+            1.0 - past_the_silhouette(-past)
+        } else {
+            past_the_silhouette(past)
+        }
+    }
+
+    /// A blurred foreground fades evenly across its silhouette, whatever is
+    /// behind it. It was full up to it and half gone right after: a line
+    /// followed its outline, and another crossed what was behind it where that
+    /// came in front of the focus, full too from there on.
+    #[test]
+    fn a_blurred_foreground_fades_across_its_silhouette() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for circle in [16.0, 40.0, 64.0] {
+            for behind in [-circle, -6.0, 0.0, 1.5, 3.0, 6.0] {
+                for silhouette in [224, 235] {
+                    let planes = [
+                        Plane {
+                            to: silhouette,
+                            circle,
+                            light: true,
+                        },
+                        Plane {
+                            to: 448,
+                            circle: behind,
+                            light: false,
+                        },
+                    ];
+                    let scene = Scene {
+                        side: 448,
+                        scale: 1,
+                        largest: 64.0,
+                        planes: &planes,
+                        cutout: false,
+                    };
+                    let row = drawn(&device, &queue, &scene);
+                    let expected = |x| across_the_silhouette(x, silhouette, circle);
+                    wrong.extend(
+                        worst(&row, 100, 348, 0.1, expected)
+                            .map(|w| format!("circle {circle} before {behind}, silhouette at {silhouette}: {w}")),
+                    );
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A blurred foreground narrower than its blur (a head, an arm) has no
+    /// pixel its light covers whole: its own sharp image showed in the middle
+    /// of its halo.
+    #[test]
+    fn a_blurred_foreground_narrower_than_its_blur_shows_nothing_sharp() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for width in [8, 24, 48] {
+            for behind in [-40.0, 0.0, 3.0] {
+                let (from, to) = (224 - width / 2, 224 + width / 2);
+                let plane = |to, circle, light| Plane { to, circle, light };
+                let planes = [plane(from, behind, false), plane(to, 48.0, true), plane(448, behind, false)];
+                let scene = Scene {
+                    side: 448,
+                    scale: 1,
+                    largest: 64.0,
+                    planes: &planes,
+                    cutout: false,
+                };
+                let row = drawn(&device, &queue, &scene);
+                let expected = |x| across_the_silhouette(x, to, 48.0) - across_the_silhouette(x, from, 48.0);
+                wrong.extend(worst(&row, 100, 348, 0.1, expected).map(|w| format!("{width} wide before {behind}: {w}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A narrow gap between two blurred surfaces (an arm along a body) is
+    /// blurred away: beside it as in it, the light is what it leaves. Beside
+    /// it, what is seen in it counted more than the surface past it: a crease.
+    #[test]
+    fn a_narrow_gap_in_a_blurred_foreground_leaves_no_crease() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for right in [48.0, 40.0, 30.0, 24.0] {
+            // (the floor seen in it: sharp, or in front of the focus too)
+            for behind in [0.0, 6.0, 12.0, 18.0, 24.0] {
+                let plane = |to, circle, light| Plane { to, circle, light };
+                let planes = [plane(221, 48.0, true), plane(227, behind, false), plane(448, right, true)];
+                let scene = Scene {
+                    side: 448,
+                    scale: 1,
+                    largest: 64.0,
+                    planes: &planes,
+                    cutout: false,
+                };
+                let row = drawn(&device, &queue, &scene);
+                // (its four whole columns of the half resolution are 5
+                // hundredths of the larger disk and up to 15 of the smaller)
+                wrong.extend(worst(&row, 205, 243, 0.08, |_| 0.91).map(|w| format!("circles 48 and {right} before {behind}: {w}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The pixels right past a silhouette hold some of the foreground's colour
+    /// (antialiased) with the depth of what is behind it: they showed sharp
+    /// under its blur, a dotted line along it.
+    #[test]
+    fn a_blurred_foregrounds_antialiased_edge_does_not_show() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for circle in [16.0, 48.0] {
+            for silhouette in [224, 235] {
+                let plane = |to, circle, light| Plane { to, circle, light };
+                let planes = [
+                    plane(silhouette, circle, true),
+                    plane(silhouette + 1, 0.0, true),
+                    plane(448, 0.0, false),
+                ];
+                let scene = Scene {
+                    side: 448,
+                    scale: 1,
+                    largest: 64.0,
+                    planes: &planes,
+                    cutout: false,
+                };
+                let row = drawn(&device, &queue, &scene);
+                let expected = |x| across_the_silhouette(x, silhouette, circle);
+                // (a whole pixel of it, the most there can be: some stays in the
+                // half resolution's colour)
+                wrong.extend(worst(&row, 100, 348, 0.2, expected).map(|w| format!("circle {circle}, silhouette at {silhouette}: {w}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// In a cut-out photo a blurred foreground lets through, on both sides of
+    /// its silhouette, what its light leaves uncovered, and its colour is
+    /// never darkened by the emptiness behind it.
+    #[test]
+    fn a_blurred_foreground_fades_into_the_emptiness_of_a_cut_out_photo() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for circle in [16.0, 48.0] {
+            let plane = |to, circle, light| Plane { to, circle, light };
+            let planes = [plane(224, circle, true), plane(448, 0.0, false)];
+            let scene = Scene {
+                side: 448,
+                scale: 1,
+                largest: 64.0,
+                planes: &planes,
+                cutout: true,
+            };
+            let row = drawn_with_alpha(&device, &queue, &scene);
+            let cover: Vec<f32> = row.iter().map(|[_, through]| 1.0 - through).collect();
+            let expected = |x| across_the_silhouette(x, 224, circle);
+            wrong.extend(worst(&cover, 100, 348, 0.1, expected).map(|w| format!("circle {circle}, covered: {w}")));
+            // (drawn over black: what is covered is as light as the foreground)
+            let light: Vec<f32> = row.iter().map(|[light, _]| *light).collect();
+            wrong.extend(worst(&light, 100, 348, 0.02, |x| cover[x as usize]).map(|w| format!("circle {circle}, light: {w}")));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A photo drawn in parts has around each one all that its blur reads:

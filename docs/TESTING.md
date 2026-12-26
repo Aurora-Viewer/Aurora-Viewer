@@ -6057,8 +6057,12 @@ both open states and the selection count. Capture at frame 620.
   a view 1,022 pixels high, as wide open as no setting goes: a subject much
   closer to the camera gets it), its soft edge fades out evenly all around
   it, never cut or in steps of 32 pixels, in the view and in a
-  `save-quality:3840x2044` photo. `:debug` paints the circle of confusion:
-  near red, far blue, sharp grey.
+  `save-quality:3840x2044` photo, and nothing of its sharp image or of its
+  outline shows inside it. With `0.2:14:64` the panels are in front of the
+  focus, and the floor behind them crosses it: no line along the panels, and
+  the holes of the green one are as soft below the horizon as above it.
+  `AURORA_DEMO_CAM=0,0.45,1.6` brings the avatar closer. `:debug` paints the
+  circle of confusion: near red, far blue, sharp grey.
 - **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy|…`**: wind streaks of the
   motorbike and parameters of the smoke script received through compressed
   updates, in front of a dark panel; extended glow format (`legacy`:
