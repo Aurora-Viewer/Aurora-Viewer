@@ -996,6 +996,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
                     EqMessage::Lost(sim) => s.on_eq_lost(sim),
+                    EqMessage::Answer(answer) => emit(s.sh, *answer),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {
@@ -5231,7 +5232,7 @@ impl Session<'_> {
             || self.on_land_eq(&e.message, b)
             || self.on_search_eq(&e.message, b)
             || self.on_groups_eq(&e.message, b)
-            || self.on_build_eq(&e.message, b)
+            || self.on_build_eq(&e.message, self.handle_of(e.sim), b)
         {
             return;
         }
@@ -5696,7 +5697,7 @@ impl Session<'_> {
             }
             self.attach_queue
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
-            self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
+            self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
             self.trace_read(from, crate::worn_trace::Form::Full, &objects);
             if !objects.is_empty() {
@@ -5734,7 +5735,7 @@ impl Session<'_> {
                 .collect();
             self.attach_queue
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
-            self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
+            self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Compressed, objects.len());
             for b in unread {
                 self.note_rejected_compressed(from, &b.data, b.update_flags);

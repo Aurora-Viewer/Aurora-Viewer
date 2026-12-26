@@ -76,6 +76,7 @@ impl ChatUi {
             text: tr!("ui-chat-close-all-ims-question"),
             yes: tr!("common-ok"),
             no: tr!("common-cancel"),
+            allow_ignore: true,
         };
         let Some(yes) = context::ask(ctx, p, &question, dont_ask) else {
             return false;

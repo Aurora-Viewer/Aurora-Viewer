@@ -66,6 +66,19 @@ pub(super) struct ObjectMenu {
     /// own distance (the temporary selection of
     /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
     pub near: Option<ObjKey>,
+    pub near_take_surface: Option<crate::build::TakeNearSurface>,
+}
+
+impl ObjectMenu {
+    pub(super) fn take_property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.confirm
+            .iter()
+            .filter_map(|(confirm, _)| match confirm {
+                Confirm::Take(pending) => Some(pending),
+                _ => None,
+            })
+            .flat_map(|pending| pending.property_ids())
+    }
 }
 
 enum Confirm {
@@ -75,6 +88,7 @@ enum Confirm {
         handle: aurora_net::RegionHandle,
         local_ids: Vec<u32>,
     },
+    Take(crate::build::PendingTake),
     Drop(ObjKey),
     Scripts(QueueKind, Vec<(Uuid, String)>),
 }
@@ -186,6 +200,7 @@ impl App {
         m.particle_hits.clear();
         m.touch = None;
         m.near = None;
+        m.near_take_surface = None;
         m.ray = ray;
         let Some((origin, dir)) = ray else {
             return;
@@ -537,6 +552,11 @@ impl App {
                 self.world.ui_sounds.push(UiSound::ObjectRezOut);
                 self.flush_build();
             }
+            Confirm::Take(pending) => {
+                self.rlva_sync_settings();
+                self.build.confirm_take(&mut self.world, pending);
+                self.flush_build();
+            }
             Confirm::Drop(key) => self.drop_attachment(key),
             Confirm::Scripts(kind, objects) => self.object_menu.queue = Some(ScriptQueue::new(kind, objects)),
         }
@@ -659,12 +679,17 @@ impl App {
         }
     }
 
-    /// Object.TakeSeparate / TakeSeparateCopy: each root its own item.
-    pub(super) fn take_separate(&mut self, id: Uuid, copy: bool) {
+    /// Object.Take / TakeCopy / TakeSeparate / TakeSeparateCopy.
+    pub(super) fn take_object(&mut self, id: Uuid, copy: bool, separate: bool) {
         if let Some(idx) = self.world.objects.index_of_uuid(&id)
             && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
         {
-            self.build.take_separate(&mut self.world, copy);
+            if let Some(pending) = self
+                .build
+                .request_take(&mut self.world, copy, separate, self.object_menu.near_take_surface)
+            {
+                self.object_menu.confirm = Some((Confirm::Take(pending), false));
+            }
             self.release_action_selection();
         }
     }
@@ -683,7 +708,43 @@ impl App {
 
     /// Each frame: the question, the script queue and its window.
     pub(super) fn object_menu_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut() {
+        let mut take_loading = false;
+        if let Some((Confirm::Take(pending), _)) = self.object_menu.confirm.as_mut()
+            && pending.waiting_for_properties()
+        {
+            // Do not let input on the loading modal answer a confirmation
+            // that becomes ready during the same frame.
+            take_loading = true;
+            if !self.build.advance_take(&self.world, pending, Instant::now()) {
+                self.object_menu.confirm = None;
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Alert,
+                    aurora_i18n::tr!("ui-context-take"),
+                    self.build.status.clone(),
+                    crate::world::notifications::Data::None,
+                );
+            } else if pending.waiting_for_properties() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                if ui::context::choose(
+                    ctx,
+                    p,
+                    "object_take_properties",
+                    aurora_i18n::tr!("ui-context-take"),
+                    &[aurora_i18n::tr!("build-ui-general-waiting-for-simulator-properties")],
+                    &[],
+                )
+                .is_some()
+                {
+                    self.object_menu.confirm = None;
+                    self.build.status.clear();
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut()
+            && !take_loading
+        {
             let (id, title, text, yes, no) = match confirm {
                 Confirm::Return { .. } => (
                     "object_return_confirm",
@@ -693,6 +754,13 @@ impl App {
                         aurora_i18n::tr!("ui-context-return-to-owner-question"),
                         aurora_i18n::tr!("ui-context-return-to-owner-warning")
                     ),
+                    aurora_i18n::tr!("common-ok"),
+                    aurora_i18n::tr!("common-cancel"),
+                ),
+                Confirm::Take(pending) => (
+                    "object_take_confirm",
+                    aurora_i18n::tr!("ui-context-take"),
+                    pending.warning.text(),
                     aurora_i18n::tr!("common-ok"),
                     aurora_i18n::tr!("common-cancel"),
                 ),
@@ -717,15 +785,17 @@ impl App {
                 text: &text,
                 yes,
                 no,
+                allow_ignore: !matches!(confirm, Confirm::Take(_)),
             };
             if let Some(yes) = ui::context::ask(ctx, p, &q, dont_ask)
                 && let Some((confirm, dont_ask)) = self.object_menu.confirm.take()
                 && yes
             {
-                if dont_ask {
+                if dont_ask && !matches!(&confirm, Confirm::Take(_)) {
                     let s = &mut self.settings;
                     match confirm {
                         Confirm::Return { .. } => s.confirm_return_to_owner = false,
+                        Confirm::Take(_) => {}
                         Confirm::Drop(_) => s.confirm_attachment_drop = false,
                         Confirm::Scripts(..) => s.confirm_script_modify = false,
                     }

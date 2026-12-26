@@ -245,7 +245,7 @@ impl Viewfinder {
         widgets::checkbox(ui, p, &mut form.include.looks, aurora_i18n::tr!("camera-preset-looks"))
             .on_hover_text(aurora_i18n::tr!("camera-preset-looks-tip"));
         widgets::checkbox(ui, p, &mut form.include.light, aurora_i18n::tr!("camera-preset-light"))
-            .on_hover_text(aurora_i18n::tr!("camera-preset-light-tip"));
+            .on_hover_text(aurora_i18n::tr!("camera-preset-light-kept-tip"));
         ui.add_space(8.0);
 
         let name = form.name.trim().to_owned();

@@ -487,20 +487,61 @@ fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
     return placed_model(rec, in, frame.eye.xyz, true);
 }
 
-// Clip position of an eye view (`ep` relative to the eye) with the face's
-// layer rank (DrawRecord::set_layer_rank): a higher rank comes a few depth
-// steps nearer, about 2^-20 of the distance each (some micrometres), so a
-// worn layer lying exactly on the body wins on every face whatever the order
-// of the draw records. Rank 0 leaves the depth untouched. Every pass that
-// tests depth against another goes through it (prepasses and scene pass).
+// How much nearer a see-through face is tested than it lies, as a share of
+// its distance: as if it stood SHEET_LEAD of its distance off its surface, on
+// the eye's side (0.15 mm at 10 m, a sixtieth of a pixel or so of a window),
+// whatever the angle it is seen under.
+//
+// A see-through face lying exactly on a solid one (moss or dirt laid on a
+// floor, a decal) shows over it: it passes equal depths. The two depths are
+// equal only where both faces have the very same triangles. Those of another
+// object have their corners rounded to the pixels' grid apart, which turns
+// each plane a little: seen from low, by many times what the depth can tell,
+// and differently at each size drawn. The sheet showed in hard bands, others
+// in the view than in a saved photo, in a mirror above all (2026-12-24, grid).
+// The Second Life viewer, Firestorm and Alchemy draw the see-through faces
+// last with GL_LEQUAL too (LLDrawPoolAlpha::renderAlpha, LLGLDepthTest), over
+// a depth of 24 bits (LLRenderTarget::allocateDepth) whose steps, 0.06 mm at
+// 10 m and 6 mm at 100 m, make most of these depths one: the lead is of that
+// size, and leaves none torn.
+//
+// `edge`: the least cosine between the normal and the ray. Seen from low, the
+// lead along the ray grows a hundredfold: only a normal that is the surface's
+// own may ask for it (OWN_NORMALS_MARK). A plant's leaves often have theirs
+// all up, and would show through the wall they stand behind.
+fn sheet_lead(normal: vec3<f32>, ep: vec3<f32>, edge: f32) -> f32 {
+    let whole = sqrt(dot(normal, normal) * dot(ep, ep));
+    if (whole <= 0.0) {
+        return SHEET_LEAD;
+    }
+    return SHEET_LEAD * whole / max(abs(dot(normal, ep)), whole * edge);
+}
+
+// Clip position of an eye view (`ep` relative to the eye, placed by
+// `model`) with the face's layer rank (DrawRecord::set_layer_rank): a higher
+// rank comes a few depth steps nearer, about 2^-20 of the distance each (some
+// micrometres), so a worn layer lying exactly on the body wins on every face
+// whatever the order of the draw records. Rank 0 leaves the depth untouched.
+// A see-through face that is not rigged also has its `sheet_lead` (a rigged
+// one lies on a body of the same bones, which its rank settles), but in a
+// view without an eye: a HUD, placed on the screen and seen from the front,
+// where a millimetre behind a panel hides a button. Every pass that tests
+// depth against another goes through it (prepasses and scene pass).
 // The planet's curvature bends it here (curve_eye), and only here: the
 // prepasses and the scene pass keep the same operations, and `ep` stays
 // the flat position the rest of the vertex uses.
-fn eye_clip(rec: DrawRecord, ep: vec4<f32>) -> vec4<f32> {
+fn eye_clip(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, ep: vec4<f32>) -> vec4<f32> {
     let clip = frame.eye_view_proj * curve_eye(ep);
     let rank = (rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX;
+    var nearer = f32(rank) * LAYER_DEPTH_STEP;
+    // (a perspective's w is 0 at the eye, `ep`'s origin; 1 everywhere without)
+    let from_eye = abs(frame.eye_view_proj[3].w) < 0.5;
+    if (from_eye && (rec.flags.x & (FLAG_ALPHA_BLEND | FLAG_SKINNED)) == FLAG_ALPHA_BLEND) {
+        let edge = select(SHEET_BENT_EDGE, SHEET_EDGE, (rec.identity.z & OWN_NORMALS_MARK) != 0u);
+        nearer += sheet_lead(cofactor(model) * in.normal.xyz, ep.xyz, edge);
+    }
     // reverse Z: a greater depth is nearer
-    return vec4<f32>(clip.xy, clip.z * (1.0 + f32(rank) * LAYER_DEPTH_STEP), clip.w);
+    return vec4<f32>(clip.xy, clip.z * (1.0 + nearer), clip.w);
 }
 
 struct VsOut {
@@ -801,7 +842,7 @@ fn vs_main(in: VsIn) -> VsOut {
     // (lighting, shadows and fog keep region coordinates)
     let wp = vec4<f32>(ep.xyz + frame.eye.xyz, ep.w);
     var out: VsOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = wp.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     // enhanced water on avatars: the water line around it and its wet
@@ -948,7 +989,7 @@ fn vs_depth(in: VsIn) -> DepthOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.record = in.instance;
     return out;
@@ -1018,7 +1059,7 @@ fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthNormalOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
@@ -1053,7 +1094,7 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthMaskOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
@@ -1200,7 +1241,7 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: VsOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     // (`texel_lies` measures the face's turn from the surface behind it)
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
@@ -1222,7 +1263,7 @@ fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthMaskOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
@@ -2579,6 +2620,7 @@ fn eval_material(in: VsOut, front: bool) -> Material {
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     portal_clip(records[in.record], in.world_pos);
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
@@ -5282,9 +5324,10 @@ fn in_poser_part(joint: u32) -> bool {
 @vertex
 fn vs_part_mask(in: VsIn) -> PoserPartOut {
     let rec = records[in.instance];
-    let ep = eye_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PoserPartOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.uv = poser_part_uv(rec, in);
     out.record = in.instance;
@@ -5350,9 +5393,10 @@ fn poser_pick_class(joint: u32) -> u32 {
 @vertex
 fn vs_part_pick(in: VsIn) -> PoserPickOut {
     let rec = records[in.instance];
-    let ep = eye_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PoserPickOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.uv = poser_part_uv(rec, in);
     out.record = in.instance;
@@ -5420,7 +5464,15 @@ struct PickOut {
     @location(1) st: vec2<f32>,
     @location(2) @interpolate(flat) record: u32,
     @location(3) world_pos: vec3<f32>,
+    // depth and w of the surface itself: `clip` has the face's leads, which
+    // say what is in front, not where it is (`pick_depth`)
+    @location(4) surface: vec2<f32>,
 };
+
+// The depth of the point clicked (drawn_pick.rs places it from it).
+fn pick_depth(in: PickOut) -> u32 {
+    return bitcast<u32>(in.surface.x / in.surface.y);
+}
 
 @vertex
 fn vs_pick(in: VsIn) -> PickOut {
@@ -5428,7 +5480,8 @@ fn vs_pick(in: VsIn) -> PickOut {
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PickOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
+    out.surface = (frame.eye_view_proj * curve_eye(ep)).zw;
     let st = face_st(in, rec);
     out.st = st;
     out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);
@@ -5451,7 +5504,7 @@ fn pick_clip(rec: DrawRecord, world_pos: vec3<f32>) {
 @fragment
 fn fs_pick_overlay(in: PickOut) -> @location(0) vec4<u32> {
     pick_clip(records[in.record], in.world_pos);
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLToolPie::handleMouseDown's transparent pick includes object Mask holes.
@@ -5464,7 +5517,7 @@ fn fs_pick_mask(in: PickOut) -> @location(0) vec4<u32> {
         discard;
     }
     pick_clip(rec, in.world_pos);
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLImageGL::updatePickMask (indra/llrender/llimagegl.cpp, LGPL 2.1).
@@ -5488,7 +5541,7 @@ fn fs_pick(in: PickOut) -> @location(0) vec4<u32> {
             discard;
         }
     }
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLToolCamera::handleMouseDown / LLImageGL::updatePickMask (LGPL 2.1):
@@ -5511,7 +5564,7 @@ fn fs_pick_visible(in: PickOut) -> @location(0) vec4<u32> {
     if (hidden_texel || (rec.base_color.a < 0.004 && !gltf_opaque)) {
         discard;
     }
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // ------------------------------------------------------------- shadow pass
@@ -5528,36 +5581,78 @@ struct ShadowParams {
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
     // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
     // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
-    // its side turned to the light only (shadow_cull::path::SIDES)
+    // its side turned to the light only (shadow_cull::path::SIDES); w: how
+    // far a face with alpha is pushed away from the light, as a depth (f32
+    // bits; 0 but in the sun's cascades: `layer_push`)
     kind: vec4<u32>,
 };
 
 @group(3) @binding(0) var<uniform> shadow_params: ShadowParams;
 @group(3) @binding(1) var shadow_clamp: sampler;
 
+// How far, as a depth, a masked or blended face is drawn behind its place in
+// the sun's cascades: the margins the shadow lookup had for every surface
+// before it knew the receiver's plane (shadow_cull.rs `layer_push`), wider
+// where the light comes in along the face. A thin layer lying on a surface,
+// the foam of a sea on its sand or a lace on the skin, so casts nothing on
+// what it lies on, as in the Second Life viewer (RenderShadowOffset and
+// RenderShadowBias) and as the traced sun's rays leave it out (rt_view.wgsl
+// `lying_on`).
+fn layer_push(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> f32 {
+    if (shadow_params.kind.w == 0u || (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u) {
+        return 0.0;
+    }
+    let vp = shadow_params.vp;
+    let along = vec3<f32>(vp[0].z, vp[1].z, vp[2].z);
+    let n = cofactor(model) * vertex_normal(rec, in, vec3<f32>(0.0));
+    let facing = abs(dot(n, along)) * inverseSqrt(max(dot(n, n) * dot(along, along), 1e-30));
+    return bitcast<f32>(shadow_params.kind.w) / max(facing, 0.1);
+}
+
 @vertex
 fn vs_shadow(in: VsIn) -> ShadowOut {
     let rec = records[in.instance];
-    let wp = skinned_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = skinned_model(rec, in);
+    let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: ShadowOut;
     out.clip = shadow_params.vp * wp;
+    out.clip.z += layer_push(rec, in, model);
     out.uv = diffuse_uv(face_st(in, rec), rec, shadow_params.anim_clock.zw);
     out.record = in.instance;
     out.world_pos = wp.xyz;
     return out;
 }
 
-// Transparent texels cast no shadow; semi-transparent texels use alternating
-// shadow-map columns. Opaque material modes ignore the texture alpha.
-// Blended faces (a blended face that is also alpha-tested casts like a
-// blended one), as LLPipeline::renderAlphaObjects (pipeline.cpp, LGPL 2.1)
-// draws them:
-// - static: shadowAlphaMaskF.glsl with ALPHA_BLEND_CUTOFF, the texture alpha
-//   first (a pane under 0.598 casts nothing, its opaque frame does), then
-//   times the face alpha: none under 0.05, dithered under 0.88;
+// Whether a texel of a blended face casts in the shadow maps (a blended face
+// that is also alpha-tested casts like a blended one): `tex_alpha` its
+// texture's opacity, `alpha` that times the face's, `hole` where the
+// chessboard of `fs_shadow` leaves a semi-transparent texel out. As
+// LLPipeline::renderAlphaObjects (pipeline.cpp, LGPL 2.1) draws them, rigged
+// or not:
+// - shadowAlphaMaskF.glsl with ALPHA_BLEND_CUTOFF, the texture alpha first (a
+//   pane under 0.598 casts nothing, its opaque frame does; nor do the nearly
+//   clear parts of a hair's cards, which drew their whole shape on the face,
+//   AV-2880), then times the face alpha: none under 0.05, dithered under 0.88;
 // - glTF: pbrShadowAlphaBlendF.glsl, the same without the texture test;
-// - rigged and avatars: dithered under 0.598, as avatarAlphaShadowF.glsl
+// - the system avatar's own parts, the only skinned faces that are no
+//   object's: dithered under 0.598, as avatarAlphaShadowF.glsl
 //   (LLDrawPoolAvatar::renderShadow).
+fn blend_casts(flags: vec4<u32>, tex_alpha: f32, alpha: f32, hole: bool) -> bool {
+    let pbr = (flags.x & FLAG_PBR) != 0u;
+    let system_avatar = (flags.x & FLAG_SKINNED) != 0u && (flags.w & FLAG_OBJECT_MASK_PICK) == 0u;
+    if (!pbr && !system_avatar && tex_alpha < 0.598) { return false; }
+    if (alpha < 0.05) { return false; }
+    let cutoff = select(0.88, 0.598, system_avatar);
+    return !hole || alpha >= cutoff;
+}
+
+// Transparent texels cast no shadow; semi-transparent texels take one texel
+// of the shadow map in two, as the squares of a chessboard. The Second Life
+// viewer takes one column in two and blurs its shadows on the screen; the
+// filter of `cascade_shadow` leaves a quarter of such columns, seen as
+// stripes in the shadow of a glass railing, and next to nothing of the
+// squares. Opaque material modes ignore the texture alpha; blended faces
+// follow `blend_casts`.
 @fragment
 fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     let rec = records[in.record];
@@ -5598,12 +5693,8 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
         if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
             if (alpha < rec.params.w) { discard; }
         } else {
-            let pbr = (rec.flags.x & FLAG_PBR) != 0u;
-            let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
-            if (!pbr && !skinned && tex_alpha < 0.598) { discard; }
-            if (alpha < 0.05) { discard; }
-            let cutoff = select(0.88, 0.598, skinned && !pbr);
-            if (alpha < cutoff && (u32(in.clip.x) % 2u) == 0u) { discard; }
+            let hole = ((u32(in.clip.x) + u32(in.clip.y)) % 2u) == 0u;
+            if (!blend_casts(rec.flags, tex_alpha, alpha, hole)) { discard; }
         }
     }
 }

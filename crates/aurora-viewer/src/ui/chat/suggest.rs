@@ -635,11 +635,15 @@ fn says(text: &str) -> String {
 /// clicked, if any.
 fn draw(ui: &egui::Ui, p: &Palette, rect: egui::Rect, list: &List) -> Option<usize> {
     let mut picked = None;
-    egui::Area::new(egui::Id::unique("chat_suggest_list"))
+    let id = egui::Id::unique("chat_suggest_list");
+    // the chat bar's field is at the bars' scale, the list on the screen
+    let field = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
+    crate::ui::bar_scale::popup_from(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id), field.left_top());
+    egui::Area::new(id)
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
-        .fixed_pos(rect.left_top() - egui::vec2(0.0, 4.0))
+        .fixed_pos(field.left_top() - egui::vec2(0.0, 4.0))
         .show(ui.ctx(), |ui| {
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.set_min_width(240.0);

@@ -40,6 +40,7 @@ fn fixture(count: u32) -> (World, BuildTool, Vec<usize>) {
                 owner_id: agent,
                 ..Default::default()
             }],
+            std::iter::empty(),
         );
     }
     tool.out.clear();
@@ -291,7 +292,7 @@ fn linking_reselection_waits_for_new_properties_instead_of_reusing_cached_owners
     tool.link(&mut world);
     assert!(sent(&tool).is_empty());
     assert_eq!(tool.ui.link_error.as_deref(), Some(aurora_i18n::tr!("build-link-downloading")));
-    tool.on_properties(&world, cached);
+    tool.on_properties(&world, cached, std::iter::empty());
     assert!(tool.can_link(&world));
     tool.link(&mut world);
     assert_eq!(sent(&tool).len(), 1);

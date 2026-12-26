@@ -702,6 +702,76 @@ fn close_all_windows_closes_a_window_outside_too() {
     assert!(!inside);
 }
 
+/// The cross of a window outside closes it, and it opens inside the
+/// viewer's window the next time (issue #6985: the wish is kept until
+/// then).
+#[test]
+fn the_cross_of_a_window_outside_forgets_it_was_outside() {
+    let mut frames = elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let window = egui::Id::unique("test outside crossed");
+    crate::outside::want(&frames.ctx, window, true);
+    crate::outside::set_native(&frames.ctx, window, true);
+    let frame = |frames: &mut elide_tests::Frames, open: &mut bool| {
+        frames.run(Vec::new(), |ui| {
+            Floater::new("test outside crossed", "Outside", egui::pos2(10.0, 10.0), Vec2::new(200.0, 100.0))
+                .silent()
+                .show(ui.ctx(), &p, open, |_| ());
+        });
+    };
+    let mut open = true;
+    frame(&mut frames, &mut open);
+    assert!(open);
+    close_window(&frames.ctx, window);
+    frame(&mut frames, &mut open);
+    assert!(!open);
+    assert!(!crate::outside::wanted(&frames.ctx, window));
+}
+
+/// A window outside whose code stops drawing it (a logout, a panel closed
+/// by its code) keeps the wish: drawn again, it goes outside again.
+#[test]
+fn a_window_outside_its_code_closed_keeps_the_wish() {
+    let mut frames = elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let window = egui::Id::unique("test outside code closed");
+    crate::outside::want(&frames.ctx, window, true);
+    crate::outside::set_native(&frames.ctx, window, true);
+    let mut frame = |open: &mut bool| {
+        frames.run(Vec::new(), |ui| {
+            Floater::new(
+                "test outside code closed",
+                "Outside",
+                egui::pos2(10.0, 10.0),
+                Vec2::new(200.0, 100.0),
+            )
+            .silent()
+            .show(ui.ctx(), &p, open, |_| ());
+        });
+    };
+    let mut open = true;
+    frame(&mut open);
+    open = false;
+    frame(&mut open);
+    frame(&mut open);
+    assert!(crate::outside::wanted(&frames.ctx, window));
+    // and one never opened in this session, its wish read from the layout
+    let never = egui::Id::unique("test outside never opened");
+    crate::outside::want(&frames.ctx, never, true);
+    let mut closed = false;
+    frames.run(Vec::new(), |ui| {
+        Floater::new(
+            "test outside never opened",
+            "Outside",
+            egui::pos2(10.0, 10.0),
+            Vec2::new(200.0, 100.0),
+        )
+        .silent()
+        .show(ui.ctx(), &p, &mut closed, |_| ());
+    });
+    assert!(crate::outside::wanted(&frames.ctx, never));
+}
+
 /// Ctrl+W pressed in the window outside itself closes it, at the next
 /// frame of the interface; the key is taken from its fields.
 #[test]
@@ -784,6 +854,34 @@ fn the_button_of_a_window_outside_brings_it_in_front_before_it_closes_it() {
     let mut people = true;
     toggle_floater(&ctx, "people", &mut people);
     assert!(!people);
+}
+
+/// Its toolbar button, menu entry or shortcut closes a window outside as its
+/// cross does: it opens inside the next time. A press that only brings it in
+/// front, or expands it, leaves it outside.
+#[test]
+fn a_window_outside_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("inventory");
+    crate::outside::want(&ctx, id, true);
+    crate::outside::set_native(&ctx, id, true);
+    let mut open = true;
+    // behind: in front
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && crate::outside::wanted(&ctx, id));
+    // minimized, with the focus: expanded
+    crate::outside::set_front(&ctx, Some(id));
+    minimize_floater(&ctx, "inventory");
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && crate::outside::wanted(&ctx, id));
+    // (as its next frame does)
+    unminimize_floater(&ctx, "inventory");
+    // closed
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(!open && !crate::outside::wanted(&ctx, id));
+    crate::outside::set_native(&ctx, id, false);
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && !crate::outside::wanted(&ctx, id));
 }
 
 /// A document's name is drawn in its window outside, whose title is the

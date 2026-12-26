@@ -1,13 +1,17 @@
 //! AURORA_DEMO_KEYWORDS: keyword alerts on for the run (never saved), with
 //! two keywords, their colour and their sound; then a line of nearby chat,
-//! a private message, a group chat line and an object's message holding a
-//! keyword arrive one second apart, and a line without one. Each keyword
-//! line is coloured, plays the sound and, with the system notifications on,
-//! is told as a "Keyword alert". `prefs` keeps the settings of the
-//! preferences (to try them by hand) and sends the same lines again every
-//! `PERIOD` frames. `sets` puts the two residents in a contact set that
-//! colours their chat (#3879): the keyword lines still take the keyword
-//! colour, the line without one the set's.
+//! a private message, a group chat line, an object's message and an
+//! object's nearby chat line holding a keyword arrive one second apart, and
+//! a line without one. Each keyword line is coloured, plays the sound and,
+//! with the system notifications on, is told as a "Keyword alert". `prefs`
+//! keeps the settings of the preferences (to try them by hand) and sends the
+//! same lines again every `PERIOD` frames. `sets` puts the two residents in
+//! a contact set that colours their chat (#3879): the keyword lines still
+//! take the keyword colour, the line without one the set's. `quiet` turns
+//! on "Compact messages that do not come from a person" for the run (#741)
+//! and its "Keyword alerts for compact messages too" off, whatever
+//! Preferences saved: the objects' keyword lines are coloured but silent;
+//! `quiet-alerts` turns that second option on, and they sound (#6291).
 
 use crate::keywords::KeywordSettings;
 use aurora_net::{ChatMessage, ChatSourceType, ChatType, InstantMessage, NetEvent};
@@ -23,6 +27,28 @@ fn mode() -> Option<String> {
 /// The scenario is asked.
 pub fn active() -> bool {
     mode().is_some()
+}
+
+/// `quiet` or `quiet-alerts`: the lines no person sent are compact and
+/// quiet for the run.
+pub fn quiet() -> bool {
+    matches!(mode().as_deref(), Some("quiet" | "quiet-alerts"))
+}
+
+/// "Keyword alerts for compact messages too" for the run (#6291): off with
+/// `quiet`, on with `quiet-alerts`, whatever Preferences saved (so their
+/// log counts compare the same on every PC), nothing saved; `saved` in the
+/// other modes, `prefs` included.
+pub fn compact_keyword_alerts(saved: bool) -> bool {
+    compact_keyword_alerts_in(mode().as_deref(), saved)
+}
+
+fn compact_keyword_alerts_in(mode: Option<&str>, saved: bool) -> bool {
+    match mode {
+        Some("quiet") => false,
+        Some("quiet-alerts") => true,
+        _ => saved,
+    }
 }
 
 /// The settings of the run, unless `prefs` keeps the preferences'.
@@ -129,8 +155,40 @@ pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
                 location.as_bytes(),
             )
         }
+        // an object's nearby chat line (#6291)
+        910 => NetEvent::Chat(ChatMessage {
+            from_name: aurora_i18n::tr!("demo-keywords-object-name").into(),
+            source_id: OBJECT,
+            owner_id: agent,
+            source_type: ChatSourceType::Object,
+            chat_type: ChatType::Normal,
+            region: Some(crate::demo::HANDLE),
+            position: glam::Vec3::new(128.0, 128.0, 25.0),
+            message: aurora_i18n::tr!("demo-keywords-object").into(),
+        }),
         940 => said(aurora_i18n::tr!("demo-keywords-plain")),
         _ => return Vec::new(),
     };
     vec![event]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compact_keyword_alerts_in;
+
+    /// #6291: `quiet` and `quiet-alerts` decide the keyword option for the
+    /// run whatever Preferences saved; the other modes keep the saved one.
+    #[test]
+    fn the_quiet_modes_decide_the_keyword_option_whatever_was_saved() {
+        for saved in [false, true] {
+            assert!(!compact_keyword_alerts_in(Some("quiet"), saved), "quiet, saved {saved}");
+            assert!(
+                compact_keyword_alerts_in(Some("quiet-alerts"), saved),
+                "quiet-alerts, saved {saved}"
+            );
+            for mode in [None, Some("1"), Some("sets"), Some("prefs")] {
+                assert_eq!(compact_keyword_alerts_in(mode, saved), saved, "{mode:?}, saved {saved}");
+            }
+        }
+    }
 }

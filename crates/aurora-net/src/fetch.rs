@@ -168,8 +168,11 @@ pub struct FetchResult {
     pub key: u64,
     /// Final HTTP status (0 when no response was received).
     pub status: u16,
-    /// Whole resource was returned (no further ranges available).
+    /// Whole resource was returned (no further ranges available). A guess
+    /// after a 206 that does not state the total size (`body_extent`).
     pub complete: bool,
+    /// Size of the resource, when the server stated it (`stated_size`).
+    pub total: Option<u64>,
     /// Position of the first returned byte in the resource: the
     /// `Content-Range` start of a 206 (the requested start when the header
     /// is missing, as LLTextureFetchWorker::callbackHttpGet assumes), 0 for
@@ -191,6 +194,7 @@ impl FetchResult {
             key,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("request cancelled".to_owned()),
             cancelled: true,
@@ -310,6 +314,17 @@ pub fn body_extent(status: u16, range: Option<ByteRange>, content_range: Option<
         (None, None) => true,
     };
     (offset, complete)
+}
+
+/// Size of the whole resource a successful answer states: the total of a
+/// 206's `Content-Range`, the `Content-Length` of a 200 that came whole. A
+/// 200 without one may have been cut where its connection closed.
+fn stated_size(status: u16, content_range: Option<ContentRange>, content_length: Option<u64>, body_len: u64) -> Option<u64> {
+    if status == 206 {
+        content_range.and_then(|c| c.total)
+    } else {
+        content_length.filter(|&len| len == body_len)
+    }
 }
 
 /// Replace every `scheme://host/path?query` in `text` by `scheme://host`,
@@ -500,6 +515,7 @@ impl FetchQueue {
             key,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("asset worker stopped unexpectedly".to_owned()),
             cancelled: false,
@@ -889,6 +905,7 @@ async fn dispatcher(
                     key: req.key,
                     status,
                     complete: true,
+                    total: None,
                     offset: 0,
                     data: Err(format!("{why}, {} attempt(s)", retry + 1)),
                     cancelled: false,
@@ -1006,6 +1023,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         key: req.key,
         status,
         complete: true,
+        total: None,
         offset: 0,
         data: Err(why),
         cancelled: false,
@@ -1057,6 +1075,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                     key: req.key,
                     status,
                     complete: true,
+                    total: None,
                     offset: req.range.map_or(0, |r| r.start),
                     data: Ok(Vec::new()),
                     cancelled: false,
@@ -1102,6 +1121,11 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_range);
+    let content_length = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     // Keep the bounded reader out of ordinary streaming, including the
     // space for its future. Only direct exports can retain a set of whole
     // downloads through verification. A size refusal is final, a broken
@@ -1127,6 +1151,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                 key: req.key,
                 status,
                 complete,
+                total: stated_size(status, content_range, content_length, body.len() as u64),
                 offset,
                 data: Ok(body),
                 cancelled: false,
@@ -1348,6 +1373,7 @@ mod tests {
             key,
             status: 200,
             complete: true,
+            total: None,
             offset: 0,
             data: Ok(vec![15]),
             cancelled: false,
@@ -1726,6 +1752,18 @@ mod tests {
         assert_eq!(body_extent(206, open, None, 10), (99, true));
         let cr = parse_content_range("bytes 99-199/500");
         assert_eq!(body_extent(206, open, cr, 101), (99, false));
+    }
+
+    #[test]
+    fn the_size_of_a_resource_is_the_one_stated() {
+        assert_eq!(stated_size(200, None, Some(3000), 3000), Some(3000));
+        // (cut, or of a length nobody told)
+        assert_eq!(stated_size(200, None, Some(3000), 2000), None);
+        assert_eq!(stated_size(200, None, None, 3000), None);
+        assert_eq!(stated_size(206, parse_content_range("bytes 0-99/500"), Some(100), 100), Some(500));
+        for unknown in [None, parse_content_range("bytes 0-99/*")] {
+            assert_eq!(stated_size(206, unknown, Some(100), 100), None);
+        }
     }
 
     #[test]

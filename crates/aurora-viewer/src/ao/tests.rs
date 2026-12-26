@@ -69,19 +69,15 @@ fn movement_defaults_stay_running_on_region_except_for_special_pose_owners() {
         State::Flying,
         State::FlyingSlow,
         State::Hovering,
+        State::TurningLeft,
+        State::TurningRight,
     ];
     let raw = [];
     let ordinary = frame(&raw);
     for state in movement {
         assert!(!runtime::stop_region_signal(state, &ordinary), "{state:?}");
     }
-    for state in [
-        State::Standing,
-        State::Sitting,
-        State::GroundSit,
-        State::Jumping,
-        State::TurningLeft,
-    ] {
+    for state in [State::Standing, State::Sitting, State::GroundSit, State::Jumping] {
         assert!(runtime::stop_region_signal(state, &ordinary), "{state:?}");
     }
 
@@ -1132,6 +1128,105 @@ fn ordinary_walk_and_run_overrides_leave_region_movement_running() {
 }
 
 #[test]
+fn a_turn_ends_with_the_regions_stock_turn_even_without_a_new_stand() {
+    // The stock turn stays on the region: when the region ends it, the AO
+    // turn ends too. The AO stopped the stock stand before the turn, and
+    // Second Life can end the turn without listing STAND again: the AO stand
+    // comes back either way.
+    let (_, set) = fixture();
+    let ao_stand = |pose: &[PlayingAnimation]| {
+        pose.iter().any(|animation| {
+            set.states[&State::Standing]
+                .steps
+                .iter()
+                .any(|step| step.members.iter().any(|member| member.asset == animation.id))
+        })
+    };
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    for state in [State::TurningLeft, State::TurningRight] {
+        for relisted in [false, true] {
+            let mut runtime = Runtime::default();
+            let (pose, commands) = runtime.update(Some(&set), frame(&[signal(State::Standing, now)]), now, |_| true, |_| 0);
+            assert!(ao_stand(&pose));
+            assert!(commands.contains(&(State::Standing.motion(), false)), "the replaced stand stops");
+            runtime.update(Some(&set), frame(&[]), at(100), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing), "the stop's echo keeps the stand");
+
+            let raw = [signal(state, at(200))];
+            let (pose, commands) = runtime.update(Some(&set), frame(&raw), at(200), |_| true, |_| 0);
+            assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            assert!(
+                !pose.iter().any(|animation| animation.id == state.motion()),
+                "the local AO masks the stock turn"
+            );
+            assert!(!commands.contains(&(state.motion(), false)), "{state:?} stays on the region");
+
+            let stand = PlayingAnimation::from_signal(State::Standing.motion(), 2, at(700), None);
+            let raw: &[PlayingAnimation] = if relisted { &[stand] } else { &[] };
+            let (pose, commands) = runtime.update(Some(&set), frame(raw), at(700), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing), "{state:?}, STAND listed again: {relisted}");
+            assert!(ao_stand(&pose), "{state:?}, STAND listed again: {relisted}");
+            assert!(!pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            assert!(commands.contains(&(step(&set, state, 0), false)), "the AO turn stops");
+            assert!(
+                !commands.contains(&(State::Standing.motion(), true)),
+                "the stock stand stays stopped"
+            );
+            assert_eq!(
+                commands.contains(&(State::Standing.motion(), false)),
+                relisted,
+                "a listed STAND is stopped again"
+            );
+
+            // The stand holds through the next empty list too.
+            let (pose, _) = runtime.update(Some(&set), frame(&[]), at(800), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing));
+            assert!(ao_stand(&pose));
+        }
+    }
+}
+
+#[test]
+fn a_turn_goes_back_to_the_stopped_stand_after_a_pending_echo_or_a_walk() {
+    // The AO keeps the stand it stopped while the region still lists it
+    // before the stop's echo, and through ground movement before the turn,
+    // so a turn that ends without STAND still goes back to the AO stand.
+    let (_, set) = fixture();
+    let ao_stand = |pose: &[PlayingAnimation]| {
+        pose.iter().any(|animation| {
+            set.states[&State::Standing]
+                .steps
+                .iter()
+                .any(|step| step.members.iter().any(|member| member.asset == animation.id))
+        })
+    };
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let stand = signal(State::Standing, now);
+    let walk = signal(State::Walking, at(100));
+    let turn = signal(State::TurningLeft, at(200));
+    let pending_echo: &[&[PlayingAnimation]] = &[&[stand], &[stand, turn], &[turn]];
+    let walk_first: &[&[PlayingAnimation]] = &[&[stand], &[], &[walk], &[turn]];
+    for (case, lists) in [("pending echo", pending_echo), ("walk first", walk_first)] {
+        let mut runtime = Runtime::default();
+        let mut sent = Vec::new();
+        for (index, raw) in lists.iter().enumerate() {
+            let (_, commands) = runtime.update(Some(&set), frame(raw), at(100 * index as u64), |_| true, |_| 0);
+            sent.extend(commands);
+        }
+        let (pose, commands) = runtime.update(Some(&set), frame(&[]), at(700), |_| true, |_| 0);
+        sent.extend(commands);
+        assert_eq!(runtime.current, Some(State::Standing), "{case}");
+        assert!(ao_stand(&pose), "{case}");
+        assert!(
+            !sent.contains(&(State::Standing.motion(), true)),
+            "{case}: the stock stand stays stopped"
+        );
+    }
+}
+
+#[test]
 fn ordinary_ground_run_with_the_run_hold_leaves_the_stock_run_on_the_region() {
     // A normal run on supported ground: the movement enhancer's run hold and
     // the native running hand-off are both set for the whole run.
@@ -1489,12 +1584,28 @@ fn swimming_requires_all_eight_resolved_lists_in_the_selected_aurora_set() {
         broken.states.get_mut(&state).expect("slot").steps[0].members[0].asset = Uuid::nil();
         assert_eq!(broken.core_swimming_slots(), State::CORE_SWIMMING.len() - 1);
     }
+    // an original not known yet: the set is not complete, but may be soon
+    let original = set.states[&State::CORE_SWIMMING[0]].steps[0].members[0].original;
+    inv.items.remove(&original);
+    let mut waiting = inventory::Catalog::default();
+    waiting.refresh(&mut inv);
+    assert!(!waiting.swimming_ready(set.id) && !waiting.settled(set.id));
+    // another set selected, with no swimming: nothing to wait for
+    let other = Set::new("Another".into());
+    waiting.sets.push(other.clone());
+    assert!(!waiting.swimming_ready(other.id) && waiting.settled(other.id));
+    // the server says it is gone: known, and not ready
+    inv.items_missing(vec![original]);
+    let mut gone = inventory::Catalog::default();
+    gone.refresh(&mut inv);
+    assert!(!gone.swimming_ready(set.id) && gone.settled(set.id));
     let empty = Set::new("No swimming".into());
     let id = empty.id;
     catalog.sets.push(empty);
     assert!(!catalog.swimming_ready(id), "another complete set cannot unlock this selection");
+    assert!(catalog.settled(id));
     catalog.loading = true;
-    assert!(!catalog.swimming_ready(set.id));
+    assert!(!catalog.swimming_ready(set.id) && !catalog.settled(set.id));
     catalog.loading = false;
     catalog.failed = true;
     assert!(!catalog.swimming_ready(set.id));
@@ -1930,7 +2041,7 @@ fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
             let mut server = glam::Vec3::new(10.0, 10.0, 20.0);
             world
                 .agent
-                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+                .on_server_update_simulated(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
             let mut runtime = Runtime::default();
             let mut listed: Option<PlayingAnimation> = None;
             let mut sent = Vec::new();
@@ -1944,7 +2055,7 @@ fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
                 server += velocity * dt;
                 world
                     .agent
-                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                    .on_server_update_simulated(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
                 world.agent.update(&Default::default(), false, dt, 5.0);
                 let state = if walking { State::Walking } else { State::TurningLeft };
                 if listed.is_none_or(|l| l.id != state.motion()) {
@@ -2121,6 +2232,58 @@ fn a_turn_on_a_moving_floor_ends_the_walk_after_a_second() {
     }
 }
 
+/// The stock turn stays on the region (#5908): when it ends while the avatar
+/// still slides, the walk goes on under it (#6885), and the stand the AO
+/// stopped comes back once the avatar has stopped.
+#[test]
+fn a_turn_that_ends_while_the_avatar_slides_keeps_the_walk_then_the_stand() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    let mut sent = Vec::new();
+    for (ms, raw, moving, expected) in [
+        (0, &[signal(State::Standing, now)][..], false, State::Standing),
+        (100, &[signal(State::Walking, at(100))][..], true, State::Walking),
+        (200, &[signal(State::TurningLeft, at(200))][..], true, State::Walking),
+        (250, &[][..], true, State::Walking),
+        (300, &[][..], false, State::Standing),
+        (400, &[][..], false, State::Standing),
+    ] {
+        let (_, commands) = runtime.update(Some(&set), Frame { moving, ..frame(raw) }, at(ms), |_| true, |_| 0);
+        sent.extend(commands);
+        assert_eq!(runtime.current, Some(expected), "at {ms} ms");
+    }
+    assert!(
+        !sent.contains(&(State::Standing.motion(), true)),
+        "the stock stand stays stopped: {sent:?}"
+    );
+}
+
+/// The walk kept under a turn that ended mid-slide lasts as long as the
+/// turn's hold: the update where the hold runs out goes to the stand, never
+/// back to the turn.
+#[test]
+fn a_turn_held_under_the_walk_ends_on_the_stand_when_its_hold_runs_out() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    for (ms, raw, expected) in [
+        (0, &[signal(State::Standing, now)][..], State::Standing),
+        (100, &[signal(State::Walking, at(100))][..], State::Walking),
+        (200, &[signal(State::TurningLeft, at(200))][..], State::Walking),
+        (250, &[][..], State::Walking),
+        (1150, &[][..], State::Walking),
+        (1200, &[][..], State::Standing),
+        (1250, &[][..], State::Standing),
+    ] {
+        let moving = ms >= 100;
+        runtime.update(Some(&set), Frame { moving, ..frame(raw) }, at(ms), |_| true, |_| 0);
+        assert_eq!(runtime.current, Some(expected), "at {ms} ms");
+    }
+}
+
 /// Second Life can end a turn without listing the stand the AO stopped. The
 /// avatar keeps an animation of the AO then, also when the turn ended under
 /// the walk; and a stand the AO never stopped is never started.
@@ -2241,7 +2404,7 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
             world.update_own_locomotion(None, 0.0, at(0), None);
             world
                 .agent
-                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+                .on_server_update_simulated(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
             world.agent.set_predicting(true);
             let mut runtime = Runtime::default();
             let mut listed: Option<PlayingAnimation> = None;
@@ -2255,7 +2418,7 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
                 server += velocity * dt;
                 world
                     .agent
-                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                    .on_server_update_simulated(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
                 let state = match walking {
                     true => State::Walking,
                     false if answered >= off => State::TurningLeft,

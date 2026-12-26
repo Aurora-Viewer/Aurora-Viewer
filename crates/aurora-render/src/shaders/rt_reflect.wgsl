@@ -325,6 +325,23 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     return Sent(lit + glow_lit, mirror);
 }
 
+// The smooth normal of the surface at `pixel` for this pass, or `flat`, the
+// triangle's from depth, where the prepass's is more than 45° from it
+// (rt_history.wgsl `drawn_normal`). The pass reads the opaque surfaces'
+// depth, and the normals target after the blended faces before them drew
+// their own normals into it (renderer.rs: the receivers of the occlusion's
+// depth, then every blended face for FSR and TAA): behind a pane of glass
+// the stored normal is the pane's, not the one the floor's rays start off
+// and are kept above. The test takes such a normal for another face's. It
+// takes a fold's own for one too, where a mesh's vertex normals lean that
+// far from their triangles', and the triangle's stands for it there.
+fn face_normal(pixel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
+    if (params.camera.w < 0.5) {
+        return flat;
+    }
+    return drawn_normal(textureLoad(motion_tex, pixel, 0).xy, flat, true);
+}
+
 // The least a mirror's normal faces the eye. On a rim a smooth normal
 // turns away from it: the faces of a rounded edge still show where the
 // normal they share with the next ones has gone past the outline. Its
@@ -344,8 +361,7 @@ const FACING_MIN: f32 = 0.02;
 // about the surface without its map, the mesh's smooth normal where the
 // prepass drew it, read first since a ray above it is left as it is (every
 // ray of a face with no normal map), and the triangle's from depth where
-// the prepass's is not this face's (rt_history.wgsl `smooth_normal`) or was
-// not drawn.
+// the prepass's is not this face's (`face_normal`) or was not drawn.
 fn kept_above(pixel: vec2<i32>, depth: f32, r: vec3<f32>) -> vec3<f32> {
     var face: vec3<f32>;
     if (params.camera.w > 0.5) {
@@ -808,7 +824,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     // (`kept_above`), start off it, and the history and the filter tell it
     // from the next by it, so that a normal map's grain does not part the
     // pixels of one face.
-    let face = smooth_normal(pixel, normal_at(pixel, depth));
+    let face = face_normal(pixel, normal_at(pixel, depth));
     let origin = ray_origin(world, face, dist);
     let alpha = g.z * g.z;
     let frame = u32(params.half.z);
@@ -874,7 +890,7 @@ fn cs_gloss_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let dist = distance(unproject(pixel, depth), params.camera.xyz);
-    let face = smooth_normal(pixel, normal_at(pixel, depth));
+    let face = face_normal(pixel, normal_at(pixel, depth));
     // a half resolution pixel is the first of its 2×2
     let centre = vec2<f32>(pixel) * 0.5;
     let base = vec2<i32>(floor(centre));
