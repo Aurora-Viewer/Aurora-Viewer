@@ -22,7 +22,7 @@
 //! (`rights::PrimFacts`), and their geometry, copied on the frame thread
 //! then generated on a worker (`generate`).
 
-use super::model::{SourceFace, SourcePrim};
+use super::model::{Pbr, SourceFace, SourcePrim};
 use super::rights::{Context, PrimFacts, Shape};
 use super::storage::Stored;
 use crate::build::BuildTool;
@@ -166,6 +166,8 @@ pub struct PrimInput {
     pub scale: Vec3,
     pub faces: Vec<TextureFace>,
     pub geometry: Geometry,
+    /// Each face's PBR material as it will be written (`Selection::set_pbr`).
+    pub pbr: Vec<Option<Arc<Pbr>>>,
 }
 
 /// Object keys can be reused and the sculpt reference can change while
@@ -182,6 +184,8 @@ pub struct Selection {
     mesh_creator: Option<Uuid>,
     te: Option<Arc<TextureEntry>>,
     face_count: usize,
+    /// Each face's PBR material as the file writes it (`set_pbr`).
+    pbr: Vec<Option<Arc<Pbr>>>,
 }
 
 impl Selection {
@@ -198,7 +202,22 @@ impl Selection {
             mesh_creator,
             te: o.te.clone(),
             face_count,
+            pbr: vec![None; face_count],
         }
+    }
+
+    /// Write `face` with this material instead of its texture entry: only
+    /// one the rights let through, without the textures they do not. False
+    /// when the shape has no such face.
+    pub fn set_pbr(&mut self, face: usize, pbr: Pbr) -> bool {
+        let Some(slot) = self.pbr.get_mut(face) else { return false };
+        *slot = Some(Arc::new(pbr));
+        true
+    }
+
+    /// How many faces its shape has.
+    pub fn face_count(&self) -> usize {
+        self.face_count
     }
 
     /// The file list and the model must see the same texture entries even
@@ -253,6 +272,7 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, rigging: bo
         scale: o.scale,
         faces: selected.faces().copied().collect(),
         geometry,
+        pbr: selected.pbr.clone(),
     })
 }
 
@@ -276,16 +296,18 @@ pub fn generate_all(inputs: Vec<PrimInput>) -> Vec<std::io::Result<SourcePrim>> 
 fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
     let detail = aurora_prim::volume::DETAIL_SCALES[3];
     let te = |i: usize| input.faces.get(i).copied().unwrap_or_default();
+    let pbr = |i: usize| input.pbr.get(i).cloned().flatten();
     let faces = match &input.geometry {
-        Geometry::Volume(params) => volume_faces(aurora_prim::generate_volume(params, detail), &te),
+        Geometry::Volume(params) => volume_faces(aurora_prim::generate_volume(params, detail), &te, &pbr),
         Geometry::Sculpt(params, map) => volume_faces(
             aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &map.pixels),
             &te,
+            &pbr,
         ),
         Geometry::Uploaded(params, map) => {
             let pixels = map.pixels.read()?;
             let mesh = aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &pixels);
-            volume_faces(mesh, &te)
+            volume_faces(mesh, &te, &pbr)
         }
         Geometry::Mesh(view) => {
             let lod = view.lod_section(3).ok_or_else(|| std::io::Error::other("mesh LOD missing"))?;
@@ -301,6 +323,7 @@ fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
                     te: te(i),
                     joints: f.joints,
                     weights: f.weights,
+                    pbr: pbr(i),
                 })
                 .collect()
         }
@@ -318,7 +341,11 @@ fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
     })
 }
 
-fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace) -> Vec<SourceFace> {
+fn volume_faces(
+    mesh: aurora_prim::VolumeMesh,
+    te: &dyn Fn(usize) -> TextureFace,
+    pbr: &dyn Fn(usize) -> Option<Arc<Pbr>>,
+) -> Vec<SourceFace> {
     mesh.faces
         .into_iter()
         .enumerate()
@@ -328,6 +355,7 @@ fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace
             uvs: f.uvs,
             indices: f.indices.into_iter().map(u32::from).collect(),
             te: te(i),
+            pbr: pbr(i),
             ..Default::default()
         })
         .collect()

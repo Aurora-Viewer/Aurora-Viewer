@@ -143,7 +143,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // Legacy Viewer)
                 cx.toggle(
                     tr!("ui-options-compact-automated-chat"),
-                    tr!("ui-options-compact-automated-chat-hint"),
+                    tr!("ui-options-compact-automated-chat-quiet-hint"),
                     &field!(compact_automated_chat),
                 );
                 // the conversations' system lines too, off (greyed without
@@ -154,6 +154,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-compact-im-system-lines"),
                         tr!("ui-options-compact-im-system-lines-hint"),
                         &field!(compact_im_system_lines),
+                    );
+                    // #6291: their keywords still alert, off (#741's quiet
+                    // stays the default)
+                    cx.toggle(
+                        tr!("ui-options-compact-keyword-alerts"),
+                        tr!("ui-options-compact-keyword-alerts-hint"),
+                        &field!(compact_keyword_alerts),
                     );
                 });
                 // FSShowMutedChatHistory (off: Hidden); Folded is Aurora's

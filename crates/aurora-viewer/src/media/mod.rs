@@ -460,6 +460,15 @@ struct ObjMedia {
     changed_by: Uuid,
 }
 
+/// A link clicked in a page shown in the world.
+pub struct PageLink {
+    /// The object whose face shows the page; None for the parcel's media.
+    pub object: Option<uuid::Uuid>,
+    /// The page's address.
+    pub page: String,
+    pub url: String,
+}
+
 /// Inputs of one update.
 pub struct MediaFrame<'a> {
     pub view: &'a CullView,
@@ -527,7 +536,7 @@ pub struct MediaManager {
     /// `secondlife://` links clicked in a page shown on a prim or a HUD,
     /// drained by the app (LLViewerMediaImpl::handleMediaEvent,
     /// MEDIA_EVENT_CLICK_LINK_NOFOLLOW).
-    pub links: Vec<String>,
+    pub links: Vec<PageLink>,
     /// Offline demo: autoplay regardless of the settings.
     force_autoplay: bool,
     /// Periodic state summary in the log.
