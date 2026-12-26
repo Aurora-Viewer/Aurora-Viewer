@@ -476,6 +476,10 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
+    probe_slots_seen: u32,
+    /// `RenderStats::probe_set` of that frame.
+    probe_set_seen: u32,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -1184,6 +1188,8 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            probe_slots_seen: 0,
+            probe_set_seen: 0,
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1737,6 +1743,28 @@ impl Renderer {
         self.last_stats.snow_lying
     }
 
+    /// The probe slots to place probes in: the `asked` ones the device fits,
+    /// and no more than the backend holds while the video memory refuses a
+    /// larger set (`RenderStats::probe_slots`). When the larger set is made
+    /// after all, this grows; a smaller one made late changes nothing here
+    /// (`Self::probe_set`).
+    pub fn probe_slots_held(&self, asked: u32) -> u32 {
+        let fitted = self.fitted_probe_slots(asked);
+        match self.probe_slots_seen {
+            0 => fitted,
+            held => fitted.min(held),
+        }
+    }
+
+    /// Which probe set the last finished frame was drawn with
+    /// (`RenderStats::probe_set`): at another number than before, every probe
+    /// is to be captured again. A new set holds nothing yet, and the
+    /// window's, drawn with again after a headset session, holds none of the
+    /// captures the eyes were given.
+    pub fn probe_set(&self) -> u32 {
+        self.probe_set_seen
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun
@@ -1984,6 +2012,10 @@ impl Renderer {
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        if r.stats.probe_slots != 0 {
+            self.probe_slots_seen = r.stats.probe_slots;
+            self.probe_set_seen = r.stats.probe_set;
+        }
         self.rt_made = r.rt;
         self.fresh = true;
         if self.spare.len() < SPARE_PACKETS {
@@ -2394,6 +2426,8 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        let capture_under_way =
+            crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
             output,
             index,
@@ -2417,6 +2451,7 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            capture_under_way,
             memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),

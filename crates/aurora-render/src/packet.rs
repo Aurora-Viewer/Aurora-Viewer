@@ -61,6 +61,17 @@ pub(crate) fn capture_for(scene: bool, full: bool, can_capture: bool) -> Option<
     }
 }
 
+/// The frame belongs to a photo drawn in parts (`FrameParams::photo_job`).
+pub(crate) fn in_parts(params: &FrameParams) -> bool {
+    params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
+}
+
+/// A frame drawn offscreen at a photo's or a film's own size, or one of a
+/// photo drawn in parts (`in_parts`), the frames between its parts included.
+pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
+    in_parts || matches!(wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0)
+}
+
 /// Window surface as the main thread wants it for a frame; the render
 /// thread reconfigures the swapchain when it differs from what it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +158,11 @@ pub(crate) struct FramePacket {
     /// drawn for if they still wait.
     pub drawn_forgotten: Vec<u64>,
     pub capture: Option<Capture>,
+    /// A photo or a film is under way, the frames between its parts
+    /// included. The second camera's and the headset's packets keep it:
+    /// their own `capture`, `photo_job` and `film_job` are cleared, but they
+    /// share the card with it.
+    pub capture_under_way: bool,
     /// The video memory free, in bytes, negative past the budget, and when
     /// it was read, with a capture or a photo under way (none without a
     /// reading): what a Ray
@@ -228,6 +244,28 @@ pub(crate) struct FrameResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_or_film_frame_of_its_own_size_is_a_capture() {
+        let spec = |width, height| crate::SnapshotSpec {
+            width,
+            height,
+            interface: false,
+            huds: false,
+            photo: (width, height),
+            cube: None,
+            id: 0,
+        };
+        assert!(draws_capture(Some(&Capture::Snapshot(spec(64, 32))), false));
+        assert!(draws_capture(Some(&Capture::Film(1, Some(spec(64, 32)), None)), false));
+        // the window's own frame, read back or not
+        assert!(!draws_capture(None, false));
+        assert!(!draws_capture(Some(&Capture::Full), false));
+        assert!(!draws_capture(Some(&Capture::Film(1, None, None)), false));
+        assert!(!draws_capture(Some(&Capture::Snapshot(spec(0, 32))), false));
+        // the frames between a photo's parts
+        assert!(draws_capture(None, true));
+    }
 
     #[test]
     fn scene_capture_wins_and_needs_a_readable_surface() {

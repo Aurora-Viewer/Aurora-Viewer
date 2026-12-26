@@ -36,6 +36,13 @@ struct MergeU {
     size: [f32; 4],
 }
 
+/// `ShadowMerge`'s part of one shadow atlas (`ShadowMerge::for_atlas`).
+pub struct ForAtlas {
+    scratch: wgpu::TextureView,
+    scratch_size: u32,
+    groups: [(wgpu::BindGroup, wgpu::BindGroup); STEPS],
+}
+
 pub struct ShadowMerge {
     extract: wgpu::RenderPipeline,
     merge: wgpu::RenderPipeline,
@@ -197,10 +204,23 @@ impl ShadowMerge {
         self.scratch_size
     }
 
-    /// The shadow atlas was created again, at `shadow_size` texels a tile.
-    pub fn atlas_changed(&mut self, device: &wgpu::Device, atlas: &wgpu::TextureView, shadow_size: u32, format: wgpu::TextureFormat) {
-        (self.scratch, self.scratch_size) = Self::make_scratch(device, shadow_size, format);
-        self.groups = Self::make_groups(device, &self.layout, &self.params, atlas, &self.scratch);
+    /// What a new shadow atlas of `shadow_size` texels a tile needs, made
+    /// apart so that a set the video memory refuses leaves the one in use.
+    pub fn for_atlas(&self, device: &wgpu::Device, atlas: &wgpu::TextureView, shadow_size: u32, format: wgpu::TextureFormat) -> ForAtlas {
+        let (scratch, scratch_size) = Self::make_scratch(device, shadow_size, format);
+        let groups = Self::make_groups(device, &self.layout, &self.params, atlas, &scratch);
+        ForAtlas {
+            scratch,
+            scratch_size,
+            groups,
+        }
+    }
+
+    /// The shadow atlas was created again: `made` for it takes over.
+    pub fn atlas_changed(&mut self, made: ForAtlas) {
+        self.scratch = made.scratch;
+        self.scratch_size = made.scratch_size;
+        self.groups = made.groups;
     }
 
     /// Parameters of a step of the frame: cascade `step` into cascade

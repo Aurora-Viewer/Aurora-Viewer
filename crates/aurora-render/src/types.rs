@@ -1953,6 +1953,12 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
+    /// `other` asks for the same shadow atlas (`Backend::make_shadows`).
+    pub(crate) fn asks_same_atlas(&self, other: &RenderSettings) -> bool {
+        (self.shadow_resolution, self.shelter_resolution, self.projector_shadow_limit)
+            == (other.shadow_resolution, other.shelter_resolution, other.projector_shadow_limit)
+    }
+
     /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
     /// or the rain; the renderer draws it for Ray Reconstruction's guides
     /// too (renderer.rs, `rr_wanted`).
@@ -3119,6 +3125,18 @@ impl ShaderWork {
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
+    /// The reflection probe slots the backend holds (`Probes::slots`): fewer
+    /// than the settings ask for while the video memory refuses the larger
+    /// set. In a headset session, those both eyes hold. 0 until the backend
+    /// has answered a frame.
+    pub probe_slots: u32,
+    /// Which reflection probe set the frame was drawn with, a later made one
+    /// having the higher number: a new set holds no capture, also when it
+    /// has as many slots as the viewer already placed probes in. In a headset
+    /// session, once its eyes draw, the later made of theirs, also for the
+    /// frames the headset skips and the window draws. 0 until the backend has answered a
+    /// frame.
+    pub probe_set: u32,
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
     /// The window's image is kept, not presented: the compositor has not
