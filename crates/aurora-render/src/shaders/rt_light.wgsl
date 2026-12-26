@@ -99,8 +99,9 @@ struct Light {
     source: vec4<f32>,
     // A projector's: world to its texture (common.wgsl `projector_at`:
     // inside its frustum where z >= 0 and x / w, y / w are in 0..1), and
-    // the apex of its frustum (xyz), which its rays aim at. Zero for a
-    // point light.
+    // the apex of its frustum (xyz), which its rays aim at, and how far it
+    // turned about its own direction since last frame (w, radians). Zero for
+    // a point light.
     beam: mat4x4<f32>,
     apex: vec4<f32>,
     // A projector's direction (xyz) and the depth of its frustum (w), then
@@ -254,6 +255,14 @@ fn projector_image(slot: u32, tc: vec2<f32>, lod: f32) -> vec4<f32> {
     return vec4<f32>(srgb_to_linear(c.rgb), c.a);
 }
 
+// The diffuse light a lamp gives a face, unshadowed: what its shadow ray
+// stops, and a projector's ambiance, which nothing stops (spotLightF, as
+// common.wgsl `projector_at` has it).
+struct LampLight {
+    beam: vec3<f32>,
+    ambiance: vec3<f32>,
+};
+
 // The diffuse light the projector `lt` gives a face at `p` turned to `n`,
 // unshadowed, before its base colour, as the view's pixels take it
 // (common.wgsl `projector_at`, `projector_diffuse`, `projector_ambiance`,
@@ -263,20 +272,21 @@ fn projector_image(slot: u32, tc: vec2<f32>, lod: f32) -> vec4<f32> {
 // on the faces turned from it on a legacy one. Without it a wall a
 // projector lights sent none of that light on once a hit was lit here and
 // no longer copied from the screen (rt_gi.wgsl `kept`).
-fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
+fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight {
+    let none = LampLight(vec3<f32>(0.0), vec3<f32>(0.0));
     let to_l = lt.pos_radius.xyz - p;
     let dist = length(to_l);
     let radius = lt.pos_radius.w;
     if (dist >= radius) {
-        return vec3<f32>(0.0);
+        return none;
     }
     let tc = lt.beam * vec4<f32>(p, 1.0);
     if (tc.z < 0.0) {
-        return vec3<f32>(0.0);
+        return none;
     }
     let uv = tc.xy / tc.w;
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) {
-        return vec3<f32>(0.0);
+        return none;
     }
     let f = max(lt.color_falloff.w, 0.0);
     let x = 1.0 - clamp((dist / radius + f) / (1.0 + f), 0.0, 1.0);
@@ -284,7 +294,7 @@ fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32
     let nl = dot(n, normalize(lt.apex.xyz - p));
     let ambiance = lt.image.y;
     if (atten <= 0.0 || (nl <= 0.0 && (pbr || ambiance <= 0.0))) {
-        return vec3<f32>(0.0);
+        return none;
     }
     let slot = u32(lt.image.x);
     let last = f32(textureNumLevels(tex_pages[texture_page_index(tex_loc.values[slot])])) - 1.0;
@@ -297,7 +307,7 @@ fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32
     }
     if (nl <= 0.0) {
         // spotLightF: the ambiance lights a legacy face turned away
-        return amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25;
+        return LampLight(vec3<f32>(0.0), amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25);
     }
     let blur = clamp((-dot(to_l, lt.aim.xyz) - lt.image.z) / max(lt.aim.w, 1e-4), 0.0, 1.0);
     var c = projector_image(slot, uv, blur * last);
@@ -308,17 +318,18 @@ fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32
     }
     let beam = lt.color_falloff.rgb * c.rgb * c.a * atten;
     if (!pbr) {
-        return beam * nl / 3.25;
+        return LampLight(beam * nl / 3.25, vec3<f32>(0.0));
     }
     let amb_da = min(((nl * 0.5 + 0.5) + 1.0 + (nl * nl * 0.5 + 0.5)) * ambiance * atten, 1.0);
-    return (beam + amb * amb_da) * nl / PI;
+    return LampLight(beam * nl / PI, amb * amb_da * nl / PI);
 }
 
 // The diffuse light light `i` gives a face at `p` turned to `n`,
 // unshadowed, before its base colour: common.wgsl's, over pi on a PBR face
 // (`shade_pbr`) and over 3.25 on a legacy one (`ll_local_diffuse`). A
 // projector's through its image (`projector_light`).
-fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
+fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight {
+    let none = LampLight(vec3<f32>(0.0), vec3<f32>(0.0));
     let lt = lights[i];
     if (lt.source.y > 0.5) {
         return projector_light(lt, p, n, pbr);
@@ -327,16 +338,16 @@ fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
     let dist = length(to_l);
     let radius = lt.pos_radius.w;
     if (dist >= radius) {
-        return vec3<f32>(0.0);
+        return none;
     }
     let nl = dot(n, to_l / max(dist, 1e-4));
     if (nl <= 0.0) {
-        return vec3<f32>(0.0);
+        return none;
     }
     // common.wgsl `ll_light_atten`
     let f = max(lt.color_falloff.w, 0.0);
     let x = 1.0 - clamp((dist / radius + f) / (1.0 + f), 0.0, 1.0);
-    return lt.color_falloff.rgb * (2.0 * x * x * nl / select(3.25, PI, pbr));
+    return LampLight(lt.color_falloff.rgb * (2.0 * x * x * nl / select(3.25, PI, pbr)), vec3<f32>(0.0));
 }
 
 // The ray from `start` to light `i` (a point light's centre, a projector's
@@ -360,7 +371,8 @@ struct Direct {
     // 1 where the sun's shadow ray met nothing, 0 in a shadow
     free: f32,
     // the point lights' light, over pi on a PBR face and over 3.25 on a
-    // legacy one (`lamp_light`), their shadows in it
+    // legacy one (`lamp_light`), their shadows in it but on a projector's
+    // ambiance
     lamps: vec3<f32>,
 };
 

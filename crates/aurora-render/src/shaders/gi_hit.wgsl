@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // The light a traced hit sends back, with the traced global illumination's
 // volume for the light around it (gi.rs `bound_sample_source`, after
 // rt_light.wgsl and gi_sample.wgsl): rt_light.wgsl `hit_diffuse` of its

@@ -5699,7 +5699,6 @@ impl App {
                 self.vr_rebase_after_travel();
             }
             NetEvent::TeleportFinished { .. } => {
-                self.exposure_cut = true;
                 self.scene.textures.start_arrival();
                 self.vr_rebase_after_travel();
                 self.stop_local_typing();
@@ -5746,6 +5745,7 @@ impl App {
                 self.send(NetCommand::SetAlwaysRun(self.walk_run()));
                 // (a border crossing leaves the camera where it is)
                 if !self.world.arrived_by_crossing {
+                    self.exposure_cut = true;
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();

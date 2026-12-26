@@ -285,8 +285,10 @@ pub(crate) struct Exposure {
     /// Bound where the scene's passes draw no base colour.
     no_albedo: wgpu::TextureView,
     has_albedo: bool,
-    /// The light was measured rather than the picture, for the log.
+    /// The light was measured rather than the picture, for the log: now and
+    /// when the read back was taken.
     metered: bool,
+    read_metered: bool,
 }
 
 impl Exposure {
@@ -401,6 +403,7 @@ impl Exposure {
             .1,
             has_albedo: false,
             metered: false,
+            read_metered: false,
         }
     }
 
@@ -438,7 +441,7 @@ impl Exposure {
                         } else {
                             0.0
                         },
-                        if self.metered { "light" } else { "picture" }
+                        if self.read_metered { "light" } else { "picture" }
                     );
                 }
                 self.readback.unmap();
@@ -450,6 +453,7 @@ impl Exposure {
                 self.read_state.store(ENCODED, Ordering::Release);
                 self.read_range = self.range;
                 self.read_gives = self.gives;
+                self.read_metered = self.metered;
                 self.next_log = now + LOG_INTERVAL;
             }
             _ => {}

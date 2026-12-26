@@ -17427,7 +17427,10 @@ impl Backend {
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
-        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], self.settings.probe_cloud_ambient);
+        // (without the probes no face takes the clouds' share from them, and
+        // the hits keep it)
+        let probes_read = crate::probes::enabled_word(f.probes.enabled, probe_list.len()) != 0;
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], self.settings.probe_cloud_ambient && probes_read);
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -17890,16 +17893,7 @@ impl Backend {
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
-            local_exposure: [
-                if local_frame == crate::local_exposure::LocalFrame::Off {
-                    0.0
-                } else {
-                    1.0
-                },
-                local.strength,
-                local.shadows,
-                0.0,
-            ],
+            local_exposure: [if local_frame.applied() { 1.0 } else { 0.0 }, local.strength, local.shadows, 0.0],
             sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));

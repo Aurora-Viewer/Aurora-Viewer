@@ -30,8 +30,11 @@ pub(crate) enum LocalFrame {
     Photo,
     /// A tile: what the whole photo measured.
     Tile,
-    /// None: a sky without exposure, the setting off, or a frame that shows
-    /// no whole picture to measure.
+    /// A frame that shows no whole picture to measure: drawn without, the
+    /// live level left as it is.
+    Apart,
+    /// None: a sky without exposure, or the setting off. The level is old by
+    /// the time it is on again.
     Off,
 }
 
@@ -53,12 +56,18 @@ pub(crate) struct Drawn {
 impl LocalFrame {
     pub(crate) fn of(d: Drawn) -> LocalFrame {
         match d {
-            Drawn { on: false, .. } | Drawn { partial: true, .. } => LocalFrame::Off,
+            Drawn { on: false, .. } => LocalFrame::Off,
+            Drawn { partial: true, .. } => LocalFrame::Apart,
             Drawn { photo: false, .. } => LocalFrame::Live,
             Drawn { tile: false, .. } => LocalFrame::Photo,
             Drawn { measured: true, .. } => LocalFrame::Tile,
-            Drawn { .. } => LocalFrame::Off,
+            Drawn { .. } => LocalFrame::Apart,
         }
+    }
+
+    /// Whether the post pass applies it to this frame.
+    pub(crate) fn applied(self) -> bool {
+        !matches!(self, LocalFrame::Off | LocalFrame::Apart)
     }
 }
 
@@ -89,6 +98,10 @@ pub(crate) struct LocalExposure {
     level: wgpu::ComputePipeline,
     wide: wgpu::ComputePipeline,
     live: Set,
+    /// The next live frame that measures takes its level at once: it was cut
+    /// (`encode`), or off since the last one. A photo or a held frame in
+    /// between leaves it asked.
+    restart: bool,
     /// A photo's, while one is drawn: the window's frames between its tiles
     /// keep their own.
     photo: Option<Set>,
@@ -122,6 +135,7 @@ impl LocalExposure {
             level,
             wide,
             live,
+            restart: false,
             photo: None,
         }
     }
@@ -143,26 +157,28 @@ impl LocalExposure {
         cut: bool,
         photo_open: bool,
     ) {
+        self.restart |= cut || frame == LocalFrame::Off;
         let set = match frame {
-            LocalFrame::Off | LocalFrame::Live if !photo_open => {
+            LocalFrame::Off | LocalFrame::Apart | LocalFrame::Live if !photo_open => {
                 self.photo = None;
                 &self.live
             }
-            LocalFrame::Off | LocalFrame::Live => &self.live,
+            LocalFrame::Off | LocalFrame::Apart | LocalFrame::Live => &self.live,
             LocalFrame::Photo | LocalFrame::Tile => self
                 .photo
                 .get_or_insert_with(|| Set::new(device, [&self.blur, &self.level, &self.wide], exposure)),
         };
-        if matches!(frame, LocalFrame::Off | LocalFrame::Tile) {
+        if !frame.applied() || frame == LocalFrame::Tile {
             return;
         }
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         let photo = frame == LocalFrame::Photo;
+        let restart = !photo && !eased.hold && std::mem::take(&mut self.restart);
         let u = LocalU {
             a: [
                 eased.dt,
                 eased.speed,
-                flag(photo || cut || eased.reset && !eased.hold),
+                flag(photo || restart || eased.reset && !eased.hold),
                 flag(eased.hold && !photo),
             ],
             b: [eased.curve_max, 0.0, 0.0, 0.0],
@@ -355,9 +371,19 @@ mod tests {
         assert_eq!(LocalFrame::of(tile), LocalFrame::Tile);
         // the whole photo not drawn before its tiles: none, rather than a
         // level for each
-        assert_eq!(LocalFrame::of(Drawn { measured: false, ..tile }), LocalFrame::Off);
-        assert_eq!(LocalFrame::of(Drawn { partial: true, ..live }), LocalFrame::Off);
+        assert_eq!(LocalFrame::of(Drawn { measured: false, ..tile }), LocalFrame::Apart);
+        assert_eq!(LocalFrame::of(Drawn { partial: true, ..live }), LocalFrame::Apart);
         assert_eq!(LocalFrame::of(Drawn { on: false, ..tile }), LocalFrame::Off);
+        assert_eq!(
+            LocalFrame::of(Drawn {
+                on: false,
+                partial: true,
+                ..live
+            }),
+            LocalFrame::Off
+        );
+        assert!([LocalFrame::Live, LocalFrame::Photo, LocalFrame::Tile].iter().all(|f| f.applied()));
+        assert!(!LocalFrame::Off.applied() && !LocalFrame::Apart.applied());
     }
 
     /// The passes on a picture half dark and half lit: the level is the log
@@ -447,8 +473,22 @@ mod tests {
         assert!(near(held[0], then[0]), "a hold outlasts a cut: {held:?}");
         let photo = run(&dim, LocalFrame::Photo, eased(1.0, true, 2.0), false);
         assert_eq!(photo, held, "the photo has its own");
+        // (the cut asked while it was held, the photo's frame in between)
+        let cut = run(&bright, LocalFrame::Live, eased(0.0, false, 2.0), false);
+        assert!(near(cut[0], 0.0), "{cut:?}");
+        // and once only
+        let after = run(&dim, LocalFrame::Live, eased(0.0, false, 2.0), false);
+        assert!(near(after[0], 0.0) && near(after[1], -3.0), "{after:?}");
         let cut = run(&bright, LocalFrame::Live, eased(0.0, false, 2.0), true);
         assert!(near(cut[0], 0.0), "{cut:?}");
+        // a frame with no whole picture leaves the level; turned off then on
+        // again, it starts from what is seen
+        run(&dim, LocalFrame::Apart, eased(0.0, false, 2.0), false);
+        let kept = run(&dim, LocalFrame::Live, eased(0.0, false, 2.0), false);
+        assert!(near(kept[0], 0.0), "{kept:?}");
+        run(&dim, LocalFrame::Off, eased(0.0, false, 2.0), false);
+        let back = run(&dim, LocalFrame::Live, eased(0.0, false, 2.0), false);
+        assert!(near(back[0], -3.0), "{back:?}");
         // a sky past white counts as white, whatever its strength (0.0625
         // under 8, then under 32)
         let level = ((0.0625f32 + 1.58) / 2.0).log2();

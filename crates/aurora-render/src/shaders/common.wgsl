@@ -3420,6 +3420,18 @@ fn read_skip() -> bool {
 // (probe_filter.wgsl `cs_irradiance_capture`).
 override CAPTURE_SKY_ALPHA: bool = false;
 var<private> capture_sky: f32 = 0.0;
+// Whether the water's fog lies on the way to the face just shaded, as its
+// shading asked `water_fogs_source`: `capture_sky_through` does not ask again.
+var<private> shaded_in_water: bool = false;
+
+// The sky's part of a face at `world_pos` as the capture sees it: dimmed by
+// the water over it and by what lies on the way, whose own light (the haze's,
+// the fog's) is the sky's too. After the shading, before `capture_alpha`.
+fn capture_sky_through(world_pos: vec3<f32>) {
+    if (CAPTURE_SKY_ALPHA) {
+        capture_sky = grey_of(apply_fog_known(vec3<f32>(capture_sky) * water_scene_light(world_pos), world_pos, shaded_in_water));
+    }
+}
 
 fn capture_alpha(alpha: f32) -> f32 {
     if (CAPTURE_SKY_ALPHA) { return capture_sky; }

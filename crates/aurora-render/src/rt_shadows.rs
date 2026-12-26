@@ -3693,8 +3693,9 @@ struct TracedLightU {
     color_falloff: [f32; 4],
     source: [f32; 4],
     /// A projector's world to texture and its frustum's apex, which its
-    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`); zero for a
-    /// point light.
+    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`), with how
+    /// far it turned about its own direction since last frame (rt_gi.wgsl
+    /// `lamp_step`); zero for a point light.
     beam: [[f32; 4]; 4],
     apex: [f32; 4],
     /// A projector's direction and the depth of its frustum, then its
@@ -3751,7 +3752,7 @@ struct Lights {
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
     /// history.
-    places: HashMap<u32, (glam::Vec3, glam::Vec3)>,
+    places: HashMap<u32, LampPlace>,
     /// The lamps that came, went or changed: the history lets go there.
     changes: crate::rt_light_changes::LightChanges,
     timer: Option<Timer>,
@@ -8196,28 +8197,32 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
 
+/// Where a light is, where a projector points and the top of its image.
+type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
+
 /// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
 /// order, as many as cast traced shadows ([`traced_count`]); `places` is
-/// where each was last frame and where it was turned, then where it is. A projector whose shadows
+/// where each was last frame and how it was turned, then where it is. A projector whose shadows
 /// are off is listed (the lights keep their place) but never drawn
 /// (`source.y` 2, rt_lights.wgsl `light_target`).
-fn traced_lights(
-    lights: &[crate::types::PointLight],
-    places: &mut HashMap<u32, (glam::Vec3, glam::Vec3)>,
-    tuning: crate::RtTuning,
-) -> Vec<TracedLightU> {
+fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, LampPlace>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
     lights
         .iter()
         .take(traced_count(tuning))
         .map(|l| {
             let aim = l.projector.map_or(glam::Vec3::ZERO, |p| p.direction);
-            let (mut moved, mut turned) = (0.0, 0.0);
+            let up = l.projector.map_or(glam::Vec3::ZERO, |p| p.up);
+            let (mut moved, mut turned, mut rolled) = (0.0, 0.0, 0.0);
             if l.source_id != 0 {
-                if let Some((at, was)) = before.get(&l.source_id) {
+                if let Some((at, was, top)) = before.get(&l.source_id) {
                     (moved, turned) = (at.distance(l.position), was.distance(aim));
+                    // about its own direction alone (past a quarter turn, all
+                    // of it): `turned` leaves the top of its image in the
+                    // plane it was in
+                    rolled = if top.dot(up) < 0.0 { 1.0 } else { top.dot(aim.cross(up)).abs() };
                 }
-                places.insert(l.source_id, (l.position, aim));
+                places.insert(l.source_id, (l.position, aim, up));
             }
             TracedLightU {
                 pos_radius: l.position.extend(l.radius).to_array(),
@@ -8233,7 +8238,9 @@ fn traced_lights(
                     emitter_key(l.source_id),
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
-                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
+                apex: l.projector.map_or([0.0; 4], |p| {
+                    p.origin.extend(if rolled.is_finite() { rolled } else { 0.0 }).to_array()
+                }),
                 aim: l.projector.map_or([0.0; 4], |p| p.direction.extend(p.range).to_array()),
                 image: l.projector.map_or([0.0; 4], |p| {
                     [p.texture as f32, p.ambiance, p.focus, if turned.is_finite() { turned } else { 0.0 }]
@@ -8353,7 +8360,7 @@ impl RtShadows {
                 queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&lamps));
             }
             self.lamps_count = lamps.len() as u32;
-            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0 || l.image[3] > 0.0);
+            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0 || l.image[3] > 0.0 || l.apex[3] > 0.0);
             if round.still() {
                 self.lamps_still = lamps.clone();
             }
@@ -13796,6 +13803,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         let light_src = RT_LIGHT.replace("\r\n", "\n");
         let lamp = crate::blend_tests::shader_function(&light_src, "lamp_light", &[]);
         assert!(lamp.contains("return projector_light(lt, p, n, pbr);"), "{lamp}");
+        // its ambiance with no shadow, as the view's (common.wgsl
+        // `projector_at`: the beam alone is shadowed)
+        let plan = include_str!("shaders/rt_hit_plan.wgsl").replace("\r\n", "\n");
+        assert!(plan.contains("all += l.beam;\n        d.lamps += l.ambiance;"), "{plan}");
+        assert_eq!(plan.matches("lamp_light(i, hit, s.normal, pbr).beam;").count(), 2, "{plan}");
         let ray = crate::blend_tests::shader_function(&light_src, "lamp_ray", &[]);
         assert!(
             ray.contains("select(lt.pos_radius.xyz, lt.apex.xyz, lt.source.y > 0.5) - start;"),
@@ -13805,8 +13817,9 @@ fn rule(v: vec4<f32>) -> f32 {{
         for part in [
             "let tc = lt.beam * vec4<f32>(p, 1.0);",
             "let nl = dot(n, normalize(lt.apex.xyz - p));",
-            "return beam * nl / 3.25;",
-            "return (beam + amb * amb_da) * nl / PI;",
+            "return LampLight(vec3<f32>(0.0), amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25);",
+            "return LampLight(beam * nl / 3.25, vec3<f32>(0.0));",
+            "return LampLight(beam * nl / PI, amb * amb_da * nl / PI);",
         ] {
             assert!(lit.contains(part), "{part}: {lit}");
         }
@@ -13836,6 +13849,26 @@ fn rule(v: vec4<f32>) -> f32 {{
         let next = traced_lights(&[light(Some(turned))], &mut places, crate::RtTuning::default());
         assert_eq!(next[0].source[2], 0.0);
         assert!((next[0].image[3] - 0.1).abs() < 1e-3, "{:?}", next[0].image);
+        assert!(next[0].apex[3].abs() < 1e-6, "{:?}", next[0].apex);
+        // turned about its own direction, its image goes round while its
+        // direction stays; past a quarter turn it has wholly changed
+        for (by, rolled) in [(0.1, 0.1f32.sin()), (2.0, 1.0)] {
+            let spun = Projector::new(
+                at,
+                glam::Quat::from_rotation_z(by),
+                glam::Vec3::splat(0.5),
+                10.0,
+                glam::Vec3::new(1.0, 0.0, 0.0),
+                0,
+            );
+            let mut places = HashMap::new();
+            traced_lights(&[light(Some(beam))], &mut places, crate::RtTuning::default());
+            let next = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
+            assert!(next[0].image[3].abs() < 1e-6, "{:?}", next[0].image);
+            assert!((next[0].apex[3] - rolled).abs() < 1e-5, "{by}: {:?}", next[0].apex);
+            let still = traced_lights(&[light(Some(spun))], &mut places, crate::RtTuning::default());
+            assert!(still[0].apex[3].abs() < 1e-6, "{:?}", still[0].apex);
+        }
         // where a ray landed counts a projector inside its beam alone, where
         // the bounce arrives wherever the beam lands (rt_gi.wgsl)
         let gi_src = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
@@ -13843,7 +13876,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         let step = crate::blend_tests::shader_function(&gi_src, "lamp_step", &[]);
         assert!(step.contains("if (hit && (tc.z < 0.0 ||"), "{step}");
         assert!(
-            step.contains("return lt.source.z + lt.image.w * distance(lt.apex.xyz, p);"),
+            step.contains("return lt.source.z + lt.image.w * length(d) + lt.apex.w * off;"),
+            "{step}"
+        );
+        assert!(
+            step.contains("let off = select(length(d), length(cross(lt.aim.xyz, d)), hit);"),
             "{step}"
         );
         // as many lights as cast traced shadows, one at least, 64 at most

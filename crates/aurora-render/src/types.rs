@@ -1273,6 +1273,9 @@ pub struct Projector {
     pub origin: Vec3,
     /// Direction the projector points to (the prim's -Z).
     pub direction: Vec3,
+    /// The top of its image (the prim's +Y): it turns with the prim about
+    /// `direction`, which stays.
+    pub up: Vec3,
     /// Distance from the apex to the face of the prim the light leaves.
     pub near: f32,
     /// Depth of the frustum, from that face to its far plane.
@@ -1340,6 +1343,7 @@ impl Projector {
             matrix: bias * perspective * light_to_world.inverse(),
             origin,
             direction,
+            up: (rotation * Vec3::Y).normalize_or(Vec3::Y),
             near,
             range: far - near,
             focus: params.y,

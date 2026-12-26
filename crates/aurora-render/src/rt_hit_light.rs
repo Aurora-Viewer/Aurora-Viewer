@@ -162,8 +162,9 @@ pub(crate) fn snow_rows(s: &SnowFrame, on: bool) -> SnowRows {
 
 /// `HitLight` from `sunlit` on. `shadow_lift`: the share of the sun's
 /// light its shadows let through (the frame uniform's `soft.y`).
-/// `probe_clouds`: whether the reflection probes' captures keep the clouds'
-/// share of the ambient (`RenderSettings::probe_cloud_ambient`).
+/// `probe_clouds`: whether the view takes the clouds' share of the ambient
+/// from the reflection probes, whose captures keep it
+/// (`RenderSettings::probe_cloud_ambient`) and which are drawn.
 pub(crate) fn sky_rows(s: &SkyParams, shadow_lift: f32, probe_clouds: bool) -> SkyRows {
     let max_y = s.max_y.max(1.0);
     let light_atten = (s.blue_density + Vec3::splat(s.haze_density * 0.25)) * (s.density_multiplier * max_y);
