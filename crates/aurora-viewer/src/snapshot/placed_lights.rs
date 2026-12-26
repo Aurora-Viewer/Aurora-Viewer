@@ -21,9 +21,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
 
-/// The most lights at once. Every one may be a spot, which asks for a
-/// projector shadow map (`snapshot::light::projector_budget`): no more than
-/// the renderer has.
+/// The most lights at once. Every one may be a spot or a softbox, which asks
+/// for a projector shadow map (`snapshot::light::projector_budget`): no more
+/// than the renderer has.
 pub const MAX: usize = 8;
 const _: () = assert!(MAX <= aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS);
 /// 1: the brightest prim light (white, intensity 1).
@@ -32,10 +32,12 @@ pub const BRIGHTNESS: RangeInclusive<f32> = 0.0..=4.0;
 pub const KELVIN: RangeInclusive<f32> = 2000.0..=10000.0;
 /// A prim light's radius (m).
 pub const REACH: RangeInclusive<f32> = 1.0..=20.0;
-/// A spot's beam, edge to edge (degrees).
+/// A spot's or a softbox's beam, edge to edge (degrees).
 pub const BEAM: RangeInclusive<f32> = 10.0..=120.0;
-/// A spot turned away from its subject, up or down and to either side
-/// (degrees).
+/// A softbox from edge to edge (m).
+pub const SIZE: RangeInclusive<f32> = 0.3..=2.0;
+/// A spot or a softbox turned away from its subject, up or down and to either
+/// side (degrees).
 pub const ANGLE: RangeInclusive<f32> = -90.0..=90.0;
 /// A spot's texture turned around its beam (degrees).
 pub const ROLL: RangeInclusive<f32> = -180.0..=180.0;
@@ -50,7 +52,7 @@ pub const HEIGHT: RangeInclusive<f32> = -89.0..=89.0;
 /// reach to get there when the photo is taken from afar.
 const FROM_CAMERA: f64 = 5.0;
 /// The side of the face a spot leaves (m): a small one, its beam starts at
-/// the light.
+/// the light. A softbox's face is as deep.
 const SPOT_FACE: f32 = 0.1;
 /// How far down its smaller versions the most blurred texture is read (0 to
 /// 1): at 1 nothing would be left of it but its mean colour.
@@ -76,6 +78,15 @@ pub enum Kind {
     Bulb,
     /// A round beam, which casts shadows.
     Spot,
+    /// A wide beam from a light with a size, whose shadows are soft.
+    Softbox,
+}
+
+impl Kind {
+    /// Whether it shines in a beam, which is a projector.
+    pub fn beams(self) -> bool {
+        self != Kind::Bulb
+    }
 }
 
 /// A light's colour.
@@ -148,9 +159,14 @@ pub struct PlacedLight {
     pub brightness: f32,
     pub tint: Tint,
     pub reach: f32,
+    /// A spot's beam ([`BEAM`]).
     pub beam: f32,
-    /// How far a spot points above its subject (degrees), and to the right
-    /// of it seen from the light; 0 and 0, straight at it.
+    /// A softbox's own, so that each keeps its width when comparing them.
+    pub softbox_beam: f32,
+    /// A softbox from edge to edge (m, [`SIZE`]).
+    pub size: f32,
+    /// How far a spot or a softbox points above its subject (degrees), and to
+    /// the right of it seen from the light; 0 and 0, straight at it.
     pub tilt: f32,
     pub turn: f32,
     /// What a spot projects; None, its round beam.
@@ -184,6 +200,8 @@ impl Default for PlacedLight {
             tint: Tint::default(),
             reach: 10.0,
             beam: 45.0,
+            softbox_beam: 90.0,
+            size: 1.0,
             tilt: 0.0,
             turn: 0.0,
             texture: None,
@@ -290,9 +308,17 @@ impl PlacedLight {
         (self.tilt, self.turn) = (0.0, 0.0);
     }
 
-    /// Where a spot points: its subject, then `turn` to the side and
-    /// `tilt` up from there. And the direction on its right, level with the
-    /// light.
+    /// The beam of its type ([`BEAM`]); a bulb has none, and gives the spot's.
+    pub fn beam_mut(&mut self) -> &mut f32 {
+        match self.kind {
+            Kind::Softbox => &mut self.softbox_beam,
+            Kind::Bulb | Kind::Spot => &mut self.beam,
+        }
+    }
+
+    /// Where a spot or a softbox points: its subject, then `turn` to the side
+    /// and `tilt` up from there. And the direction on its right, level with
+    /// the light.
     fn aim(&self) -> (Vec3, Vec3) {
         let ahead = (-self.offset()).as_vec3().try_normalize().unwrap_or(Vec3::NEG_Z);
         // (straight up or down there is no side: any will do)
@@ -303,9 +329,10 @@ impl PlacedLight {
         (aim.normalize(), right * turn.cos() - ahead * turn.sin())
     }
 
-    /// A spot's rotation, as a prim projector's: it shines along its -Z, the
-    /// top of its texture at its +Y. The texture stands upright wherever the
-    /// light is and wherever it points, then `roll` turns it.
+    /// A spot's or a softbox's rotation, as a prim projector's: it shines
+    /// along its -Z, the top of a spot's texture at its +Y. The texture stands
+    /// upright wherever the light is and wherever it points, then `roll` turns
+    /// it.
     fn rotation(&self) -> Quat {
         let (ahead, side) = self.aim();
         // (pointing straight up or down nothing is upright: its own side)
@@ -328,9 +355,24 @@ impl PlacedLight {
         let position = from_global(origin, self.position);
         let radius = self.reach * 1.5;
         let texture = texture.filter(|_| self.kind == Kind::Spot);
-        let projector = (self.kind == Kind::Spot).then(|| {
-            let params = Vec3::new(self.beam.to_radians(), SHARP, 0.0);
-            let mut projector = Projector::new(position, self.rotation(), Vec3::splat(SPOT_FACE), radius, params, beam);
+        let projector = self.kind.beams().then(|| {
+            let softbox = self.kind == Kind::Softbox;
+            let angle = if softbox { self.softbox_beam } else { self.beam }.to_radians();
+            // The apex stands behind the face by half its side over the
+            // tangent of half the beam. A softbox's shadows are measured
+            // from the apex, and its traced rays go up to it, so it has to be
+            // at the lamp: its face's sides follow its beam.
+            let face = if softbox {
+                let side = SPOT_FACE * (angle * 0.5).tan();
+                Vec3::new(side, side, SPOT_FACE)
+            } else {
+                Vec3::splat(SPOT_FACE)
+            };
+            let params = Vec3::new(angle, SHARP, 0.0);
+            let mut projector = Projector::new(position, self.rotation(), face, radius, params, beam);
+            if softbox {
+                projector.light_radius = self.size * 0.5;
+            }
             if texture.is_some() && self.blur > 0.0 {
                 projector.focus = -self.blur * MOST_BLURRED * BLUR_DEPTH;
                 projector.range = BLUR_DEPTH;
@@ -445,6 +487,8 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
         l.brightness = within(l.brightness, BRIGHTNESS, fresh.brightness);
         l.reach = within(l.reach, REACH, fresh.reach);
         l.beam = within(l.beam, BEAM, fresh.beam);
+        l.softbox_beam = within(l.softbox_beam, BEAM, fresh.softbox_beam);
+        l.size = within(l.size, SIZE, fresh.size);
         l.tilt = within(l.tilt, ANGLE, fresh.tilt);
         l.turn = within(l.turn, ANGLE, fresh.turn);
         l.roll = within(l.roll, ROLL, fresh.roll);
@@ -878,6 +922,115 @@ mod tests {
         }
         let l = read(&format!(r#"{{"roll":900.0,"blur":-2.0,{place}}}"#));
         assert_eq!((l.roll, l.blur), (180.0, 0.0));
+    }
+
+    #[test]
+    fn a_softbox_is_a_wide_beam_with_a_size_and_no_texture() {
+        let l = PlacedLight {
+            kind: Kind::Softbox,
+            ..one()
+        };
+        let drawn = l.frame_light(ORIGIN, 7, Some(Uuid::from_u128(1))).unwrap();
+        let p = drawn.light.projector.unwrap();
+        assert_eq!((p.light_radius, p.texture, drawn.texture), (0.5, 7, None));
+        // 45 degrees off its axis is the edge of its beam
+        let edge = p.matrix * (p.origin + p.direction + Vec3::Z).extend(1.0);
+        assert!((edge.y / edge.w - 1.0).abs() < 1e-3);
+        // a spot has none
+        let spot = PlacedLight { kind: Kind::Spot, ..l };
+        assert_eq!(
+            spot.frame_light(ORIGIN, 7, None).unwrap().light.projector.unwrap().light_radius,
+            0.0
+        );
+    }
+
+    /// Its shadows are measured from the apex, and its traced rays go up to
+    /// it: behind the lamp, what stands there would shade it.
+    #[test]
+    fn a_softbox_has_its_apex_at_the_lamp_whatever_its_beam() {
+        let mut l = PlacedLight {
+            kind: Kind::Softbox,
+            ..one()
+        };
+        for beam in [10.0, 45.0, 90.0, 120.0] {
+            l.softbox_beam = beam;
+            let light = drawn(&l).unwrap();
+            let p = light.projector.unwrap();
+            assert!(p.origin.distance(light.position) < 1e-3, "{beam}: {}", p.origin - light.position);
+        }
+    }
+
+    /// The face a spot has always left, whatever the softbox's own values.
+    #[test]
+    fn a_spot_is_not_changed_by_the_softbox() {
+        let l = PlacedLight {
+            kind: Kind::Spot,
+            beam: 10.0,
+            softbox_beam: 110.0,
+            size: 2.0,
+            ..one()
+        };
+        let light = drawn(&l).unwrap();
+        let params = Vec3::new(10f32.to_radians(), SHARP, 0.0);
+        let before = Projector::new(light.position, l.rotation(), Vec3::splat(SPOT_FACE), light.radius, params, 7);
+        let p = light.projector.unwrap();
+        assert_eq!(p, before);
+        // half a metre behind the lamp at this beam
+        assert!((light.position - p.origin).dot(p.direction) > 0.5);
+    }
+
+    #[test]
+    fn each_type_keeps_its_own_beam() {
+        let mut l = PlacedLight { kind: Kind::Spot, ..one() };
+        *l.beam_mut() = 30.0;
+        l.kind = Kind::Softbox;
+        assert_eq!(*l.beam_mut(), 90.0);
+        *l.beam_mut() = 110.0;
+        l.kind = Kind::Spot;
+        assert_eq!(*l.beam_mut(), 30.0);
+    }
+
+    /// Going to the softbox and back to compare, the spot's texture is there.
+    #[test]
+    fn a_spot_made_a_softbox_and_back_has_its_texture() {
+        let mut lights = PlacedLights::default();
+        lights.add(EYE, SUBJECT);
+        lights.lights[0].texture = Some(LightTexture::Item(Uuid::from_u128(1)));
+        let eye = from_global(ORIGIN, EYE);
+        for (kind, shown) in [(Kind::Spot, Some(ASSET)), (Kind::Softbox, None), (Kind::Spot, Some(ASSET))] {
+            lights.lights[0].kind = kind;
+            let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &|_| Some(ASSET));
+            assert_eq!(drawn[0].texture, shown, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_softbox_comes_back_from_a_file_with_a_valid_size() {
+        let kept = PlacedLight {
+            kind: Kind::Softbox,
+            size: 1.6,
+            ..one()
+        };
+        let read: PlacedLight = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(read, kept);
+        // a preset from before the softbox
+        let old: PlacedLight = serde_json::from_str(r#"{"kind":"Spot","position":[1,2,3],"target":[0,0,0]}"#).unwrap();
+        assert_eq!((old.size, old.softbox_beam), (1.0, 90.0));
+        let mut bad = vec![
+            PlacedLight {
+                size: f32::NAN,
+                softbox_beam: f32::NAN,
+                ..kept
+            },
+            PlacedLight {
+                size: 50.0,
+                softbox_beam: 500.0,
+                ..kept
+            },
+        ];
+        sanitize(&mut bad);
+        let read = bad.iter().map(|l| (l.size, l.softbox_beam)).collect::<Vec<_>>();
+        assert_eq!(read, [(1.0, 90.0), (2.0, 120.0)]);
     }
 
     #[test]

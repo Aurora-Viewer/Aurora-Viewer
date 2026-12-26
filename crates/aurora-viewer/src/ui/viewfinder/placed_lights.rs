@@ -373,7 +373,7 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures:
     });
     slider(ui, p, tr!("photo-placed-reach"), &mut light.reach, placed::REACH, " m", 1);
     if light.kind == Kind::Spot {
-        slider(ui, p, tr!("photo-placed-beam"), &mut light.beam, placed::BEAM, "°", 0);
+        slider(ui, p, tr!("photo-placed-beam"), light.beam_mut(), placed::BEAM, "°", 0);
         texture_rows(ui, p, light, textures);
     }
 }

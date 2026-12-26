@@ -35,14 +35,14 @@ pub(super) fn head_id(slot: u8) -> Id {
 fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Bulb => "bulb-filled",
-        Kind::Spot => "cone-2-filled",
+        Kind::Spot | Kind::Softbox => "cone-2-filled",
     }
 }
 
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Bulb => tr!("photo-placed-bulb"),
-        Kind::Spot => tr!("photo-placed-spot"),
+        Kind::Spot | Kind::Softbox => tr!("photo-placed-spot"),
     }
 }
 
