@@ -390,12 +390,12 @@ impl PlacedLights {
         Some(slot)
     }
 
-    /// Take a light away; the panel shows the one before it, else the first.
+    /// Take a light away. No other one opens in its place: its bin would come
+    /// under the pointer, and a double-click would remove two.
     pub fn remove(&mut self, slot: u8) {
         self.lights.retain(|l| l.slot != slot);
         if self.selected == Some(slot) {
-            let before = self.lights.iter().rev().find(|l| l.slot < slot);
-            self.selected = before.or(self.lights.first()).map(|l| l.slot);
+            self.selected = None;
         }
     }
 
@@ -608,9 +608,13 @@ mod tests {
         lights.selected = Some(1);
         lights.remove(1);
         assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(lights.selected, Some(0));
+        assert_eq!(lights.selected, None, "no other light opens under the pointer");
         assert_eq!(lights.add(EYE, SUBJECT), Some(1), "the free number is taken again");
         assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        // another one removed leaves the open one open
+        lights.selected = Some(2);
+        lights.remove(3);
+        assert_eq!(lights.selected, Some(2));
         for slot in 0..8 {
             lights.remove(slot);
         }

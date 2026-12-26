@@ -2,6 +2,9 @@
 
 use super::Machine;
 use super::registers::Kind;
+#[cfg(any(target_arch = "aarch64", test))]
+use super::registers::neon::Neon;
+#[cfg(target_arch = "x86_64")]
 use super::registers::x86::{Avx, Avx2, Sse41};
 use super::round::Units;
 use super::schedule::{Batch, Schedule};
@@ -12,11 +15,17 @@ use crate::single::Decoder;
 /// The best ones that this processor has, if it has some.
 pub fn best() -> Option<Box<dyn Machine>> {
     match Processor::best() {
-        Processor::Portable => None,
+        #[cfg(any(target_arch = "aarch64", test))]
+        Processor::Neon => of::<Neon>(),
+        #[cfg(target_arch = "x86_64")]
         Processor::Sse41 => of::<Sse41>(),
+        #[cfg(target_arch = "x86_64")]
         Processor::Avx => of::<Avx>(),
+        #[cfg(target_arch = "x86_64")]
         Processor::Avx2 => of::<Avx2<false>>(),
+        #[cfg(target_arch = "x86_64")]
         Processor::Avx2Pext => of::<Avx2<true>>(),
+        _ => None,
     }
 }
 

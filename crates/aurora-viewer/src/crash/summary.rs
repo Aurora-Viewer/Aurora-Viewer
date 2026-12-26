@@ -442,6 +442,10 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
     if let Some(xr) = xr_runtime_in(&head, &tail) {
         rows.push(("XR runtime", xr));
+        // only beside a runtime the log names: most sessions never open OpenXR
+        if let Some(layers) = crate::openxr_layers::kept_out_in(&head) {
+            rows.push(("OpenXR layers kept out", layers));
+        }
     }
     // The panic's own stack when there is one, else the exception's, else
     // the render thread's held in the GPU, else the frozen threads' (the
@@ -3847,6 +3851,25 @@ mod tests {
             xr_runtime_in("[t INFO aurora_render::xr_device] OpenXR runtime loaded: /home/alice\n", ""),
             None
         );
+    }
+
+    #[test]
+    fn the_openxr_layers_kept_out_are_named_only_beside_a_runtime() {
+        let (dir, record) = session();
+        let start = format!(
+            "[t INFO  aurora_viewer] {}\n",
+            crate::openxr_layers::log_line(crate::openxr_layers::CRASHING)
+        );
+        std::fs::write(dir.join("session.log"), &start).unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("OpenXR layers kept out"));
+        let runtime = "[t INFO  aurora_render::xr_device] OpenXR runtime loaded: SteamVR\n";
+        std::fs::write(dir.join("session.log"), format!("{start}{runtime}")).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| OpenXR layers kept out | XR_APILAYER_FREDEMMOTT_OpenKneeboard |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// How a wgpu error begins in the log (aurora-render main_thread.rs).
