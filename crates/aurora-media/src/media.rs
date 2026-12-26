@@ -343,7 +343,10 @@ pub struct MediaPlugin {
 
 impl MediaPlugin {
     /// Launch a plugin (`media_plugin_cef` / `media_plugin_libvlc`) sized
-    /// `width` × `height` (0 = plugin default).
+    /// `width` × `height` (0 = plugin default). The caller then gives it a
+    /// volume, whatever it is ([`MediaPlugin::set_volume`]): until then a web
+    /// page is muted on Windows, and on Linux it plays at the volume the sound
+    /// server saved for the last one (stream_volume.rs).
     pub fn launch(
         paths: &PluginPaths,
         plugin: &str,
@@ -351,35 +354,6 @@ impl MediaPlugin {
         height: i32,
         browser: &BrowserSettings,
         target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, false)
-    }
-
-    /// [`MediaPlugin::launch`] for media on a face or a parcel, whose sound
-    /// follows the viewer's volume. On Linux, only these web pages get their
-    /// own stream name and tag (stream_volume.rs): the sound server keeps a
-    /// volume per stream name, so a web window sharing that name would start
-    /// at the last volume set on a world page (muted, for example), with
-    /// nothing to set it back.
-    pub fn launch_in_world(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, true)
-    }
-
-    fn launch_with(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-        in_world: bool,
     ) -> std::io::Result<MediaPlugin> {
         // any plugin but the browser is a video one: refused with them
         let refused = if plugin == "media_plugin_cef" {
@@ -398,9 +372,7 @@ impl MediaPlugin {
             ));
         }
         #[cfg(target_os = "linux")]
-        let stream_volume = (in_world && plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
-        #[cfg(not(target_os = "linux"))]
-        let _ = in_world;
+        let stream_volume = (plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
         #[cfg(target_os = "linux")]
         let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
         #[cfg(not(target_os = "linux"))]
