@@ -635,6 +635,12 @@ impl Snapshots {
         crate::crash::photo_quality(false);
         self.fit = None;
         self.fit_note = false;
+        // a photo waiting for its details would be taken at once, of a world
+        // half loaded at the Potato level
+        if self.detail_wait.take().is_some() {
+            log::warn!("photo: given up, the GPU was lost while it waited for its details");
+            self.give_up(DrawFailure::Lost);
+        }
     }
 
     /// A new portrait shot is asked for: the reason of the one before is
