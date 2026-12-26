@@ -420,10 +420,11 @@ impl App {
             let off = aurora_i18n::tr!("app-gpu-recovered-photo-quality-off");
             text.push('\n');
             text.push_str(off);
-            // the viewfinder hides the notices: on its own line too, from
-            // the start of the new window's clock (`egui_state_for`)
+            // the viewfinder hides the notices: on its own line too
+            // (egui's clock goes on in the new window)
             if self.viewfinder_on() {
-                self.snapshots.vf.note(off, 0.0, 15.0);
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.note(off, now, 15.0);
             }
         }
         self.world.notifications.push(
