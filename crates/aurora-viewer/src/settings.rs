@@ -3849,6 +3849,13 @@ pub fn cache_dir() -> PathBuf {
 pub const ASSET_STORE: &str = "store";
 
 pub fn asset_cache_dir() -> PathBuf {
+    // a demo run may have a store of its own, empty or left by an earlier
+    // run (docs/TESTING.md)
+    if std::env::var_os("AURORA_DEMO").is_some()
+        && let Some(store) = std::env::var_os("AURORA_DEMO_STORE").filter(|dir| !dir.is_empty())
+    {
+        return PathBuf::from(store);
+    }
     cache_dir().join(ASSET_STORE)
 }
 
