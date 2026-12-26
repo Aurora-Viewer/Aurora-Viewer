@@ -1,6 +1,7 @@
-### Messages that follow the Second Life viewer's and Firestorm's interface take
-### their text, in English and in its translations, from those viewers'
-### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
 ### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
 ### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
 ### GPL-3.0-or-later. See NOTICE.md.
@@ -5757,6 +5758,7 @@ inventory-operations-the-selection-is-empty-or-too-large = 선택한 항목이 �
 ui-inventory-dialogs-the-selection-can-no-longer-be-purged = 선택 항목은 더 이상 영구 삭제할 수 없습니다.
 outfits-the-outfit-was-sent-but-could-not-be-read = 의상이 전송되었지만 다시 읽을 수 없습니다. 다시 시도하기 전에 새로 고침하십시오.
 world-appearance-the-current-outfit-cannot-be-deleted = 현재 의상은 삭제할 수 없습니다.
+world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted = 착용 중이거나 잠긴 항목이 있는 의상은 삭제할 수 없습니다.
 world-appearance-the-outfit-exceeds-the-38-attachment-limit = 의상이 부착물 38개 한도를 초과합니다.
 world-appearance-the-outfit-exceeds-the-limit-of-60-layers-per = 의상이 의류 유형당 레이어 60개 한도를 초과합니다.
 world-appearance-clothing-layers-full = 60개의 의류 레이어가 모두 사용되고 있습니다. 이 항목을 착용하기 전에 레이어를 하나 제거하십시오.
@@ -6355,6 +6357,8 @@ ui-options-auto-media = 자동 미디어
 ui-land-mod-media = 미디어
 ui-options-hud-media = HUD 미디어
 ui-options-media-on-other-people-s-attachments-mediashowonothers-disabled-by = 다른 사람의 부착물에 있는 미디어(MediaShowOnOthers, 기본적으로 비활성화됨)
+build-ui-texture-media-not-loaded = 이 개체의 미디어를 아직 불러오는 중입니다. 몇 초 후 다시 시도하세요.
+build-ui-texture-media-copy-again = 복사한 면의 미디어를 아직 불러오는 중이어서 붙여넣지 않았습니다. 면을 다시 복사한 다음 붙여넣으세요.
 build-ui-texture-multiple-media = 다중 미디어
 ui-options-scripted-media = 스크립트 미디어
 ui-options-media-filter = 미디어 필터
@@ -8562,6 +8566,7 @@ ui-texture-picker-owner-only = 양도 불가 텍스처는 내가 소유하고 �
 ui-texture-picker-preview = 미리 보기
 ui-texture-picker-adjust-list-width = 목록 너비 조정
 ui-texture-picker-local-files = 로컬 파일
+ui-texture-picker-copy-only = 복사할 수 있는 텍스처만 사용할 수 있습니다.
 ui-texture-picker-local-add-tip = 업로드하지 않고 시험해 보려면 이 컴퓨터에서 파일을 선택하세요. 나에게만 보입니다.
 ui-texture-picker-local-upload-tip = 가져오기에서 이 파일을 열어 업로드합니다.
 build-review-face-selection = 선택 영역 다시 보이기
@@ -8959,7 +8964,7 @@ photo-placed-none = 사진을 위한 나만의 조명입니다. 나에게만 보
 photo-placed-count = { $most }개 중 { $count }개
 photo-placed-add = 조명 추가
 photo-placed-add-tip = 카메라 위치에 조명을 추가합니다. 피사체에서 최대 5 m까지입니다. 초점이 맞춰진 피사체를, 없으면 내 아바타를 향합니다.
-photo-placed-full = 조명은 최대 네 개입니다. 다른 조명을 추가하려면 하나를 제거하세요.
+photo-placed-most = 조명은 최대 { $most }개입니다. 다른 조명을 추가하려면 하나를 제거하세요.
 photo-placed-number = 조명 { $number }
 photo-placed-on = 켜기
 photo-placed-type = 유형
@@ -8976,6 +8981,12 @@ photo-placed-reach = 도달 거리
 photo-placed-beam = 광선 너비
 photo-placed-tilt = 상하 각도
 photo-placed-turn = 좌우 각도
+photo-placed-texture = 텍스처
+photo-placed-texture-none = 없음: 둥근 광선
+photo-placed-texture-tip = 블라인드나 나뭇잎 같은 그림을 투사합니다. 복사할 수 있는 텍스처나 스냅샷, 또는 컴퓨터의 이미지를 사용할 수 있습니다. 카메라 프리셋에는 컴퓨터의 이미지가 저장되지 않습니다.
+photo-placed-texture-title = 조명 { $number }의 텍스처
+photo-placed-roll = 텍스처 회전
+photo-placed-blur = 텍스처 흐림
 photo-placed-around = 주위 회전
 photo-placed-height = 높이
 photo-placed-distance = 거리
@@ -11787,6 +11798,10 @@ people-blocked-all = 모두
 people-blocked-voice = 음성
 people-blocked-text = 텍스트
 people-blocked-sounds = 소리
+people-blocked-worn-sounds = 착용물 소리
+people-blocked-rezzed-sounds = 레즈된 개체 소리
+people-blocked-gesture-sounds = 제스처 소리
+people-blocked-sounds-derendered = 렌더링 해제한 주민의 소리는 종류별로 차단할 수 없습니다. 먼저 자산 블랙리스트에서 해당 주민을 제거하세요.
 people-blocked-block = 차단
 ui-bars-invisible = 보이지 않음
 ui-bars-invisible-tip = 친구들은 내가 온라인 상태임을 알 수 없습니다.
@@ -15112,6 +15127,7 @@ poser-misc-short = 기타
 poser-subject-tip = 포즈를 잡을 대상을 선택하세요: 나, 내 애니메시 또는 근처 거주자.
 poser-switch-to = { $name } 포즈 잡기
 poser-pick-joint = 아바타의 관절을 클릭해 포즈를 잡으세요.
+poser-pick-joint-hidden = 눈 모양 아이콘을 클릭하면 관절이 표시됩니다.
 poser-ask-tip = 상대 아바타의 포즈를 잡아도 되는지 요청합니다. 포즈는 나에게만 보입니다.
 poser-asked = 요청됨
 poser-accepted = 허용됨
@@ -15123,12 +15139,6 @@ poser-part-hints = Ctrl+클릭으로 몸의 다른 부분의 포즈를 잡으세
 poser-avatar-hints = 동의한 다른 아바타를 클릭해 그 아바타의 포즈를 잡으세요
 poser-start-short = 시작
 poser-stop-short = 중지
-poser-tip-joints-always = 관절: 항상 표시됨
-poser-tip-joints-always-detail = 포인터가 아바타 위에 있을 때만 표시하려면 클릭하세요.
-poser-tip-joints-hover = 관절: 포인터를 올리면 표시
-poser-tip-joints-hover-detail = 항상 표시하려면 클릭하세요.
-poser-tip-joints-off = 관절: 숨김
-poser-tip-joints-off-detail = 전체 창에서 숨김 상태입니다. 표시하려면 클릭하세요.
 poser-tip-dof = 피사계 심도
 poser-tip-dof-detail = 포즈를 취하는 동안 아바타의 앞과 뒤에 있는 것을 흐리게 합니다.
 poser-tip-switch = 아바타 Ctrl+클릭
@@ -15151,6 +15161,7 @@ poser-tip-reset-pose-detail = 모든 관절이 시작 위치로 돌아갑니다.
 poser-options-closing = 창이 닫힐 때
 poser-options-stop = 포즈 중지
 poser-options-confirm-close = 포즈를 잃기 전에 확인하기
+poser-options-markers = 관절 표시
 poser-options-handles = 핸들
 poser-options-natural = 자연 회전
 poser-options-files = 저장
@@ -16463,6 +16474,8 @@ object-export-gltf-png = glTF 파일은 텍스처를 PNG로 내부에 담습니�
 object-export-object-info = 개체 정보
 object-export-prims = 내보낼 수 있는 프림: { $count }/{ $total }
 object-export-textures = 내보낼 수 있는 텍스처: { $count }/{ $total }
+object-export-materials = 내보낼 수 있는 PBR 재질: { $count }/{ $total }
+object-export-materials-gltf-only = PBR 재질은 glTF 형식에만 저장됩니다. 다른 형식은 각 면의 텍스처를 유지하며, 텍스처를 저장하지 않으면 색상을 유지합니다.
 object-export-waiting = 개체의 속성과 모양을 읽는 중...
 object-export-nothing = 이 프림은 모두 저장할 수 없습니다. 자신이 소유하고 직접 만든 프림만 저장할 수 있습니다(메시나 스컬프트 맵도 직접 업로드한 것이어야 합니다).
 object-export-options = 옵션
@@ -16486,6 +16499,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
         [one] 텍스처 { $count }개를 저장할 수 없습니다.
        *[other] 텍스처 { $count }개를 저장할 수 없습니다.
+    }
+object-export-materials-missing = { $count ->
+    [one] PBR 재질 { $count }개를 읽을 수 없습니다.
+   *[other] PBR 재질 { $count }개를 읽을 수 없습니다.
     }
 particle-editor-title = 입자 편집기
 particle-editor-menu-tip = 입자를 조정하려면 소유한 개체를 선택하세요.
