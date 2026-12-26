@@ -259,7 +259,7 @@ impl App {
                 // renamed too when saved over with another name, as
                 // LLSettingsVOBase::updateInventoryItem does (update_name)
                 self.rename_settings_item(&it, doc.name());
-                self.day_editor.save_sent(request, Some(it.id));
+                self.day_editor.save_sent(request, Some(it.id), doc.name());
                 self.send(NetCommand::SaveInventoryContent {
                     request,
                     item: it.id,
@@ -292,7 +292,7 @@ impl App {
                 };
                 let name = name.unwrap_or_else(|| doc.name().to_owned());
                 doc.set_name(&name);
-                self.day_editor.save_sent(request, None);
+                self.day_editor.save_sent(request, None, &name);
                 self.send(NetCommand::CreateSettingsItem {
                     request,
                     parent,

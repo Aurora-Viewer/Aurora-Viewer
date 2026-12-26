@@ -339,7 +339,7 @@ impl App {
                 // indra/newview/llsettingsvo.cpp); the port kept the old name
                 // and put it back over the one typed
                 self.rename_settings_item(&it, doc.name());
-                self.env_editor.save_sent(request, Some(it.id));
+                self.env_editor.save_sent(request, Some(it.id), doc.name());
                 self.send(NetCommand::SaveInventoryContent {
                     request,
                     item: it.id,
@@ -378,7 +378,7 @@ impl App {
                 let name = name.unwrap_or_else(|| doc.name().to_owned());
                 doc.set_name(&name);
                 let subtype = subtype_of(&doc);
-                self.env_editor.save_sent(request, None);
+                self.env_editor.save_sent(request, None, &name);
                 self.send(NetCommand::CreateSettingsItem {
                     request,
                     parent,

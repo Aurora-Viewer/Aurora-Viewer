@@ -199,9 +199,12 @@ impl DayEditorUi {
     }
 
     /// The day is on its way to the inventory as it is now.
-    pub fn save_sent(&mut self, request: Uuid, over: Option<Uuid>) {
+    pub fn save_sent(&mut self, request: Uuid, over: Option<Uuid>, name: &str) {
         self.saving = Some(request);
-        self.sent = self.doc.clone().map(|doc| Sent::new(request, doc, over, self.rights));
+        self.sent = self
+            .doc
+            .clone()
+            .map(|doc| Sent::new(request, doc, name.to_owned(), over, self.rights));
     }
 
     /// `item`'s save is still to be answered: as `EnvEditorUi::resume`.
@@ -225,12 +228,13 @@ impl DayEditorUi {
     pub fn save_refused(&mut self, error: String) {
         self.sent = None;
         self.dirty = true;
-        self.message = Some((error, true));
+        // (while another item loads, a notice tells it)
+        self.message = self.loading.is_none().then_some((error, true));
     }
 
     /// As `EnvEditorUi::away_answered`.
     pub fn away_answered(&mut self, request: Uuid) -> Option<(String, Option<Uuid>)> {
-        self.away.answered(request).map(|(doc, over)| (doc.name().to_owned(), over))
+        self.away.answered(request)
     }
 
     /// As `EnvEditorUi::forget_saves`.
@@ -240,7 +244,7 @@ impl DayEditorUi {
 
     /// The name of the day on its way.
     pub fn sent_name(&self) -> Option<&str> {
-        self.sent.as_ref().map(|sent| sent.doc.name())
+        self.sent.as_ref().map(|sent| sent.name.as_str())
     }
 
     /// Another day takes the window: the answer of a save under way is no
@@ -1289,7 +1293,7 @@ mod save_tests {
         let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
         let mut ui = DayEditorUi::default();
         ui.start(day("Dawn"), Some(a), Rights::FREE);
-        ui.save_sent(request, Some(a));
+        ui.save_sent(request, Some(a), "Dawn");
         ui.start(day("Dusk"), Some(b), Rights::FREE);
         assert!(ui.saving.is_none());
         // the first one opened again takes its save up, closed or not
@@ -1305,14 +1309,14 @@ mod save_tests {
         // opened in its place: the inventory's, a new item's too
         for over in [Some(a), None] {
             ui.start(day("Dawn"), Some(a), Rights::FREE);
-            ui.save_sent(request, over);
+            ui.save_sent(request, over, "Dawn");
             ui.start(day("Dusk"), Some(b), Rights::FREE);
             assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), over)));
             assert!(!ui.resume(a));
         }
         // refused: opened again, it is the inventory's
         ui.start(day("Dawn"), Some(a), Rights::FREE);
-        ui.save_sent(request, Some(a));
+        ui.save_sent(request, Some(a), "Dawn");
         ui.saving = None;
         ui.save_refused("no".into());
         ui.close();
@@ -1320,7 +1324,7 @@ mod save_tests {
         for changed in [false, true] {
             ui.start(day("Dawn"), Some(a), Rights::FREE);
             ui.dirty = true;
-            ui.save_sent(request, Some(a));
+            ui.save_sent(request, Some(a), "Dawn");
             if changed && let Some(doc) = &mut ui.doc {
                 let key = doc.tracks[TRACK_GROUND][0].1.clone();
                 doc.tracks[TRACK_GROUND].push((0.5, key));
@@ -1332,7 +1336,7 @@ mod save_tests {
         }
         // renamed since, and a no-transfer track accepted since
         ui.start(day("Dawn"), Some(a), Rights::FREE);
-        ui.save_sent(request, Some(a));
+        ui.save_sent(request, Some(a), "Dawn");
         if let Some(doc) = &mut ui.doc {
             doc.set_name("Noon");
         }
