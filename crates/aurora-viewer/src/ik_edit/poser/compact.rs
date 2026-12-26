@@ -267,6 +267,18 @@ impl Editor {
                 );
             }
             menu::separator(ui, p);
+            menu::section(ui, p, aurora_i18n::text("poser-options-markers"));
+            // greyed while the eye hides them, as in the full window's settings
+            let shown = self.poser.armature_shown();
+            menu::toggle_if(
+                ui,
+                p,
+                "hand-click",
+                aurora_i18n::text("poser-markers-hover"),
+                &mut self.poser.markers_hover,
+                shown,
+            );
+            menu::separator(ui, p);
             menu::section(ui, p, aurora_i18n::text("poser-options-handles"));
             if menu::toggle(
                 ui,
@@ -576,8 +588,10 @@ impl Editor {
                 } else {
                     "poser-other-inner"
                 })
-            } else {
+            } else if self.poser.armature_shown() {
                 aurora_i18n::text("poser-pick-joint")
+            } else {
+                aurora_i18n::text("poser-pick-joint-hidden")
             };
             widgets::paint_elided(
                 ui,
@@ -753,8 +767,9 @@ impl Editor {
     }
 
     /// Three clusters, one kind of control each, as Apple's toolbars group
-    /// theirs: picking on the left (switches: markers Always or On hover,
-    /// Ctrl + click body parts, the other avatars' hints), going back in the middle
+    /// theirs: picking on the left (switches: the eye that hides the whole
+    /// armature, as the full window's, then the two Ctrl + click choices,
+    /// which wait while it is hidden), going back in the middle
     /// (actions: undo, redo, reset), the files on the right (Save as a small
     /// form, Load the pose library, the upload). Under them Start / Stop
     /// alone across the window, the one main action, as a sheet's bottom
@@ -768,29 +783,26 @@ impl Editor {
             let gap = ((ui.available_width() - 3.0 * cluster_w) * 0.5).max(0.0);
             // picking: joints, Ctrl + click body parts, switching avatar
             widgets::button_track(ui, p, 3, BUTTON, |ui| {
-                let hover = self.poser.markers && self.poser.markers_hover;
-                // turned off in the full window (its eye): say so, a click
-                // brings them back
-                let (icon, tag) = if !self.poser.markers {
-                    ("eye-off", ("poser-tip-joints-off", "poser-tip-joints-off-detail"))
-                } else if hover {
-                    ("hand-click", ("poser-tip-joints-hover", "poser-tip-joints-hover-detail"))
+                // the full window's eye (`poser_ui`): the bones, the joints
+                // and the handles go in one click, to judge the pose or a
+                // photo without them; the hover choice is in the gear's menu
+                let shown = self.poser.armature_shown();
+                let (icon, tip) = if shown {
+                    ("eye-filled", aurora_i18n::text("poser-markers-hide"))
                 } else {
-                    ("eye-filled", ("poser-tip-joints-always", "poser-tip-joints-always-detail"))
+                    ("eye-off", aurora_i18n::text("poser-markers"))
                 };
-                if square(ui, p, icon, (aurora_i18n::text(tag.0), aurora_i18n::text(tag.1)), hover, true).clicked() {
-                    // hidden markers come back: the compact window poses with them
-                    self.poser.markers_hover = self.poser.markers && !self.poser.markers_hover;
-                    self.poser.markers = true;
+                if square(ui, p, icon, (tip, ""), shown, true).clicked() {
+                    self.poser.toggle_armature();
                 }
                 let on = self.poser.part_hints;
                 let tag = (aurora_i18n::text("poser-tip-parts"), aurora_i18n::text("poser-tip-parts-detail"));
-                if square(ui, p, "click-filled", tag, on, true).clicked() {
+                if square(ui, p, "click-filled", tag, on, shown).clicked() {
                     self.poser.part_hints = !on;
                 }
                 let hints = self.poser.avatar_hints;
                 let tag = (aurora_i18n::text("poser-tip-switch"), aurora_i18n::text("poser-tip-switch-detail"));
-                if square(ui, p, "users", tag, hints, true).clicked() {
+                if square(ui, p, "users", tag, hints, shown).clicked() {
                     self.poser.avatar_hints = !hints;
                 }
             });
@@ -1053,3 +1065,6 @@ impl Editor {
         });
     }
 }
+
+#[cfg(test)]
+mod eye_tests;

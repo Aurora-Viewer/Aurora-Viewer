@@ -252,6 +252,9 @@ pub struct Catalog {
     generation: Option<u64>,
     waiting: Vec<(Uuid, FetchState)>,
     source: Source,
+    /// The sets with a swimming animation whose original is neither known
+    /// nor said missing by the server.
+    swims_waiting: HashSet<Uuid>,
 }
 
 pub fn child(inv: &Inventory, parent: Uuid, name: &str) -> Option<Uuid> {
@@ -376,6 +379,12 @@ impl Catalog {
     pub fn swimming_ready(&self, selected: Uuid) -> bool {
         self.source == Source::Native && !self.loading && !self.failed && self.selected(selected).is_some_and(|set| set.swimming_ready())
     }
+    /// All that the selected set's swimming holds is known: `swimming_ready`
+    /// is not false only for folders or originals still on their way. An
+    /// original the server said is gone is known too.
+    pub fn settled(&self, selected: Uuid) -> bool {
+        !self.loading && !self.failed && self.selected(selected).is_none_or(|set| !self.swims_waiting.contains(&set.id))
+    }
     pub fn invalidate(&mut self) {
         self.generation = None;
     }
@@ -409,6 +418,7 @@ impl Catalog {
         self.waiting.clear();
         self.failed = false;
         self.missing.clear();
+        self.swims_waiting.clear();
         self.loading = !fetch(inv, inv.root, &mut self.waiting, &mut self.failed);
         // The brand folder must be fetched before its AO child can be found.
         // A Hypergrid teleport renames it in place. Keep the loaded id; look
@@ -500,6 +510,7 @@ impl Catalog {
                     ..Default::default()
                 };
                 complete &= fetch(inv, folder_id, &mut self.waiting, &mut self.failed);
+                let missing_before = self.missing.len();
                 for a in members(inv, folder_id, &mut self.missing) {
                     config.steps.push(Step {
                         id: a.link,
@@ -540,6 +551,9 @@ impl Catalog {
                             members,
                         });
                     }
+                }
+                if state.swimming() && self.missing[missing_before..].iter().any(|id| !inv.missing_items.contains(id)) {
+                    self.swims_waiting.insert(set.id);
                 }
                 config.steps.sort_by(|a, b| {
                     a.order
