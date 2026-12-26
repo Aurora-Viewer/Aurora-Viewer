@@ -6191,7 +6191,6 @@ ui-options-gifs-rating-relaxed = Swobodny
 ui-options-gifs-key = Klucz { $service }
 ui-options-gifs-key-placeholder = Klucz API
 build-ui-floaters-preview = Podgląd
-ui-profile-publish-a-classified-listing-paid-coming-soon = Opublikuj ogłoszenie (płatne): już wkrótce
 ui-inventory-dialogs-purge = Usuń trwale
 ui-inventory-dialogs-purge-selection = Usuń trwale zaznaczenie
 ui-inventory-context-purge-object = Usuń trwale obiekt

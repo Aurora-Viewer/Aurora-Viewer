@@ -262,8 +262,18 @@ impl Profiles {
     }
 
     /// One of our classifieds saved or published: shown at once, at the end
-    /// of our list when it is new.
-    pub fn classified_saved(&mut self, owner: Uuid, c: ClassifiedInfo) {
+    /// of our list when it is new. The update carries no date: a published
+    /// one keeps its own, a new one is of now.
+    pub fn classified_saved(&mut self, owner: Uuid, mut c: ClassifiedInfo) {
+        if let Some(old) = self.classifieds.get(&c.id) {
+            c.creator = old.creator;
+            c.creation_date = old.creation_date;
+            c.expiration_date = old.expiration_date;
+        } else {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            c.creator = owner;
+            c.creation_date = now.map_or(0, |d| d.as_secs() as u32);
+        }
         let list = self.classified_lists.entry(owner).or_default();
         match list.iter_mut().find(|(id, _)| *id == c.id) {
             Some(e) => e.1 = c.name.clone(),
@@ -588,6 +598,35 @@ mod tests {
 
     fn date(y: i64, m: u32, d: u32) -> f64 {
         (days_from_civil(y, m, d) * 86_400) as f64
+    }
+
+    #[test]
+    fn a_saved_classified_keeps_its_dates() {
+        let (owner, id) = (Uuid::from_u128(41), Uuid::from_u128(43));
+        let mut profiles = Profiles::default();
+        let saved = ClassifiedInfo {
+            id,
+            name: "Workshop".into(),
+            ..Default::default()
+        };
+        profiles.classifieds.insert(
+            id,
+            ClassifiedInfo {
+                creator: owner,
+                creation_date: 1_700_000_000,
+                expiration_date: 1_700_600_000,
+                ..saved.clone()
+            },
+        );
+        profiles.classified_saved(owner, saved.clone());
+        let c = &profiles.classifieds[&id];
+        assert_eq!(
+            (c.creation_date, c.expiration_date, c.creator),
+            (1_700_000_000, 1_700_600_000, owner)
+        );
+        let new = Uuid::from_u128(44);
+        profiles.classified_saved(owner, ClassifiedInfo { id: new, ..saved });
+        assert!(profiles.classifieds[&new].creation_date > 1_700_000_000, "published now");
     }
 
     #[test]

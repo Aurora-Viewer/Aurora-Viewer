@@ -19,7 +19,9 @@
 //   [Second Life viewer] newview/skins/default/xui/en/floater_profile.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   [Firestorm] newview/skins/default/xui/en/panel_profile_pick.xml
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_profile_classified.xml,
+//   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
@@ -41,13 +43,15 @@
 //! "Second Life" (name, key, status, picture, birth date, account, partner,
 //! about, groups, actions), "Feed" (the my.secondlife.com feed in a
 //! browser), "Favorites" (picks), "Classifieds", "Real life" and
-//! "Notes". Our own profile can be edited (texts, pictures, picks, show in
-//! search, full birth date); notes can be written on anyone.
+//! "Notes". Our own profile can be edited (texts, pictures, picks,
+//! classifieds (`classifieds`), show in search, full birth date); notes can
+//! be written on anyone.
 //!
 //! This is the classic window (Preferences › Aurora › Profiles); the
 //! default one is drawn by `aurora`, on the same state, data and actions.
 
 mod aurora;
+mod classifieds;
 
 pub use aurora::banner_image;
 
@@ -61,7 +65,7 @@ use crate::world::World;
 use crate::world::names::NameScope;
 use crate::world::profiles::{self, Online};
 use aurora_llsd::{Llsd, llsd_map};
-use aurora_net::profile::location_text;
+use aurora_net::profile::{MINIMUM_PRICE_FOR_LISTING, location_text};
 use aurora_net::{AvatarProfile, NetCommand, PickInfo};
 use egui::{Color32, RichText, Vec2};
 use glam::DVec3;
@@ -216,11 +220,23 @@ struct ClassifiedEdit {
 }
 
 /// A new classified waiting for the price to pay (LLPublishClassifiedFloater).
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Publish {
     price: String,
     /// MinClassifiedPrice / ClassifiedInsufficientFunds, shown in the strip.
     error: Option<String>,
+}
+
+/// The smallest fee is proposed once, when the price is asked (setPrice of
+/// getPriceForListing): written again into a field just emptied, it would
+/// join the digits typed next, and more would be paid than meant.
+impl Default for Publish {
+    fn default() -> Self {
+        Self {
+            price: MINIMUM_PRICE_FOR_LISTING.to_string(),
+            error: None,
+        }
+    }
 }
 
 struct Window {
@@ -241,6 +257,9 @@ struct Window {
     fl_preview: bool,
     /// Closing with unsaved changes (ProfileUnsavedChanges).
     confirm_close: bool,
+    /// Closing: OK was answered to losing the new classified; it is only
+    /// lost with the window.
+    lose_classified: bool,
     /// Bring to front on the next frame.
     raise: bool,
     web: WebView,
@@ -265,10 +284,12 @@ struct Window {
     /// A texture held over our own picture: the asset and whether its press
     /// was seen (the inventory can clear the payload before the release).
     photo_drop: Option<(Uuid, bool)>,
-    /// Our classified being edited and its saved state (the Aurora window).
+    /// Our classified being edited and its saved state.
     classified_edit: Option<(ClassifiedEdit, ClassifiedEdit)>,
     /// The price asked before a new classified is published.
     publish: Option<Publish>,
+    /// Why the classic form's Save or Publish was refused, until a change.
+    classified_error: Option<&'static str>,
     /// Classifieds whose details, statistics and profile click were asked
     /// (LLPanelProfileClassified::onOpen).
     classifieds_opened: HashSet<Uuid>,
@@ -396,6 +417,7 @@ impl Window {
             about_preview: false,
             fl_preview: false,
             confirm_close: false,
+            lose_classified: false,
             raise: true,
             web: WebView::default(),
             pick_sel: None,
@@ -411,6 +433,7 @@ impl Window {
             photo_drop: None,
             classified_edit: None,
             publish: None,
+            classified_error: None,
             classifieds_opened: HashSet::new(),
             notes_saved: false,
             demo_classified: None,
@@ -547,10 +570,11 @@ impl Window {
 enum PictureSlot {
     SecondLife,
     FirstLife,
-    /// The snapshot of our pick or classified being edited (in the window
-    /// of this id).
+    /// The snapshot of our pick being edited (in the window of this id).
     Pick(Uuid),
-    Classified(Uuid),
+    /// The snapshot of a classified: its window, then the classified (nil
+    /// for a new one).
+    Classified(Uuid, Uuid),
 }
 
 struct PhotoPreview {
@@ -610,7 +634,7 @@ impl ProfileUi {
             let asset = world.profiles.get(&window.id).map_or(Uuid::nil(), |profile| match photo.slot {
                 PictureSlot::FirstLife => profile.fl_image,
                 PictureSlot::SecondLife => profile.sl_image,
-                PictureSlot::Pick(_) | PictureSlot::Classified(_) => photo.asset,
+                PictureSlot::Pick(_) | PictureSlot::Classified(..) => photo.asset,
             });
             if asset.is_nil() {
                 window.photo = None;
@@ -798,6 +822,7 @@ impl ProfileUi {
                 "edit" => w.editing = true,
                 "form" => w.demo_classified = Some(false),
                 "publish" => w.demo_classified = Some(true),
+                "close" => w.confirm_close = true,
                 "new-pick" => w.demo_new_pick = true,
                 "photo" => w.demo_photo = Some((PictureSlot::SecondLife, false)),
                 "first-photo" => {
@@ -906,6 +931,8 @@ impl ProfileUi {
             {
                 w.follow_pick(info);
             }
+            // (Cancel on a later question keeps the new classified)
+            w.lose_classified &= w.confirm_close && classifieds::unpublished(w);
             if !classic {
                 let profile = world.profiles.get(&w.id);
                 if let Some(pr) = profile {
@@ -1016,7 +1043,16 @@ impl ProfileUi {
                 match w.tab {
                     TAB_FEED => feed_tab(ui, &c, w, web),
                     TAB_PICKS => picks_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
-                    TAB_CLASSIFIEDS => classifieds_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
+                    TAB_CLASSIFIEDS => classifieds_tab(
+                        ui,
+                        &c,
+                        emoji,
+                        w,
+                        want_names,
+                        &mut self.wanted_images,
+                        &mut actions,
+                        &mut pick_picture,
+                    ),
                     TAB_RL => first_life_tab(
                         ui,
                         &c,
@@ -1056,6 +1092,7 @@ impl ProfileUi {
                     rights_dialog(ctx, p, w.id, &name, given, edited, &mut actions).map(|edited| (given, edited))
                 });
             }
+            classifieds::price_dialog(ctx, p, world, w, &mut actions);
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
             if !w.open {
@@ -1067,10 +1104,17 @@ impl ProfileUi {
             let title = match slot {
                 PictureSlot::SecondLife => aurora_i18n::tr!("ui-profile-profile-picture"),
                 PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
-                PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
+                PictureSlot::Pick(_) | PictureSlot::Classified(..) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
             };
             self.picker.open(title, current);
             self.picker_slot = Some(slot);
+        }
+        // the picker closes with the edit it was opened from: left open, its
+        // next choice would go to the classified edited after it
+        if let Some(PictureSlot::Classified(window, id)) = self.picker_slot
+            && classified_edited(&mut self.windows, window, id).is_none()
+        {
+            self.picker.open = false;
         }
         if let Some(asset) = self.picker.show_live(ctx, p, world, images) {
             // a snapshot goes into the edit, saved with it
@@ -1080,13 +1124,8 @@ impl ProfileUi {
                         e.snapshot = asset;
                     }
                 }
-                Some(PictureSlot::Classified(id)) => {
-                    if let Some((e, _)) = self
-                        .windows
-                        .iter_mut()
-                        .find(|w| w.id == id)
-                        .and_then(|w| w.classified_edit.as_mut())
-                    {
+                Some(PictureSlot::Classified(window, id)) => {
+                    if let Some(e) = classified_edited(&mut self.windows, window, id) {
                         e.snapshot = asset;
                     }
                 }
@@ -1162,7 +1201,7 @@ fn photo_window(
     let caption = match photo.slot {
         PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
         PictureSlot::SecondLife => aurora_i18n::tr!("ui-profile-profile-picture"),
-        PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
+        PictureSlot::Pick(_) | PictureSlot::Classified(..) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
     };
     let id = format!("profile-photo-{}", window.id);
     let size = Vec2::new(460.0, 520.0);
@@ -1194,7 +1233,11 @@ struct TabCtx<'a> {
     own: bool,
 }
 
-/// "Save changes?" shown when closing with edits.
+/// "Save changes?" shown when closing with edits. A classified not published
+/// yet cannot be saved here: it is said first that it will be lost
+/// (ProfileUnpublishedClassified), then the other edits are asked about,
+/// where Firestorm closes over them. Cancel keeps it all, the classified
+/// included.
 fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     egui::Frame::new()
         .fill(p.warn.gamma_multiply(0.18))
@@ -1202,6 +1245,11 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // (asked again when the other edits are gone meanwhile)
+            if classifieds::unpublished(w) && !(w.lose_classified && others_unsaved(w)) {
+                unpublished_question(ui, p, w, actions);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-there-are-unsaved-changes"))
@@ -1227,11 +1275,41 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
         });
 }
 
+/// Closing with a classified not published: OK gives it up, and it goes with
+/// the window.
+fn unpublished_question(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(aurora_i18n::tr!("ui-profile-classified-unpublished"))
+                .size(12.0)
+                .color(p.ink),
+        )
+        .wrap(),
+    );
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
+                w.answer_close(CloseChoice::Cancel, actions);
+            }
+            if flat_button(ui, p, aurora_i18n::tr!("common-ok")).clicked() {
+                w.lose_classified = true;
+                if !others_unsaved(w) {
+                    w.answer_close(CloseChoice::Ignore, actions);
+                }
+            }
+        });
+    });
+}
+
 /// Some text or pick of the window is edited and not saved.
 fn has_unsaved(w: &Window) -> bool {
+    others_unsaved(w) || w.classified_edit.as_ref().is_some_and(|(e, base)| e != base)
+}
+
+/// The same, the classified left out.
+fn others_unsaved(w: &Window) -> bool {
     let pick_dirty = w.pick_edit.as_ref().is_some_and(|(e, base)| e != base);
-    let classified_dirty = w.classified_edit.as_ref().is_some_and(|(e, base)| e != base);
-    w.about.dirty() || w.fl_about.dirty() || w.notes.dirty() || pick_dirty || classified_dirty
+    w.about.dirty() || w.fl_about.dirty() || w.notes.dirty() || pick_dirty
 }
 
 /// The close button was pressed when `open` is false:
@@ -1253,6 +1331,12 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
     if !w.save_pick(actions) {
         return false;
     }
+    if w.lose_classified {
+        classifieds::drop_edit(w);
+    }
+    if classifieds::title_refused(w) {
+        return false;
+    }
     for (edit, key) in [
         (&mut w.about, "sl_about_text"),
         (&mut w.fl_about, "fl_about_text"),
@@ -1265,20 +1349,20 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
             actions.push(ProfileAction::Save { target: w.id, data });
         }
     }
-    if let Some((e, base)) = &mut w.classified_edit
-        && e != base
-    {
-        if e.id.is_nil() {
-            // a new classified is paid: its price is asked first
-            // (LLPanelProfileClassified::onSaveClick)
-            w.publish.get_or_insert_with(Publish::default);
-        } else {
-            e.location = None;
-            *base = e.clone();
-            actions.push(ProfileAction::Net(NetCommand::ClassifiedUpdate(Box::new(classified_of(e)))));
-        }
+    if w.classified_edit.as_ref().is_some_and(|(e, base)| e.id.is_nil() && e != base) {
+        // a new classified is paid: its price is asked first
+        // (LLPanelProfileClassified::onSaveClick)
+        w.publish.get_or_insert_with(Publish::default);
+    } else {
+        classifieds::save_edit(w, actions);
     }
     true
+}
+
+/// The classified `id` while it is edited in the window of `window`.
+fn classified_edited(windows: &mut [Window], window: Uuid, id: Uuid) -> Option<&mut ClassifiedEdit> {
+    let w = windows.iter_mut().find(|w| w.id == window)?;
+    w.classified_edit.as_mut().map(|(e, _)| e).filter(|e| e.id == id)
 }
 
 /// The classified sent for an edit (LLPanelProfileClassified::sendUpdate): a
@@ -2614,6 +2698,7 @@ fn classifieds_tab(
     want_names: &mut HashSet<Uuid>,
     wanted_images: &mut HashSet<Uuid>,
     actions: &mut Vec<ProfileAction>,
+    pick_picture: &mut Option<(PictureSlot, Uuid)>,
 ) {
     let (p, world, own) = (c.p, c.world, c.own);
     if !w.classifieds_asked {
@@ -2621,9 +2706,9 @@ fn classifieds_tab(
         actions.push(ProfileAction::Net(NetCommand::ClassifiedsRequest(w.id)));
     }
     if own {
+        classifieds::demo(w, world);
         ui.horizontal(|ui| {
-            ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("ui-profile-new-2")))
-                .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-publish-a-classified-listing-paid-coming-soon"));
+            classifieds::new_button(ui, world, w);
             if ui
                 .add_enabled(w.classified_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
@@ -2638,7 +2723,7 @@ fn classifieds_tab(
                 );
                 if flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
                     if let Some(id) = w.classified_sel.take() {
-                        actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
+                        classifieds::delete(w, id, actions);
                     }
                     w.confirm_delete = false;
                 }
@@ -2649,7 +2734,7 @@ fn classifieds_tab(
         });
         ui.add_space(4.0);
     }
-    let items = world.profiles.classified_lists.get(&w.id).cloned().unwrap_or_default();
+    let items = classifieds::listed(w, world);
     if items.is_empty() {
         ui.add_space(160.0);
         ui.vertical_centered(|ui| {
@@ -2667,12 +2752,21 @@ fn classifieds_tab(
     }
     let height = ui.available_height() - 12.0;
     ui.horizontal_top(|ui| {
+        let before = w.classified_sel;
         side_list(ui, p, &items, &mut w.classified_sel, height, "classifieds");
+        if w.classified_sel != before {
+            // "Delete…" was asked about the other one
+            w.confirm_delete = false;
+        }
         ui.add_space(6.0);
         ui.vertical(|ui| {
             let Some(sel) = w.classified_sel else {
                 return;
             };
+            if own && w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == sel) {
+                classifieds::form(ui, c, w, height, wanted_images, actions, pick_picture);
+                return;
+            }
             let Some(info) = world.profiles.classifieds.get(&sel) else {
                 w.ask(sel, NetCommand::ClassifiedInfoRequest(sel), actions);
                 loading(ui, p);
@@ -2689,7 +2783,7 @@ fn classifieds_tab(
     });
 }
 
-/// panel_profile_classified.xml (read only).
+/// panel_profile_classified.xml, read; ours is edited in `classifieds::form`.
 #[allow(clippy::too_many_arguments)]
 fn classified_detail(
     ui: &mut egui::Ui,
@@ -2717,7 +2811,7 @@ fn classified_detail(
     .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo"))
     .clicked()
     {
-        w.open_photo(PictureSlot::Classified(w.id), info.snapshot);
+        w.open_photo(PictureSlot::Classified(w.id, info.id), info.snapshot);
     }
     ui.label(RichText::new(&info.name).size(14.0).strong().color(p.ink));
     let row = |ui: &mut egui::Ui, label: &str, value: &str| {
@@ -2770,8 +2864,7 @@ fn classified_detail(
             actions.push(ProfileAction::ShowOnMap(info.pos_global));
         }
         if c.own {
-            ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("common-edit")))
-                .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-coming-soon"));
+            classifieds::edit_button(ui, w, info);
         }
     });
 }
@@ -3251,7 +3344,7 @@ mod tests {
             assert_eq!(photo.asset, snapshot);
             assert!(matches!(
                 (is_pick, photo.slot),
-                (true, PictureSlot::Pick(_)) | (false, PictureSlot::Classified(_))
+                (true, PictureSlot::Pick(_)) | (false, PictureSlot::Classified(..))
             ));
             assert!(actions.is_empty(), "viewing a photo sends no command");
         }

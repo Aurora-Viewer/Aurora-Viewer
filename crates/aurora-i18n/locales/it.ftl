@@ -6083,7 +6083,6 @@ ui-options-gifs-rating-relaxed = Permissivo
 ui-options-gifs-key = Chiave { $service }
 ui-options-gifs-key-placeholder = Chiave API
 build-ui-floaters-preview = Anteprima
-ui-profile-publish-a-classified-listing-paid-coming-soon = Pubblica un annuncio (a pagamento): prossimamente
 ui-inventory-dialogs-purge = Elimina definitivamente
 ui-inventory-dialogs-purge-selection = Elimina definitivamente la selezione
 ui-inventory-context-purge-object = Elimina definitivamente l'oggetto

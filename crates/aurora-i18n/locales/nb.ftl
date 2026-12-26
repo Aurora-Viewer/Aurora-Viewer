@@ -6084,7 +6084,6 @@ ui-options-gifs-rating-relaxed = Avslappet
 ui-options-gifs-key = { $service }-nøkkel
 ui-options-gifs-key-placeholder = API-nøkkel
 build-ui-floaters-preview = Forhåndsvisning
-ui-profile-publish-a-classified-listing-paid-coming-soon = Publiser en annonse (betalt): kommer snart
 ui-inventory-dialogs-purge = Slett permanent
 ui-inventory-dialogs-purge-selection = Slett utvalget permanent
 ui-inventory-context-purge-object = Slett objektet permanent

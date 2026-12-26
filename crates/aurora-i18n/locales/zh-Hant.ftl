@@ -6072,7 +6072,6 @@ ui-options-gifs-rating-relaxed = 寬鬆
 ui-options-gifs-key = { $service } 金鑰
 ui-options-gifs-key-placeholder = API 金鑰
 build-ui-floaters-preview = 預覽
-ui-profile-publish-a-classified-listing-paid-coming-soon = 發布分類廣告（付費）：即將推出
 ui-inventory-dialogs-purge = 清除
 ui-inventory-dialogs-purge-selection = 清除所選
 ui-inventory-context-purge-object = 清除物件

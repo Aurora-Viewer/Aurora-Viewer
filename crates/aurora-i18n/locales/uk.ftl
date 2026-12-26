@@ -6186,7 +6186,6 @@ ui-options-gifs-rating-relaxed = М'який
 ui-options-gifs-key = Ключ { $service }
 ui-options-gifs-key-placeholder = Ключ API
 build-ui-floaters-preview = Попередній перегляд
-ui-profile-publish-a-classified-listing-paid-coming-soon = Опублікувати оголошення (платно): незабаром
 ui-inventory-dialogs-purge = Остаточно видалити
 ui-inventory-dialogs-purge-selection = Остаточно видалити вибране
 ui-inventory-context-purge-object = Остаточно видалити об'єкт

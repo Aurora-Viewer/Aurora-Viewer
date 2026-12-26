@@ -1173,6 +1173,347 @@ fn the_profile_menus_never_invite_ourselves() {
     }
 }
 
+/// Our classic profile on its Classifieds tab, one classified published.
+fn classic_classifieds() -> (PhotoFixture, Uuid) {
+    let mut f = PhotoFixture::new(true, false);
+    f.world.agent_id = f.id;
+    f.world.balance = Some(1000);
+    let id = Uuid::from_u128(8101);
+    f.world.profiles.classified_lists.insert(f.id, vec![(id, "Workshop".into())]);
+    f.world.profiles.classifieds.insert(
+        id,
+        aurora_net::ClassifiedInfo {
+            id,
+            creator: f.id,
+            name: "Workshop".into(),
+            desc: "Prims and links".into(),
+            price: 75,
+            ..Default::default()
+        },
+    );
+    let w = &mut f.profiles.windows[0];
+    w.tab = super::super::TAB_CLASSIFIEDS;
+    w.classifieds_asked = true;
+    w.classified_sel = Some(id);
+    (f, id)
+}
+
+/// What the profile sends about classifieds over these frames.
+fn classified_commands(f: &mut PhotoFixture, frames: impl IntoIterator<Item = Vec<egui::Event>>) -> Vec<aurora_net::NetCommand> {
+    use aurora_net::NetCommand;
+    let mut sent = Vec::new();
+    for events in frames {
+        for action in f.frame_actions(events).1 {
+            if let ProfileAction::Net(c @ (NetCommand::ClassifiedUpdate(_) | NetCommand::ClassifiedDelete(_))) = action {
+                sent.push(c);
+            }
+        }
+    }
+    sent
+}
+
+/// The window once laid out.
+fn classified_frame(f: &mut PhotoFixture) -> egui::FullOutput {
+    assert!(classified_commands(f, vec![Vec::new(); 7]).is_empty(), "nothing is sent on its own");
+    f.frame_actions(Vec::new()).0
+}
+
+/// Clicks a text of the window; gives what is sent.
+fn classified_click(f: &mut PhotoFixture, text: &str) -> Vec<aurora_net::NetCommand> {
+    let out = classified_frame(f);
+    let at = text_at(&out, text).unwrap_or_else(|| panic!("no {text:?} in {:?}", frame_texts(&out)));
+    classified_commands(f, click_at(at.center()))
+}
+
+#[test]
+fn a_classic_classified_is_published_once_its_price_is_confirmed() {
+    use aurora_net::NetCommand;
+    let new = aurora_i18n::tr!("ui-profile-new-2");
+    let publish = aurora_i18n::tr!("ui-profile-aurora-publish-ellipsis");
+    let (mut f, id) = classic_classifieds();
+    assert!(classified_click(&mut f, new).is_empty());
+    let w = &mut f.profiles.windows[0];
+    let (e, _) = w.classified_edit.as_mut().expect("the new classified's form");
+    assert!(e.id.is_nil() && e.mature, "Moderate content first, like Firestorm");
+    e.name = "Open studio".into();
+    let out = classified_frame(&mut f);
+    assert!(text_at(&out, "Workshop").is_some() && text_at(&out, "Open studio").is_some());
+    assert!(
+        text_at(&out, aurora_i18n::tr!("common-edit")).is_none(),
+        "the form takes the place of the view"
+    );
+
+    // not enough for the fee: said, no price is asked
+    f.world.balance = Some(49);
+    assert!(classified_click(&mut f, publish).is_empty());
+    let out = classified_frame(&mut f);
+    assert!(text_at(&out, aurora_i18n::tr!("ui-profile-aurora-classified-no-funds")).is_some());
+    assert!(f.profiles.windows[0].publish.is_none());
+
+    // the price is asked, and leaving it sends nothing
+    f.world.balance = Some(1000);
+    assert!(classified_click(&mut f, publish).is_empty());
+    assert!(classified_click(&mut f, aurora_i18n::tr!("common-cancel")).is_empty());
+    let w = &f.profiles.windows[0];
+    assert!(w.publish.is_none() && w.classified_edit.is_some(), "back to the form");
+
+    assert!(classified_click(&mut f, publish).is_empty());
+    let sent = classified_click(&mut f, aurora_i18n::tr!("ui-profile-aurora-publish-button"));
+    let [NetCommand::ClassifiedUpdate(c)] = &sent[..] else {
+        panic!("one classified published: {sent:?}");
+    };
+    assert!(c.id != id && !c.id.is_nil() && c.name == "Open studio" && c.price == 50);
+    let w = &f.profiles.windows[0];
+    assert!(w.publish.is_none() && w.classified_edit.is_none() && w.classified_sel == Some(c.id));
+}
+
+#[test]
+fn a_classic_classified_is_edited_saved_and_left() {
+    use aurora_net::NetCommand;
+    let (edit, save) = (aurora_i18n::tr!("common-edit"), aurora_i18n::tr!("common-save"));
+    let (mut f, id) = classic_classifieds();
+    assert!(classified_click(&mut f, edit).is_empty());
+    assert!(classified_click(&mut f, save).is_empty(), "nothing to save yet");
+    let desc = |f: &mut PhotoFixture, text: &str| {
+        f.profiles.windows[0].classified_edit.as_mut().expect("the form").0.desc = text.into();
+    };
+    desc(&mut f, "Dropped");
+    assert!(classified_click(&mut f, aurora_i18n::tr!("common-cancel")).is_empty());
+    assert!(f.profiles.windows[0].classified_edit.is_none());
+
+    assert!(classified_click(&mut f, edit).is_empty());
+    desc(&mut f, "Every Saturday");
+    let sent = classified_click(&mut f, save);
+    assert!(
+        matches!(&sent[..], [NetCommand::ClassifiedUpdate(c)]
+            if c.id == id && c.desc == "Every Saturday" && c.name == "Workshop" && c.price == 75),
+        "saved at what it cost: {sent:?}"
+    );
+    let w = &f.profiles.windows[0];
+    assert!(w.classified_edit.is_none() && w.publish.is_none(), "no price for a published one");
+}
+
+#[test]
+fn a_classic_classified_hides_our_place_under_showloc() {
+    let new = aurora_i18n::tr!("ui-profile-new-2");
+    let here = aurora_i18n::tr!("ui-profile-set-location");
+    let (mut f, _) = classic_classifieds();
+    f.world.rlva.configure(true);
+    f.world.rlva_console_input("@showloc=n");
+    assert!(classified_click(&mut f, new).is_empty());
+    assert!(f.profiles.windows[0].classified_edit.is_none(), "New is greyed");
+    classified_click(&mut f, aurora_i18n::tr!("common-edit"));
+    classified_click(&mut f, here);
+    let place = |f: &PhotoFixture| f.profiles.windows[0].classified_edit.as_ref().unwrap().0.location.clone();
+    assert_eq!(place(&f), None, "the place of the classified stays");
+    f.world.rlva_console_input("@showloc=y");
+    classified_click(&mut f, here);
+    assert!(place(&f).is_some());
+    classified_click(&mut f, aurora_i18n::tr!("common-cancel"));
+    classified_click(&mut f, new);
+    assert!(f.profiles.windows[0].classified_edit.is_some());
+}
+
+#[test]
+fn a_new_classic_classified_is_deleted_without_a_word_to_the_server() {
+    let (mut f, id) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    f.profiles.windows[0].confirm_delete = true;
+    assert!(classified_click(&mut f, aurora_i18n::tr!("common-yes")).is_empty());
+    assert!(f.profiles.windows[0].classified_edit.is_none());
+    // a published one is deleted there, with the edit of it
+    let w = &mut f.profiles.windows[0];
+    w.classified_sel = Some(id);
+    classified_click(&mut f, aurora_i18n::tr!("common-edit"));
+    f.profiles.windows[0].confirm_delete = true;
+    let sent = classified_click(&mut f, aurora_i18n::tr!("common-yes"));
+    assert!(matches!(&sent[..], [aurora_net::NetCommand::ClassifiedDelete(d)] if *d == id));
+    assert!(f.profiles.windows[0].classified_edit.is_none());
+}
+
+#[test]
+fn closing_over_an_unpublished_classic_classified_says_it_is_lost() {
+    let lost = aurora_i18n::tr!("ui-profile-classified-unpublished");
+    let ok = aurora_i18n::tr!("common-ok");
+    let (mut f, _) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    f.profiles.windows[0].confirm_close = true;
+    assert!(text_at(&classified_frame(&mut f), lost).is_some());
+    // the About text typed as well is asked about next, not closed over
+    f.profiles.windows[0].about.text = "A new line".into();
+    assert!(classified_click(&mut f, ok).is_empty());
+    let out = classified_frame(&mut f);
+    assert!(text_at(&out, lost).is_none());
+    assert!(text_at(&out, aurora_i18n::tr!("ui-profile-there-are-unsaved-changes")).is_some());
+    // Cancel there keeps both, the new classified included
+    assert!(classified_click(&mut f, aurora_i18n::tr!("common-cancel")).is_empty());
+    assert!(text_at(&classified_frame(&mut f), lost).is_none());
+    let w = &mut f.profiles.windows[0];
+    assert!(w.open && !w.confirm_close && !w.lose_classified && w.about.text == "A new line");
+    assert!(super::super::classifieds::unpublished(w), "the new classified is gone");
+    // closing again says it again, and Save keeps the About text alone
+    w.confirm_close = true;
+    assert!(classified_click(&mut f, ok).is_empty());
+    let w = &mut f.profiles.windows[0];
+    let mut actions = Vec::new();
+    w.answer_close(super::super::CloseChoice::Save, &mut actions);
+    assert!(!w.open && matches!(&actions[..], [ProfileAction::Save { .. }]));
+}
+
+/// OK closes when nothing else is unsaved; with another edit, the second
+/// click of a double click does not answer the bar that comes next.
+#[test]
+fn ok_to_losing_a_classic_classified_answers_that_question_alone() {
+    let ok = aurora_i18n::tr!("common-ok");
+    let (mut f, _) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    f.profiles.windows[0].confirm_close = true;
+    assert!(classified_click(&mut f, ok).is_empty());
+    assert!(f.profiles.windows.is_empty(), "nothing else is unsaved");
+
+    let (mut f, _) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    let w = &mut f.profiles.windows[0];
+    w.confirm_close = true;
+    w.about.text = "A new line".into();
+    let at = text_at(&classified_frame(&mut f), ok).expect("OK in the question").center();
+    let clicks = click_at(at).into_iter().chain([Vec::new(), Vec::new()]).chain(click_at(at));
+    assert!(classified_commands(&mut f, clicks).is_empty());
+    let w = f.profiles.windows.first().expect("the second click answered the bar");
+    assert!(w.confirm_close && w.lose_classified && w.about.text == "A new line");
+}
+
+/// Saving with the window follows the rule of the form's Save: a title that
+/// is refused is not sent, whatever the tab, and the form says why.
+#[test]
+fn a_classified_without_a_title_is_not_saved_on_closing() {
+    use aurora_net::NetCommand;
+    let blank = aurora_i18n::tr!("ui-profile-aurora-classified-blank-name");
+    for classic in [true, false] {
+        let (mut f, id) = classic_classifieds();
+        f.classic = classic;
+        let base = super::super::classifieds::edit_of(&f.world.profiles.classifieds[&id]);
+        let w = &mut f.profiles.windows[0];
+        w.classified_edit = Some((
+            super::super::ClassifiedEdit {
+                name: String::new(),
+                ..base.clone()
+            },
+            base,
+        ));
+        w.editing = true;
+        w.tab = TAB_SL;
+        w.confirm_close = true;
+        let mut actions = Vec::new();
+        w.answer_close(super::super::CloseChoice::Save, &mut actions);
+        assert!(actions.is_empty(), "classic {classic}: {} sent", actions.len());
+        assert!(w.open && !w.confirm_close && has_unsaved(w) && w.tab == TAB_CLASSIFIEDS);
+        assert!(text_at(&classified_frame(&mut f), blank).is_some(), "classic {classic}: said");
+
+        let w = &mut f.profiles.windows[0];
+        w.classified_edit.as_mut().expect("the form").0.name = "Studio".into();
+        w.answer_close(super::super::CloseChoice::Save, &mut actions);
+        assert!(!w.open);
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))]
+            if c.id == id && c.name == "Studio"));
+    }
+}
+
+/// A price field emptied stays empty: its 50 written back would join the
+/// digits typed next, and the fee is not given back.
+#[test]
+fn the_price_of_a_new_classified_is_the_one_typed() {
+    use aurora_net::NetCommand;
+    use egui::{Event, Key};
+    let key = |key| {
+        [true, false].map(|pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        })
+    };
+    let publish = aurora_i18n::tr!("ui-profile-aurora-publish-button");
+    let (mut f, _) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    f.profiles.windows[0].classified_edit.as_mut().expect("the form").0.name = "Open studio".into();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-aurora-publish-ellipsis"));
+    let price = |f: &PhotoFixture| f.profiles.windows[0].publish.as_ref().expect("the price asked").price.clone();
+    assert_eq!(price(&f), "50");
+    // the field has the focus, its text selected (`widgets::modal_keys`)
+    classified_frame(&mut f);
+    classified_commands(&mut f, vec![key(Key::Backspace).to_vec()]);
+    classified_frame(&mut f);
+    assert_eq!(price(&f), "");
+    assert!(classified_click(&mut f, publish).is_empty(), "no price, nothing paid");
+    assert!(f.profiles.windows[0].publish.as_ref().is_some_and(|p| p.error.is_some()));
+    // (the click took the focus)
+    let out = classified_frame(&mut f);
+    let label = text_at(&out, aurora_i18n::tr!("ui-inventory-properties-price-l")).expect("the price's label");
+    classified_commands(&mut f, click_at(Pos2::new(label.right() + 30.0, label.center().y)));
+    for digit in ["1", "2", "0"] {
+        classified_commands(&mut f, vec![vec![Event::Text(digit.into())]]);
+    }
+    assert_eq!(price(&f), "120");
+    let sent = classified_click(&mut f, publish);
+    assert!(matches!(&sent[..], [NetCommand::ClassifiedUpdate(c)] if c.price == 120), "{sent:?}");
+
+    // the strip of the Aurora window
+    let (mut f, _) = classic_classifieds();
+    f.classic = false;
+    let w = &mut f.profiles.windows[0];
+    w.classified_edit = Some((Default::default(), Default::default()));
+    w.classified_sel = Some(Uuid::nil());
+    w.publish = Some(super::super::Publish {
+        price: String::new(),
+        error: None,
+    });
+    let out = classified_frame(&mut f);
+    assert!(text_at(&out, publish).is_some(), "the strip is shown");
+    assert_eq!(price(&f), "");
+}
+
+/// The picture picker closes with the edit it was opened from: its next
+/// choice would go to the classified edited after it.
+#[test]
+fn the_picture_picker_leaves_with_its_classified() {
+    use super::super::PictureSlot;
+    let (mut f, id) = classic_classifieds();
+    let window = f.id;
+    classified_click(&mut f, aurora_i18n::tr!("common-edit"));
+    let open = |f: &mut PhotoFixture, id| {
+        f.profiles.picker.open("Snapshot", Uuid::nil());
+        f.profiles.picker_slot = Some(PictureSlot::Classified(window, id));
+        classified_frame(f);
+        f.profiles.picker.open
+    };
+    assert!(open(&mut f, id), "it stays with the edit");
+    assert!(!open(&mut f, Uuid::from_u128(8102)), "another classified is edited");
+    assert!(open(&mut f, id));
+    f.profiles.windows[0].classified_edit = None;
+    classified_frame(&mut f);
+    assert!(!f.profiles.picker.open, "the edit ended");
+}
+
+/// The 100 classifieds are counted before one more is written.
+#[test]
+fn new_waits_for_the_list_of_classifieds() {
+    let new = aurora_i18n::tr!("ui-profile-new-2");
+    let (mut f, id) = classic_classifieds();
+    let editing = |f: &mut PhotoFixture, list: Option<Vec<(Uuid, String)>>| {
+        match list {
+            Some(list) => f.world.profiles.classified_lists.insert(f.id, list),
+            None => f.world.profiles.classified_lists.remove(&f.id),
+        };
+        classified_click(f, new);
+        f.profiles.windows[0].classified_edit.is_some()
+    };
+    assert!(!editing(&mut f, None), "not received yet");
+    assert!(!editing(&mut f, Some(vec![(id, "Workshop".into()); 100])), "100 already");
+    assert!(editing(&mut f, Some(Vec::new())), "none yet");
+}
+
 /// #6729: the status line ("Online · <region>") ran under the Conversation
 /// button. At every width of the window, nothing of who it is is drawn past
 /// the left edge of the header's buttons: the birth date and the status go
