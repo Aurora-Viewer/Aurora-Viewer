@@ -4683,12 +4683,14 @@ impl World {
                     );
                     // CouldNotTeleportReason: the simulator's failures only,
                     // the viewer's own ones stay a notice
-                    if let Some(code) = code {
+                    if let Some(code) = &code {
                         log::warn!("teleport failed: '{reason}' (code '{code}')");
+                        let reason = reason.clone();
                         self.tp_failure = Some(teleport_failure::Failure { text: said, reason });
                     }
                 }
-                None
+                // (for the textures loaded ahead for that place: `Travel::Refused`)
+                Some(NetEvent::TeleportFailed { reason, code, region })
             }
             NetEvent::ScriptControlChange(blocks) => {
                 for (take, controls, pass_on) in blocks {
@@ -10171,11 +10173,13 @@ mod motion_tests {
         let (mut world, _) = teleport_fixture();
         world.begin_teleport(true);
         world.apply(NetEvent::TeleportStarted { flags: 0 });
-        world.apply(NetEvent::TeleportFailed {
+        let told = world.apply(NetEvent::TeleportFailed {
             reason: "You cannot go there".into(),
             code: Some("noaccess_tport".into()),
             region: String::new(),
         });
+        // the application lets go of the textures loaded ahead for that place
+        assert!(matches!(told, Some(NetEvent::TeleportFailed { .. })), "{told:?}");
         let failure = world.tp_failure.clone().expect("popup kept");
         assert_eq!(failure.text, aurora_i18n::tr!("teleport-error-noaccess-tport"));
         assert_eq!(failure.reason, "You cannot go there");

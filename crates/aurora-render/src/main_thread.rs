@@ -2403,13 +2403,13 @@ impl Renderer {
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
+        if let Some(told) = crate::ON_HANDED.get() {
+            told(index);
+        }
         // (the last sample, no driver call)
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
-        if let Some(told) = crate::ON_HANDED.get() {
-            told(index);
-        }
         let packet = FramePacket {
             output,
             index,

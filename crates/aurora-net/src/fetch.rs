@@ -2068,10 +2068,14 @@ mod tests {
                 body.len() + self.due
             }
         }
-        // the parts leave one by one, each once the one before was read
         for (due, seen_at) in [(1, vec![3, 5, 8]), (4, vec![3, 8]), (usize::MAX / 2, vec![3])] {
+            let seen = Arc::new(Seen {
+                due,
+                parts: Default::default(),
+            });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
             let url = format!("http://{}/cap/?texture_id=1", listener.local_addr().expect("local address"));
+            let (shown, stops) = (seen.clone(), seen_at.clone());
             tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.expect("client");
                 let mut request = [0; 1024];
@@ -2080,16 +2084,20 @@ mod tests {
                     .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nContent-Range: bytes 600-609/9000\r\n\r\n")
                     .await
                     .expect("head");
+                let mut sent = 0;
                 for part in [&b"abc"[..], b"de", b"fgh", b"ij"] {
                     socket.write_all(part).await.expect("part");
-                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    sent += part.len();
+                    // (what follows leaves once this was seen: a slow machine
+                    // reads two parts at once)
+                    let until = Instant::now() + Duration::from_secs(10);
+                    let seen = |sent| shown.parts.lock().unwrap().iter().any(|part| part.2.len() == sent);
+                    while stops.contains(&sent) && !seen(sent) && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
                 }
             });
             let (fetcher, rx) = Fetcher::with_policy(&tokio::runtime::Handle::current(), client(), Some(1), Arc::default(), FAST);
-            let seen = Arc::new(Seen {
-                due,
-                parts: Default::default(),
-            });
             fetcher.tap(|| Box::new(seen.clone()));
             let mut req = request(7, 1.0, Lane::Bulk);
             req.url = url;
