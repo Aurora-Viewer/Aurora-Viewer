@@ -3154,17 +3154,10 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
         if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
             ui.ctx().copy_text(web_target(url).into_owned());
         }
-    });
-    line_menu::inline(&r);
-    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    super::menu::context_menu(&r, p, |ui| {
-        if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
-            ui.ctx().copy_text(url.to_owned());
-        }
         site_preview_actions(ui, p, url);
     });
     line_menu::inline(&r);
-    if r.on_hover_text(url).clicked() {
+    if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url).clicked() {
         open_named_link(ui.ctx(), url, says);
     }
 }
