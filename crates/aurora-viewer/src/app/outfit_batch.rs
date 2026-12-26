@@ -444,6 +444,34 @@ fn picture_ended(entries: &mut [Entry], error: Option<&str>) {
     }
 }
 
+/// Which outfit change the batch is about to make.
+#[derive(Clone, Copy)]
+enum WearKind {
+    /// The outfit is already worn and clean: nothing is sent.
+    AlreadyWorn,
+    /// A different outfit from the one before.
+    Batch,
+    /// The same outfit worn once more, after another change came in
+    /// between.
+    Again,
+    /// The outfit the user had before the batch, put back at its end.
+    RestoreOriginal,
+}
+
+/// Whether our own skeleton is reset before the wear is sent. The joint
+/// offsets and the pose that one outfit's deformers leave behind would
+/// otherwise carry into the next outfit and deform its portrait (and the
+/// user's own avatar once the original outfit is back). The reset keeps
+/// the animations running (`reset_skeleton(.., false)`), so the deformers
+/// the new outfit plays are applied again on top of the clean skeleton.
+/// It is also done on a repeated wear: the same outfit's animations still
+/// play, so nothing it needs is lost, and whatever the change that came
+/// in between left behind is dropped. Nothing is sent when the outfit is
+/// already worn, so nothing is reset either.
+fn should_reset_skeleton_before_wear(kind: WearKind) -> bool {
+    !matches!(kind, WearKind::AlreadyWorn)
+}
+
 /// An outfit change may be sent.
 fn wear_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= MIN_GAP)
@@ -1022,6 +1050,10 @@ impl App {
                 b.before = before;
             }
         }
+        let kind = if again { WearKind::Again } else { WearKind::Batch };
+        if should_reset_skeleton_before_wear(kind) {
+            self.reset_skeleton(self.world.agent_id, false);
+        }
         let wear = self.outfit_wear_followed(outfit);
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
@@ -1101,6 +1133,9 @@ impl App {
                 if let Some(start) = start {
                     log::info!("outfit batch: putting {start} back");
                     b.last_wear = Some(now);
+                    if should_reset_skeleton_before_wear(WearKind::RestoreOriginal) {
+                        self.reset_skeleton(self.world.agent_id, false);
+                    }
                     self.apply_appearance_action(model::Action::Wear(start, false));
                 }
             }
@@ -1389,6 +1424,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skeleton_is_reset_only_before_a_wear_that_is_sent() {
+        assert!(should_reset_skeleton_before_wear(WearKind::Batch), "a new outfit");
+        assert!(!should_reset_skeleton_before_wear(WearKind::AlreadyWorn), "nothing is sent");
+        assert!(should_reset_skeleton_before_wear(WearKind::Again), "a repeated wear");
+        assert!(
+            should_reset_skeleton_before_wear(WearKind::RestoreOriginal),
+            "the original outfit back"
+        );
+    }
 
     #[test]
     fn an_old_style_outfit_counts_as_worn_only_as_its_own_wear_left_it() {
