@@ -24,7 +24,12 @@
 //! a format or a usage this module does not know, and past half of the
 //! allocations the device allows (`maxMemoryAllocationCount`, often 4,096,
 //! shared with wgpu's blocks).
+//!
+//! What a page takes is what the driver asks for it, not its texels
+//! ([`costs`], `texture_costs.rs`), in whole blocks of 64 KB.
 
+use crate::texture_costs::TextureCosts;
+use crate::upload::TexelFormat;
 use ash::vk;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -34,6 +39,10 @@ use std::time::{Duration, Instant};
 /// thread held the render thread as long; which call, and whether the
 /// render thread itself was giving one back, the log did not say).
 const SLOW: Duration = Duration::from_millis(4);
+
+/// The card gives memory by blocks of this size (measured: the driver counted
+/// a texture of 344 KB for 384, on a GTX 660 as on an RTX 3090).
+const BLOCK: u64 = 64 << 10;
 
 /// Pages made here and alive, and the bytes of video memory they hold.
 static LIVE: AtomicU32 = AtomicU32::new(0);
@@ -45,9 +54,66 @@ pub fn bytes() -> u64 {
     BYTES.load(Ordering::Relaxed)
 }
 
-/// A texture in memory of its own. None when this path does not apply (the
-/// caller creates the texture through wgpu), Err when the driver refused it.
-pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated: bool) -> Option<Result<wgpu::Texture, String>> {
+/// What this driver asks for a texture of each size with its mip chain, as
+/// one of the pages of this usage. None where no page is made here.
+pub fn costs(device: &wgpu::Device, usage: wgpu::TextureUsages) -> Option<TextureCosts> {
+    /// A page of so many textures: what the driver adds to a whole page does
+    /// not show.
+    const LAYERS: u32 = 8;
+    let (usage, _) = usages(usage)?;
+    let bc7 = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let longest = device.limits().max_texture_dimension_2d;
+    // SAFETY: the hal device is only borrowed for this call.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let raw = hal.raw_device();
+    let ask = |format: TexelFormat, width: u32, height: u32| {
+        if width.max(height) > longest || (format == TexelFormat::Bc7 && !bc7) {
+            return None;
+        }
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: LAYERS,
+        };
+        let mips = 32 - width.max(height).leading_zeros();
+        let info = image_info(size, mips, vk_format(format.wgpu())?, usage);
+        // SAFETY: a valid create info on the device wgpu opened; the image is
+        // only asked about, and destroyed at once.
+        unsafe {
+            let image = raw.create_image(&info, None).ok()?;
+            let needs = raw.get_image_memory_requirements(image);
+            raw.destroy_image(image, None);
+            Some(needs.size / u64::from(LAYERS))
+        }
+    };
+    Some(TextureCosts::new(&ask))
+}
+
+/// The image wgpu-hal creates for a texture of this size
+/// (create_image_without_memory_with_tiling in wgpu-hal's vulkan/device.rs),
+/// its flags left out.
+fn image_info(size: wgpu::Extent3d, mips: u32, format: vk::Format, usage: vk::ImageUsageFlags) -> vk::ImageCreateInfo<'static> {
+    vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(format)
+        .extent(vk::Extent3D {
+            width: size.width,
+            height: size.height,
+            depth: 1,
+        })
+        .mip_levels(mips)
+        .array_layers(size.depth_or_array_layers)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+}
+
+/// A texture in memory of its own, and the bytes that it takes of the card.
+/// None when this path does not apply (the caller creates the texture through
+/// wgpu), Err when the driver refused it.
+pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated: bool) -> Option<Result<(wgpu::Texture, u64), String>> {
     let format = vk_format(desc.format)?;
     let (usage, hal_usage) = usages(desc.usage)?;
     if desc.dimension != wgpu::TextureDimension::D2 || desc.sample_count != 1 || !desc.view_formats.is_empty() {
@@ -97,29 +163,12 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
         return None;
     }
     let raw = hal.raw_device();
-    // the image wgpu-hal would create for this descriptor
-    // (create_image_without_memory_with_tiling in wgpu-hal's vulkan/device.rs)
     let flags = if hal_desc.is_cube_compatible() {
         vk::ImageCreateFlags::CUBE_COMPATIBLE
     } else {
         vk::ImageCreateFlags::empty()
     };
-    let info = vk::ImageCreateInfo::default()
-        .flags(flags)
-        .image_type(vk::ImageType::TYPE_2D)
-        .format(format)
-        .extent(vk::Extent3D {
-            width: desc.size.width,
-            height: desc.size.height,
-            depth: 1,
-        })
-        .mip_levels(desc.mip_level_count)
-        .array_layers(desc.size.depth_or_array_layers)
-        .samples(vk::SampleCountFlags::TYPE_1)
-        .tiling(vk::ImageTiling::OPTIMAL)
-        .usage(usage)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE)
-        .initial_layout(vk::ImageLayout::UNDEFINED);
+    let info = image_info(desc.size, desc.mip_level_count, format, usage).flags(flags);
     let started = Instant::now();
     // SAFETY: a valid create info on the device wgpu opened; the image is
     // destroyed on every path below where it is not handed to wgpu.
@@ -178,10 +227,10 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
         }
     };
     let allocated = Instant::now();
+    let size = needs.size.next_multiple_of(BLOCK);
     LIVE.fetch_add(1, Ordering::Relaxed);
-    BYTES.fetch_add(needs.size, Ordering::Relaxed);
+    BYTES.fetch_add(size, Ordering::Relaxed);
     let owner = raw.clone();
-    let size = needs.size;
     let release: wgpu::hal::DropCallback = Box::new(move || {
         let started = Instant::now();
         // SAFETY: wgpu-hal calls this once, when it destroys the texture,
@@ -227,7 +276,7 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
             std::thread::current().name().unwrap_or("an unnamed thread")
         );
     }
-    Some(Ok(texture))
+    Some(Ok((texture, size)))
 }
 
 /// The Vulkan format of the page formats (fixed: only depth and stencil

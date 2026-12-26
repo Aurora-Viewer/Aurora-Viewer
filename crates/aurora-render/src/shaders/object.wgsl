@@ -42,6 +42,9 @@
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llrender/llrendertarget.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // From PyKat Resident's Radiance Viewer, ported with the author's permission
 // (indra/):
 //   newview/rdwetlook.cpp

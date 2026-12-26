@@ -70,6 +70,9 @@ opt-level = 1
 [profile.ci.package.aurora-mesh]
 opt-level = 1
 
+[profile.ci.package.aurora-j2k]
+opt-level = 1
+
 [profile.ci.package.aurora-bc7]
 opt-level = 1
 
