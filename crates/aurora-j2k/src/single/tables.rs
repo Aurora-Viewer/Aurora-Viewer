@@ -38,8 +38,8 @@ impl States {
         States(states)
     };
 
-    /// From the word of each context, by number: a block that the lanes have begun goes on here, and only x86-64 has lanes.
-    #[cfg(any(test, target_arch = "x86_64"))]
+    /// From the word of each context, by number: a block that the lanes have begun goes on here, where there are lanes.
+    #[cfg(any(test, target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn of(words: [u64; 19]) -> States {
         let mut states = States::INITIAL;
         states.0[..19].copy_from_slice(&words);

@@ -57,7 +57,7 @@ fn every_processor_makes_the_same_blocks() {
     }
 }
 
-/// On other processors than x86-64 there is one set of instructions alone, and nothing to compare it with but this. The number
+/// The test above compares the sets of instructions of one computer. This one holds each computer to all the others. The number
 /// changes with any block: whoever changes the encoder writes the new one here, and has the quality to measure again.
 #[test]
 fn the_blocks_are_those_of_every_other_pc() {

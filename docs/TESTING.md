@@ -20702,6 +20702,14 @@ themselves: none of them is a test setting to choose by hand.
 - The blocks of `aurora-bc7` are the same on every PC: its tests hold their
   fingerprint (`the_blocks_are_those_of_every_other_pc`). A change of the
   encoder that is meant to change them has to change that number.
+- **The code for Macs of `aurora-bc7` and `aurora-j2k`** (NEON) runs in their
+  tests on any PC: the instructions that it calls are there in plain Rust
+  (`aurora-bc7/src/neon/simulated.rs`), and it is held to the plain loops like
+  that of the other processors. A new instruction is added to that file, one
+  line, by its real name. The macOS job compiles that code with the real ones;
+  the merge queue and `main` run the tests on a Mac, where
+  `each_instruction_does_what_the_real_one_does` holds each line to its
+  instruction.
 - **The compile-time values** are `cargo:rustc-env` lines, read with `env!`:
   `AURORA_COMPILED_VERSION` is the version the viewer shows (from the Git tag
   or `AURORA_VERSION_TAG`), `AURORA_LOGIN_VERSION` its four-number form for

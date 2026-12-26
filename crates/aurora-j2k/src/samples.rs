@@ -55,8 +55,10 @@
 
 mod lanes;
 mod layout;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 mod lookups;
+#[cfg(any(target_arch = "aarch64", test))]
+mod neon;
 mod read;
 mod tables;
 #[cfg(test)]
@@ -96,6 +98,8 @@ pub fn write(cell: &Cell, map: u64, out: &mut Vec<u8>) -> bool {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the processor has the instructions.
         Processor::Sse41 | Processor::Avx | Processor::Avx2 => unsafe { write::sse41::write(cell, map, out) },
+        #[cfg(any(target_arch = "aarch64", test))]
+        Processor::Neon => write::neon::write(cell, map, out),
         _ => write::plain::write(cell, map, out),
     }
 }
@@ -121,6 +125,8 @@ impl Reader {
             #[cfg(target_arch = "x86_64")]
             // SAFETY: the processor has the instructions.
             Processor::Sse41 | Processor::Avx | Processor::Avx2 => unsafe { read::sse41::read(&layout, room, cell)? },
+            #[cfg(any(target_arch = "aarch64", test))]
+            Processor::Neon => read::neon::read(&layout, room, cell)?,
             _ => read::plain::read(&layout, room, cell)?,
         }
         Some(layout.map)
