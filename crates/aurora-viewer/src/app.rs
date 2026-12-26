@@ -21977,6 +21977,7 @@ impl App {
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     ui::widgets::floaters_held(&ctx);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -21993,6 +21994,7 @@ impl App {
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
                     ui::widgets::floaters_held(&ctx);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -22042,6 +22044,7 @@ impl App {
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
                     ui::widgets::floaters_held(&ctx);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows
@@ -22860,6 +22863,8 @@ impl App {
                             !classic_bars,
                             Some(&mut self.emoji),
                             &favorites,
+                            self.settings.window_tray,
+                            self.settings.show_window_previews,
                         );
                         (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
                     })
@@ -23117,6 +23122,9 @@ impl App {
                     |settings: &ui::toolbar::ToolbarSettings| settings.command_placement("bar_conversations", bar_layout);
                 let previous_conversations = conversation_slot(toolbar_settings);
                 let mut toolbar_changed = self.toolbar_ui.commit_with_menus(ui.ctx(), bar_layout, toolbar_settings);
+                if ui::toolbar::take_window_tray_reset(ui.ctx()) && toolbar_settings.remove_window_tray() {
+                    toolbar_changed = true;
+                }
                 // a shortcut whose button was not drawn this frame
                 match ui::toolbar::shortcuts::fallback(ui.ctx(), toolbar_settings) {
                     ui::toolbar::shortcuts::Fallback::None => {}

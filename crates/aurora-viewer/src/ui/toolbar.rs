@@ -57,6 +57,16 @@ use crate::theme::Palette;
 use egui::{Pos2, Rect, Response};
 use serde::{Deserialize, Serialize};
 
+/// The tray menu's "Reset position": removes the Window tray placement item
+/// from the bars on the next commit, so the tray returns above the dock.
+pub(crate) fn request_window_tray_reset(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("window_tray_reset"), true));
+}
+
+pub(crate) fn take_window_tray_reset(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("window_tray_reset")).unwrap_or(false))
+}
+
 /// A menu's Add / Remove: commands carry their stable identifier, never a
 /// translated label, through the same edit path as toolbar dragging.
 #[derive(Clone)]
@@ -642,6 +652,31 @@ impl ToolbarSettings {
             .flatten()
             .chain(self.drawers.values().flat_map(|drawer| &drawer.buttons))
             .find(|button| button.command == command)
+    }
+
+    /// Remove the Window tray placement item from every bar and drawer; the
+    /// tray then keeps its above-dock placement. Returns whether it was there.
+    pub fn remove_window_tray(&mut self) -> bool {
+        let mut removed = false;
+        if let Some(buttons) = &mut self.buttons {
+            let before = buttons.len();
+            buttons.retain(|button| !structure::is_tray(&button.command));
+            removed |= buttons.len() != before;
+        }
+        for list in [&mut self.left, &mut self.right, &mut self.top] {
+            let before = list.len();
+            list.retain(|button| !structure::is_tray(&button.command));
+            removed |= list.len() != before;
+        }
+        for drawer in self.drawers.values_mut() {
+            let before = drawer.buttons.len();
+            drawer.buttons.retain(|button| !structure::is_tray(&button.command));
+            removed |= drawer.buttons.len() != before;
+        }
+        if removed {
+            self.single_gaps();
+        }
+        removed
     }
 
     /// The quick import bar's floating block, once (`drawers::IMPORT_BAR`).
@@ -1498,6 +1533,24 @@ impl ToolbarUi {
     /// What was let go over `zone`, a drawer's or a floating block's panel,
     /// this frame, taken from egui: as `Response::dnd_release_payload`, for
     /// `carried`.
+    /// A drawer or a floating block holds controls only: the Window tray
+    /// placement item stays on a bar, so these refuse it with the
+    /// not-allowed cursor instead of silently dropping it.
+    pub(super) fn tray_refused(ctx: &egui::Context, zone: &Response) -> bool {
+        let tray = Self::carried(ctx).is_some_and(|drag| {
+            structure::is_tray(&drag.button.command) || drag.members.iter().any(|button| structure::is_tray(&button.command))
+        });
+        if !tray || !zone.contains_pointer() {
+            return false;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        if ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary)) {
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drop_handled"), true));
+            egui::DragAndDrop::clear_payload(ctx);
+        }
+        true
+    }
+
     fn released_on(zone: &Response) -> Option<std::sync::Arc<Drag>> {
         if zone.dnd_hover_payload::<Drag>().is_some() {
             return zone.dnd_release_payload::<Drag>();

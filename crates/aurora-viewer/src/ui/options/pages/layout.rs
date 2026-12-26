@@ -79,6 +79,20 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-show-balance-help"),
                     &field!(show_balance),
                 );
+                // the island dock's tray: windows without a button of their own
+                cx.toggle(
+                    tr!("ui-options-window-tray"),
+                    tr!("ui-options-window-tray-help"),
+                    &field!(window_tray),
+                );
+                // the tray's hover previews serve only while the tray shows
+                cx.greyed(!cx.s.window_tray);
+                cx.toggle(
+                    tr!("ui-options-window-previews"),
+                    tr!("ui-options-window-previews-help"),
+                    &field!(show_window_previews),
+                );
+                cx.greyed(false);
                 // the L$ received and spent under it (#2675), each on its
                 // own; also the balance's right click and the account island's
                 cx.toggle(

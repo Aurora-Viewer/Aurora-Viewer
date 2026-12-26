@@ -934,7 +934,14 @@ pub(super) fn replace(settings: &mut ToolbarSettings, bar: Bar, drawer: Option<S
 }
 
 pub(super) fn insertion_edit(id: &str, rank: usize, drag: &Drag) -> Option<Edit> {
-    if id == INTERFACES || is_drawer(&drag.button.command) || drag.members.iter().any(|button| is_drawer(&button.command)) {
+    if id == INTERFACES
+        || is_drawer(&drag.button.command)
+        || structure::is_tray(&drag.button.command)
+        || drag
+            .members
+            .iter()
+            .any(|button| is_drawer(&button.command) || structure::is_tray(&button.command))
+    {
         return None;
     }
     Some(if drag.members.is_empty() {
@@ -1193,6 +1200,7 @@ pub fn show(
                 let target = ui.interact(zone, Id::unique(("drawer_drop", &button.command)), egui::Sense::hover());
                 super::drop_preview::protect(ctx, zone, ui.layer_id());
                 if !settings.locked
+                    && !ToolbarUi::tray_refused(ctx, &target)
                     && let Some(drag) = ToolbarUi::released_on(&target)
                 {
                     ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));

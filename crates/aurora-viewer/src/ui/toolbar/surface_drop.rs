@@ -287,7 +287,11 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
     } else {
         drag.members.clone()
     };
-    let edit = if settings.locked || sources.iter().any(|button| drawers::is_drawer(&button.command)) {
+    let edit = if settings.locked
+        || sources
+            .iter()
+            .any(|button| drawers::is_drawer(&button.command) || structure::is_tray(&button.command))
+    {
         None
     } else if let Some(drawer) = settings.drawers.get(&target.command) {
         Some(if drag.members.is_empty() {

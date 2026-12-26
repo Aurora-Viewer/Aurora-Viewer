@@ -1830,6 +1830,17 @@ pub struct Settings {
     /// FSShowCurrencyBalanceInStatusbar, on by default; #1340): hidden, it
     /// stays out of sight on a stream.
     pub show_balance: bool,
+    /// The dock's window tray (the islands' dock): one chicklet after the
+    /// dock for each open window that has no toolbar button of its own
+    /// (a script editor), and a minimized one lives there instead of as a
+    /// floating title bar. Off, minimized windows keep their bar, as in
+    /// the reference viewers.
+    pub window_tray: bool,
+    /// Hovering a tray chicklet shows a preview of its window above it,
+    /// after a short hover: the window's last visible frame, reduced.
+    /// Off, the chicklet shows its title-and-state tooltip only. Served
+    /// only while `window_tray` is on.
+    pub show_window_previews: bool,
     /// People › Near you as Firestorm's radar table (`ui/people/radar.rs`)
     /// instead of the rows grouped by range and the sheet of
     /// `ui/people/nearby.rs`.
@@ -2669,7 +2680,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 58;
+const SETTINGS_VERSION: u32 = 59;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3422,6 +3433,8 @@ impl Default for Settings {
             immersive_huds: true,
             show_net_stats: false,
             show_balance: true,
+            window_tray: true,
+            show_window_previews: true,
             classic_people: false,
             classic_restart_alert: false,
             classic_chat_lines: false,
@@ -7448,7 +7461,12 @@ mod tests {
         let default = Settings::default();
         let keys = default.keybinds.get(ShowHuds);
         assert!(keys.iter().all(Option::is_some));
-        for (version, expected) in [(56, keys.clone()), (57, keys.clone()), (SETTINGS_VERSION, [keys[0].clone(), None])] {
+        for (version, expected) in [
+            (56, keys.clone()),
+            (57, keys.clone()),
+            (58, [keys[0].clone(), None]),
+            (SETTINGS_VERSION, [keys[0].clone(), None]),
+        ] {
             let mut file = Settings {
                 settings_version: version,
                 ..Settings::default()

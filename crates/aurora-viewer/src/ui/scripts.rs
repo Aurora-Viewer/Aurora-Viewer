@@ -789,6 +789,16 @@ impl Editors {
         self.documents.iter().any(|e| e.colors.picker.is_open())
     }
 
+    /// The floater ids of the open documents, in order (the demo's tray
+    /// scenario minimizes the first).
+    pub(crate) fn open_window_ids(&self) -> Vec<String> {
+        self.documents
+            .iter()
+            .filter(|e| !e.closed)
+            .map(|e| format!("script_editor_{}_{}", e.target.object, e.target.item))
+            .collect()
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -890,6 +900,8 @@ impl Editors {
             )
             .cascade(super::widgets::CascadeGroup::Script)
             .allow_partial_outside()
+            .tray_badge(e.dirty())
+            .defer_tray_close()
             .rename_title(e.name.clone(), e.can_edit && e.loaded && e.saving.is_none() && e.loading.is_none())
             .show(ctx, p, &mut open, |ui| {
                 view::body(
@@ -983,10 +995,14 @@ impl Editors {
             }
         }
         self.documents.retain(|e| {
-            if e.closed
-                && let Some(owner) = e.inventory_owner
-            {
-                crate::ui::inventory::return_focus_to(ctx, owner);
+            if e.closed {
+                // the document really leaves now: a cancelled close kept
+                // its tray lifetime, so end it only here
+                let window = format!("script_editor_{}_{}", e.target.object, e.target.item);
+                crate::ui::widgets::tray::closed(ctx, &window);
+                if let Some(owner) = e.inventory_owner {
+                    crate::ui::inventory::return_focus_to(ctx, owner);
+                }
             }
             !e.closed
         });

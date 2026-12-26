@@ -3546,6 +3546,9 @@ pub(crate) fn natural_width(
     icon: f32,
     mic: f32,
 ) -> f32 {
+    if super::toolbar::structure::is_tray(&b.command) {
+        return if super::toolbar::ToolbarUi::editing(ctx) { 34.0 } else { 0.0 };
+    }
     if super::toolbar::structure::is_divider(&b.command) {
         return super::toolbar::structure::DIVIDER_SIZE;
     }
@@ -4264,6 +4267,36 @@ fn toolbar_row_dyn(
         )
     });
     for b in buttons {
+        if super::toolbar::structure::is_tray(&b.command) {
+            let size = look(b).size;
+            let width = if row.editing { size.x.max(34.0) } else { 0.0 };
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, size.y), egui::Sense::hover());
+            let response = ui.interact(
+                rect,
+                tool_button_id(&b.command),
+                if row.editing {
+                    egui::Sense::click_and_drag()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            if row.editing {
+                let painter = ui.painter();
+                painter.rect_stroke(
+                    rect,
+                    ui.visuals().widgets.inactive.corner_radius,
+                    egui::Stroke::new(1.0, p.violet_light),
+                    egui::StrokeKind::Inside,
+                );
+                super::widgets::paint_glyph(painter, "layout-bottombar-filled", rect.center(), 14.0, p.muted);
+                toolbar.button_in(&response, row.bar, row.style, b, p, row.locked, row.floating);
+                if !super::toolbar::ToolbarUi::dragging(ui.ctx()) {
+                    response.on_hover_text(super::toolbar::label(b));
+                }
+            }
+            rects.push(rect);
+            continue;
+        }
         if super::toolbar::structure::is_divider(&b.command) {
             let (rect, _) = ui.allocate_exact_size(look(b).size, egui::Sense::hover());
             let response = ui.interact(rect, tool_button_id(&b.command), egui::Sense::click_and_drag());
@@ -4606,6 +4639,12 @@ fn toolbar_row_dyn(
             }
         }
     }
+    if let Some(order) = buttons
+        .iter()
+        .position(|button| super::toolbar::structure::is_tray(&button.command))
+    {
+        dock::record_tray_anchor(&ctx, row.bar, order, &rects);
+    }
     if let Some((mut painter, underlay, hung)) = underlay {
         let bounds = rects.iter().copied().filter(|rect| rect.is_positive()).reduce(egui::Rect::union);
         if let Some(bounds) = bounds {
@@ -4685,6 +4724,8 @@ pub fn bottom_bar(
     islands: bool,
     emoji: Option<&mut super::emoji::Emoji>,
     favorites: &favorites::View,
+    window_tray: bool,
+    window_previews: bool,
 ) -> (Option<super::chat::OutgoingChat>, BarAction, f32, bool) {
     let bar = super::toolbar::Bar::Bottom;
     let style = toolbar_settings.style(bar).resolve(bar, islands);
@@ -4723,6 +4764,8 @@ pub fn bottom_bar(
             &row,
             chat_width,
             mic,
+            window_tray,
+            window_previews,
         );
     }
     let mut out = None;
@@ -4750,6 +4793,7 @@ pub fn bottom_bar(
         .map(|button| chrome::height(ui.ctx(), &button.command))
         .fold(row_height, f32::max);
     let bar_height = layout.bottom_bar_height.max(editor_height + 6.0).max(row_height + 6.0);
+    let mut order_anchor = None;
     let resp = egui::Panel::bottom("bottom_bar")
         .frame(
             (if editing {
@@ -4761,7 +4805,8 @@ pub fn bottom_bar(
         )
         .exact_size(bar_height)
         .show(ui, |ui| {
-            super::toolbar::edit_mode::region(ui, p, super::toolbar::Bar::Bottom, ui.max_rect(), buttons.is_empty());
+            let bar_rect = ui.max_rect();
+            super::toolbar::edit_mode::region(ui, p, super::toolbar::Bar::Bottom, bar_rect, buttons.is_empty());
             glass = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
             ui.set_min_width(ui.available_width());
             ui.horizontal_centered(|ui| {
@@ -4900,10 +4945,17 @@ pub fn bottom_bar(
                                 }
                             };
                             rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
+                            if let Some(anchor) = dock::tray_anchor(ui.ctx())
+                                && anchor.bar() == bar
+                                && let Some(rect) = rects.get(anchor.order())
+                            {
+                                order_anchor = Some(*rect);
+                            }
                         });
                     });
+                let drop = editing.then(|| ui.interact(bar_rect, egui::Id::unique("bottom_bar_drop"), egui::Sense::hover()));
                 toolbar.drop_bar(
-                    &target,
+                    drop.as_ref().unwrap_or(&target),
                     bar,
                     display.original(),
                     &display.full_rects(&rects),
@@ -4914,7 +4966,78 @@ pub fn bottom_bar(
     if let Some((painter, slot)) = glass.filter(|_| !editing) {
         super::widgets::finish_bar_glass(&painter, slot, resp.response.rect, p);
     }
-    (out, action, resp.response.rect.top(), width_committed)
+    // the tray above the classic bar, centred over it (the bar fills the
+    // row, so no side has room): the dock's island and rules, published
+    // only when a chicklet fits this frame and the bars are not edited
+    let mut top = resp.response.rect.top();
+    let previews = window_previews || demo::get().tray_preview;
+    let snapshot = if window_tray {
+        Some(crate::ui::widgets::tray::entries(ui.ctx()))
+    } else {
+        None
+    };
+    let entries: Vec<&crate::ui::widgets::tray::Entry> = match &snapshot {
+        Some(snapshot) => {
+            let claimed = crate::ui::widgets::tray::bar_commands(toolbar_settings, layout);
+            crate::ui::widgets::tray::ordered(ui.ctx(), crate::ui::widgets::tray::orphans(snapshot, &claimed))
+        }
+        None => Vec::new(),
+    };
+    let button = 32.0;
+    let screen = crate::ui::bar_scale::screen(ui.ctx());
+    let width = dock::tray_width(entries.len(), button, screen.width());
+    // suppression publishes only once the island confirms it painted, as
+    // the dock does: a tray painting nothing leaves the title bars standing
+    let mut painted = false;
+    if width > 0.0 {
+        let mut tray_bottom = true;
+        let anchored = dock::tray_anchor(ui.ctx()).and_then(|anchor| {
+            let at = if anchor.bar() == bar {
+                order_anchor.unwrap_or_else(|| anchor.item_rect())
+            } else {
+                anchor.item_rect()
+            };
+            let rect = dock::anchored_tray(anchor.bar(), at, entries.len(), button, bar_height, screen, &[resp.response.rect])?;
+            tray_bottom = anchor.bar() == bar;
+            Some(rect)
+        });
+        if editing && let Some(tray) = anchored {
+            // the tray hides while editing; only its placement shows
+            dock::paint_tray_preview(ui.ctx(), p, tray);
+        } else if !editing {
+            let tray = anchored.unwrap_or_else(|| {
+                let x = (screen.center().x - width / 2.0).clamp(screen.left(), (screen.right() - width).max(screen.left()));
+                egui::Rect::from_min_size(
+                    egui::Pos2::new(x, top - dock::TRAY_GAP - bar_height),
+                    egui::Vec2::new(width, bar_height),
+                )
+            });
+            let geo = dock::Geometry {
+                chat: egui::Rect::ZERO,
+                dock: resp.response.rect,
+                thumbs: egui::Rect::ZERO,
+                tray,
+                button,
+                height: bar_height,
+                widths: Vec::new(),
+                tray_bottom,
+            };
+            painted = dock::tray_island(ui, p, icons, &geo, &entries, previews);
+            if painted && tray_bottom {
+                top = tray.top();
+            }
+        }
+    }
+    crate::ui::widgets::tray::publish(
+        ui.ctx(),
+        if painted {
+            entries.iter().map(|entry| egui::Id::unique(entry.id.as_str())).collect()
+        } else {
+            std::collections::HashSet::new()
+        },
+        window_tray && previews,
+    );
+    (out, action, top, width_committed)
 }
 
 /// Advanced › Admin: the Object, Parcel and Region entries of the Legacy
@@ -5099,6 +5222,8 @@ mod tests {
                             false,
                             None,
                             &favorites::View::default(),
+                            true,
+                            true,
                         );
                         reserved = height;
                     },
@@ -5545,6 +5670,199 @@ mod tests {
             run_command(&ctx, cmd, &mut panels);
             assert!(open(&panels), "{cmd}: a minimized window stays open, to expand");
             assert!(super::super::widgets::floater_expand_pending(&ctx, id), "{cmd} expands {id}");
+        }
+    }
+
+    /// The tray's command tables match the dispatch, behaviorally: every
+    /// direct command expands its minimized window again (the expand ask
+    /// a toggle leaves), and every dispatched command returns the action
+    /// that opens its window. A renamed command, a window moved between
+    /// the tables, or a new toggle arm with no table entry fails here
+    /// through the real dispatch, not through a scan of this source.
+    #[test]
+    fn tray_tables_match_the_dispatch() {
+        let ctx = egui::Context::default();
+        for (command, ids) in super::super::widgets::tray::COMMANDS {
+            for id in *ids {
+                let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+                // the layout variant this id belongs to
+                match *id {
+                    "texture_library_horizontal" => {
+                        panels.texture_library_presentation = super::super::texture_library::Presentation::Horizontal;
+                    }
+                    "about_land" => panels.about_land_classic = true,
+                    "region_estate_classic" => panels.region_estate_classic = true,
+                    "avatar_align_mini" => panels.avatar_align_mini = true,
+                    _ => {}
+                }
+                // open and minimized, whatever the flag started as: the
+                // first run opens (or expands), the second leaves it open
+                // and minimized again for the run under test
+                let clear_expand = |ctx: &egui::Context| {
+                    ctx.data_mut(|d| {
+                        d.remove_temp::<bool>(egui::Id::unique(id).with(super::super::widgets::EXPAND));
+                    });
+                };
+                super::super::widgets::unminimize_quietly(&ctx, id);
+                clear_expand(&ctx);
+                super::super::widgets::minimize_floater(&ctx, id);
+                run_command(&ctx, command, &mut panels);
+                clear_expand(&ctx);
+                super::super::widgets::minimize_floater(&ctx, id);
+                run_command(&ctx, command, &mut panels);
+                assert!(
+                    super::super::widgets::floater_expand_pending(&ctx, id),
+                    "{command} should expand {id} again"
+                );
+                clear_expand(&ctx);
+                super::super::widgets::unminimize_quietly(&ctx, id);
+            }
+        }
+        for (command, _, _) in super::super::widgets::tray::DISPATCHED {
+            let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+            let action = run_command(&ctx, command, &mut panels);
+            let expected: fn(&BarAction) -> bool = match *command {
+                "snapshot" => |a| matches!(a, BarAction::PhotoToggle),
+                "360capture" => |a| matches!(a, BarAction::Photo360),
+                "marketplacelistings" => |a| matches!(a, BarAction::ToggleMarketplaceListings),
+                "graphics_preferences" => |a| matches!(a, BarAction::GraphicsPreferences),
+                "build" => |a| matches!(a, BarAction::Build(0)),
+                "build_edit" => |a| matches!(a, BarAction::BuildButton(1)),
+                "build_create" => |a| matches!(a, BarAction::BuildButton(2)),
+                "build_land" => |a| matches!(a, BarAction::BuildButton(3)),
+                "build_focus" => |a| matches!(a, BarAction::BuildButton(4)),
+                "build_grab" => |a| matches!(a, BarAction::BuildButton(5)),
+                "edit_particles" => |a| matches!(a, BarAction::EditParticles),
+                "ao_mini" => |a| matches!(a, BarAction::ToggleAoMini),
+                "move" => |a| {
+                    matches!(
+                        a,
+                        BarAction::Controls {
+                            movement: true,
+                            toggle: true
+                        }
+                    )
+                },
+                "view" => |a| {
+                    matches!(
+                        a,
+                        BarAction::Controls {
+                            movement: false,
+                            toggle: true
+                        }
+                    )
+                },
+                "teleport_history" => |a| matches!(a, BarAction::TeleportHistory),
+                "movelock_options" => |a| matches!(a, BarAction::MoveLockOptions),
+                "reporter" => |a| matches!(a, BarAction::ToggleReportAbuse),
+                "profile" => |a| matches!(a, BarAction::ToggleMyProfile),
+                "picks" => |a| matches!(a, BarAction::MyPicks),
+                "poser" => |a| matches!(a, BarAction::TogglePoser),
+                "buy_currency" => |a| matches!(a, BarAction::BuyCurrency),
+                "blender_live" => |a| matches!(a, BarAction::BlenderLive),
+                "import_advanced" => |a| matches!(a, BarAction::ImportAdvanced),
+                "import_settings" => |a| matches!(a, BarAction::ImportSettings),
+                "movement_enhancer" => |a| matches!(a, BarAction::MovementEnhancer),
+                other => panic!("{other}: in tray::DISPATCHED but untested here"),
+            };
+            assert!(expected(&action), "{command} dispatched the wrong action");
+        }
+    }
+
+    /// The other half of the match, inverted: every command in the
+    /// catalogue and in the tray tables, run against every candidate
+    /// window (the `Panels` toggles, by their field names, plus every id
+    /// the tables already list), must expand only windows the tables list
+    /// for that command. A new `run_command` arm that toggles a floater
+    /// nobody added to `tray::COMMANDS` or `tray::DISPATCHED` fails here
+    /// instead of silently becoming a tray duplicate beside its button.
+    /// A window whose floater id differs from its `Panels` field name
+    /// escapes this sweep unless a table already lists it, as the
+    /// layout variants do.
+    #[test]
+    fn every_expanding_command_is_listed_in_the_tray_tables() {
+        let ctx = egui::Context::default();
+        let settings = crate::settings::Settings::default();
+        // the candidate windows: the Panels toggles, by field name
+        let mut candidates: Vec<String> = {
+            let debug = format!("{:?}", Panels::from_settings(&settings));
+            let mut names: Vec<String> = Vec::new();
+            for marker in [": true", ": false"] {
+                let mut rest = debug.as_str();
+                while let Some(at) = rest.find(marker) {
+                    let name: String = rest[..at]
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    if !name.is_empty() && !names.contains(&name) {
+                        names.push(name);
+                    }
+                    rest = &rest[at + marker.len()..];
+                }
+            }
+            names
+        };
+        for (_, ids) in super::super::widgets::tray::COMMANDS {
+            for id in *ids {
+                if !candidates.iter().any(|c| c == id) {
+                    candidates.push((*id).to_string());
+                }
+            }
+        }
+        for (_, ids, _) in super::super::widgets::tray::DISPATCHED {
+            for id in *ids {
+                if !candidates.iter().any(|c| c == id) {
+                    candidates.push((*id).to_string());
+                }
+            }
+        }
+        // every command that could gain an arm: the catalogue's and the
+        // tables' own (aliases live only in the tables)
+        let mut commands: Vec<&str> = Vec::new();
+        for command in super::super::toolbar::COMMANDS {
+            if !commands.contains(&command.id) {
+                commands.push(command.id);
+            }
+        }
+        for (command, _) in super::super::widgets::tray::COMMANDS {
+            if !commands.contains(command) {
+                commands.push(command);
+            }
+        }
+        for (command, _, _) in super::super::widgets::tray::DISPATCHED {
+            if !commands.contains(command) {
+                commands.push(command);
+            }
+        }
+        for command in commands {
+            for candidate in &candidates {
+                let mut panels = Panels::from_settings(&settings);
+                let clear_expand = |ctx: &egui::Context| {
+                    ctx.data_mut(|d| {
+                        d.remove_temp::<bool>(egui::Id::unique(candidate.as_str()).with(super::super::widgets::EXPAND));
+                    });
+                };
+                super::super::widgets::unminimize_quietly(&ctx, candidate);
+                clear_expand(&ctx);
+                super::super::widgets::minimize_floater(&ctx, candidate);
+                run_command(&ctx, command, &mut panels);
+                clear_expand(&ctx);
+                super::super::widgets::minimize_floater(&ctx, candidate);
+                run_command(&ctx, command, &mut panels);
+                if super::super::widgets::floater_expand_pending(&ctx, candidate) {
+                    assert!(
+                        super::super::widgets::tray::commands_for(candidate).contains(&command),
+                        "{command} expands {candidate}, but no tray table lists it: \
+                         add it to tray::COMMANDS or tray::DISPATCHED"
+                    );
+                }
+                clear_expand(&ctx);
+                super::super::widgets::unminimize_quietly(&ctx, candidate);
+            }
         }
     }
 

@@ -19,6 +19,9 @@ pub const PREFIX: &str = "separator:";
 pub const DIVIDER: &str = "toolbar_divider";
 pub const DIVIDER_PREFIX: &str = "divider:";
 pub const DIVIDER_SIZE: f32 = 12.0;
+/// The Window tray placement item: a customize-only marker that anchors the
+/// tray near its slot. It is zero-width outside customization.
+pub const WINDOW_TRAY: &str = "window_tray";
 /// Leaves an 8 px glass break after the neighbouring groups' padding.
 pub const GAP: f32 = 12.0;
 
@@ -159,7 +162,11 @@ pub fn divider(id: &str) -> ToolButton {
 }
 
 pub fn fixed_width(command: &str) -> bool {
-    is_separator(command) || is_divider(command) || is_block(command)
+    is_separator(command) || is_divider(command) || is_block(command) || is_tray(command)
+}
+
+pub fn is_tray(command: &str) -> bool {
+    command == WINDOW_TRAY
 }
 
 #[derive(Clone)]

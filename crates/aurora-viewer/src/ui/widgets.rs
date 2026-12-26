@@ -75,6 +75,7 @@ mod restricted_text_tests;
 #[cfg(test)]
 mod solid_background_tests;
 pub(crate) mod title_buttons;
+pub(crate) mod tray;
 pub use crate::text_validation::Policy as TextPolicy;
 pub use restricted_text::field as restricted_text_field;
 pub use restricted_text::number as restricted_number;
@@ -892,6 +893,10 @@ pub struct Floater<'a> {
     /// The violet laid over the minimized bar while `attention` (its
     /// strength, and whether it moves: a flash under way).
     pub attention_flash: Option<(f32, bool)>,
+    /// A dot on the window's chicklet in the dock's tray (`tray`): the
+    /// window's own unread business (a script editor's unsaved changes),
+    /// distinct from `attention`'s flash on the minimized bar.
+    pub tray_badge: bool,
     /// Minimized, the window keeps a compact body under its title bar
     /// instead of the bar alone, at this width: the body is still drawn and
     /// asks `floater_minimized` what to show.
@@ -927,6 +932,11 @@ pub struct Floater<'a> {
     partial_outside: bool,
     /// A chat window: it stays in immersive mode (`hide_windows`).
     chat: bool,
+    /// The owner ends the tray lifetime itself: a close request (`*open`
+    /// cleared) can be cancelled, as a script editor's unsaved-changes
+    /// prompt does, so the shared close branch keeps the lifetime until
+    /// the owner calls `tray::closed`.
+    defer_tray_close: bool,
 }
 
 impl<'a> Floater<'a> {
@@ -960,6 +970,7 @@ impl<'a> Floater<'a> {
             compact_header: false,
             attention: false,
             attention_flash: None,
+            tray_badge: false,
             compact_minimized: None,
             flush_body: false,
             steady_size: false,
@@ -973,6 +984,7 @@ impl<'a> Floater<'a> {
             cascade: None,
             partial_outside: false,
             chat: false,
+            defer_tray_close: false,
         }
     }
 
@@ -1261,6 +1273,19 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// Dot the window's chicklet in the dock's tray while `on`.
+    pub fn tray_badge(mut self, on: bool) -> Self {
+        self.tray_badge = on;
+        self
+    }
+
+    /// Leave the tray lifetime to the owner, which calls `tray::closed`
+    /// when it really closes the window (a close request may be cancelled).
+    pub fn defer_tray_close(mut self) -> Self {
+        self.defer_tray_close = true;
+        self
+    }
+
     /// Tint the minimized bar's mark with `flash` (the violet's strength,
     /// and whether it moves), as `ButtonFlash::bar` gives it.
     pub fn attention_flash(mut self, flash: (f32, bool)) -> Self {
@@ -1303,6 +1328,13 @@ impl<'a> Floater<'a> {
             if close_asked(ctx, self.id) {
                 *open = false;
             }
+            // hiding the interface is not closing: a still-open window
+            // keeps its tray lifetime and its preview
+            if *open {
+                tray::keep_open(ctx, self.id);
+            } else if !self.defer_tray_close {
+                tray::closed(ctx, self.id);
+            }
             if self.cascade.is_some() {
                 if *open {
                     floater_held(ctx, self.id);
@@ -1318,6 +1350,7 @@ impl<'a> Floater<'a> {
             return;
         }
         if !*open {
+            tray::closed(ctx, self.id);
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::closed(ctx, window_id);
@@ -1372,6 +1405,21 @@ impl<'a> Floater<'a> {
         let minimized = !self.headless && ctx.data_mut(|d| d.get_persisted::<bool>(min_id)).unwrap_or(false);
         // minimized with its compact body: sized by that body
         let compact = minimized && self.compact_minimized.is_some();
+        // the dock's tray (`tray`): this open window, for its chicklet
+        let tray_instance = tray::record(
+            ctx,
+            tray::Entry {
+                id: self.id.to_string(),
+                title: self.title.clone(),
+                minimized,
+                compact,
+                headless: self.headless,
+                closable: self.closable,
+                attention: self.attention,
+                badge: self.tray_badge,
+                instance: 0,
+            },
+        );
         if !self.silent {
             super::sound_cues::floater_shown(ctx, egui::Id::unique(self.id));
         }
@@ -1441,17 +1489,42 @@ impl<'a> Floater<'a> {
         // Ctrl+Shift+W closes every window, one without a close cross too,
         // which Ctrl+W passes over (`without_close`).
         let mut close = super::close_key::take(ctx, egui::Id::unique(self.id)) || close_asked(ctx, self.id);
-        if self.closable {
-            super::close_key::shown(ctx, egui::Id::unique(self.id));
-        } else {
-            super::close_key::shown_extra(ctx, egui::Id::unique(self.id));
-        }
+        // the close-key registration waits until after the tray
+        // suppression below: an invisible tray window must not answer
+        // Ctrl+W (its tray Close still asks through `close_floater`), but
+        // Close All still takes it, as an extra registration
         // the toolbar button, a menu entry or a shortcut asked to expand it
         let expand_asked = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(EXPAND)));
         // asked to the front from the body of a window outside, whose
         // `move_to_top` orders that window's own layers (`bring_floater_front`)
         apply_floater_front(ctx, egui::LayerId::new(self.order, window_id));
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
+        // In the dock's tray (`tray`): minimized, the window draws nothing;
+        // its chicklet is its only handle. The close and expand asks above
+        // are already taken, so a tray window still answers them (an expand
+        // asked falls through and draws its bar this frame, as today).
+        // Hidden from its group, like a window the interface hid.
+        if minimized && !compact && !toggle_min && tray::suppressed(ctx, self.id) {
+            if close {
+                *open = false;
+                if !self.defer_tray_close {
+                    tray::closed(ctx, self.id);
+                }
+                unminimize_quietly(ctx, self.id);
+            }
+            // Close All still closes it (unsaved-changes prompt included);
+            // Ctrl+W passes it over, as it does a window with no cross
+            super::close_key::shown_extra(ctx, window_id);
+            if self.cascade.is_some() {
+                cascade::hidden(ctx, window_id);
+            }
+            return;
+        }
+        if self.closable {
+            super::close_key::shown(ctx, egui::Id::unique(self.id));
+        } else {
+            super::close_key::shown_extra(ctx, egui::Id::unique(self.id));
+        }
         let mut go_outside = false;
         let mut drag_outside = None;
         let mut reset_one = false;
@@ -2124,10 +2197,18 @@ impl<'a> Floater<'a> {
                 };
                 resize::handles_of(ctx, p, &response.response, axes);
             }
+            // the tray's preview cache (`tray`): this window's last visible
+            // frame, taken here while drawing, never on the hover path
+            if tray_instance != 0 && !minimized && !self.headless && tray::previews_enabled(ctx) {
+                tray::capture(ctx, window_id, tray_instance, response.response.layer_id, response.response.rect);
+            }
         }
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
         if close {
             *open = false;
+            if !self.defer_tray_close {
+                tray::closed(ctx, self.id);
+            }
             // LLFloater::closeFloater: "Always unminimize before trying to
             // close", the window opens again expanded
             unminimize_quietly(ctx, self.id);
@@ -2184,6 +2265,7 @@ impl<'a> Floater<'a> {
             // next time, and only a drag or its button sends it out again
             crate::outside::want(ctx, window_id, false);
             *open = false;
+            tray::closed(ctx, self.id);
             return;
         }
         // (no longer at its place among the windows inside)
@@ -3371,6 +3453,24 @@ pub fn minimize_floater(ctx: &egui::Context, id: &str) {
     cascade::minimized(ctx, egui::Id::unique(id), true);
 }
 
+/// Minimize `id`'s window instance `instance` (the tray's entry): dropped
+/// when that window has closed and its id now belongs to another.
+pub fn minimize_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    minimize_floater(ctx, id);
+}
+
+/// Expand `id`'s window instance `instance` (the tray's Restore all):
+/// dropped when that window has closed and its id now belongs to another.
+pub fn expand_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    expand_floater(ctx, id);
+}
+
 /// Undoes `minimize_floater` at once, for a window without a title bar that
 /// an older layout left minimized (the mini AO strip).
 pub fn unminimize_floater(ctx: &egui::Context, id: &str) {
@@ -3444,6 +3544,16 @@ pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
     } else {
         to_front(ctx, id);
     }
+}
+
+/// Bring `id`'s window instance `instance` to the front, expanding it when
+/// minimized (the tray's Restore): dropped when that window has closed and
+/// its id now belongs to another.
+pub fn bring_floater_front_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    bring_floater_front(ctx, id);
 }
 
 /// The floater `id` inside comes to the front: now, and again when it is
@@ -3712,12 +3822,37 @@ pub fn toggle_floater_closing(ctx: &egui::Context, id: &str, open: bool) -> bool
     !open
 }
 
+/// A close request: the frame asked, and the window instance the asker saw
+/// (the tray's), so a replacement with the same id never receives it.
+#[derive(Clone, Copy, Default)]
+struct CloseAsk {
+    frame: u64,
+    instance: Option<u64>,
+}
+
 /// Close the floater `id` as its cross does, so that the window's own close
 /// runs (its questions, its cleanup): on its next frame drawn, this one or
 /// the next. A request for a window not drawn by then is dropped.
 pub fn close_floater(ctx: &egui::Context, id: &str) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(CLOSE), frame));
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(id).with(CLOSE), CloseAsk { frame, instance: None });
+    });
+}
+
+/// Close the floater `id`'s window instance `instance` (the tray's entry):
+/// dropped when that window has closed and its id now belongs to another.
+pub fn close_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(id).with(CLOSE),
+            CloseAsk {
+                frame,
+                instance: Some(instance),
+            },
+        );
+    });
 }
 
 /// The window `window` (a floater's `egui::Id`) is asked to close, as
@@ -3725,7 +3860,9 @@ pub fn close_floater(ctx: &egui::Context, id: &str) {
 /// viewer's.
 pub(crate) fn close_window(ctx: &egui::Context, window: egui::Id) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.insert_temp(window.with(CLOSE), frame));
+    ctx.data_mut(|d| {
+        d.insert_temp(window.with(CLOSE), CloseAsk { frame, instance: None });
+    });
 }
 
 /// A close asked of the window `window` still waits when its window is
@@ -3735,9 +3872,9 @@ pub(crate) fn close_window(ctx: &egui::Context, window: egui::Id) {
 pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
-        let waits = d.get_temp::<u64>(window.with(CLOSE)).is_some();
+        let waits = d.get_temp::<CloseAsk>(window.with(CLOSE)).is_some();
         if waits {
-            d.insert_temp(window.with(CLOSE), frame);
+            d.insert_temp(window.with(CLOSE), CloseAsk { frame, instance: None });
         }
         waits
     })
@@ -3746,8 +3883,8 @@ pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
 /// The floater `id` was asked to close ([`close_floater`]), once.
 fn close_asked(ctx: &egui::Context, id: &str) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
-        .is_some_and(|at| at + 1 >= frame)
+    let ask = ctx.data_mut(|d| d.remove_temp::<CloseAsk>(egui::Id::unique(id).with(CLOSE)));
+    ask.is_some_and(|ask| ask.frame + 1 >= frame && ask.instance.is_none_or(|instance| tray::instance_of(ctx, id) == Some(instance)))
 }
 
 /// Open the floater `id` (LLFloaterReg::showInstance): expanded, whether it
@@ -3856,7 +3993,7 @@ pub fn take_floater_shown(ctx: &egui::Context, id: &str) -> bool {
 
 /// Forget that a floater not on screen was minimized: it opens expanded, at
 /// its expanded size, without the sound of the title button.
-fn unminimize_quietly(ctx: &egui::Context, id: &str) {
+pub(crate) fn unminimize_quietly(ctx: &egui::Context, id: &str) {
     if floater_minimized(ctx, id) {
         let window_id = egui::Id::unique(id);
         ctx.data_mut(|d| {

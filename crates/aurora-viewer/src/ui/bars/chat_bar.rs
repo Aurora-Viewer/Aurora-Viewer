@@ -52,9 +52,11 @@ pub(super) fn show(
         chat: rect,
         dock: Rect::NOTHING,
         thumbs: Rect::NOTHING,
+        tray: Rect::NOTHING,
         button: super::islands::SLOT + 4.0,
         height: super::islands::HEIGHT,
         widths: Vec::new(),
+        tray_bottom: false,
     };
     let out = dock::chat_island(ui, p, icons, panels, chat, gestures, emoji, row, geo, true, width, committed);
     chat.bar_hovered = ui.rect_contains_pointer(rect);
@@ -628,6 +630,8 @@ mod tests {
                         &row,
                         &mut width,
                         &mut mic,
+                        true,
+                        true,
                     )
                     .2;
                     let area = crate::ui::layout::bars_room(ui.available_rect_before_wrap(), top, false);
@@ -1020,6 +1024,8 @@ mod tests {
                         &row,
                         &mut width,
                         &mut crate::ui::bars::MicButton::default(),
+                        true,
+                        true,
                     )
                     .2;
                     chrome::show(
