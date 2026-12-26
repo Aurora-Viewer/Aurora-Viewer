@@ -487,19 +487,7 @@ impl RegionUi {
     fn view(&self, world: &World, handle: RegionHandle) -> View {
         let info = world.regions.get(&handle).and_then(|r| r.info.clone());
         let details = world.estate.region.as_ref();
-        let covenant_owner = world
-            .land
-            .covenant
-            .as_ref()
-            .filter(|c| c.handle == handle && !c.estate_owner.is_nil())
-            .map(|c| c.estate_owner);
-        let owner = world
-            .estate
-            .estate
-            .as_ref()
-            .map(|e| e.owner)
-            .filter(|o| !o.is_nil())
-            .or(covenant_owner)
+        let owner = estate_owner(world, handle)
             .or_else(|| info.as_ref().map(|i| i.owner))
             .unwrap_or_default();
         let manager = info.as_ref().is_some_and(|i| i.is_estate_manager);
@@ -530,6 +518,14 @@ impl RegionUi {
             same_region: true,
         }
     }
+}
+
+/// The estate's owner as the estate says it: `estateupdateinfo`'s, else the
+/// covenant's; none before either answers.
+fn estate_owner(world: &World, handle: RegionHandle) -> Option<Uuid> {
+    let covenant = world.land.covenant.as_ref().filter(|c| c.handle == handle);
+    let update = world.estate.estate.as_ref().map(|e| e.owner).filter(|o| !o.is_nil());
+    update.or_else(|| covenant.map(|c| c.estate_owner).filter(|o| !o.is_nil()))
 }
 
 /// A flat button of the window, greyed when `enabled` is false.

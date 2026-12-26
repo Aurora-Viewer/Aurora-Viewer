@@ -180,7 +180,8 @@ fn tile(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, pics: &Pictures
 }
 
 /// The region at a glance, over the pages; `slim` (a compact window's
-/// settings) keeps only its name, rating, type and estate.
+/// settings, the classic window) keeps only its name, rating, type and
+/// estate.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn header(
     ui: &mut egui::Ui,
@@ -892,7 +893,6 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
     });
     ui.add_space(6.0);
     card_title(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-land-overview-info"), None);
-    let details = world.estate.region.clone();
     kv(ui, p, aurora_i18n::tr!("region-type"), |ui| {
         let product = if v.product.is_empty() {
             aurora_i18n::tr!("region-type-unknown").to_owned()
@@ -901,23 +901,7 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
         };
         value(ui, p, product);
     });
-    kv(ui, p, aurora_i18n::tr!("region-estate-id"), |ui| {
-        value(
-            ui,
-            p,
-            details
-                .as_ref()
-                .map_or(loading.to_owned(), |d| aurora_i18n::integer(i64::from(d.estate_id))),
-        );
-    });
-    kv(ui, p, aurora_i18n::tr!("region-grid-position"), |ui| {
-        let (x, y) = grid_position(v.handle);
-        value(ui, p, format!("({x}, {y})"));
-    });
-    kv(ui, p, aurora_i18n::tr!("region-server"), |ui| {
-        let version = world.estate.versions.get(&v.handle).cloned().unwrap_or_else(|| "—".to_owned());
-        ui.add(egui::Label::new(RichText::new(version).monospace().size(11.0).color(p.muted)).truncate());
-    });
+    region_facts(ui, p, v, world, false);
     kv(ui, p, aurora_i18n::tr!("ui-land-mod-experiences"), |ui| {
         let text = match &world.estate.experiences {
             None => loading.to_owned(),
@@ -929,6 +913,55 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
             ),
         };
         value(ui, p, text);
+    });
+}
+
+/// Facts of LLPanelRegionGeneralInfo: the region's estate ID, its grid
+/// position and its server version, for the overview's information card and
+/// the classic window's Region tab (its type is in the classic header).
+/// `plain_id` writes the ID as the reference viewers do, without the
+/// thousands' separators of the card.
+pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, plain_id: bool) {
+    let details = world.estate.region.as_ref();
+    kv(ui, p, aurora_i18n::tr!("region-estate-id"), |ui| {
+        value(
+            ui,
+            p,
+            details.map_or_else(
+                || aurora_i18n::tr!("common-loading").to_owned(),
+                |d| {
+                    if plain_id {
+                        d.estate_id.to_string()
+                    } else {
+                        aurora_i18n::integer(i64::from(d.estate_id))
+                    }
+                },
+            ),
+        );
+    });
+    kv(ui, p, aurora_i18n::tr!("region-grid-position"), |ui| {
+        let (x, y) = grid_position(v.handle);
+        value(ui, p, format!("({x}, {y})"));
+    });
+    kv(ui, p, aurora_i18n::tr!("region-server"), |ui| {
+        let version = world.estate.versions.get(&v.handle).cloned().unwrap_or_else(|| "—".to_owned());
+        ui.add(egui::Label::new(RichText::new(version).monospace().size(11.0).color(p.muted)).truncate());
+    });
+}
+
+/// The estate's owner (LLPanelEstateInfo's `estate_owner`), for the classic
+/// window's Estate tab: loading until the estate names them, never the
+/// region's owner meanwhile. A click opens their profile, as everywhere in
+/// Aurora, where the reference viewers' link opens the small inspector.
+pub(super) fn owner_fact(ui: &mut egui::Ui, p: &Palette, v: &View, world: &mut World) {
+    kv(ui, p, role_name(Role::Owner), |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        match super::estate_owner(world, v.handle) {
+            Some(owner) => crate::ui::land::agent_link(ui, p, world, owner),
+            None => {
+                value(ui, p, aurora_i18n::tr!("common-loading"));
+            }
+        }
     });
 }
 
