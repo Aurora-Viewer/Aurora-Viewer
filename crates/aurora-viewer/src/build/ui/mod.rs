@@ -317,6 +317,10 @@ pub struct FloaterState {
     pub shape_clipboard: Option<ShapeClip>,
     /// Position, size, rotation (degrees) copied with "C".
     pub vec_clipboard: [Option<Vec3>; 3],
+    /// The rotation angles (degrees) last typed, dragged or pasted, and the
+    /// object they were given to: shown while it keeps that rotation
+    /// (`geom::euler_degrees_kept`, #6659).
+    pub kept_rotation: Option<(uuid::Uuid, [f32; 3])>,
     pub features_clipboard: Option<FeaturesClip>,
     /// Text being typed (field id -> text) until Enter / focus lost.
     pub edits: HashMap<&'static str, String>,
@@ -717,6 +721,7 @@ pub fn show(
     workspace::prepare(ctx, env.demo, s);
     tool.ui.legacy_window = s.legacy_window;
     common::set_wheel_on_hover(ctx, s.wheel_on_hover);
+    common::set_field_target(ctx, tool);
     let preview = egui::Id::unique((INSPECTOR_ID, "compact-preview"));
     if env.demo && !ctx.data(|d| d.get_temp::<bool>(preview).unwrap_or(false)) {
         ctx.data_mut(|d| d.insert_temp(preview, true));

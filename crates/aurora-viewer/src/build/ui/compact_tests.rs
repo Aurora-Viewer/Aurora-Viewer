@@ -5314,3 +5314,527 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent_or_asked_about() {
     assert!(!delete(&mut inspector));
     assert_eq!(crate::ui::menu::hidden_through(&inspector.ctx), before);
 }
+
+/// The fields showing `text` exactly, in reading order (top to bottom, then
+/// left to right): found by the values the test gives the object, so the
+/// same test reads both window styles' layouts.
+fn fields_showing(texts: &[(String, egui::Rect)], text: &str) -> Vec<egui::Rect> {
+    let mut found: Vec<_> = texts.iter().filter(|(t, _)| t == text).map(|(_, rect)| *rect).collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+    found
+}
+
+fn shows(inspector: &mut Inspector, text: &str) -> bool {
+    let (_, texts) = inspector.show(vec![]);
+    !fields_showing(&texts, text).is_empty()
+}
+
+fn text_event(text: &str) -> egui::Event {
+    egui::Event::Text(text.into())
+}
+
+/// An inspector on the demo object's Object tab, in the window style asked,
+/// the object at `position` and turned by `degrees`.
+fn object_inspector(legacy: bool, position: glam::Vec3, degrees: glam::Vec3) -> Inspector {
+    let mut inspector = Inspector::new();
+    inspector.settings.legacy_window = legacy;
+    let idx = inspector.tool.sel_prims(&inspector.world)[0];
+    let object = inspector.world.objects.get_mut(idx).unwrap();
+    object.position = position;
+    object.rotation = crate::build::geom::rotation_from_typed_degrees(degrees);
+    // tall enough for the Legacy style's Rotation Z
+    inspector.show(vec![]);
+    crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, egui::vec2(344.0, 860.0));
+    for _ in 0..5 {
+        inspector.show(vec![]);
+    }
+    inspector
+}
+
+fn object_position(inspector: &Inspector) -> glam::Vec3 {
+    let idx = inspector.tool.sel_prims(&inspector.world)[0];
+    inspector.world.objects.get(idx).unwrap().position
+}
+
+/// #6641: Tab goes from Position X to Y to Z in both window styles, the
+/// copy and paste buttons not being Tab stops (as in Firestorm, see
+/// `legacy_vec_block`), and each value typed keeps its digits.
+#[test]
+fn tab_types_position_x_y_and_z_in_both_styles() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500");
+        assert_eq!(x.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, x[0].center());
+        for (i, value) in ["100.00", "200.050", "25.7500"].iter().enumerate() {
+            for c in value.chars() {
+                inspector.show(vec![text_event(&c.to_string())]);
+            }
+            key(&mut inspector, if i < 2 { egui::Key::Tab } else { egui::Key::Enter });
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(100.0, 200.05, 25.75),
+            "legacy={legacy}"
+        );
+        for shown in ["100.000", "200.050", "25.750"] {
+            assert!(shows(&mut inspector, shown), "legacy={legacy}: {shown} not shown");
+        }
+    }
+}
+
+/// #6641: an object update that arrives while a position is being typed
+/// (the simulator's report of the field committed just before) leaves the
+/// text being typed alone, as LLSpinCtrl::setValue does for a focused
+/// editor; the field shows the object's value again once the entry ends,
+/// by Enter or by Tab.
+#[test]
+fn an_object_update_while_typing_keeps_the_typed_digits() {
+    for (legacy, end) in [
+        (false, egui::Key::Enter),
+        (true, egui::Key::Enter),
+        (false, egui::Key::Tab),
+        (true, egui::Key::Tab),
+    ] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        for c in "25.7".chars() {
+            inspector.show(vec![text_event(&c.to_string())]);
+        }
+        // the report of an earlier edit moves the object under the entry
+        let moved = glam::Vec3::new(101.0, 99.0, 31.5);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("5")]);
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(101.0, 99.0, 25.75),
+            "legacy={legacy} {end:?}"
+        );
+        for shown in ["101.000", "99.000", "25.750"] {
+            assert!(shows(&mut inspector, shown), "legacy={legacy}: {shown} not shown");
+        }
+        // a field not being typed in follows the object
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        inspector.show(vec![]);
+        assert!(shows(&mut inspector, "31.500"), "legacy={legacy}: the update is not shown");
+    }
+}
+
+/// The value typed over the one the entry started on still reaches the
+/// object when an update moved it meanwhile: the held value is not the
+/// object's.
+#[test]
+fn the_starting_value_typed_again_after_an_update_reaches_the_object() {
+    for (legacy, end) in [(false, egui::Key::Enter), (true, egui::Key::Tab)] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        for c in "33.".chars() {
+            inspector.show(vec![text_event(&c.to_string())]);
+        }
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(11.5, 22.5, 31.5);
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("5")]);
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(11.5, 22.5, 33.5),
+            "legacy={legacy} {end:?}"
+        );
+    }
+}
+
+/// A number entered through an input method (its commit, not a Text event)
+/// is an entry like a typed one: Enter sends it instead of reverting it.
+#[test]
+fn a_number_committed_by_an_input_method_reaches_the_object() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Commit("25.75".into()))]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, 25.75), "legacy={legacy}");
+    }
+}
+
+/// Digits being composed by an input method (its preedit) are kept through
+/// an object update too, and the text it commits reaches the object.
+#[test]
+fn an_object_update_during_a_composition_keeps_the_text() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "25".into(),
+            active_range_chars: None,
+        })]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(11.5, 22.5, 31.5);
+        inspector.show(vec![]);
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Commit("25.75".into()))]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, 25.75), "legacy={legacy}");
+    }
+}
+
+/// A press on another part of the build window ends the entry before the
+/// fields are drawn: the text typed while an update moved the object is
+/// still sent.
+#[test]
+fn an_entry_ended_by_a_press_elsewhere_in_build_survives_an_object_update() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        let z = fields_showing(&texts, "33.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(31.5, 22.5, 33.5);
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("0")]);
+        press(&mut inspector, z);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(40.0, 22.5, 33.5), "legacy={legacy}");
+    }
+}
+
+/// The value held under the text being typed is never sent: with the wheel
+/// on hover, a step on Y while X is typed in keeps the X the object moved to.
+#[test]
+fn a_wheel_step_on_another_axis_keeps_the_axis_being_typed_in() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        inspector.settings.wheel_on_hover = true;
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        let y = fields_showing(&texts, "22.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(31.5, 22.5, 33.5);
+        inspector.show(vec![egui::Event::PointerMoved(y)]);
+        inspector.show(vec![
+            egui::Event::PointerMoved(y),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            },
+        ]);
+        inspector.show(vec![]);
+        let at = object_position(&inspector);
+        assert_eq!((at.x, at.z), (31.5, 33.5), "legacy={legacy}: {at}");
+        assert!(at.y > 22.5, "legacy={legacy}: the wheel stepped Y: {at}");
+    }
+}
+
+/// A value typed over an object that is then replaced as the selection does
+/// not reach the next one: with the field still focused and Enter pressed
+/// after, or with the focus gone in the pass that shows the next object, and
+/// whether or not the two objects have the same value there.
+#[test]
+fn a_held_entry_does_not_follow_the_selection() {
+    for (legacy, focus_left, same_value) in [false, true].into_iter().flat_map(|legacy| {
+        [
+            (legacy, false, false),
+            (legacy, false, true),
+            (legacy, true, false),
+            (legacy, true, true),
+        ]
+    }) {
+        let case = format!("legacy={legacy}, focus left={focus_left}, same value={same_value}");
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let before = if same_value { start } else { glam::Vec3::new(12.5, 23.5, 34.5) };
+        let object = inspector.world.objects.get_mut(b).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        object.position = before;
+        // its rights are known, so its fields can be edited
+        let id = object.full_id;
+        let rights = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+        inspector.tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                owner_id: inspector.world.agent_id,
+                owner_mask: rights,
+                base_mask: rights,
+                ..Default::default()
+            },
+        );
+        inspector
+            .tool
+            .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
+        if focus_left {
+            // as a press in the world surrenders it
+            inspector.ctx.memory_mut(|m| {
+                let field = m.focused().expect("the field typed in");
+                m.surrender_focus(field);
+            });
+            inspector.show(vec![]);
+        } else {
+            inspector.show(vec![]);
+            key(&mut inspector, egui::Key::Enter);
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), before, "{case}");
+        // an entry of its own does reach it
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, if same_value { "11.500" } else { "12.500" })[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("7")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(7.0, before.y, before.z),
+            "{case}, its own entry"
+        );
+    }
+}
+
+/// The digits typed for one selection are not in the field of the next one,
+/// even over an equal value and with the field never clicked out of: keys
+/// typed in the pass that shows the next selection, or later, do not join
+/// them, and Enter sends nothing.
+#[test]
+fn typed_digits_do_not_stay_in_the_field_of_the_next_selection() {
+    for (legacy, same_pass) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("legacy={legacy}, typed in the same pass={same_pass}");
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let object = inspector.world.objects.get_mut(b).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        object.position = start;
+        // its rights are known, so its fields can be edited
+        let id = object.full_id;
+        let rights = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+        inspector.tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                owner_id: inspector.world.agent_id,
+                owner_mask: rights,
+                base_mask: rights,
+                ..Default::default()
+            },
+        );
+        inspector
+            .tool
+            .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
+        if !same_pass {
+            inspector.show(vec![]);
+            assert!(
+                shows(&mut inspector, "11.500"),
+                "{case}: the next selection's own value is not shown"
+            );
+        }
+        // (the selection's own commands apart)
+        inspector.tool.out.clear();
+        inspector.show(vec![text_event("7")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        // a command with the value already there would leave the position;
+        // the new selection still asks for its contents
+        inspector.tool.out.retain(|c| {
+            !matches!(
+                c,
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::RequestTaskInventory { .. })
+            )
+        });
+        assert!(inspector.tool.out.is_empty(), "{case}: sent {:?}", inspector.tool.out);
+        assert_eq!(object_position(&inspector), start, "{case}");
+        assert!(shows(&mut inspector, "11.500"), "{case}: typed digits left in the field");
+    }
+}
+
+/// A field only clicked into, with nothing typed, follows an object update
+/// and sends nothing when left, as LLSpinCtrl::onEditorLostFocus reverts a
+/// clean editor to the newer value: the hold of #6641 starts with typing.
+#[test]
+fn a_field_focused_without_typing_follows_the_object() {
+    for (legacy, end) in [(false, egui::Key::Tab), (true, egui::Key::Tab), (false, egui::Key::Enter)] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        // more decimals than the field shows: a re-read of its text differs
+        let moved = glam::Vec3::new(101.0, 99.0, 31.123_456);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        for _ in 0..2 {
+            inspector.show(vec![]);
+        }
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), moved, "legacy={legacy} {end:?}");
+    }
+}
+
+/// Digits that only Ctrl+Z brought back in a field just clicked are an
+/// entry like typed ones, and reach the object. Ctrl+Z with nothing to undo,
+/// or only the caret's place, is none: leaving the field sends nothing.
+#[test]
+fn digits_an_undo_brings_back_reach_the_object() {
+    for legacy in [false, true] {
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        // egui keeps a text to go back to once it rested for a second
+        let rest = |inspector: &mut Inspector| {
+            inspector.show(vec![]);
+            inspector.frame += 90;
+            inspector.show(vec![]);
+        };
+        let undo = || {
+            vec![
+                history_key(egui::Key::Z, false, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]
+        };
+        let click = |inspector: &mut Inspector, shown: &str| {
+            let (_, texts) = inspector.show(vec![]);
+            let field = fields_showing(&texts, shown);
+            assert_eq!(field.len(), 1, "legacy={legacy}: {texts:?}");
+            press(inspector, field[0].center());
+        };
+        click(&mut inspector, "33.500");
+        rest(&mut inspector);
+        inspector.show(vec![text_event("40")]);
+        rest(&mut inspector);
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector).z, 40.0, "legacy={legacy}");
+        click(&mut inspector, "40.000");
+        rest(&mut inspector);
+        for _ in 0..2 {
+            inspector.show(undo());
+        }
+        assert!(shows(&mut inspector, "33.500"), "legacy={legacy}: nothing undone");
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector), start, "legacy={legacy}");
+
+        // more decimals than the field shows: a re-read of its text differs
+        let moved = glam::Vec3::new(101.123_46, 99.0, 31.5);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        for caret in [false, true] {
+            click(&mut inspector, "101.1235");
+            if caret {
+                rest(&mut inspector);
+                key(&mut inspector, egui::Key::Home);
+            }
+            inspector.show(undo());
+            inspector.tool.out.clear();
+            key(&mut inspector, egui::Key::Enter);
+            rest(&mut inspector);
+            assert_eq!(object_position(&inspector), moved, "legacy={legacy} caret={caret}");
+            let sent = &inspector.tool.out;
+            assert!(sent.is_empty(), "legacy={legacy} caret={caret}: {sent:?}");
+        }
+    }
+}
+
+/// #6659: at Y = 90° the X typed stays in its field and Z keeps its own
+/// value, where reading the rotation back (LLQuaternion::getEulerAngles)
+/// would show X = 0 and the turn on Z; the rotation is the one typed.
+/// Both window styles.
+#[test]
+fn rotation_x_typed_at_y_90_stays_in_its_field() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::new(0.0, 90.0, 0.0));
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        // X is the first "0.0" in reading order, Z the last
+        for (first, typed) in [(true, "30"), (false, "10")] {
+            let (_, texts) = inspector.show(vec![]);
+            let zeros = fields_showing(&texts, "0.0");
+            assert!(!zeros.is_empty(), "legacy={legacy}: {texts:?}");
+            let field = if first { zeros[0] } else { zeros[zeros.len() - 1] };
+            press(&mut inspector, field.center());
+            inspector.show(vec![text_event(typed)]);
+            key(&mut inspector, egui::Key::Enter);
+            for _ in 0..2 {
+                inspector.show(vec![]);
+            }
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        let (_, texts) = inspector.show(vec![]);
+        let (x, y, z) = (
+            fields_showing(&texts, "30.0"),
+            fields_showing(&texts, "90.0"),
+            fields_showing(&texts, "10.0"),
+        );
+        assert!(x.len() == 1 && y.len() == 1 && z.len() == 1, "legacy={legacy}: {texts:?}");
+        let order = |a: egui::Rect, b: egui::Rect| a.top() < b.top() - 4.0 || ((a.top() - b.top()).abs() <= 4.0 && a.left() < b.left());
+        assert!(order(x[0], y[0]) && order(y[0], z[0]), "legacy={legacy}: X, Y, Z out of order");
+        let q = inspector.world.objects.get(idx).unwrap().rotation;
+        let want = crate::build::geom::rotation_from_typed_degrees(glam::Vec3::new(30.0, 90.0, 10.0));
+        assert!(q.dot(want).abs() > 1.0 - 1e-6, "legacy={legacy}: {q} {want}");
+        // the Rotate tool, a script or another resident turns it: the
+        // fields read the rotation again
+        inspector.world.objects.get_mut(idx).unwrap().rotation =
+            crate::build::geom::rotation_from_typed_degrees(glam::Vec3::new(0.0, 45.0, 0.0));
+        inspector.show(vec![]);
+        assert!(shows(&mut inspector, "45.0"), "legacy={legacy}: the new rotation is not shown");
+        assert!(!shows(&mut inspector, "30.0"), "legacy={legacy}: the typed X stayed");
+    }
+}

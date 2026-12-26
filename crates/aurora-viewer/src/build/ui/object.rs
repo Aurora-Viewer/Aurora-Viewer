@@ -8,10 +8,16 @@
 //     with changes by Tonya Souther (FS:TS, attachment position limits), Zi
 //     Ree (FS:Zi, attachment spinners), Cinder Roxley (FS:CR, decimal
 //     precision) and Dan Threebeards (patch, exact position copy)
+//   [Firestorm] newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+//   [Alchemy] newview/skins/default/xui/en/floater_tools.xml
+//     no copyright line in its header
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -593,8 +599,16 @@ fn legacy_vec_block(
                         true,
                     ),
                 };
+                // Not a Tab stop, so that Tab goes from X to Y to Z: the copy and
+                // paste buttons of Firestorm (copy_pos_btn, paste_pos_btn...) and
+                // Alchemy (copy_position_btn, paste_position_btn...) set
+                // tab_stop="false" (floater_tools.xml). Without it the next value
+                // typed after Tab landed on this button and was lost (#6641).
                 if ui
-                    .add_enabled(active, egui::Button::new(label).min_size(egui::vec2(20.0, 20.0)))
+                    .add_enabled(
+                        active,
+                        egui::Button::new(label).min_size(egui::vec2(20.0, 20.0)).sense(egui::Sense::CLICK),
+                    )
                     .on_hover_text(hint)
                     .clicked()
                 {
@@ -697,8 +711,10 @@ pub fn show_transform_arranged(
     });
     let can_move = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Move);
     let can_scale = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Stretch);
-    // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890)
-    let mut rot = crate::build::geom::euler_degrees_shown(if local { local_rot } else { wr });
+    // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890), the
+    // angles last typed kept while they still make this rotation (#6659)
+    let kept = tool.ui.kept_rotation.filter(|(id, _)| *id == o.full_id).map(|(_, d)| d);
+    let mut rot = crate::build::geom::euler_degrees_kept(if local { local_rot } else { wr }, kept);
     let mut pos = if local { local_pos } else { wp - off }.to_array();
     let region = world
         .regions
@@ -805,11 +821,10 @@ pub fn show_transform_arranged(
     }
     // LLPanelObject::sendRotation: rounded to 0.05°, then
     // LLQuaternion::setQuat (#4890)
-    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_typed_degrees(Vec3::from_array(r));
     if let Some(v) = paste {
-        tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
+        tool.set_typed_rotation(world, s, v, true);
     } else if e.changed {
-        tool.set_transform(world, s, None, None, Some(to_q(rot)), e.commit);
+        tool.set_typed_rotation(world, s, Vec3::from_array(rot), e.commit);
     }
 }
 
@@ -1430,11 +1445,24 @@ impl BuildTool {
                 self.set_transform(world, s, Some(v), None, None, true);
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
-            _ => {
-                let q = crate::build::geom::rotation_from_typed_degrees(v);
-                self.set_transform(world, s, None, None, Some(q), true);
-            }
+            _ => self.set_typed_rotation(world, s, v, true),
         }
+    }
+
+    /// Rotation angles typed, dragged or pasted in the Object tab (degrees,
+    /// X Y Z): sent as LLPanelObject::sendRotation sends them (rounded to
+    /// 0.05°, LLQuaternion::setQuat), and kept for the fields while the
+    /// object has that rotation (`geom::euler_degrees_kept`, #6659).
+    pub fn set_typed_rotation(&mut self, world: &mut World, s: &BuildSettings, degrees: Vec3, commit: bool) {
+        let object = self
+            .selection
+            .first()
+            .and_then(|key| world.objects.index_of(key))
+            .and_then(|idx| world.objects.get(idx))
+            .map(|o| o.full_id);
+        self.ui.kept_rotation = object.map(|id| (id, crate::build::geom::euler_degrees_typed(degrees)));
+        let q = crate::build::geom::rotation_from_typed_degrees(degrees);
+        self.set_transform(world, s, None, None, Some(q), commit);
     }
 }
 
