@@ -933,15 +933,15 @@ mod tests {
         let drawn = l.frame_light(ORIGIN, 7, Some(Uuid::from_u128(1))).unwrap();
         let p = drawn.light.projector.unwrap();
         assert_eq!((p.light_radius, p.texture, drawn.texture), (0.5, 7, None));
+        // half of its size, whatever that is
+        let radius = |l: &PlacedLight| l.frame_light(ORIGIN, 7, None).unwrap().light.projector.unwrap().light_radius;
+        assert_eq!(radius(&PlacedLight { size: 1.6, ..l }), 0.8);
         // 45 degrees off its axis is the edge of its beam
         let edge = p.matrix * (p.origin + p.direction + Vec3::Z).extend(1.0);
         assert!((edge.y / edge.w - 1.0).abs() < 1e-3);
-        // a spot has none
-        let spot = PlacedLight { kind: Kind::Spot, ..l };
-        assert_eq!(
-            spot.frame_light(ORIGIN, 7, None).unwrap().light.projector.unwrap().light_radius,
-            0.0
-        );
+        // a spot has none but what `AURORA_PROJECTOR_SIZE` gives every projector
+        let plain = Projector::new(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, 1.0, Vec3::ONE, 0);
+        assert_eq!(radius(&PlacedLight { kind: Kind::Spot, ..l }), plain.light_radius);
     }
 
     /// Its shadows are measured from the apex, and its traced rays go up to

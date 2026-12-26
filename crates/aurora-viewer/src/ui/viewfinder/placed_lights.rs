@@ -919,4 +919,37 @@ mod tests {
             assert_eq!(page.width, empty.width, "{view:?}");
         }
     }
+
+    /// The three types stay beside their label: they are laid out from the
+    /// right, so that too wide a row would run over it, not out of the panel.
+    /// What casts no shadow while the photo's are off says so under it: a spot
+    /// and a softbox, never a bulb, which casts none.
+    #[test]
+    fn the_types_stay_off_their_label_and_say_when_they_cast_no_shadow() {
+        let mut lights = PlacedLights::default();
+        lights.add(VIEW.eye, VIEW.subject).expect("room");
+        let mut page = Page::new(lights, 1.0);
+        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+            page.lights.lights[0].kind = kind;
+            for shadows in [true, false] {
+                let view = PlacedView { shadows, ..VIEW };
+                page.frame(&view, Vec::new());
+                page.frame(&view, Vec::new());
+                let types = [tr!("photo-placed-bulb"), tr!("photo-placed-spot"), tr!("photo-placed-softbox")];
+                // (a chip begins 8 points before its text)
+                let first = types
+                    .map(|label| page.type_at(label).left() - 8.0)
+                    .into_iter()
+                    .fold(f32::MAX, f32::min);
+                let label = page.type_at(tr!("photo-placed-type"));
+                assert!(
+                    first > label.right(),
+                    "{kind:?}: the types from {first}, their label up to {}",
+                    label.right()
+                );
+                let said = page.has(tr!("photo-placed-no-shadows"));
+                assert_eq!(said, kind.beams() && !shadows, "{kind:?}, shadows {shadows}: the hint");
+            }
+        }
+    }
 }
