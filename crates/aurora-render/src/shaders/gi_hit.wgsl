@@ -29,39 +29,6 @@
 // snow covers (rt_snow.wgsl `snow_on_hit`; `base` has its colour already):
 // no mirror, no metal and no glow under it, as the view draws the snow over
 // them.
-// The share of the sky's ambient a hit of the indirect light, or of the
-// probes, sends back, where the probes see `open` of the sky from it: the
-// light that arrives there alone, so `open` of the ambient and none of what
-// the face keeps whatever stands over it (rt_light.wgsl `sky_reach`), which
-// the Second Life viewer adds as an even fill and no sky lights (gi.rs
-// `traced_shares`). Without the probes nothing tells what stands over the
-// face: the share of the ambient that is the traced light's
-// (`traced_share`: all of it under a sky whose ambiance is 1, as it was;
-// none under a sky without an ambiance, whose rooms were lit 2.6 times as
-// bright as that viewer's by their own fill). `sky_reach` where the kept
-// ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
-fn hit_reach(lit: HitLight, open: f32) -> f32 {
-    if (!bounce_of_arriving(lit)) {
-        return sky_reach(lit, open);
-    }
-    return select(traced_share(lit), open, gi.frame.y != 0u);
-}
-
-// The sky's ambient a hit of the indirect light, or of the probes, sends
-// back. The reflection probes' captures hold the bounce of the clouds' share
-// of it already (common.wgsl `shade_pbr`, the irradiance capture), so the
-// hits leave out what a face takes of it from them: that share is bounced
-// once.
-fn sky_sent(lit: HitLight, n: vec3<f32>) -> vec3<f32> {
-    let sky = hemisphere(lit, n);
-    if (lit.clouds.y <= 0.0) {
-        return sky;
-    }
-    // common.wgsl `ll_ambient_lighting`
-    let a = min(abs(dot(n, lit.light.xyz)), 1.0) * 0.5;
-    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0));
-}
-
 fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, snow: f32, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
     let open = gi_sky_share(r);
@@ -127,4 +94,37 @@ fn gi_probe_seen(probe: vec3<f32>, point: vec3<f32>) -> bool {
         return true;
     }
     return gi_probe_ray(probe, d / r, r);
+}
+
+// The share of the sky's ambient a hit of the indirect light, or of the
+// probes, sends back, where the probes see `open` of the sky from it: the
+// light that arrives there alone, so `open` of the ambient and none of what
+// the face keeps whatever stands over it (rt_light.wgsl `sky_reach`), which
+// the Second Life viewer adds as an even fill and no sky lights (gi.rs
+// `traced_shares`). Without the probes nothing tells what stands over the
+// face: the share of the ambient that is the traced light's
+// (`traced_share`: all of it under a sky whose ambiance is 1, as it was;
+// none under a sky without an ambiance, whose rooms were lit 2.6 times as
+// bright as that viewer's by their own fill). `sky_reach` where the kept
+// ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
+fn hit_reach(lit: HitLight, open: f32) -> f32 {
+    if (!bounce_of_arriving(lit)) {
+        return sky_reach(lit, open);
+    }
+    return select(traced_share(lit), open, gi.frame.y != 0u);
+}
+
+// The sky's ambient a hit of the indirect light, or of the probes, sends
+// back. The reflection probes' captures hold the bounce of the clouds' share
+// of it already (common.wgsl `shade_pbr`, the irradiance capture), so the
+// hits leave out what a face takes of it from them: that share is bounced
+// once.
+fn sky_sent(lit: HitLight, n: vec3<f32>) -> vec3<f32> {
+    let sky = hemisphere(lit, n);
+    if (lit.clouds.y <= 0.0) {
+        return sky;
+    }
+    // common.wgsl `ll_ambient_lighting`
+    let a = min(abs(dot(n, lit.light.xyz)), 1.0) * 0.5;
+    return max(sky - srgb_to_linear(vec3<f32>(lit.clouds.x * (1.0 - a * a))) * lit.clouds.y, vec3<f32>(0.0));
 }
