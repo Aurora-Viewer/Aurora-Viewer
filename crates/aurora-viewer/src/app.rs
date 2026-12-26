@@ -5229,6 +5229,9 @@ impl App {
             NetEvent::CapReply { tag, result } => {
                 self.area_search_feed.on_cost_reply(tag, &result);
                 self.build.on_cap_reply(&mut self.world, tag, result);
+                for (object, version) in self.build.ui.media_refused.drain(..) {
+                    self.media.change_refused(&object, version);
+                }
             }
             NetEvent::ScriptRunning {
                 object_id,
