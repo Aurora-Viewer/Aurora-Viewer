@@ -61,6 +61,10 @@ enum State {
         /// Our appearance's COF version before the change.
         cof: i32,
         ready_since: Option<Instant>,
+        /// One-time skeleton cleanup for this entry already done.
+        skeleton_reset: bool,
+        /// After a timeout-path skeleton reset, do not Shoot before this.
+        shoot_after: Option<Instant>,
         worn: usize,
         total: usize,
     },
@@ -73,6 +77,8 @@ enum State {
         missing: usize,
         wore: bool,
         cof: i32,
+        /// Carried from Loading so the post-adjustment pass never resets again.
+        skeleton_reset: bool,
     },
     Shooting {
         since: Instant,
@@ -444,33 +450,53 @@ fn picture_ended(entries: &mut [Entry], error: Option<&str>) {
     }
 }
 
-/// Whether the skeleton is reset the first time a batch outfit's look
-/// reports loaded (`Signals::loaded`), before the SETTLE wait and the
-/// portrait.
+/// Whether the one-time skeleton cleanup runs for this outfit entry.
+///
+/// `trigger` is true the first time the look reports loaded, or when a
+/// timeout portrait is about to be accepted. Once `skeleton_reset` is true,
+/// never again: a readiness flicker (`loaded` dropping then rising) and the
+/// post-adjustment pass must not clear the pose a second time.
 ///
 /// Timing (not at wear-send):
-/// - A refused wear never reaches loaded, so the pose is left alone.
-/// - By the time the look is loaded, the outgoing outfit's attachments are
+/// - A refused wear never triggers, so the pose is left alone.
+/// - By the time the look is ready, the outgoing outfit's attachments are
 ///   gone and their deformer animations have stopped; resetting at send
 ///   time let those still-running deformers write offsets back onto the
 ///   cleared skeleton before detach.
 /// - The incoming outfit's deformers are still playing: `reset_skeleton`
 ///   with animations kept on clears the held pose only, and they re-apply
 ///   during SETTLE before the shot.
-/// - After the camera adjustment pass (`adjusted`), do not reset again:
-///   deformers may already have eased out, and a second clear would wipe
-///   the settled pose the portrait needs.
-fn should_reset_skeleton_on_first_loaded(adjusted: bool, was_ready: bool, now_loaded: bool) -> bool {
-    !adjusted && !was_ready && now_loaded
+/// - A timeout portrait (attachments never arrived, `load_step` still
+///   accepts a Shoot) needs the same one-time cleanup, then SETTLE via
+///   `shoot_after`, so leftover outgoing deformer offsets are not saved.
+fn should_reset_skeleton_once(skeleton_reset: bool, adjusted: bool, trigger: bool) -> bool {
+    !skeleton_reset && !adjusted && trigger
+}
+
+/// Whether a timeout Shoot must wait for `shoot_after` after the one-time
+/// skeleton cleanup before the portrait is framed.
+fn should_wait_for_timeout_settle(shoot_after: Option<Instant>, now: Instant) -> bool {
+    shoot_after.is_some_and(|t| now < t)
 }
 
 /// Whether the skeleton is reset when the batch puts the user's starting
-/// outfit back successfully (`Finished { restored: true }`). Same idea as
-/// the batch path: only once the original base (and body parts) are worn
-/// again, so the last batch outfit's deformers are gone and the restored
-/// outfit's still-running ones re-apply on a clean skeleton.
-fn should_reset_skeleton_after_restore(restored: bool) -> bool {
-    restored
+/// outfit back successfully. Same idea as the batch path: only once the
+/// original base (and body parts) are worn again, so the last batch
+/// outfit's deformers are gone and the restored outfit's still-running ones
+/// re-apply on a clean skeleton.
+///
+/// Skipped when nothing was restored with a wear (`restore_wear_sent` false):
+/// a refused batch wear, or a run that never left the starting outfit, would
+/// otherwise finish as `restored: true` and wipe the user's held pose.
+fn should_reset_skeleton_after_restore(restored: bool, restore_wear_sent: bool) -> bool {
+    restored && restore_wear_sent
+}
+
+/// Whether restore may finish and clear the skeleton: the outfit write is
+/// idle, attachment links are done, and our avatar is drawn in the restored
+/// look. Finishing earlier left outgoing batch deformers still writing.
+fn restore_look_ready(pending: bool, linking: bool, look_complete: bool) -> bool {
+    !pending && !linking && look_complete
 }
 
 /// An outfit change may be sent.
@@ -798,6 +824,8 @@ impl App {
                         adjusted: false,
                         cof: -1,
                         ready_since: None,
+                        skeleton_reset: false,
+                        shoot_after: None,
                         worn: 0,
                         total: 0,
                     })
@@ -830,6 +858,8 @@ impl App {
                     adjusted: false,
                     cof: -1,
                     ready_since: None,
+                    skeleton_reset: false,
+                    shoot_after: None,
                     worn: 0,
                     total: 0,
                 })
@@ -840,6 +870,8 @@ impl App {
                 cof,
                 ready_since,
                 adjusted,
+                skeleton_reset,
+                shoot_after,
                 ..
             } => {
                 if let Some(b) = &mut self.outfit_batch {
@@ -866,23 +898,38 @@ impl App {
                         || self.world.appearance_cof_version(&self.world.agent_id) > cof,
                 };
                 let now_loaded = signals.loaded();
-                if should_reset_skeleton_on_first_loaded(adjusted, ready_since.is_some(), now_loaded) {
+                let mut skeleton_reset = skeleton_reset;
+                if should_reset_skeleton_once(skeleton_reset, adjusted, now_loaded) {
                     self.reset_skeleton(self.world.agent_id, false);
+                    skeleton_reset = true;
                 }
                 let ready_since = if now_loaded { ready_since.or(Some(now)) } else { None };
+                let loading = |ready_since, skeleton_reset, shoot_after| State::Loading {
+                    since,
+                    sent: true,
+                    wore,
+                    adjusted,
+                    cof,
+                    ready_since,
+                    skeleton_reset,
+                    shoot_after,
+                    worn: signals.worn,
+                    total: signals.total,
+                };
                 let failed = !signals.pending && !worn_base && !self.appearance_ui.message.is_empty();
                 match load_step(&signals, now.saturating_duration_since(since), ready_since.map(|t| now - t)) {
                     _ if failed => Some(State::Failed(self.appearance_ui.message.clone())),
-                    Load::Wait => Some(State::Loading {
-                        since,
-                        sent: true,
-                        wore,
-                        adjusted,
-                        cof,
-                        ready_since,
-                        worn: signals.worn,
-                        total: signals.total,
-                    }),
+                    Load::Wait => Some(loading(ready_since, skeleton_reset, shoot_after)),
+                    Load::Shoot(_) if should_reset_skeleton_once(skeleton_reset, adjusted, true) => {
+                        // Timeout portrait: attachments never made loaded(),
+                        // but the look is still accepted. One-time cleanup,
+                        // then SETTLE before capture.
+                        self.reset_skeleton(self.world.agent_id, false);
+                        Some(loading(ready_since, true, Some(now + SETTLE)))
+                    }
+                    Load::Shoot(_) if should_wait_for_timeout_settle(shoot_after, now) => {
+                        Some(loading(ready_since, skeleton_reset, shoot_after))
+                    }
                     Load::Shoot(missing) => {
                         log::info!(
                             "outfit batch: {outfit} loaded in {:.1} s, {missing} items missing",
@@ -890,19 +937,16 @@ impl App {
                         );
                         Some(
                             match (adjusted, loaded_next(settings.wait(), now, paused, self.outfit_photo_busy())) {
-                                (_, LoadedNext::Wait) => State::Loading {
-                                    since,
-                                    sent: true,
-                                    wore,
-                                    adjusted,
-                                    cof,
-                                    ready_since,
-                                    worn: signals.worn,
-                                    total: signals.total,
-                                },
+                                (_, LoadedNext::Wait) => loading(ready_since, skeleton_reset, None),
                                 (false, LoadedNext::Adjust { until }) => {
                                     self.close_outfit_portrait_batch();
-                                    State::Adjusting { until, missing, wore, cof }
+                                    State::Adjusting {
+                                        until,
+                                        missing,
+                                        wore,
+                                        cof,
+                                        skeleton_reset,
+                                    }
                                 }
                                 (_, LoadedNext::Frame) | (true, LoadedNext::Adjust { .. }) => {
                                     self.outfit_portrait_batch(outfit, settings);
@@ -957,7 +1001,13 @@ impl App {
                     None
                 }
             }
-            State::Adjusting { until, wore, cof, .. } => {
+            State::Adjusting {
+                until,
+                wore,
+                cof,
+                skeleton_reset,
+                ..
+            } => {
                 if adjustment_done(until, now, paused, self.outfit_photo_busy()) {
                     if let Some(b) = &mut self.outfit_batch {
                         b.checked = None;
@@ -969,6 +1019,8 @@ impl App {
                         adjusted: true,
                         cof,
                         ready_since: None,
+                        skeleton_reset,
+                        shoot_after: None,
                         worn: 0,
                         total: 0,
                     })
@@ -1025,6 +1077,8 @@ impl App {
             adjusted: false,
             cof,
             ready_since: None,
+            skeleton_reset: false,
+            shoot_after: None,
             worn: 0,
             total: 0,
         };
@@ -1055,9 +1109,9 @@ impl App {
                 b.before = before;
             }
         }
-        // Skeleton reset waits until the look first loads (see
-        // `should_reset_skeleton_on_first_loaded`): a refuse here must not
-        // clear the pose, and outgoing deformers must finish detaching.
+        // Skeleton reset waits until the look is ready (see
+        // `should_reset_skeleton_once`): a refuse here must not clear the
+        // pose, and outgoing deformers must finish detaching.
         let wear = self.outfit_wear_followed(outfit);
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
@@ -1102,14 +1156,25 @@ impl App {
             return;
         };
         let pending = self.appearance_ui.pending.is_some();
+        let linking = self.world.attachment_inventory.linking();
+        let look_complete = self.scene.own_look_complete(&self.world);
+        let look_ready = restore_look_ready(pending, linking, look_complete);
         let back = b.start.is_some_and(|start| model::base(inv) == Some(start));
         let parts_back = b.start_parts.is_empty() || body_parts(inv) == b.start_parts;
         let due = !pending && wear_due(b.last_wear, now);
         let late = now.saturating_duration_since(since) >= RESTORE_LIMIT;
+        // A restore wear was sent only once we left Restore::Outfit.
+        let restore_wear_sent = matches!(step, Restore::OutfitSent | Restore::PartsSent);
         let phase = match step {
             _ if b.start.is_none() => Some(Phase::Finished { restored: false }),
-            _ if back && parts_back && !pending => Some(Phase::Finished { restored: true }),
+            _ if back && parts_back && look_ready => Some(Phase::Finished { restored: true }),
+            // Still on the starting outfit (or restore wear answered) but
+            // attachments / the drawn look are not settled yet: wait.
+            _ if back && parts_back && !pending => None,
             _ if late => Some(Phase::Finished { restored: false }),
+            // Already wearing the start outfit with nothing to send: do not
+            // wear it again while waiting on look_ready above.
+            Restore::Outfit if back && parts_back => None,
             Restore::Outfit => due.then_some(Phase::Restoring {
                 since,
                 step: Restore::OutfitSent,
@@ -1129,7 +1194,7 @@ impl App {
         };
         let start = b.start;
         let parts = b.start_parts.clone();
-        let reset_skeleton = matches!(phase, Phase::Finished { restored: true });
+        let reset_skeleton = should_reset_skeleton_after_restore(matches!(phase, Phase::Finished { restored: true }), restore_wear_sent);
         b.phase = phase;
         match phase {
             Phase::Restoring {
@@ -1139,9 +1204,10 @@ impl App {
                     log::info!("outfit batch: putting {start} back");
                     b.last_wear = Some(now);
                     // Skeleton reset waits until restore succeeds (see
-                    // `should_reset_skeleton_after_restore`): a refuse must
-                    // not clear the pose, and the last batch outfit's
-                    // deformers must finish detaching.
+                    // `should_reset_skeleton_after_restore`): a refuse, or a
+                    // batch that never left the starting outfit, must not
+                    // clear the pose; outgoing deformers must finish
+                    // detaching before cleanup.
                     self.apply_appearance_action(model::Action::Wear(start, false));
                 }
             }
@@ -1159,7 +1225,7 @@ impl App {
             Phase::Finished { restored } => log::info!("outfit batch: finished, starting outfit back: {restored}"),
             _ => {}
         }
-        if should_reset_skeleton_after_restore(reset_skeleton) {
+        if reset_skeleton {
             self.reset_skeleton(self.world.agent_id, false);
         }
     }
@@ -1435,22 +1501,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_skeleton_resets_when_a_sent_wear_first_loads_not_when_refused_or_adjusted() {
-        // Refused / not yet loaded: leave the pose alone.
-        assert!(!should_reset_skeleton_on_first_loaded(false, false, false));
-        // First time the look is loaded after a sent wear: clear held pose.
-        assert!(should_reset_skeleton_on_first_loaded(false, false, true));
-        // Already settling: do not reset every frame.
-        assert!(!should_reset_skeleton_on_first_loaded(false, true, true));
+    fn the_skeleton_resets_once_per_entry_on_load_or_timeout_not_on_flicker_or_adjust() {
+        // Refused / not yet ready: leave the pose alone.
+        assert!(!should_reset_skeleton_once(false, false, false));
+        // First time the look is ready (loaded, or a timeout Shoot): clear.
+        assert!(should_reset_skeleton_once(false, false, true));
+        // Already cleaned up for this entry: a readiness flicker that makes
+        // loaded() true again must not reset a second time.
+        assert!(!should_reset_skeleton_once(true, false, true));
         // After the camera adjustment pass: deformers may have stopped.
-        assert!(!should_reset_skeleton_on_first_loaded(true, false, true));
-        assert!(!should_reset_skeleton_on_first_loaded(true, true, true));
+        assert!(!should_reset_skeleton_once(false, true, true));
+        assert!(!should_reset_skeleton_once(true, true, true));
     }
 
     #[test]
-    fn the_skeleton_resets_only_when_the_starting_outfit_is_restored() {
-        assert!(should_reset_skeleton_after_restore(true));
-        assert!(!should_reset_skeleton_after_restore(false), "a failed restore");
+    fn a_timeout_portrait_settles_after_skeleton_cleanup_before_capture() {
+        let now = Instant::now();
+        assert!(!should_wait_for_timeout_settle(None, now));
+        assert!(should_wait_for_timeout_settle(Some(now + SETTLE), now));
+        assert!(!should_wait_for_timeout_settle(Some(now), now));
+        assert!(!should_wait_for_timeout_settle(Some(now - Duration::from_millis(1)), now));
+        // The adjusted pass must not schedule another cleanup settle.
+        assert!(!should_reset_skeleton_once(true, true, true));
+    }
+
+    #[test]
+    fn the_skeleton_resets_only_when_a_restore_wear_brought_the_start_back() {
+        assert!(should_reset_skeleton_after_restore(true, true));
+        assert!(
+            !should_reset_skeleton_after_restore(true, false),
+            "refused wear / never left the starting outfit: no restore wear sent"
+        );
+        assert!(!should_reset_skeleton_after_restore(false, true), "a failed restore");
+        assert!(!should_reset_skeleton_after_restore(false, false));
+    }
+
+    #[test]
+    fn restore_waits_for_attachments_and_the_drawn_look() {
+        assert!(restore_look_ready(false, false, true));
+        assert!(!restore_look_ready(true, false, true), "outfit write still pending");
+        assert!(!restore_look_ready(false, true, true), "attachments still linking");
+        assert!(!restore_look_ready(false, false, false), "look not drawn yet");
     }
 
     #[test]
