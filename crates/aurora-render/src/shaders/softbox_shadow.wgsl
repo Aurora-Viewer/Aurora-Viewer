@@ -200,12 +200,14 @@ fn softbox_point(m: mat4x4<f32>, q: vec3<f32>, n: vec3<f32>, origin: vec2<f32>, 
 
 // What the search has found: the nearest and the farthest reach the filter must
 // read for, the height of what covers the point itself (`far` and `centre`: 0
-// for no caster), and whether a caster was met within its reach of the point.
+// for no caster), whether a caster was met within its reach of the point, and
+// the reads left of SOFTBOX_SPARE.
 struct SoftboxFound {
     near: f32,
     far: f32,
     centre: f32,
     within: bool,
+    spare: u32,
 }
 
 // A read of the search, in the direction `turns`, at the offset `away` (0: on
@@ -240,34 +242,18 @@ fn softbox_out(step: f32) -> f32 {
     return 1.2 * step * sqrt(step) + (SOFTBOX_TOP - 1.2) * cube * cube * cube * cube;
 }
 
-// The light (1 lit, 0 in the shadow) at `world`, on a surface of normal `n`,
-// which faces the centre of the light (common.wgsl `softbox_plane`). A shorter
-// one than 1 lifts the point by less; zero is no surface, and the whole disc
-// counts.
-// `m`: the world in the map's clip space; `origin`, `side`: the map's square
-// in the atlas (texels); `light`: the light's radius (m); `turn`, 0 to 1: how
-// far the reads are turned.
-fn softbox_light(map: texture_depth_2d, m: mat4x4<f32>, world: vec3<f32>, n: vec3<f32>, origin: vec2<f32>, side: f32,
-    light: f32, turn: f32) -> f32 {
-    let q = world + n * SOFTBOX_LIFT;
-    if (dot(vec4<f32>(m[0].w, m[1].w, m[2].w, m[3].w), vec4<f32>(q, 1.0)) <= 0.0) {
-        return 1.0;
-    }
-    let p = softbox_point(m, q, n, origin, side, light);
-
-    // The search: is there a caster in reach, and which are the nearest and
-    // the farthest reach the filter must read for? It spaces the filter's
-    // reads and gives no light itself, so that what it finds in one pixel and
-    // not in the next changes little. Only a caster so thin that no read
-    // meets it is left out whole.
-    let texel = 1.0 / (side * p.radius.x);
-    // the least reach: under it, an edge would show the texels
-    let least = 1.5 * texel;
+// The search: is there a caster in reach of the point, and which are the nearest
+// and the farthest reach the filter must read for? It spaces the filter's reads
+// and gives no light itself, so that what it finds in one pixel and not in the
+// next changes little. Only a caster so thin that no read meets it is left out
+// whole. `light` and `turn` as `softbox_light` has them, `texel` and `least` in
+// radii of the light.
+fn softbox_find(map: texture_depth_2d, p: SoftboxPoint, light: f32, turn: f32, texel: f32, least: f32) -> SoftboxFound {
     let begin = fract(5.0 * turn + 0.5);
     // (not a whole number between two sizes: the spiral of the reads tightens
     // evenly as the light grows, and no size shows a jump)
     let reads = f32(SOFTBOX_SEARCH) * clamp(2.0 * light, 1.0, 2.0);
-    var found = SoftboxFound(SOFTBOX_TOP, 0.0, 0.0, false);
+    var found = SoftboxFound(SOFTBOX_TOP, 0.0, 0.0, false, SOFTBOX_SPARE);
     for (var i = 0u; i < SOFTBOX_SEARCH; i++) {
         // (the first on the point)
         let away = select(max(softbox_out((f32(i) + begin) / reads), texel), 0.0, i == 0u);
@@ -289,19 +275,41 @@ fn softbox_light(map: texture_depth_2d, m: mat4x4<f32>, world: vec3<f32>, n: vec
     // four, that of one four fifths of the way. What was met out of reach does
     // not spare it: a torso that shades nothing here would hide that the arm
     // over it was missed.
-    var spare = SOFTBOX_SPARE;
     if (!found.within) {
         for (var i = 0u; i < SOFTBOX_SPARE; i++) {
             let step = (f32(i) + begin) / f32(SOFTBOX_SPARE);
             let cube = step * step * step;
             let away = max(2.0 * sqrt(step) + 2.0 * cube * cube, texel);
             found = softbox_search(map, p, found, 0.38196601 * f32(i) + turn + 0.5, away, least);
-            spare -= 1u;
+            found.spare -= 1u;
             if (found.within) {
                 break;
             }
         }
     }
+    return found;
+}
+
+// The light (1 lit, 0 in the shadow) at `world`, on a surface of normal `n`,
+// which faces the centre of the light (common.wgsl `softbox_plane`). A shorter
+// one than 1 lifts the point by less; zero is no surface, and the whole disc
+// counts.
+// `m`: the world in the map's clip space; `origin`, `side`: the map's square
+// in the atlas (texels); `light`: the light's radius (m); `turn`, 0 to 1: how
+// far the reads are turned.
+fn softbox_light(map: texture_depth_2d, m: mat4x4<f32>, world: vec3<f32>, n: vec3<f32>, origin: vec2<f32>, side: f32,
+    light: f32, turn: f32) -> f32 {
+    let q = world + n * SOFTBOX_LIFT;
+    if (dot(vec4<f32>(m[0].w, m[1].w, m[2].w, m[3].w), vec4<f32>(q, 1.0)) <= 0.0) {
+        return 1.0;
+    }
+    let p = softbox_point(m, q, n, origin, side, light);
+
+    let texel = 1.0 / (side * p.radius.x);
+    // the least reach: under it, an edge would show the texels
+    let least = 1.5 * texel;
+    let found = softbox_find(map, p, light, turn, texel, least);
+    var spare = found.spare;
     let centre = found.centre;
     var near = found.near;
     var far = found.far;
