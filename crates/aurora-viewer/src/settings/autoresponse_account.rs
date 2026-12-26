@@ -4,6 +4,8 @@
 //   newview/app_settings/settings_per_account.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tonya Souther (autoresponse modes and texts) and
+//     PanteraPolnocy (refusal modes, conferences ignored, away response)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -172,8 +174,8 @@ impl Binding {
                 return;
             }
             *written = Some(account.clone());
-            // (released before the save is queued: with no thread to give
-            // it to, the queue writes it here, and a refusal takes the lock)
+            // (released before the save is queued: the save takes the lock
+            // on a refusal, wherever it runs, saves.rs)
         }
         let (path, written) = (self.path.clone(), Arc::clone(&self.written));
         crate::saves::replace(path.clone(), move || {

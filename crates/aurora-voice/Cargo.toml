@@ -30,6 +30,7 @@ uuid = { version = "1.27.0", features = ["v4"] }
 webrtc = "0.21.0"
 
 [dev-dependencies]
+tokio = { version = "1.53.2", features = ["test-util"] }
 # Independent Opus decoder used by the tests to check what we send.
 opus-decoder = "0.1.1"
 

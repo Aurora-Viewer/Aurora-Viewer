@@ -3,6 +3,8 @@
 //   newview/alfloaterregiontracker.cpp
 //     Copyright (C) 2014, Alchemy Viewer Project
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley and Drake Arconis (Alchemy viewer, region
+//     tracker)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -276,7 +278,9 @@ mod tests {
         map.agents.remove(&key);
         assert_eq!(status(&map, "ahern", Some(key)).agents, Some(1));
         map.agents.insert(key, vec![(2560, 5120, 4)]);
-        map.sims.get_mut(&key).expect("inserted sim").access = SIM_ACCESS_DOWN;
+        let mut sim = map.sims[&key].clone();
+        sim.access = SIM_ACCESS_DOWN;
+        map.sims.insert(key, sim);
         let down = status(&map, "ahern", None);
         assert_eq!(down.state, RegionState::Down);
         assert_eq!(down.agents, Some(0));

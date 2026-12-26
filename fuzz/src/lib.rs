@@ -244,6 +244,7 @@ fn llsd(data: &[u8]) {
     let _ = aurora_llsd::from_binary(data);
     let _ = aurora_llsd::from_notation(data);
     let _ = aurora_llsd::from_xml(data);
+    let _ = aurora_llsd::deserialize(data);
     let _ = aurora_net::xmlrpc::parse_response(data);
 }
 

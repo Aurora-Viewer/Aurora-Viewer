@@ -1,4 +1,4 @@
-//! The trial of pnj2k (TASKS.md, task `pnj2k-trial`): where pnj2k's pixels
+//! The trial of pnj2k (the AV plan, task `pnj2k-trial`): where pnj2k's pixels
 //! differ from OpenJPEG's, and whether it shows.
 //!
 //! Usage:
@@ -17,11 +17,11 @@
 //!   Z x Z (12 by default), then the difference over the whole texture
 //!   (black: the same; one value lighter in pnj2k: green; one darker:
 //!   magenta; more: white). The texture's own pixels are not drawn, and
-//!   textures are named by a tag, never their asset id (`tests/corpus`):
+//!   textures are named by a tag, never their asset id (`corpus/mod.rs`):
 //!   they are other residents' assets. Written to `<out.png>`; nothing else
 //!   is written.
 
-#[path = "../../aurora-j2k/tests/corpus/mod.rs"]
+#[path = "corpus/mod.rs"]
 mod corpus;
 
 use std::path::PathBuf;

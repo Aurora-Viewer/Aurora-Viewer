@@ -195,7 +195,10 @@ pub(super) fn show(
                 can && allow_resize,
                 egui::DragValue::new(&mut width)
                     .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=1024),
+                    .range(0..=1024)
+                    // a scripted 2048 stays until it is edited, as the reference
+                    // viewers keep it (#5700): drawing it must not change it
+                    .clamp_existing_to_range(false),
             )
             .on_hover_text(tip);
         let rh = ui
@@ -203,7 +206,10 @@ pub(super) fn show(
                 can && allow_resize,
                 egui::DragValue::new(&mut height)
                     .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=1024),
+                    .range(0..=1024)
+                    // a scripted 2048 stays until it is edited, as the reference
+                    // viewers keep it (#5700): drawing it must not change it
+                    .clamp_existing_to_range(false),
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");

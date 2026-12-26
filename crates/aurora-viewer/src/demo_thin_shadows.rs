@@ -1,7 +1,8 @@
-//! AURORA_DEMO_THIN_SHADOWS=1|turn|slit: thin rods and wire loops over a pale
-//! slab, or two sheets a hairline apart, for the shadows of parts thinner
-//! than a pixel and the lines of sunlight as thin (aurora-render
-//! rt_lights.wgsl, the sun's rays and their history).
+//! AURORA_DEMO_THIN_SHADOWS=1|turn|slit|shade|bars[,turn]: thin rods and wire loops
+//! over a pale slab, two sheets a hairline apart, or a roof of slats, for
+//! the shadows of parts thinner than a pixel, the lines of sunlight as thin
+//! and the shade little of the sun reaches (aurora-render rt_lights.wgsl,
+//! the sun's rays and their history).
 //!
 //! A parked vehicle's brackets, cables and tread cast shadows a fraction of
 //! a pixel wide once seen from a few metres, along the ground. A ray to the
@@ -32,6 +33,21 @@
 //! along the slab: most frames' rays all miss it. It must come out as a
 //! faint, even line, not as bright dots with gaps between them. The view is
 //! still until frame 600, then drifts on and to the side and back.
+//!
+//! `shade`: no rods: a roof of slats 3 m over the slab and well past its
+//! edges, 4 mm apart every 5 cm across the view. Under
+//! AURORA_DEMO_SUN="207,60" a sixteenth of the sun passes between them:
+//! the whole slab and the ground about it lie in shade crossed by lines of
+//! faint light, and a sixth of the view's pixels lie at their sharp edges,
+//! where a pixel asks for further rays to the sun (rt_lights.wgsl
+//! `sun_more_count`). It is the view in which the most pixels ask. `bars`:
+//! the same roof with a gap every half metre: bars of faint light with full
+//! shade between them, so that the pixels that ask lie in stripes across
+//! the view. The view is `1`'s, still; `shade,turn` and
+//! `bars,turn` turn it as `turn` does. Preferences' softness of 0.2 leaves
+//! `shade`'s light in lines 5 cm apart, each a centimetre wide, which are
+//! sharp shadows far down the slab; AURORA_RT_SUN_SOFTNESS=1 spreads them
+//! into an even shade.
 
 use super::{HANDLE, height, prim, shape, te};
 use aurora_net::NetEvent;
@@ -54,6 +70,17 @@ const SHEET_HEIGHT: f32 = 1.0;
 const SHEET_THICK: f32 = 0.002;
 const SHEET_GAP: f32 = 0.002;
 const SHEETS: (f32, f32) = (5.0, 5.0);
+
+/// `shade`'s and `bars`' roof: how high over the slab, how thick its slats,
+/// how far apart, and what it covers, along the view and across it (m).
+/// Over the slab's edges by more than its shadow is cast aside under a sun
+/// 60 degrees up (1.7 m).
+const ROOF_HEIGHT: f32 = 3.0;
+const SLAT_THICK: f32 = 0.002;
+const SLAT_GAP: f32 = 0.004;
+const ROOF: (f32, f32) = (13.0, 16.0);
+/// From a gap to the next (m): `shade`'s, `bars`'.
+const SLAT_EVERY: (f32, f32) = (0.05, 0.5);
 
 /// A part over the slab: its centre (x along the view, y across it, z over
 /// the slab's top), its size, and whether it is a hollow loop.
@@ -104,14 +131,36 @@ fn sheets() -> [Part; 2] {
     })
 }
 
+/// The roof's slats, a gap between two of them `every` metres across the
+/// view.
+fn slats(every: f32) -> Vec<Part> {
+    let count = (ROOF.0 / every).round() as usize;
+    (0..count)
+        .map(|i| Part {
+            at: Vec3::new((i as f32 + 0.5) * every - ROOF.0 * 0.5, 0.0, ROOF_HEIGHT),
+            size: Vec3::new(every - SLAT_GAP, ROOF.1, SLAT_THICK),
+            loop_: false,
+        })
+        .collect()
+}
+
 /// The scenario's views.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Still,
     /// Turning from side to side from `TURN_FROM` on.
     Turn,
     /// The sheets and their line of sunlight, drifting from `TURN_FROM` on.
     Slit,
+    /// The roof of slats, a gap every `SLAT_EVERY.0`: faint shade all over;
+    /// `turn`: turning as `Turn`.
+    Shade {
+        turn: bool,
+    },
+    /// That roof with a gap every `SLAT_EVERY.1`: bars of faint light.
+    Bars {
+        turn: bool,
+    },
 }
 
 /// The frame `turn` starts turning at, and the frames of one sweep from a
@@ -120,10 +169,18 @@ const TURN_FROM: u64 = 600;
 const SWEEP: u64 = 180;
 
 fn mode() -> Option<Mode> {
-    match std::env::var("AURORA_DEMO_THIN_SHADOWS").ok()?.trim() {
+    mode_named(std::env::var("AURORA_DEMO_THIN_SHADOWS").ok()?.as_str())
+}
+
+fn mode_named(value: &str) -> Option<Mode> {
+    match value.trim() {
         "1" => Some(Mode::Still),
         "turn" => Some(Mode::Turn),
         "slit" => Some(Mode::Slit),
+        "shade" => Some(Mode::Shade { turn: false }),
+        "shade,turn" => Some(Mode::Shade { turn: true }),
+        "bars" => Some(Mode::Bars { turn: false }),
+        "bars,turn" => Some(Mode::Bars { turn: true }),
         _ => None,
     }
 }
@@ -170,8 +227,8 @@ fn side_at(frame: u64) -> f32 {
 /// The capture's view at arrival.
 pub fn view() -> Option<(Vec3, Vec3)> {
     Some(match mode()? {
-        Mode::Still => view_of(0.0),
-        Mode::Turn => view_of(-1.0),
+        Mode::Still | Mode::Shade { turn: false } | Mode::Bars { turn: false } => view_of(0.0),
+        Mode::Turn | Mode::Shade { turn: true } | Mode::Bars { turn: true } => view_of(-1.0),
         Mode::Slit => slit_view(-1.0),
     })
 }
@@ -180,8 +237,8 @@ pub fn view() -> Option<(Vec3, Vec3)> {
 /// the still one.
 pub fn turning(frame: u64) -> Option<(Vec3, Vec3)> {
     match mode()? {
-        Mode::Still => None,
-        Mode::Turn => Some(view_of(side_at(frame))),
+        Mode::Still | Mode::Shade { turn: false } | Mode::Bars { turn: false } => None,
+        Mode::Turn | Mode::Shade { turn: true } | Mode::Bars { turn: true } => Some(view_of(side_at(frame))),
         Mode::Slit => Some(slit_view(side_at(frame))),
     }
 }
@@ -206,7 +263,12 @@ pub fn events() -> Vec<NetEvent> {
         "",
     )];
     let dark = [0.08, 0.08, 0.09, 1.0];
-    let parts = if mode == Mode::Slit { sheets().to_vec() } else { parts() };
+    let parts = match mode {
+        Mode::Slit => sheets().to_vec(),
+        Mode::Shade { .. } => slats(SLAT_EVERY.0),
+        Mode::Bars { .. } => slats(SLAT_EVERY.1),
+        Mode::Still | Mode::Turn => parts(),
+    };
     for (i, part) in parts.into_iter().enumerate() {
         objects.push(prim(
             FIRST_ID + 1 + i as u32,
@@ -260,6 +322,47 @@ mod tests {
             assert!((eye - top).truncate().length() < 2.0 && eye.z - top.z < SHEET_HEIGHT);
             assert!(target.z < eye.z);
         }
+    }
+
+    #[test]
+    fn the_roof_shades_the_slab_and_past_its_edges() {
+        for (every, count) in [(SLAT_EVERY.0, 260), (SLAT_EVERY.1, 26)] {
+            let slats = slats(every);
+            assert_eq!(slats.len(), count);
+            // side by side from one edge of the roof to the other, the same
+            // gap between each two
+            let first = slats[0].at.x - slats[0].size.x * 0.5;
+            let last = slats[count - 1].at.x + slats[count - 1].size.x * 0.5;
+            assert!((first + ROOF.0 * 0.5 - SLAT_GAP * 0.5).abs() < 1e-4, "{first}");
+            assert!((last - ROOF.0 * 0.5 + SLAT_GAP * 0.5).abs() < 1e-4, "{last}");
+            for pair in slats.windows(2) {
+                let gap = (pair[1].at.x - pair[1].size.x * 0.5) - (pair[0].at.x + pair[0].size.x * 0.5);
+                assert!((gap - SLAT_GAP).abs() < 1e-4, "{every}: {gap}");
+            }
+            for s in &slats {
+                assert!(!s.loop_ && s.at.z == ROOF_HEIGHT && s.size.z < SLAT_GAP && s.size.y == ROOF.1);
+            }
+        }
+        // past the slab's edges by more than the shadow is cast aside, at
+        // any turn of the sun 60 degrees up
+        let aside = ROOF_HEIGHT / 60f32.to_radians().tan();
+        assert!((ROOF.0 - SLAB.x) * 0.5 > aside && (ROOF.1 - SLAB.y) * 0.5 > aside, "{aside}");
+        // under a tenth of the sun passes, and at a softness of 1 each
+        // gap's light is spread wider than `shade`'s gaps are apart (the
+        // disc's tangent, rt_shadows.rs `SUN_DISC_TAN`)
+        assert!(SLAT_GAP / SLAT_EVERY.0 < 0.1);
+        assert!(2.0 * ROOF_HEIGHT * 0.0087 > SLAT_EVERY.0);
+    }
+
+    #[test]
+    fn a_roof_scene_turns_when_asked() {
+        assert_eq!(mode_named("shade"), Some(Mode::Shade { turn: false }));
+        assert_eq!(mode_named(" shade,turn "), Some(Mode::Shade { turn: true }));
+        assert_eq!(mode_named("bars"), Some(Mode::Bars { turn: false }));
+        assert_eq!(mode_named("bars,turn"), Some(Mode::Bars { turn: true }));
+        assert_eq!(mode_named("turn"), Some(Mode::Turn));
+        assert_eq!(mode_named("slit,turn"), None);
+        assert_eq!(mode_named("0"), None);
     }
 
     #[test]

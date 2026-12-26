@@ -582,6 +582,26 @@ impl StreamDemo {
             due.extend(self.upgrades.pop_front().map(|(_, i)| i));
         }
         spawn_decodes(jobs, textures.staging.clone(), due, 0);
+        // A whole batch completing says little about the textures that
+        // matter most on screen. Sample the resident levels and weights
+        // together until the stream settles, only on request.
+        if self.j2k.is_some() && self.next == self.n && !self.loaded_logged && log::log_enabled!(log::Level::Debug) {
+            let (mut visible, mut total, mut shown, mut ready) = (0, 0.0, 0.0, 0.0);
+            for i in 0..self.n {
+                if let Some((weight, present, full)) = textures.demo_progress(&texture(i)) {
+                    visible += 1;
+                    total += weight;
+                    if present {
+                        shown += weight;
+                    }
+                    if full {
+                        ready += weight;
+                    }
+                }
+            }
+            let ms = now.duration_since(started).as_secs_f64() * 1e3;
+            log::debug!("demo stream: {ms:.2} ms, {visible} visible, weight {total:.1}, shown {shown:.1}, ready {ready:.1}");
+        }
         if self.net.is_some() && self.shown_told < SHOWN_STEPS.len() && self.next == self.n && frame.is_multiple_of(2) {
             let shown = (0..self.n).filter(|&i| textures.decoded_level(&texture(i)).is_some()).count() as u32;
             while self.shown_told < SHOWN_STEPS.len() && shown * 10 >= self.n * SHOWN_STEPS[self.shown_told] {

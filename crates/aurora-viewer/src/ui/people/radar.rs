@@ -5,12 +5,17 @@
 //   newview/fsradarmenu.cpp, newview/fsradarmenu.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Holy Gavenkrantz (patch provided, enter-only radar
+//     reports), Cinder Roxley (FS:CR, Milkshake-style radar alerts; radar names
+//     by distance) and PanteraPolnocy (FS:PP, radar alert sounds; radar bridge
+//     option)
 //   newview/fsradarlistctrl.cpp, newview/fsradarlistctrl.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     originally LGPL 2.1 only
 //   newview/llavataractions.cpp, newview/llavataractions.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, zoom-in check)
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -1024,26 +1029,74 @@ pub fn tab(
     });
     let rows_id = ui.scope_id().with("radar_list");
     header(ui, p, data.settings, counts, rows_id);
-    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        if list.is_empty() {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(empty_text(world)).size(12.0).color(p.muted));
-        }
-        let radius = ui.visuals().window_corner_radius;
-        for row in &list {
-            // dragged onto a conversation, the resident joins it
-            let (rect, resp) = super::rows::allocate(ui, row.id, Vec2::new(ui.available_width(), 22.0));
-            widgets::reveal_search_selection(
-                ui,
-                &resp,
-                st.radar_anchor
-                    .filter(|id| st.radar_selected.contains(id))
-                    .or_else(|| st.radar_selected.last().copied())
-                    == Some(row.id),
-            );
-            resp.dnd_set_drag_payload(crate::ui::call_invite::PersonDrag(row.id));
-            if !ui.is_rect_visible(rect) {
+    let out = crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            if list.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(empty_text(world)).size(12.0).color(p.muted));
+            }
+            let radius = ui.visuals().window_corner_radius;
+            for row in &list {
+                // dragged onto a conversation, the resident joins it
+                let (rect, resp) = super::rows::allocate(ui, row.id, Vec2::new(ui.available_width(), 22.0));
+                widgets::reveal_search_selection(
+                    ui,
+                    &resp,
+                    st.radar_anchor
+                        .filter(|id| st.radar_selected.contains(id))
+                        .or_else(|| st.radar_selected.last().copied())
+                        == Some(row.id),
+                );
+                resp.dnd_set_drag_payload(crate::ui::call_invite::PersonDrag(row.id));
+                if !ui.is_rect_visible(rect) {
+                    if !anonymous {
+                        super::rows::list_menu(
+                            &resp,
+                            p,
+                            world,
+                            crate::world::names::NameScope::World,
+                            &st.radar_selected,
+                            row.id,
+                            AvatarList::Nearby,
+                        );
+                    }
+                    continue;
+                }
+                let selected = st.radar_selected.contains(&row.id);
+                if selected {
+                    ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
+                }
+                if !anonymous && !data.pics.contains_key(&row.id) {
+                    st.want_pic(row.id, ui.input(|i| i.time));
+                }
+                let pointer = resp.hover_pos();
+                // who stayed in the region we teleported from is on the way out
+                let opacity = ui.opacity();
+                if row.left_behind {
+                    ui.set_opacity(opacity * LEFT_BEHIND_OPACITY);
+                }
+                let tip = paint_row(ui, p, world, data, row, rect, pointer);
+                ui.set_opacity(opacity);
+                if resp.clicked() {
+                    // Ctrl adds to the selection or takes away from it, Shift
+                    // takes the rows from the last one clicked
+                    let mods = ui.input(|i| i.modifiers);
+                    crate::ui::contacts::click_select(&mut st.radar_selected, &mut st.radar_anchor, &order, row.id, mods);
+                }
+                if resp.secondary_clicked() && !selected {
+                    st.radar_selected = vec![row.id];
+                    st.radar_anchor = Some(row.id);
+                }
+                // double click: the camera goes to the avatar and follows it
+                // (LLAvatarActions::zoomIn)
+                if resp.double_clicked() {
+                    zoom_from_list(ui, st, row, data, actions);
+                }
+                // menu_fs_radar.xml, menu_fs_radar_multiselect.xml for several
                 if !anonymous {
                     super::rows::list_menu(
                         &resp,
@@ -1055,57 +1108,11 @@ pub fn tab(
                         AvatarList::Nearby,
                     );
                 }
-                continue;
+                if let Some(tip) = tip {
+                    resp.on_hover_text(tip);
+                }
             }
-            let selected = st.radar_selected.contains(&row.id);
-            if selected {
-                ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
-            } else if resp.hovered() {
-                ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
-            }
-            if !anonymous && !data.pics.contains_key(&row.id) {
-                st.want_pic(row.id, ui.input(|i| i.time));
-            }
-            let pointer = resp.hover_pos();
-            // who stayed in the region we teleported from is on the way out
-            let opacity = ui.opacity();
-            if row.left_behind {
-                ui.set_opacity(opacity * LEFT_BEHIND_OPACITY);
-            }
-            let tip = paint_row(ui, p, world, data, row, rect, pointer);
-            ui.set_opacity(opacity);
-            if resp.clicked() {
-                // Ctrl adds to the selection or takes away from it, Shift
-                // takes the rows from the last one clicked
-                let mods = ui.input(|i| i.modifiers);
-                crate::ui::contacts::click_select(&mut st.radar_selected, &mut st.radar_anchor, &order, row.id, mods);
-            }
-            if resp.secondary_clicked() && !selected {
-                st.radar_selected = vec![row.id];
-                st.radar_anchor = Some(row.id);
-            }
-            // double click: the camera goes to the avatar and follows it
-            // (LLAvatarActions::zoomIn)
-            if resp.double_clicked() {
-                zoom_from_list(ui, st, row, data, actions);
-            }
-            // menu_fs_radar.xml, menu_fs_radar_multiselect.xml for several
-            if !anonymous {
-                super::rows::list_menu(
-                    &resp,
-                    p,
-                    world,
-                    crate::world::names::NameScope::World,
-                    &st.radar_selected,
-                    row.id,
-                    AvatarList::Nearby,
-                );
-            }
-            if let Some(tip) = tip {
-                resp.on_hover_text(tip);
-            }
-        }
-    });
+        });
     widgets::remember_scroll_bar(ui, rows_id, &out);
 }
 

@@ -564,16 +564,24 @@ impl Thunder {
                 sent_send: 0.0,
             };
             let (gain, muffle, place) = r.heard(input, open);
-            match place {
+            let sent = match place {
                 Place::Binaural(dir) => engine.play_world_binaural(id, Channel::Ambient, clip, false, gain, dir.to_array()),
                 Place::Panned(pan) => engine.play_world(id, Channel::Ambient, clip, false, panned(gain, pan)),
+            };
+            // (a voice not playing yet takes these at once; a dropped
+            // command keeps the mark at the mixer's default, resent next
+            // frame)
+            let sent_muffle = if engine.world_occlusion(id, muffle) { muffle } else { 0.0 };
+            let send = (1.0 - open) * SEND_MAX;
+            if engine.world_reverb_send(id, send) {
+                r.sent_send = send;
             }
-            // (a voice not playing yet takes these at once)
-            engine.world_occlusion(id, muffle);
-            r.sent_send = (1.0 - open) * SEND_MAX;
-            engine.world_reverb_send(id, r.sent_send);
-            r.mark(input.binaural, gain, muffle, place);
-            self.ringing.push(r);
+            r.mark(input.binaural, gain, sent_muffle, place);
+            // a play the full command queue dropped never started: nothing
+            // to track (and nothing sounding) for this strike
+            if sent {
+                self.ringing.push(r);
+            }
         }
         // the thunder still rolling: from the same side of the sky as the
         // listener turns, muffled or not as they walk in or out, rendered as
@@ -584,30 +592,36 @@ impl Thunder {
                 Place::Binaural(dir) => !r.binaural || dir.angle_between(r.dir) > TURN_STEP,
                 Place::Panned(pan) => r.binaural || (pan - r.dir.x).abs() > TURN_STEP,
             } || (gain - r.level).abs() > r.level.max(1e-3) * 0.05;
+            let mut sent = true;
             if moved {
-                match place {
+                sent = match place {
                     Place::Binaural(dir) => engine.world_binaural(r.id, gain, dir.to_array()),
                     Place::Panned(pan) => engine.world_gain(r.id, panned(gain, pan)),
-                }
+                };
             }
             // the reverb follows the room even where the muffle stays put
             // (a far roll's own muffle above the indoor one)
             let send = (1.0 - open) * SEND_MAX;
             let off = (send - r.sent_send).abs();
-            if off > SEND_STEP * SEND_MAX || (settled && off > 1e-4) {
-                engine.world_reverb_send(r.id, send);
+            if (off > SEND_STEP * SEND_MAX || (settled && off > 1e-4)) && engine.world_reverb_send(r.id, send) {
                 r.sent_send = send;
             }
+            // the muffle mark follows its own command, not the gain's: a
+            // landed muffle with a dropped gain must not be forgotten, or
+            // the roll stays muffled at the old mark's value for good
             let muffle_off = (muffle - r.sent_muffle).abs();
             let remuffle = muffle_off > MUFFLE_STEP || (settled && muffle_off > 1e-4);
-            if remuffle {
-                engine.world_occlusion(r.id, muffle);
-            }
-            let sent_muffle = if remuffle { muffle } else { r.sent_muffle };
-            if moved {
-                r.mark(input.binaural, gain, sent_muffle, place);
+            let accepted_muffle = if remuffle && engine.world_occlusion(r.id, muffle) {
+                muffle
             } else {
-                r.sent_muffle = sent_muffle;
+                r.sent_muffle
+            };
+            if moved && sent {
+                r.mark(input.binaural, gain, accepted_muffle, place);
+            } else {
+                // gain mark stands when its command was dropped (resent
+                // next frame); the muffle mark already follows above
+                r.sent_muffle = accepted_muffle;
             }
         }
     }

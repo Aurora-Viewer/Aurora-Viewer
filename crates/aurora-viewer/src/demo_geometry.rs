@@ -2,11 +2,12 @@
 //! a crowded region arrives, meshes keep entering the geometry arena until
 //! it holds `mb` megabytes of them (vertices and indices), at 25 MB a
 //! second unless told otherwise (KB: about 22 MB a second for 35
-//! s). The arena outgrows its buffers several times on the way: read the
-//! `vertex arena grown to` lines of the log and, with AURORA_PROFILE=1,
-//! `frame_max`, `r_acquire` and `r_resources` in `max:` around them. The
-//! meshes are not drawn: only the arena's growth is measured, in the frames
-//! of the ordinary demo.
+//! s). Where the arena grows by copies (AURORA_GEOMETRY_IN_PLACE=0), it
+//! outgrows its buffers several times on the way: read the `vertex arena
+//! grown to` lines of the log and, with AURORA_PROFILE=1, `frame_max`,
+//! `r_acquire` and `r_resources` in `max:` around them. The meshes are not
+//! drawn: only the arena's growth is measured, in the frames of the
+//! ordinary demo.
 
 use aurora_render::{MeshAlloc, Renderer, Vertex};
 use std::time::{Duration, Instant};

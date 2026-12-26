@@ -61,6 +61,8 @@
 //!   it sits, not behind where it faced before
 //! - `sit-ml` / `sit-ml-reclined`: the same seat, upright or tilted, delayed
 //!   400 frames past the loading fade; first person with mouse look on both axes.
+//! - `sit-ml-periscope`: `sit-ml` with a seat animation that raises only the
+//!   left system eye 1.5 m (a vehicle's periscope): the camera goes up with it
 //! - `right-click,x,y` / `right-jitter,x,y`: right click with small motion / repeated
 //!   back-and-forth motion: the camera stays still and the menu opens on release
 //! - `right-drag,x,y` / `right-slow,x,y`: held right button with fast / slow motion:
@@ -377,6 +379,17 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             604 | 608 | 612 | 620 | 640 | 704 | 708 | 712 | 720 | 740 => out.push(Step::Log),
             _ => {}
         },
+        // mouselook with the eyes on the floor at our feet, for what the
+        // light makes of our own body there, which the view does not draw;
+        // a walk from 1500 to 1560 leaves the place it stood on
+        "ml-floor" => match frame {
+            600 => out.extend([Step::ToggleMouselook, Step::Log]),
+            620..=659 => out.push(Step::Drag(0.0, 8.0)),
+            660 | 1499 | 1561 => out.push(Step::Log),
+            1500 => out.push(Step::Walk(true)),
+            1560 => out.push(Step::Walk(false)),
+            _ => {}
+        },
         "ml-alt" => {
             let alt = |alt| Step::Mods {
                 ctrl: false,
@@ -440,9 +453,12 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
         },
         mode @ ("sit"
         | "sit-side"
+        | "sit-stay"
         | "scripted-sit"
+        | "scripted-sit-stay"
         | "sit-ml"
         | "sit-ml-reclined"
+        | "sit-ml-periscope"
         | "sit-ml-body-on"
         | "sit-ml-body-off"
         | "sit-ml-reclined-body-on"
@@ -450,7 +466,7 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             if (250..=700).contains(&frame) {
                 out.push(Step::SitEvents);
             }
-            if mode == "scripted-sit" && matches!(frame, 320 | 500) {
+            if (mode == "scripted-sit" && matches!(frame, 320 | 500)) || (mode == "scripted-sit-stay" && frame == 320) {
                 out.push(Step::FollowEvents);
             }
             if mode.starts_with("sit-ml") {
@@ -490,12 +506,23 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
 }
 
 pub fn sit_events(spec: &str, frame: u64) -> Vec<aurora_net::NetEvent> {
+    // seated for good, the seat still: a parked vehicle or a pose stand
+    if spec.ends_with("sit-stay") && frame > 300 {
+        return Vec::new();
+    }
     let frame = if spec.starts_with("sit-ml") {
         frame.saturating_sub(400)
     } else {
         frame
     };
     let mut events = crate::demo::sit_events(frame);
+    if spec == "sit-ml-periscope" {
+        for event in &mut events {
+            if let aurora_net::NetEvent::AvatarAnimations { anims, .. } = event {
+                anims.push((crate::demo::PERISCOPE_ANIM, 1));
+            }
+        }
+    }
     if spec.starts_with("sit-ml-reclined") {
         for event in &mut events {
             if let aurora_net::NetEvent::ObjectUpdates { objects, .. } = event {
@@ -681,6 +708,15 @@ mod tests {
         assert!(steps("drift,400,300,20,8,700", 700).contains(&Step::Drag(8.0, 0.0)));
         assert!(steps("drift,400,300,20,8,700", 701).contains(&Step::Release));
         assert!(steps("drift,400,300,20,8,700", 702).is_empty());
+    }
+
+    #[test]
+    fn ml_floor_scenario_looks_down_then_walks_off() {
+        assert!(steps("ml-floor", 600).contains(&Step::ToggleMouselook));
+        assert_eq!(steps("ml-floor", 640), vec![Step::Drag(0.0, 8.0)]);
+        assert!(steps("ml-floor", 700).is_empty());
+        assert_eq!(steps("ml-floor", 1500), vec![Step::Walk(true)]);
+        assert_eq!(steps("ml-floor", 1560), vec![Step::Walk(false)]);
     }
 
     #[test]

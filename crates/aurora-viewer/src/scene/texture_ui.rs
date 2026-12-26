@@ -19,7 +19,8 @@ type Reply = (Uuid, Request, Option<Pixels>);
 pub(super) struct Images {
     tx: crossbeam_channel::Sender<Reply>,
     rx: crossbeam_channel::Receiver<Reply>,
-    pending: HashMap<Uuid, Request>,
+    // Keep a cancelled request's channel slot until its reply is drained.
+    pending: HashMap<Uuid, Option<Request>>,
     attempted: HashMap<Uuid, (Request, Instant)>,
 }
 
@@ -36,10 +37,18 @@ impl Default for Images {
 }
 
 impl Images {
+    pub fn invalidate(&mut self, id: &Uuid) {
+        self.attempted.remove(id);
+        if let Some(request) = self.pending.get_mut(id) {
+            *request = None;
+        }
+    }
+
     pub fn request(&mut self, id: Uuid, source: PreviewSource, side: u32, jobs: &Jobs) {
         let revision = (if side > 256 { source.revision() } else { source.image_revision() }, side);
         let now = Instant::now();
-        if self.pending.len() >= 8
+        if (source.cache_pending && source.bytes.is_empty())
+            || self.pending.len() >= 8
             || self.pending.contains_key(&id)
             || self
                 .attempted
@@ -54,7 +63,7 @@ impl Images {
             self.attempted
                 .retain(|_, (_, when)| now.duration_since(*when) < Duration::from_secs(1));
         }
-        self.pending.insert(id, revision);
+        self.pending.insert(id, Some(revision));
         self.attempted.insert(id, (revision, now));
         let tx = self.tx.clone();
         jobs.execute(move || {
@@ -73,7 +82,7 @@ impl Images {
 
     pub fn poll(&mut self, ready: &mut HashMap<Uuid, Pixels>, wanted: &HashSet<Uuid>) {
         while let Ok((id, revision, pixels)) = self.rx.try_recv() {
-            if self.pending.remove(&id) == Some(revision)
+            if self.pending.remove(&id).flatten() == Some(revision)
                 && wanted.contains(&id)
                 && let Some(pixels) = pixels
             {
@@ -101,6 +110,7 @@ mod tests {
             blocks: std::env::temp_dir().join("unused-hover-cache.bc7"),
             decoded: Some(0),
             size: Some((64, 64)),
+            cache_pending: false,
             procedural: false,
         };
         let mut images = Images::default();
@@ -118,6 +128,17 @@ mod tests {
         images.request(Uuid::from_u128(1001), source(), 256, &jobs);
         images.poll(&mut ready, &HashSet::from([Uuid::from_u128(1001)]));
         assert_eq!(ready.len(), 1, "new active image can load after obsolete jobs drain");
+
+        let id = Uuid::from_u128(1002);
+        let wanted = HashSet::from([id]);
+        images.request(id, source(), 256, &jobs);
+        images.invalidate(&id);
+        images.request(id, source(), 256, &jobs);
+        images.poll(&mut ready, &wanted);
+        assert!(!ready.contains_key(&id), "discard the result from before refresh");
+        images.request(id, source(), 256, &jobs);
+        images.poll(&mut ready, &wanted);
+        assert!(ready.contains_key(&id), "retry the same size without the previous backoff");
     }
 
     #[test]
@@ -137,6 +158,7 @@ mod tests {
             blocks: dir.join("portrait.bc7"),
             decoded: Some(0),
             size: Some((1024, 512)),
+            cache_pending: false,
             procedural: false,
         };
         let wanted = HashSet::from([id]);
@@ -172,6 +194,7 @@ mod tests {
                 blocks: cache.join("missing.bc7"),
                 decoded: resident.then_some(0),
                 size: resident.then_some((64, 64)),
+                cache_pending: false,
                 procedural: false,
             };
             let mut images = Images::default();

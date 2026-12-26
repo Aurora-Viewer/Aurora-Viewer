@@ -366,7 +366,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, heading: &Heading, tallest: f32, content
     // text. The room offered is the screen's, which the area then follows.
     let room = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), tallest));
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("viewer_update_body")
             .max_height(tallest)
             .auto_shrink([false, true])
@@ -472,7 +472,7 @@ fn notes_card(ui: &mut egui::Ui, p: &Palette, width: f32, notes: &str) {
     let blocks = notes::parse(notes);
     card(ui, p).show(ui, |ui| {
         ui.set_width(width - 28.0);
-        egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if blocks.is_empty() {
                 ui.label(RichText::new(aurora_i18n::tr!("update-no-notes")).size(NOTES_SIZE).color(p.muted));

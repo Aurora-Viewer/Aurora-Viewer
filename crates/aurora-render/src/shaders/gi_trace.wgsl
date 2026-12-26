@@ -48,6 +48,8 @@ struct TraceU {
 @group(0) @binding(2) var posed_tlas: acceleration_structure;
 @group(0) @binding(3) var<storage, read> lights: array<Light>;
 @group(0) @binding(4) var<storage, read_write> gi_rays: array<vec4<f32>>;
+// the weather's memory, for the snow lying where a ray lands (rt_snow.wgsl)
+@group(0) @binding(5) var snow_memory: texture_2d<f32>;
 
 // (pass 2 of the counts of AURORA_RT_GI_DIAG=count, rt_gi_counts.rs; gi.rs
 // `PLAIN_HOOKS` count nothing)
@@ -122,8 +124,10 @@ fn gi_trace_ray(id: vec3<u32>) {
     }
     let hit = origin + dir * t;
     let lamps = Lamps(u32(trace.lamps.x), trace.lamps.y > 0.5, random2(vec2<u32>(id.x, 7u), trace.frame.x).x);
-    let base = min(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, vec3<f32>(GI_ALBEDO_MAX));
-    let light = gi_hit_radiance(trace.lit, s, hit, dir * t, base, GI_ENERGY, 0.01 + 0.002 * t, reach, posed, lamps);
+    // (the snow lying there: rt_snow.wgsl)
+    let snow = snow_on_hit(trace.lit, hit, s.normal);
+    let base = min(mix(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_hit_albedo(trace.lit), snow), vec3<f32>(GI_ALBEDO_MAX));
+    let light = gi_hit_radiance(trace.lit, s, hit, dir * t, base, snow, GI_ENERGY, 0.01 + 0.002 * t, reach, posed, lamps);
     let bounded = min(light, vec3<f32>(1.0e4));
     let capped = bounded * min(1.0, GI_RAY_MAX / max(dot(bounded, LUMA), 1e-6));
     gi_rays[id.x] = vec4<f32>(capped, t);

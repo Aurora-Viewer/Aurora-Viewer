@@ -74,11 +74,13 @@ pub(super) fn commit_day(world: &mut World, length_h: f32, offset_h: f32) {
     if offset <= 0 {
         offset += 24 * 3600;
     }
-    world.land.environment(|local_id| LandCommand::EnvironmentUpdate {
-        local_id,
-        day_length: length,
-        day_offset: offset,
-    });
+    world
+        .land
+        .environment(world.main_region, |local_id| LandCommand::EnvironmentUpdate {
+            local_id,
+            day_length: length,
+            day_offset: offset,
+        });
 }
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World) {

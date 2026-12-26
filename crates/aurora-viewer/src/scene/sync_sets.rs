@@ -302,7 +302,7 @@ impl XfCache {
 /// Whether an object moves by itself and so must be placed again every
 /// frame, with everything that follows it.
 pub fn moves_by_itself(o: &Object, agent: Uuid, rigged: bool) -> bool {
-    o.has_motion() || o.is_avatar() || o.full_id == agent || rigged || o.is_flexible()
+    o.has_motion() || o.is_avatar() || o.full_id == agent || rigged || o.is_flexible() || o.render.rides_water
 }
 
 /// Ancestors of an object known to the store (0 for a root), at most
@@ -554,6 +554,8 @@ pub struct SyncSets {
     /// Objects moving by themselves (validated each frame, removed lazily).
     pub own_moving: IndexSet,
     pub dirty: IndexSet,
+    /// A change in projected size or focus can change the LOD of a worn mesh.
+    pub outfit_checks: Vec<usize>,
     pub pending: IndexSet,
     /// Pending objects waiting for a geometry being built or downloaded,
     /// out of the pending round (never in `pending` at the same time).
@@ -602,6 +604,7 @@ impl SyncSets {
     pub fn forget(&mut self, idx: usize) {
         self.own_moving.remove(idx);
         self.dirty.remove(idx);
+        self.outfit_checks.retain(|&i| i != idx);
         self.pending.remove(idx);
         self.parked.remove(idx);
         if let Some(t) = self.parked_on.get_mut(idx) {
@@ -624,7 +627,7 @@ impl SyncSets {
         }
     }
 
-    /// The geometry of `token` is ready or gone: the objects parked for it
+    /// The geometry of `token` is ready, failed or gone: the objects parked for it
     /// go back to the pending round.
     pub fn geometry_changed(&mut self, token: u64) {
         let Some(list) = self.parked_by.remove(&token) else {
@@ -655,8 +658,7 @@ impl SyncSets {
         }
     }
 
-    #[cfg(test)]
-    fn parked_len(&self) -> usize {
+    pub(super) fn parked_len(&self) -> usize {
         self.parked.len()
     }
 
@@ -808,6 +810,9 @@ impl SyncSets {
         self.pending_next = i;
         list.sources.pending = list.items.len() - before_pending;
         let before_lod = list.items.len();
+        while let Some(idx) = self.outfit_checks.pop() {
+            self.push_check(objects, agent, idx, &mut list, state);
+        }
         match checks {
             LodChecks::Slice => {
                 // (frame + idx) is a multiple of LOD_PERIOD
@@ -1585,6 +1590,26 @@ mod tests {
             f.frame(&state);
         }
         assert_eq!(f.sets.pending.len(), 0);
+    }
+
+    #[test]
+    fn a_failed_fallback_wakes_only_its_waiters() {
+        use crate::scene::{AvatarLibrary, GeomKey, GeomState, Scene, sync_plan};
+        let mut scene = Scene::new(Default::default(), std::sync::Arc::new(AvatarLibrary::load()));
+        let key = GeomKey::Mesh {
+            id: uuid::Uuid::nil(),
+            lod: 2,
+            alt: 0,
+        };
+        let token = sync_plan::wait_token(&key);
+        scene.geom_insert(key, GeomState::Pending);
+        scene.sets.park(1, token);
+        scene.sets.park(2, token.wrapping_add(1));
+        let build = scene.meshes.test_build(uuid::Uuid::nil(), 2, 0);
+        scene.geometry_failed(key, build);
+        assert!(scene.sets.pending.contains(1));
+        assert!(!scene.sets.pending.contains(2));
+        assert_eq!(scene.sets.parked_len(), 1);
     }
 
     #[test]

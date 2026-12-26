@@ -257,7 +257,7 @@ impl super::Scene {
                 }
             }
             let meshes = self.mesh_skins(world, &members);
-            let controller = self.motions.get(&root.full_id);
+            let controller = self.motions.get(&root.full_id).map(Box::as_ref);
             let animations = self.anim_lines(controller, now);
             signalled.sort_unstable();
             signalled.dedup();
@@ -287,7 +287,7 @@ impl super::Scene {
         let animations = if worn_rigged.is_empty() {
             Vec::new()
         } else {
-            self.anim_lines(self.motions.get(&avatar), now)
+            self.anim_lines(self.motions.get(&avatar).map(Box::as_ref), now)
         };
         Report {
             wearer: world.social.name_of(&avatar),

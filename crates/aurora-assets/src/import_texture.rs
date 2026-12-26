@@ -175,8 +175,24 @@ fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
         discard: 0,
     };
     expand_luminance(&mut image)?;
+    trim(&mut image);
     validate(&image)?;
     Ok(image)
+}
+
+/// Gives back what a 16-bit source's buffer has over its 8-bit pixels: an
+/// import keeps them for as long as its row. Into a buffer of their own, since
+/// mimalloc leaves a block shrunk to its half as large as it was
+/// (`_mi_heap_realloc_zero`). With no memory for that one, the image keeps
+/// the buffer it has.
+fn trim(image: &mut DecodedImage) {
+    if image.data.capacity() > image.data.len() {
+        let mut data = Vec::new();
+        if data.try_reserve_exact(image.data.len()).is_ok() {
+            data.extend_from_slice(&image.data);
+            image.data = data;
+        }
+    }
 }
 
 /// LLPngWrapper::normalizeImage expands gray to RGB before upload validation.
@@ -528,6 +544,10 @@ mod tests {
                 3 => image::DynamicImage::ImageRgb16(image::ImageBuffer::from_raw(4, 4, data).expect("RGB pixels")),
                 _ => image::DynamicImage::ImageRgba16(image::ImageBuffer::from_raw(4, 4, data).expect("RGBA pixels")),
             };
+            let mut file = Cursor::new(Vec::new());
+            source.write_to(&mut file, image::ImageFormat::Png).expect("PNG");
+            let kept = decode(file.get_ref()).expect("pixels").data;
+            assert_eq!(kept.capacity(), kept.len(), "nothing kept of the 16-bit buffer");
             assert_png_upload(source, if components % 2 == 0 { 4 } else { 3 }, expected);
         }
     }

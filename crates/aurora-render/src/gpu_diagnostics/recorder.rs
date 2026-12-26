@@ -1,0 +1,264 @@
+//! The first loss's fault report and pass markers, read on a thread of
+//! their own.
+use super::model::{MarkerStatus, PASSES, Report, pass_at_loss};
+use super::vulkan;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Where a report goes: its public part and the private text
+/// (crash/mod.rs writes them into the session's folder). Called when a
+/// device opens and from the reader thread, never from wgpu's loss
+/// callback.
+type Sink = dyn Fn(&Report, &[u8]) + Send + Sync;
+static SINK: OnceLock<Box<Sink>> = OnceLock::new();
+
+/// The report of the first loss of the process: a recovery's later losses
+/// do not replace it.
+static FIRST_LOSS: OnceLock<Mutex<Report>> = OnceLock::new();
+
+/// Set once, by the crash reporter, before any device opens.
+pub fn set_sink(sink: impl Fn(&Report, &[u8]) + Send + Sync + 'static) {
+    let _ = SINK.set(Box::new(sink));
+}
+
+/// The first loss's report as it stands (pending while it is read).
+pub fn first_loss() -> Option<Report> {
+    FIRST_LOSS.get()?.try_lock().ok().map(|report| report.clone())
+}
+
+/// One per device: what it was opened with, and the means to read its
+/// fault report and pass markers after a loss.
+pub(crate) struct Recorder {
+    at_start: Report,
+    native: Option<vulkan::Native>,
+    markers: Option<vulkan::Markers>,
+    /// The newest frame number given to the markers (none can be higher);
+    /// counted here, one renderer writing them.
+    sent: AtomicU32,
+}
+
+// `DeviceLost` holds the recorder and crosses `catch_unwind` (its guarded
+// drops and uploads): a panic there leaves nothing of the recorder half
+// changed, its report being set once and read behind a mutex.
+impl std::panic::RefUnwindSafe for Recorder {}
+impl std::panic::UnwindSafe for Recorder {}
+
+impl std::fmt::Debug for Recorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuFaultRecorder")
+            .field("at_start", &self.at_start)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Recorder {
+    /// For `device`, opened with `plan`. The device's own extension list
+    /// says whether it really has the fault report, whichever way it
+    /// opened.
+    pub(crate) fn new(device: &wgpu::Device, plan: &vulkan::Plan) -> Arc<Self> {
+        let native = vulkan::Native::new(device);
+        let markers = plan.markers_asked.then(|| vulkan::Markers::new(device)).flatten();
+        let mut at_start = Report::at_start(plan.offered, vulkan::opened_with(device));
+        if native.is_none() {
+            // opened with it, its fence not made: said so, not "not asked for"
+            at_start = at_start.unreadable();
+        }
+        at_start.markers = match (plan.markers_asked, plan.markers_offered, markers.is_some()) {
+            (false, ..) => MarkerStatus::Off,
+            (true, false, _) => MarkerStatus::NotOffered,
+            (true, true, false) => MarkerStatus::NotOnDevice,
+            (true, true, true) => MarkerStatus::Running,
+        };
+        log::info!("Driver fault report: {}", at_start.text());
+        if let Some(markers) = at_start.pass_text() {
+            log::info!("GPU pass markers: {markers}");
+        }
+        if first_loss().is_none()
+            && let Some(sink) = SINK.get()
+        {
+            sink(&at_start, &[]);
+        }
+        // the thread is made now, not in the loss callback
+        let _ = reader();
+        Arc::new(Self {
+            at_start,
+            native,
+            markers,
+            sent: AtomicU32::new(0),
+        })
+    }
+
+    /// Vulkan itself has lost the device, asked through whichever fence
+    /// the recorder holds (both are this device's). Once a loss: the pass
+    /// row and the driver's report go by the same word, and the driver's
+    /// report waits for no second probe.
+    fn vulkan_lost(&self) -> bool {
+        match (&self.native, &self.markers) {
+            (Some(native), _) => native.vulkan_lost(),
+            (None, Some(markers)) => markers.device_lost(),
+            (None, None) => false,
+        }
+    }
+
+    /// The device writes the pass markers.
+    pub(crate) fn has_markers(&self) -> bool {
+        self.markers.is_some()
+    }
+
+    /// The markers of the next frame, `None` when they are off. Called by
+    /// one renderer, once a frame.
+    pub(crate) fn frame(self: &Arc<Self>) -> Option<FrameMarkers> {
+        self.markers.as_ref()?;
+        // 1 and up: 0 is the word of a pass no frame has finished (after
+        // 2^32 frames, over two years at 60 fps, it starts again at 1)
+        let previous = self.sent.load(Ordering::Relaxed);
+        let number = previous.checked_add(1).unwrap_or(1);
+        self.sent.store(number, Ordering::Relaxed);
+        Some(FrameMarkers {
+            recorder: self.clone(),
+            number,
+            done: RefCell::new(Vec::new()),
+        })
+    }
+
+    /// The device is lost; `confirmed` unless the loss is simulated. The
+    /// first loss of the process alone is read. Called from wgpu's loss
+    /// callback too: it takes no lock that waits, calls neither Vulkan nor
+    /// wgpu, and writes no file.
+    pub(crate) fn lost(self: &Arc<Self>, confirmed: bool) {
+        let report = self.at_start.at_loss(confirmed);
+        if FIRST_LOSS.set(Mutex::new(report.clone())).is_err() {
+            return;
+        }
+        if let Some(reader) = reader() {
+            let _ = reader.try_send(Job {
+                recorder: self.clone(),
+                confirmed,
+                report,
+            });
+        }
+    }
+}
+
+/// A frame's markers: each splits the frame's encoder where it is written
+/// (wgpu refuses its own commands and raw ones in one encoder), the parts
+/// kept in order until the encoder is handed on (`take`).
+pub(crate) struct FrameMarkers {
+    recorder: Arc<Recorder>,
+    number: u32,
+    /// The parts recorded since the last `take`, in order.
+    done: RefCell<Vec<wgpu::CommandEncoder>>,
+}
+
+impl FrameMarkers {
+    /// `pass` (an index of model.rs `PASSES`) ends here: the commands
+    /// recorded in `encoder` so far, then the marker; `encoder` is a new
+    /// one after them.
+    pub(crate) fn mark(&self, encoder: &mut wgpu::CommandEncoder, pass: usize) {
+        let Some(markers) = &self.recorder.markers else {
+            return;
+        };
+        let mut marker = markers.encoder(vulkan::MARKER_LABEL);
+        markers.record(&mut marker, pass, self.number);
+        // named for the pass it follows, so the layer's messages and a
+        // capture name the frame's work, not the marker
+        let after = PASSES.get(pass).map_or("?", |(token, _)| token);
+        let before = std::mem::replace(encoder, markers.encoder(&format!("frame after {after}")));
+        self.done.borrow_mut().extend([before, marker]);
+    }
+
+    /// The parts before `tail` and `tail`, in order, to finish and submit
+    /// in its place.
+    pub(crate) fn take(&self, tail: wgpu::CommandEncoder) -> Vec<wgpu::CommandEncoder> {
+        let mut parts = self.done.take();
+        parts.push(tail);
+        parts
+    }
+
+    /// The frame is submitted: the recorder, and with it the markers'
+    /// buffer, is kept until the GPU is through it (a quit or a renderer
+    /// made again can drop every other holder sooner).
+    pub(crate) fn submitted(self, queue: &wgpu::Queue) {
+        let recorder = self.recorder;
+        queue.on_submitted_work_done(move || drop(recorder));
+    }
+}
+
+struct Job {
+    recorder: Arc<Recorder>,
+    confirmed: bool,
+    report: Report,
+}
+
+/// The thread that reads the report, made with the first device. It is
+/// never joined: a driver stuck in the read leaves the report pending, and
+/// keeps only that device alive.
+fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
+    static READER: OnceLock<Option<std::sync::mpsc::SyncSender<Job>>> = OnceLock::new();
+    READER
+        .get_or_init(|| {
+            let (send, receive) = std::sync::mpsc::sync_channel::<Job>(1);
+            std::thread::Builder::new()
+                .name("gpu-fault-report".into())
+                .spawn(move || {
+                    while let Ok(job) = receive.recv() {
+                        read(job);
+                    }
+                })
+                .map_err(|e| log::warn!("Driver fault report: no thread to read it ({e})"))
+                .ok()
+                .map(|_| send)
+        })
+        .as_ref()
+}
+
+fn read(job: Job) {
+    let mut report = job.report;
+    // wgpu calls a device lost for errors of its own too, the GPU still
+    // running then: Vulkan's word settles it, asked once for both rows
+    let lost = job.confirmed && job.recorder.vulkan_lost();
+    // the markers first, and saved before the driver's report is asked
+    // for: a driver stuck in that call leaves only its own row pending
+    if job.confirmed
+        && let Some(markers) = &job.recorder.markers
+    {
+        if lost {
+            (report.markers, report.pass) = pass_at_loss(&markers.words(), job.recorder.sent.load(Ordering::Relaxed));
+        } else {
+            report.markers = MarkerStatus::Unconfirmed;
+        }
+        if let Some(pass) = report.pass_text() {
+            log::info!("GPU pass at the first loss: {pass}");
+        }
+        if job.recorder.native.is_some() {
+            publish(&report, &[]);
+        }
+    }
+    let mut private = Vec::new();
+    if job.confirmed
+        && let Some(native) = &job.recorder.native
+    {
+        native.collect(lost, &mut report, &mut private);
+    }
+    log::info!("Driver fault report after the loss: {}", report.text());
+    publish(&report, &private);
+    // the lost device's last holder may be this job, once the renderer
+    // is gone: dropped as a lost backend is (device_lost.rs, #3915)
+    let recorder = job.recorder;
+    let read = job.confirmed && (recorder.native.is_some() || recorder.markers.is_some());
+    crate::device_lost::drop_guarded(read, move || drop(recorder));
+}
+
+/// Keeps `report` as the first loss's and hands it, with the driver's
+/// addresses and texts (`private`), to the crash report.
+fn publish(report: &Report, private: &[u8]) {
+    if let Some(first) = FIRST_LOSS.get()
+        && let Ok(mut first) = first.lock()
+    {
+        *first = report.clone();
+    }
+    if let Some(sink) = SINK.get() {
+        sink(report, private);
+    }
+}

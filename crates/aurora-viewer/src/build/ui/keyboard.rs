@@ -7,6 +7,7 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, build check)
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -186,7 +187,7 @@ impl Shortcut {
             // Esc first turns "Place on surface" off
             Self::Close if tool.place.active => tool.toggle_place(world),
             Self::Close => tool.close(world, settings),
-            Self::Delete => tool.delete(world),
+            Self::Delete => tool.ui.object_delete = tool.request_delete(world),
             Self::Duplicate => tool.duplicate(world, settings, Vec3::new(0.5, 0.5, 0.0), true),
             Self::Link => {
                 if tool.can_link(world) {

@@ -3,6 +3,8 @@
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
+//     with changes by Liny Odell (FS:LO, Firestorm port), Cinder Roxley
+//     (FS:CR, rezplat size limit) and Mister Acacia (patch, replat box)
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -22,9 +24,11 @@
 //   newview/llviewerparcelmedia.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, teleport offset to avatars)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, @tplocal distance)
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1

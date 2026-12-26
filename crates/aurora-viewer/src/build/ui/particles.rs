@@ -135,7 +135,7 @@ impl ParticleEditor {
         common::typography(ui);
         let mut action = None;
         let busy = self.busy;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .auto_shrink([false, true])
             .max_height((ui.available_height() - 64.0).max(80.0))
             .show(ui, |ui| {

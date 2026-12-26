@@ -390,7 +390,7 @@ impl Rigid {
 impl Snapshot {
     pub fn model(&self, avatars: &AvatarLibrary, values: &[u8], params: &BTreeMap<i32, f32>, group: usize, elevation: f32) -> Arc<Model> {
         let weights = avatars.shape_params.weights_with(values, params);
-        let mut shape = avatars.shape_params.shape_weights(weights.clone(), &avatars.rig);
+        let mut shape = avatars.shape_params.shape_weights(&weights, &avatars.rig);
         let rig = &avatars.rig;
         let mut overrides = crate::scene::joint_overrides::JointOverrides::new(rig);
         for mesh in &self.meshes {
@@ -450,6 +450,7 @@ impl Snapshot {
             let texture = self.body.get(&part.bake_te).and_then(|id| self.textures.get(id)).cloned();
             parts.push(Part {
                 diagnostic: false,
+                guide: None,
                 vertices: vertices.into(),
                 indices: part.indices.iter().map(|i| u32::from(*i)).collect::<Vec<_>>().into(),
                 textures: [texture, None, None, None],
@@ -523,6 +524,7 @@ impl Snapshot {
                         .is_some_and(|image| image.rgba.iter().skip(3).step_by(4).any(|alpha| *alpha != 0 && *alpha != 255));
                 parts.push(Part {
                     diagnostic: false,
+                    guide: None,
                     vertices,
                     indices,
                     textures,
@@ -994,6 +996,7 @@ mod tests {
                     blocks: Default::default(),
                     decoded: None,
                     size: None,
+                    cache_pending: false,
                     procedural: false,
                 },
             )]),

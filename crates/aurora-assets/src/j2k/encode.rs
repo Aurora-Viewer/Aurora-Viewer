@@ -26,7 +26,7 @@
 //! (`EncodeParams::second_life`) is that schedule. Before it, Aurora encoded
 //! with OpenJPEG as `LLImageJ2COJ::encodeImpl` does (layers by compression
 //! ratio, the same 8:1 at the end); the preset puts the bytes where they
-//! show most, so a download cut early is sharper (TASKS.md, task
+//! show most, so a download cut early is sharper (the AV plan, task
 //! `pnj2k-trial`, has the measures). The levels follow `LLImageJ2COJ`: five,
 //! fewer where a side is under 32 pixels. An alpha that is opaque everywhere
 //! is kept, as before: the preset would drop it, and the callers (bakes,

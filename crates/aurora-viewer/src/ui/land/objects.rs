@@ -233,7 +233,7 @@ fn owners_list(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World
     egui::Frame::new().fill(p.field).show(ui, |ui| {
         ui.set_width(width);
         ui.set_min_height(list_h);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("land_owners")
             .max_height(list_h)
             .auto_shrink([false, false])

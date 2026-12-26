@@ -117,6 +117,20 @@ impl UiImageCache {
         }
     }
 
+    /// `image` came from the streamer and can be read again (not a local
+    /// import nor one of the demo's own).
+    pub fn holds(&self, image: &Uuid) -> bool {
+        self.held.contains_key(image)
+    }
+
+    /// `image` was asked for or drawn lately: what eviction would keep for
+    /// its use alone (the refinement of a coarse copy goes on for it).
+    pub fn in_use(&self, image: &Uuid, now: Instant) -> bool {
+        self.held
+            .get(image)
+            .is_some_and(|held| now.saturating_duration_since(held.used) < IDLE)
+    }
+
     /// A frame's shapes, every `LOOK_EVERY` frames: what they draw is used.
     pub fn look(&mut self, frame: u64, shapes: &[ClippedShape], now: Instant) -> bool {
         if !frame.is_multiple_of(LOOK_EVERY) {

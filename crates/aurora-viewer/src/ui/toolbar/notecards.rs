@@ -849,7 +849,7 @@ mod tests {
         command
     }
 
-    /// One frame of the editor's notecard buttons and of its "Saved interfaces" list.
+    /// One frame of the editor's notecard buttons and of its "Interface layouts" list.
     fn list_frame(ctx: &egui::Context, state: &mut State, locked: bool, active: Option<&Source>, events: Vec<egui::Event>) {
         let p = crate::theme::Theme::default().palette();
         ctx.run_ui(

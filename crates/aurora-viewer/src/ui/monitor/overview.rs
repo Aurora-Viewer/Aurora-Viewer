@@ -37,7 +37,7 @@ struct Tile {
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
     super::heading(ui, p, tr!("monitor-tab-overview"), tr!("monitor-overview-sub"), |_| {});
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-overview")
         .auto_shrink([false, false])
         .show(ui, |ui| body(ui, p, m, s));
@@ -69,11 +69,35 @@ fn body(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
     });
 }
 
+/// The texture budget's step as the monitor names it: "given back" while
+/// the window stepped back holds it on purpose (gaming mode, minimised,
+/// behind), the reduction otherwise.
+pub(super) fn texture_step_label(t: &super::snapshot::TextureInfo) -> String {
+    if t.stepped_back.is_some() {
+        tr!("monitor-textures-given-back").to_owned()
+    } else if t.pressure > 0 {
+        tr!("monitor-reduction", step = i64::from(t.pressure), steps = i64::from(t.max_pressure))
+    } else {
+        tr!("monitor-no-reduction").to_owned()
+    }
+}
+
+/// A line above the tiles: a warning, or (`warn` false) what the viewer
+/// does on purpose, in the accent's colours.
+struct Alert {
+    text: String,
+    action: &'static str,
+    tab: Tab,
+    warn: bool,
+}
+
 fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
+    use crate::scene::texture_budget::SteppedBack;
     let t = &s.texture;
-    let mut list: Vec<(String, &'static str, Tab)> = Vec::new();
+    let mut list: Vec<Alert> = Vec::new();
+    let mut push = |text: String, action: &'static str, tab: Tab, warn: bool| list.push(Alert { text, action, tab, warn });
     if let (true, Some(usage), Some(budget)) = (s.vram.over_budget(), s.vram.usage, s.vram.budget) {
-        list.push((
+        push(
             tr!(
                 "monitor-alert-vram-over",
                 usage = fmt::bytes(usage as f64),
@@ -81,10 +105,25 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             ),
             tr!("monitor-see-memory"),
             Tab::Memory,
-        ));
+            true,
+        );
     }
-    if t.pressure > 0 {
-        list.push((
+    // the highest step held while the window stepped back gives the video
+    // memory back on purpose: said as such, not as a shortage
+    if let Some(why) = t.stepped_back.filter(|_| t.pressure > 0) {
+        let place = match why {
+            SteppedBack::GamingMode => "gaming",
+            SteppedBack::Minimized => "minimized",
+            SteppedBack::Behind => "behind",
+        };
+        push(
+            tr!("monitor-info-textures-given-back", place = place),
+            tr!("monitor-see-memory"),
+            Tab::Memory,
+            false,
+        );
+    } else if t.pressure > 0 {
+        push(
             tr!(
                 "monitor-alert-texture-pressure",
                 step = i64::from(t.pressure),
@@ -93,25 +132,32 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             ),
             tr!("monitor-see-memory"),
             Tab::Memory,
-        ));
+            true,
+        );
     }
     if s.net.loss >= 2.0 {
-        list.push((
+        push(
             tr!("monitor-alert-losses", loss = fmt::pct(f64::from(s.net.loss))),
             tr!("monitor-see-network"),
             Tab::Network,
-        ));
+            true,
+        );
     }
-    for (text, action, tab) in list {
+    for Alert { text, action, tab, warn } in list {
+        let (tint, icon) = if warn {
+            (p.warn, "alert-triangle-filled")
+        } else {
+            (p.violet, "info-circle-filled")
+        };
         egui::Frame::new()
-            .fill(p.warn.gamma_multiply(0.10))
-            .stroke(Stroke::new(1.0, p.warn.gamma_multiply(0.35)))
+            .fill(tint.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, tint.gamma_multiply(0.35)))
             .corner_radius(ui.visuals().window_corner_radius)
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    widgets::glyph(ui, "alert-triangle-filled", p.warn, 15.0);
+                    widgets::glyph(ui, icon, tint, 15.0);
                     // the link first, the text cut in the room left before it
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if draw::link(ui, p, action).clicked() {
@@ -163,7 +209,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     });
 
     // graphics card
-    let gpu = s.parts.gpu.map(|g| g.iter().sum::<f32>());
+    let gpu = s.parts.gpu_total;
     let gpu_series = h.series(|pt| pt.gpu_ms.map(f64::from));
     let g = s.parts.gpu.unwrap_or_default();
     out.push(Tile {
@@ -173,7 +219,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
         right: super::fps_text(s),
         value: gpu.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), 1)),
         unit: tr!("monitor-unit-ms-frame").to_owned(),
-        sub: if gpu.is_some() {
+        sub: if s.parts.gpu.is_some() {
             tr!(
                 "monitor-tile-gpu-sub",
                 shadows = fmt::ms(f64::from(g[0])),
@@ -222,11 +268,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
         label: tr!("monitor-tile-vram"),
         right_tag: None,
         right: if s.texture.pressure > 0 {
-            tr!(
-                "monitor-reduction",
-                step = i64::from(s.texture.pressure),
-                steps = i64::from(s.texture.max_pressure)
-            )
+            texture_step_label(&s.texture)
         } else {
             budget.map_or(String::new(), |b| tr!("monitor-budget", value = fmt::bytes(b)))
         },
@@ -373,6 +415,54 @@ fn tile(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, t: &Tile, width: f32) {
     }
 }
 
+/// What holds a frame back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    Gpu,
+    Waiting,
+    Cpu,
+}
+
+/// Frames this much longer than the held rate's are not held by it. The
+/// frame limiter itself runs a little long: 17.6 ms at 60 frames a second,
+/// 8.6 ms at 120, on an Apple GPU in the demo.
+const HELD_SLACK: f32 = 1.15;
+
+/// From this share of the frame, a processor that waits is waiting for the
+/// graphics card.
+const GPU_HAS_THE_FRAME: f32 = 0.5;
+
+/// What holds a frame of `frame_ms` back, from the processor's time at work
+/// (`busy`), its time `waiting`, the graphics card's time, and the rate the
+/// frame limit or the vertical sync holds the loop to (`held_fps`, 0 for
+/// none). The wait is whatever the processor's work leaves of the frame
+/// (`perf.rs` `cpu_parts`): the vertical sync and the frame limit, but also
+/// the presentation and the render thread waiting for the card. It is the
+/// sync's or the limit's only when the frames leave at the rate these hold.
+/// Short of that rate, or with neither on, the card is named when it has
+/// most of the frame: an Apple GPU in a crowd gave 45.6 of a frame's 46.3 ms
+/// to the card under a 60 fps limit and read "waiting". A wait nothing
+/// explains (no time from the card, or a card with little of the frame)
+/// stays a wait.
+///
+/// Aurora's own rule: Firestorm's performance window
+/// (fsfloaterperformance.cpp) says "User Limited" only for the time its own
+/// limiter slept, and names neither side otherwise.
+fn limit(frame_ms: f32, busy: f32, waiting: f32, gpu: Option<f32>, held_fps: f32) -> Limit {
+    if waiting > frame_ms * 0.3 {
+        let held = held_fps >= 1.0 && frame_ms <= 1000.0 / held_fps * HELD_SLACK;
+        if !held && gpu.is_some_and(|g| g >= frame_ms * GPU_HAS_THE_FRAME) {
+            Limit::Gpu
+        } else {
+            Limit::Waiting
+        }
+    } else if gpu.is_some_and(|g| g > busy) {
+        Limit::Gpu
+    } else {
+        Limit::Cpu
+    }
+}
+
 /// Where the time of a frame goes, on the processor and on the graphics
 /// card, with the compact view's parts and colours.
 fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
@@ -381,13 +471,11 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         let colors = draw::part_colors(p);
         let cpu = s.parts.cpu;
         let busy: f32 = cpu[..6].iter().sum();
-        let gpu_total = s.parts.gpu.map(|g| g.iter().sum::<f32>());
-        let limit = if cpu[6] > s.frame_ms * 0.3 {
-            tr!("monitor-limited-waiting")
-        } else if gpu_total.is_some_and(|g| g > busy) {
-            tr!("monitor-limited-gpu")
-        } else {
-            tr!("monitor-limited-cpu")
+        let gpu_total = s.parts.gpu_total;
+        let limit = match limit(s.frame_ms, busy, cpu[6], gpu_total, s.parts.held_fps) {
+            Limit::Gpu => tr!("monitor-limited-gpu"),
+            Limit::Waiting => tr!("monitor-limited-waiting"),
+            Limit::Cpu => tr!("monitor-limited-cpu"),
         };
         let thread = s.parts.render_thread.map_or(String::new(), |ms| {
             format!(" · {}", tr!("monitor-render-thread", ms = fmt::ms(f64::from(ms))))
@@ -430,9 +518,18 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
                     &colors,
                     f64::from(total.max(s.frame_ms)),
                 );
+                if s.parts.gpu_by_pass {
+                    draw::text(ui, tr!("monitor-gpu-by-pass"), draw::SMALL, p.muted_dim);
+                }
             }
             None => {
-                draw::text(ui, tr!("ui-perf-gpu-rendering"), draw::BODY, p.ink);
+                // the whole frame's time where the GPU cannot time its
+                // elements (Apple GPUs)
+                let title = match gpu_total {
+                    Some(ms) => format!("{} · {}", tr!("ui-perf-gpu-rendering"), fmt::ms(f64::from(ms))),
+                    None => tr!("ui-perf-gpu-rendering").to_owned(),
+                };
+                draw::text(ui, &title, draw::BODY, p.ink);
                 draw::text(
                     ui,
                     tr!("ui-perf-per-item-details-unavailable-with-this-graphics-card"),
@@ -536,4 +633,54 @@ fn top_card(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
         ui.add_space(6.0);
         draw::text(ui, tr!("monitor-top-hint"), draw::SMALL, p.muted_dim);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_processor_that_waits_for_the_graphics_card_is_limited_by_it() {
+        // a crowd on a Mac under the 60 fps limit: 46.3 ms a frame, 39.0 of
+        // them waiting, 45.6 on the card
+        assert_eq!(limit(46.3, 7.3, 39.0, Some(45.6), 60.0), Limit::Gpu);
+        // ray tracing under the same limit: 20.6 ms a frame, 14.5 on the card
+        assert_eq!(limit(20.6, 1.3, 19.3, Some(14.5), 60.0), Limit::Gpu);
+        // the vertical sync off and no limit: the wait is no one else's
+        assert_eq!(limit(19.4, 1.2, 18.2, Some(14.2), 0.0), Limit::Gpu);
+        // a 60 Hz sync the card misses every other time: 30 frames a second
+        assert_eq!(limit(33.3, 3.0, 30.3, Some(20.0), 60.0), Limit::Gpu);
+    }
+
+    #[test]
+    fn frames_that_leave_at_the_held_rate_wait_for_the_sync_or_the_limit() {
+        // a quiet scene at the 60 fps limit, the card done long before
+        assert_eq!(limit(17.6, 1.5, 16.1, Some(4.4), 60.0), Limit::Waiting);
+        // a card that fills the frame at the limit is still on time
+        assert_eq!(limit(16.7, 1.5, 15.2, Some(15.0), 60.0), Limit::Waiting);
+        // a 120 fps limit that runs a millisecond long, the card at half the frame
+        assert_eq!(limit(9.3, 1.3, 8.0, Some(4.7), 120.0), Limit::Waiting);
+        // a 20 fps limit in the background
+        assert_eq!(limit(50.0, 3.0, 47.0, Some(6.0), 20.0), Limit::Waiting);
+    }
+
+    #[test]
+    fn a_wait_nothing_explains_stays_a_wait() {
+        // short of the limit with a card that has little of the frame
+        assert_eq!(limit(30.0, 3.0, 27.0, Some(6.0), 60.0), Limit::Waiting);
+        // nothing holds the loop and the card is nearly idle
+        assert_eq!(limit(20.0, 5.0, 15.0, Some(4.0), 0.0), Limit::Waiting);
+        // no time from the card
+        assert_eq!(limit(46.3, 7.3, 39.0, None, 60.0), Limit::Waiting);
+        assert_eq!(limit(20.0, 1.6, 18.4, None, 0.0), Limit::Waiting);
+    }
+
+    #[test]
+    fn a_processor_at_work_is_compared_with_the_graphics_card() {
+        assert_eq!(limit(20.0, 9.0, 1.0, Some(12.0), 60.0), Limit::Gpu);
+        assert_eq!(limit(20.0, 17.0, 1.0, Some(6.0), 60.0), Limit::Cpu);
+        assert_eq!(limit(20.0, 17.0, 1.0, None, 0.0), Limit::Cpu);
+        // nothing measured yet
+        assert_eq!(limit(0.0, 0.0, 0.0, Some(0.0), 0.0), Limit::Cpu);
+    }
 }

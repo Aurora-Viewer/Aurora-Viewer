@@ -26,13 +26,14 @@
 //!   (reflectionmipF), which the radiance pass filters into the probe's slot;
 //! - the probe list the scene shaders read (binding 9 of the frame group).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
 use crate::light_tiles::{self, SLICES, TILES};
 use crate::renderer::make_view;
-use crate::types::ProbeGpu;
+use crate::types::{ProbeFaceTimes, ProbeGpu};
 
 /// RenderReflectionProbeResolution.
 pub const PROBE_RES: u32 = 128;
@@ -499,7 +500,7 @@ impl Probes {
             label: Some("probe radiance"),
             entries: &[source_entry(1, wgpu::TextureViewDimension::Cube), sampler_entry, target_entry],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("probe filter"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/probe_filter.wgsl").into()),
         });
@@ -755,6 +756,105 @@ pub fn face_view(origin: glam::Vec3, face: u32) -> glam::Mat4 {
     )
 }
 
+/// `AURORA_PROFILE`: the probe captures' GPU times, by variant of
+/// `AURORA_PROBE_SPLIT` (both while it alternates), logged every
+/// [`FaceProfile::BATCH`] frames measured.
+#[derive(Default)]
+pub struct FaceProfile {
+    variants: [Variant; 2],
+    frames: usize,
+}
+
+/// One variant's frames (`FaceProfile`).
+#[derive(Default)]
+struct Variant {
+    /// Frames measured.
+    frames: usize,
+    /// GPU time of every probe capture, the default probe's included (ms).
+    total: f32,
+    /// Each local probe capture's GPU time (ms).
+    captures: Vec<f32>,
+    /// Where each is drawn, in ms: the shadow maps (first captures), the
+    /// radiance faces, the irradiance faces, the filterings (last captures).
+    parts: [Vec<f32>; 4],
+}
+
+impl FaceProfile {
+    /// Frames measured between two log lines (about 10 s at 120 fps).
+    pub const BATCH: usize = 1200;
+
+    /// A frame measured: whether it drew its probe captures one pass a frame
+    /// (`ProbeFrame::split`), and the capture it drew, if any.
+    pub fn add_frame(&mut self, split: bool, capture: Option<ProbeFaceTimes>) {
+        let v = &mut self.variants[usize::from(split)];
+        v.frames += 1;
+        if let Some(t) = capture {
+            let sum: f32 = t.ms.iter().sum();
+            v.total += sum;
+            // (the default probe sees the sky and the terrain only)
+            if t.tag.slot != 0 {
+                v.captures.push(sum);
+                let drawn = [t.tag.first, t.tag.pass.radiance(), t.tag.pass.irradiance(), t.tag.finish];
+                for ((part, ms), drawn) in v.parts.iter_mut().zip(t.ms).zip(drawn) {
+                    if drawn {
+                        part.push(ms);
+                    }
+                }
+            }
+        }
+        self.frames += 1;
+        if self.frames >= Self::BATCH {
+            for line in self.lines() {
+                log::info!("probe captures: {line}");
+            }
+            *self = FaceProfile::default();
+        }
+    }
+
+    /// A line per variant measured: its frames, the probe captures' GPU
+    /// time per frame, the local probes' captures (how many, their median,
+    /// 95th percentile and longest), the median of each part where it is
+    /// drawn.
+    fn lines(&self) -> Vec<String> {
+        self.variants
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.frames > 0)
+            .map(|(k, v)| {
+                let mut c = v.captures.clone();
+                c.sort_by(f32::total_cmp);
+                let at = |q: f32| {
+                    c.get(((c.len() as f32 * q) as usize).min(c.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                format!(
+                    "split={k} frames={} per_frame={:.3} captures={} median={:.3} p95={:.3} max={:.3} \
+                     shadow={:.3} radiance={:.3} irradiance={:.3} filter={:.3}",
+                    v.frames,
+                    v.total / v.frames as f32,
+                    c.len(),
+                    at(0.5),
+                    at(0.95),
+                    c.last().copied().unwrap_or(0.0),
+                    median(v.parts[0].clone()),
+                    median(v.parts[1].clone()),
+                    median(v.parts[2].clone()),
+                    median(v.parts[3].clone()),
+                )
+            })
+            .collect()
+    }
+}
+
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,7 +934,7 @@ mod tests {
             16 + 4 * WORDS + std::mem::size_of::<ProbeSets>()
         );
         assert_eq!(std::mem::size_of::<ProbeHeader>() % 16, 0);
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         let set = &src[src.find("struct ProbeSet {").expect("ProbeSet")..];
         // the header, the mask, the sets (laid out as LightSets), the probes
         let fields = [
@@ -886,7 +986,7 @@ mod tests {
         assert_eq!(bits(false, true), (LIT, LIT | AMBIANCE));
         assert_eq!(bits(true, true), (0, 0));
         assert_eq!(bits(false, false), (0, 0));
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         assert!(src.contains(&format!("const PROBE_CAPTURE_LIT: u32 = {LIT:#x}u;")));
         assert!(src.contains(&format!("const PROBE_CAPTURE_AMBIANCE: u32 = {AMBIANCE:#x}u;")));
     }
@@ -894,7 +994,7 @@ mod tests {
     /// The walks as the shaders name them.
     #[test]
     fn walks_match_the_shaders() {
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         for (walk, list, name) in [
             (ProbeWalk::List, false, "LIST"),
             (ProbeWalk::Alternate, true, "LIST"),
@@ -1046,6 +1146,58 @@ mod tests {
     }
 
     /// What the filter shader repeats of the sizes above.
+    #[test]
+    fn the_face_profile_keeps_each_part_where_it_is_drawn() {
+        use crate::types::{CapturePass, ProbeFaceTag, ProbeFaceTimes};
+        let mut p = FaceProfile::default();
+        let capture = |slot: u32, face: u32, pass: CapturePass, ms: [f32; 4]| ProbeFaceTimes {
+            tag: ProbeFaceTag {
+                slot,
+                face,
+                pass,
+                first: face == 0 && pass != CapturePass::Radiance,
+                finish: face == 5 && pass != CapturePass::Irradiance,
+            },
+            ms,
+        };
+        // one pass a frame: a probe's six irradiance faces (its shadow map
+        // with the first), then its six radiance faces (the filtering after
+        // the last), a frame without a capture between each
+        for face in 0..6 {
+            let shadow = if face == 0 { 0.3 } else { 0.0 };
+            p.add_frame(true, Some(capture(1, face, CapturePass::Irradiance, [shadow, 0.0, 0.2, 0.0])));
+            p.add_frame(true, None);
+        }
+        for face in 0..6 {
+            let filter = if face == 5 { 0.1 } else { 0.0 };
+            p.add_frame(true, Some(capture(1, face, CapturePass::Radiance, [0.0, 0.5, 0.0, filter])));
+            p.add_frame(true, None);
+        }
+        // both together: the default probe's face counts in the time per
+        // frame only
+        p.add_frame(false, Some(capture(2, 0, CapturePass::Both, [0.3, 0.5, 0.2, 0.0])));
+        p.add_frame(false, Some(capture(0, 1, CapturePass::Both, [0.0, 0.1, 0.1, 0.0])));
+        let lines = p.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "split=0 frames=2 per_frame=0.600 captures=1 median=1.000 p95=1.000 max=1.000 \
+             shadow=0.300 radiance=0.500 irradiance=0.200 filter=0.000"
+        );
+        // 0.3 + 0.2 once, 0.2 five times, 0.5 six times and 0.1 once, over
+        // 24 frames
+        assert_eq!(
+            lines[1],
+            "split=1 frames=24 per_frame=0.192 captures=12 median=0.500 p95=0.600 max=0.600 \
+             shadow=0.300 radiance=0.500 irradiance=0.200 filter=0.100"
+        );
+        // a line every BATCH frames, and a fresh start
+        for _ in 0..FaceProfile::BATCH {
+            p.add_frame(true, None);
+        }
+        assert!(p.frames < FaceProfile::BATCH);
+    }
+
     #[test]
     fn shader_constants_match() {
         let src = include_str!("shaders/probe_filter.wgsl");

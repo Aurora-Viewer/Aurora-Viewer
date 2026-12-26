@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
-//   newview/llvocache.cpp, newview/llvocache.h
+//   newview/llvocache.cpp, newview/llvocache.h, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -240,6 +240,44 @@ impl RegionObjectCache {
         self.dirty |= changed && self.entries.contains_key(&local_id);
     }
 
+    /// Objects the simulator killed (`KillObject`): their entries go, with
+    /// their glTF overrides and the entries (and overrides) of a killed
+    /// root's children, as the Legacy Viewer's process_kill_object →
+    /// LLViewerRegion::killCacheEntry does ("Kill the associated
+    /// overrides"; indra/newview/llviewermessage.cpp, llviewerregion.cpp),
+    /// the session asking for the whole region's cacheable objects
+    /// (`SEND_ALL_CACHEABLE`, its sVOCacheCullingEnabled). Kept, an override
+    /// outlived its object and was replayed on a later cache hit, onto a new
+    /// object at the same local id too (#4994). A linkset is one level deep:
+    /// the children are found by their parent's local id.
+    pub fn kill(&mut self, local_ids: &[u32]) {
+        let mut roots = Vec::new();
+        let mut changed = false;
+        for id in local_ids {
+            if let Some(entry) = self.entries.remove(id) {
+                changed = true;
+                if crate::objects::compressed_parent(&entry.data) == Some(0) {
+                    roots.push(*id);
+                }
+            }
+            // (one with no entry was never written)
+            self.overrides.remove(id);
+        }
+        if !roots.is_empty() {
+            let children: Vec<u32> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| crate::objects::compressed_parent(&e.data).is_some_and(|p| p != 0 && roots.contains(&p)))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in children {
+                self.entries.remove(&id);
+                self.overrides.remove(&id);
+            }
+        }
+        self.dirty |= changed;
+    }
+
     /// Drop every entry without writing (cache cleared on disk).
     pub fn reset(&mut self) {
         self.entries.clear();
@@ -349,6 +387,53 @@ mod tests {
         assert_eq!(c2.gltf_override(42), Some(&b"{'id':i42}"[..]));
         assert_eq!(c2.gltf_override(43), None);
         assert_eq!(c2.gltf_override(99), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A compressed blob's fixed header, enough for `compressed_parent`: a
+    /// root, or a child of `parent`.
+    fn blob(parent: u32) -> Vec<u8> {
+        let mut d = vec![0u8; 64];
+        let flags: u32 = if parent != 0 { 0x20 } else { 0 };
+        d.extend_from_slice(&flags.to_le_bytes());
+        d.extend_from_slice(&[0; 16]);
+        if parent != 0 {
+            d.extend_from_slice(&parent.to_le_bytes());
+        }
+        d
+    }
+
+    /// #4994: a killed object leaves the cache with its override, and so do
+    /// the children of a killed root, in memory and in the file; an object
+    /// that arrives later at the same local id gets no override replayed.
+    #[test]
+    fn a_killed_object_takes_its_override_and_its_children_with_it() {
+        let dir = std::env::temp_dir().join(format!("aurora-objc-{}", Uuid::new_v4()));
+        let region = Uuid::new_v4();
+        let mut c = RegionObjectCache::load(&dir, region);
+        c.put(10, 1, 0, &blob(0)); // a root
+        c.put(11, 2, 0, &blob(10)); // its child
+        c.put(20, 3, 0, &blob(0)); // another object
+        for id in [10, 11, 20] {
+            c.set_gltf_override(id, Some(format!("{{'id':i{id}}}").as_bytes()));
+        }
+        c.snapshot().expect("changed").write().expect("written");
+        c.kill(&[10, 999]);
+        assert!(c.get(10, 1).is_none() && c.get(11, 2).is_none());
+        assert_eq!((c.gltf_override(10), c.gltf_override(11)), (None, None));
+        assert_eq!(c.gltf_override(20), Some(&b"{'id':i20}"[..]), "another object keeps its override");
+        c.snapshot().expect("the kill changed the cache").write().expect("written");
+        let mut c2 = RegionObjectCache::load(&dir, region);
+        assert_eq!(c2.len(), 1);
+        assert_eq!((c2.gltf_override(10), c2.gltf_override(11)), (None, None));
+        // a new object at the reused local id: its own entry, no old override
+        c2.put(10, 7, 0, &blob(0));
+        assert!(c2.get(10, 7).is_some());
+        assert_eq!(c2.gltf_override(10), None);
+        // killing what is not cached changes nothing
+        assert!(c2.snapshot().is_some());
+        c2.kill(&[555]);
+        assert!(c2.snapshot().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

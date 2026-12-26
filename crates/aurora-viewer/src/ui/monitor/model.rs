@@ -269,6 +269,7 @@ impl Attribution {
 const GROUPS: &[(&str, RowId)] = &[
     ("aurora-pages", RowId::TexPages),
     ("aurora-texcache", RowId::TexCache),
+    ("aurora-meshpack", RowId::MeshCache),
     ("aurora-trash", RowId::Scene),
     ("aurora-audio-out", RowId::AudioMixer),
     ("aurora-audio-stream", RowId::AudioStream),
@@ -489,9 +490,8 @@ pub fn attribute(inp: &Inputs) -> Attribution {
     // network: UDP, then HTTP by kind (kb/s)
     let mut net_weights = vec![(RowId::WorldIn, inp.udp_kbps[0]), (RowId::WorldOut, inp.udp_kbps[1])];
     if let Some(p) = inp.probes {
-        let secs = f64::from(p.secs.max(1e-3));
         for (kind, period) in aurora_net::probe::HTTP_KINDS.iter().zip(&p.http.kinds) {
-            net_weights.push((http_row(*kind), period.bytes as f64 * 8.0 / 1000.0 / secs));
+            net_weights.push((http_row(*kind), period.received_kbps(p.secs)));
         }
     }
     for &(row, kbps) in &net_weights {
@@ -764,6 +764,22 @@ mod tests {
         let a = attribute(&Inputs { disk, ..Inputs::default() });
         assert_eq!(a.get(RowId::MeshCache).get(Column::Disk), Some(150.0));
         assert_eq!(a.get(RowId::Services).get(Column::Disk), Some(8.0));
+    }
+
+    #[test]
+    fn the_time_of_the_packs_threads_goes_to_their_caches() {
+        let cpu = CpuSnapshot {
+            cores: 4,
+            process: 10.0,
+            groups: vec![group("aurora-texcache", 8.0), group("aurora-meshpack", 24.0)],
+            ..CpuSnapshot::default()
+        };
+        let a = attribute(&Inputs {
+            cpu: Some(&cpu),
+            ..Inputs::default()
+        });
+        let time = |row: RowId| a.get(row).get(Column::Cpu);
+        assert_eq!([RowId::TexCache, RowId::MeshCache].map(time), [Some(2.0), Some(6.0)]);
     }
 
     #[test]
