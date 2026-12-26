@@ -1081,8 +1081,12 @@ mod tests {
         crate::ui::fonts::set_scale(&ctx, 2.0);
         st.begin_replace_links(old);
         st.fetch_all = false;
-        drawn(&mut st);
+        let texts = drawn(&mut st);
         let name = ctx.fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(13.0)));
+        // where the two were painted: the first of each is the Old row's
+        let y = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).expect("painted").1;
+        let path = folder_path(&inv, inv.items[&old].parent, None).expect("the old item has a path");
+        assert!(y(&path) >= y(&inv.items[&old].name) + name, "the path is painted under the name");
         let row = ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("inventory_replace_links_old", st.ui_id))));
         assert!(name + 3.0 > PATH_TOP, "the text is large enough to need it");
         assert!(row.expect("the Old row is drawn").height() > 3.0 + name * 1.5);
