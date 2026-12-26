@@ -34,6 +34,7 @@ fn percent(ui: &mut egui::Ui, share: &mut f32) -> bool {
             egui::Slider::new(&mut shown, 0.0..=100.0)
                 .custom_parser(aurora_i18n::parse_number)
                 .step_by(1.0)
+                .fixed_decimals(0)
                 .suffix(" %")
                 .trailing_fill(true),
         )
