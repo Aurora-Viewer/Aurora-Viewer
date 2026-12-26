@@ -10137,6 +10137,14 @@ impl App {
             self.sample_texture();
             return true;
         }
+        // before the poser, which keeps the other clicks: a studio light's
+        // colour is picked with it open too (Report Abuse's object picker,
+        // below, still comes first)
+        if self.color_pipette() && !self.report_abuse.picking {
+            self.left_down = true;
+            self.sample_build_color();
+            return true;
+        }
         if self.ik_editor.open && !self.alt && !self.build.open {
             // A worn HUD takes the press, unless a poser handle drawn over
             // it does: the Legacy Viewer's poser window leaves HUDs to the
@@ -10155,11 +10163,6 @@ impl App {
         if self.report_abuse.picking {
             self.left_down = true;
             self.report_abuse_pick();
-            return true;
-        }
-        if self.color_pipette() {
-            self.left_down = true;
-            self.sample_build_color();
             return true;
         }
         if self.particle_editor.picking {
@@ -11874,6 +11877,7 @@ impl App {
         images.extend(self.object_export.wanted_images.drain());
         images.extend(self.object_export_job.wanted_images());
         images.extend(self.particle_editor.picker.wanted_images.drain());
+        images.extend(self.snapshots.ui.placed_texture.wanted_images());
         images.extend(self.wearable_ui.wanted_images.drain());
         images.extend(self.day_editor.wanted_images.drain());
         images.extend(self.favorite_images.drain());
@@ -21950,6 +21954,8 @@ impl App {
                         self.flush_build();
                     }
                     self.photo_ui(&ctx, &p, projector, renderer);
+                    // the images of this PC a studio light may project
+                    self.imports_over_photo(&ctx, &p);
                     // the poser stays over it (#1389): pose, then shoot
                     if self.ik_editor.open && self.ik_editor.posing() {
                         // no bars here: its room is the whole window, as
