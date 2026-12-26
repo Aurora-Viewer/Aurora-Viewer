@@ -607,22 +607,11 @@ const JOINT_STATES: usize = 6;
 // older than the editing arm, rotation from native foot placement.
 type JointState = (i32, f32, Option<Quat>, Option<(Vec3, f32)>, bool, bool, Option<Quat>);
 
-/// Who gives the rotation of a joint state (`Controller::rot_owner`): a
-/// motion, by its serial, or None for a default motion (head, eyes,
-/// breathing).
-type RotGiver = Option<u64>;
-
 thread_local! {
     // Keep the joint lists' capacity across poses on each worker. Taking
     // the buffer leaves an empty one for a nested evaluation.
     static BLEND_STATES: std::cell::Cell<Vec<Vec<JointState>>> = const { std::cell::Cell::new(Vec::new()) };
-    // Beside each state, who gives its rotation, kept in step with its
-    // evictions.
-    static BLEND_OWNERS: std::cell::Cell<Vec<Vec<Option<RotGiver>>>> = const { std::cell::Cell::new(Vec::new()) };
 }
-
-/// How long a joint a stopped motion left takes to go back to rest.
-const RELEASE_EASE: f32 = 0.5;
 
 fn cubic_step(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
@@ -635,18 +624,8 @@ fn nlerp(t: f32, a: Quat, b: Quat) -> Quat {
     (a * (1.0 - t) + b * t).normalize()
 }
 
-/// The rig joints whose blended rotation `m` gave in the last evaluation
-/// (`Controller::rot_owner`).
-fn owned_joints<'a>(owner: &'a [Option<u64>], m: &Motion) -> impl Iterator<Item = usize> + 'a {
-    let serial = m.serial;
-    owner.iter().enumerate().filter_map(move |(j, o)| (*o == Some(serial)).then_some(j))
-}
-
 struct Motion {
     id: Uuid,
-    /// This playback's own number, unchanged for its life (a resume or a
-    /// speed change re-anchors its activations): `Controller::rot_owner`.
-    serial: u64,
     anim: Arc<BoundAnim>,
     /// Previous curve intervals belong to this playback, even when
     /// multiple avatars or motions share a single animation.
@@ -666,10 +645,6 @@ struct Motion {
     /// Started by another motion (the expression an animation names), not
     /// by the simulator: it ends on its own.
     internal: bool,
-    /// Stopped by the simulator (no longer in our list), not ended by
-    /// itself: once eased out, the joints it leaves undriven go back to rest
-    /// (`Controller::release`).
-    released: bool,
     recovery: Option<legacy_grounding::Recovery>,
 }
 
@@ -750,28 +725,6 @@ impl Motion {
         } else {
             1.0
         }
-    }
-
-    /// When it ends by itself, if it does: a one-shot at its authored end
-    /// (as `Controller::advance_motions` stops it), a 0 s one-shot at once,
-    /// a "loop" whose loop points run past its duration after one play.
-    fn authored_end(&self) -> Option<Instant> {
-        let a = &self.anim.anim;
-        if !a.looping && a.duration > 0.0 {
-            let duration = f64::from(a.duration);
-            let ease_out_start = (duration - f64::from(a.ease_out)).max(0.0);
-            let finish = if ease_out_start < f64::from(a.ease_in) {
-                duration
-            } else {
-                ease_out_start
-            };
-            return Some(self.activation + Duration::from_secs_f64(finish));
-        }
-        if !a.looping {
-            return Some(self.activation);
-        }
-        a.ends_after
-            .map(|after| self.continuous_activation + Duration::from_secs_f64(f64::from(after)))
     }
 
     fn stop_at(&mut self, now: Instant) {
@@ -992,21 +945,6 @@ pub struct Controller {
     /// Default motion joint states of the last frame, held during a pause
     /// (LLMotionController::updateIdleActiveMotions does not run them).
     held_procedural: Vec<ProceduralState>,
-    /// Joints a motion the simulator stopped left undriven, easing back to
-    /// their rest rotation: the rotation they held when the ease began and
-    /// when it began (`RELEASE_EASE`). Aurora's own, see `release_joints`.
-    release: Vec<(usize, Option<(Quat, Instant)>)>,
-    /// Per rig joint, the motion that gave the rotation the joint shows or
-    /// holds, by `Motion::serial`: the one whose rotation came first in the
-    /// last blend that had one (highest priority, newer first among equals,
-    /// among the states the blend kept). Only that motion's removal
-    /// releases the joint, so a one-shot that ended by itself on top keeps
-    /// its held frame and a motion under it takes nothing away. None when
-    /// that rotation is a default motion's (head, eyes, breathing). Kept
-    /// through a pause, and while the blend has no rotation for the joint.
-    rot_owner: Vec<Option<u64>>,
-    /// The last `Motion::serial` given.
-    motion_serial: u64,
     /// Sitting on an object: no body noise (LLVOAvatar::sitOnObject).
     pub sitting: bool,
     /// An aiming animation is signalled: no body noise either.
@@ -1490,8 +1428,6 @@ impl Controller {
     /// are dropped instead (restarted, they would never be stopped again).
     pub fn reset_pose(&mut self, animations: bool) {
         self.rot.clear();
-        self.release.clear();
-        self.rot_owner.clear();
         self.pos_delta.clear();
         self.tag_pos_delta.clear();
         self.pos_driven.clear();
@@ -1513,42 +1449,6 @@ impl Controller {
         if animations {
             self.motions.retain(|m| m.stop.is_none());
         }
-    }
-
-    /// #6796, a deliberate difference from the Second Life viewer, Firestorm
-    /// and Alchemy: LLJointStateBlender::blendJointStates
-    /// (indra/llcharacter/llpose.cpp) leaves a joint no motion drives where
-    /// the last one put it, so a sit's bent spine (the Bento mSpine joints,
-    /// which a stand rarely keys) stays bent once the sit stops, and the
-    /// avatar stands hunched until a skeleton reset. Here the joints of a
-    /// motion the simulator stopped that nothing drives any more ease back
-    /// to their rest rotation over `RELEASE_EASE`. A one-shot that ended by
-    /// itself is not released: its last frame stays held, as hand and face
-    /// pose HUDs expect. A motion that drives the joint again takes it over.
-    fn release_joints(&mut self, rig: &Rig, states: &[Vec<JointState>], now: Instant) {
-        if self.release.is_empty() {
-            return;
-        }
-        let (rot, legacy, rest) = (&mut self.rot, &mut self.legacy_rot, &rig.local_rot);
-        self.release.retain_mut(|(j, from)| {
-            let j = *j;
-            let (Some(r), Some(&target)) = (rot.get_mut(j), rest.get(j)) else {
-                return false;
-            };
-            // a motion that turns it takes it over; a position-only or
-            // additive one leaves the held rotation to the release
-            if states.get(j).is_some_and(|s| s.iter().any(|state| state.2.is_some() && !state.4)) {
-                return false;
-            }
-            let (start_rot, start) = *from.get_or_insert((*r, now));
-            let t = cubic_step(now.saturating_duration_since(start).as_secs_f32() / RELEASE_EASE);
-            *r = nlerp(t, start_rot, target);
-            // (a joint no state drives mirrors the held one there too)
-            if let Some(l) = legacy.get_mut(j) {
-                *l = *r;
-            }
-            t < 1.0
-        });
     }
 
     /// Freeze the displayed pose for editing (LLCharacter::requestPause).
@@ -1575,12 +1475,6 @@ impl Controller {
                         m.stop = m.stop.map(|stop| stop + duration);
                         m.activation_real += real_duration;
                         m.continuous_activation_real += real_duration;
-                    }
-                    // a release under way resumes where it paused
-                    for (_, from) in &mut self.release {
-                        if let Some((_, start)) = from {
-                            *start += duration;
-                        }
                     }
                 }
                 self.resume_procedural(real_duration);
@@ -1945,23 +1839,12 @@ impl Controller {
                 .iter()
                 .any(|p| p.id == m.id && p.continuous_start == m.signal.continuous_start)
             {
-                // a one-shot that ended by itself keeps its last frame held,
-                // also when its end passed unseen (an avatar out of drawing
-                // range skips sync) before the simulator dropped it
-                m.released |= m.stop.is_none() && !m.authored_end().is_some_and(|end| now >= end);
                 m.stop_at(now);
             }
         }
         if frozen.is_some() {
             // a motion stopped during a pause goes at once
             // (LLMotionController::stopMotionLocally: stop_immediate || mPaused)
-            let released: Vec<usize> = self
-                .motions
-                .iter()
-                .filter(|m| m.released && m.stop == Some(now))
-                .flat_map(|m| owned_joints(&self.rot_owner, m))
-                .collect();
-            self.queue_release(released);
             self.motions.retain(|m| m.stop != Some(now));
         }
         self.signals.retain(|id, _| playing.iter().any(|p| p.id == *id));
@@ -1987,12 +1870,10 @@ impl Controller {
                 let emote = default_motions::emote_named(&anim.anim.emote_name);
                 let (start, start_real) = activation(signal.id, signal.sequence_start);
                 let (continuous_start, continuous_start_real) = activation(signal.id, signal.continuous_start);
-                self.motion_serial += 1;
                 self.motions.insert(
                     0,
                     Motion {
                         id: signal.id,
-                        serial: self.motion_serial,
                         anim,
                         joint_cursors: Vec::new(),
                         activation: start,
@@ -2004,7 +1885,6 @@ impl Controller {
                         residual: 0.0,
                         weight: 0.0,
                         internal: false,
-                        released: false,
                         recovery: None,
                     },
                 );
@@ -2015,12 +1895,10 @@ impl Controller {
                     && !self.motions.iter().any(|m| m.id == emote)
                     && let Some(anim) = get(&emote)
                 {
-                    self.motion_serial += 1;
                     self.motions.insert(
                         0,
                         Motion {
                             id: emote,
-                            serial: self.motion_serial,
                             anim,
                             joint_cursors: Vec::new(),
                             activation: start,
@@ -2032,7 +1910,6 @@ impl Controller {
                             residual: 0.0,
                             weight: 0.0,
                             internal: true,
-                            released: false,
                             recovery: None,
                         },
                     );
@@ -2057,7 +1934,6 @@ impl Controller {
     /// Timed stops and easing still run on frames with unchanged signals.
     fn advance_motions(&mut self, now: Instant) -> Vec<Uuid> {
         let mut completed = Vec::new();
-        let mut released = Vec::new();
         let preview = self.preview_start;
         // weights (LLMotionController::updateMotionsByType)
         self.motions.retain_mut(|m| {
@@ -2121,9 +1997,6 @@ impl Controller {
                     }
                     let out = now.duration_since(fade).as_secs_f64();
                     if out >= f64::from(a.ease_out) {
-                        if m.released {
-                            released.extend(owned_joints(&self.rot_owner, m));
-                        }
                         return false;
                     }
                     m.weight = m.residual * aurora_assets::anim::cubic_step(1.0 - out / f64::from(a.ease_out));
@@ -2135,19 +2008,7 @@ impl Controller {
             }
             true
         });
-        self.queue_release(released);
         completed
-    }
-
-    /// Joints to ease back to rest once nothing drives them
-    /// ([`Self::release_joints`]): those whose held rotation came from a
-    /// motion the simulator stopped (`rot_owner`).
-    fn queue_release(&mut self, joints: Vec<usize>) {
-        for j in joints {
-            if !self.release.iter().any(|(r, _)| *r == j) {
-                self.release.push((j, None));
-            }
-        }
     }
 
     /// Evaluate the pose and write the joint world matrices (skeleton
@@ -2187,10 +2048,8 @@ impl Controller {
             self.rot = rig.local_rot.clone();
             self.pos_delta = vec![Vec3::ZERO; rig.len()];
             self.tag_pos_delta = vec![0.0; rig.len()];
-            self.rot_owner.clear();
         }
         if !hold_pose {
-            self.rot_owner.resize(rig.len(), None);
             self.pos_driven.clear();
             self.pos_driven.resize(rig.len(), false);
             self.pelvis_driven = false;
@@ -2203,8 +2062,6 @@ impl Controller {
         // (LLJointStateBlender::addJointState)
         let mut states = BLEND_STATES.take();
         states.resize_with(n, Vec::new);
-        let mut owners = BLEND_OWNERS.take();
-        owners.resize_with(n, Vec::new);
         let editing = self.control || self.preview_start.is_some() || self.ik.edit.active || self.poser.is_some();
         if let Some(frame) = self.legacy_ground.or(self.ground) {
             let origin = frame.to_world.w_axis.truncate();
@@ -2270,7 +2127,6 @@ impl Controller {
                 m.activation_real
             };
             let older = self.pointing.animation_is_older(activation);
-            let serial = m.serial;
             // A gait change can swap the animation without changing the
             // motion. Each cursor validates itself against its current keys.
             m.joint_cursors.resize(a.joints.len(), Default::default());
@@ -2312,10 +2168,6 @@ impl Controller {
                 let native = native.iter().find_map(|&(joint, rotation)| (joint == j).then_some(rotation));
                 s.truncate(JOINT_STATES - 1);
                 s.insert(at, (prio, m.weight, rot, pos, false, older, native));
-                if let Some(o) = owners.get_mut(j) {
-                    o.truncate(JOINT_STATES - 1);
-                    o.insert(at.min(o.len()), rot.map(|_| Some(serial)));
-                }
             }
         }
         if self.look_over_animations != self.look_over_logged {
@@ -2359,25 +2211,9 @@ impl Controller {
                 if at < JOINT_STATES {
                     s.truncate(JOINT_STATES - 1);
                     s.insert(at, (prio, w, Some(r), None, additive, false, None));
-                    if let Some(o) = owners.get_mut(j) {
-                        // (an additive one leaves the held rotation as it is)
-                        o.truncate(JOINT_STATES - 1);
-                        o.insert(at.min(o.len()), (!additive && w > 0.0).then_some(None));
-                    }
                 }
             }
         }
-        // the owner is the first rotation among the states kept, once every
-        // insertion and eviction is done, the default motions' included: a
-        // later one can evict an earlier one. Without a rotation the joint
-        // holds its own, and the owner that gave it stays
-        if !hold_pose {
-            for (owner, o) in self.rot_owner.iter_mut().zip(&mut owners) {
-                *owner = o.iter().find_map(|&giver| giver).unwrap_or(*owner);
-                o.clear();
-            }
-        }
-        BLEND_OWNERS.set(owners);
         // LLKeyframeMotion::applyConstraint adds its step to the joint's position
         // of the last frame, every frame. A stronger position at full weight
         // leaves it no share of the blend (LLJointStateBlender::blendJointStates).
@@ -2413,10 +2249,6 @@ impl Controller {
         // Empty joints resume the held, uncorrected rotation unless paused.
         if blend_native && !hold_pose {
             self.legacy_rot[..states.len()].copy_from_slice(&self.rot[..states.len()]);
-        }
-        // before the blend, which composes additive motions on the eased value
-        if !hold_pose {
-            self.release_joints(rig, &states, animation_now);
         }
         for (j, s) in states.iter().enumerate() {
             if s.is_empty() {
@@ -4751,317 +4583,10 @@ mod tests {
         assert!((shown - rest).abs() < 1e-3, "the copy keeps its own: {shown} vs {rest}");
     }
 
-    /// #6796: a bend the simulator stopped (a sit's spine) goes back to rest
-    /// once it eased out, where LLJointStateBlender would hold it; a one-shot
-    /// that ended by itself keeps its last frame held.
-    #[test]
-    fn a_bend_the_simulator_stopped_goes_back_to_rest() {
-        let rig = rig();
-        let bend = |looping: bool| {
-            let mut anim: Animation = swing(&rig).anim.clone().into();
-            anim.looping = looping;
-            anim.duration = 0.5;
-            anim.loop_out = 0.5;
-            anim.ease_in = 0.0;
-            anim.ease_out = 0.2;
-            anim.joints = vec![aurora_assets::JointMotion {
-                joint_name: "mSpine2".into(),
-                priority: 3,
-                rot_keys: vec![aurora_assets::anim::RotKey {
-                    time: 0.0,
-                    rotation: Quat::from_rotation_y(0.6),
-                }],
-                pos_keys: Vec::new(),
-            }];
-            Arc::new(BoundAnim::bind(anim, &rig))
-        };
-        let spine = rig.names["mSpine2"];
-        let epoch = Instant::now();
-        let at = |s: f32| epoch + Duration::from_secs_f32(s);
-        let rot = |c: &mut Controller, t: Instant| {
-            let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
-            c.evaluate(&rig, t, None, &mut pose);
-            c.rot[spine]
-        };
-        let rest = rig.local_rot[spine];
-        let run = |looping: bool, stop_signal: bool| {
-            let anim = bend(looping);
-            let id = Uuid::from_u128(274);
-            let mut c = synchronized_controller();
-            c.sync(&[signal(id, 1, epoch)], at(0.0), |_| Some(anim.clone()));
-            rot(&mut c, at(0.2));
-            let bent = rot(&mut c, at(0.3));
-            if stop_signal {
-                c.sync(&[], at(0.4), |_| None);
-            } else {
-                c.sync(&[signal(id, 1, epoch)], at(1.0), |_| Some(anim.clone()));
-            }
-            c.sync(&[], at(1.1), |_| None);
-            let start = rot(&mut c, at(1.1));
-            let mid = rot(&mut c, at(1.35));
-            let end = rot(&mut c, at(2.0));
-            (bent, start, mid, end)
-        };
-        let (bent, start, mid, end) = run(true, true);
-        assert!(bent.angle_between(rest) > 0.5, "the sit bends the spine");
-        let angles = [bent, start, mid, end].map(|q| q.angle_between(rest));
-        assert!(start.angle_between(bent) < 1e-3, "eased from where it was held: {angles:?}");
-        let mid_angle = mid.angle_between(rest);
-        assert!(mid_angle > 0.05 && mid_angle < 0.55, "on its way back: {angles:?}");
-        assert!(end.angle_between(rest) < 1e-3, "back to rest: {angles:?}");
-        // a one-shot ended by itself: its last frame stays
-        let (bent, _, _, end) = run(false, false);
-        assert!(end.angle_between(bent) < 1e-3, "held as the Second Life viewer holds it");
-        // a position-only loop on the same joint, stopped: the one-shot's
-        // held rotation stays (it never turned the joint)
-        let mut shift: Animation = bend(true).anim.clone().into();
-        shift.joints[0].rot_keys.clear();
-        shift.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
-            time: 0.0,
-            position: Vec3::new(0.0, 0.0, 0.01),
-        }];
-        let shift = Arc::new(BoundAnim::bind(shift, &rig));
-        let once = bend(false);
-        let (one, two) = (Uuid::from_u128(275), Uuid::from_u128(276));
-        let mut c = synchronized_controller();
-        c.sync(&[signal(one, 1, epoch)], at(0.0), |_| Some(once.clone()));
-        rot(&mut c, at(0.3));
-        c.sync(&[signal(one, 1, epoch)], at(1.0), |_| Some(once.clone()));
-        let held = rot(&mut c, at(1.0));
-        assert!(held.angle_between(rest) > 0.5, "the one-shot's pose is held");
-        c.sync(&[signal(one, 1, epoch), signal(two, 1, at(1.0))], at(1.0), |_| Some(shift.clone()));
-        rot(&mut c, at(1.2));
-        c.sync(&[signal(one, 1, epoch)], at(1.3), |_| None);
-        c.sync(&[signal(one, 1, epoch)], at(2.0), |_| None);
-        rot(&mut c, at(2.0));
-        let after = rot(&mut c, at(3.0));
-        assert!(after.angle_between(held) < 1e-3, "a position-only track releases no rotation");
-        // a stopped loop and a stronger one-shot that ends by itself leave
-        // in the same pass: the one-shot's last frame stays
-        let mut top: Animation = bend(false).anim.clone().into();
-        top.duration = 1.0;
-        top.loop_out = 1.0;
-        top.ease_out = 0.0;
-        top.joints[0].priority = 4;
-        top.joints[0].rot_keys[0].rotation = Quat::from_rotation_x(0.7);
-        let top = Arc::new(BoundAnim::bind(top, &rig));
-        let under = bend(true);
-        let mut c = synchronized_controller();
-        let both = [signal(one, 1, epoch), signal(two, 1, epoch)];
-        c.sync(&both, at(0.0), |id| Some(if *id == one { top.clone() } else { under.clone() }));
-        let shown = rot(&mut c, at(0.5));
-        c.sync(&[signal(one, 1, epoch)], at(0.8), |_| None);
-        rot(&mut c, at(0.9));
-        assert_eq!(c.motions.len(), 2, "the loop still eases out");
-        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
-        assert!(c.motions.is_empty(), "both left in the same pass");
-        rot(&mut c, at(1.05));
-        let after = rot(&mut c, at(2.0));
-        assert!(after.angle_between(shown) < 1e-3, "the one-shot's frame stays held");
-        // the same with a weaker one-shot under the loop: the loop gave the
-        // held rotation, which goes back to rest
-        let mut weak = top.anim.clone();
-        weak.joints[0].priority = 2;
-        let weak = Arc::new(BoundAnim::bind(weak, &rig));
-        let mut c = synchronized_controller();
-        c.sync(&both, at(0.0), |id| Some(if *id == one { weak.clone() } else { under.clone() }));
-        rot(&mut c, at(0.5));
-        c.sync(&[signal(one, 1, epoch)], at(0.8), |_| None);
-        rot(&mut c, at(0.9));
-        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
-        assert!(c.motions.is_empty(), "both left in the same pass");
-        rot(&mut c, at(1.05));
-        let after = rot(&mut c, at(2.0));
-        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
-        // an older one-shot and a newer loop at the same priority leave in
-        // the same pass: the newer loop gave the held rotation, which goes
-        // back to rest
-        let mut same = top.anim.clone();
-        same.joints[0].priority = 3;
-        let same = Arc::new(BoundAnim::bind(same, &rig));
-        let mut newer = under.anim.clone();
-        newer.ease_out = 0.0;
-        let newer = Arc::new(BoundAnim::bind(newer, &rig));
-        let mut c = synchronized_controller();
-        let pick = |id: &Uuid| Some(if *id == one { same.clone() } else { newer.clone() });
-        c.sync(&[signal(one, 1, epoch)], at(0.0), pick);
-        rot(&mut c, at(0.05));
-        c.sync(&[signal(one, 1, epoch), signal(two, 1, at(0.1))], at(0.1), pick);
-        let shown = rot(&mut c, at(0.5));
-        assert!(shown.angle_between(rest) > 0.5, "the newer loop bends the spine");
-        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
-        assert!(c.motions.is_empty(), "both left in the same pass");
-        rot(&mut c, at(1.05));
-        let after = rot(&mut c, at(2.0));
-        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
-        // Legacy playback: a resume re-anchors the activations, and a loop
-        // stopped on the first pass after it still goes back to rest
-        let mut c = Controller::default();
-        c.sync(&[signal(two, 1, epoch)], at(0.0), |_| Some(newer.clone()));
-        let bent = rot(&mut c, at(0.3));
-        assert!(bent.angle_between(rest) > 0.5, "the loop bends the spine");
-        c.set_paused(true, at(0.5));
-        rot(&mut c, at(0.7));
-        c.set_paused(false, at(1.0));
-        c.sync(&[], at(1.0), |_| None);
-        assert!(c.motions.is_empty(), "stopped on the first pass after the resume");
-        rot(&mut c, at(1.0));
-        let after = rot(&mut c, at(2.0));
-        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
-        // a loop whose rotation state six stronger position-only tracks
-        // evicted gave nothing: stopping it leaves the held one-shot frame
-        let mut strong = shift.anim.clone();
-        strong.joints[0].priority = 5;
-        let strong = Arc::new(BoundAnim::bind(strong, &rig));
-        let shifts: Vec<Uuid> = (280..286).map(Uuid::from_u128).collect();
-        let mut c = synchronized_controller();
-        c.sync(&[signal(one, 1, epoch)], at(0.0), |_| Some(top.clone()));
-        rot(&mut c, at(0.5));
-        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
-        assert!(c.motions.is_empty(), "the one-shot ended");
-        let shown = rot(&mut c, at(1.05));
-        // the loop listed last is iterated first, then evicted
-        let mut list: Vec<_> = shifts.iter().map(|&id| signal(id, 1, at(1.1))).collect();
-        list.push(signal(two, 1, at(1.1)));
-        c.sync(&list, at(1.1), |id| Some(if *id == two { newer.clone() } else { strong.clone() }));
-        let during = rot(&mut c, at(1.2));
-        assert!(during.angle_between(shown) < 1e-3, "the loop's rotation is evicted");
-        list.pop();
-        c.sync(&list, at(1.3), |_| None);
-        rot(&mut c, at(1.3));
-        let after = rot(&mut c, at(2.5));
-        assert!(after.angle_between(shown) < 1e-3, "held: {}", after.angle_between(shown));
-        // a loop that bent the joint before the six tracks evicted it still
-        // gave the rotation held: stopping it brings the joint back to rest
-        let mut c = synchronized_controller();
-        c.sync(&[signal(two, 1, epoch)], at(0.0), |_| Some(newer.clone()));
-        let bent = rot(&mut c, at(0.5));
-        assert!(bent.angle_between(rest) > 0.5, "the loop bends the spine");
-        let mut both = list.clone();
-        both.push(signal(two, 1, epoch));
-        c.sync(&both, at(1.1), |id| Some(if *id == two { newer.clone() } else { strong.clone() }));
-        let during = rot(&mut c, at(1.2));
-        assert!(during.angle_between(bent) < 1e-3, "evicted, its rotation stays held");
-        c.sync(&list, at(1.3), |_| None);
-        rot(&mut c, at(1.3));
-        let after = rot(&mut c, at(2.5));
-        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
-        // a one-shot whose end passed unseen (no sync while out of drawing
-        // range), then dropped by the simulator: it ended by itself
-        let mut c = synchronized_controller();
-        c.sync(&[signal(one, 1, epoch)], at(0.0), |_| Some(top.clone()));
-        let shown = rot(&mut c, at(0.5));
-        c.sync(&[], at(1.5), |_| None);
-        rot(&mut c, at(1.5));
-        let after = rot(&mut c, at(2.5));
-        assert!(after.angle_between(shown) < 1e-3, "held: {}", after.angle_between(shown));
-    }
-
-    /// The look turned the head after a loop whose own rotation was evicted:
-    /// the head holds the look's rotation, which stopping the loop leaves.
-    #[test]
-    fn stopping_a_loop_keeps_the_rotation_the_look_gave_the_head() {
-        let rig = rig();
-        let head = rig.names["mHead"];
-        let rest = rig.local_rot[head];
-        let epoch = Instant::now();
-        let at = |s: f32| epoch + Duration::from_secs_f32(s);
-        // (under the look's priority)
-        let mut turned: Animation = carrier(&rig, "", 0, 0, Some("mHead")).anim.clone().into();
-        turned.joints[0].rot_keys[0].rotation = Quat::from_rotation_x(0.7);
-        let mut shift = turned.clone();
-        shift.joints[0].rot_keys.clear();
-        shift.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
-            time: 0.0,
-            position: rig.local_pos[head],
-        }];
-        let turned = Arc::new(BoundAnim::bind(turned, &rig));
-        let shift = Arc::new(BoundAnim::bind(shift, &rig));
-        let turning = Uuid::from_u128(290);
-        let mut c = synchronized_controller();
-        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
-        // evaluated every tenth of a second from one time to the other
-        let mut run = |c: &mut Controller, from: u16, to: u16| {
-            for step in from..=to {
-                c.evaluate(&rig, at(f32::from(step) * 0.1), None, &mut pose);
-            }
-            c.rot[head]
-        };
-        c.look_cleared = true;
-        c.sync(&[signal(turning, 1, epoch)], at(0.0), |_| Some(turned.clone()));
-        let looped = run(&mut c, 0, 20);
-        assert!(looped.angle_between(rest) > 0.5, "the loop turns the head");
-        let mut list: Vec<_> = (291..297).map(|id| signal(Uuid::from_u128(id), 1, at(2.0))).collect();
-        list.push(signal(turning, 1, epoch));
-        c.sync(&list, at(2.0), |_| Some(shift.clone()));
-        let held = run(&mut c, 20, 21);
-        assert!(held.angle_between(looped) < 1e-3, "evicted, its rotation stays held");
-        c.look = Some(Vec3::new(5.0, 5.0, 0.0));
-        c.look_cleared = false;
-        run(&mut c, 22, 50);
-        c.look_cleared = true;
-        let looked = run(&mut c, 51, 80);
-        assert!(looked.angle_between(rest) > 0.1, "the look turned the head");
-        assert!(looked.angle_between(looped) > 0.1, "and not as the loop did");
-        list.pop();
-        c.sync(&list, at(8.1), |_| None);
-        let after = run(&mut c, 81, 100);
-        assert!(after.angle_between(looked) < 1e-3, "held: {}", after.angle_between(looked));
-    }
-
-    /// Five position tracks leave the torso one more state: the look takes
-    /// it from a loop's rotation, then the body noise, which adds to the
-    /// pose, takes it from the look. The torso still holds the loop's
-    /// rotation, so stopping the loop releases it.
-    #[test]
-    fn the_look_evicted_by_the_body_noise_does_not_own_the_torso() {
-        let rig = rig();
-        let torso = rig.names["mTorso"];
-        let rest = rig.local_rot[torso];
-        let epoch = Instant::now();
-        let at = |s: f32| epoch + Duration::from_secs_f32(s);
-        // (under the look's priority)
-        let mut turned: Animation = carrier(&rig, "", 0, 0, Some("mTorso")).anim.clone().into();
-        turned.joints[0].rot_keys[0].rotation = Quat::from_rotation_x(0.7);
-        // (over the body noise's)
-        let mut shift: Animation = carrier(&rig, "", 0, 3, Some("mTorso")).anim.clone().into();
-        shift.joints[0].rot_keys.clear();
-        shift.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
-            time: 0.0,
-            position: rig.local_pos[torso],
-        }];
-        let turned = Arc::new(BoundAnim::bind(turned, &rig));
-        let shift = Arc::new(BoundAnim::bind(shift, &rig));
-        let mut c = synchronized_controller();
-        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
-        // evaluated every tenth of a second from one time to the other
-        let mut run = |c: &mut Controller, from: u16, to: u16| {
-            for step in from..=to {
-                c.evaluate(&rig, at(f32::from(step) * 0.1), None, &mut pose);
-            }
-            c.rot[torso]
-        };
-        let turning = signal(Uuid::from_u128(300), 1, epoch);
-        c.look_cleared = true;
-        c.sync(&[turning], at(0.0), |_| Some(turned.clone()));
-        let looped = run(&mut c, 0, 20);
-        assert!(looped.angle_between(rest) > 0.5, "the loop turns the torso");
-        let mut list: Vec<_> = (301..306).map(|id| signal(Uuid::from_u128(id), 1, at(2.0))).collect();
-        list.push(turning);
-        c.sync(&list, at(2.0), |_| Some(shift.clone()));
-        c.look = Some(Vec3::new(5.0, 5.0, 0.0));
-        c.look_cleared = false;
-        let held = run(&mut c, 20, 50);
-        assert!(held.angle_between(looped) < 1e-3, "neither the look nor the noise turned it");
-        list.pop();
-        c.sync(&list, at(5.1), |_| None);
-        let after = run(&mut c, 51, 70);
-        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
-    }
-
     /// A stopped animation leaves its joint positions held (the deformed
     /// avatar of #272); "Reset skeleton" brings the rest skeleton back,
     /// "and animations" also drops the motions still easing out.
+
     #[test]
     fn reset_skeleton_drops_the_pose_a_stopped_animation_left() {
         let rig = rig();
