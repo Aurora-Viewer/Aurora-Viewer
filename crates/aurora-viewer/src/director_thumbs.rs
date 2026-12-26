@@ -73,9 +73,10 @@ struct Refresh {
 #[derive(Debug, Clone)]
 pub struct Thumbs<T> {
     pictures: HashMap<PoseKey, T>,
-    order: VecDeque<PoseKey>,
+    /// The views of the pictures, the oldest first.
+    order: VecDeque<Pose>,
     /// Tags asked of the renderer, and the view each is for.
-    pending: HashMap<u64, PoseKey>,
+    pending: HashMap<u64, Pose>,
     next_tag: u64,
     refresh: Option<Refresh>,
 }
@@ -93,6 +94,27 @@ impl<T> Default for Thumbs<T> {
 }
 
 impl<T: Clone> Thumbs<T> {
+    /// The places are measured from another corner (`Track::shift`): each
+    /// picture goes with its view, whose key is made again from the place
+    /// moved as the track's, so that both round alike.
+    pub fn shift(&mut self, delta: glam::Vec3) {
+        let mut pictures = HashMap::with_capacity(self.pictures.len());
+        for pose in &mut self.order {
+            let picture = self.pictures.remove(&PoseKey::of(pose));
+            pose.position += delta;
+            if let Some(picture) = picture {
+                pictures.insert(PoseKey::of(pose), picture);
+            }
+        }
+        self.pictures = pictures;
+        for pose in self.pending.values_mut() {
+            pose.position += delta;
+        }
+        if let Some(refresh) = &mut self.refresh {
+            refresh.pose.position += delta;
+        }
+    }
+
     /// A picture of the live view is wanted for the keyframe of `pose`: the
     /// tag to ask the renderer for.
     pub fn request(&mut self, pose: &Pose) -> u64 {
@@ -104,22 +126,22 @@ impl<T: Clone> Thumbs<T> {
         {
             self.pending.remove(&oldest);
         }
-        self.pending.insert(tag, PoseKey::of(pose));
+        self.pending.insert(tag, *pose);
         tag
     }
 
     /// The picture tagged `tag` came: kept for its keyframe. False for a
     /// tag that is not asked (another caller's, or forgotten).
     pub fn arrived(&mut self, tag: u64, picture: T) -> bool {
-        let Some(key) = self.pending.remove(&tag) else {
+        let Some(pose) = self.pending.remove(&tag) else {
             return false;
         };
-        if self.pictures.insert(key, picture).is_none() {
-            self.order.push_back(key);
+        if self.pictures.insert(PoseKey::of(&pose), picture).is_none() {
+            self.order.push_back(pose);
         }
         while self.order.len() > KEPT {
             if let Some(old) = self.order.pop_front() {
-                self.pictures.remove(&old);
+                self.pictures.remove(&PoseKey::of(&old));
             }
         }
         true
@@ -129,7 +151,7 @@ impl<T: Clone> Thumbs<T> {
         let key = PoseKey::of(pose);
         match self.pictures.get(&key) {
             Some(picture) => Slot::Picture(picture.clone()),
-            None if self.pending.values().any(|k| *k == key) => Slot::Waiting,
+            None if self.pending.values().any(|pose| PoseKey::of(pose) == key) => Slot::Waiting,
             None => Slot::Missing,
         }
     }
@@ -323,5 +345,26 @@ mod tests {
             assert_eq!(thumbs.refresh_due(&target), None);
         }
         assert_eq!(thumbs.refresh_due(&far), None, "given up");
+    }
+
+    #[test]
+    fn a_picture_goes_with_its_view_when_the_corner_changes() {
+        let at = |x: f32| Pose::from_view(Vec3::new(x, 12.345, 20.0), Vec3::X, Vec3::Z, 1.0);
+        let mut thumbs: Thumbs<u32> = Thumbs::default();
+        let first = thumbs.request(&at(10.5));
+        thumbs.arrived(first, 1);
+        let second = thumbs.request(&at(20.25));
+        thumbs.shift(Vec3::new(-256.0, 0.0, 0.0));
+        assert_eq!(thumbs.slot(&at(-245.5)), Slot::Picture(1));
+        assert_eq!(thumbs.slot(&at(10.5)), Slot::Missing);
+        // one still on its way too
+        assert!(thumbs.arrived(second, 2));
+        assert_eq!(thumbs.slot(&at(-235.75)), Slot::Picture(2));
+        // a far teleport, where a place is no longer kept to the millimetre
+        let far = Vec3::new(-300_032.0, 70_144.0, 0.0);
+        let mut moved = at(-245.5);
+        moved.position += far;
+        thumbs.shift(far);
+        assert_eq!(thumbs.slot(&moved), Slot::Picture(1));
     }
 }

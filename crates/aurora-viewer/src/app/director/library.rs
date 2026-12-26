@@ -57,7 +57,7 @@ pub(in crate::app) struct DirectorLibrary {
     /// The saved tracks are to be read again (the folder changed).
     pub(in crate::app) stale: bool,
     listing: bool,
-    thumbs: Thumbs<egui::TextureHandle>,
+    pub(super) thumbs: Thumbs<egui::TextureHandle>,
     /// A thumbnail to ask of the renderer with the next frame.
     thumb_request: Option<u64>,
     pack: PackDownload,
@@ -77,6 +77,34 @@ impl Default for DirectorLibrary {
             thumb_request: None,
             pack: PackDownload::default(),
         }
+    }
+}
+
+impl DirectorLibrary {
+    /// What is listed belongs to an account that leaves: read again for the
+    /// next one. Its montage goes too, as its shots are saved tracks.
+    pub(super) fn forget_lists(&mut self) {
+        // what a thread still reads of the account's files answers no one
+        (self.tx, self.rx) = std::sync::mpsc::channel();
+        self.listing = false;
+        self.ui.busy = false;
+        self.ui.infos.clear();
+        self.ui.firsts.clear();
+        self.ui.montages.clear();
+        self.ui.shots.clear();
+        self.ui.montage_name.clear();
+        self.ui.adding = None;
+        self.ui.renaming = None;
+        self.ui.deleting = None;
+        self.ui.note = None;
+        self.stale = true;
+    }
+
+    /// Answers as a thread started now would: true while someone listens.
+    #[cfg(test)]
+    pub(super) fn answers_to(&self) -> impl Fn() -> bool + use<> {
+        let tx = self.tx.clone();
+        move || tx.send(finished(Ok(String::new()), true)).is_ok()
     }
 }
 
@@ -649,18 +677,23 @@ impl App {
             changed |= self.director.library.thumbs.arrived(picture.tag, texture);
         }
         if changed {
-            let by_view = self
-                .director
-                .library
-                .thumbs
-                .pictures()
-                .map(|(key, texture)| {
-                    let [w, h] = texture.size();
-                    (*key, (texture.id(), egui::vec2(w as f32, h as f32)))
-                })
-                .collect();
-            director_ruler::publish(&self.egui_ctx, Arc::new(Pictures { by_view }));
+            self.director_publish_thumbnails();
         }
+    }
+
+    /// The thumbnails kept, by view, for the timeline and the library.
+    pub(in crate::app) fn director_publish_thumbnails(&self) {
+        let by_view = self
+            .director
+            .library
+            .thumbs
+            .pictures()
+            .map(|(key, texture)| {
+                let [w, h] = texture.size();
+                (*key, (texture.id(), egui::vec2(w as f32, h as f32)))
+            })
+            .collect();
+        director_ruler::publish(&self.egui_ctx, Arc::new(Pictures { by_view }));
     }
 
     /// AURORA_DEMO_DIRECTOR=montage: the demo's track and the same track

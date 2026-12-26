@@ -608,6 +608,14 @@ impl History {
         !self.redo.is_empty()
     }
 
+    /// The region positions are relative to changed (`Track::shift`): every
+    /// step moves with the track, which is not a change to undo.
+    pub fn shift(&mut self, delta: glam::Vec3) {
+        for step in self.settled.iter_mut().chain(&mut self.undo).chain(&mut self.redo) {
+            step.track.shift(delta);
+        }
+    }
+
     /// Each frame, after the interface; `at_rest`: no mouse button is held.
     pub fn observe(&mut self, d: &Director, at_rest: bool) {
         let Some(settled) = &mut self.settled else {
