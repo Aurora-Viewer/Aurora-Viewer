@@ -3909,7 +3909,7 @@ fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>)
     var s = -1.0;
     let light = frame.projectors[i].params.z;
     if (SOFTBOX_PATH && light > 0.0) {
-        s = softbox_light(shadow_map, shadow_sampler, frame.spot_vp[k], world_pos,
+        s = softbox_light(shadow_map, frame.spot_vp[k], world_pos,
             softbox_plane(n, frame.projectors[i].origin.xyz - world_pos), origin, half, light, fog_ign(photo_pixel(frag)));
     } else if (SOFT_PATH && frame_soft().z > 0.0) {
         s = projector_soft(k, world_pos + n * 0.04, n, uv, ndc.z, lp.w, origin, half, dims, texel);

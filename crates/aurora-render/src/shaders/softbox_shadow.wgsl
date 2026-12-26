@@ -246,10 +246,9 @@ fn softbox_out(step: f32) -> f32 {
 // counts.
 // `m`: the world in the map's clip space; `origin`, `side`: the map's square
 // in the atlas (texels); `light`: the light's radius (m); `turn`, 0 to 1: how
-// far the reads are turned. `compare` is not used: a comparison does not tell
-// the height.
-fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f32>, world: vec3<f32>, n: vec3<f32>,
-    origin: vec2<f32>, side: f32, light: f32, turn: f32) -> f32 {
+// far the reads are turned.
+fn softbox_light(map: texture_depth_2d, m: mat4x4<f32>, world: vec3<f32>, n: vec3<f32>, origin: vec2<f32>, side: f32,
+    light: f32, turn: f32) -> f32 {
     let q = world + n * SOFTBOX_LIFT;
     if (dot(vec4<f32>(m[0].w, m[1].w, m[2].w, m[3].w), vec4<f32>(q, 1.0)) <= 0.0) {
         return 1.0;

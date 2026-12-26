@@ -18,15 +18,14 @@ const HARNESS: &str = "
 struct Lamp { m: mat4x4<f32>, n: vec4<f32>, map: vec4<f32> }
 @group(0) @binding(0) var<uniform> lamp: Lamp;
 @group(0) @binding(1) var map: texture_depth_2d;
-@group(0) @binding(2) var compare: sampler_comparison;
-@group(0) @binding(3) var<storage, read> points: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> light: array<f32>;
+@group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> light: array<f32>;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= arrayLength(&points)) { return; }
     let p = points[id.x];
-    light[id.x] = softbox_light(map, compare, lamp.m, p.xyz, lamp.n.xyz, lamp.map.xy, lamp.map.z, lamp.map.w, p.w);
+    light[id.x] = softbox_light(map, lamp.m, p.xyz, lamp.n.xyz, lamp.map.xy, lamp.map.z, lamp.map.w, p.w);
 }
 ";
 
@@ -40,10 +39,9 @@ struct Apex { origin: vec4<f32> }
 struct Frame { projectors: array<Apex, 1> }
 @group(0) @binding(0) var<uniform> lamp: Lamp;
 @group(0) @binding(1) var map: texture_depth_2d;
-@group(0) @binding(2) var compare: sampler_comparison;
-@group(0) @binding(3) var<storage, read> points: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> light: array<f32>;
-@group(0) @binding(5) var<storage, read> faces: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> light: array<f32>;
+@group(0) @binding(4) var<storage, read> faces: array<vec4<f32>>;
 var<private> shadow_face: vec3<f32>;
 var<private> shadow_smooth: vec3<f32>;
 var<private> frame: Frame;
@@ -57,7 +55,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     shadow_smooth = faces[2u * id.x + 1u].xyz;
     let n = shadow_smooth;
     frame.projectors[0].origin = vec4<f32>(lamp.n.xyz, 0.0);
-    light[id.x] = softbox_light(map, compare, lamp.m, world_pos, PLANE, lamp.map.xy, lamp.map.z, lamp.map.w, points[id.x].w);
+    light[id.x] = softbox_light(map, lamp.m, world_pos, PLANE, lamp.map.xy, lamp.map.z, lamp.map.w, points[id.x].w);
 }
 ";
 
@@ -65,7 +63,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 /// word for word, and the functions that it calls.
 fn viewer_plane() -> (String, String) {
     let common = crate::common_wgsl().replace("\r\n", "\n");
-    let call = "softbox_light(shadow_map, shadow_sampler, frame.spot_vp[k], world_pos,";
+    let call = "softbox_light(shadow_map, frame.spot_vp[k], world_pos,";
     let plane = common
         .split(call)
         .nth(1)
@@ -297,13 +295,6 @@ impl Gpu {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        // the filter and the comparison of the renderer's `shadow_sampler`
-        let compare = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
         let faces: Vec<[f32; 4]> = faces.unwrap_or(&[]).iter().flatten().map(|n| n.extend(0.0).to_array()).collect();
         let faces = (!faces.is_empty()).then(|| self.buffer(bytemuck::cast_slice(&faces), wgpu::BufferUsages::STORAGE));
         let mut entries = vec![
@@ -317,19 +308,15 @@ impl Gpu {
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(&compare),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
                 resource: at.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding: 4,
+                binding: 3,
                 resource: out.as_entire_binding(),
             },
         ];
         entries.extend(faces.iter().map(|faces| wgpu::BindGroupEntry {
-            binding: 5,
+            binding: 4,
             resource: faces.as_entire_binding(),
         }));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
