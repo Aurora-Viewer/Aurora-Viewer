@@ -36,6 +36,9 @@ pub struct PickFace {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u16>,
+    /// Its normals are those of its triangles (`aurora_render::own_normals`),
+    /// for its draw record; false for a skinned face, never asked.
+    pub own_normals: bool,
     /// Hierarchy of the triangles, for the hover search (built on demand).
     pub accel: PickAccel,
 }
@@ -130,6 +133,7 @@ impl PickFace {
             positions,
             uvs,
             indices,
+            own_normals: false,
             accel: PickAccel::default(),
         }
     }

@@ -234,6 +234,7 @@ pub mod outfit_paste;
 pub mod parcel_env;
 pub mod parcel_visibility;
 pub mod parked;
+pub mod partial_blocks;
 pub mod particle_filters;
 pub mod payments;
 pub mod place_details;
@@ -978,6 +979,8 @@ pub struct World {
     aliases_synced: u64,
     /// Block list (LLMuteList).
     pub mutes: mutes::MuteList,
+    /// The residents whose particles a local filter hides (`partial_blocks`).
+    pub particle_owners: partial_blocks::ParticleOwners,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1484,6 +1487,7 @@ impl World {
             recent: Default::default(),
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
+            particle_owners: Default::default(),
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),
@@ -5642,18 +5646,20 @@ impl World {
                 }
                 None
             }
-            NetEvent::InventoryItems(items) => {
+            NetEvent::InventoryItems(mut items) => {
                 let ids: Vec<_> = items.iter().map(|item| item.id).collect();
                 self.inventory.items_answered(&ids, false);
+                self.inventory.drop_removed(&mut items, std::time::Instant::now());
                 self.inventory.add_items(items);
                 None
             }
-            NetEvent::AttachmentInventoryItems { items, coalesced } => {
+            NetEvent::AttachmentInventoryItems { mut items, coalesced } => {
                 let ids: Vec<_> = items.iter().map(|item| item.id).collect();
                 self.inventory.items_answered(&ids, true);
                 if coalesced {
                     self.inventory.items_answered(&ids, false);
                 }
+                self.inventory.drop_removed(&mut items, std::time::Instant::now());
                 self.inventory.add_attachment_items(items);
                 None
             }
@@ -5697,18 +5703,12 @@ impl World {
                 }
                 None
             }
-            NetEvent::InventoryMoved { id, parent, folder } => {
-                if folder {
-                    if let Some(f) = self.inventory.folders.get(&id) {
-                        let mut moved = f.info.clone();
-                        moved.parent = parent;
-                        self.inventory.server_updated(vec![moved], Vec::new());
-                    }
-                } else if let Some(item) = self.inventory.items.get(&id) {
-                    let mut moved = item.clone();
-                    moved.parent = parent;
-                    self.inventory.server_updated(Vec::new(), vec![moved]);
-                }
+            NetEvent::InventoryRemoved { folders, items } => {
+                self.inventory.server_removed(&folders, &items);
+                None
+            }
+            NetEvent::InventoryMoved { id, parent, folder, name } => {
+                self.inventory.server_moved(id, parent, folder, name);
                 None
             }
             NetEvent::InventoryItemsFailed {

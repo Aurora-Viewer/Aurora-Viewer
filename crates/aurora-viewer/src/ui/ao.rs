@@ -346,6 +346,7 @@ pub fn show(
     let selected = state.edited(catalog, account);
     state.active_set = catalog.selected(account.selected).map_or(Uuid::nil(), |s| s.id);
     movement.swim_ready = catalog.swimming_ready(account.selected);
+    movement.swim_settled = catalog.settled(account.selected);
     movement.swim_slots = catalog.selected(account.selected).map_or(0, Set::core_swimming_slots);
     let selected_id = selected.map_or(Uuid::nil(), |s| s.id);
     if state.selected_set != selected_id {
