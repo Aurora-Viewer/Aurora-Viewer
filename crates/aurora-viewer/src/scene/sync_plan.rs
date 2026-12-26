@@ -344,6 +344,8 @@ pub(super) struct SyncCtx<'a> {
     /// level is drawn.
     lod_repair: bool,
     lod_lighten: bool,
+    /// The worn meshes that swing are drawn as uploaded (cloth/mod.rs).
+    cloth: &'a super::cloth::Cloth,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
     geometry_pressure: u8,
@@ -650,6 +652,9 @@ impl SyncCtx<'_> {
     /// The geometry of the object at level `lod`, of the variant the
     /// settings ask for at this size on screen (`Scene::mesh_variant`).
     fn variant(&self, idx: usize, o: &Object, lod: u8, metrics: LodFrame) -> Option<GeomKey> {
+        if self.cloth.draws_uploaded(idx) {
+            return Scene::mesh_variant(self.meshes, false, 0, Scene::object_geom_key(o, lod));
+        }
         let lightened =
             super::mesh_inspection::high_lightened(self.mesh_lod_overrides, o, self.lod_lighten, lod, self.band_for(idx, metrics));
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
@@ -881,6 +886,7 @@ impl Scene {
             fov_y: self.fov_y,
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
+            cloth: &self.cloth,
             worn_near: self.worn_near,
             geometry_pressure: self.geometry_pressure,
             draw_distance: self.draw_distance,

@@ -71,6 +71,7 @@ pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
 pub mod build_hologram;
+pub(crate) mod cloth;
 pub mod complexity;
 pub mod creation_preview;
 pub mod debris_textures;
@@ -1537,6 +1538,8 @@ pub struct Scene {
     palette_count: u32,
     palettes: Vec<[[f32; 4]; 4]>,
     pub live_morphs: live_morphs::LiveMorphs,
+    /// Cloth physics of worn rigged meshes (cloth/, AURORA_CLOTH).
+    cloth: cloth::Cloth,
     /// Avatar body physics: which avatars move, and their motions.
     pub body_physics: body_physics::Config,
     physics_rig: Option<Arc<body_physics::PhysicsRig>>,
@@ -2636,6 +2639,7 @@ impl Scene {
             palette_count: lips.slots,
             palettes: lips.matrices.clone(),
             live_morphs: lips,
+            cloth: Default::default(),
             body_physics: body_physics::Config::default(),
             physics_rig,
             physics: Default::default(),
@@ -3596,6 +3600,7 @@ impl Scene {
         self.palette_fresh.clear();
         self.palette_count = self.live_morphs.slots;
         self.live_morphs.uploaded = false;
+        self.cloth.clear();
     }
 
     /// The GPU device is lost (app/gpu_recovery.rs): what the scene holds on
@@ -5205,7 +5210,10 @@ impl Scene {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
-        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
+        // (a cloth that swings: its level as uploaded, cloth/mod.rs)
+        let as_uploaded = self.cloth.draws_uploaded(idx);
+        let lightened = if as_uploaded { 0 } else { lightened };
+        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair && !as_uploaded, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
         // as for a parcel that hides it, but it stays watched and synced so
@@ -5221,6 +5229,7 @@ impl Scene {
         let high = if !hud
             && self.lod_lighten
             && self.meshes.after_load
+            && !as_uploaded
             && let Some(k @ GeomKey::Mesh { lod: 3, alt: 0, .. }) = wanted
             && self.geoms.get(&k).is_none_or(|e| matches!(e.state, GeomState::Pending))
         {
@@ -5862,6 +5871,10 @@ impl Scene {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
+                // its cloth offsets, when it swings (cloth/mod.rs)
+                if let Some([first, vertex, count]) = self.cloth_face(world, idx, g.geom, owner, fi, alloc) {
+                    rec.set_cloth(first, vertex, count);
+                }
             }
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;
