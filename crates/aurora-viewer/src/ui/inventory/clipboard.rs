@@ -659,7 +659,7 @@ pub(super) fn shortcuts(
                 super::keyboard::purge(inv, st, prefs, facts, actions);
             }
             egui::Event::Copy | egui::Event::Cut => {
-                let mut ids: Vec<_> = st.selection.iter().copied().collect();
+                let mut ids = super::keyboard::shown_selection(st);
                 ids.sort();
                 offer(
                     ui.ctx(),
@@ -1934,6 +1934,7 @@ mod tests {
             h.classic = classic;
             h.prefs.dual_panel = true;
             super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 900.0));
+            h.st.show_original(&h.world.inventory, id(8100));
             h.dual.show_original(&h.world.inventory, id(8100));
             h.dual.expand_all = Some(true);
             for _ in 0..4 {
