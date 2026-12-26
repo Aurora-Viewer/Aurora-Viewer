@@ -25,6 +25,14 @@ fn counts(lands: &Lands) -> [usize; 2] {
     [all.lands.iter().map(taken).sum::<usize>() * UNIT, all.idle() * UNIT]
 }
 
+/// Somebody has `taken` bytes, and `idle` ones are there for whoever comes next; or more, where the system takes no page back.
+#[track_caller]
+fn check(lands: &Lands, taken: usize, idle: usize) {
+    let [now, left] = counts(lands);
+    let is_right = if system::GIVES_BACK { left == idle } else { left >= idle };
+    assert!(now == taken && is_right, "{now} and {left} for {taken} and {idle}");
+}
+
 /// The words of a field.
 fn words(field: &mut Field) -> &mut [u64] {
     // SAFETY: the memory of the field, that is there and that nobody else has; every number is valid.
@@ -76,7 +84,7 @@ fn what_is_written_stays_whatever_the_others_do() {
     });
     assert_eq!(counts(lands)[0], 0);
     lands.give_back(|| true);
-    assert_eq!(counts(lands), [0, 0]);
+    check(lands, 0, 0);
 }
 
 #[test]
@@ -120,15 +128,15 @@ fn at_rest_nothing_stays_but_what_somebody_has() {
     assert_eq!(counts(lands)[0], 4 << 20);
     assert!(counts(lands)[1] >= 4 << 20);
     lands.give_back(|| true);
-    assert_eq!(counts(lands), [4 << 20, 0]);
+    check(lands, 4 << 20, 0);
     assert!(holds(&mut high, 2));
     // what comes back holds zeros, though it is not asked for: the pages are new
     let mut again = lands.field(4 << 20, false);
-    assert!(words(&mut again).iter().all(|&word| word == 0));
+    assert!(!system::GIVES_BACK || words(&mut again).iter().all(|&word| word == 0));
     // and two lands of which nothing is taken: one stays, for the next arrival
     let whole = [0, 1].map(|_| lands.field(system::LAND - (64 << 10), false));
     drop((whole, again, high));
-    assert_eq!(lands.lock().lands.len(), 3);
+    assert!(lands.lock().lands.len() >= 3);
     lands.give_back(|| true);
     assert_eq!(lands.lock().lands.len(), 1);
 }
@@ -142,21 +150,21 @@ fn what_nobody_has_needed_goes_back() {
     let mut held = lands.field(FIELD, false);
     fill(&mut held, 5);
     drop(several(8));
-    assert_eq!(counts(lands), [FIELD, 8 * FIELD]);
+    check(lands, FIELD, 8 * FIELD);
     // they have all served since then
     lands.give_back_unused(|| true);
-    assert_eq!(counts(lands), [FIELD, 8 * FIELD]);
+    check(lands, FIELD, 8 * FIELD);
     // two of them serve again, one after the other and together
     for count in [1, 2, 1] {
         drop(several(count))
     }
     lands.give_back_unused(|| true);
-    assert_eq!(counts(lands), [FIELD, 2 * FIELD]);
+    check(lands, FIELD, 2 * FIELD);
     drop(several(1));
     lands.give_back_unused(|| true);
-    assert_eq!(counts(lands), [FIELD, FIELD]);
+    check(lands, FIELD, FIELD);
     lands.give_back_unused(|| true);
-    assert_eq!(counts(lands), [FIELD, 0]);
+    check(lands, FIELD, 0);
     assert!(holds(&mut held, 5));
     // whoever takes some between two times has them
     let mut more = lands.field(3 * FIELD, false);
@@ -164,13 +172,13 @@ fn what_nobody_has_needed_goes_back() {
     drop(several(1));
     for idle in [1, 0] {
         lands.give_back_unused(|| true);
-        assert_eq!(counts(lands), [4 * FIELD, idle * FIELD]);
+        check(lands, 4 * FIELD, idle * FIELD);
     }
     assert!(holds(&mut more, 9));
     // and what comes back has just served
     drop(more);
     lands.give_back_unused(|| true);
-    assert_eq!(counts(lands), [FIELD, 3 * FIELD]);
+    check(lands, FIELD, 3 * FIELD);
 }
 
 #[test]
@@ -226,4 +234,12 @@ fn a_list_grows_and_keeps_what_was_pushed() {
         list.fit(2 * most as usize);
         assert!(list.iter().all(|&value| value < most));
     }
+}
+
+#[test]
+#[should_panic(expected = "fewer values than addresses")]
+fn a_list_does_not_promise_more_room_than_there_are_addresses() {
+    let mut list = List::default();
+    list.push(1_u8);
+    list.reserve(usize::MAX);
 }

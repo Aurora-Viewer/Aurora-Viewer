@@ -188,8 +188,9 @@ impl<T: Plain> List<T> {
 
     /// Room for `more` after those that there are.
     pub fn reserve(&mut self, more: usize) {
-        if self.len + more > self.room {
-            self.grow(self.len + more)
+        let count = self.len.checked_add(more).expect("fewer values than addresses");
+        if count > self.room {
+            self.grow(count)
         }
     }
 

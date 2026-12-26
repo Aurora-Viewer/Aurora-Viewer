@@ -23,6 +23,9 @@ mod here {
 
     /// Bytes of a land.
     pub const LAND: usize = 256 << 20;
+    /// Whether pages go one by one, before their land.
+    #[cfg(test)]
+    pub const GIVES_BACK: bool = true;
 
     pub fn reserve(size: usize) -> Option<usize> {
         // SAFETY: new addresses, wherever the system wants them.
@@ -63,6 +66,8 @@ mod here {
     unsafe extern "C" {
         fn mmap(at: *mut c_void, size: usize, protection: c_int, flags: c_int, file: c_int, from: i64) -> *mut c_void;
         fn mprotect(at: *mut c_void, size: usize, protection: c_int) -> c_int;
+        #[cfg(target_os = "linux")]
+        fn madvise(at: *mut c_void, size: usize, advice: c_int) -> c_int;
         fn munmap(at: *mut c_void, size: usize) -> c_int;
         fn getpagesize() -> c_int;
     }
@@ -81,12 +86,19 @@ mod here {
     #[cfg(target_os = "macos")]
     const KIND: c_int = 0x02 | 0x1000 | 0x40;
     /// At these addresses and no others.
+    #[cfg(target_os = "macos")]
     const FIXED: c_int = 0x10;
+    /// The pages may go now: zeros take their place.
+    #[cfg(target_os = "linux")]
+    const DONT_NEED: c_int = 4;
     /// What `mmap` gives when it cannot.
     const FAILED: usize = usize::MAX;
 
     /// Bytes of a land.
     pub const LAND: usize = 256 << 20;
+    /// Whether pages go one by one, before their land.
+    #[cfg(test)]
+    pub const GIVES_BACK: bool = true;
 
     pub fn reserve(size: usize) -> Option<usize> {
         // SAFETY: new addresses, wherever the system wants them.
@@ -108,10 +120,28 @@ mod here {
     /// Pages that `commit` put there, and that nobody uses.
     pub unsafe fn decommit(at: usize, size: usize) -> bool {
         // (a part of a page cannot go)
-        if !(at | size).is_multiple_of(page()) {
-            return false;
-        }
-        // SAFETY: asked of the caller; new addresses without pages take the place of these.
+        // SAFETY: asked of the caller.
+        (at | size).is_multiple_of(page()) && unsafe { empty(at, size) }
+    }
+
+    /// The addresses stay as they are. (New ones would take their place in two steps on Linux: without memory for the second one, nothing
+    /// would be left there.)
+    ///
+    /// # Safety
+    /// That of [`decommit`].
+    #[cfg(target_os = "linux")]
+    unsafe fn empty(at: usize, size: usize) -> bool {
+        // SAFETY: asked of the caller.
+        unsafe { madvise(at as *mut c_void, size, DONT_NEED) == 0 }
+    }
+
+    /// New addresses without pages take the place of these, in one step.
+    ///
+    /// # Safety
+    /// That of [`decommit`].
+    #[cfg(target_os = "macos")]
+    unsafe fn empty(at: usize, size: usize) -> bool {
+        // SAFETY: asked of the caller.
         unsafe { mmap(at as *mut c_void, size, NO_ACCESS, KIND | FIXED, -1, 0) as usize != FAILED }
     }
 
@@ -134,6 +164,9 @@ mod here {
 
     /// Bytes of a land.
     pub const LAND: usize = 4 << 20;
+    /// Whether pages go one by one, before their land.
+    #[cfg(test)]
+    pub const GIVES_BACK: bool = false;
 
     fn layout(size: usize) -> Option<Layout> {
         Layout::from_size_align(size, super::super::UNIT)

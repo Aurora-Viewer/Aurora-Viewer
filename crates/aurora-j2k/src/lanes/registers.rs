@@ -228,7 +228,7 @@ pub fn inlined<F>(closure: F) -> F {
     closure
 }
 
-/// The number at `place` in some registers, seen as numbers of that type.
+/// The number at `place` in some registers, seen as numbers of that type. (Those of the tests are plain bytes, which may lie anywhere.)
 ///
 /// # Safety
 /// They have that place; `T` is an integer.
@@ -236,7 +236,7 @@ pub fn inlined<F>(closure: F) -> F {
 pub unsafe fn get<T: Copy, R: Register, const N: usize>(registers: &[R; N], place: usize) -> T {
     debug_assert!((place + 1) * size_of::<T>() <= N * R::BYTES);
     // SAFETY: asked of the caller; any bytes are an integer.
-    unsafe { registers.as_ptr().cast::<T>().add(place).read() }
+    unsafe { registers.as_ptr().cast::<T>().add(place).read_unaligned() }
 }
 /// # Safety
 /// That of [`get`].
@@ -244,5 +244,5 @@ pub unsafe fn get<T: Copy, R: Register, const N: usize>(registers: &[R; N], plac
 pub unsafe fn set<T: Copy, R: Register, const N: usize>(registers: &mut [R; N], place: usize, number: T) {
     debug_assert!((place + 1) * size_of::<T>() <= N * R::BYTES);
     // SAFETY: asked of the caller.
-    unsafe { registers.as_mut_ptr().cast::<T>().add(place).write(number) }
+    unsafe { registers.as_mut_ptr().cast::<T>().add(place).write_unaligned(number) }
 }
