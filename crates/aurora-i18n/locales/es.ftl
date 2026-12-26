@@ -5605,7 +5605,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Nube + barra
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Nube de partículas hasta que se cargan el avatar y sus accesorios (como en el Legacy Viewer), o mostrarlos a medida que se cargan; barra de progreso bajo el nombre
 ui-environment-clouds = Nubes
-common-numpad = Teclado numérico
 build-ui-tools-link-number = { "Número de enlace: " }{ $n }
 ui-inventory-properties-anyone = Cualquiera:
 common-object = Objeto

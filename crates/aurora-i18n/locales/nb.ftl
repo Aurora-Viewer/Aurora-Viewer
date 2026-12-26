@@ -5581,7 +5581,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Sky + linje
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Partikkelsky til avataren og vedhengene er lastet inn (som i Legacy Viewer), eller vis dem mens de lastes inn; fremdriftslinje under navnet
 ui-environment-clouds = Skyer
-common-numpad = Numpad
 build-ui-tools-link-number = { "Lenkenummer: " }{ $n }
 ui-inventory-properties-anyone = Alle:
 common-object = Objekt
