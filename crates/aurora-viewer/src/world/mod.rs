@@ -7938,7 +7938,13 @@ impl World {
             .and_then(|o| self.objects.parent_of(o))
             .and_then(|seat| self.objects.get(seat))
             .is_some_and(|seat| seat.key.region == handle);
-        if on_a_seat_there && self.get_off(own, Instant::now()) {
+        if !on_a_seat_there {
+            return;
+        }
+        // getOffObject: LLFollowCamMgr::setCameraActive(false) on the seat, or
+        // a vehicle's camera would steer the view until its region closes
+        self.release_linkset_camera(self.objects.linkset_root(own), false);
+        if self.get_off(own, Instant::now()) {
             // sitDown(false): the agent stands, where the arrival (if any)
             // already put it, unlike teleportCore's `AgentState::get_off`
             self.agent.seated = false;
@@ -8020,6 +8026,23 @@ impl World {
             "teleport: our avatar gets off its seat (teleportCore), stops {:?}",
             self.animation_stops
         );
+    }
+
+    /// The get-off of LLAgent::teleportCore for a teleport request about to be
+    /// sent. A teleport the user asks for has done it already
+    /// ([`Self::begin_teleport`]); one RLVa forces (`@tpto`,
+    /// LLAgent::teleportViaLocation) comes without it, and within the region
+    /// nothing else may tell us that we left the seat (#6796). Not for a region
+    /// name: that only asks the map, and RLVa may still refuse the teleport it
+    /// resolves to (RlvHandler::onTeleportCallback).
+    pub fn leave_seat_for_request(&mut self, command: &aurora_net::NetCommand) {
+        use aurora_net::NetCommand;
+        if matches!(
+            command,
+            NetCommand::TeleportTo { .. } | NetCommand::TeleportLandmark(_) | NetCommand::TeleportHome | NetCommand::AcceptLure { .. }
+        ) {
+            self.get_off_for_teleport();
+        }
     }
 
     /// process_avatar_sit_response (indra/newview/llviewermessage.cpp,
@@ -9298,6 +9321,7 @@ mod motion_tests {
             anims: vec![(sit, 1), (hands, 1), (own, 1)],
             sources: vec![root, linked, world.agent_id],
         });
+        camera_source(&mut world, handle, root, true);
         world.apply(NetEvent::TeleportStarted { flags: 0 });
         let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
         world.apply(NetEvent::TeleportFinished {
@@ -9305,12 +9329,14 @@ mod motion_tests {
             flying: false,
         });
         world.apply(NetEvent::MainRegionChanged { handle: far });
+        assert!(world.scripted_camera.has_active(), "still the seat's camera");
         world.apply(NetEvent::AgentMovementComplete {
             handle: far,
             position: Vec3::new(128.0, 128.0, 30.0),
             look_at: Vec3::X,
         });
         assert!(world.parked.contains_key(&handle), "the region left is parked");
+        assert!(!world.scripted_camera.has_active(), "the seat's camera lets go");
         let mut stops = world.animation_stops.clone();
         stops.sort();
         assert_eq!(stops, vec![sit, hands], "the seat and its linked prim");
