@@ -394,6 +394,12 @@ pub fn texture_inventory(world: &mut World) {
     }
 }
 
+const MULTI_MESH_MATERIALS: &str = "multi-mesh-materials";
+
+pub fn uses_multi_mesh_materials(spec: &str) -> bool {
+    spec.split(',').next().map(str::trim) == Some(MULTI_MESH_MATERIALS)
+}
+
 /// The overlapping sample prims used by the selection-cycle and rectangle demos.
 pub fn uses_cycle_objects(spec: &str) -> bool {
     let mut parts = spec.split(',').map(str::trim);
@@ -443,6 +449,13 @@ pub fn shared_rights(world: &mut World, idx: usize, granted: bool) {
     }
 }
 
+pub(super) fn start_frame() -> u64 {
+    std::env::var("AURORA_DEMO_BUILD_FRAME")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600)
+}
+
 /// What to do at this frame.
 pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildSettings) -> Vec<Step> {
     let parts: Vec<&str> = spec.split(',').map(|x| x.trim()).collect();
@@ -469,11 +482,7 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
     let h = if object.is_some() { 2 } else { 3 };
     let handle = parts.get(h).and_then(|p| part_of(p));
     // script start (AURORA_DEMO_BUILD_FRAME, after the loading fade by default)
-    let base: u64 = std::env::var("AURORA_DEMO_BUILD_FRAME")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(600);
-    let Some(frame) = (frame + 215).checked_sub(base) else {
+    let Some(frame) = (frame + 215).checked_sub(start_frame()) else {
         return Vec::new();
     };
     if parts[0] == "multi-rename" {
@@ -498,7 +507,7 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             _ => Vec::new(),
         };
     }
-    if parts[0] == "multi-mesh-materials" {
+    if parts[0] == MULTI_MESH_MATERIALS {
         let objects: Vec<usize> = [99620, 99622]
             .into_iter()
             .filter_map(|local_id| {

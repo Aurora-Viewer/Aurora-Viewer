@@ -40,6 +40,24 @@ fn selected(tool: &BuildTool) -> Vec<u32> {
 }
 
 #[test]
+fn multi_mesh_materials_selects_both_roots_with_owned_only() {
+    let spec = "multi-mesh-materials ,138,126";
+    assert!(demo::uses_multi_mesh_materials(spec));
+    assert!(!demo::uses_multi_mesh_materials("multi-mesh-materials-extra,138,126"));
+    let (mut world, mut tool, mut settings) = fixture();
+    settings.select_owned_only = true;
+    for event in crate::demo::multi_mesh_materials_events() {
+        world.apply(event);
+    }
+    let steps = demo::steps(spec, demo::start_frame() + 5, &tool, &world, &settings);
+    let [demo::Step::SelectMany(roots)] = steps.as_slice() else {
+        panic!("expected the multi-mesh selection step");
+    };
+    tool.select_many(&mut world, &settings, roots);
+    assert_eq!(selected(&tool), [99620, 99622]);
+}
+
+#[test]
 fn hud_edit_zoom_resets_on_world_body_empty_selection_and_close() {
     for target in [SelectType::World, SelectType::Attachment, SelectType::Hud] {
         let (mut world, mut tool, mut settings) = seated_fixture(false);

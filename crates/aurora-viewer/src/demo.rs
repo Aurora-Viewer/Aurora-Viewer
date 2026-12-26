@@ -5544,6 +5544,7 @@ pub fn multi_mesh_materials_events() -> Vec<NetEvent> {
     for event in &mut events {
         if let NetEvent::ObjectUpdates { objects, .. } = event {
             for object in objects.iter_mut().filter(|object| matches!(object.local_id, 99620 | 99622)) {
+                object.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
                 object.volume = aurora_prim::VolumeParams {
                     sculpt: Some(SculptParams {
                         texture: FACE_SELECTION_MESH,
