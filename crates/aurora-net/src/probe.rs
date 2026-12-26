@@ -1,9 +1,9 @@
 //! Detailed probes of the network side (AURORA_PROFILE): every UDP message
 //! type in and out, the kinds of object updates, and the HTTP requests by
 //! kind of asset and by host. Off by default: each counting point first
-//! reads one flag ([`enabled`]), and costs a few relaxed atomic additions
-//! once it is on; nothing allocates or locks per packet. The viewer turns
-//! it on and writes what [`take_messages`], [`take_objects`] and
+//! reads one flag ([`enabled`]). While on, each UDP message updates the one
+//! packed counter of its type and direction, without allocating or locking.
+//! The viewer turns it on and writes what [`take_messages`], [`take_objects`] and
 //! [`take_http`] return as its `msg summary` and `http summary` lines, every
 //! 10 s (deep_profile.rs; docs/TESTING.md#profiling lists the fields).
 
@@ -182,28 +182,78 @@ fn id_of(slot: usize) -> MsgId {
     }
 }
 
-struct MsgTable {
-    count: [[AtomicU64; SLOTS]; 2],
-    bytes: [[AtomicU64; SLOTS]; 2],
+// Each slot holds a count in the upper 24 bits and bytes in the lower 40,
+// so one atomic operation records a packet and one drains a sample: a take
+// never sees a packet without its bytes. Per sampling window that
+// allows 16,777,215 packets and just under 1 TiB per message type and
+// direction, far beyond the throughput of a viewer circuit. Each field
+// saturates at its limit instead of carrying into the other or wrapping, so
+// even an impossible flood reads as the limit, never as a small number.
+const MESSAGE_BYTE_BITS: u32 = 40;
+const MESSAGE_BYTE_MASK: u64 = (1 << MESSAGE_BYTE_BITS) - 1;
+const MESSAGE_COUNT_MAX: u64 = u64::MAX >> MESSAGE_BYTE_BITS;
+
+/// `packed` with one more packet of `bytes`, each field saturating.
+fn add_packet(packed: u64, bytes: u64) -> u64 {
+    let count = ((packed >> MESSAGE_BYTE_BITS) + 1).min(MESSAGE_COUNT_MAX);
+    let total = (packed & MESSAGE_BYTE_MASK).saturating_add(bytes).min(MESSAGE_BYTE_MASK);
+    (count << MESSAGE_BYTE_BITS) | total
 }
 
-static MESSAGES: MsgTable = MsgTable {
-    count: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
-    bytes: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
-};
+/// The packet count and the bytes of a drained slot.
+fn unpack(packed: u64) -> (u64, u64) {
+    (packed >> MESSAGE_BYTE_BITS, packed & MESSAGE_BYTE_MASK)
+}
 
-fn count_message(dir: usize, id: MsgId, bytes: usize) {
-    if let Some(s) = slot(id) {
-        MESSAGES.count[dir][s].fetch_add(1, Relaxed);
-        MESSAGES.bytes[dir][s].fetch_add(bytes as u64, Relaxed);
+struct MsgTable {
+    slots: [[AtomicU64; SLOTS]; 2],
+}
+
+impl MsgTable {
+    const fn new() -> Self {
+        Self {
+            slots: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
+        }
+    }
+
+    /// One packet of message `id` in direction `dir` (0 in, 1 out). A
+    /// compare-and-swap loop (`update`) rather than a `fetch_add`, so that
+    /// the fields can saturate. It retries only when another thread updates
+    /// the same slot at that instant, which is rare and cheap.
+    fn record(&self, dir: usize, id: MsgId, bytes: usize) {
+        if let Some(s) = slot(id) {
+            let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+            self.slots[dir][s].update(Relaxed, Relaxed, |packed| add_packet(packed, bytes));
+        }
+    }
+
+    /// Drains every slot: in then out, each list from the most bytes down.
+    fn take(&self) -> [Vec<MessageCount>; 2] {
+        std::array::from_fn(|dir| {
+            let mut out: Vec<MessageCount> = (0..SLOTS)
+                .filter_map(|s| {
+                    // One swap drains both fields: a packet stays in one sample.
+                    let (count, bytes) = unpack(self.slots[dir][s].swap(0, Relaxed));
+                    (count != 0).then(|| MessageCount {
+                        name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
+                        count,
+                        bytes,
+                    })
+                })
+                .collect();
+            out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
+            out
+        })
     }
 }
+
+static MESSAGES: MsgTable = MsgTable::new();
 
 /// A packet came in carrying message `id`, `bytes` long on the wire.
 #[inline]
 pub fn message_in(id: MsgId, bytes: usize) {
     if enabled() {
-        count_message(0, id, bytes);
+        MESSAGES.record(0, id, bytes);
     }
 }
 
@@ -214,7 +264,7 @@ pub fn message_out(payload: &[u8], bytes: usize) {
     if enabled()
         && let Ok((id, _)) = MsgId::decode(payload)
     {
-        count_message(1, id, bytes);
+        MESSAGES.record(1, id, bytes);
     }
 }
 
@@ -229,21 +279,7 @@ pub struct MessageCount {
 /// The messages of the period, in then out, each list from the most bytes
 /// down (types not seen left out); the counts start again from nothing.
 pub fn take_messages() -> [Vec<MessageCount>; 2] {
-    std::array::from_fn(|dir| {
-        let mut out: Vec<MessageCount> = (0..SLOTS)
-            .filter_map(|s| {
-                let count = MESSAGES.count[dir][s].swap(0, Relaxed);
-                let bytes = MESSAGES.bytes[dir][s].swap(0, Relaxed);
-                (count > 0).then(|| MessageCount {
-                    name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
-                    count,
-                    bytes,
-                })
-            })
-            .collect();
-        out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
-        out
-    })
+    MESSAGES.take()
 }
 
 /// Adds the messages of `other` to `acc` (the same lists for a longer
@@ -781,6 +817,90 @@ mod tests {
             assert_eq!(id_of(s), id);
         }
         assert_eq!(slot(MsgId::Low(5000)), None);
+    }
+
+    #[test]
+    fn udp_sample_preserves_the_largest_representable_totals() {
+        let id = MsgId::High(1);
+        let table = MsgTable::new();
+        let slot = &table.slots[0][slot(id).unwrap()];
+        slot.store(((MESSAGE_COUNT_MAX - 1) << MESSAGE_BYTE_BITS) | (MESSAGE_BYTE_MASK - 128), Relaxed);
+        table.record(0, id, 128);
+        let [incoming, outgoing] = table.take();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!((incoming[0].count, incoming[0].bytes), (MESSAGE_COUNT_MAX, MESSAGE_BYTE_MASK));
+        assert!(outgoing.is_empty());
+        assert!(table.take().iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_full_udp_slot_saturates_instead_of_wrapping() {
+        let id = MsgId::Low(3);
+        let table = MsgTable::new();
+        let slot = &table.slots[1][slot(id).unwrap()];
+        // Both fields full: more packets keep the limits, nothing wraps to 0.
+        slot.store(u64::MAX, Relaxed);
+        table.record(1, id, 1200);
+        table.record(1, id, 1200);
+        assert_eq!(unpack(slot.load(Relaxed)), (MESSAGE_COUNT_MAX, MESSAGE_BYTE_MASK));
+        // Bytes full, count not: the count still rises, the bytes do not
+        // carry into it.
+        slot.store(MESSAGE_BYTE_MASK, Relaxed);
+        table.record(1, id, 1200);
+        assert_eq!(unpack(slot.load(Relaxed)), (1, MESSAGE_BYTE_MASK));
+        // Count full, bytes not: the bytes still add up.
+        slot.store(MESSAGE_COUNT_MAX << MESSAGE_BYTE_BITS, Relaxed);
+        table.record(1, id, 1200);
+        assert_eq!(unpack(slot.load(Relaxed)), (MESSAGE_COUNT_MAX, 1200));
+        // A length past the byte field is capped, not carried into the count.
+        table.take();
+        table.record(1, id, usize::MAX);
+        let [incoming, outgoing] = table.take();
+        assert!(incoming.is_empty());
+        assert_eq!((outgoing[0].count, outgoing[0].bytes), (1, MESSAGE_BYTE_MASK));
+        // After a take the slot starts again from nothing.
+        table.record(1, id, 1200);
+        assert_eq!(
+            table.take()[1][0],
+            MessageCount {
+                name: outgoing[0].name,
+                count: 1,
+                bytes: 1200
+            }
+        );
+    }
+
+    #[test]
+    fn concurrent_udp_samples_keep_packet_counts_and_bytes_together() {
+        const PACKETS: u64 = 20_000;
+        const BYTES_PER_PACKET: usize = 128;
+        let table = MsgTable::new();
+        let start = std::sync::Barrier::new(2);
+        let mut total_packets = 0;
+        let mut sample = || {
+            let [incoming, outgoing] = table.take();
+            assert!(outgoing.is_empty());
+            for row in incoming {
+                assert_eq!(row.bytes, row.count * BYTES_PER_PACKET as u64);
+                total_packets += row.count;
+            }
+        };
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                start.wait();
+                for _ in 0..PACKETS {
+                    table.record(0, MsgId::High(1), BYTES_PER_PACKET);
+                }
+            });
+            start.wait();
+            while !producer.is_finished() {
+                sample();
+            }
+            producer.join().unwrap();
+        });
+        sample();
+        assert_eq!(total_packets, PACKETS);
+        assert!(table.take().iter().all(Vec::is_empty));
     }
 
     #[test]
