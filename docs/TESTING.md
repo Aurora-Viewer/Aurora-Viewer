@@ -15924,6 +15924,31 @@ What the inventory must show with these scenarios:
   most recent to the oldest and folders by name.
 - The search can cover the name, the description, the creator or
   the UUID; `+` combines terms, `"word"` searches for an exact word.
+- In quick Name search (#6103), use items or folders named `Teegle horse`,
+  `Teeglepet horse` and `[Teegle] horse`. Search for `Teegle` (all three),
+  then append one space (only `Teegle horse`), then remove it (all three
+  again). Leading spaces and case do not change the match; `Teegle +horse`
+  retains the space before `+`. Repeat in both inventory styles and a
+  separate folder window.
+- Search Name for `"(worn)"` with a worn item, then switch to advanced
+  search. The item remains in the results, including after saving and
+  reopening the search; taking it off removes it from the results. A
+  manually authored Name Is rule still matches the bare name. Quoted
+  `"photo "`, `"(worn on left hand)"` and `""` match nothing in both modes;
+  compare those results before and after conversion and reopening.
+- In a disposable account's local settings directory, a malformed
+  `inventory-smart-searches-v2.json` must remain unchanged after adding a
+  saved search. Both inventory styles and the advanced rule builder show
+  a warning that changes are lost on reconnect or restart. The same holds
+  for a malformed legacy file when v2 is absent. With both files absent, saving a search
+  creates the v2 file without a warning. Store tests exercise account
+  switching during the initial read, including colliding IDs and a
+  created-then-deleted early search, and verify the old file is merged
+  while the new account's store remains unchanged. A rapid A-to-B-to-A
+  switch while A's first load is pending must let B load independently,
+  then load A's merged searches before a later deletion is saved. A failed
+  worker spawn must not let the next login overtake a pending writer; a
+  failed read must release the next worker without replacing the file.
 - Items stay in their folders, including in Recent, Worn,
   searches and filtered views. Collapse / Expand acts on these
   folders; the field selector is to the right of the input.

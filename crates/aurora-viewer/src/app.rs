@@ -5531,9 +5531,7 @@ impl App {
                 // the saved smart searches of the inventory; the demo keeps
                 // them in memory
                 if !self.demo {
-                    crate::ui::inventory::smart_store::load(
-                        crate::settings::account_dir(&l.agent_id).join(crate::ui::inventory::smart_store::FILE),
-                    );
+                    crate::ui::inventory::smart_store::load(crate::settings::account_dir(&l.agent_id));
                 }
                 // LLAgent::init: the FLY control is set before the first
                 // AgentUpdate when the last session of this account ended
@@ -28484,13 +28482,12 @@ impl ApplicationHandler for App {
                         self.inventory_ui.tab = 2;
                         self.inventory_ui.enter_advanced(SearchField::Name);
                         if let Some(query) = self.inventory_ui.smart_query() {
+                            let mut date = Rule::of(Field::Date);
+                            date.age = Age::Newer;
+                            date.hours = 5 * 24;
                             *query = SmartQuery {
                                 root: Group {
-                                    nodes: vec![Node::Rule(Rule {
-                                        age: Age::Newer,
-                                        hours: 5 * 24,
-                                        ..Rule::of(Field::Date)
-                                    })],
+                                    nodes: vec![Node::Rule(date)],
                                     ..Group::default()
                                 },
                             };
@@ -28552,11 +28549,11 @@ impl ApplicationHandler for App {
                         // group) but not the no-copy object (a Not rule),
                         // with saved searches in the sidebar
                         use ui::inventory::smart::{Field, Group, Node, Op, Rule, SmartQuery};
-                        let kinds = Rule {
-                            bits: (1 << 6) | (1 << 10),
-                            ..Rule::of(Field::Type)
-                        };
+                        let mut kinds = Rule::of(Field::Type);
+                        kinds.bits = (1 << 6) | (1 << 10);
                         let no_copy = aurora_i18n::tr!("world-inventory-demo-no-copy-object").to_lowercase();
+                        let mut exclude_no_copy = Rule::text(Field::Name, Op::Contains, &no_copy);
+                        exclude_no_copy.not = true;
                         let query = SmartQuery {
                             root: Group {
                                 any: false,
@@ -28567,10 +28564,7 @@ impl ApplicationHandler for App {
                                         not: false,
                                         nodes: vec![Node::Rule(kinds), Node::Rule(Rule::text(Field::Name, Op::EndsInNumber, ""))],
                                     }),
-                                    Node::Rule(Rule {
-                                        not: true,
-                                        ..Rule::text(Field::Name, Op::Contains, &no_copy)
-                                    }),
+                                    Node::Rule(exclude_no_copy),
                                 ],
                             },
                         };

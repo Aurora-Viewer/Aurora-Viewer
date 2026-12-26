@@ -2977,10 +2977,10 @@ fn folder_window_contents(
 ) {
     controls::toolbar(ui, p, st, prefs);
     controls::search(ui, p, inv, st, prefs, aurora_i18n::tr!("ui-inventory-filter-inventory-folder"));
+    controls::saved_search_warning(ui, p, smart_store::saving_disabled());
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
-    let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
+    let filtered = !st.search.trim().is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
@@ -2990,7 +2990,7 @@ fn folder_window_contents(
         st.view.search(
             inv,
             root,
-            &q,
+            &st.search,
             prefs,
             &st.filters,
             0,
@@ -4051,6 +4051,7 @@ fn inventory_contents(
 ) {
     controls::toolbar(ui, p, st, prefs);
     controls::search(ui, p, inv, st, prefs, aurora_i18n::tr!("ui-inventory-filter-inventory"));
+    controls::saved_search_warning(ui, p, smart_store::saving_disabled());
     ui.add_space(3.0);
     let mut tab_ids = vec![0];
     let mut labels = vec![(aurora_i18n::tr!("common-inventory"), true)];
@@ -9579,6 +9580,29 @@ mod tests {
     }
 
     #[test]
+    fn saved_search_storage_warning_is_visible_only_when_saving_is_disabled() {
+        let palette = crate::theme::Theme::default().palette();
+        let label = aurora_i18n::tr!("inventory-smart-storage-disabled");
+        for disabled in [false, true] {
+            let ctx = egui::Context::default();
+            let output = headless_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440.0, 220.0))),
+                    ..Default::default()
+                },
+                |ui| controls::saved_search_warning(ui, &palette, disabled),
+            ));
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label)),
+                disabled
+            );
+        }
+    }
+
+    #[test]
     fn search_selector_is_right_of_the_field_and_filters_share_the_toolbar() {
         let ctx = egui::Context::default();
         let palette = crate::theme::Theme::default().palette();
@@ -10662,6 +10686,31 @@ mod tests {
         st.search = inv.folders[&Uuid::from_u128(8002)].info.name.clone();
         folder_window_frame(&ctx, &mut inv, root, &mut st);
         assert!(st.visible.is_empty());
+    }
+
+    #[test]
+    fn folder_window_name_search_preserves_trailing_spaces() {
+        let ctx = egui::Context::default();
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let root = Uuid::from_u128(8000);
+        let mut first = inv.items[&Uuid::from_u128(8100)].clone();
+        first.name = "Teegle horse".into();
+        first.parent = root;
+        let mut second = first.clone();
+        second.id = Uuid::from_u128(8200);
+        second.name = "Teeglepet horse".into();
+        inv.add_items(vec![first, second]);
+        let mut st = InventoryUi {
+            search: "teegle ".into(),
+            ..Default::default()
+        };
+        folder_window_frame(&ctx, &mut inv, root, &mut st);
+        assert!(st.view.results.contains(&Uuid::from_u128(8100)));
+        assert!(!st.view.results.contains(&Uuid::from_u128(8200)));
+        st.search.pop();
+        folder_window_frame(&ctx, &mut inv, root, &mut st);
+        assert!(st.view.results.contains(&Uuid::from_u128(8200)));
     }
 
     #[test]

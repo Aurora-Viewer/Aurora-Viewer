@@ -15,6 +15,15 @@ use super::{Inventory, InventoryUi, Palette};
 use crate::ui::widgets::{self, Floater, flat_button, switch, underlined_button};
 use egui::{RichText, Vec2};
 
+/// Keep the failure visible while changes are only held in memory.
+pub(super) fn saved_search_warning(ui: &mut egui::Ui, p: &Palette, disabled: bool) {
+    if disabled {
+        widgets::notice(ui, p, widgets::NoticeKind::Warning, |ui| {
+            ui.add(egui::Label::new(aurora_i18n::tr!("inventory-smart-storage-disabled")).wrap());
+        });
+    }
+}
+
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
     ui.horizontal(|ui| {
         let changed = switch(ui, p, value).changed();

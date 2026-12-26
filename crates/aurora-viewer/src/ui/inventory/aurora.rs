@@ -438,6 +438,7 @@ pub(super) fn contents(
     } else {
         st.path_edit = None;
     }
+    controls::saved_search_warning(ui, p, super::smart_store::saving_disabled());
     match layout {
         Layout::Compact => compact(ui, p, icons, inv, st, prefs, facts, images, actions),
         Layout::Medium | Layout::Wide => explorer(ui, p, icons, inv, st, prefs, facts, images, actions, layout, narrow),

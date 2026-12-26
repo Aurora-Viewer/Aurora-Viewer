@@ -178,6 +178,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         ui.add_space(6.0);
         widgets::divider(ui, p);
         ui.add_space(2.0);
+        super::controls::saved_search_warning(ui, p, smart_store::saving_disabled());
         footer(ui, p, query, &mut active, salt);
     });
     st.active_smart = active;
@@ -453,6 +454,7 @@ fn rule_row(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
 fn op_editor(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) {
     match rule.field {
         f if f.is_text() => {
+            let old_op = rule.op;
             egui::ComboBox::from_id_salt("op")
                 .width(OP_W)
                 .selected_text(op_label(rule.op))
@@ -461,6 +463,9 @@ fn op_editor(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) {
                         ui.selectable_value(&mut rule.op, op, op_label(op));
                     }
                 });
+            if rule.op != old_op {
+                rule.clear_quick_name();
+            }
             // An op without a value hides the field: no hidden text may still match.
             if !rule.op.needs_value() {
                 rule.text.clear();
@@ -520,6 +525,9 @@ fn value_editor(ui: &mut egui::Ui, rule: &mut Rule) {
                     Vec2::new(ui.available_width(), CONTROL),
                     egui::TextEdit::singleline(&mut rule.text).align(egui::Align2::LEFT_CENTER),
                 );
+                if edit.changed() {
+                    rule.clear_quick_name();
+                }
                 if rule.op == Op::Pattern {
                     edit.on_hover_text(aurora_i18n::tr!("inventory-smart-pattern-tip"));
                 }

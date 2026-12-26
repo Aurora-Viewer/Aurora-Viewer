@@ -115,6 +115,15 @@ pub struct Rule {
     pub field: Field,
     pub op: Op,
     pub text: String,
+    /// Unquoted Name terms carried over from quick search keep their spaces.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) literal_name_spaces: bool,
+    /// A term of a quick Name `+` search can also match a generated suffix tag.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) quick_name_tags: bool,
+    /// A quoted Name term carried over from quick search matches the generated label.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) quick_name_quoted: bool,
     pub bits: u32,
     pub age: Age,
     pub hours: u32,
@@ -127,6 +136,9 @@ impl Default for Rule {
             field: Field::Name,
             op: Op::Contains,
             text: String::new(),
+            literal_name_spaces: false,
+            quick_name_tags: false,
+            quick_name_quoted: false,
             bits: 0,
             age: Age::Newer,
             hours: 24,
@@ -153,11 +165,27 @@ impl Rule {
     /// empty text, no type or right chosen, or Date with no age.
     pub fn is_blank(&self) -> bool {
         match self.field {
-            f if f.is_text() => self.op.needs_value() && self.text.trim().is_empty(),
+            // A quoted empty term matches no word, not every item.
+            Field::Name if self.quick_name_quoted && self.op == Op::Is => false,
+            f if f.is_text() => self.op.needs_value() && self.match_text().is_empty(),
             Field::Type | Field::Permissions => self.bits == 0,
             Field::Date => self.age == Age::Any,
             _ => false,
         }
+    }
+
+    fn match_text(&self) -> &str {
+        if self.literal_name_spaces && self.field == Field::Name && self.op == Op::Contains {
+            &self.text
+        } else {
+            self.text.trim()
+        }
+    }
+
+    pub(super) fn clear_quick_name(&mut self) {
+        self.literal_name_spaces = false;
+        self.quick_name_tags = false;
+        self.quick_name_quoted = false;
     }
 }
 
@@ -188,6 +216,17 @@ impl Group {
         self.nodes.iter().any(|node| match node {
             Node::Rule(rule) => rule.field == field && !rule.is_blank(),
             Node::Group(group) => group.uses(field),
+        })
+    }
+
+    fn uses_name_label(&self) -> bool {
+        self.nodes.iter().any(|node| match node {
+            Node::Rule(rule) => {
+                rule.field == Field::Name
+                    && ((rule.literal_name_spaces && rule.op == Op::Contains) || (rule.quick_name_quoted && rule.op == Op::Is))
+                    && !rule.is_blank()
+            }
+            Node::Group(group) => group.uses_name_label(),
         })
     }
 
@@ -229,6 +268,10 @@ impl SmartQuery {
         self.root.uses(field)
     }
 
+    pub(super) fn uses_name_label(&self) -> bool {
+        self.root.uses_name_label()
+    }
+
     /// Exactly these items, by their inventory ids: "Show in inventory" of
     /// a rezzed object when several items share its name.
     pub fn items(ids: &[Uuid]) -> Self {
@@ -246,16 +289,17 @@ impl SmartQuery {
     /// the All field any of the text fields.
     pub fn from_quick(text: &str, field: super::view::SearchField) -> Self {
         use super::view::SearchField;
-        let text = text.trim();
+        let name = field == SearchField::Name;
+        let text = if name { text.trim_start() } else { text.trim() };
         let mut query = Self::default();
         if text.is_empty() {
             return query;
         }
-        let words: Vec<(Op, &str)> = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        let words: Vec<(Op, &str)> = match text.trim_end().strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
             Some(exact) => vec![(Op::Is, exact)],
             None => text
                 .split('+')
-                .map(str::trim)
+                .map(|term| if name { term } else { term.trim() })
                 .filter(|t| !t.is_empty())
                 .map(|t| (Op::Contains, t))
                 .collect(),
@@ -269,7 +313,11 @@ impl SmartQuery {
         };
         for (op, word) in words {
             if let [field] = fields {
-                query.root.nodes.push(Node::Rule(Rule::text(*field, op, word)));
+                let mut rule = Rule::text(*field, op, word);
+                rule.literal_name_spaces = name && op == Op::Contains;
+                rule.quick_name_tags = rule.literal_name_spaces && text.contains('+');
+                rule.quick_name_quoted = name && op == Op::Is;
+                query.root.nodes.push(Node::Rule(rule));
             } else {
                 query.root.nodes.push(Node::Group(Group {
                     any: true,
@@ -288,6 +336,7 @@ pub struct Subject<'a> {
     pub id: Uuid,
     pub folder: bool,
     pub name: &'a str,
+    pub name_label: &'a str,
     pub desc: &'a str,
     pub parent_name: &'a str,
     pub creator: Uuid,
@@ -302,6 +351,8 @@ pub struct Subject<'a> {
 
 enum Test {
     Text(Field, Regex),
+    QuickName(String, bool),
+    QuotedNameLabel(String),
     /// Creators whose name matched, resolved once per query.
     Creators(HashSet<Uuid>),
     Types(u32),
@@ -315,7 +366,7 @@ enum Test {
 
 impl Test {
     fn applies_to_folders(&self) -> bool {
-        matches!(self, Test::Text(field, _) if field.applies_to_folders())
+        matches!(self, Test::QuickName(..) | Test::QuotedNameLabel(_)) || matches!(self, Test::Text(field, _) if field.applies_to_folders())
     }
 }
 
@@ -329,6 +380,7 @@ enum Compiled {
 pub struct Matcher {
     root: Compiled,
     folders: bool,
+    pub(super) uses_name_label: bool,
 }
 
 impl Matcher {
@@ -344,6 +396,7 @@ impl Matcher {
         Self {
             root: compile_group(&query.root, &lowered, recent, time / 60 * 60),
             folders: query.root.only_folder_fields(),
+            uses_name_label: query.uses_name_label(),
         }
     }
 
@@ -377,6 +430,10 @@ fn compile_group(group: &Group, names: &[(Uuid, String)], recent: i64, time: i64
 
 fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -> Option<Test> {
     Some(match rule.field {
+        Field::Name if rule.literal_name_spaces && rule.op == Op::Contains => {
+            Test::QuickName(rule.text.to_lowercase(), rule.quick_name_tags)
+        }
+        Field::Name if rule.quick_name_quoted && rule.op == Op::Is => Test::QuotedNameLabel(rule.text.to_lowercase()),
         Field::Type => Test::Types(rule.bits),
         Field::Permissions => Test::Rights(rule.bits),
         Field::Worn => Test::Worn,
@@ -393,7 +450,7 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -
             Test::Creators(Uuid::parse_str(rule.text.trim()).into_iter().collect())
         }
         field => {
-            let pattern = match pattern(rule.op, &rule.text.trim().to_lowercase()) {
+            let pattern = match pattern(rule.op, &rule.match_text().to_lowercase()) {
                 Ok(pattern) => pattern,
                 Err(err) => {
                     // Escaped values cannot fail; only the size limit can.
@@ -447,6 +504,8 @@ fn eval(node: &Compiled, s: &Subject) -> bool {
 
 fn run(test: &Test, s: &Subject) -> bool {
     match test {
+        Test::QuickName(term, tags) => super::view::matches_name_term(s.name_label, s.name.len(), term, *tags),
+        Test::QuotedNameLabel(term) => super::view::matches_quoted_word(s.name_label, term),
         Test::Text(field, pattern) => match field {
             Field::Name => pattern.is_match(s.name),
             Field::Description => !s.folder && pattern.is_match(s.desc),
@@ -485,6 +544,7 @@ mod tests {
             id: Uuid::from_u128(7),
             folder: false,
             name,
+            name_label: name,
             desc: "",
             parent_name: "",
             creator: Uuid::nil(),
@@ -666,12 +726,103 @@ mod tests {
         assert!(m.matches(&subject("red top hat")));
         assert!(!m.matches(&subject("red shoe")));
         let exact = SmartQuery::from_quick("\"hat\"", SearchField::Name);
-        assert_eq!(exact.root.nodes, [Node::Rule(Rule::text(Field::Name, Op::Is, "hat"))]);
+        let mut expected = Rule::text(Field::Name, Op::Is, "hat");
+        expected.quick_name_quoted = true;
+        assert_eq!(exact.root.nodes, [Node::Rule(expected)]);
         let all = SmartQuery::from_quick("hat", SearchField::All);
         let Node::Group(group) = &all.root.nodes[0] else {
             panic!("All is a group")
         };
         assert!(group.any && group.nodes.len() == 4);
+    }
+
+    #[test]
+    fn converted_name_terms_match_generated_labels_like_quick_search() {
+        use super::super::view::SearchField;
+        let names = HashMap::new();
+        let mut item = subject("teegle");
+        item.name_label = "teegle (link)";
+        for text in ["teegle ", "teegle + (link) ", "\"(link)\"", "\"teegle\""] {
+            let query = SmartQuery::from_quick(text, SearchField::Name);
+            let saved: SmartQuery = serde_json::from_str(&serde_json::to_string(&query).unwrap()).unwrap();
+            let matcher = Matcher::new(&saved, &names, 0, 0);
+            assert!(matcher.uses_name_label);
+            assert!(matcher.matches(&item), "{text:?}");
+        }
+        let quoted = SmartQuery::from_quick("\"(link)\"", SearchField::Name);
+        let matcher = Matcher::new(&quoted, &names, 0, 0);
+        assert!(!matcher.matches(&subject("teegle")));
+        assert!(!matcher.matches(&subject("teegle (link)s")));
+        let manual = one(Rule::text(Field::Name, Op::Is, "(link)"));
+        let matcher = Matcher::new(&manual, &names, 0, 0);
+        assert!(!matcher.uses_name_label);
+        assert!(!matcher.matches(&item));
+        assert!(matcher.matches(&subject("teegle (link)")));
+    }
+
+    #[test]
+    fn converted_quoted_name_terms_have_exactly_quick_search_word_semantics() {
+        use super::super::view::{SearchField, matches_text};
+        let names = HashMap::new();
+        for text in [
+            "\"photo\"",
+            "\"photo \"",
+            "\" photo\"",
+            "\"photo  x\"",
+            "\"(worn on left hand)\"",
+            "\"(worn)\"",
+            "\"(link)\"",
+            "\"\"",
+            "\" \"",
+            "  \"PHOTO\"  ",
+            "\"a+b\"",
+        ] {
+            let query = SmartQuery::from_quick(text, SearchField::Name);
+            let restored: SmartQuery = serde_json::from_str(&serde_json::to_string(&query).unwrap()).unwrap();
+            assert!(!restored.is_empty());
+            let matcher = Matcher::new(&restored, &names, 0, 0);
+            assert!(matcher.uses_name_label);
+            for (name, label) in [
+                ("photo", "photo"),
+                ("photo", "photo (worn)"),
+                ("photo  x", "photo  x"),
+                ("photo x", "photo x"),
+                ("ring", "ring (worn on left hand)"),
+                ("ring", "ring (link)"),
+                ("a+b", "a+b"),
+                ("", ""),
+            ] {
+                let mut item = subject(name);
+                item.name_label = label;
+                assert_eq!(
+                    matcher.matches(&item),
+                    matches_text(label, &text.trim_start().to_lowercase(), true),
+                    "{text:?} on {label:?}"
+                );
+            }
+        }
+        // Manual Is continues to support trimmed multiword patterns.
+        let manual = one(Rule::text(Field::Name, Op::Is, " photo x "));
+        assert!(Matcher::new(&manual, &names, 0, 0).matches(&subject("my photo x")));
+    }
+
+    #[test]
+    fn converted_name_terms_keep_spaces_without_changing_manual_rules() {
+        use super::super::view::SearchField;
+        for text in ["  TEEGLE ", "teegle + horse", "\"teegle\" "] {
+            let query = SmartQuery::from_quick(text, SearchField::Name);
+            let saved = serde_json::to_string(&query).unwrap();
+            let restored = serde_json::from_str(&saved).unwrap();
+            let matcher = Matcher::new(&restored, &HashMap::new(), 0, 0);
+            assert!(matcher.matches(&subject("teegle horse")), "{text:?}");
+            assert!(!matcher.matches(&subject("teeglepet horse")), "{text:?}");
+        }
+        let spaced = SmartQuery::from_quick("teegle+ +horse", SearchField::Name);
+        let matcher = Matcher::new(&spaced, &HashMap::new(), 0, 0);
+        assert!(matcher.matches(&subject("teegle horse")));
+        assert!(!matcher.matches(&subject("teeglehorse")));
+        let manual = one(Rule::text(Field::Name, Op::Contains, "teegle "));
+        assert!(Matcher::new(&manual, &HashMap::new(), 0, 0).matches(&subject("teeglepet horse")));
     }
 
     #[test]
