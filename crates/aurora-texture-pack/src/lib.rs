@@ -143,7 +143,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A texture, as the caller names it.
 pub type Id = [u8; 16];
@@ -241,16 +241,19 @@ impl Pack {
     /// once this record is on the disk, the pack removes `file`, when there is
     /// nothing better to do. The file stays if the record cannot be written, if what
     /// answers for its texture by then is not on the disk (it has left the pack, or
-    /// a finer one waits), or if somebody has written in the file since. One that is
-    /// left at the exit stays, and so does one that came to its folder after the
-    /// first was removed there: the pack answers first.
+    /// a finer one waits), or if somebody has written in the file since `date`. That
+    /// is the date of the file when these bytes were read there, as the handle that
+    /// read them tells it; or the present time, for a file that is of no use any
+    /// more, whatever is in it. One that is left at the exit stays, and so does one
+    /// that came to its folder after the first was removed there: the pack answers
+    /// first.
     ///
     /// Only for a file that can be made or downloaded again: its date is looked at
     /// just before it goes, and what somebody writes there in between goes with it;
     /// and if the power goes, the system may not have put on the disk yet what was
     /// written last, whose file is gone.
-    pub fn put_instead_of(&self, file: PathBuf, new: &New, bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> bool {
-        queue::put(&self.inner, new, Box::new(bytes), Some(file))
+    pub fn put_instead_of(&self, file: PathBuf, date: SystemTime, new: &New, bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> bool {
+        queue::put(&self.inner, new, Box::new(bytes), Some((file, date)))
     }
 
     /// Whether there is room for a record of `len` bytes, waiting for it `within`
@@ -288,7 +291,9 @@ impl Pack {
         self.inner.busy.store(busy, Relaxed);
     }
 
-    /// Removes every texture that is there. (What another viewer writes once it has
+    /// Removes every texture that is there, from the disk a moment later:
+    /// [`Pack::flush`] waits for that. Until then, what was just being written or read
+    /// from the index may still be found. (What another viewer writes once it has
     /// looked at the folder again stays, and so does a segment of which some other
     /// program holds both files at that moment.)
     pub fn clear(&self) {
@@ -304,7 +309,7 @@ impl Pack {
     /// Writes what waits, now; false when `within` was not enough, or when the disk
     /// refused to keep what was forgotten: it is asked again later. (The records that
     /// it refused are lost, [`Stats::lost`].) True: the system has it all, and puts it
-    /// on the drive by itself.
+    /// on the drive by itself. What [`Pack::clear`] had to leave is not told here.
     pub fn flush(&self, within: Duration) -> bool {
         let mut queue = self.inner.queue();
         queue.hurry += 1;

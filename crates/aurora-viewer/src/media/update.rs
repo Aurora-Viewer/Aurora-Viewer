@@ -399,7 +399,8 @@ impl MediaManager {
             match got.data {
                 Ok(d) => {
                     // only newer data (updateObjectMediaData)
-                    if e.fetched_version.is_none_or(|v| d.version >= v) {
+                    if e.fetched_version.is_none_or(|v| d.version >= v) && e.local_version.is_none_or(|v| d.version >= v) {
+                        e.local_version = None;
                         log::debug!(
                             "media: {} has media on {} face(s) (version {})",
                             got.object,
@@ -1475,6 +1476,35 @@ mod tests {
         set_url(&mut w, 6);
         track(&mut m, &mut w);
         assert!(m.client.is_queued(&screen), "newer version: fetched");
+    }
+
+    /// A refused change of ours gives way to what the object has, also with
+    /// an older version; one already followed by another stays.
+    #[test]
+    fn a_refused_change_is_given_up_for_the_objects_own_media() {
+        let (mut w, screen) = world();
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        m.client.clear();
+        let data = |version| ObjectMediaData {
+            version,
+            faces: Vec::new(),
+        };
+        if let Some(e) = m.objects.get_mut(&screen) {
+            e.fetched_version = Some(5);
+        }
+        m.set_object_media(screen, data(6), false);
+        m.set_object_media(screen, data(7), false);
+        m.change_refused(&screen, 6);
+        track(&mut m, &mut w);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(7));
+        assert!(!m.client.is_queued(&screen));
+        m.change_refused(&screen, 7);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(0), "out of date");
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
+        let e = &m.objects[&screen];
+        assert!(e.fetched_version.is_none() && e.local_version.is_none(), "any version is taken");
     }
 
     #[test]

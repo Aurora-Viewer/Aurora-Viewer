@@ -508,6 +508,8 @@ fn what_was_said_just_before_a_segment_leaves_is_said_again() {
     let held = std::fs::File::open(segment::file(folder.path(), first, "index")).unwrap();
     held.lock().unwrap();
     assert!(b.writer.remove(&b.pack, first).is_err() && segments(&folder).contains(&first));
+    // (closing it is not enough: a process that is being started has a copy)
+    held.unlock().unwrap();
     drop(held);
     b.writer.remove(&b.pack, first).unwrap();
     assert!(b.find(&all[1]).is_none() && !segments(&folder).contains(&first));

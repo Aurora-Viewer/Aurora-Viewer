@@ -242,7 +242,6 @@ fn inner(folder: &Path, options: &Options, key: u64) -> Inner {
 }
 
 /// Whether it is so in the end.
-#[cfg(windows)]
 fn until(so: &dyn Fn() -> bool) -> bool {
     let begin = Instant::now();
     while !so() {
