@@ -6,9 +6,10 @@ use egui::{Event, Id, Key, Modifiers, Pos2, Rect};
 
 const CHOICES: usize = 40;
 
-/// A window with one long list.
+/// A window with one list, a long one unless told otherwise.
 struct Bench {
     frames: Frames,
+    choices: usize,
     value: usize,
     button: Rect,
     button_id: Id,
@@ -20,6 +21,8 @@ struct Bench {
     layouts: usize,
     /// What the last frame painted.
     painted: Vec<egui::Shape>,
+    /// Where the third entry was drawn last.
+    third: Rect,
     /// The entries fully in view, once the list is drawn.
     shown: Vec<usize>,
 }
@@ -30,6 +33,7 @@ impl Bench {
         crate::theme::Theme::default().apply(&frames.ctx, 1.0);
         let mut bench = Self {
             frames,
+            choices: CHOICES,
             value,
             button: Rect::NOTHING,
             button_id: Id::NULL,
@@ -37,6 +41,7 @@ impl Bench {
             plain: false,
             layouts: 0,
             painted: Vec::new(),
+            third: Rect::NOTHING,
             shown: Vec::new(),
         };
         bench.idle(2);
@@ -46,11 +51,12 @@ impl Bench {
     fn frame(&mut self, events: Vec<Event>) {
         let (mut shown, value, button, button_id) = (Vec::new(), &mut self.value, &mut self.button, &mut self.button_id);
         let (greyed, plain, mut layouts) = (self.greyed.then_some(*value), self.plain, 0);
+        let (choices_len, third) = (self.choices, &mut self.third);
         self.painted = self.frames.shapes(events, |ui| {
             shown.clear(); // a pass before this one was not shown
             layouts += 1;
             let mut choices = |ui: &mut egui::Ui| {
-                for i in 0..CHOICES {
+                for i in 0..choices_len {
                     let label = format!("choice {i}");
                     let entry = ui.add_enabled_ui(greyed != Some(i), |ui| {
                         if plain {
@@ -60,6 +66,9 @@ impl Bench {
                         }
                     });
                     let entry = entry.inner;
+                    if i == 2 {
+                        *third = entry.rect;
+                    }
                     if !ui.is_sizing_pass() && ui.clip_rect().contains_rect(entry.rect) {
                         shown.push(i);
                     }
@@ -111,15 +120,31 @@ impl Bench {
         egui::ComboBox::is_open(&self.frames.ctx, self.button_id)
     }
 
+    /// The open list's box.
+    fn list(&self) -> Rect {
+        let popup = self.button_id.with("popup");
+        self.frames.ctx.memory(|m| m.area_rect(popup)).expect("the list")
+    }
+
     /// The boxes and the texts of the last frame, where they are, in an order
-    /// of their own.
-    fn look(&self) -> Vec<String> {
+    /// of their own. The right side of a list `wider` than another is moved
+    /// back by as much.
+    fn look(&self, wider: f32) -> Vec<String> {
+        let list = self.list();
+        let side = |mut rect: Rect| {
+            if rect.top() >= list.top() {
+                for x in [&mut rect.min.x, &mut rect.max.x] {
+                    *x -= if *x > list.center().x { wider } else { 0.0 };
+                }
+            }
+            rect
+        };
         let mut look: Vec<String> = self
             .painted
             .iter()
             .filter_map(|shape| match shape {
                 egui::Shape::Rect(r) if r.fill.a() > 0 || r.stroke.width > 0.0 => {
-                    Some(format!("{:?} {:?} {:?} {:?}", r.rect, r.corner_radius, r.fill, r.stroke))
+                    Some(format!("{:?} {:?} {:?} {:?}", side(r.rect), r.corner_radius, r.fill, r.stroke))
                 }
                 egui::Shape::Text(t) => Some(format!("{:?} {}", t.pos, t.galley.text())),
                 _ => None,
@@ -310,20 +335,19 @@ fn a_long_list_looks_as_egui_draws_it() {
         bench.click(bench.button.center());
         // past the fade and the opening of the bar's strip
         bench.idle(60);
-        let popup = bench
-            .frames
-            .ctx
-            .memory(|m| m.area_rect(bench.button_id.with("popup")))
-            .expect("the list");
-        let room = bench.frames.ctx.global_style().spacing.combo_height;
+        let (list, room) = (bench.list(), bench.frames.ctx.global_style().spacing.combo_height);
         assert!(
-            popup.height() >= room && popup.height() < room + 40.0,
-            "it stops at its height: {popup:?}"
+            list.height() >= room && list.height() < room + 40.0,
+            "it stops at its height: {list:?}"
         );
         assert!(bench.shown.len() < CHOICES / 2, "it is longer than it shows");
-        bench.look()
+        bench
     });
-    assert_eq!(ours, egui);
+    // egui's list grows a point past its button while the bar's strip opens
+    // (its width is rounded up each frame); ours keeps the button's width
+    let wider = egui.list().width() - ours.list().width();
+    assert!((0.0..=1.0).contains(&wider), "{wider} narrower");
+    assert_eq!(ours.look(0.0), egui.look(wider));
 }
 
 #[test]
@@ -331,11 +355,7 @@ fn a_long_list_shows_its_scroll_bar() {
     let mut bench = Bench::new(CHOICES - 1);
     bench.click(bench.button.center());
     bench.idle(60);
-    let list = bench
-        .frames
-        .ctx
-        .memory(|m| m.area_rect(bench.button_id.with("popup")))
-        .expect("the list");
+    let list = bench.list();
     let width = bench.frames.ctx.global_style().spacing.scroll.bar_width;
     let bars = bench.painted.iter().filter_map(|shape| match shape {
         egui::Shape::Rect(r) if r.fill.a() > 0 && (r.rect.width() - width).abs() < 0.5 && list.contains_rect(r.rect) => Some(r.rect),
@@ -353,11 +373,6 @@ fn a_long_list_shows_its_scroll_bar() {
 fn a_list_closes_and_picks_as_egui_does() {
     /// What is done, the list open, and whether it closes and what is chosen.
     type Case = (&'static str, fn(&mut Bench), bool, usize);
-    let entry = |bench: &mut Bench| {
-        // the third entry in view, by its height
-        let at = bench.button.left_bottom() + egui::vec2(30.0, 60.0);
-        bench.click(at);
-    };
     let cases: [Case; 5] = [
         ("a click outside", |b| b.click(egui::pos2(900.0, 700.0)), true, CHOICES),
         ("a click on the button", |b| b.click(b.button.center()), true, CHOICES),
@@ -374,7 +389,7 @@ fn a_list_closes_and_picks_as_egui_does() {
             false,
             1,
         ),
-        ("a click on an entry", entry, true, 2),
+        ("a click on an entry", |b| b.click(b.third.center()), true, 2),
     ];
     for (what, act, closes, chosen) in cases {
         for plain in [true, false] {
@@ -393,4 +408,46 @@ fn a_list_closes_and_picks_as_egui_does() {
             );
         }
     }
+}
+
+#[test]
+fn a_short_list_looks_as_egui_draws_it() {
+    for scale in [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] {
+        for choices in 1..=6 {
+            let [ours, egui] = [false, true].map(|plain| {
+                let mut bench = Bench::new(0);
+                bench.frames.ctx.set_zoom_factor(scale);
+                (bench.plain, bench.choices) = (plain, choices);
+                bench.idle(2);
+                bench.click(bench.button.center());
+                bench.idle(60);
+                assert!(bench.is_open());
+                bench.look(0.0)
+            });
+            assert_eq!(ours, egui, "{choices} entries at {scale}");
+        }
+    }
+}
+
+#[test]
+fn a_click_on_the_scroll_bar_scrolls_and_leaves_the_list_open() {
+    let mut bench = Bench::new(0);
+    bench.click(bench.button.center());
+    bench.idle(60);
+    let list = bench.list();
+    // (the bar stands inside the popup's margin)
+    let bar = bench.frames.ctx.global_style().spacing.scroll.bar_width;
+    bench.click(list.right_bottom() - egui::vec2(7.0 + bar / 2.0, 20.0));
+    bench.idle(60);
+    assert!(bench.is_open());
+    assert!(
+        bench.shown.first().is_some_and(|first| *first > 0),
+        "it moved on: {:?}",
+        bench.shown
+    );
+    assert_eq!(bench.value, 0);
+    // elsewhere in the list and outside, a click closes it as before
+    bench.click(egui::pos2(900.0, 700.0));
+    bench.idle(2);
+    assert!(!bench.is_open());
 }

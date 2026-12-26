@@ -4,7 +4,7 @@
 //! up to about the window's height instead: LLComboBox::showList.)
 
 use crate::ui::scroll_area::ScrollArea;
-use egui::{Align, IntoAtoms, Key, Response, Ui, style::ScrollAnimation};
+use egui::{Align, Id, IntoAtoms, Key, PopupCloseBehavior, Rect, Response, Ui, style::ScrollAnimation};
 
 /// A drop-down list whose entries are drawn with `choice_value`,
 /// `choice_label` or `reveal_choice`.
@@ -13,16 +13,38 @@ pub trait ChoiceList {
     /// list out once unseen; its own area takes a scroll asked for there as
     /// an animation, one layout late: the first frame seen would show the
     /// list where it was before. Without animation the list is in place when
-    /// that layout ends. (A height given to the `ComboBox` has no effect.)
+    /// that layout ends. (A height or a close behaviour given to the
+    /// `ComboBox` has no effect.)
     fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
 }
 
 impl ChoiceList for egui::ComboBox<'_> {
     fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         let height = ui.spacing().combo_height;
-        self.height(f32::INFINITY).show_ui(ui, |ui| {
-            let list = ScrollArea::vertical().animated(false).max_height(height);
-            list.show(ui, choices).inner
+        // the bar of the open list, its last frame: a click on it (its arrow
+        // buttons, its track) scrolls, only elsewhere does it close the list
+        let bar = Id::unique("the open choice list's bar");
+        let on_bar = ui
+            .data(|d| d.get_temp::<Rect>(bar))
+            .is_some_and(|bar| ui.input(|i| i.pointer.interact_pos().is_some_and(|at| bar.contains(at))));
+        let close = if on_bar {
+            PopupCloseBehavior::CloseOnClickOutside
+        } else {
+            PopupCloseBehavior::CloseOnClick
+        };
+        self.height(f32::INFINITY).close_behavior(close).show_ui(ui, |ui| {
+            // egui's area gives its room rounded to whole pixels: a list that
+            // fits, a hair short of it, would show a bar
+            ui.set_max_height(ui.clip_rect().height());
+            let list = ScrollArea::vertical().animated(false).max_height(height).show(ui, choices);
+            let mut strip = Rect::NOTHING;
+            if list.content_size.y > list.inner_rect.height() {
+                strip = list.inner_rect;
+                strip.min.x = strip.max.x;
+                strip.max.x += ui.spacing().scroll.allocated_width();
+            }
+            ui.data_mut(|d| d.insert_temp(bar, strip));
+            list.inner
         })
     }
 }
