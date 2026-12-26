@@ -320,22 +320,18 @@ pub struct RegionTitles {
 impl RegionTitles {
     /// loadFromDisk; a file that cannot be read starts empty.
     pub fn load(path: PathBuf) -> Self {
-        let saved = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
+        let file = crate::tolerant::read_list(path.clone());
+        let saved = file.bytes.map_or_else(Saved::default, |bytes| {
+            serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
                 log::warn!("region group titles unreadable ({e}): {}", path.display());
+                crate::tolerant::backup(&path);
                 Saved::default()
-            }),
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("region group titles not read ({e}): {}", path.display());
-                }
-                Saved::default()
-            }
-        };
+            })
+        });
         log::info!("region group titles: {} rule(s)", saved.rules.len());
         RegionTitles {
             saved,
-            path: Some(path),
+            path: file.save_to,
             ..Default::default()
         }
     }
@@ -358,7 +354,7 @@ impl RegionTitles {
         }
         match serde_json::to_vec_pretty(&self.saved) {
             Ok(bytes) => {
-                if let Err(e) = std::fs::write(path, bytes) {
+                if let Err(e) = crate::atomic_file::write(path, &bytes) {
                     log::warn!("region group titles not saved ({e}): {}", path.display());
                 }
             }

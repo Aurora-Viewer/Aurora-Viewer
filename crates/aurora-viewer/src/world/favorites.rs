@@ -79,27 +79,24 @@ impl Favorites {
         let (loaded_tx, loaded) = mpsc::unbounded();
         let (writer, writes) = mpsc::unbounded::<HashMap<Uuid, i32>>();
         let worker = std::thread::Builder::new().name("aurora-favorites".into()).spawn(move || {
-            let order = match std::fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice::<HashMap<Uuid, i32>>(&bytes).unwrap_or_else(|error| {
+            let file = crate::tolerant::read_list(path.clone());
+            let order = file.bytes.map_or_else(HashMap::new, |bytes| {
+                serde_json::from_slice::<HashMap<Uuid, i32>>(&bytes).unwrap_or_else(|error| {
                     log::warn!("Cannot read the favourites' order: {error}");
+                    crate::tolerant::backup(&path);
                     HashMap::new()
-                }),
-                Err(error) => {
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        log::warn!("Cannot read the favourites' order: {error}");
-                    }
-                    HashMap::new()
-                }
-            };
+                })
+            });
             let _ = loaded_tx.send(order);
             // a refused write is tried again, and once more when the
             // storage goes (save_retry)
             crate::save_retry::write_latest("favourites' order", &writes, |order| {
+                let Some(path) = &file.save_to else { return Ok(()) };
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 let bytes = serde_json::to_vec(order).map_err(std::io::Error::other)?;
-                crate::atomic_file::write(&path, &bytes)
+                crate::atomic_file::write(path, &bytes)
             });
         });
         match worker {

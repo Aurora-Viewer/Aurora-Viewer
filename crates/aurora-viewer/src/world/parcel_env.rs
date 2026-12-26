@@ -155,18 +155,26 @@ struct Write {
 /// How long until a file that could not be read is tried again.
 const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The account's file on the disk, none when there is none. A damaged one is
-/// copied aside first, on the disk, as the next save replaces it.
+/// How many entries the file holds, readable or not; none when it is not a
+/// list at all.
+fn entry_count(bytes: &[u8]) -> Option<usize> {
+    serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(bytes).ok().map(|v| v.len())
+}
+
+/// The account's file on the disk, none when there is none. One with something
+/// this build cannot read is copied aside first, on the disk, as the next save
+/// replaces it without that.
 fn read_file(path: &std::path::Path) -> std::io::Result<Vec<Entry>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    if serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&bytes).is_err() {
+    let entries = read(&bytes);
+    if entry_count(&bytes) != Some(entries.len()) {
         crate::atomic_file::write(&crate::tolerant::backup_path(path), &bytes)?;
     }
-    Ok(read(&bytes))
+    Ok(entries)
 }
 
 /// The account's file, read and written by a thread of its own
@@ -931,6 +939,25 @@ mod tests {
             assert_eq!(read(&std::fs::read(&path).unwrap()), [left], "polled {polled}, all {all}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A list with entries this build cannot read is kept aside, whole, before
+    /// a save writes it without them; one read in full is not.
+    #[test]
+    fn a_file_read_in_part_is_kept_aside() {
+        let folder = std::env::temp_dir().join(format!("aurora-parcel-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("parcels.json");
+        let aside = crate::tolerant::backup_path(&path);
+        let good = serde_json::to_value(entry(place(3), 2)).unwrap();
+        std::fs::write(&path, serde_json::json!([good]).to_string()).unwrap();
+        assert_eq!(read_file(&path).unwrap().len(), 1);
+        assert!(!aside.exists());
+        let newer = serde_json::json!([good, {"name": "of a newer build"}]).to_string();
+        std::fs::write(&path, &newer).unwrap();
+        assert_eq!(read_file(&path).unwrap(), [entry(place(3), 2)]);
+        assert_eq!(std::fs::read(&aside).unwrap(), newer.as_bytes());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// What a file holds is not lost to one bad read: a damaged one is kept

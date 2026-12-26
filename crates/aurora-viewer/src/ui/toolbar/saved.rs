@@ -252,7 +252,11 @@ impl Library {
                         aside.display()
                     );
                     if let Err(e) = std::fs::rename(&path, &aside) {
-                        log::warn!("saved interfaces: {e}");
+                        // still in its place: the change is not saved rather
+                        // than every interface of the file lost
+                        log::warn!("saved interfaces: not saved, the file could not be set aside: {e}");
+                        pending.fetch_sub(1, Ordering::AcqRel);
+                        return;
                     }
                     Document::default()
                 }

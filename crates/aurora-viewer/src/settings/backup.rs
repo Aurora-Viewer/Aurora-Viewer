@@ -317,6 +317,7 @@ impl Settings {
     fn keep_this_pc(&mut self, current: &Settings) {
         self.username = current.username.clone();
         self.remember_username = current.remember_username;
+        self.proxy = current.proxy.clone();
         self.last_login = current.last_login.clone();
         self.remember_password = current.remember_password;
         self.grid = current.grid.clone();
@@ -441,6 +442,8 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.proxy.socks_enabled = true;
+        s.proxy.socks_host = "proxy.of.this.pc.test".into();
         s.select_chat_log_account("agni", Uuid::from_u128(1));
         s.select_chat_log_account("agni", Uuid::from_u128(2));
         s.chat_log_location = "D:\\logs-second".into();

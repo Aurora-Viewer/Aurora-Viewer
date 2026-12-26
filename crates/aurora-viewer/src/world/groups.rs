@@ -240,12 +240,17 @@ impl GroupChats {
 
     /// FSFavoriteGroups::loadFavorites (an LLSD array of group ids).
     pub fn load_favorites(&mut self, path: PathBuf) {
-        self.favorites = std::fs::read(&path)
-            .ok()
-            .and_then(|b| aurora_llsd::from_xml(&b).ok())
-            .map(|v| v.as_array().iter().map(|g| g.as_uuid()).filter(|g| !g.is_nil()).collect())
-            .unwrap_or_default();
-        self.favorites_path = Some(path);
+        let file = crate::tolerant::read_list(path.clone());
+        self.favorites = match file.bytes.as_deref().map(aurora_llsd::from_xml) {
+            Some(Ok(v)) => v.as_array().iter().map(|g| g.as_uuid()).filter(|g| !g.is_nil()).collect(),
+            Some(Err(e)) => {
+                log::warn!("pinned groups unreadable ({e}): {}", path.display());
+                crate::tolerant::backup(&path);
+                Default::default()
+            }
+            None => Default::default(),
+        };
+        self.favorites_path = file.save_to;
     }
 
     /// Pin / unpin a group (FSFavoriteGroups::toggleFavorite), saved at once.

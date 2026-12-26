@@ -175,14 +175,18 @@ impl ContactSets {
             ..Default::default()
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-        match std::fs::read(&path) {
-            Ok(bytes) => match aurora_llsd::from_xml(&bytes) {
+        let file = crate::tolerant::read_list(path.clone());
+        match file.bytes {
+            Some(bytes) => match aurora_llsd::from_xml(&bytes) {
                 Ok(v) => cs.import(&v),
-                Err(e) => log::warn!("contact sets unreadable ({e}): {}", path.display()),
+                Err(e) => {
+                    log::warn!("contact sets unreadable ({e}): {}", path.display());
+                    crate::tolerant::backup(&path);
+                }
             },
-            Err(_) => log::info!("no contact sets yet: {}", path.display()),
+            None => log::info!("no contact sets read: {}", path.display()),
         }
-        cs.path = Some(path);
+        cs.path = file.save_to;
         // a fresh load is a change for the name cache
         cs.generation = 1;
         cs

@@ -510,6 +510,25 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// A file that is not contact sets starts an empty list, and what it
+    /// held stays in a copy once the next set replaces it.
+    #[test]
+    fn an_unreadable_file_is_kept_as_a_copy() {
+        let root = std::env::temp_dir().join(format!("aurora-contact-unreadable-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("directory");
+        let path = root.join(CONTACT_SETS_FILE);
+        std::fs::write(&path, b"<llsd><map><key>cut short").expect("file");
+        let mut cs = ContactSets::load(path.clone());
+        assert!(cs.add_set("Work"));
+        assert!(crate::saves::wait(std::time::Duration::from_secs(10)));
+        assert_eq!(ContactSets::load(path.clone()).export(), cs.export());
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("copy"),
+            b"<llsd><map><key>cut short"
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
     #[test]
     fn contact_set_import_persists_and_failed_save_leaves_live_state_intact() {
         let root = std::env::temp_dir().join(format!("aurora-contact-import-{}", Uuid::new_v4()));
