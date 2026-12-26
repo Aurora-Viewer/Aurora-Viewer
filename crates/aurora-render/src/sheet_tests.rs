@@ -6,7 +6,8 @@ use crate::blend_tests::shader_function;
 use crate::types::flags;
 use wgpu::util::DeviceExt;
 
-/// The production `eye_clip` over unit squares, each placed by its record.
+/// The production `eye_clip` over unit squares, each placed by its record,
+/// which also holds the normal of its vertices (in `emissive`, unread here).
 fn shader() -> String {
     let (object, common) = (
         crate::object_wgsl().replace("\r\n", "\n"),
@@ -34,8 +35,8 @@ struct VsIn {{ pos: vec3<f32>, normal: vec4<f32> }};
 fn curve_eye(ep: vec4<f32>) -> vec4<f32> {{ return ep; }}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @invariant @builtin(position) vec4<f32> {{
     let corner = array<vec2<f32>, 6>(vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5));
-    let in = VsIn(vec3<f32>(corner[v], 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0));
     let rec = records[i];
+    let in = VsIn(vec3<f32>(corner[v], 0.0), vec4<f32>(rec.emissive.xyz, 0.0));
     let model = from_eye(rec.model, frame.eye.xyz);
     return eye_clip(rec, in, model, model * vec4<f32>(in.pos, 1.0));
 }}
@@ -48,6 +49,8 @@ fn curve_eye(ep: vec4<f32>) -> vec4<f32> {{ return ep; }}
             "LAYER_DEPTH_STEP",
             "SHEET_LEAD",
             "SHEET_EDGE",
+            "SHEET_BENT_EDGE",
+            "OWN_NORMALS_MARK",
             "FLAG_ALPHA_BLEND",
             "FLAG_SKINNED",
         ]),
@@ -64,6 +67,39 @@ struct Bench {
     queue: wgpu::Queue,
     solid: wgpu::RenderPipeline,
     sheet: wgpu::RenderPipeline,
+}
+
+/// A see-through face: its place, the normal of its vertices, and whether the
+/// scene found it to be its surface's (`DrawRecord::OWN_NORMALS`).
+#[derive(Clone, Copy)]
+struct Sheet {
+    model: Mat4,
+    normal: Vec3,
+    own: bool,
+}
+
+/// A flat one, with the normal of its surface.
+fn flat(model: Mat4) -> Sheet {
+    Sheet {
+        model,
+        normal: Vec3::Z,
+        own: true,
+    }
+}
+
+/// What the shader reads of the frame: `eye_view_proj`, then `eye`.
+type Seen = [[f32; 4]; 5];
+
+fn seen_through(matrix: Mat4, eye: Vec3) -> Seen {
+    let m = matrix.to_cols_array_2d();
+    [m[0], m[1], m[2], m[3], eye.extend(0.0).to_array()]
+}
+
+/// The world seen by `view`.
+fn world(view: Mat4) -> Seen {
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(60f32.to_radians(), 1.0, 0.1);
+    let eye = view.inverse().transform_point3(Vec3::ZERO);
+    seen_through(eye_view_proj(proj, view, eye, false), eye)
 }
 
 /// Where the see-through face shows: with the solid one, and alone.
@@ -151,22 +187,20 @@ impl Bench {
         })
     }
 
-    /// `solid` and `sheet` place their squares; seen by `view`, `side` pixels
-    /// high and wide.
-    fn shown(&self, solid: Mat4, sheet: Mat4, view: Mat4, side: u32) -> Shown {
+    /// `solid` places its square; `side` pixels high and wide.
+    fn shown(&self, solid: Mat4, sheet: Sheet, frame: Seen, side: u32) -> Shown {
         let count = |with_solid: bool| {
-            let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(60f32.to_radians(), 1.0, 0.1);
-            let eye = view.inverse().transform_point3(Vec3::ZERO);
-            let frame: [[f32; 4]; 5] = {
-                let m = eye_view_proj(proj, view, eye, false).to_cols_array_2d();
-                [m[0], m[1], m[2], m[3], eye.extend(0.0).to_array()]
+            let record = |of: Sheet, flag: u32| {
+                let mut record = DrawRecord {
+                    model: of.model.to_cols_array_2d(),
+                    emissive: of.normal.extend(0.0).to_array(),
+                    flags: [flag, 0, 0, 0],
+                    ..Default::default()
+                };
+                record.set_own_normals(of.own);
+                record
             };
-            let record = |model: Mat4, flag: u32| DrawRecord {
-                model: model.to_cols_array_2d(),
-                flags: [flag, 0, 0, 0],
-                ..Default::default()
-            };
-            let records = [record(solid, 0), record(sheet, flags::ALPHA_BLEND)];
+            let records = [record(flat(solid), 0), record(sheet, flags::ALPHA_BLEND)];
             let buffer = |contents: &[u8], usage| {
                 self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: None,
@@ -310,7 +344,7 @@ fn a_see_through_sheet_shows_whole_over_the_floor_it_lies_on() {
             let seen = looking(FLOOR + Vec3::new(0.0, 0.0, 1.8) + normal * away, FLOOR - normal * 2.0 * away);
             for (name, view) in [("straight", view), ("mirrored", mirror(seen, away))] {
                 for side in SIDES {
-                    let shown = bench.shown(floor, sheet, view, side);
+                    let shown = bench.shown(floor, flat(sheet), world(view), side);
                     assert!(
                         shown.alone > 10,
                         "{name}, {away} m, {side}: the sheet is out of view ({})",
@@ -344,8 +378,78 @@ fn a_see_through_face_behind_a_solid_one_stays_hidden() {
         for (name, height) in [("low", 1.8), ("above", 4.0 * away)] {
             let view = looking(FLOOR + Vec3::new(-0.8 * away, 0.6 * away, height), FLOOR);
             for side in SIDES {
-                let shown = bench.shown(floor, sheet, view, side);
+                let shown = bench.shown(floor, flat(sheet), world(view), side);
                 assert_eq!(shown.over, 0, "{name}, {away} m, {under} m under, {side} high");
+            }
+        }
+    }
+}
+
+/// A mesh's normals may say nothing of its surface: the leaves of a plant
+/// often have theirs all up. Taken for the surface's, a card seen from the
+/// front is one seen from its edge, and it would stand out by a hundred
+/// times the lead: through a wall 10 cm thick from 67 m on.
+#[test]
+fn a_face_with_bent_normals_stays_hidden_behind_a_wall() {
+    let _gpu = crate::test_gpu::lock();
+    let Some(bench) = Bench::new() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    // upright, facing the eye, which is on its -Y
+    let upright = |at: Vec3, side: f32| {
+        Mat4::from_scale_rotation_translation(Vec3::splat(side), glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), at)
+    };
+    for (away, behind) in [(2.0f32, 0.001f32), (10.0, 0.005), (100.0, 0.1)] {
+        let wall = upright(FLOOR, away);
+        let view = world(looking(FLOOR - Vec3::Y * away, FLOOR));
+        for side in SIDES {
+            let leaf = |own: bool| {
+                let model = upright(FLOOR + Vec3::Y * behind, 0.02 * away);
+                // (up in the world: across the card)
+                let sheet = Sheet {
+                    model,
+                    normal: Vec3::Y,
+                    own,
+                };
+                bench.shown(wall, sheet, view, side)
+            };
+            let bent = leaf(false);
+            assert!(bent.alone > 10, "{away} m, {side} high: out of view");
+            assert_eq!(bent.over, 0, "{away} m, {behind} m behind, {side} high");
+            // (what the mark is for)
+            assert!(leaf(true).over > 0, "{away} m, {side} high: no case");
+        }
+    }
+}
+
+/// A HUD is placed on the screen, not before an eye: a see-through face has
+/// no lead there, or a button put a millimetre behind a panel to hide it
+/// would show. Seen from the front, one lying on the panel needs none.
+#[test]
+fn a_hud_draws_its_see_through_faces_where_they_lie() {
+    let _gpu = crate::test_gpu::lock();
+    let Some(bench) = Bench::new() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    // (+X into the screen, +Y left, +Z up)
+    let facing = |at: Vec3, side: f32| {
+        Mat4::from_scale_rotation_translation(Vec3::splat(side), glam::Quat::from_rotation_arc(Vec3::Z, Vec3::NEG_X), at)
+    };
+    // a HUD's depth is that of all it holds
+    for (nearest, farthest) in [(-1.0f32, 1.0f32), (-20.0, 4.0)] {
+        let panel = facing(Vec3::ZERO, 1.0);
+        for side in SIDES {
+            let view = crate::HudView::new([side, side], 1.0, nearest, farthest);
+            let seen = seen_through(view.matrix(), Vec3::ZERO);
+            for (y, z) in [(0.0, 0.0), (0.35, 0.3), (-0.3, 0.1)] {
+                let button = |behind: f32| bench.shown(panel, flat(facing(Vec3::new(behind, y, z), 0.2)), seen, side);
+                let hidden = button(0.001);
+                assert!(hidden.alone > 10, "({y}, {z}), {side} high: out of view");
+                assert_eq!(hidden.over, 0, "({y}, {z}), {side} high, {nearest} to {farthest} m deep");
+                let laid = button(0.0);
+                assert_eq!(laid.over, laid.alone, "({y}, {z}), {side} high, on the panel");
             }
         }
     }

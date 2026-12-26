@@ -412,7 +412,7 @@ mod tests {
         // on the plaza's side, facing the mirror
         assert!(front.dot(at - center) > 2.5);
         assert!(look.dot(center - at) > 0.0);
-        assert_eq!(objects(1).len(), COUNT as usize);
+        assert_eq!(objects(1).len(), count() as usize);
         // a sheet's top lies on the floor's: slabs of one thickness, level
         let on = |distance: f32, offset: f32, up: f32| Vec3::new(distance, offset, up);
         let laid = sheets(1, on, Quat::IDENTITY);

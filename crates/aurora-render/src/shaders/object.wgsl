@@ -504,12 +504,17 @@ fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
 // a depth of 24 bits (LLRenderTarget::allocateDepth) whose steps, 0.06 mm at
 // 10 m and 6 mm at 100 m, make most of these depths one: the lead is of that
 // size, and leaves none torn.
-fn sheet_lead(normal: vec3<f32>, ep: vec3<f32>) -> f32 {
+//
+// `edge`: the least cosine between the normal and the ray. Seen from low, the
+// lead along the ray grows a hundredfold: only a normal that is the surface's
+// own may ask for it (OWN_NORMALS_MARK). A plant's leaves often have theirs
+// all up, and would show through the wall they stand behind.
+fn sheet_lead(normal: vec3<f32>, ep: vec3<f32>, edge: f32) -> f32 {
     let whole = sqrt(dot(normal, normal) * dot(ep, ep));
     if (whole <= 0.0) {
         return SHEET_LEAD;
     }
-    return SHEET_LEAD * whole / max(abs(dot(normal, ep)), whole * SHEET_EDGE);
+    return SHEET_LEAD * whole / max(abs(dot(normal, ep)), whole * edge);
 }
 
 // Clip position of an eye view (`ep` relative to the eye, placed by
@@ -518,8 +523,10 @@ fn sheet_lead(normal: vec3<f32>, ep: vec3<f32>) -> f32 {
 // micrometres), so a worn layer lying exactly on the body wins on every face
 // whatever the order of the draw records. Rank 0 leaves the depth untouched.
 // A see-through face that is not rigged also has its `sheet_lead` (a rigged
-// one lies on a body of the same bones, which its rank settles). Every pass
-// that tests depth against another goes through it (prepasses and scene pass).
+// one lies on a body of the same bones, which its rank settles), but in a
+// view without an eye: a HUD, placed on the screen and seen from the front,
+// where a millimetre behind a panel hides a button. Every pass that tests
+// depth against another goes through it (prepasses and scene pass).
 // The planet's curvature bends it here (curve_eye), and only here: the
 // prepasses and the scene pass keep the same operations, and `ep` stays
 // the flat position the rest of the vertex uses.
@@ -527,8 +534,11 @@ fn eye_clip(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, ep: vec4<f32>) -> vec
     let clip = frame.eye_view_proj * curve_eye(ep);
     let rank = (rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX;
     var nearer = f32(rank) * LAYER_DEPTH_STEP;
-    if ((rec.flags.x & (FLAG_ALPHA_BLEND | FLAG_SKINNED)) == FLAG_ALPHA_BLEND) {
-        nearer += sheet_lead(cofactor(model) * in.normal.xyz, ep.xyz);
+    // (a perspective's w is 0 at the eye, `ep`'s origin; 1 everywhere without)
+    let from_eye = abs(frame.eye_view_proj[3].w) < 0.5;
+    if (from_eye && (rec.flags.x & (FLAG_ALPHA_BLEND | FLAG_SKINNED)) == FLAG_ALPHA_BLEND) {
+        let edge = select(SHEET_BENT_EDGE, SHEET_EDGE, (rec.identity.z & OWN_NORMALS_MARK) != 0u);
+        nearer += sheet_lead(cofactor(model) * in.normal.xyz, ep.xyz, edge);
     }
     // reverse Z: a greater depth is nearer
     return vec4<f32>(clip.xy, clip.z * (1.0 + nearer), clip.w);
@@ -5454,7 +5464,15 @@ struct PickOut {
     @location(1) st: vec2<f32>,
     @location(2) @interpolate(flat) record: u32,
     @location(3) world_pos: vec3<f32>,
+    // depth and w of the surface itself: `clip` has the face's leads, which
+    // say what is in front, not where it is (`pick_depth`)
+    @location(4) surface: vec2<f32>,
 };
+
+// The depth of the point clicked (drawn_pick.rs places it from it).
+fn pick_depth(in: PickOut) -> u32 {
+    return bitcast<u32>(in.surface.x / in.surface.y);
+}
 
 @vertex
 fn vs_pick(in: VsIn) -> PickOut {
@@ -5463,6 +5481,7 @@ fn vs_pick(in: VsIn) -> PickOut {
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PickOut;
     out.clip = eye_clip(rec, in, model, ep);
+    out.surface = (frame.eye_view_proj * curve_eye(ep)).zw;
     let st = face_st(in, rec);
     out.st = st;
     out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);
@@ -5485,7 +5504,7 @@ fn pick_clip(rec: DrawRecord, world_pos: vec3<f32>) {
 @fragment
 fn fs_pick_overlay(in: PickOut) -> @location(0) vec4<u32> {
     pick_clip(records[in.record], in.world_pos);
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLToolPie::handleMouseDown's transparent pick includes object Mask holes.
@@ -5498,7 +5517,7 @@ fn fs_pick_mask(in: PickOut) -> @location(0) vec4<u32> {
         discard;
     }
     pick_clip(rec, in.world_pos);
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLImageGL::updatePickMask (indra/llrender/llimagegl.cpp, LGPL 2.1).
@@ -5522,7 +5541,7 @@ fn fs_pick(in: PickOut) -> @location(0) vec4<u32> {
             discard;
         }
     }
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLToolCamera::handleMouseDown / LLImageGL::updatePickMask (LGPL 2.1):
@@ -5545,7 +5564,7 @@ fn fs_pick_visible(in: PickOut) -> @location(0) vec4<u32> {
     if (hidden_texel || (rec.base_color.a < 0.004 && !gltf_opaque)) {
         discard;
     }
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // ------------------------------------------------------------- shadow pass

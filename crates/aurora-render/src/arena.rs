@@ -1074,7 +1074,7 @@ impl RecordStore {
     }
 
     pub fn alloc(&mut self, mut rec: DrawRecord) -> u32 {
-        rec.identity[2] &= DrawRecord::FOLIAGE;
+        rec.identity[2] &= DrawRecord::MARKS;
         self.live += 1;
         if let Some(id) = self.free.pop() {
             self.set(id, rec);
@@ -1105,7 +1105,7 @@ impl RecordStore {
         };
         let placed_as_before = (slot.flags[0] ^ rec.flags[0]) & (ANCHORED | SKINNED) == 0 && slot.flags[1] == rec.flags[1];
         self.skin_products.detach(slot);
-        rec.identity[2] &= DrawRecord::FOLIAGE;
+        rec.identity[2] &= DrawRecord::MARKS;
         self.set(id, rec);
         self.faces.set(id as usize, CullFace::NONE);
         if !placed_as_before {
@@ -1145,7 +1145,7 @@ impl RecordStore {
             if slot.flags[1..3] != rec.flags[1..3] || rec.flags[0] & crate::types::flags::SKINNED == 0 {
                 self.skin_products.detach(slot);
             }
-            rec.identity[2] = (slot.identity[2] & !DrawRecord::FOLIAGE) | (rec.identity[2] & DrawRecord::FOLIAGE);
+            rec.identity[2] = (slot.identity[2] & !DrawRecord::MARKS) | (rec.identity[2] & DrawRecord::MARKS);
             self.coverage[id as usize] = RiggedCoverage::of(&rec);
             *slot = rec;
             self.mark(id as usize);

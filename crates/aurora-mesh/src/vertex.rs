@@ -69,6 +69,32 @@ fn unpacked_normal(normal: [i8; 4]) -> Option<Vec3> {
     n.max(Vec3::splat(-1.0)).try_normalize()
 }
 
+/// Whether the normal of every corner is that of the triangles it belongs to:
+/// a flat face, or one with hard edges. Not the smooth normals of a curved
+/// surface, nor those plants are often given (all up, or out of the crown's
+/// middle), which do not tell how their cards stand.
+pub fn own_normals(vertices: &[Vertex], indices: &[u16]) -> bool {
+    // the sine left to a normal's 8 bits (about a degree), and the step of a
+    // mesh asset's positions, 16 bits over the unit box
+    const OFF: f32 = 0.02;
+    const STEP: f32 = 3e-5;
+    let corner = |i: u16| {
+        let v = vertices.get(usize::from(i))?;
+        Some((Vec3::from_array(v.pos), unpacked_normal(v.normal)?))
+    };
+    // (most curved faces are told by their first triangle)
+    !indices.is_empty()
+        && indices.as_chunks::<3>().0.iter().all(|t| {
+            let [Some(a), Some(b), Some(c)] = t.map(corner) else {
+                return false;
+            };
+            [(a, b), (b, c), (c, a)].into_iter().all(|((p, n), (q, m))| {
+                let edge = q - p;
+                edge.dot(n).abs().max(edge.dot(m).abs()) <= OFF * edge.length() + STEP
+            })
+        })
+}
+
 /// Two unit axes across `n` (Duff et al. 2017, "Building an Orthonormal
 /// Basis, Revisited"); object.wgsl vertex_tangent builds the same pair.
 fn tangent_basis(n: Vec3) -> (Vec3, Vec3) {
@@ -162,6 +188,71 @@ mod tests {
         for angle in [-PI, -f32::from_bits(1), -0.0, 0.0, f32::from_bits(1), PI] {
             check(angle);
         }
+    }
+
+    /// A square across `n`, `half` wide, its corners' normals `normal`.
+    fn square(at: Vec3, n: Vec3, half: f32, normal: Vec3) -> [Vertex; 4] {
+        let (x, y) = tangent_basis(n.normalize());
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(u, v)| Vertex::new((at + (x * u + y * v) * half).to_array(), normal.normalize().to_array(), [u, v]))
+    }
+
+    const SQUARE: [u16; 6] = [0, 1, 2, 0, 2, 3];
+
+    #[test]
+    fn flat_and_hard_edged_faces_have_their_own_normals() {
+        for n in [Vec3::Z, Vec3::NEG_Y, Vec3::new(0.3, -0.5, 0.8), Vec3::new(-0.01, 0.02, -1.0)] {
+            for half in [0.5, 0.02] {
+                assert!(own_normals(&square(Vec3::splat(0.1), n, half, n), &SQUARE), "{n}, {half}");
+                // (a normal turned back is still across the surface)
+                assert!(own_normals(&square(Vec3::splat(0.1), n, half, -n), &SQUARE), "{n}, {half}");
+            }
+        }
+        // two sides of a slab in one face
+        let mut slab = square(Vec3::ZERO, Vec3::Z, 0.5, Vec3::Z).to_vec();
+        slab.extend(square(Vec3::X * 0.5, Vec3::X, 0.5, Vec3::X));
+        let mut indices = SQUARE.to_vec();
+        indices.extend(SQUARE.map(|i| i + 4));
+        assert!(own_normals(&slab, &indices));
+        // a triangle without a surface says nothing against them
+        indices.extend([1, 1, 2]);
+        assert!(own_normals(&slab, &indices));
+    }
+
+    #[test]
+    fn bent_and_smooth_normals_are_not_the_faces_own() {
+        // a plant's card, its normals up; a flat one a little off
+        assert!(!own_normals(&square(Vec3::ZERO, Vec3::Y, 0.5, Vec3::Z), &SQUARE));
+        assert!(!own_normals(&square(Vec3::ZERO, Vec3::Z, 0.5, Vec3::new(0.06, 0.0, 1.0)), &SQUARE));
+        // one bent card among flat ones
+        let mut cards = square(Vec3::ZERO, Vec3::Z, 0.5, Vec3::Z).to_vec();
+        cards.extend(square(Vec3::X, Vec3::X, 0.5, Vec3::Z));
+        let mut indices = SQUARE.to_vec();
+        indices.extend(SQUARE.map(|i| i + 4));
+        assert!(!own_normals(&cards, &indices));
+        // a cylinder of 24 sides, smooth
+        let ring: Vec<Vertex> = (0..24)
+            .flat_map(|i| {
+                let (y, x) = (i as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
+                [-0.5, 0.5].map(|z| Vertex::new([x * 0.5, y * 0.5, z], [x, y, 0.0], [0.0; 2]))
+            })
+            .collect();
+        assert!(!own_normals(&ring, &[0, 2, 1, 1, 2, 3]));
+    }
+
+    /// The indices and the positions come from an asset.
+    #[test]
+    fn damaged_faces_have_no_normals_of_their_own() {
+        let flat = square(Vec3::ZERO, Vec3::Z, 0.5, Vec3::Z);
+        assert!(!own_normals(&flat, &[]));
+        assert!(!own_normals(&flat, &[0, 1, 9]));
+        assert!(!own_normals(&[], &SQUARE));
+        let mut lost = flat;
+        lost[2].pos[0] = f32::NAN;
+        assert!(!own_normals(&lost, &SQUARE));
+        lost = flat;
+        lost[1].normal = [0; 4];
+        assert!(!own_normals(&lost, &SQUARE));
     }
 
     #[test]
