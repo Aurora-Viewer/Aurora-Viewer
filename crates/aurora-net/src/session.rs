@@ -1163,6 +1163,10 @@ impl Session<'_> {
     /// The viewer told that the session has ended, after the last word of
     /// its requests: they are stopped first, and waited for.
     async fn tell_end(&mut self) {
+        // (the features requests are the circuits' own)
+        for sim in self.sims.values_mut() {
+            sim.cancel_features();
+        }
         self.login_tasks.shutdown().await;
         if let Some(ending) = self.ending.take() {
             emit(self.sh, ending);
@@ -9383,8 +9387,13 @@ mod event_queue_tests {
         })
         .await
         .expect("an answer");
+        // and a region's features, whose answer is there too
+        let sim = session.sims.get_mut(&addresses[0]).expect("simulator");
+        *sim.features_live.lock() = true;
+        let (live, answered) = (sim.features_live.clone(), sim.features_answered.clone());
         session.finish(NetEvent::LoggedOut);
         session.tell_end().await;
+        finish_features(&sh.events, &live, &answered, true, 0, None);
         tokio::time::sleep(Duration::from_millis(50)).await;
         let last = received.try_iter().last().map(|(_, event)| event);
         assert!(matches!(last, Some(NetEvent::LoggedOut)), "{last:?}");
