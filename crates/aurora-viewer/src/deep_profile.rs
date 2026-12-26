@@ -228,7 +228,7 @@ struct Before {
 #[derive(Debug, Default, Clone)]
 pub struct ProbeTotals {
     pub messages: [Vec<MessageCount>; 2],
-    pub objects: [u64; 8],
+    pub objects: [u64; 9],
     pub http: HttpTotals,
     texture: Durations,
     bc7: Durations,

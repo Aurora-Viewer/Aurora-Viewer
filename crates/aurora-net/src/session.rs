@@ -65,7 +65,7 @@
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
 //   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
-//   newview/llviewermessage.cpp
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llappviewer.cpp
@@ -129,6 +129,7 @@ use crate::agent_update::{AgentUpdateRule, FarStep};
 use crate::caps::{self, EqEvent, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::{self, LoginError, LoginRequest, LoginResponse};
+use crate::objcache::CacheMiss;
 use crate::objects;
 use crate::stats::NetStats;
 use crate::terrain;
@@ -2617,7 +2618,12 @@ impl Session<'_> {
             }
             NetCommand::RequestObjects { handle, local_ids } => {
                 if let Some(addr) = self.sim_for_handle(handle) {
-                    self.request_objects(addr, &local_ids);
+                    // asked for by id: always a total miss, like
+                    // LLViewerObject::requestObjectUpdate and
+                    // LLViewerRegion::addCacheMissFull (Second Life viewer,
+                    // indra/newview/llviewerobject.cpp, llviewerregion.cpp)
+                    let objects: Vec<_> = local_ids.into_iter().map(|id| (id, CacheMiss::Total)).collect();
+                    self.request_objects(addr, &objects);
                 }
             }
             NetCommand::ChatReply { message, channel } => {
@@ -5150,15 +5156,22 @@ impl Session<'_> {
         }
     }
 
-    fn request_objects(&mut self, addr: SocketAddr, ids: &[u32]) {
-        crate::probe::objects(crate::probe::ObjectKind::Requested, ids.len());
-        for chunk in ids.chunks(255) {
+    /// Asks a simulator for objects, each with why it is asked for
+    /// (LLViewerRegion::requestCacheMisses, Second Life viewer,
+    /// indra/newview/llviewerregion.cpp: a type per block, 255 blocks per
+    /// message).
+    fn request_objects(&mut self, addr: SocketAddr, objects: &[(u32, CacheMiss)]) {
+        crate::probe::objects(crate::probe::ObjectKind::Requested, objects.len());
+        for chunk in objects.chunks(255) {
             let mut m = RequestMultipleObjects::default();
             m.agent_data.agent_id = self.agent_id();
             m.agent_data.session_id = self.session_id();
             m.object_data = chunk
                 .iter()
-                .map(|&id| request_multiple_objects::ObjectData { cache_miss_type: 0, id })
+                .map(|&(id, miss)| request_multiple_objects::ObjectData {
+                    cache_miss_type: miss as u8,
+                    id,
+                })
                 .collect();
             self.send(addr, &m, true);
         }
@@ -5793,7 +5806,7 @@ impl Session<'_> {
                         }
                         hits.push(u)
                     }
-                    None => misses.push(o.id),
+                    None => misses.push((o.id, cache.map_or(CacheMiss::Total, |c| c.miss(o.id, o.crc)))),
                 }
             }
             self.sh.stats.object_cache_hits.fetch_add(hits.len() as u64, Ordering::Relaxed);
@@ -5803,10 +5816,15 @@ impl Session<'_> {
             self.attach_queue
                 .observe(hits.iter().map(|o| o.name_values.as_str()), Instant::now());
             crate::probe::objects(crate::probe::ObjectKind::CacheMiss, misses.len());
+            crate::probe::objects(
+                crate::probe::ObjectKind::CacheMissCrc,
+                misses.iter().filter(|(_, miss)| *miss == CacheMiss::Crc).count(),
+            );
             self.trace_read(from, crate::worn_trace::Form::Cached, &hits);
             if crate::worn_trace::enabled() {
                 let handle = self.handle_of(from);
-                self.sh.stats.worn.lock().asked(handle, &misses, Instant::now());
+                let ids = misses.iter().map(|&(id, _)| id);
+                self.sh.stats.worn.lock().asked(handle, ids, Instant::now());
             }
             if !hits.is_empty() {
                 emit(

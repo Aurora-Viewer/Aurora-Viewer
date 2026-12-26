@@ -4,6 +4,12 @@
 //   newview/llvocache.cpp, newview/llvocache.h, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -81,6 +87,18 @@ pub struct Entry {
     pub crc: u32,
     pub update_flags: u32,
     pub data: Arc<[u8]>,
+}
+
+/// Why an object is asked for (`RequestMultipleObjects`), as its
+/// `CacheMissType` tells the simulator. The values are those of the Second
+/// Life viewer's eCacheMissType (indra/newview/llviewerregion.h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CacheMiss {
+    /// CACHE_MISS_TYPE_TOTAL: the viewer does not have the object.
+    Total = 0,
+    /// CACHE_MISS_TYPE_CRC: it has it with another CRC.
+    Crc = 1,
 }
 
 pub struct RegionObjectCache {
@@ -201,6 +219,17 @@ impl RegionObjectCache {
     /// Cached data if the CRC still matches.
     pub fn get(&self, local_id: u32, crc: u32) -> Option<&Entry> {
         self.entries.get(&local_id).filter(|e| e.crc == crc)
+    }
+
+    /// The type of the miss when an object announced with this CRC cannot
+    /// come from the cache (LLViewerRegion::probeCache, Second Life viewer,
+    /// indra/newview/llviewerregion.cpp). An entry with this CRC whose data
+    /// cannot be read counts as absent: the whole object is needed again.
+    pub fn miss(&self, local_id: u32, crc: u32) -> CacheMiss {
+        match self.entries.get(&local_id) {
+            Some(entry) if entry.crc != crc => CacheMiss::Crc,
+            _ => CacheMiss::Total,
+        }
     }
 
     pub fn put(&mut self, local_id: u32, crc: u32, update_flags: u32, data: &[u8]) {
@@ -384,6 +413,8 @@ mod tests {
         assert_eq!(c2.len(), 2);
         assert_eq!(c2.get(42, 7).map(|e| e.data.to_vec()), Some(vec![1, 2, 3]));
         assert!(c2.get(42, 8).is_none(), "stale crc is a miss");
+        assert_eq!(c2.miss(42, 8), CacheMiss::Crc);
+        assert_eq!(c2.miss(44, 8), CacheMiss::Total);
         assert_eq!(c2.gltf_override(42), Some(&b"{'id':i42}"[..]));
         assert_eq!(c2.gltf_override(43), None);
         assert_eq!(c2.gltf_override(99), None);

@@ -278,24 +278,27 @@ pub enum ObjectKind {
     CacheHit,
     /// …or not found.
     CacheMiss,
+    /// Of those not found, held with another CRC (CacheMissType 1).
+    CacheMissCrc,
     /// Objects asked for in full (RequestMultipleObjects).
     Requested,
     /// KillObject: objects removed.
     Killed,
 }
 
-const OBJECT_KINDS: [(ObjectKind, &str); 8] = [
+const OBJECT_KINDS: [(ObjectKind, &str); 9] = [
     (ObjectKind::Full, "full"),
     (ObjectKind::Compressed, "compressed"),
     (ObjectKind::Terse, "terse"),
     (ObjectKind::Cached, "cached"),
     (ObjectKind::CacheHit, "cache_hit"),
     (ObjectKind::CacheMiss, "cache_miss"),
+    (ObjectKind::CacheMissCrc, "cache_miss_crc"),
     (ObjectKind::Requested, "requested"),
     (ObjectKind::Killed, "killed"),
 ];
 
-static OBJECTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static OBJECTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 
 /// `n` objects of that kind of update.
 #[inline]
@@ -306,14 +309,14 @@ pub fn objects(kind: ObjectKind, n: usize) {
 }
 
 /// Object updates of the period by kind ([`ObjectKind`] order).
-pub fn take_objects() -> [u64; 8] {
+pub fn take_objects() -> [u64; 9] {
     std::array::from_fn(|i| OBJECTS[i].swap(0, Relaxed))
 }
 
 /// The `msg summary` line of a period of `secs`: the `top` message types
 /// in and out by bytes (count and kilobytes over the period), then the
 /// object updates by kind.
-pub fn message_line(messages: &[Vec<MessageCount>; 2], objects: &[u64; 8], secs: f32, top: usize) -> String {
+pub fn message_line(messages: &[Vec<MessageCount>; 2], objects: &[u64; 9], secs: f32, top: usize) -> String {
     let mut out = String::new();
     for (dir, list) in ["in", "out"].iter().zip(messages) {
         let (n, bytes) = list.iter().fold((0, 0), |(n, b), m| (n + m.count, b + m.bytes));
@@ -790,11 +793,11 @@ mod tests {
             vec![m("ObjectUpdate", 100, 102_400), m("PacketAck", 50, 1024), m("LayerData", 2, 512)],
             vec![],
         ];
-        let line = message_line(&messages, &[5, 6, 7, 8, 9, 1, 1, 2], 10.0, 2);
+        let line = message_line(&messages, &[5, 6, 7, 8, 9, 3, 1, 4, 2], 10.0, 2);
         assert_eq!(
             line,
             "in 15 msg/s 83.1 kb/s: ObjectUpdate=100/100.0k PacketAck=50/1.0k others=2/0.5k | out 0 msg/s 0.0 kb/s: - \
-             | objects full=5 compressed=6 terse=7 cached=8 cache_hit=9 cache_miss=1 requested=1 killed=2"
+             | objects full=5 compressed=6 terse=7 cached=8 cache_hit=9 cache_miss=3 cache_miss_crc=1 requested=4 killed=2"
         );
     }
 

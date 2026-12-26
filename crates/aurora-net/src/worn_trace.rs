@@ -145,9 +145,9 @@ impl WornTrace {
     }
 
     /// Cache misses asked of the region.
-    pub fn asked(&mut self, region: RegionHandle, local_ids: &[u32], now: Instant) {
+    pub fn asked(&mut self, region: RegionHandle, local_ids: impl IntoIterator<Item = u32>, now: Instant) {
         let r = self.regions.entry(region).or_default();
-        for &id in local_ids {
+        for id in local_ids {
             r.asked.entry(id).or_insert(now);
         }
     }
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn requests_without_an_answer_and_moves_of_the_unknown_are_counted() {
         let (mut t, now) = (WornTrace::default(), Instant::now());
-        t.asked(1, &[20, 21], now);
+        t.asked(1, [20, 21], now);
         t.moved(1, [22, 23]);
         assert_eq!(t.counts(1, now).unanswered, 0, "still time to answer");
         t.read(1, Form::Full, &[worn(7, 20), worn(8, 22)], now);
