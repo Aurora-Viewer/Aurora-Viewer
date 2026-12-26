@@ -224,7 +224,8 @@ impl App {
     /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
     /// spots and two bulbs, `spots`: spots alone), or eight spots, the most
     /// lights there can be (`eight`); `panel` opens their page of the light
-    /// panel, `picker` the choice of the first one's texture too. With
+    /// panel, `folded` with every row closed, `picker` the choice of the first
+    /// one's texture too. With
     /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
     /// saved at 610 keep them, they are taken away at 650 and the preset
     /// applied at 660 brings them back: the log gives where they are at 605 and
@@ -262,7 +263,8 @@ impl App {
     fn placed_demo_add(&mut self, asked: &str) {
         let (scenario, word) = asked.split_once(':').unwrap_or((asked, ""));
         let picker = word == "picker";
-        let panel = picker || word == "panel";
+        let folded = word == "folded";
+        let panel = picker || folded || word == "panel";
         let front = PlacedLight {
             brightness: 0.8,
             ..Default::default()
@@ -340,7 +342,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four, spots or eight, then :panel or :picker"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded or :picker"
                 );
                 return;
             }
@@ -369,6 +371,9 @@ impl App {
         self.snapshots.vf.light |= panel;
         self.snapshots.vf.studio |= panel;
         log::info!("studio lights demo: {} placed", placed.lights.len());
+        if folded {
+            placed.selected = None;
+        }
         if picker {
             placed.selected = Some(0);
             let shown = self.placed_texture_shown().map(|t| t.asset);

@@ -2161,6 +2161,57 @@ pub(crate) fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str
     });
 }
 
+/// The part of a `level_row` its label takes.
+const LEVEL_LABEL: f32 = 0.38;
+
+/// A row of the viewfinder's Light panel: its label (and a hint under it),
+/// level with its control on the right. `row`, which other windows share,
+/// hangs its label from the top instead. Where the label and the control are.
+pub(crate) fn level_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (Rect, Rect) {
+    level_row_dyn(ui, p, label, hint, &mut widgets::dyn_once(control))
+}
+
+fn level_row_dyn(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: &mut dyn FnMut(&mut egui::Ui)) -> (Rect, Rect) {
+    let width = ui.available_width();
+    let label_w = width * LEVEL_LABEL;
+    let hint = hint.map(|h| {
+        ui.painter()
+            .layout(h.to_owned(), egui::FontId::proportional(11.0), p.muted, label_w)
+    });
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    // egui lines up what follows with the row's height, not what is laid
+    // already: the row is as tall as its tallest part from the start
+    let button = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let block = line + hint.as_ref().map_or(0.0, |g| g.size().y);
+    let height = block.max(button).max(ui.spacing().interact_size.y).max(24.0);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(width, height), layout, |ui| {
+        ui.set_min_height(height);
+        let block = Vec2::new(label_w, block);
+        let shown = ui.allocate_ui_with_layout(block, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(block);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let text = widgets::elided_label(ui, RichText::new(label).color(p.ink), label_w);
+            ui.add(text);
+            if let Some(hint) = hint {
+                ui.label(hint);
+            }
+        });
+        // (with larger text a slider's value is taller than its rail: they
+        // share the line from the start, or the value hangs under it)
+        ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(button);
+        let control = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
+        (shown.response.rect, control.response.rect)
+    })
+    .inner
+}
+
 /// A choice among several shown side by side: the accent when chosen.
 pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str>, on: bool, enabled: bool) -> egui::Response {
     let font = egui::FontId::proportional(12.0);
@@ -2660,5 +2711,44 @@ mod tests {
         assert_eq!(light.exposure, None);
         assert_eq!((light.shadow_softness, light.shadow_intensity), (None, None));
         assert!(light.env.is_empty(), "showing the Light section picked {:?}", light.env);
+    }
+
+    /// The label of a row of the Light panel stands level with its control,
+    /// whatever the control and the text size, and nothing leaves the row.
+    #[test]
+    fn a_level_rows_label_is_level_with_its_control() {
+        for text in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, text);
+            let p = theme.palette();
+            let mut rows: Vec<(&str, Rect, Rect, Rect)> = Vec::new();
+            for _ in 0..2 {
+                rows.clear();
+                crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_max_width(328.0);
+                    let room = ui.max_rect();
+                    let (mut value, mut on) = (0.5_f32, true);
+                    let (label, control) = level_row(ui, &p, "Brightness", None, |ui| {
+                        ui.spacing_mut().slider_width = 60.0;
+                        ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
+                    });
+                    rows.push(("slider", label, control, room));
+                    let (label, control) = level_row(ui, &p, "On", None, |ui| {
+                        widgets::switch(ui, &p, &mut on);
+                    });
+                    rows.push(("switch", label, control, room));
+                    let (label, control) = level_row(ui, &p, "Type", Some("A hint long enough to take two lines"), |ui| {
+                        chip(ui, &p, "Spot", None, true, true);
+                    });
+                    rows.push(("chips", label, control, room));
+                }));
+            }
+            for (what, label, control, room) in &rows {
+                let off = (label.center().y - control.center().y).abs();
+                assert!(off <= 1.0, "{what}, text {text}: {label:?} {control:?}");
+                assert!(control.right() <= room.right() + 0.5, "{what}, text {text}: {control:?}");
+            }
+        }
     }
 }

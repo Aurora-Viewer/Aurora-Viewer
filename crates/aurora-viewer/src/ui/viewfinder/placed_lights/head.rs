@@ -93,7 +93,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
     let tile = square(eye.right() + GAP, SIDE);
     let rgb = placed::tint_srgb(light.tint);
     let dim = if light.on { 1.0 } else { 0.4 };
-    painter.rect_filled(tile, radius, Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(dim)); // theme-guard: content — the light's own colour
+    let [r, g, b] = rgb;
+    // theme-guard: content — the light's own colour
+    let color = Color32::from_rgb(r, g, b).gamma_multiply(dim);
+    painter.rect_filled(tile, radius, color);
     let mark = if dark_icon(rgb) && light.on { p.navy } else { p.ink };
     icon(painter, kind_icon(light.kind), tile.shrink(6.0), mark);
 
