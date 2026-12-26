@@ -59,6 +59,16 @@ impl MaturityPreference {
         self.request_id == self.response_id
     }
 
+    /// Third-party adult media requires an adult account and a confirmed Adult preference.
+    pub(super) fn allows_adult_chat_media(&self, maximum: &str, preference: &str) -> bool {
+        use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT};
+
+        let access = AgentAccess::from_login(maximum, preference);
+        self.synced()
+            && access.max == SIM_ACCESS_ADULT
+            && self.preferred.unwrap_or(if preference.is_empty() { 0 } else { access.preferred }) == SIM_ACCESS_ADULT
+    }
+
     /// Ask the server for `maturity`, from `current` (the preference shown
     /// until the server answers).
     pub fn request(&mut self, maturity: u8, current: u8) {
@@ -170,6 +180,22 @@ impl MaturityPreference {
 mod tests {
     use super::*;
     use aurora_net::search::{SIM_ACCESS_ADULT, SIM_ACCESS_MATURE, SIM_ACCESS_PG};
+
+    #[test]
+    fn adult_chat_media_requires_both_account_eligibility_and_confirmed_selection() {
+        let mut maturity = MaturityPreference::default();
+        for (maximum, preference) in [("", "A"), ("M", "A"), ("P", "P"), ("A", ""), ("A", "P"), ("A", "M")] {
+            assert!(!maturity.allows_adult_chat_media(maximum, preference));
+        }
+        assert!(maturity.allows_adult_chat_media("A", "A"));
+        maturity.request(SIM_ACCESS_ADULT, SIM_ACCESS_MATURE);
+        assert!(!maturity.allows_adult_chat_media("A", "M"));
+        assert_eq!(maturity.answer(Some(SIM_ACCESS_ADULT)), Outcome::Synced);
+        assert!(maturity.allows_adult_chat_media("A", "M"));
+        assert!(!maturity.allows_adult_chat_media("M", "M"));
+        maturity.request(SIM_ACCESS_MATURE, SIM_ACCESS_ADULT);
+        assert!(!maturity.allows_adult_chat_media("A", "A"));
+    }
 
     fn teleport() -> NetCommand {
         NetCommand::TeleportHome
