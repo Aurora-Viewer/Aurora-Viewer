@@ -2779,6 +2779,7 @@ app-inventory-wait-for-the-outfit-update-before-replacing-its-links = Attendez l
 ui-inventory-wait-for-the-current-change-to-finish = Attendez la modification en cours.
 ui-perf-waiting = Attente
 ui-context-think-before-clicking = Attention avant de cliquer
+ui-context-link-to-a-script = Cette page est écrite par le script d'un résident, pas par Linden Lab.
 ui-context-land = Atterrir
 build-ui-mod-attributes = Attributs
 build-ui-features-falloff = Atténuation
@@ -3573,6 +3574,8 @@ ui-chat-applink-blocked = Cette SLurl vient d'un texte écrit par quelqu'un d'au
 ui-chat-applink-unsupported = La SLurl sur laquelle vous avez cliqué n'est pas prise en charge.
 ui-chat-applink-unblock-confirm = Un lien demande de débloquer { $name }. Voulez-vous retirer ce blocage ?
 ui-chat-applink-unblock-object-confirm = Un lien demande de débloquer l'objet { $name }. Voulez-vous retirer ce blocage ?
+ui-page-chat-question = Cette page web veut dire ceci en votre nom, sur le canal { $channel } :
+ui-page-chat-say = Le dire
 external-link-blocked = Une SLurl a été reçue d'un navigateur non sécurisé et a été bloquée pour votre sécurité.
 external-link-throttled = Plusieurs SLurl ont été reçues d'un navigateur non sécurisé pendant un court laps de temps. Elles vont être bloquées pendant quelques secondes pour votre sécurité.
 ui-remote-object-title = Information sur l'objet
@@ -5749,6 +5752,7 @@ inventory-operations-the-selection-is-empty-or-too-large = La sélection est vid
 ui-inventory-dialogs-the-selection-can-no-longer-be-purged = La sélection ne peut plus être purgée.
 outfits-the-outfit-was-sent-but-could-not-be-read = La tenue a été envoyée, mais sa relecture a échoué. Actualisez avant de réessayer.
 world-appearance-the-current-outfit-cannot-be-deleted = La tenue actuelle ne peut pas être supprimée.
+world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted = Cette tenue contient des articles portés ou verrouillés et ne peut pas être supprimée.
 world-appearance-the-outfit-exceeds-the-38-attachment-limit = La tenue dépasse la limite de 38 attachements.
 world-appearance-the-outfit-exceeds-the-limit-of-60-layers-per = La tenue dépasse la limite de 60 calques par type de vêtement.
 world-appearance-clothing-layers-full = Les 60 couches de vêtements sont utilisées. Retirez une couche avant de porter cet article.
@@ -7788,6 +7792,7 @@ world-appearance-aurora-silhouette = Silhouette Aurora
 world-inventory-demo-demo-silhouette = Silhouette de démonstration
 demo-sit-sit-down = Sit : s'asseoir
 ui-chat-trusted-site = Site de confiance
+ui-chat-link-says-another-site = Ce lien affiche { $says } mais mène à { $site }.
 ui-chat-preview-open = Ouvrir dans le navigateur
 ui-chat-preview-copy = Copier l’image
 ui-chat-preview-copy-working = Préparation de l’image pour le presse-papiers…
@@ -11795,6 +11800,10 @@ people-blocked-all = Tout
 people-blocked-voice = Voix
 people-blocked-text = Texte
 people-blocked-sounds = Sons
+people-blocked-worn-sounds = Sons portés
+people-blocked-rezzed-sounds = Sons des objets posés
+people-blocked-gesture-sounds = Sons des gestes
+people-blocked-sounds-derendered = Les sons d’un résident que vous avez fait disparaître ne peuvent pas être bloqués par type. Retirez-le d’abord de la liste noire d’éléments.
 people-blocked-block = Bloquer
 ui-bars-invisible = Invisible
 ui-bars-invisible-tip = Vos amis ne voient pas que vous êtes en ligne.
@@ -16556,6 +16565,8 @@ object-export-gltf-png = Un fichier glTF contient ses textures, en PNG.
 object-export-object-info = Informations de l'objet
 object-export-prims = Prims exportables : { $count }/{ $total }
 object-export-textures = Textures exportables : { $count }/{ $total }
+object-export-materials = Matériaux PBR exportables : { $count }/{ $total }
+object-export-materials-gltf-only = Seul le format glTF enregistre les matériaux PBR ; les autres gardent la texture de chaque face, ou sa couleur quand la texture n'est pas enregistrée.
 object-export-waiting = Lecture des propriétés et des formes des objets…
 object-export-nothing = Aucune de ces prims ne peut être enregistrée : seules les prims qui vous appartiennent et que vous avez créées le peuvent (avec un mesh ou une sculpt map importés par vous).
 object-export-options = Options
@@ -16582,6 +16593,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
     [one] { $count } texture n'a pas pu être enregistrée.
    *[other] { $count } textures n'ont pas pu être enregistrées.
+    }
+object-export-materials-missing = { $count ->
+    [one] { $count } matériau PBR n'a pas pu être lu.
+   *[other] { $count } matériaux PBR n'ont pas pu être lus.
     }
 particle-editor-title = Éditeur de particules
 particle-editor-menu-tip = Sélectionnez un objet qui vous appartient pour régler ses particules.

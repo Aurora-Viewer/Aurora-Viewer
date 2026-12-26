@@ -29,6 +29,14 @@ impl ParticleFilters {
         let set = if owner { &mut self.owners } else { &mut self.objects };
         if blocked { set.insert(id) } else { set.remove(&id) }
     }
+    /// The residents (owners) filtered.
+    pub fn owners(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.owners.iter().copied()
+    }
+    /// `owners` is this set of residents.
+    pub fn same_owners(&self, owners: &std::collections::BTreeSet<Uuid>) -> bool {
+        self.owners.len() == owners.len() && self.owners.iter().all(|id| owners.contains(id))
+    }
     pub fn hides(&self, object: Uuid, owner: Uuid) -> bool {
         self.blocked(object, false) || self.blocked(owner, true)
     }

@@ -563,6 +563,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-bc7"
+version = "0.1.0"
+
+[[package]]
 name = "aurora-build-gate"
 version = "0.1.0"
 
@@ -720,8 +724,13 @@ dependencies = [
  "spirv",
  "thiserror 2.0.21",
  "wgpu",
+ "wgpu-naga-bridge",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "aurora-texture-pack"
+version = "0.1.0"
 
 [[package]]
 name = "aurora-updater"

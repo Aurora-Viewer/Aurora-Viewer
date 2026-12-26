@@ -2773,6 +2773,7 @@ app-inventory-wait-for-the-outfit-update-before-replacing-its-links = Wait for t
 ui-inventory-wait-for-the-current-change-to-finish = Wait for the current change to finish.
 ui-perf-waiting = Waiting…
 ui-context-think-before-clicking = Think before clicking
+ui-context-link-to-a-script = A resident’s script writes this page, not Linden Lab.
 ui-context-land = Land
 build-ui-mod-attributes = Attributes
 build-ui-features-falloff = Falloff
@@ -3567,6 +3568,8 @@ ui-chat-applink-blocked = This SLurl comes from a text someone else wrote and wa
 ui-chat-applink-unsupported = The SLurl you clicked on is not supported.
 ui-chat-applink-unblock-confirm = A link asks to unblock { $name }. Remove this block?
 ui-chat-applink-unblock-object-confirm = A link asks to unblock the object { $name }. Remove this block?
+ui-page-chat-question = This web page wants to say this in your name, on channel { $channel }:
+ui-page-chat-say = Say it
 external-link-blocked = A SLurl was received from an untrusted browser and has been blocked for your security.
 external-link-throttled = Multiple SLurls were received from an untrusted browser within a short period. They will be blocked for a few seconds for your security.
 ui-remote-object-title = Object information
@@ -5740,6 +5743,7 @@ inventory-operations-the-selection-is-empty-or-too-large = No items selected, or
 ui-inventory-dialogs-the-selection-can-no-longer-be-purged = The selection can no longer be deleted permanently.
 outfits-the-outfit-was-sent-but-could-not-be-read = The outfit was sent. Could not read it back. Refresh before trying again.
 world-appearance-the-current-outfit-cannot-be-deleted = The current outfit cannot be deleted.
+world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted = This outfit holds worn or locked items and cannot be deleted.
 world-appearance-the-outfit-exceeds-the-38-attachment-limit = The outfit exceeds the 38-attachment limit.
 world-appearance-the-outfit-exceeds-the-limit-of-60-layers-per = The outfit exceeds the limit of 60 layers per clothing type.
 world-appearance-clothing-layers-full = All 60 clothing layers are in use. Remove a layer before wearing this item.
@@ -7777,6 +7781,7 @@ world-appearance-aurora-silhouette = Aurora silhouette
 world-inventory-demo-demo-silhouette = Demo silhouette
 demo-sit-sit-down = Sit: sit down
 ui-chat-trusted-site = Trusted site
+ui-chat-link-says-another-site = This link says { $says } but goes to { $site }.
 ui-chat-preview-open = Open in browser
 ui-chat-preview-copy = Copy image
 ui-chat-preview-copy-working = Preparing the image for the clipboard…
@@ -11784,6 +11789,10 @@ people-blocked-all = Everything
 people-blocked-voice = Voice
 people-blocked-text = Text
 people-blocked-sounds = Sounds
+people-blocked-worn-sounds = Worn sounds
+people-blocked-rezzed-sounds = Rezzed sounds
+people-blocked-gesture-sounds = Gesture sounds
+people-blocked-sounds-derendered = The sounds of a derendered resident cannot be blocked by kind. Remove them from the asset blacklist first.
 people-blocked-block = Block
 ui-bars-invisible = Invisible
 ui-bars-invisible-tip = Your friends do not see that you are online.
@@ -16542,6 +16551,8 @@ object-export-gltf-png = A glTF file holds its textures inside, as PNG.
 object-export-object-info = Object information
 object-export-prims = Exportable prims: { $count } / { $total }
 object-export-textures = Exportable textures: { $count } / { $total }
+object-export-materials = Exportable PBR materials: { $count }/{ $total }
+object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its color when the texture is not saved.
 object-export-waiting = Reading the objects’ properties and shapes…
 object-export-nothing = None of these prims can be saved: only the prims you own and created yourself can (a mesh or a sculpt map uploaded by you too).
 object-export-options = Options
@@ -16565,6 +16576,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
     [one] { $count } texture could not be saved.
    *[other] { $count } textures could not be saved.
+    }
+object-export-materials-missing = { $count ->
+    [one] { $count } PBR material could not be read.
+   *[other] { $count } PBR materials could not be read.
     }
 particle-editor-title = Particle editor
 particle-editor-menu-tip = Select an object you own to tune its particles.
