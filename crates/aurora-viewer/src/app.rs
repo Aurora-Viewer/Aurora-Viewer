@@ -8828,6 +8828,7 @@ impl App {
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
         crate::world::derender::save_before_exit();
+        crate::world::eep_env::save_before_exit();
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
@@ -11610,19 +11611,8 @@ impl App {
         let Some(path) = self.local_env_path() else {
             return;
         };
-        match self.world.eep.saved_session().filter(|_| self.settings.env_persist) {
-            Some(data) => {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Err(e) = std::fs::write(&path, aurora_llsd::to_binary(&data)) {
-                    log::warn!("local environment not saved ({e}): {}", path.display());
-                }
-            }
-            None => {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
+        let data = self.world.eep.saved_session().filter(|_| self.settings.env_persist);
+        crate::world::eep_env::write_session(&path, data.as_ref());
     }
 
     /// The last session's local environment (LLEnvironment::loadFromSettings).
@@ -11633,7 +11623,7 @@ impl App {
         let Some(path) = self.local_env_path() else {
             return;
         };
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Some(bytes) = crate::world::eep_env::read_session(&path) else {
             return;
         };
         match aurora_llsd::from_binary_local(&bytes) {

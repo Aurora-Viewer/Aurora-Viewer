@@ -269,6 +269,32 @@ struct Outside {
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 
+/// The local environments whose write was refused: tried again without
+/// another change of them, and at exit.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-environment-retry", "local environment");
+
+/// The local environment kept for the next session, whole or not at all;
+/// `None`: there is nothing to keep, its file goes.
+pub fn write_session(path: &std::path::Path, data: Option<&Llsd>) {
+    let written = match data {
+        Some(data) => OWED.write(path, aurora_llsd::to_binary(data)),
+        None => OWED.remove(path),
+    };
+    if let Err(e) = written {
+        log::warn!("local environment not saved ({e}): {}", path.display());
+    }
+}
+
+/// What `write_session` kept, written yet or not.
+pub fn read_session(path: &std::path::Path) -> Option<Vec<u8>> {
+    OWED.owed(path).or_else(|| std::fs::read(path).ok())
+}
+
+/// The viewer closing: a refused one is tried once more.
+pub fn save_before_exit() {
+    OWED.finish();
+}
+
 /// A day cycle in one of the environment slots (LLEnvironment::DayInstance).
 #[derive(Debug, Clone)]
 struct Slot {
@@ -2627,6 +2653,29 @@ pub(super) mod tests {
         sel.request_local(SKY, SettingsKind::Sky);
         sel.on_settings(SKY, None);
         assert!(sel.capture_parcel().is_none(), "a failed pick is not saved");
+    }
+
+    /// A write refused once is made later without another change, a relog
+    /// meanwhile reads it, and a removal forgets it.
+    #[test]
+    fn a_refused_write_of_the_local_environment_stays_owed() {
+        let dir = std::env::temp_dir().join(format!("aurora-local-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("account").join(LOCAL_ENV_FILE);
+        let data = aurora_llsd::llsd_map! { "day_id" => DAY };
+        let bytes = aurora_llsd::to_binary(&data);
+        // a file stands where the account's folder goes
+        std::fs::write(dir.join("account"), b"").unwrap();
+        write_session(&path, Some(&data));
+        assert!(std::fs::read(&path).is_err());
+        assert_eq!(read_session(&path).as_ref(), Some(&bytes));
+        std::fs::remove_file(dir.join("account")).unwrap();
+        OWED.retry_now();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(OWED.owed(&path).is_none());
+        write_session(&path, None);
+        assert!(!path.exists() && read_session(&path).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
