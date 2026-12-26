@@ -436,6 +436,7 @@ impl App {
             sel.env = EnvState::Loading;
         }
         self.env_applying = Some(Applying { target, sender });
+        self.day_sent = None;
         self.send(NetCommand::Land(cmd));
     }
 
@@ -479,6 +480,7 @@ impl App {
                     return;
                 };
                 LandCommand::EnvironmentApplyDay {
+                    region: self.world.main_region,
                     local_id: target.local_id(),
                     track: None,
                     day: day.to_llsd(),
@@ -523,6 +525,7 @@ impl App {
                 }
             }
             None => LandCommand::EnvironmentApplyDay {
+                region: self.world.main_region,
                 local_id: target.local_id(),
                 track: None,
                 day: doc.to_llsd(),
@@ -536,23 +539,24 @@ impl App {
 
     /// doApplyCommit then onEditCommitted: the editor closes and the edit
     /// slot goes; a changed day is applied with the environment's day length
-    /// and offset.
+    /// and offset. Better than the reference, where a refused day is lost
+    /// with the window: it is kept until the answer (`env_apply_answers`).
     pub(super) fn day_editor_commit(&mut self) {
-        let Some(doc) = self.day_editor.doc.clone() else { return };
-        let (context, timing) = (self.day_editor.context, self.day_editor.timing);
+        let Some(flags) = self.day_editor.doc.as_ref().map(DayDoc::flags) else {
+            return;
+        };
+        let (context, timing, region) = (self.day_editor.context, self.day_editor.timing, self.day_editor.parcel_region);
         // refused before the editor closes, so the edit is not lost; the
-        // parcel's region was kept with the editor (About Land may be closed)
-        if self.day_editor.parcel_elsewhere(self.world.main_region) {
-            log::warn!("environment: the edited day's parcel is in another region, not applying");
+        // region was kept with the editor (About Land may be closed)
+        if self.day_editor.land_elsewhere(self.world.main_region) {
+            log::warn!("environment: the edited day is another region's, not applying");
             self.env_alert(
                 aurora_i18n::tr!("ui-day-editor-title"),
                 aurora_i18n::tr!("ui-land-env-other-region"),
             );
             return;
         }
-        let day = doc.to_llsd();
-        let changed = self.day_editor.committed.as_ref() != Some(&day);
-        self.day_editor.close();
+        let (sent, day) = self.day_editor.commit();
         self.day_fetch = None;
         self.world.eep.clear_edit();
         let target = match context {
@@ -560,19 +564,21 @@ impl App {
             DayContext::Region => Target::Region,
             DayContext::Inventory => return,
         };
-        if !changed {
+        let Some(day) = day else {
             log::info!("environment: the day is unchanged, nothing to apply");
             return;
-        }
+        };
         let cmd = LandCommand::EnvironmentApplyDay {
+            region,
             local_id: target.local_id(),
             track: None,
-            flags: doc.flags(),
+            flags,
             day,
             day_length: timing.0,
             day_offset: timing.1,
         };
         self.send_env_apply(target, cmd, Sender::Commit);
+        self.day_sent = Some(Box::new(sent));
     }
 
     /// The answers of the frame to an update an editor sent: "applied", or
@@ -583,6 +589,7 @@ impl App {
                 continue;
             };
             self.env_applying = None;
+            let sent = self.day_sent.take();
             let title = match applying.sender {
                 Sender::Fixed => self.fixed_title(),
                 _ => aurora_i18n::tr!("ui-day-editor-title"),
@@ -610,6 +617,13 @@ impl App {
             match applying.sender {
                 Sender::Fixed if self.env_editor.open => self.env_editor.message = Some(message),
                 Sender::Day if self.day_editor.open => self.day_editor.message = Some(message),
+                Sender::Commit if result.is_err() && !self.rlva_environment_windows_locked() => {
+                    if let Some(sent) = sent
+                        && self.day_editor.refused(*sent, message)
+                    {
+                        self.show_day_edit();
+                    }
+                }
                 _ => {}
             }
         }
@@ -629,7 +643,8 @@ impl App {
         self.day_editor.context = context;
         self.day_editor.parcel_region = match context {
             DayContext::Parcel(_) => self.world.land.sel.as_ref().map(|sel| sel.handle),
-            _ => None,
+            DayContext::Region => self.world.main_region,
+            DayContext::Inventory => None,
         };
         self.day_editor.timing = timing;
         self.day_editor.extended = extended;

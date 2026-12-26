@@ -137,6 +137,9 @@ pub(super) struct Films {
     to_mux: Option<SoundToMux>,
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
+    /// The threads deleting the sound of films that could not be written,
+    /// once its writer has ended.
+    discarding: Vec<std::thread::JoinHandle<()>>,
     cards: Vec<Card>,
     /// The titles' fonts were asked for (`Films::fonts_due`).
     fonts_asked: bool,
@@ -191,6 +194,11 @@ impl App {
     /// A film's files are being finished (the render's, the sound added).
     pub(super) fn director_films_finishing(&self) -> bool {
         self.director.films.finishing.is_some() || self.director.films.muxing.is_some() || self.director.films.to_mux.is_some()
+    }
+
+    /// The sound of a film that could not be written is still being deleted.
+    pub(super) fn director_sound_discarding(&self) -> bool {
+        self.director.films.discarding.iter().any(|thread| !thread.is_finished())
     }
 
     /// At the start of a frame, during a render: the world's instant for it
@@ -465,11 +473,13 @@ impl App {
             }
             Err(why) => {
                 // (the sound of a film that could not be written goes too)
-                std::thread::spawn(move || {
+                let discarding = &mut self.director.films.discarding;
+                discarding.retain(|thread| !thread.is_finished());
+                discarding.push(std::thread::spawn(move || {
                     if let Ok((path, _)) = sound.sound.join() {
                         let _ = std::fs::remove_file(path);
                     }
-                });
+                }));
                 self.director.film = Some(Err(why));
             }
         }
@@ -532,6 +542,13 @@ impl App {
                 self.director_render_stop(None);
             }
         }
+        self.director_files_poll();
+        self.director_cards(renderer);
+    }
+
+    /// The files being finished on threads: a render's, and the live film
+    /// given its sound.
+    pub(super) fn director_files_poll(&mut self) {
         if let Some(done) = self.director.films.finishing.as_mut().and_then(Finishing::done) {
             self.director.films.finishing = None;
             match &done {
@@ -557,7 +574,6 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        self.director_cards(renderer);
     }
 
     /// The height a title card is drawn for: the render's picture, or the

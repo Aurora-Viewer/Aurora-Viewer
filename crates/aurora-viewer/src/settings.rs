@@ -1990,6 +1990,10 @@ pub struct Settings {
     /// lens. All settings saves must write this preference, not the photo lens.
     #[serde(skip)]
     pub photo_fov_before: Option<f32>,
+    /// The same while the Director is open, whose track and lens turn
+    /// `camera.fov` too.
+    #[serde(skip)]
+    pub director_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -3478,6 +3482,7 @@ impl Default for Settings {
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
             photo_fov_before: None,
+            director_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -5003,6 +5008,30 @@ impl Settings {
         copy
     }
 
+    /// The user's own view angle, under the lens the Director or the photo
+    /// mode holds.
+    pub fn own_fov(&mut self) -> &mut f32 {
+        // (the Director's first: the photo mode opened over it noted its lens)
+        self.director_fov_before
+            .as_mut()
+            .or(self.photo_fov_before.as_mut())
+            .unwrap_or(&mut self.camera.fov)
+    }
+
+    /// The Director closes: the view angle to go back to, with `opened` the
+    /// one it opened over. The user's own one, which RLVa may have changed
+    /// meanwhile; the photo mode's lens while that one is still open.
+    pub fn end_director_fov(&mut self, opened: f32) -> f32 {
+        let own = self.director_fov_before.take().unwrap_or(opened);
+        match self.photo_fov_before.as_mut() {
+            Some(before) => {
+                *before = own;
+                opened
+            }
+            None => own,
+        }
+    }
+
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
@@ -5013,6 +5042,10 @@ impl Settings {
             held.restore(self);
         }
         if let Some(fov) = self.photo_fov_before.take() {
+            self.camera.fov = fov;
+        }
+        // (last: the photo mode opened over the Director noted its lens)
+        if let Some(fov) = self.director_fov_before.take() {
             self.camera.fov = fov;
         }
         // the draw distance being stepped: the user's

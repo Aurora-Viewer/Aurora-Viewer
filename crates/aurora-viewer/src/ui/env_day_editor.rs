@@ -3,6 +3,9 @@
 //   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelenvironment.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -127,8 +130,8 @@ pub struct DayEditorUi {
     pub day_length: Option<f64>,
     /// Where the day comes from and goes back to.
     pub context: DayContext,
-    /// The region of the parcel of a parcel context, kept with it: the
-    /// commit goes to the agent's region with only the local id.
+    /// The region of a parcel or region context, kept with it: the commit
+    /// goes to the agent's region, with only the parcel's local id.
     pub parcel_region: Option<aurora_net::RegionHandle>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
@@ -262,11 +265,40 @@ impl DayEditorUi {
         *self = DayEditorUi::default();
     }
 
-    /// A parcel context whose parcel is not in the agent's region (left by
-    /// a crossing, About Land closed or not): its commit would change the
-    /// parcel of that local id in the region entered.
-    pub fn parcel_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
-        matches!(self.context, DayContext::Parcel(_)) && self.parcel_region != agent_region
+    /// The editor closes: it is handed back as it was, for `refused`, with
+    /// its day when that one was changed since it was opened.
+    pub fn commit(&mut self) -> (DayEditorUi, Option<aurora_llsd::Llsd>) {
+        let sent = std::mem::take(self);
+        let day = sent
+            .doc
+            .as_ref()
+            .map(DayDoc::to_llsd)
+            .filter(|day| sent.committed.as_ref() != Some(day));
+        (sent, day)
+    }
+
+    /// The day of the commit that closed the editor was refused: the editor
+    /// is there again as it was `sent`, with why. False, the edit let go,
+    /// when another day has been opened meanwhile.
+    pub fn refused(&mut self, sent: DayEditorUi, message: (String, bool)) -> bool {
+        if self.open {
+            return false;
+        }
+        *self = sent;
+        self.message = Some(message);
+        // (what a save answered while it was closed is not known here)
+        self.saving = None;
+        true
+    }
+
+    /// A parcel or region context whose region is not the agent's (left by a
+    /// crossing or a teleport, About Land closed or not): its commit would
+    /// change the parcel of that local id, or the whole environment, of the
+    /// region entered. (LLPanelEnvironmentInfo::updateEditFloater loads the
+    /// new region's day instead, or disconnects the commit; here the edit
+    /// stays, to be saved or applied once back.)
+    pub fn land_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
+        self.context != DayContext::Inventory && self.parcel_region != agent_region
     }
 
     /// The day as rendered (cached).
@@ -1172,18 +1204,80 @@ mod window_tests {
 mod parcel_region_tests {
     use super::*;
 
-    /// The day editor keeps its parcel's region: after About Land closes
-    /// (no selection) and a crossing, the commit is refused.
+    /// The day editor keeps the region of its parcel or region day: after
+    /// About Land closes (no selection) and a crossing, the commit is refused.
     #[test]
-    fn a_parcel_day_is_committed_only_in_its_region() {
+    fn a_land_day_is_committed_only_in_its_region() {
         let mut editor = DayEditorUi {
             context: DayContext::Parcel(4),
             parcel_region: Some(7),
             ..Default::default()
         };
-        assert!(!editor.parcel_elsewhere(Some(7)));
-        assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
-        editor.context = DayContext::Region;
-        assert!(!editor.parcel_elsewhere(Some(8)));
+        for context in [DayContext::Parcel(4), DayContext::Region] {
+            editor.context = context;
+            assert!(!editor.land_elsewhere(Some(7)));
+            assert!(editor.land_elsewhere(Some(8)), "crossed into another region");
+        }
+        editor.context = DayContext::Inventory;
+        assert!(!editor.land_elsewhere(Some(8)));
+    }
+
+    /// A refused commit opens the editor again with its day, unless another
+    /// one was opened meanwhile.
+    #[test]
+    fn a_refused_day_comes_back_with_its_edit() {
+        let why = || ("Not applied".to_owned(), true);
+        let sent = || DayEditorUi {
+            open: true,
+            dirty: true,
+            context: DayContext::Parcel(4),
+            parcel_region: Some(7),
+            saving: Some(Uuid::from_u128(9)),
+            ..Default::default()
+        };
+        let mut editor = DayEditorUi::default();
+        assert!(editor.refused(sent(), why()));
+        assert!(editor.open && editor.dirty && editor.context == DayContext::Parcel(4));
+        assert_eq!((editor.parcel_region, editor.saving), (Some(7), None));
+        assert_eq!(editor.message, Some(why()));
+
+        let mut editor = DayEditorUi {
+            open: true,
+            context: DayContext::Region,
+            ..Default::default()
+        };
+        assert!(!editor.refused(sent(), why()));
+        assert!(editor.context == DayContext::Region && !editor.dirty);
+    }
+
+    /// From the commit of a changed day to its refusal: the day edited is
+    /// there again, and is still a change to commit.
+    #[test]
+    fn a_changed_day_goes_through_a_refusal_unharmed() {
+        let mut doc = DayDoc::from_llsd(aurora_llsd::llsd_map! {"type" => "daycycle"}).expect("day");
+        doc.ensure_defaults();
+        let mut editor = DayEditorUi {
+            open: true,
+            committed: Some(doc.to_llsd()),
+            doc: Some(doc),
+            context: DayContext::Parcel(4),
+            parcel_region: Some(7),
+            ..Default::default()
+        };
+        // opened and committed as it was: nothing to send
+        let (same, day) = editor.commit();
+        assert!(day.is_none() && !editor.open);
+        editor = same;
+        let edited = editor.doc.as_mut().expect("the day");
+        edited.set_name("Edited");
+        let edited = edited.clone();
+        let (sent, day) = editor.commit();
+        assert_eq!(day, Some(edited.to_llsd()));
+        assert!(!editor.open && editor.doc.is_none());
+        // the region was left before the answer
+        assert!(editor.refused(sent, ("Not applied".to_owned(), true)));
+        assert!(editor.open && editor.doc.as_ref() == Some(&edited));
+        assert!(editor.land_elsewhere(Some(8)) && !editor.land_elsewhere(Some(7)));
+        assert_eq!(editor.commit().1, Some(edited.to_llsd()));
     }
 }

@@ -369,6 +369,9 @@ pub enum LandCommand {
     /// "Custom"): `day` is the settings map (LLSettingsDay::getSettings).
     /// `local_id` [`REGION_PARCEL_ID`] addresses the whole region.
     EnvironmentApplyDay {
+        /// The region it is for: refused when the agent has left it by the
+        /// time it is sent.
+        region: Option<crate::RegionHandle>,
         local_id: i32,
         track: Option<i32>,
         day: Llsd,
