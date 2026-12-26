@@ -48,7 +48,7 @@ use super::icons::Icons;
 use super::widgets::{Floater, keycap};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::UiUpper;
 use cx::{Counts, Cx, Mode};
 use egui::{Rect, RichText, Sense, Vec2, pos2, vec2};
@@ -1211,9 +1211,9 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label) in choices {
-                changed |= ui.selectable_value(value, *v, *label).changed();
+                changed |= super::widgets::choice_value(ui, value, *v, *label).changed();
             }
         });
     changed
@@ -1228,10 +1228,10 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
-                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
                     .inner;
                 match blocked {
                     Some(why) => {
@@ -1254,10 +1254,10 @@ pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: 
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
-                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
                     .inner;
                 match blocked {
                     Some(why) => {
@@ -1334,7 +1334,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("ui-maturity")
             .selected_text(label(access.preferred))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (m, name) in &choices {
                     // the badges of the navigation bar, as the Legacy
                     // Viewer's rating icons, before each choice
@@ -1342,7 +1342,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
                         ui.add_sized(Vec2::new(54.0, 16.0), |ui: &mut egui::Ui| {
                             ui.horizontal(|ui| super::widgets::maturity_badges_up_to(ui, p, *m, 14.0)).response
                         });
-                        if ui.selectable_label(picked == *m, *name).clicked() {
+                        if super::widgets::choice_label(ui, picked == *m, *name).clicked() {
                             picked = *m;
                         }
                     });
@@ -1682,10 +1682,10 @@ fn choice_combo(
         .width(width)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
-            changed |= ui.selectable_value(value, String::new(), default_label).changed();
+        .show_choices(ui, |ui| {
+            changed |= super::widgets::choice_value(ui, value, String::new(), default_label).changed();
             for d in devices {
-                changed |= ui.selectable_value(value, d.clone(), d).changed();
+                changed |= super::widgets::choice_value(ui, value, d.clone(), d).changed();
             }
             if listing {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-options-listing-devices")).size(12.0).weak());

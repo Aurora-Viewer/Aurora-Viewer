@@ -89,6 +89,33 @@ impl App {
         3.0 * aurora_render::gpu_cull::edge_margin(self.scene.draw_distance)
     }
 
+    /// The heights kept of the regions around the camera and what it looks
+    /// at, for the sea's waves (scene/water_land.rs): under the rules of the
+    /// far terrain drawn from them.
+    pub(super) fn saved_land(&mut self) -> Vec<(far_terrain::heights::Cell, std::sync::Arc<far_terrain::heights::RegionHeights>)> {
+        let Some((x, y)) = self
+            .world
+            .main_origin()
+            .filter(|_| self.settings.water_effects.render().enabled && crate::ui::minimap::header_image_shown(&self.world))
+        else {
+            return Vec::new();
+        };
+        let grid = self.far_grid();
+        let grid = grid.as_deref().unwrap_or_default();
+        // (not while it runs for the maps' pictures alone: no far land then)
+        let Some(far) = self.far_terrain.as_mut().filter(|far| far.draws_land) else {
+            return Vec::new();
+        };
+        let at = |p: glam::Vec3| (f64::from(x) + f64::from(p.x), f64::from(y) + f64::from(p.y));
+        let mut saved = far.heights_around(grid, at(self.camera.target));
+        for one in far.heights_around(grid, at(self.camera.position)) {
+            if !saved.iter().any(|(cell, _)| *cell == one.0) {
+                saved.push(one);
+            }
+        }
+        saved
+    }
+
     /// This frame's far terrain, None while it is off or hidden, the square
     /// of the land around to survey with it, and whether squares are
     /// surveyed at all. `studio`: the avatar studio's stage, which has no

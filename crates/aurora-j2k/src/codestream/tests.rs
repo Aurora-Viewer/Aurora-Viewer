@@ -1,5 +1,7 @@
 //! What the reader says of files that agree with themselves, of files that are cut, and of those that say two things.
 
+mod cost;
+mod headers;
 mod tile_parts;
 
 use super::markers::SOT;

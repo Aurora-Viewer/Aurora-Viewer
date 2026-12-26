@@ -127,7 +127,6 @@ unsafe impl Register for X16 {
         down_32 _mm_srli_epi32
         down_64 _mm_srli_epi64
         down_signed_16 _mm_srai_epi16
-        down_signed_32 _mm_srai_epi32
     }
     #[inline(always)]
     fn up_64_by(self, count: u32) -> Self {
@@ -163,7 +162,6 @@ unsafe impl Register for X16 {
         is_32 _mm_cmpeq_epi32
         is_above_8 _mm_cmpgt_epi8
         where_some_8 _mm_sign_epi8
-        weigh _mm_maddubs_epi16
         look_up _mm_shuffle_epi8
         zip_low_8 _mm_unpacklo_epi8
         zip_high_8 _mm_unpackhi_epi8
@@ -176,13 +174,6 @@ unsafe impl Register for X16 {
         first_pairs _mm_unpacklo_epi64
         pack_32 _mm_packs_epi32
         pack_16 _mm_packs_epi16
-        pack_unsigned_32 _mm_packus_epi32
-        pack_unsigned_16 _mm_packus_epi16
-    }
-    #[inline(always)]
-    fn first_then_second(self, other: Self) -> Self {
-        // SAFETY: the same.
-        unsafe { X16(_mm_blend_epi16::<0xF0>(self.0, other.0)) }
     }
     #[inline(always)]
     fn after_word(self, before: Self) -> Self {
@@ -208,15 +199,6 @@ unsafe impl Register for X16 {
                 shared: X16::all_32((157 + 127) << 23),
             }
         }
-    }
-    /// The place of a bit is the exponent of its float, less 127.
-    #[inline(always)]
-    fn places(words: [Self; 4], own: &Exponents) -> Self {
-        // (The last bit makes a negative number: its sign, above the exponent, is taken off. Without a bit the exponent is zero: 129.)
-        // SAFETY: the same.
-        let exponent = |i: usize| unsafe { X16(_mm_castps_si128(_mm_cvtepi32_ps(words[i].0))).down_32::<23>() };
-        let two = |i: usize| exponent(i).pack_32(exponent(i + 1)) & own.low_byte;
-        two(0).pack_unsigned_16(two(2)).sub_8(own.bias)
     }
     /// By multiplications: the power of two that raises a sum, as a float, has the exponent that the one of the sum lacks.
     #[inline(always)]
@@ -253,5 +235,28 @@ unsafe impl Register for X16 {
             let first = _mm_blend_epi16::<0b1100_1100>(self.0, _mm_setzero_si128());
             X16(_mm_or_si128(first, _mm_add_epi64(second, second))).pairs()
         }
+    }
+}
+
+impl ForWords for X16 {
+    shifts! { down_signed_32 _mm_srai_epi32 }
+    of_two! {
+        weigh _mm_maddubs_epi16
+        pack_unsigned_32 _mm_packus_epi32
+        pack_unsigned_16 _mm_packus_epi16
+    }
+    #[inline(always)]
+    fn first_then_second(self, other: Self) -> Self {
+        // SAFETY: the same.
+        unsafe { X16(_mm_blend_epi16::<0xF0>(self.0, other.0)) }
+    }
+    /// The place of a bit is the exponent of its float, less 127.
+    #[inline(always)]
+    fn places(words: [Self; 4], own: &Exponents) -> Self {
+        // (The last bit makes a negative number: its sign, above the exponent, is taken off. Without a bit the exponent is zero: 129.)
+        // SAFETY: the same.
+        let exponent = |i: usize| unsafe { X16(_mm_castps_si128(_mm_cvtepi32_ps(words[i].0))).down_32::<23>() };
+        let two = |i: usize| exponent(i).pack_32(exponent(i + 1)) & own.low_byte;
+        two(0).pack_unsigned_16(two(2)).sub_8(own.bias)
     }
 }

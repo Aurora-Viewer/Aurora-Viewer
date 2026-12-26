@@ -79,7 +79,7 @@ fn leaves_build_mode(edit_before: bool, edit_now: bool) -> bool {
 /// RlvUtil::notifyBlockedViewXXX (rlvcommon.h): what is said of a preview
 /// RLVa keeps closed, by asset type (7 a notecard, 10 a script, else a
 /// texture).
-fn view_blocked_notice(asset_type: i32) -> String {
+pub(super) fn view_blocked_notice(asset_type: i32) -> String {
     match asset_type {
         7 => aurora_i18n::tr!("rlva-blocked-view-notecard").into(),
         10 => aurora_i18n::tr!("rlva-blocked-view-script").into(),

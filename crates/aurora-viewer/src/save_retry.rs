@@ -321,15 +321,24 @@ impl OnDemand {
 /// write keeps its bytes, the latest per file: tried again by a thread
 /// ([`OnDemand`]) and once more by [`OwedFiles::finish`] at exit. A later
 /// write of the same file that goes through drops the older bytes owed.
+/// A refused removal is owed the same way, without bytes.
 pub struct OwedFiles {
-    files: parking_lot::Mutex<Vec<(std::path::PathBuf, Vec<u8>)>>,
+    /// Held while they are written.
+    files: parking_lot::Mutex<Vec<Owed>>,
+    /// The same, to be read: never held while the disk is waited for (a
+    /// login reads it on the frame thread).
+    kept: parking_lot::Mutex<Vec<Owed>>,
     retry: OnDemand,
 }
+
+/// A file and what it is to hold; `None`: it goes.
+type Owed = (std::path::PathBuf, Option<std::sync::Arc<Vec<u8>>>);
 
 impl OwedFiles {
     pub const fn new(name: &'static str, what: &'static str) -> Self {
         OwedFiles {
             files: parking_lot::Mutex::new(Vec::new()),
+            kept: parking_lot::Mutex::new(Vec::new()),
             retry: OnDemand::new(name, what),
         }
     }
@@ -337,20 +346,42 @@ impl OwedFiles {
     /// `bytes` written as `path` now (its folder made if needed), or kept
     /// to be written later: the error says it was refused, and kept.
     pub fn write(&'static self, path: &std::path::Path, bytes: Vec<u8>) -> std::io::Result<()> {
+        self.settle(path, Some(bytes))
+    }
+
+    /// The file goes, now or later like a write, with what is still owed for
+    /// it: no later try brings it back.
+    pub fn remove(&'static self, path: &std::path::Path) -> std::io::Result<()> {
+        self.settle(path, None)
+    }
+
+    /// The error is that of `path` alone: another file still refused is
+    /// only tried again.
+    fn settle(&'static self, path: &std::path::Path, bytes: Option<Vec<u8>>) -> std::io::Result<()> {
         let mut files = self.files.lock();
         files.retain(|(p, _)| p != path);
-        files.push((path.to_owned(), bytes));
-        let written = Self::write_all(&mut files);
+        files.push((path.to_owned(), bytes.map(std::sync::Arc::new)));
+        self.kept.lock().clone_from(&files);
+        let mut refused = self.write_all(&mut files);
         drop(files);
-        if written.is_err() {
-            self.retry.ask(move || Self::write_all(&mut self.files.lock()));
+        if !refused.is_empty() {
+            self.retry.ask(move || self.write_again());
         }
-        written
+        match refused.iter().position(|(p, _)| p == path) {
+            Some(own) => Err(refused.swap_remove(own).1),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `path` is still to be removed: a read of it should see none.
+    pub fn removal_owed(&self, path: &std::path::Path) -> bool {
+        self.kept.lock().iter().any(|(p, b)| p == path && b.is_none())
     }
 
     /// The bytes still owed for `path`: what a read of it should see.
     pub fn owed(&self, path: &std::path::Path) -> Option<Vec<u8>> {
-        self.files.lock().iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+        let kept = self.kept.lock().iter().find(|(p, _)| p == path).and_then(|(_, b)| b.clone());
+        kept.map(|bytes| bytes.to_vec())
     }
 
     /// The viewer closing: what is still owed is tried once more.
@@ -365,29 +396,49 @@ impl OwedFiles {
         self.retry.finish_within(timeout)
     }
 
-    /// Each owed file written; the ones refused stay owed.
-    fn write_all(files: &mut Vec<(std::path::PathBuf, Vec<u8>)>) -> std::io::Result<()> {
-        let mut refused = None;
+    /// Each owed file written or removed; the ones refused stay owed, and
+    /// are given with their errors.
+    fn write_all(&self, files: &mut Vec<Owed>) -> Vec<(std::path::PathBuf, std::io::Error)> {
+        let mut refused = Vec::new();
         files.retain(|(path, bytes)| {
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| crate::atomic_file::write(path, bytes));
+            let written = match bytes {
+                Some(bytes) => path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| crate::atomic_file::write(path, bytes)),
+                None => match std::fs::remove_file(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    gone => gone,
+                },
+            };
             match written {
                 Ok(()) => false,
                 Err(error) => {
-                    refused.get_or_insert(std::io::Error::new(error.kind(), format!("{}: {error}", path.display())));
+                    let error = std::io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+                    refused.push((path.clone(), error));
                     true
                 }
             }
         });
-        refused.map_or(Ok(()), Err)
+        self.kept.lock().clone_from(files);
+        refused
+    }
+
+    /// The retry's run: what is owed tried once more, the first refusal
+    /// given.
+    fn write_again(&self) -> std::io::Result<()> {
+        let mut refused = self.write_all(&mut self.files.lock());
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(refused.swap_remove(0).1)
+        }
     }
 
     /// The retry's run, at once (the tests).
     #[cfg(test)]
     pub fn retry_now(&self) {
-        let _ = Self::write_all(&mut self.files.lock());
+        let _ = self.write_again();
     }
 }
 
@@ -576,6 +627,40 @@ mod tests {
         FILES.retry_now();
         assert_eq!(FILES.owed(&path), None);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        // one file refused is not the failure of another, and what is owed is
+        // read while the files are being written
+        let blocked = root.join("in the way").join("state.json");
+        std::fs::write(root.join("in the way"), b"").unwrap();
+        assert!(FILES.write(&blocked, b"blocked".to_vec()).is_err());
+        assert!(FILES.write(&path, b"newest".to_vec()).is_ok());
+        {
+            let _writing = FILES.files.lock();
+            assert_eq!(FILES.owed(&blocked).as_deref(), Some(&b"blocked"[..]));
+            assert!(FILES.owed(&path).is_none() && !FILES.removal_owed(&blocked));
+        }
+        std::fs::remove_file(root.join("in the way")).unwrap();
+        FILES.retry_now();
+        assert_eq!(std::fs::read(&blocked).unwrap(), b"blocked");
+        // a removal the system refuses (a folder of that name) is owed too
+        let held = root.join("held");
+        std::fs::create_dir(&held).unwrap();
+        assert!(FILES.remove(&held).is_err());
+        assert!(FILES.removal_owed(&held) && FILES.owed(&held).is_none());
+        {
+            // (the retry's thread must not find it gone in between)
+            let _files = FILES.files.lock();
+            std::fs::remove_dir(&held).unwrap();
+            std::fs::write(&held, b"old").unwrap();
+        }
+        FILES.retry_now();
+        assert!(!held.exists() && !FILES.removal_owed(&held));
+        // a newer write takes its place
+        std::fs::create_dir(&held).unwrap();
+        assert!(FILES.remove(&held).is_err());
+        std::fs::remove_dir(&held).unwrap();
+        FILES.write(&held, b"newer".to_vec()).unwrap();
+        FILES.retry_now();
+        assert_eq!(std::fs::read(&held).unwrap(), b"newer");
         FILES.finish();
         std::fs::remove_dir_all(root).unwrap();
     }
