@@ -1095,9 +1095,10 @@ avatar, also with the projectors' shadows off in Preferences), `angled` the same
 spot pointed 20° down and 25° to its right of the head, `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb, `spots` four spots (the
 cost of four shadow maps), `eight` a ring of weak spots from warm to cool, the
-most lights there can be (eight shadow maps, and
-two rows of buttons with `:panel`); the log gives `studio lights demo: <n>
-placed` and `projector shadow maps active: <n>`.
+most lights there can be (eight shadow maps, and two rows of buttons with
+`:panel`; on a card whose textures stop at 8,192 pixels, four maps at the
+highest shadow quality and eight at the others); the log gives `studio lights
+demo: <n> placed` and `projector shadow maps active: <n>`.
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`
