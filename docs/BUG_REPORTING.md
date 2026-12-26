@@ -329,7 +329,11 @@ What each part tells the one who fixes it:
   after that loss, whatever ended the session of the report: that loss, and not
   this crash, is what it speaks of. The crash triage does not group by it. Kept
   in the crash folder (`gpu-pass-kept`: times, the viewer, the card and
-  numbers), the newest one alone.
+  numbers), the newest one alone. Where it cannot be read or kept (a file
+  another program holds, a full disk), the session's folder stays, without the
+  driver's addresses and texts, until a later start can read it and keeps it or
+  finds a newer one kept, at the latest until the first start more than seven
+  days after the loss.
 - **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
   way (or waiting for the paused 3D drawing) when the card was lost or the
   session ended, or one that ended less than 2 minutes before. What it was for (to disk, freeze frame, inventory, profile,

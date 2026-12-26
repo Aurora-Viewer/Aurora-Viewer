@@ -1252,8 +1252,13 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             gpu_pass_kept::remove_session(&dir, root);
             continue;
         }
+        reports.push((dir, record.process_started));
+    }
+    for (dir, process_started) in &reports {
         // At most one recovery attempt per session, even if the dialog itself
         // cannot start. Files remain available locally; no restart loop.
+        // Marked at its turn: the next start shows the others if this viewer
+        // ends here.
         if std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1263,17 +1268,14 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             // Linux before its start time was recorded) is kept, not shown:
             // a window for each of those older sessions at once would report
             // what may only have been a viewer killed or still running.
-            && native::identifies(record.process_started)
+            && native::identifies(*process_started)
         {
             // Its watcher died with it: nobody marked it at its end.
-            note_gpu_trouble(&dir);
-            note_photo_quality(&dir);
-            note_vr_start(&dir);
-            reports.push(dir);
+            note_gpu_trouble(dir);
+            note_photo_quality(dir);
+            note_vr_start(dir);
+            show(dir);
         }
-    }
-    for dir in &reports {
-        show(dir);
     }
 }
 
@@ -2308,6 +2310,21 @@ mod tests {
             assert!(body.contains("loss 2: the ray-traced passes [ray-traced] |"), "{body}");
         });
         assert_eq!(shown, 8);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_viewer_that_ends_while_showing_reports_leaves_the_others_to_the_next_start() {
+        let root = scratch_root();
+        for _ in 0..4 {
+            test_session(&root, std::process::id(), 1, &["failed"]);
+        }
+        let ended = std::panic::catch_unwind(|| recover_in(&root, |_| std::panic::resume_unwind(Box::new(()))));
+        assert!(ended.is_err());
+        let mut shown = 0;
+        recover_in(&root, |_| shown += 1);
+        assert_eq!(shown, 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 

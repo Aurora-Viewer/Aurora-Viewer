@@ -284,8 +284,7 @@ fn keep_later(held: Option<std::sync::MutexGuard<'_, Option<LaterLoss>>>, number
     }
 }
 
-/// The losses that can wait for the reader: more than the recovery lets a
-/// session have in a few minutes (the third closes the viewer).
+/// The losses that can wait for the reader, beside the one it is on.
 const JOBS: usize = 4;
 
 /// The thread that reads the losses, made with the first device and never

@@ -61,10 +61,12 @@ fn span(seconds: u64) -> String {
 /// the watcher's `dir` is a canonical path (mod.rs `session_dir`), whose
 /// parent is spelled otherwise on Windows (`\\?\`), or is another folder in
 /// a packaged application. A folder whose pass could not be kept stays, for
-/// the next start to do this again; not where that start would take it for
-/// a crash (a session ended by an update).
+/// the next start to do this again, without the driver's addresses and
+/// texts (its log names the card); not where that start would take it for a
+/// crash (a session ended by an update).
 pub(super) fn remove_session(dir: &Path, root: &Path) {
     if keeps(root) && !keep(dir, super::unix_now()) && !super::should_report(dir, 0) {
+        let _ = std::fs::remove_file(dir.join(super::GPU_FAULT_PRIVATE));
         return;
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -77,20 +79,30 @@ fn keeps(root: &Path) -> bool {
 }
 
 /// Keeps the pass of the session `dir`, unless a newer one is kept already
-/// (two viewers open at once). False where it could not be written and a
-/// report could still name it.
+/// (two viewers open at once). False where it could not be read or written
+/// and a report could still name it.
 fn keep(dir: &Path, now: u64) -> bool {
     let Some(root) = dir.parent() else { return true };
-    let read = |name| super::read_limited(&dir.join(name), 256).ok();
-    let Some(passes) = Passes::of(read(GPU_FAULT).as_deref(), read(GPU_FAULT_LATER).as_deref()) else {
-        return true;
+    let mut unread = false;
+    let mut read = |name| {
+        super::read_limited(&dir.join(name), 256)
+            .inspect_err(|error| unread |= error.kind() != std::io::ErrorKind::NotFound)
+            .ok()
     };
+    let (first, later) = (read(GPU_FAULT), read(GPU_FAULT_LATER));
     // when the file was written: at the loss, a later one leaves it alone
     // (mod.rs `write_loss`). On Linux the folder can wait for days for the
     // next start.
     let written = |name| {
         let modified = std::fs::metadata(dir.join(name)).ok()?.modified().ok()?;
         Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+    };
+    let over = |at: u64| now.saturating_sub(at) > super::gpu_lost_lately::KEPT_S;
+    if unread {
+        return written(GPU_FAULT).max(written(GPU_FAULT_LATER)).is_none_or(over);
+    }
+    let Some(passes) = Passes::of(first.as_deref(), later.as_deref()) else {
+        return true;
     };
     let name = if passes.later.is_some() { GPU_FAULT_LATER } else { GPU_FAULT };
     let at = written(name).unwrap_or(now).min(now);
@@ -109,7 +121,7 @@ fn keep(dir: &Path, now: u64) -> bool {
     // written in the session's folder, then renamed: whole or not at all
     let pending = dir.join("gpu-pass-kept.pending");
     let kept = std::fs::write(&pending, text).and_then(|()| std::fs::rename(&pending, root.join(FILE)));
-    kept.is_ok() || now - at > super::gpu_lost_lately::KEPT_S
+    kept.is_ok() || over(at)
 }
 
 /// What the file holds.
@@ -285,6 +297,46 @@ mod tests {
             }
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn a_session_whose_pass_could_not_be_read_waits_for_the_next_start() {
+        let now = super::super::unix_now();
+        for (name, text) in [(GPU_FAULT, "f2 1 1 3 0 0 0 1 8 6\n"), (GPU_FAULT_LATER, "l1 2 8 6\n")] {
+            let (root, dir) = session();
+            std::fs::write(dir.join("normal"), []).unwrap();
+            // no file to read, as one another program holds
+            std::fs::create_dir(dir.join(name)).unwrap();
+            remove_session(&dir, &root);
+            assert!(dir.exists(), "{name}");
+            // no report would name it any more
+            assert!(keep(&dir, now + 8 * 86_400), "{name}");
+            std::fs::remove_dir(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name), text).unwrap();
+            remove_session(&dir, &root);
+            assert!(!dir.exists(), "{name}");
+            let text = row(&dir, super::super::unix_now()).unwrap();
+            assert!(text.contains("the ray-traced passes"), "{name}: {text}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_session_that_waits_keeps_its_log_and_not_the_driver_s_addresses() {
+        let (root, dir) = session();
+        for (name, text) in [
+            ("normal", ""),
+            (GPU_FAULT_LATER, "l1 2 8 6\n"),
+            ("session.log", "GPU: a card\n"),
+            (super::super::GPU_FAULT_PRIVATE, "0x1234\n"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        std::fs::create_dir_all(root.join(FILE).join("full")).unwrap();
+        remove_session(&dir, &root);
+        assert!(dir.join("session.log").exists());
+        assert!(!dir.join(super::super::GPU_FAULT_PRIVATE).exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The row's age is the later loss's: the first one's own is told by how
