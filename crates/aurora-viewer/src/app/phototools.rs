@@ -92,9 +92,7 @@ impl App {
                 self.env_ui.scan_left = usize::MAX;
             }
             self.env_ui.refresh(ctx, &self.world.inventory);
-            let screen = ctx.content_rect();
-            ui::layout::set_work_area(ctx, screen);
-            ui::layout::set_move_area(ctx, screen);
+            self.photo_windows_room(ctx);
         }
         self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
         let mut lighting = self.panels.personal_lighting;

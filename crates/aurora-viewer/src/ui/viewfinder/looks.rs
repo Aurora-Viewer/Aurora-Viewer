@@ -3,7 +3,7 @@
 //! the photo's frame, which leaves the scene as it is on its left
 //! (`snapshot::looks`).
 
-use super::{Out, Viewfinder, bold, keep_keys, shadow_text, widgets};
+use super::{Out, Viewfinder, bold, dock_left, keep_keys, shadow_text, widgets};
 use crate::snapshot::Settings;
 use crate::theme::Palette;
 use crate::ui::snapshot::SnapshotUi;
@@ -34,7 +34,10 @@ impl Viewfinder {
         // both ends with every change of height)
         let id = Id::unique("vf_looks");
         let width = WIDTH + 24.0;
-        let default = Pos2::new(screen.right() - 84.0 - width, (screen.top() + 60.0).max(screen.center().y - 440.0));
+        let default = Pos2::new(
+            dock_left(screen, self.columns) - width,
+            (screen.top() + 60.0).max(screen.center().y - 440.0),
+        );
         // kept on the screen by its width and its title, whatever its height
         let grip = Vec2::new(width, TITLE_ROOM);
         let pos = match self.looks_drag {

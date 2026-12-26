@@ -342,6 +342,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "columns-2",
     "columns-3",
     "compass",
+    "cone-2",
     "contrast",
     "confetti",
     "copy",

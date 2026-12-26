@@ -59,7 +59,8 @@ impl World {
             self.groups.out.push(cmd);
             self.request_groups_once();
         }
-        if self.mutes.check_timeout(self.cache_dir.as_deref()) {
+        if let Some(told) = self.mutes.check_timeout(self.cache_dir.as_deref()) {
+            self.groups.out.extend(told);
             self.restore_deferred_group_chats();
         }
         // the accounts' folder only on the frames that read or write the file
@@ -94,7 +95,8 @@ impl World {
 
     /// MuteListUpdate / UseCachedMuteList / "emptymutelist" answered.
     pub(super) fn on_mute_list(&mut self, src: aurora_net::MuteListSource) {
-        self.mutes.on_server(src, self.cache_dir.as_deref());
+        let told = self.mutes.on_server(src, self.cache_dir.as_deref());
+        self.groups.out.extend(told);
         self.restore_deferred_group_chats();
     }
 
