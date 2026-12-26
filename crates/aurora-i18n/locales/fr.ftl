@@ -8967,6 +8967,7 @@ photo-placed-most = { $most } lumières au maximum. Retirez-en une pour en ajout
 photo-placed-number = Lumière { $number }
 photo-placed-switch-off = Éteindre la lumière { $number }
 photo-placed-switch-on = Allumer la lumière { $number }
+photo-placed-summary = { $brightness }% · { $distance } m
 photo-placed-type = Type
 photo-placed-bulb = Ampoule
 photo-placed-bulb-tip = Éclaire tout autour et à travers les murs, sans ombre sauf si les lampes sont en ray tracing.

@@ -2210,6 +2210,23 @@ pub(crate) fn level_row(
     level_row_dyn(ui, p, label, hint, LEVEL_LABEL, &mut widgets::dyn_once(control))
 }
 
+/// A `level_row` whose control is `tall` points high, past a line of text.
+pub(crate) fn tall_level_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    tall: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (Rect, Rect) {
+    ui.scope(|ui| {
+        let line = &mut ui.spacing_mut().interact_size.y;
+        *line = line.max(tall);
+        level_row(ui, p, label, hint, control)
+    })
+    .inner
+}
+
 /// A `level_row` of a switch, small enough to leave its hint most of the row.
 fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
     level_row_dyn(ui, p, label, Some(hint), 0.8, &mut |ui| {
@@ -2789,6 +2806,10 @@ mod tests {
                         chip(ui, &p, "Spot", None, true, true);
                     });
                     rows.push(("chips", label, control, room));
+                    let (label, control) = tall_level_row(ui, &p, "Texture", Some("Blinds"), 40.0, |ui| {
+                        ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+                    });
+                    rows.push(("swatch", label, control, room));
                 }));
             }
             for (what, label, control, room) in &rows {

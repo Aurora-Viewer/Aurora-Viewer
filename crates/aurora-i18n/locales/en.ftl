@@ -8956,6 +8956,7 @@ photo-placed-most = { $most } lights at most. Remove one to add another.
 photo-placed-number = Light { $number }
 photo-placed-switch-off = Turn off light { $number }
 photo-placed-switch-on = Turn on light { $number }
+photo-placed-summary = { $brightness }% · { $distance } m
 photo-placed-type = Type
 photo-placed-bulb = Bulb
 photo-placed-bulb-tip = Shines all round and through walls, with no shadow unless lamps are ray traced.

@@ -53,7 +53,8 @@ fn summary(light: &PlacedLight, distance: f32) -> String {
         return tr!("photo-vf-off").to_owned();
     }
     let percent = number(f64::from(light.brightness * 100.0), 0);
-    format!("{percent}% · {} m", number(f64::from(distance), 1))
+    let distance = number(f64::from(distance), 1);
+    tr!("photo-placed-summary", brightness = percent, distance = distance).to_string()
 }
 
 /// Whether a dark icon reads better than a light one on `rgb`: past a
@@ -61,6 +62,24 @@ fn summary(light: &PlacedLight, distance: f32) -> String {
 fn dark_icon(rgb: [u8; 3]) -> bool {
     let [r, g, b] = rgb.map(egui::ecolor::linear_f32_from_gamma_u8);
     0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18
+}
+
+/// The tile of a light of colour `rgb`: nearly the panel's own when it is off.
+fn tile_color(p: &Palette, rgb: [u8; 3], on: bool) -> Color32 {
+    let [r, g, b] = rgb;
+    let color = Color32::from_rgb(r, g, b);
+    if on { color } else { p.panel.lerp_to_gamma(color, 0.4).to_opaque() }
+}
+
+/// Its type's icon, for the tile as it shows: not `ink`, which a light skin
+/// makes dark.
+fn mark_color(p: &Palette, rgb: [u8; 3], on: bool) -> Color32 {
+    let tile = tile_color(p, rgb, on);
+    if dark_icon([tile.r(), tile.g(), tile.b()]) {
+        p.navy
+    } else {
+        p.on_accent
+    }
 }
 
 /// The head of `light`, `distance` metres from its subject, its row `open`
@@ -92,11 +111,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, light: &PlacedLight, distance
     // its colour, dim when it is off
     let tile = square(eye.right() + GAP, SIDE);
     let rgb = placed::tint_srgb(light.tint);
-    let dim = if light.on { 1.0 } else { 0.4 };
-    let [r, g, b] = rgb;
-    let color = Color32::from_rgb(r, g, b).gamma_multiply(dim);
-    painter.rect_filled(tile, radius, color);
-    let mark = if dark_icon(rgb) && light.on { p.navy } else { p.ink };
+    painter.rect_filled(tile, radius, tile_color(p, rgb, light.on));
+    let mark = mark_color(p, rgb, light.on);
     icon(painter, kind_icon(light.kind), tile.shrink(6.0), mark);
 
     // from the right: the arrow, the summary, then what is left to the name
@@ -155,6 +171,23 @@ mod tests {
     fn the_icon_reads_on_any_color() {
         assert!(dark_icon([255, 243, 220]) && dark_icon([255, 255, 0]));
         assert!(!dark_icon([20, 10, 60]) && !dark_icon([0, 0, 0]));
+        // on the tile as it shows, dimmed when off, on a dark skin and a light one
+        let dark = crate::theme::Theme::default().palette();
+        let mut light = dark;
+        (light.panel, light.ink) = (dark.ink, dark.navy);
+        let level = |c: [u8; 3]| {
+            let [r, g, b] = c.map(egui::ecolor::linear_f32_from_gamma_u8);
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        for p in [&dark, &light] {
+            for rgb in [[0, 0, 0], [20, 10, 60], [255, 0, 0], [128, 128, 128], [255, 255, 255]] {
+                for on in [true, false] {
+                    let (tile, mark) = (tile_color(p, rgb, on), mark_color(p, rgb, on));
+                    let (a, b) = (level([tile.r(), tile.g(), tile.b()]), level([mark.r(), mark.g(), mark.b()]));
+                    assert!(a.max(b) / a.min(b) >= 3.0, "{rgb:?}, on: {on}: {mark:?} on {tile:?}");
+                }
+            }
+        }
     }
 
     #[test]

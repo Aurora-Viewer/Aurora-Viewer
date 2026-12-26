@@ -8840,6 +8840,7 @@ photo-placed-most = ライトは{ $most }個までです。追加するには１
 photo-placed-number = ライト{ $number }
 photo-placed-switch-off = ライト{ $number }を消す
 photo-placed-switch-on = ライト{ $number }をつける
+photo-placed-summary = { $brightness }% · { $distance } m
 photo-placed-type = 種類
 photo-placed-bulb = 電球
 photo-placed-bulb-tip = 全方向を照らし、壁も通り抜けます。ランプがレイトレーシングの場合を除き、影はできません。

@@ -13,7 +13,7 @@ mod head;
 
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
-use crate::ui::snapshot::{chip, level_row};
+use crate::ui::snapshot::{chip, level_row, tall_level_row};
 use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets;
 use crate::world::World;
@@ -383,7 +383,7 @@ fn texture_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, texture
     let shown = textures.shown.filter(|_| light.texture.is_some());
     let asset = shown.map(|t| t.asset);
     let name = shown.map_or(tr!("photo-placed-texture-none"), |t| t.name.as_str());
-    level_row(ui, p, tr!("photo-placed-texture"), Some(name), |ui| {
+    tall_level_row(ui, p, tr!("photo-placed-texture"), Some(name), SWATCH, |ui| {
         let wanted = &mut textures.pick.wanted;
         let swatch = crate::build::ui::texture_swatch(ui, p, textures.images, wanted, asset, "", SWATCH, false, true);
         if swatch.on_hover_text(tr!("photo-placed-texture-tip")).clicked() {
