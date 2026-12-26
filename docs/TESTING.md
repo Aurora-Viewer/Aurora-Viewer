@@ -4648,9 +4648,16 @@ textures, saving", then "object export: 3 prims, 858 triangles, 3 materials"
 and "saved"; `<path>` (and its `.mtl` for OBJ) and `Garden_tiles.png` are
 written beside it, and a notification names the file. With `gltf`, the
 tiles are fetched first ("Saving textures") and written inside `<path>`
-(a single `.glb`, nothing beside it). Import the file in
+(a single `.glb`, nothing beside it). The post bears a PBR material we made
+("Brushed steel": metallic, the tiles as its base colour map repeated four
+times up the post by a texture transform) and the globe one we bought, so
+the window also reads "Exportable PBR materials: 1/2"; in glTF the post is
+written with its PBR material (a Mapping node in Blender for the repeat),
+the globe with its texture entry's colour. Import the file in
 Blender: the lamp stands upright on its base (Collada is Z up, OBJ and glTF Y up),
-the tiles on the base, the globe and the post in their face colours. On the grid, the human compares with the Legacy Viewer's Save as ›
+the tiles on the base, the globe in its face colour, the post in its face
+colour too (Collada, OBJ) or in its metallic material with the tiles repeated
+(glTF). On the grid, the human compares with the Legacy Viewer's Save as ›
 Collada on an object of their own (prim, sculpt and mesh) and on a bought one
 (nothing exportable), and checks that a texture they did not upload, or have
 no item of, is never written. A megaprim someone else made is not exportable
@@ -16672,6 +16679,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
 | `AURORA_FRAME_PRIORITY=normal` or `alt` | The frame's threads at normal priority, or both priorities alternately |
+| `AURORA_JOBS_PRIORITY=normal` or `below` | The workers that make textures and meshes at that priority, however many they are |
 | `AURORA_FRAME_CORES=off`, `on` or `alt` | No performance cores kept for the main and render threads on a hybrid processor, kept on any processor of at least six cores, or kept two seconds in three (with `AURORA_PROFILE=1`) |
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
@@ -20226,9 +20234,24 @@ What the inventory must show with these scenarios:
   in three, named `xmode=old` at the end of the `perf summary` line
   (`xmode=new` for the others): read `ft=` and `off_cpu:` per mode, on a
   machine that is busy with something else (a build, another viewer).
+  `alt` moves the frame's threads alone: the workers and the voice's threads
+  keep the priority they started with, and are compared in two launches.
   Windows only: on Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
+- **`AURORA_JOBS_PRIORITY=normal|below`**: on Windows, the workers that make
+  textures and meshes (`aurora-jobs-*`, `aurora-texture`, and `aurora-j2k-*`,
+  which decode with them) are one step behind the frame's threads: at normal
+  priority, level with the other programs, on a PC of up to twelve logical
+  processors, and below normal on a larger one, where they would keep the
+  card's driver waiting (`scene/jobs.rs`). This gives one or the other
+  everywhere. `AURORA_FRAME_PRIORITY=normal` puts them below normal. Compare
+  the loading time of `AURORA_DEMO_STREAM` or of an arrival, and `ft=` of
+  `perf summary`, while the PC does something else as well, and listen to the
+  voice meanwhile (its threads are one step above). The threads that only save
+  and write are below normal either way; what the workers write themselves (the
+  textures' cache, a mesh for which its own thread has no room left) is written
+  at their priority.
 - **`AURORA_FRAME_CORES=off|on|alt`**: by default, on a hybrid processor
   (performance and efficiency cores) of at least six cores, the background
   pools (`aurora-jobs-*` and pnj2k's shared pool, `aurora-j2k-*`) keep off
@@ -20614,6 +20637,7 @@ themselves: none of them is a test setting to choose by hand.
 | `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
 | `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
 | `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+| `AURORA_TEXTURE_PACK_TEST` | Set by a unit test of the texture pack on the processes it starts, the other viewers of the same folder |
 
 ### Details
 
@@ -20621,6 +20645,15 @@ themselves: none of them is a test setting to choose by hand.
   "Build slots"); never change it for a test.
 - **`AURORA_GATE_NEXT`** is part of `<project folder>\.cargo\config.toml`,
   which the scripts write: do not set it, nor change that file.
+- The texture pack (`aurora-texture-pack`) has four long tests, to run after
+  a change to it: cut or changed at every place, a disk full at any byte,
+  and its real sizes (gigabytes written, some minutes in all):
+  `cargo test --workspace files_cut_anywhere -- --ignored`, then
+  `files_changed_anywhere`, `a_disk_full_at_any_byte` and
+  `several_viewers_at_the_real_sizes`.
+- The blocks of `aurora-bc7` are the same on every PC: its tests hold their
+  fingerprint (`the_blocks_are_those_of_every_other_pc`). A change of the
+  encoder that is meant to change them has to change that number.
 - **The compile-time values** are `cargo:rustc-env` lines, read with `env!`:
   `AURORA_COMPILED_VERSION` is the version the viewer shows (from the Git tag
   or `AURORA_VERSION_TAG`), `AURORA_LOGIN_VERSION` its four-number form for
@@ -20994,7 +21027,12 @@ parts, against the scene without weather. `--scenes` picks some,
   line of its own, at most four a second: its time, its laps from 1 ms
   (`laps:`), the time they spent off the processor (`off_cpu:`) and the
   frame's own named steps from 0.1 ms, longest first (`steps:`), which
-  the summary's averages thin out. Opening the Preferences also writes
+  the summary's averages thin out. The steps of its `between` lap say where
+  the main thread was between the two frames: `loop_end` (the end of the
+  frame before), `loop_calls` (the viewer's own calls), `loop_wait` (the
+  system's wait), `loop_events` (the messages of the system and of other
+  programs), then the start of the frame, `loop_window` and `loop_polls`.
+  Opening the Preferences also writes
   `preferences shown: page <name>`, the page that frame drew. A font
   atlas egui emptied (at 80 % full it forgets every glyph and every
   laid-out text, and that frame lays its texts out again) writes
@@ -21176,7 +21214,10 @@ tens of thousands of objects), the threads listed by a thread of their own.
   per frame and `skeletons_rebuilt` per frame (a shape, an attachment or
   their age changed).
 - `memory summary` (MB): the process's `working_set`, its `peak`, its
-  `private` committed memory and its page faults per second; the GPU:
+  `private` committed memory and its page faults per second; the files of
+  meshes in memory (`mesh_files`, `mesh_files_mb`, and `unused_mb`, those
+  that nothing uses any more) as they were last counted, 2,048 meshes every
+  two seconds, `-` before the first count; the GPU:
   `budget` the system grants the process, `usage` what the driver counts,
   `allocated` its live textures and buffers (VK_EXT_memory_budget, `-`
   without it), `other` what `allocated` holds beyond the texture pages and
@@ -21207,6 +21248,8 @@ tens of thousands of objects), the threads listed by a thread of their own.
   the groups under 0.1 % of a core are only counted (`quiet_groups=`).
   `main` near 100 %: the main thread is the limit; a pool near its thread
   count × 100 %: that pool is; `machine` near 100 %: the PC is.
+- `memory largest` (`AURORA_PROFILE=1`), after each `memory summary`: the
+  largest textures and buffers on the GPU, by their label.
 
 ### Teleports and region crossings
 

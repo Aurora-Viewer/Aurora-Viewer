@@ -410,6 +410,39 @@ fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
     before.zip(after).map(|(b, a)| b.min(a))
 }
 
+/// What holds the most of what wgpu's allocator gave out, and of what we ask
+/// the driver for ourselves (the texture pages in memory of their own): MB by
+/// label (those that only a number tells apart together), the largest first,
+/// then all the others. For the `memory largest` line of the profile, off the
+/// frame: it copies the list of every texture and buffer. None where wgpu has
+/// no such list.
+pub fn largest(device: &wgpu::Device, most: usize) -> Option<String> {
+    let report = device.generate_allocator_report()?;
+    let ours = [("texture pages", crate::dedicated::bytes())];
+    let held = report.allocations.iter().map(|a| (a.name.as_str(), a.size));
+    Some(largest_of(held.chain(ours.into_iter().filter(|&(_, bytes)| bytes > 0)), most))
+}
+
+fn largest_of<'a>(held: impl Iterator<Item = (&'a str, u64)>, most: usize) -> String {
+    let mut by = std::collections::HashMap::<&str, (u64, u32)>::new();
+    for (name, bytes) in held {
+        let part = by
+            .entry(name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' '))
+            .or_default();
+        *part = (part.0 + bytes, part.1 + 1);
+    }
+    let mut parts: Vec<_> = by.into_iter().collect();
+    parts.sort_unstable_by_key(|&(name, (bytes, _))| (std::cmp::Reverse(bytes), name));
+    let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    let (first, others) = parts.split_at(most.min(parts.len()));
+    let mut out: Vec<String> = first
+        .iter()
+        .map(|(name, (bytes, n))| format!("{name}={:.1} ({n})", mb(*bytes)))
+        .collect();
+    out.push(format!("others={:.1}", mb(others.iter().map(|(_, (bytes, _))| bytes).sum())));
+    out.join(", ")
+}
+
 /// The bytes of textures and buffers the process holds now: wgpu's
 /// counters (a few atomics, no lock; every buffer counts, those in system
 /// memory too, a few hundred MB at most), and the texture pages in memory
@@ -898,6 +931,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1 << 20;
+
+    #[test]
+    fn the_largest_allocations_are_added_up_by_label() {
+        let held = [
+            ("shadow 0", 3 * MB),
+            ("arena", 5 * MB),
+            ("shadow 1", 4 * MB),
+            ("tiny", MB / 2),
+            ("small 3", MB),
+        ];
+        assert_eq!(largest_of(held.into_iter(), 2), "shadow=7.0 (2), arena=5.0 (1), others=1.5");
+        assert_eq!(largest_of(held.into_iter().take(1), 2), "shadow=3.0 (1), others=0.0");
+        assert_eq!(largest_of([].into_iter(), 2), "others=0.0");
+    }
 
     #[test]
     fn gate_budget_takes_a_lower_override_only() {
