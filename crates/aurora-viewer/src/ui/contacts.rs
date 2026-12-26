@@ -2085,7 +2085,7 @@ pub(super) fn sets_tab(
                     st.configure_set(&choice);
                 }
                 if icon_button(ui, p, "plus", aurora_i18n::tr!("ui-contacts-add-a-new-contact-set"), true).clicked() {
-                    st.dialog = Some(Dialog::AddSet(aurora_i18n::tr!("ui-contacts-new-contact-set-2").into()));
+                    st.ask_new_set();
                 }
                 if icon_button(
                     ui,

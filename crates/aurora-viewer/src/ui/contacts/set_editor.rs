@@ -801,7 +801,7 @@ fn custom_colour(ui: &mut egui::Ui, p: &Palette, world: &mut World, set: &str, c
     let id = ui.make_persistent_id("set-editor-custom-colour");
     let [r, g, b, a] = cfg.color;
     let mut srgba = Color32::from(egui::Rgba::from_rgba_unmultiplied(r, g, b, a)).to_srgba_unmultiplied();
-    menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+    let open = menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
         let mut state = ui
             .ctx()
             .data(|d| d.get_temp::<widgets::color::ColorPickState>(id))
@@ -815,6 +815,9 @@ fn custom_colour(ui: &mut egui::Ui, p: &Palette, world: &mut World, set: &str, c
         }
         ui.ctx().data_mut(|d| d.insert_temp(id, state));
     });
+    if !open {
+        widgets::color::forget(ui.ctx(), id);
+    }
 }
 
 /// What a segment of `glyph_choice` shows before its word.
