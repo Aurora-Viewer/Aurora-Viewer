@@ -718,6 +718,46 @@ pub fn passes_select_filters(world: &World, s: &BuildSettings, idx: usize) -> bo
         && !(s.select_copyable_only && flags & OBJECT_COPY == 0)
 }
 
+/// Those of `idxs` that one selection takes: what can be selected and the
+/// filters let through, of the kind of the first of them (world, worn, HUD),
+/// as LLSelectMgr keeps the kinds in separate selections.
+pub fn selected_together(world: &World, s: &BuildSettings, idxs: &[usize]) -> Vec<usize> {
+    let mut taken: Vec<usize> = idxs
+        .iter()
+        .copied()
+        .filter(|&i| selectable(world, i) && passes_select_filters(world, s, i))
+        .collect();
+    if let Some(kind) = taken.first().map(|&i| select_type(world, i)) {
+        taken.retain(|&i| select_type(world, i) == kind);
+    }
+    taken
+}
+
+/// What a Delete of these objects, whole linksets, asks about as they are now
+/// (LLSelectMgr::selectDelete); None: it goes on at once.
+pub fn delete_asks(world: &World, ids: &[Uuid]) -> Option<crate::ui::context::DeleteWarning> {
+    let flags = ids
+        .iter()
+        .filter_map(|id| world.objects.index_of_uuid(id))
+        .flat_map(|idx| family(world, root_of(world, idx)))
+        .filter_map(|i| world.objects.get(i).map(|o| o.update_flags));
+    crate::ui::context::DeleteWarning::from_flags(flags)
+}
+
+/// The objects a Return was asked for, as `handle` numbers them now: a
+/// region's numbers are given again, so another object may have one of them
+/// by the time of the yes (LLObjectReturn keeps the objects too). Those
+/// gone, worn, linked under another or in another region stay out.
+pub fn still_returnable(world: &World, handle: aurora_net::RegionHandle, ids: &[Uuid]) -> Vec<u32> {
+    ids.iter()
+        .filter_map(|id| world.objects.index_of_uuid(id))
+        .filter(|&idx| root_of(world, idx) == idx && crate::ui::context::wearer(world, idx).is_none())
+        .filter_map(|idx| world.objects.get(idx))
+        .filter(|o| o.key.region == handle)
+        .map(|o| o.key.local_id)
+        .collect()
+}
+
 /// The switches of Build > Options (menu_viewer.xml), as the menu shows and
 /// sets them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2155,22 +2195,27 @@ impl BuildTool {
 
     /// Several objects selected at once, replacing the selection: the
     /// Area Search menu's selectObjectAndFamily on each row, the first one
-    /// primary. Objects of another kind than the first (worn, HUD) are left
-    /// out, as LLSelectMgr keeps them in separate selections.
-    pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) {
+    /// primary. Whole linksets, "Edit linked" on or not: the caller turns it
+    /// off, as LLSelectMgr leaves the component mode. Only those that go
+    /// together (`selected_together`). False, and nothing changes, when
+    /// none can be taken or while Replace holds the selection: it is still
+    /// the object being replaced, and what was asked for `idxs` must not be
+    /// done to it.
+    pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) -> bool {
         if self.replacement_active() {
-            return;
+            return false;
         }
-        self.deselect_all(world);
-        self.selection_linked = s.edit_linked;
-        let kind = idxs.first().map(|&i| select_type(world, i));
         let mut seen = std::collections::HashSet::new();
-        let units: Vec<ObjKey> = idxs
-            .iter()
-            .filter(|&&i| Some(select_type(world, i)) == kind && passes_select_filters(world, s, i))
-            .filter_map(|&i| Self::unit_of(world, i, s.edit_linked))
+        let units: Vec<ObjKey> = selected_together(world, s, idxs)
+            .into_iter()
+            .filter_map(|i| Self::unit_of(world, i, false))
             .filter(|u| seen.insert(*u))
             .collect();
+        if units.is_empty() {
+            return false;
+        }
+        self.deselect_all(world);
+        self.selection_linked = false;
         for id in units
             .iter()
             .filter_map(|key| world.objects.index_of(key))
@@ -2189,6 +2234,7 @@ impl BuildTool {
             self.send(BuildCmd::Select { handle, local_ids: ids });
         }
         self.selection = units;
+        true
     }
 
     /// Right click on an object: select it like a click while the menu is
@@ -2256,6 +2302,26 @@ impl BuildTool {
     /// (`World::rlva_allows_command`).
     pub fn select_for_action(&mut self, world: &mut World, s: &BuildSettings, idx: usize) -> bool {
         self.select_for_menu_near(world, s, idx, false, true)
+    }
+
+    /// The objects [`Self::select_for_action`] would act on for this one:
+    /// the whole selection when it is part of it, else it alone (always with
+    /// "Edit linked", which drops the other parts: `click_select_unit`).
+    pub fn action_objects(&self, world: &World, s: &BuildSettings, id: Uuid) -> Vec<Uuid> {
+        let in_selection = !self.selection_linked
+            && !s.edit_linked
+            && world
+                .objects
+                .index_of_uuid(&id)
+                .and_then(|idx| world.objects.get(root_of(world, idx)))
+                .is_some_and(|o| self.is_selected(&o.key));
+        if !in_selection {
+            return vec![id];
+        }
+        self.roots(world)
+            .into_iter()
+            .filter_map(|r| world.objects.get(r).map(|o| o.full_id))
+            .collect()
     }
 
     /// The right-click menu closed: drop its selection unless the build

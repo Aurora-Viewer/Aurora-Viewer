@@ -86,7 +86,7 @@ enum Confirm {
     /// mReturnableObjects: the dialog drops the selection).
     Return {
         handle: aurora_net::RegionHandle,
-        local_ids: Vec<u32>,
+        objects: Vec<Uuid>,
     },
     Take(crate::build::PendingTake),
     Drop(ObjKey),
@@ -432,21 +432,21 @@ impl App {
 
     /// "Return" of the Area Search menu: every selected row together.
     pub(super) fn ask_return_objects(&mut self, ids: &[Uuid]) {
-        let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
-        self.ask_return_selection();
+        if self.select_objects(ids) {
+            self.ask_return_selection();
+        }
     }
 
     fn ask_return_selection(&mut self) {
         self.flush_build();
         // get_derezzable_objects(DRD_RETURN_TO_OWNER): roots that are not
         // attachments, all in one region (AcquireErrorObjectSpan)
-        let roots: Vec<(aurora_net::RegionHandle, u32)> = self
+        let roots: Vec<(aurora_net::RegionHandle, Uuid)> = self
             .build
             .roots(&self.world)
             .into_iter()
             .filter(|&r| crate::ui::context::wearer(&self.world, r).is_none())
-            .filter_map(|r| self.world.objects.get(r).map(|o| (o.key.region, o.key.local_id)))
+            .filter_map(|r| self.world.objects.get(r).map(|o| (o.key.region, o.full_id)))
             .collect();
         self.release_action_selection();
         let Some(&(handle, _)) = roots.first() else { return };
@@ -459,8 +459,8 @@ impl App {
             );
             return;
         }
-        let local_ids = roots.into_iter().map(|(_, l)| l).collect();
-        let ask = Confirm::Return { handle, local_ids };
+        let objects = roots.into_iter().map(|(_, id)| id).collect();
+        let ask = Confirm::Return { handle, objects };
         if self.settings.confirm_return_to_owner {
             self.object_menu.confirm = Some((ask, false));
         } else {
@@ -539,7 +539,11 @@ impl App {
 
     fn object_menu_confirmed(&mut self, c: Confirm) {
         match c {
-            Confirm::Return { handle, local_ids } => {
+            Confirm::Return { handle, objects } => {
+                let local_ids = crate::build::still_returnable(&self.world, handle, &objects);
+                if local_ids.is_empty() {
+                    return;
+                }
                 // derez_objects(DRD_RETURN_TO_OWNER, null): one transaction,
                 // the agent's active group
                 self.build.send(BuildCmd::DeRez {

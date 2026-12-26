@@ -512,8 +512,7 @@ impl App {
                 }
             }
             Action::Edit(ids) => {
-                self.area_search_select(&ids);
-                if !self.build.selection.is_empty() {
+                if self.select_objects(&ids) && !self.build.selection.is_empty() {
                     self.build.open_build(crate::build::Tool::Edit);
                     self.build.edit_mode = crate::build::EditMode::Move;
                 }
@@ -521,21 +520,23 @@ impl App {
             }
             Action::Return(ids) => self.ask_return_objects(&ids),
             Action::Delete(ids) => {
-                // LLSelectMgr::selectDelete's question, on all their linksets
-                let flags: Vec<u32> = ids
-                    .iter()
-                    .filter_map(|id| self.world.objects.index_of_uuid(id))
-                    .flat_map(|idx| crate::build::family(&self.world, context_menu::linkset_root(&self.world, idx)))
-                    .filter_map(|i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&flags) {
-                    Some(text) => self.delete_confirm = Some((ids, text)),
+                // (checked again once confirmed)
+                let Some(ids) = self.selectable(&ids) else { return };
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Rows(ids), warning)),
                     None => self.delete_objects(&ids),
                 }
             }
             Action::Blacklist(ids) => {
+                // the rows chosen, never the rest of a selection of the build
+                // tools one of them is in; a linked part's row is that part
+                // alone (FSPanelAreaSearchList kills the row's own object)
                 for id in ids {
-                    self.derender(id, true);
+                    // (gone with a row of the same linkset before it)
+                    if let Some(idx) = self.world.objects.index_of_uuid(&id) {
+                        let part = context_menu::linkset_root(&self.world, idx) != idx;
+                        self.derender_one(id, true, part);
+                    }
                 }
             }
             Action::Buy(id) => self.on_ctx_action(CtxAction::Buy(id)),
@@ -560,14 +561,84 @@ impl App {
         }
     }
 
-    fn area_search_select(&mut self, ids: &[Uuid]) {
+    /// Selects these objects for an action on them; false, with a notice,
+    /// when none can be (`selectable`).
+    pub(super) fn select_objects(&mut self, ids: &[Uuid]) -> bool {
+        let Some(ids) = self.selectable(ids) else { return false };
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        let selected = self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        if selected {
+            // (none left of them: the tools stay as they were)
+            self.settings.build.edit_linked &= self.build.selection.is_empty();
+        }
+        selected
     }
 
-    /// Delete to the trash, confirmed: the objects of several rows together.
+    /// Those of these objects the build tools take now; None, with a notice,
+    /// while their Replace holds the selection (the action would go to the
+    /// object being replaced instead), or when "Select only my objects" and
+    /// the options beside it, or RLVa, leave every one out (LLSelectMgr::
+    /// canSelectObject, where the action then does nothing without a word).
+    /// None too once they are all gone: what is selected then stays.
+    fn selectable(&mut self, ids: &[Uuid]) -> Option<Vec<Uuid>> {
+        if self.replace_holds() {
+            return None;
+        }
+        let present: Vec<(Uuid, usize)> = ids
+            .iter()
+            .filter_map(|id| Some((*id, self.world.objects.index_of_uuid(id)?)))
+            .collect();
+        if present.is_empty() {
+            return None;
+        }
+        let idxs: Vec<usize> = present.iter().map(|(_, idx)| *idx).collect();
+        let together: HashSet<usize> = crate::build::selected_together(&self.world, &self.settings.build, &idxs)
+            .into_iter()
+            .collect();
+        let taken: Vec<Uuid> = present
+            .iter()
+            .filter(|(_, idx)| together.contains(idx))
+            .map(|(id, _)| *id)
+            .collect();
+        if taken.is_empty() {
+            // (what may not be selected at all is RLVa's: @edit, @fartouch…)
+            let text = if idxs.iter().any(|&idx| crate::build::selectable(&self.world, idx)) {
+                aurora_i18n::tr!("area-search-select-only-left-out")
+            } else {
+                aurora_i18n::tr!("rlva-blocked")
+            };
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("toolbar-command-area-search"),
+                text,
+                crate::world::notifications::Data::None,
+            );
+            return None;
+        }
+        Some(taken)
+    }
+
+    /// Whether the build tools' Replace holds the selection, with a notice
+    /// that says so.
+    fn replace_holds(&mut self) -> bool {
+        let holds = self.build.replacement_active();
+        if holds {
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("replace-button"),
+                aurora_i18n::tr!("replace-holds-selection"),
+                crate::world::notifications::Data::None,
+            );
+        }
+        holds
+    }
+
+    /// Delete to the trash, confirmed: the objects of the rows chosen, one
+    /// or several, and no other object selected before.
     pub(super) fn delete_objects(&mut self, ids: &[Uuid]) {
-        self.area_search_select(ids);
+        if !self.select_objects(ids) {
+            return;
+        }
         self.build.delete(&mut self.world);
         self.flush_build();
     }
