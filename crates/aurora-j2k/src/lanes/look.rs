@@ -79,7 +79,13 @@ impl<K: Kind> Look<K> {
             }
             i
         }
-        self.bytes[const { place(V) }]
+        let place = const { place(V) };
+        if <K::Lanes>::MADE {
+            // SAFETY: the processor has the registers of those here.
+            unsafe { <K::Lanes>::all_8(V) }
+        } else {
+            self.bytes[place]
+        }
     }
     /// Of that half, one of `tables::HALVES`.
     #[inline(always)]

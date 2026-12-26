@@ -95,6 +95,9 @@ pub trait Kind: Sized + 'static {
 pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output = Self> + BitXor<Output = Self> {
     /// 16 or 32.
     const BYTES: usize;
+    /// Whether [`Register::all_8`] of a number that is known makes a register out of nothing, in an operation: nobody then reads one that
+    /// is ready (`Look::byte`).
+    const MADE: bool = false;
 
     // Registers out of something else.
 

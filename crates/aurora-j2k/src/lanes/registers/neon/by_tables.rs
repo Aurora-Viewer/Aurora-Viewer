@@ -35,8 +35,6 @@ pub struct Tables<R> {
     up: [R; 2],
     /// To be looked up in, not with: the lanes of the first halves of the registers of strings, then those of the second ones ([`counts`]).
     halves: R,
-    /// The bits of a byte of neighbours that come from the low byte of a window.
-    of_low: R,
     /// The context of a sample is in one table for the three kinds of band, at the sum of two numbers: those of the two halves of the byte
     /// of its neighbours, with the band above them, from 16 on.
     count: [[R; 3]; 2],
@@ -81,7 +79,6 @@ const TABLES: Tables<Table> = {
     let mut out = Tables {
         up: [[0; 16]; 2],
         halves: [0; 16],
-        of_low: [(2 * AROUND) as u8; 16],
         count: [[[0; 16]; 3]; 2],
         context: [[0; 16]; 4],
         crossed: [0; 16],
@@ -90,8 +87,6 @@ const TABLES: Tables<Table> = {
         likely: STATES.likely,
         unlikely: [[0; 16]; 3],
     };
-    // (those bits come twice as high, and the high byte of the window has the others)
-    assert!(out.of_low[0] ^ (AROUND >> 8) as u8 == 0xFF);
     let mut above = 0;
     while above < 32 {
         // a column is four bits in the word of a tile, and six in its string
@@ -235,7 +230,6 @@ impl Way<Neon> for ByTables {
         Tables {
             up: TABLES.up.map(all),
             halves: all(TABLES.halves),
-            of_low: all(TABLES.of_low),
             count: TABLES.count.map(|tables| tables.map(all)),
             context: TABLES.context.map(all),
             crossed: all(TABLES.crossed),
@@ -301,9 +295,13 @@ impl Way<Neon> for ByTables {
     }
 
     #[inline(always)]
-    fn neighbours<const CLEANUP: bool, const WORD: u32, const HALF: u16>(windows: &Windows, look: &Look<Neon>) -> N16 {
-        const { assert!(WORD & !AROUND == 0) }
-        chosen(look.way.of_low, windows.low.add_8(windows.low), windows.high)
+    fn neighbours<const CLEANUP: bool, const WORD: u32, const HALF: u16>(windows: &Windows, _look: &Look<Neon>) -> N16 {
+        // The bits that come from the low byte of a window, twice as high; its high byte has the others
+        const OF_LOW: u8 = (2 * AROUND) as u8;
+        const { assert!(WORD & !AROUND == 0 && OF_LOW ^ (AROUND >> 8) as u8 == 0xFF) }
+        // SAFETY: the same.
+        let of_low = unsafe { N16::all_8(OF_LOW) };
+        chosen(of_low, windows.low.add_8(windows.low), windows.high)
     }
     #[inline(always)]
     fn occupied(windows: &Windows, look: &Look<Neon>) -> N16 {

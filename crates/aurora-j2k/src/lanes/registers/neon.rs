@@ -28,7 +28,7 @@ impl Kind for Neon {
     unsafe fn nth(word: u64, ones: u64, n: u32) -> u64 {
         const TOPS: u64 = EACH_BYTE << 7;
         // (64 of them at most in a byte, and 64 at most before)
-        let past = (ones | TOPS) - (u64::from(n) + 1) * EACH_BYTE & TOPS;
+        let past = ((ones | TOPS) - (u64::from(n) + 1) * EACH_BYTE) & TOPS;
         if past == 0 {
             return 0;
         }
@@ -121,6 +121,7 @@ macro_rules! of_number {
 // SAFETY: 16 bytes.
 unsafe impl Register for N16 {
     const BYTES: usize = 16;
+    const MADE: bool = true;
 
     #[inline(always)]
     unsafe fn read(from: *const u8) -> Self {
