@@ -14688,6 +14688,7 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        self.film_reads.let_go();
         stats.unshown = self.present_gate.holds();
         FrameResult {
             index,
@@ -23457,7 +23458,7 @@ impl Backend {
                 source.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout);
+            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout, true);
         }
         // the Director's keyframe thumbnail: the same view, read back later
         if let Some(tag) = thumbnail
@@ -23724,7 +23725,7 @@ impl Backend {
                     texture.format(),
                     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
                 );
-                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
             }
         } else if snapshot.is_some() && self.film_reads.carried() {
             // an offline render's frame, drawn at its size: read back
@@ -23734,7 +23735,7 @@ impl Backend {
                 texture.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
         } else if snapshot.is_some() {
             capture = self.encode_capture(&mut encoder, surface_tex.texture(), true);
         }

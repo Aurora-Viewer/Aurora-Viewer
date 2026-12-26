@@ -117,8 +117,6 @@ pub(super) struct DirectorState {
     finishing: Option<Finishing>,
     /// Record was pressed: start, or stop, with the next frame.
     record_request: bool,
-    /// A frame of the film was asked of the renderer, not back yet.
-    pub(super) record_pending: bool,
     /// The last film: its file, or why it could not be written.
     pub(super) film: Option<Result<PathBuf, String>>,
     /// The offline render, the film frames read back, the sound, the
@@ -554,15 +552,20 @@ impl App {
         let Some((recording, _)) = &self.director.recording else {
             return;
         };
-        let free = !renderer.capture_scene
+        // (a photo's request out holds the film's back: asked now, it would
+        // be drawn later than its time, and a second one take its place)
+        let free = renderer.snapshot_request.is_none()
+            && renderer.film_request.is_none()
+            && !renderer.capture_scene
             && !renderer.capture_request
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none();
-        // (one frame of the film on its way at a time: read back later,
-        // the frame loop does not wait for it)
-        if free && !self.director.record_pending && recording.wants_frame(Instant::now()) {
+        // (a few frames of the film on their way at a time: read back later,
+        // the frame loop does not wait for them)
+        let (asked, now) = (&self.director.films.live_asked, Instant::now());
+        if free && asked.room() && recording.wants_frame_after(now, asked.last()) {
             let huds = !self.director_hides_huds();
-            self.director_film_ask(renderer, huds);
+            self.director_film_ask(renderer, huds, now);
         }
     }
 

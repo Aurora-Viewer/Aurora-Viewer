@@ -477,13 +477,24 @@ impl Pace {
     /// How many frames the film is short of, `elapsed` seconds in: 0 when
     /// none is due yet, more than 1 when the viewer fell behind.
     pub fn due(&self, elapsed: f64) -> u32 {
-        let wanted = (elapsed.max(0.0) * f64::from(self.fps)).floor() as u64 + 1;
+        let wanted = self.frame_at(elapsed);
         let owed = wanted.saturating_sub(self.written);
         if self.capped {
             owed.min(u64::from(MAX_REPEAT_SECONDS * self.fps)) as u32
         } else {
             owed.min(u64::from(u32::MAX)) as u32
         }
+    }
+
+    /// The film's frame `elapsed` seconds in, counted from 1.
+    fn frame_at(&self, elapsed: f64) -> u64 {
+        (elapsed.max(0.0) * f64::from(self.fps)).floor() as u64 + 1
+    }
+
+    /// The film is a frame further `elapsed` seconds in than it was `asked`
+    /// seconds in.
+    fn further(&self, elapsed: f64, asked: f64) -> bool {
+        self.frame_at(elapsed) > self.frame_at(asked)
     }
 
     pub fn wrote(&mut self, frames: u32) {
@@ -629,6 +640,12 @@ impl Recording {
     /// A frame of the film is due: the view is to be captured now.
     pub fn wants_frame(&self, now: Instant) -> bool {
         self.pace.due(self.elapsed(now)) > 0
+    }
+
+    /// The same with views on their way, the last asked at `asked`: the frame
+    /// that one will be is not asked again.
+    pub fn wants_frame_after(&self, now: Instant, asked: Option<Instant>) -> bool {
+        self.wants_frame(now) && asked.is_none_or(|asked| self.pace.further(self.elapsed(now), self.elapsed(asked)))
     }
 
     /// The writer ended on its own: the encoder failed, or the disk.
@@ -882,6 +899,48 @@ mod tests {
         // a long stall is not a frozen film without end
         assert_eq!(pace.due(1000.0), MAX_REPEAT_SECONDS * 30);
         assert_eq!(Pace::new(0).due(-5.0), 1);
+    }
+
+    /// The different pictures and the frames of ten seconds of a film at `fps`
+    /// a second, in a window at `window` a second whose pictures come back
+    /// with the third frame after they were asked, `at_once` on their way at
+    /// a time.
+    fn ten_seconds(fps: u32, window: u32, at_once: usize) -> (u32, u64) {
+        let mut pace = Pace::new(fps);
+        let mut asked = std::collections::VecDeque::new();
+        let mut pictures = 0;
+        for frame in 0..window * 10 {
+            // (the frame's middle: no rounding at a film frame's edge)
+            let now = (f64::from(frame) + 0.5) / f64::from(window);
+            let next = asked.back().is_none_or(|(_, at)| pace.further(now, *at));
+            if asked.len() < at_once && pace.due(now) > 0 && next {
+                asked.push_back((frame, now));
+            }
+            // after the frame is sent: what came back with it
+            if let Some((_, at)) = asked.pop_front_if(|(first, _)| *first + 2 <= frame) {
+                let repeat = pace.due(at);
+                assert!(repeat > 0, "asked for nothing");
+                pace.wrote(repeat);
+                pictures += 1;
+            }
+        }
+        (pictures, pace.written())
+    }
+
+    #[test]
+    fn a_live_film_repeats_no_picture_with_two_on_their_way() {
+        let at_once = aurora_render::LIVE_FILM_FRAMES;
+        for fps in [24, 25, 30] {
+            let (pictures, frames) = ten_seconds(fps, 60, at_once);
+            assert!(frames >= u64::from(fps) * 10 - 3, "{fps}: {frames}");
+            assert_eq!(u64::from(pictures), frames, "{fps} a second: a picture was repeated");
+        }
+        // a single one: twenty pictures a second, whatever the film's rate
+        assert_eq!(ten_seconds(24, 60, 1).0, 200);
+        // a faster window needs no more, and asks for no more than the film has
+        let (pictures, frames) = ten_seconds(24, 300, at_once);
+        assert_eq!(u64::from(pictures), frames);
+        assert!(frames <= 240);
     }
 
     #[test]
