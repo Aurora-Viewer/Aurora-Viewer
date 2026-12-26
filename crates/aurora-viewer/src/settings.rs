@@ -1366,6 +1366,11 @@ pub struct Settings {
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
+    /// With it, a compact line holding a keyword still alerts: sound and
+    /// "Keyword alert" (#6291; off, so #741's quiet stays the default). Not in
+    /// the reference viewers: Firestorm, which has no compact option, alerts
+    /// on every line.
+    pub compact_keyword_alerts: bool,
     /// What the nearby chat shows of a blocked resident's lines
     /// (FSShowMutedChatHistory, off: hidden; Preferences › Chat).
     pub blocked_chat: BlockedChat,
@@ -3271,6 +3276,7 @@ impl Default for Settings {
             group_emotes: false,
             chat_show_usernames: false,
             compact_im_system_lines: false,
+            compact_keyword_alerts: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
             chat_keep_focus: true,
@@ -3810,6 +3816,13 @@ pub fn cache_dir() -> PathBuf {
 pub const ASSET_STORE: &str = "store";
 
 pub fn asset_cache_dir() -> PathBuf {
+    // a demo run may have a store of its own, empty or left by an earlier
+    // run (docs/TESTING.md)
+    if std::env::var_os("AURORA_DEMO").is_some()
+        && let Some(store) = std::env::var_os("AURORA_DEMO_STORE").filter(|dir| !dir.is_empty())
+    {
+        return PathBuf::from(store);
+    }
     cache_dir().join(ASSET_STORE)
 }
 

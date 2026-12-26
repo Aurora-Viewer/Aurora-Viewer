@@ -193,30 +193,23 @@ struct Playing {
     room: egui::Rect,
 }
 
-/// What the player needs of the app: the media plugins, the browser's
-/// settings and the media volume.
+/// What the player needs of the app: the media plugins and the browser's
+/// settings.
 pub struct WebEnv {
     pub paths: Option<aurora_media::PluginPaths>,
     pub browser: aurora_media::BrowserSettings,
-    /// Master × media channel volume (0 when muted), as for the media on
-    /// faces.
-    pub volume: f32,
+    /// The media volume is 0: a music card says why it is silent.
+    pub muted: bool,
 }
 
 impl WebEnv {
-    /// Draw the player. The plugin's browser starts muted
-    /// (MediaPluginCEF::mCurVolume), so it gets the volume every frame: the
-    /// plugin sends it only when it changes.
+    /// Draw the player.
     fn show(&self, web: &mut WebView, ui: &mut egui::Ui, p: &Palette, size: Vec2) {
         self.show_sized(web, ui, p, size, 0.0);
     }
 
     fn show_sized(&self, web: &mut WebView, ui: &mut egui::Ui, p: &Palette, size: Vec2, minimum_width: f32) -> egui::Response {
-        let response = web.show_sized(ui, p, self.paths.as_ref(), &self.browser, None, size, minimum_width);
-        if let Some(plugin) = web.plugin_mut() {
-            plugin.set_volume(self.volume);
-        }
-        response
+        web.show_sized(ui, p, self.paths.as_ref(), &self.browser, None, size, minimum_width)
     }
 }
 
@@ -365,16 +358,9 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl Previews {
-    /// A native minimize event can arrive while no player UI is being drawn.
-    pub fn set_volume(&mut self, volume: f32) {
-        if let Some(web) = &mut self.web {
-            web.volume = volume;
-        }
-        if let Some(player) = &mut self.playing
-            && let Some(plugin) = player.web.plugin_mut()
-        {
-            plugin.set_volume_immediate(volume);
-        }
+    /// The page of the video playing, for its volume (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        self.playing.iter_mut().map(|player| &mut player.web)
     }
 
     pub fn enlarged(&self) -> bool {
@@ -1482,7 +1468,7 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         _ => (label.as_str(), "", None),
     };
     let failed = matches!(cached, Some(Entry::Failed(_)));
-    let note = if here && pv.web.as_ref().is_some_and(|web| web.volume <= 0.0) {
+    let note = if here && pv.web.as_ref().is_some_and(|web| web.muted) {
         aurora_i18n::tr!("ui-chat-preview-music-muted")
     } else {
         note

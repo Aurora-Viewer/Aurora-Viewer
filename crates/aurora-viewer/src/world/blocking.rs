@@ -46,7 +46,8 @@ impl World {
             self.groups.out.push(cmd);
             self.request_groups_once();
         }
-        if self.mutes.check_timeout(self.cache_dir.as_deref()) {
+        if let Some(told) = self.mutes.check_timeout(self.cache_dir.as_deref()) {
+            self.groups.out.extend(told);
             self.restore_deferred_group_chats();
         }
         self.request_offline_messages_once();
@@ -73,7 +74,8 @@ impl World {
 
     /// MuteListUpdate / UseCachedMuteList / "emptymutelist" answered.
     pub(super) fn on_mute_list(&mut self, src: aurora_net::MuteListSource) {
-        self.mutes.on_server(src, self.cache_dir.as_deref());
+        let told = self.mutes.on_server(src, self.cache_dir.as_deref());
+        self.groups.out.extend(told);
         self.restore_deferred_group_chats();
     }
 
@@ -99,10 +101,13 @@ impl World {
     /// object. Aurora difference: the Legacy Viewer goes up one level, so a
     /// block taken on a child prim lands on the root there too, but one
     /// taken on the root prim of someone's attachment lands on its wearer.
-    /// Here it stays on the attachment, like on ours.
+    /// Here it stays on the attachment, like on ours. A resident is their
+    /// own root, seated or not: the seat's block is not theirs
+    /// (get_object_to_mute_from_id goes to the parent of what is no avatar).
     pub fn object_block_root(&self, id: &Uuid) -> Uuid {
         self.objects
             .index_of_uuid(id)
+            .filter(|&i| self.objects.get(i).is_some_and(|o| !o.is_avatar()))
             .map(|i| self.objects.linkset_root(i))
             .and_then(|i| self.objects.get(i))
             .map_or(*id, |o| o.full_id)
@@ -116,6 +121,15 @@ impl World {
         }
         let root = self.object_block_root(id);
         root != *id && self.mutes.is_muted(&root, "", flags)
+    }
+
+    /// Whether the object is the resident's own, as the simulator says in its
+    /// updates. False for one that is not in the scene.
+    pub fn owns_object(&self, id: &Uuid) -> bool {
+        self.objects
+            .index_of_uuid(id)
+            .and_then(|idx| self.objects.get(idx))
+            .is_some_and(|o| o.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER != 0)
     }
 
     /// The block entry that covers an object: its own id (a block taken
@@ -200,15 +214,17 @@ impl World {
     }
 
     /// Script dialogs, permission requests and URLs from a blocked object
-    /// or owner (LLScriptFloater, process_script_question, process_load_url).
+    /// or owner, the owner as the scene knows it (LLScriptFloater,
+    /// process_script_question, process_load_url).
     pub(super) fn object_blocked(&self, object: &Uuid, name: &str) -> bool {
         let owner = self.owner_of(object);
         self.mutes.is_muted(object, name, 0) || self.root_muted(object, 0) || (!owner.is_nil() && self.mutes.is_muted_id(&owner))
     }
 
-    /// A script menu (process_script_dialog): also dropped when the owner
-    /// the simulator names (OwnerData) is blocked, the object out of view
-    /// or not cached yet. A nil owner (older simulators) leaves the scene's.
+    /// A script menu (process_script_dialog) or link offer
+    /// (process_load_url): the owner is also the one the simulator names
+    /// (OwnerData, OwnerID). A nil owner (older simulators) leaves the
+    /// scene's.
     pub(super) fn script_dialog_blocked(&self, object: &Uuid, name: &str, owner: &Uuid) -> bool {
         self.object_blocked(object, name) || (!owner.is_nil() && self.mutes.is_muted_id(owner))
     }
@@ -312,6 +328,23 @@ impl World {
         Ok(())
     }
 
+    /// The name a resident is put on the block list under, once the name
+    /// cache has it: their user name, never a display name nor an RLVa
+    /// stand-in.
+    pub fn resident_block_name(&self, id: &Uuid) -> Option<String> {
+        self.social
+            .avatar_names
+            .raw(id)
+            .and_then(|n| {
+                if n.legacy_first.trim().is_empty() {
+                    (!n.username.trim().is_empty()).then(|| n.username.clone())
+                } else {
+                    Some(n.user_name())
+                }
+            })
+            .or_else(|| self.social.names.get(id).cloned())
+    }
+
     /// Canonical name and mute type for a remote object's owner. Like
     /// LLAvatarActions::toggleBlock / LLMuteList::add (llavataractions.cpp,
     /// llmutelist.cpp), resident blocks enforce self/Linden protections.
@@ -332,18 +365,7 @@ impl World {
                 .or_else(|| self.land.group_names.get(&owner).cloned())?;
             (name, MuteType::Group)
         } else {
-            let name = self
-                .social
-                .avatar_names
-                .raw(&owner)
-                .and_then(|n| {
-                    if n.legacy_first.trim().is_empty() {
-                        (!n.username.trim().is_empty()).then(|| n.username.clone())
-                    } else {
-                        Some(n.user_name())
-                    }
-                })
-                .or_else(|| self.social.names.get(&owner).cloned())?;
+            let name = self.resident_block_name(&owner)?;
             if super::mutes::is_linden(&name) {
                 return None;
             }
@@ -392,8 +414,16 @@ impl World {
 
     /// Object sounds of a blocked owner / object (process_sound_trigger,
     /// process_attached_sound).
+    ///
+    /// Aurora difference: a gesture's emitter is the resident, whose entry
+    /// is then read for its sounds part alone. The three reference viewers
+    /// test the emitter with a plain isMuted (indra/newview/
+    /// llviewermessage.cpp), so an entry that keeps any part (text, voice)
+    /// silences the gestures too, and "Block gesture sounds" unticked in
+    /// the avatar menu (`partial_blocks`) would let nothing through.
     pub fn sound_blocked(&self, object: &Uuid, owner: &Uuid) -> bool {
-        self.mutes.is_muted_id(object)
+        let gesture = object == owner && !owner.is_nil();
+        (!gesture && self.mutes.is_muted_id(object))
             || self.root_muted(object, 0)
             || (!owner.is_nil() && self.mutes.sounds_muted(owner))
             || self.anti_spam.is_blocked(super::anti_spam::Queue::Sound, *object)
@@ -411,7 +441,15 @@ impl World {
         } else {
             let mut idx = self.objects.index_of_uuid(&object);
             if idx.is_none() {
-                return self.derender.sound_blocked(asset, owner, 0);
+                // The emitter is not in the store (outside what the
+                // simulator sends, or not arrived yet), and may never be:
+                // is_sound_blacklisted finds no object there and tests no
+                // category. It is not a gesture, so it is worn or rezzed:
+                // blocked when the owner's two kinds are, whichever it is
+                // (what is left of a full block once its gesture sounds
+                // are let through). With one kind alone it cannot be told
+                // apart, and a guess would silence the other kind for good.
+                return self.derender.sound_blocked(asset, owner, 0) || self.derender.owner_sound_flags(owner) & 3 == 3;
             }
             let mut worn = false;
             let mut unresolved = false;
@@ -717,6 +755,42 @@ mod tests {
         assert!(w.sound_blacklisted(asset, child, other), "rezzed while the ancestry is unresolved");
     }
 
+    /// An emitter the store does not hold is worn or rezzed: its sound is
+    /// blocked when both kinds of its owner are, not on one kind alone, and
+    /// never as a gesture.
+    #[test]
+    fn a_sound_from_an_unknown_emitter_is_blocked_when_worn_and_rezzed_are() {
+        use crate::world::derender::{Entry, Kind};
+        let (mut w, _child, _root) = worn_world();
+        let (asset, unknown) = (Uuid::from_u128(71), Uuid::from_u128(555));
+        let owner_with = |w: &mut World, n: u128, kinds: &[u8]| {
+            let owner = Uuid::from_u128(n);
+            for &kind in kinds {
+                w.derender.add_sound(
+                    owner,
+                    Entry {
+                        name: String::new(),
+                        region: String::new(),
+                        kind: Kind::Sound(kind),
+                        date: 0,
+                        permanent: false,
+                    },
+                );
+            }
+            owner
+        };
+        let both = owner_with(&mut w, 81, &[1, 2]);
+        let worn_only = owner_with(&mut w, 82, &[1]);
+        let rezzed_and_gesture = owner_with(&mut w, 83, &[2, 4]);
+        assert!(w.objects.index_of_uuid(&unknown).is_none());
+        assert!(w.sound_blacklisted(asset, unknown, both));
+        assert!(!w.sound_blacklisted(asset, unknown, worn_only));
+        assert!(!w.sound_blacklisted(asset, unknown, rezzed_and_gesture));
+        // the owner's own id as the emitter is a gesture: its kind alone
+        assert!(!w.sound_blacklisted(asset, both, both));
+        assert!(w.sound_blacklisted(asset, rezzed_and_gesture, rezzed_and_gesture));
+    }
+
     #[test]
     fn a_block_taken_from_a_child_prim_holds_its_whole_linkset() {
         let (mut w, child, root) = worn_world();
@@ -863,6 +937,36 @@ mod tests {
         let entry = w.mutes.get(&far).expect("entry");
         assert!(!entry.name.is_empty(), "a name for the list");
         assert!(w.chat_blocked(&said_by(far, Uuid::nil())));
+    }
+
+    /// get_object_to_mute_from_id leaves an avatar alone: whoever sits on a
+    /// blocked object still speaks and plays gestures, and the object's own
+    /// prims do not.
+    #[test]
+    fn a_blocked_seat_does_not_silence_who_sits_on_it() {
+        let (mut w, _, _) = worn_world();
+        let (seat, seat_key) = w
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.parent_id == 0)
+            .map(|(_, o)| (o.full_id, o.key))
+            .expect("a rezzed object");
+        let (sitter, jane) = w
+            .objects
+            .iter()
+            .find(|(_, o)| o.is_avatar() && o.full_id != w.agent_id && o.key.region == seat_key.region)
+            .map(|(i, o)| (i, o.full_id))
+            .expect("another resident");
+        w.objects.get_mut_untracked(sitter).unwrap().parent_id = seat_key.local_id;
+        assert_eq!(w.objects.linkset_root(sitter), w.objects.index_of_uuid(&seat).unwrap(), "seated");
+        w.block(seat, "Seat", MuteType::Object).expect("blocked");
+        assert_eq!(w.object_block_root(&jane), jane);
+        assert!(!w.sound_blocked(&jane, &jane), "their gestures");
+        assert!(!w.chat_blocked(&said_by(jane, jane)), "their chat");
+        assert!(w.sound_blocked(&seat, &Uuid::nil()) && w.chat_blocked(&said_by(seat, Uuid::nil())));
+        // their own block still counts
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        assert!(w.sound_blocked(&jane, &jane) && w.chat_blocked(&said_by(jane, jane)));
     }
 
     #[test]

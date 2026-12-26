@@ -1290,6 +1290,12 @@ impl<'a> Floater<'a> {
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
         let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        // A window of a group closed before it took its own reset opens as
+        // a new one, after the others and at the rect its group remembers:
+        // the reset was the closed window's
+        if self.cascade.is_some() && *open && !cascade::known(ctx, window_id) {
+            super::layout::drop_stale_reset(ctx, window_id);
+        }
         let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
         if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,
@@ -1298,7 +1304,12 @@ impl<'a> Floater<'a> {
                 *open = false;
             }
             if self.cascade.is_some() {
-                cascade::hidden(ctx, egui::Id::unique(self.id));
+                if *open {
+                    floater_held(ctx, self.id);
+                } else {
+                    cascade::closed(ctx, window_id);
+                    super::layout::drop_reset(ctx, window_id);
+                }
             }
             // still open: no close sound, nor an open one when it comes back
             if !self.silent {
@@ -1309,7 +1320,8 @@ impl<'a> Floater<'a> {
         if !*open {
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
-                cascade::hidden(ctx, egui::Id::unique(self.id));
+                cascade::closed(ctx, window_id);
+                super::layout::drop_reset(ctx, window_id);
             }
             return;
         }
@@ -1323,8 +1335,19 @@ impl<'a> Floater<'a> {
             ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
         }
         let min_id = egui::Id::unique((self.id, "minimized"));
+        // `place_floater` asked a position and a size: they beat the rect a
+        // cascade group remembers, as its position already does
+        // (`cascade::placed`), or a demo shows the size another run left. A
+        // window held off screen meanwhile may take a reset with them: they
+        // stand whole there too, not the position alone
+        let placed = self.cascade.is_some()
+            && ctx.data(|d| {
+                d.get_temp::<bool>(window_id.with("restore_size")).unwrap_or(false)
+                    && d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS)).is_some()
+            });
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
+        let own_reset = super::layout::own_reset_pending(ctx, window_id);
         let reset = super::layout::take_reset(ctx, window_id);
         let return_pos = ctx.data_mut(|d| {
             let id = window_id.with(TEAROFF_RETURN_POS);
@@ -1335,12 +1358,13 @@ impl<'a> Floater<'a> {
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
-                d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                if !placed {
+                    d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                }
             });
-            if let Some(group) = self.cascade {
-                // it opens again as the first of its group, at its default
-                // place and size, not the rect its group remembers
-                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
+            if self.cascade.is_some() {
+                // it opens again, placed as `cascade::Reset` says
+                cascade::forget(ctx, window_id);
             }
         }
         // persisted with the UI layout (ui_layout.ron)
@@ -1467,7 +1491,11 @@ impl<'a> Floater<'a> {
                     egui::Rect::from_min_size(self.default_pos, expanded),
                     work,
                     self.min_size,
-                    reset,
+                    match (reset, own_reset) {
+                        (false, _) => cascade::Reset::No,
+                        (true, true) => cascade::Reset::Own,
+                        (true, false) => cascade::Reset::All,
+                    },
                 )
             })
             .filter(|_| return_pos.is_none());
@@ -1539,6 +1567,18 @@ impl<'a> Floater<'a> {
                 w = w.max_width(self.default_size.x);
             }
         }
+        // a stacked window made smaller to keep its step
+        // (`cascade::Group::keeps_step`) stops at its least size. A fixed
+        // window takes only the position of its group's saved rect, never
+        // its size: LLFloater::applyRectControl reshapes from the saved rect
+        // only `if (mResizable)` (indra/llui/llfloater.cpp). Else one wide
+        // animation preview (a long name) made every later one as wide,
+        // across restarts too (#6179).
+        let group_size = opening
+            .as_ref()
+            .and_then(|o| o.size)
+            .filter(|_| !self.auto_height && self.resizable && !placed)
+            .map(|size| size.max(self.min_size));
         // LLFloater::setMinimized keeps the expanded geometry. egui's Resize
         // otherwise retains the old height when the body disappears, and then
         // forgets it when clamped to the header. Restore that size once.
@@ -1550,20 +1590,8 @@ impl<'a> Floater<'a> {
                 minimized_width(expanded.x),
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
-        } else if let Some(size) = opening
-            .as_ref()
-            .and_then(|o| o.size)
-            .filter(|_| !self.auto_height && self.resizable)
-        {
-            // a stacked window made smaller to keep its step
-            // (`cascade::Group::keeps_step`) stops at its least size. A
-            // fixed window takes only the position of its group's saved
-            // rect, never its size: LLFloater::applyRectControl reshapes
-            // from the saved rect only `if (mResizable)`
-            // (indra/llui/llfloater.cpp). Else one wide animation preview
-            // (a long name) made every later one as wide, across restarts
-            // too (#6179).
-            w = w.fixed_size(size.max(self.min_size));
+        } else if let Some(size) = group_size {
+            w = w.fixed_size(size);
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
         } else if let Some(size) = shrink {
@@ -1606,7 +1634,9 @@ impl<'a> Floater<'a> {
         // a window left larger than its default was pushed off its default
         // place by that excess, a second reset needed to bring it there.
         let reset_size = reset.then(|| {
-            if restore && !self.auto_height {
+            if let Some(size) = group_size {
+                size
+            } else if restore && !self.auto_height {
                 expanded.min(work.size())
             } else {
                 self.default_size
@@ -2042,7 +2072,7 @@ impl<'a> Floater<'a> {
                 close = true;
             }
             if self.cascade.is_some() {
-                cascade::shown(ctx, window_id, response.response.rect, minimized);
+                cascade::shown(ctx, window_id, response.response.rect, minimized, close);
             }
             if let Some((painter, slot)) = glass_slot {
                 let radius = f32::from(ctx.global_style().visuals.window_corner_radius.nw);
@@ -3531,6 +3561,26 @@ fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
         // override a subsequent mouse click with a retry on a later frame.
         clear_front_activation(ctx, layer.id);
     }
+}
+
+/// The open floater `id` is not drawn this frame: the interface is hidden,
+/// or for a reason of its own (an RLVa restriction hides it). Its cascade
+/// group keeps its place, so it comes back where it was rather than one step
+/// past its group's last window; and its own reset waits for it, which the
+/// group may not tell: it does not know a window outside the viewer's since
+/// the session started.
+pub fn floater_held(ctx: &egui::Context, id: &str) {
+    let window_id = egui::Id::unique(id);
+    cascade::hidden(ctx, window_id);
+    super::layout::hold_reset(ctx, window_id);
+}
+
+/// The code of the interface's windows does not run this frame ("UI off",
+/// the Director's playback, the full-frame photo view), so that none can say
+/// it is held (`floater_held`): the cascade groups keep the place of those
+/// open, as `crate::outside::keep` keeps the windows outside the viewer's.
+pub fn floaters_held(ctx: &egui::Context) {
+    cascade::hold_all(ctx);
 }
 
 /// Is the floater `id` reduced to its title bar?
@@ -5087,6 +5137,45 @@ pub fn height_slider(
         }
     })
     .inner
+}
+
+/// The edit of a number field that shows a value out of its range as it is
+/// (`clamp_existing_to_range(false)`), kept in the range: egui does it for
+/// what is typed or dragged, not for the arrow keys. And only an edit: a
+/// field left as it was found changes nothing, where egui reads its text
+/// back, clamped and rounded (LLSpinCtrl::onEditorLostFocus: an editor that
+/// is not dirty does not commit). `before` is the value the field was given.
+pub fn keep_edit_in<T: PartialOrd + Copy>(r: &mut egui::Response, value: &mut T, before: T, range: std::ops::RangeInclusive<T>) {
+    if r.changed() {
+        let within = |v: T| {
+            if v < *range.start() {
+                *range.start()
+            } else if v > *range.end() {
+                *range.end()
+            } else {
+                v
+            }
+        };
+        // what is typed is applied as it is typed: a change that only comes
+        // as the focus leaves is the text the field was opened with
+        let (typed, removed) = r.ctx.input(|i| {
+            use egui::{Event, Key};
+            (
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Ime(_))),
+                i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete) || i.events.contains(&Event::Cut),
+            )
+        });
+        // (Backspace at the start of the text removes nothing)
+        let edited = typed || (removed && *value != within(before));
+        if r.lost_focus() && !edited {
+            *value = before;
+            r.flags.remove(egui::response::Flags::CHANGED);
+        } else {
+            *value = within(*value);
+        }
+    }
 }
 
 /// Progress bar of the interface: a flat track filled with the brand
@@ -6703,5 +6792,150 @@ mod tabs_disabled_tests {
         assert_eq!(sel, 0);
         assert!(click(&mut frames, &mut sel, "Cccc"), "an enabled tab takes it");
         assert_eq!(sel, 2);
+    }
+}
+
+#[cfg(test)]
+mod keep_edit_tests {
+    use super::keep_edit_in;
+    use crate::ui::widgets::elide_tests::Frames;
+
+    /// A field given a value out of its range keeps it until it is edited,
+    /// then an arrow key stays in the range.
+    #[test]
+    fn only_an_edit_is_kept_in_the_range() {
+        let up = || egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        for (first, after) in [(250.0, 100.0), (100.0, 100.0), (99.0, 100.0), (-5.0, 0.0)] {
+            let mut frames = Frames::new();
+            let mut value = first;
+            let mut draw = |frames: &mut Frames, events| {
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(egui::DragValue::new(&mut value).range(0.0..=100.0).clamp_existing_to_range(false));
+                    r.request_focus();
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                });
+                value
+            };
+            for _ in 0..3 {
+                assert_eq!(draw(&mut frames, Vec::new()), first, "only shown");
+            }
+            assert_eq!(draw(&mut frames, vec![up()]), after, "{first} and an arrow key");
+            assert_eq!(draw(&mut frames, Vec::new()), after);
+        }
+    }
+
+    /// A field entered and left with Tab keeps its value, out of the range
+    /// or with more decimals than it shows, and reports no change; one that
+    /// was typed in keeps what was typed.
+    #[test]
+    fn a_field_left_as_it_was_found_changes_nothing() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for (first, text, after) in [
+            (250.0, None, 250.0),
+            (0.123, None, 0.123),
+            (250.0, Some("300"), 100.0),
+            (250.0, Some("7"), 7.0),
+        ] {
+            let mut frames = Frames::new();
+            let (mut value, mut edits, mut focused) = (first, 0, false);
+            let mut draw = |frames: &mut Frames, events, focus: bool| {
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(
+                        egui::DragValue::new(&mut value)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(1),
+                    );
+                    if focus {
+                        r.request_focus();
+                    }
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                    edits += usize::from(r.changed());
+                    focused = r.has_focus();
+                    let _ = ui.button("next");
+                });
+                (value, edits, focused)
+            };
+            draw(&mut frames, Vec::new(), true);
+            assert!(draw(&mut frames, Vec::new(), false).2);
+            if let Some(text) = text {
+                draw(
+                    &mut frames,
+                    vec![
+                        // (a click selects the whole text)
+                        key(egui::Key::A, egui::Modifiers::COMMAND),
+                        egui::Event::Text(text.into()),
+                    ],
+                    false,
+                );
+            }
+            draw(&mut frames, vec![key(egui::Key::Tab, egui::Modifiers::NONE)], false);
+            let (value, edits, focused) = draw(&mut frames, Vec::new(), false);
+            assert!(!focused);
+            assert_eq!(value, after, "{first} {text:?}");
+            assert_eq!(edits > 0, text.is_some(), "{first} {text:?}");
+        }
+    }
+
+    /// What is typed or cut in the very frame Enter closes the field counts.
+    #[test]
+    fn an_edit_in_the_frame_of_enter_is_kept() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let typed = vec![key(egui::Key::A, egui::Modifiers::COMMAND), egui::Event::Text("7".into())];
+        // "250.0" without its last three characters
+        let mut cut = vec![key(egui::Key::End, none)];
+        cut.extend([(); 3].map(|()| key(egui::Key::ArrowLeft, shift)));
+        cut.push(egui::Event::Cut);
+        // these remove nothing: the field is as it was found
+        let start = vec![key(egui::Key::Home, none), key(egui::Key::Backspace, none)];
+        let end = vec![key(egui::Key::End, none), key(egui::Key::Delete, none)];
+        for (mut events, after) in [(typed, 7.0), (cut, 25.0), (start, 250.0), (end, 250.0)] {
+            events.push(key(egui::Key::Enter, none));
+            let mut frames = Frames::new();
+            let mut value = 250.0;
+            let mut draw = |frames: &mut Frames, events, focus: bool| {
+                let mut state = (0.0, false);
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(
+                        egui::DragValue::new(&mut value)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(1),
+                    );
+                    if focus {
+                        r.request_focus();
+                    }
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                    state = (value, r.changed());
+                });
+                state
+            };
+            draw(&mut frames, Vec::new(), true);
+            assert_eq!(draw(&mut frames, Vec::new(), false), (250.0, false));
+            assert_eq!(draw(&mut frames, events, false), (after, after != 250.0));
+            assert_eq!(draw(&mut frames, Vec::new(), false), (after, false));
+        }
     }
 }

@@ -41,6 +41,7 @@ mod blend_exact_tests;
 #[cfg(test)]
 mod blend_tests;
 mod bloom;
+mod chunk_pool;
 mod clouds;
 pub mod clouds_noise;
 mod compute_modules;
@@ -150,6 +151,8 @@ mod frame_gen;
 mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
+#[cfg_attr(target_os = "macos", path = "geometry_memory_none.rs")]
+mod geometry_memory;
 pub mod gi;
 pub mod gift_light;
 pub mod gpu_alloc;
@@ -161,6 +164,8 @@ mod gpu_validation;
 mod gtao;
 mod helpers;
 mod histogram;
+mod host_memory;
+mod host_pool;
 pub mod hud;
 mod label_depth;
 #[cfg(test)]
@@ -169,6 +174,8 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+#[cfg(test)]
+mod metal_shader_tests;
 mod metalfx;
 mod metalfx_fg;
 mod motion_blur;
@@ -186,6 +193,7 @@ pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
+mod present_apart;
 pub mod present_gate;
 pub mod preview;
 mod preview_blend;
@@ -198,6 +206,7 @@ pub mod projector_shadows;
 mod puddle_tests;
 mod readback;
 mod render_thread;
+pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
 #[cfg(test)]
@@ -224,6 +233,8 @@ mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
 pub mod spirv_fix;
+#[cfg(test)]
+mod staging_bench;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
@@ -233,6 +244,7 @@ mod terrain_tests;
 #[cfg(test)]
 mod test_gpu;
 pub mod tex_anim;
+pub mod texture_costs;
 pub mod textures;
 pub mod thread_cpu;
 pub mod thumbnail;
