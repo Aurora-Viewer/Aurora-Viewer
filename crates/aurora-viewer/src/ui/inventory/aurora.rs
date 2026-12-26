@@ -576,6 +576,13 @@ fn compact(
     toolbar::search_row(ui, p, inv, st, prefs, Layout::Compact, actions);
     ui.add_space(4.0);
     let (root, filtered) = list_scope(inv, st, prefs, facts);
+    recovery_row(
+        ui,
+        p,
+        inv,
+        st.selected.filter(|id| inv.folders.contains_key(id)).unwrap_or(root),
+        actions,
+    );
     let message = toolbar::message(p, st);
     let foot_h = card_height(prefs) + if message.is_some() { toolbar::MESSAGE } else { 0.0 };
     let (room, list_rect, foot) = list_and_foot(ui, foot_h);
@@ -714,6 +721,7 @@ fn explorer_list(
     }
     let (root, filtered) = list_scope(inv, st, prefs, facts);
     let explore = !filtered && !root.is_nil();
+    recovery_row(ui, p, inv, if explore { st.browse } else { root }, actions);
     // the folder filter's bar, for the folder shown (a search has its own)
     if explore {
         filter::bar(ui, p, st);

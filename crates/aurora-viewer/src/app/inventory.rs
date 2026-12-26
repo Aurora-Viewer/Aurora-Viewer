@@ -655,6 +655,9 @@ impl App {
     pub(super) fn apply_inventory_action_from(&mut self, editor: Uuid, action: InvAction) {
         match action {
             InvAction::Panel { editor, action } => self.apply_inventory_action_from(editor, *action),
+            InvAction::RetryLoading(preferred) => {
+                self.world.retry_inventory_loading(preferred, Instant::now());
+            }
             InvAction::DualPanel => self.toggle_dual_inventory(),
             InvAction::DefaultPermissions => self.inventory_ui.default_permissions_open = true,
             InvAction::ExportMenuNotecard { name, text } => {
@@ -1047,10 +1050,9 @@ impl App {
             self.world.inventory.changed(request, result.is_ok(), &created);
             if let Err(reason) = result {
                 self.inventory_ui.message = reason;
+                let now = Instant::now();
                 for id in refresh {
-                    if let Some(folder) = self.world.inventory.folders.get(&id) {
-                        self.world.inventory.queue.push((id, folder.library));
-                    }
+                    self.world.inventory.request_readback(id, now);
                 }
             }
             for w in &mut self.inventory_ui.windows {
@@ -1128,11 +1130,9 @@ impl App {
             Err(_) => {
                 // A multi-operation request can partially succeed. Re-read parents
                 // before another mutation instead of restoring speculative state.
+                let now = Instant::now();
                 for id in &self.inventory_ui.pending_refresh {
-                    if let Some(f) = self.world.inventory.folders.get_mut(id) {
-                        f.state = crate::world::inventory::FetchState::Unknown;
-                    }
-                    self.world.inventory.request(*id);
+                    self.world.inventory.request_readback(*id, now);
                 }
             }
         }
