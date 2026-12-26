@@ -25,6 +25,10 @@
 //!   73 ms before the driver gave up on it. The Legacy Viewer has neither: it
 //!   does not know that another viewer is running.
 //!
+//! Whatever card each of them draws on, the viewers write in the same disk
+//! cache: what it holds is not known from memory alone while there is another
+//! ([`Instances::others`], cache_names.rs).
+//!
 //! The files also carry the switch of the busy card's pause
 //! (app/busy_pause.rs, [`Switch`]): the window that pauses is the one
 //! behind, and a tester who turned it off in the window in front saw the
@@ -127,6 +131,8 @@ struct State {
     /// This viewer's switch, once a change is known ([`SwitchFollow`]).
     switch: Option<Switch>,
     peers: Peers,
+    /// Another viewer runs, on any card.
+    others: bool,
     /// The newest switch the others publish, on any card.
     newest: Option<Switch>,
     stop: bool,
@@ -166,6 +172,7 @@ impl Instances {
                     own: Own::default(),
                     switch: None,
                     peers: Peers::default(),
+                    others: false,
                     newest: None,
                     stop: false,
                 }),
@@ -205,6 +212,13 @@ impl Instances {
         lock(&self.shared).peers.clone()
     }
 
+    /// Another viewer runs, on any card, as of the last pass: it writes in the
+    /// same disk cache (cache_names.rs). Not known in a demo or a timed run,
+    /// where nothing is read.
+    pub fn others(&self) -> bool {
+        lock(&self.shared).others
+    }
+
     /// The newest change of the busy card's switch the others publish, as
     /// of the last pass (None in a demo or a timed run: nothing is read).
     pub fn newest_switch(&self) -> Option<Switch> {
@@ -233,7 +247,7 @@ fn run(dir: &Path, file: &Path, shared: &Shared) {
             }
             (state.own, state.switch)
         };
-        let (peers, newest) = pass(dir, file, own, switch, unix_secs());
+        let (peers, others, newest) = pass(dir, file, own, switch, unix_secs());
         let mut state = lock(shared);
         // (a viewer that closed meanwhile removed its file: written again
         // here it would only turn stale)
@@ -249,6 +263,7 @@ fn run(dir: &Path, file: &Path, shared: &Shared) {
             );
         }
         state.peers = peers;
+        state.others = others;
         state.newest = newest;
         let (state, _) = shared
             .1
@@ -261,8 +276,8 @@ fn run(dir: &Path, file: &Path, shared: &Shared) {
 }
 
 /// One pass: publish `own` and `switch`, read the others on the same card,
-/// and the newest switch of all of them.
-fn pass(dir: &Path, file: &Path, own: Own, switch: Option<Switch>, secs: u64) -> (Peers, Option<Switch>) {
+/// whether there is one on any card, and the newest switch of all of them.
+fn pass(dir: &Path, file: &Path, own: Own, switch: Option<Switch>, secs: u64) -> (Peers, bool, Option<Switch>) {
     if std::fs::create_dir_all(dir).is_ok() {
         let mut text = format!("{secs} {} {} {:x}", own.usage, u8::from(own.active), own.luid);
         if let Some(s) = switch {
@@ -290,13 +305,15 @@ fn pass(dir: &Path, file: &Path, own: Own, switch: Option<Switch>, secs: u64) ->
             }
         }
     }
+    let is_alive = |stamp: u64| secs.saturating_sub(stamp) <= STALE_AFTER;
+    let others = entries.iter().any(|&(stamp, _, _)| is_alive(stamp));
     let newest = entries
         .iter()
-        .filter(|(stamp, _, _)| secs.saturating_sub(*stamp) <= STALE_AFTER)
+        .filter(|&&(stamp, _, _)| is_alive(stamp))
         .filter_map(|&(_, _, s)| s)
         .max_by_key(|s| s.changed_ms);
     let entries: Vec<(u64, Own)> = entries.into_iter().map(|(stamp, o, _)| (stamp, o)).collect();
-    (alive(&entries, secs, own.luid), newest)
+    (alive(&entries, secs, own.luid), others, newest)
 }
 
 fn unix_secs() -> u64 {
@@ -325,7 +342,7 @@ fn parse(text: &str) -> Option<(u64, Own, Option<Switch>)> {
 }
 
 /// The viewers still alive at `now` on the card `luid` (0: unknown, every
-/// viewer counts; two viewers on different GPUs share nothing).
+/// viewer counts; two viewers on different GPUs share no video memory).
 fn alive(entries: &[(u64, Own)], now: u64, luid: u64) -> Peers {
     Peers {
         list: entries
@@ -523,18 +540,39 @@ mod tests {
         let t0 = unix_secs();
         pass(&root, &file(1), own(2000, true), None, t0);
         let off = Switch { on: false, changed_ms: 5 };
-        let (seen_by_b, newest_for_b) = pass(&root, &file(2), own(3000, false), Some(off), t0);
+        let (seen_by_b, _, newest_for_b) = pass(&root, &file(2), own(3000, false), Some(off), t0);
         // a published before b existed: it sees b on its next pass
-        let (seen_by_a, newest_for_a) = pass(&root, &file(1), own(2000, true), None, t0 + 2);
+        let (seen_by_a, _, newest_for_a) = pass(&root, &file(1), own(2000, true), None, t0 + 2);
         assert_eq!(seen_by_a.list, vec![own(3000, false)]);
         assert_eq!(seen_by_b.list, vec![own(2000, true)]);
         // b turned the busy card's pause off; a published no change
         assert_eq!((newest_for_a, newest_for_b), (Some(off), None));
         // b closes
         let _ = std::fs::remove_file(file(2));
-        let (peers, newest) = pass(&root, &file(1), own(2000, true), None, t0 + 4);
-        assert!(peers.list.is_empty());
+        let (peers, others, newest) = pass(&root, &file(1), own(2000, true), None, t0 + 4);
+        assert!(peers.list.is_empty() && !others);
         assert_eq!(newest, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// It takes nothing of this card, and writes in the same disk cache.
+    #[test]
+    fn a_viewer_on_another_card_is_there_all_the_same() {
+        let root = std::env::temp_dir().join(format!("aurora-instances-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test folder");
+        let file = |pid: u32| root.join(format!("{pid}.{EXTENSION}"));
+        let on = |luid: u64| Own {
+            usage: MB,
+            active: true,
+            luid,
+        };
+        let t0 = unix_secs();
+        assert!(!pass(&root, &file(1), on(7), None, t0).1, "it is alone");
+        // (until its file is too old)
+        for (after, is_there) in [(STALE_AFTER, true), (STALE_AFTER + 1, false)] {
+            let (peers, others, _) = pass(&root, &file(2), on(8), None, t0 + after);
+            assert_eq!((peers.list.len(), others), (0, is_there));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

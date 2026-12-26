@@ -236,7 +236,7 @@ fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rule
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
         .expect("production cutoff");
     let mut fragments = String::new();
-    for name in ["pick_clip", "fs_pick", "fs_pick_visible"] {
+    for name in ["pick_depth", "pick_clip", "fs_pick", "fs_pick_visible"] {
         let start = object.find(&format!("fn {name}(")).expect("production fragment");
         let end = start + object[start..].find("\n}").expect("fragment end") + 2;
         fragments.push_str(&object[start..end].replace("@location(0) ", ""));
@@ -260,13 +260,13 @@ override WORLD_LEFT_PICK:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct PickOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
-    @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>}};
+    @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>,@location(4) surface:vec2<f32>}};
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(t)/255.0);}}
 {fragments}
 @vertex fn vs(@builtin(vertex_index) v:u32,@builtin(instance_index) r:u32)->PickOut {{
     let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0))[v];
-    return PickOut(vec4<f32>(p,0.5,1.0),vec2<f32>(0.5),vec2<f32>(0.5),r,vec3<f32>(0.0));
+    return PickOut(vec4<f32>(p,0.5,1.0),vec2<f32>(0.5),vec2<f32>(0.5),r,vec3<f32>(0.0),vec2<f32>(0.5,2.0));
 }}
 @fragment fn interaction(v:PickOut)->@location(0) vec4<u32> {{frame.soft.w=select(0.0,1.0,WORLD_LEFT_PICK);return fs_pick(v);}}
 @fragment fn visible(v:PickOut)->@location(0) vec4<u32> {{frame.soft.w=select(0.0,1.0,WORLD_LEFT_PICK);return fs_pick_visible(v);}}
@@ -438,6 +438,11 @@ fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(
                 actual, expected,
                 "left={left}, visible={visible}, kind={kind}, tint={tint}, alpha={alpha}"
             );
+            if expected != 0 {
+                // where the surface is, not the depth it was tested at (0.5)
+                let depth = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().expect("depth"));
+                assert_eq!(f32::from_bits(depth), 0.25);
+            }
         }
     }
 }
