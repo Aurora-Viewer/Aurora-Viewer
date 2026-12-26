@@ -1569,23 +1569,19 @@ fn light_rows(
         });
     });
     light_group(ui, p, aurora_i18n::tr!("photo-light-group-scene"), |ui| {
-        level_row(
+        level_switch(
             ui,
             p,
             aurora_i18n::tr!("photo-light-pause-clouds"),
-            Some(aurora_i18n::tr!("photo-light-pause-clouds-hint")),
-            |ui| {
-                widgets::switch(ui, p, &mut l.clouds_paused);
-            },
+            aurora_i18n::tr!("photo-light-pause-clouds-hint"),
+            &mut l.clouds_paused,
         );
-        level_row(
+        level_switch(
             ui,
             p,
             aurora_i18n::tr!("photo-light-attached"),
-            Some(aurora_i18n::tr!("photo-light-attached-hint")),
-            |ui| {
-                widgets::switch(ui, p, &mut l.attached_lights);
-            },
+            aurora_i18n::tr!("photo-light-attached-hint"),
+            &mut l.attached_lights,
         );
     });
     ui.horizontal(|ui| {
@@ -2199,7 +2195,7 @@ pub(crate) fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str
 }
 
 /// The part of a `level_row` its label takes.
-const LEVEL_LABEL: f32 = 0.38;
+const LEVEL_LABEL: f32 = 0.42;
 
 /// A row of the viewfinder's Light panel: its label (and a hint under it),
 /// level with its control on the right. `row`, which other windows share,
@@ -2211,12 +2207,26 @@ pub(crate) fn level_row(
     hint: Option<&str>,
     control: impl FnOnce(&mut egui::Ui),
 ) -> (Rect, Rect) {
-    level_row_dyn(ui, p, label, hint, &mut widgets::dyn_once(control))
+    level_row_dyn(ui, p, label, hint, LEVEL_LABEL, &mut widgets::dyn_once(control))
 }
 
-fn level_row_dyn(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: &mut dyn FnMut(&mut egui::Ui)) -> (Rect, Rect) {
+/// A `level_row` of a switch, small enough to leave its hint most of the row.
+fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
+    level_row_dyn(ui, p, label, Some(hint), 0.8, &mut |ui| {
+        widgets::switch(ui, p, on);
+    });
+}
+
+fn level_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    share: f32,
+    control: &mut dyn FnMut(&mut egui::Ui),
+) -> (Rect, Rect) {
     let width = ui.available_width();
-    let label_w = width * LEVEL_LABEL;
+    let label_w = width * share;
     let hint = hint.map(|h| {
         ui.painter()
             .layout(h.to_owned(), egui::FontId::proportional(11.0), p.muted, label_w)
@@ -2869,5 +2879,18 @@ mod tests {
         for title in sky_titles() {
             assert!(!drawn.iter().any(|t| t == title), "{title}");
         }
+    }
+
+    /// The hint of a switch has the width the switch leaves: in the labels'
+    /// column it stood four lines high, and the panel with it.
+    #[test]
+    fn a_switchs_hint_takes_the_width_it_leaves() {
+        let mut height = 0.0;
+        texts_of(|ui, p| {
+            let top = ui.cursor().top();
+            level_switch(ui, p, "Clouds", aurora_i18n::tr!("photo-light-pause-clouds-hint"), &mut false);
+            height = ui.min_rect().bottom() - top;
+        });
+        assert!(height < 54.0, "{height}");
     }
 }
