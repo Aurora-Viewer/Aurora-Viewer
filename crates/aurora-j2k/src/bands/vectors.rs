@@ -145,7 +145,7 @@ pub trait Pixels: Vector<Number = i16> {
 }
 
 /// The operations of a vector type, one a line: each of them is unsafe for the reasons that the traits give, and for no other.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 macro_rules! operations {
     ($(
         fn $name:ident $(<const $constant:ident: $kind:ty>)? ($($argument:tt)*) $(-> $result:ty)? { $($body:tt)* }
@@ -157,5 +157,5 @@ macro_rules! operations {
         }
     )*};
 }
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 use operations;

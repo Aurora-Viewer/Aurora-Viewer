@@ -30,7 +30,7 @@ macro_rules! for_every_kind {
 }
 pub(super) use for_every_kind;
 
-/// Lanes of plain registers, which are on any x86-64 processor. They take some hundred times longer than the others.
+/// Lanes of plain registers, which ask nothing of the processor. They take some hundred times longer than the others.
 fn plain_ones() -> Lanes {
     Lanes {
         machine: machine::of::<Plain<16>>().expect("plain registers"),

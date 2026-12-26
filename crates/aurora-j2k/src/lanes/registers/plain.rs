@@ -1,5 +1,5 @@
 //! The operations of the registers written out, for the tests: they say what each of them does, and the other registers are held to it. The
-//! whole machine runs on them as well, on any x86-64 processor.
+//! whole machine runs on them as well, on any processor that has lanes.
 
 use super::{ForWords, Kind, Register};
 use crate::lanes::way::ByBytes;
