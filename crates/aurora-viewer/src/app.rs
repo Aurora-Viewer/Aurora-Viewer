@@ -2394,6 +2394,7 @@ impl App {
         }
         let cache = crate::settings::asset_cache_dir();
         let disk_cache = crate::cache::DiskCache::new(cache.clone(), settings.cache_size_mb);
+        disk_cache.open_packs(&cache);
         net.set_object_cache_dir(Some(cache.join("objects")));
         net.set_bandwidth(bandwidth_kbps(&settings));
         let cache_root = cache.clone();
@@ -12599,7 +12600,9 @@ impl App {
             switch,
         );
         self.scene.textures.set_card_sharing(!self.demo && !timed);
-        self.scene.textures.set_peers(&self.instances.peers());
+        let peers = self.instances.peers();
+        self.disk_cache.set_alone(!self.instances.others());
+        self.scene.textures.set_peers(&peers);
         aurora_render::frame_priority::apply();
         aurora_render::frame_priority::frame_thread_turn();
         self.between.turn("loop_window");
@@ -29393,6 +29396,7 @@ impl ApplicationHandler for App {
         // running take milliseconds.
         let jobs = &self.scene.jobs;
         let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
+        crate::cache::flush_packs(Duration::from_secs(2));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
