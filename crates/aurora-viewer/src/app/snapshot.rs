@@ -526,9 +526,11 @@ pub(super) struct Snapshots {
     pub(super) confirm: Option<i32>,
     /// The price the balance cannot pay.
     pub(super) short: Option<i32>,
-    /// "Photo quality" was switched on for the first time: held off until
-    /// its warning is answered (`Settings::quality_warned`).
-    quality_ask: bool,
+    /// "Photo quality" was switched on: held off until this warning is
+    /// answered ([`Snapshots::quality_held_off`]).
+    quality_ask: Option<QualityAsk>,
+    /// The close risk "Raise anyway" was answered for.
+    quality_resets_answered: Option<Instant>,
     upload: Option<Upload>,
     /// The message tells of this item, saved to the inventory.
     pub(super) message_item: Option<Uuid>,
@@ -613,7 +615,36 @@ pub(super) struct Snapshots {
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
 }
 
+/// What "Photo quality" asks before it is turned on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QualityAsk {
+    /// One more GPU loss closes the viewer until then
+    /// (`OptionsUi::gpu_close_risk_until`): the question of a higher level.
+    Resets(Instant),
+    /// The first time (`Settings::quality_warned`).
+    First,
+}
+
 impl Snapshots {
+    /// "Photo quality", just switched on, goes off again until its warnings
+    /// are answered, one after the other; it stays on with none to ask.
+    fn quality_held_off(&mut self, s: &mut snapshot::Settings, close_risk: Option<Instant>, now: Instant) {
+        let risk = close_risk.filter(|until| now <= *until && self.quality_resets_answered != Some(*until));
+        let first = (!s.quality_warned).then_some(QualityAsk::First);
+        self.quality_ask = risk.map(QualityAsk::Resets).or(first);
+        s.quality &= self.quality_ask.is_none();
+    }
+
+    /// The warning shown was accepted.
+    fn quality_accepted(&mut self, s: &mut snapshot::Settings, close_risk: Option<Instant>, now: Instant) {
+        match self.quality_ask {
+            Some(QualityAsk::Resets(until)) => self.quality_resets_answered = Some(until),
+            _ => s.quality_warned = true,
+        }
+        s.quality = true;
+        self.quality_held_off(s, close_risk, now);
+    }
+
     /// A photo is being drawn (the crash report's effects list).
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
@@ -1025,7 +1056,8 @@ impl Default for Snapshots {
             to_disk: false,
             confirm: None,
             short: None,
-            quality_ask: false,
+            quality_ask: None,
+            quality_resets_answered: None,
             upload: None,
             message_item: None,
             message_profile: false,
@@ -2889,12 +2921,13 @@ impl App {
             }
             Action::CloseAfford => self.snapshots.short = None,
             Action::QualityWarning(yes) => {
-                self.snapshots.quality_ask = false;
                 if yes {
                     log::info!("photo quality: warning accepted");
-                    self.settings.snapshot.quality = true;
-                    self.settings.snapshot.quality_warned = true;
+                    let risk = self.options_ui.gpu_close_risk_until;
+                    self.snapshots.quality_accepted(&mut self.settings.snapshot, risk, Instant::now());
                     self.settings.save();
+                } else {
+                    self.snapshots.quality_ask = None;
                 }
             }
             Action::PersonalLighting => {
@@ -3397,11 +3430,12 @@ LUT_3D_SIZE {n}
         } else {
             self.snapshots.ui.dialogs(ctx, p, self.snapshots.confirm, self.snapshots.short)
         };
-        if self.snapshots.quality_ask
-            && let Some(yes) = self.snapshots.ui.quality_warning(ctx, p)
-        {
-            actions.push(Action::QualityWarning(yes));
-        }
+        let quality_answer = match self.snapshots.quality_ask {
+            Some(QualityAsk::Resets(_)) => crate::ui::options::gpu_resets_ask(ctx, p, "photo_quality_resets_warning"),
+            Some(QualityAsk::First) => self.snapshots.ui.quality_warning(ctx, p),
+            None => None,
+        };
+        actions.extend(quality_answer.map(Action::QualityWarning));
         // every switch of it (panel, viewfinder, its menu) goes through here
         let quality_before = self.settings.snapshot.quality;
         if self.viewfinder_on() {
@@ -3585,9 +3619,9 @@ LUT_3D_SIZE {n}
             self.snapshots.ui = state;
             self.panels.snapshot = open;
         }
-        if !quality_before && self.settings.snapshot.quality && !self.settings.snapshot.quality_warned {
-            self.settings.snapshot.quality = false;
-            self.snapshots.quality_ask = true;
+        if !quality_before && self.settings.snapshot.quality {
+            let risk = self.options_ui.gpu_close_risk_until;
+            self.snapshots.quality_held_off(&mut self.settings.snapshot, risk, Instant::now());
         }
         for a in actions {
             self.photo_action(a, renderer);
@@ -3603,7 +3637,7 @@ LUT_3D_SIZE {n}
             // (a closed window leaves the 360° format, and its panorama is let go)
             self.snapshots.ui.set_pano(false);
             self.capture_360.release_shown();
-            self.snapshots.quality_ask = false;
+            self.snapshots.quality_ask = None;
             self.snapshots.ui.full_frame = false;
             if self.snapshots.held.take().is_some() {
                 self.snapshots.ui.freeze = false;
@@ -3970,13 +4004,13 @@ LUT_3D_SIZE {n}
     /// the user's values back as soon as either is off (they are also what
     /// a save in the meantime writes, `Settings::to_saved`).
     fn photo_quality(&mut self, renderer: &Renderer) {
-        // switched on from Preferences › Graphics: the photo window's first
-        // warning still comes before the boost
-        if self.panels.snapshot && self.settings.snapshot.quality && !self.settings.snapshot.quality_warned {
-            self.settings.snapshot.quality = false;
-            self.snapshots.quality_ask = true;
-        }
+        // switched on from Preferences › Graphics: the photo window's
+        // warnings still come before the boost
         let now = Instant::now();
+        if self.panels.snapshot && self.settings.snapshot.quality {
+            let risk = self.options_ui.gpu_close_risk_until;
+            self.snapshots.quality_held_off(&mut self.settings.snapshot, risk, now);
+        }
         if self.photo_targets_small() {
             self.snapshots.targets_small_at = Some(now);
         }
@@ -4510,7 +4544,7 @@ LUT_3D_SIZE {n}
                     crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.snapshots.inventory_over.over);
                 }
                 self.settings.snapshot.interface |= v.interface;
-                self.snapshots.quality_ask = v.quality_warning;
+                self.snapshots.quality_ask = v.quality_warning.then_some(QualityAsk::First);
             }
         }
         // (once the settings are laid out)
@@ -4735,6 +4769,41 @@ mod tests {
         assert_eq!(photo_upscaler(Some(Rr), true), Some(Dlaa));
         assert_eq!(photo_upscaler(None, true), Some(Dlaa), "after the frame it was refused in");
         assert_eq!(photo_upscaler(Some(MetalFx), false), None);
+    }
+
+    /// After two GPU losses within minutes, one more closes the viewer:
+    /// Photo quality asks before it raises the graphics again, as a higher
+    /// level does, once for each such risk and before its first warning.
+    #[test]
+    fn photo_quality_asks_while_one_more_gpu_loss_closes_the_viewer() {
+        let (mut photo, t) = (Snapshots::default(), Instant::now());
+        let (risk, later) = (Some(t + Duration::from_secs(300)), Some(t + Duration::from_secs(400)));
+        let on = |warned| snapshot::Settings {
+            quality: true,
+            quality_warned: warned,
+            ..Default::default()
+        };
+        let mut s = on(true);
+        photo.quality_held_off(&mut s, None, t);
+        assert!(s.quality && photo.quality_ask.is_none(), "no risk");
+        photo.quality_held_off(&mut s, risk, t);
+        assert!(!s.quality, "raised without a word");
+        assert_eq!(photo.quality_ask, risk.map(QualityAsk::Resets));
+        photo.quality_accepted(&mut s, risk, t);
+        assert!(s.quality && photo.quality_ask.is_none(), "answered");
+        photo.quality_held_off(&mut s, later, t);
+        assert!(!s.quality, "another recovery since the answer");
+        let mut s = on(true);
+        photo.quality_held_off(&mut s, later, t + Duration::from_secs(401));
+        assert!(s.quality && photo.quality_ask.is_none(), "the risk is over");
+        // the first time, its own warning comes after
+        let mut s = on(false);
+        photo.quality_held_off(&mut s, later, t);
+        photo.quality_accepted(&mut s, later, t);
+        assert!(!s.quality && !s.quality_warned);
+        assert_eq!(photo.quality_ask, Some(QualityAsk::First));
+        photo.quality_accepted(&mut s, later, t);
+        assert!(s.quality && s.quality_warned && photo.quality_ask.is_none());
     }
 
     /// An outfit's picture that failed keeps its reason through a portrait's

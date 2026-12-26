@@ -213,7 +213,8 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
 
 /// Until when one more loss closes the viewer ([`loss_step`]'s third): the
 /// oldest loss `history` counts, plus [`LOSS_SPAN`], once it holds two.
-/// Preferences asks before raising the graphics level until then (#6169).
+/// Preferences asks before raising the graphics level until then (#6169), and
+/// Photo quality before it goes on.
 pub(super) fn close_risk_until(history: &std::collections::VecDeque<Instant>) -> Option<Instant> {
     (history.len() >= 2)
         .then(|| history.front().map(|first| *first + LOSS_SPAN))
