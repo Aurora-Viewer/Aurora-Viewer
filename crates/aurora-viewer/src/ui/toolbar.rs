@@ -57,6 +57,16 @@ use crate::theme::Palette;
 use egui::{Pos2, Rect, Response};
 use serde::{Deserialize, Serialize};
 
+/// The tray menu's "Reset position": removes the Window tray placement item
+/// from the bars on the next commit, so the tray returns above the dock.
+pub(crate) fn request_window_tray_reset(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("window_tray_reset"), true));
+}
+
+pub(crate) fn take_window_tray_reset(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("window_tray_reset")).unwrap_or(false))
+}
+
 /// A menu's Add / Remove: commands carry their stable identifier, never a
 /// translated label, through the same edit path as toolbar dragging.
 #[derive(Clone)]
@@ -642,6 +652,31 @@ impl ToolbarSettings {
             .flatten()
             .chain(self.drawers.values().flat_map(|drawer| &drawer.buttons))
             .find(|button| button.command == command)
+    }
+
+    /// Remove the Window tray placement item from every bar and drawer; the
+    /// tray then keeps its above-dock placement. Returns whether it was there.
+    pub fn remove_window_tray(&mut self) -> bool {
+        let mut removed = false;
+        if let Some(buttons) = &mut self.buttons {
+            let before = buttons.len();
+            buttons.retain(|button| !structure::is_tray(&button.command));
+            removed |= buttons.len() != before;
+        }
+        for list in [&mut self.left, &mut self.right, &mut self.top] {
+            let before = list.len();
+            list.retain(|button| !structure::is_tray(&button.command));
+            removed |= list.len() != before;
+        }
+        for drawer in self.drawers.values_mut() {
+            let before = drawer.buttons.len();
+            drawer.buttons.retain(|button| !structure::is_tray(&button.command));
+            removed |= drawer.buttons.len() != before;
+        }
+        if removed {
+            self.single_gaps();
+        }
+        removed
     }
 
     /// The quick import bar's floating block, once (`drawers::IMPORT_BAR`).

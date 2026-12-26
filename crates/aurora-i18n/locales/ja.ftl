@@ -1988,6 +1988,7 @@ window-tray-open = 開いています
 window-tray-group = { $count } 個のウィンドウ
 window-tray-minimize-all = すべて縮小
 window-tray-restore-all = すべて復元
+window-tray-reset = 位置をリセット
 ui-options-window-previews = ウィンドウプレビューを表示
 ui-options-window-previews-help = トレイボタンを約半秒間ホバーすると、そのウィンドウのプレビューが上に表示されます。最後に画面に表示されたときのウィンドウを縮小したものです。オフの場合、ボタンはウィンドウのタイトルと状態のみを表示します。
 ui-options-balance-received = 受け取ったL$を残高の下に表示

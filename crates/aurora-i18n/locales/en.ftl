@@ -2042,6 +2042,7 @@ window-tray-open = Open
 window-tray-group = { $count } windows
 window-tray-minimize-all = Minimize all
 window-tray-restore-all = Restore all
+window-tray-reset = Reset position
 ui-options-window-previews = Show window previews
 ui-options-window-previews-help = Hovering a tray button for about half a second shows a preview of its window above it: the window as it last looked on screen, reduced. Off, the button shows the window's title and state only.
 ui-options-balance-received = Show L$ received under the balance

@@ -2048,6 +2048,7 @@ window-tray-open = Ouvert
 window-tray-group = { $count } fenêtres
 window-tray-minimize-all = Tout réduire
 window-tray-restore-all = Tout restaurer
+window-tray-reset = Réinitialiser la position
 ui-options-window-previews = Afficher les aperçus de fenêtres
 ui-options-window-previews-help = Survoler un bouton du plateau pendant environ une demi-seconde affiche un aperçu de sa fenêtre au-dessus de lui : la fenêtre telle qu'elle s'affichait pour la dernière fois à l'écran, réduite. Désactivé, le bouton n'affiche que le titre et l'état de la fenêtre.
 ui-options-balance-received = Afficher les L$ reçus sous le solde

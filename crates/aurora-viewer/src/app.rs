@@ -23058,6 +23058,9 @@ impl App {
                     |settings: &ui::toolbar::ToolbarSettings| settings.command_placement("bar_conversations", bar_layout);
                 let previous_conversations = conversation_slot(toolbar_settings);
                 let mut toolbar_changed = self.toolbar_ui.commit_with_menus(ui.ctx(), bar_layout, toolbar_settings);
+                if ui::toolbar::take_window_tray_reset(ui.ctx()) && toolbar_settings.remove_window_tray() {
+                    toolbar_changed = true;
+                }
                 // a shortcut whose button was not drawn this frame
                 match ui::toolbar::shortcuts::fallback(ui.ctx(), toolbar_settings) {
                     ui::toolbar::shortcuts::Fallback::None => {}

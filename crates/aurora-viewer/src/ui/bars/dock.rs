@@ -1330,6 +1330,10 @@ fn tray_global_menu(ctx: &egui::Context, ui: &mut egui::Ui, p: &Palette, entries
     if crate::ui::menu::item_if(ui, p, "restore", aurora_i18n::tr!("window-tray-restore-all"), any_minimized) {
         crate::ui::widgets::tray::restore_all(ctx, entries);
     }
+    crate::ui::menu::separator(ui, p);
+    if crate::ui::menu::item(ui, p, "refresh", aurora_i18n::tr!("window-tray-reset")) {
+        crate::ui::toolbar::request_window_tray_reset(ctx);
+    }
 }
 
 /// One window row of a tray list (the overflow list or a grouped chicklet):

@@ -322,6 +322,37 @@ fn a_place_goes_with_its_button_and_a_button_without_one_is_no_button() {
     assert!(settings.item_places.is_empty() && settings.item_names.is_empty());
 }
 
+/// The tray menu's reset removes the Window tray placement item from every
+/// bar and drawer, once; the tray falls back above the dock.
+#[test]
+fn reset_removes_the_window_tray_item_everywhere() {
+    let tray = || ToolButton {
+        command: super::structure::WINDOW_TRAY.into(),
+        icon: String::new(),
+        tooltip: String::new(),
+    };
+    let other = || ToolButton {
+        command: "inventory".into(),
+        icon: String::new(),
+        tooltip: String::new(),
+    };
+    let drawer = crate::ui::toolbar::drawers::Drawer {
+        buttons: vec![tray()],
+        ..Default::default()
+    };
+    let mut settings = ToolbarSettings {
+        buttons: Some(vec![other(), tray()]),
+        top: vec![tray()],
+        drawers: [(crate::ui::toolbar::drawers::INTERFACES.into(), drawer)].into_iter().collect(),
+        ..Default::default()
+    };
+    assert!(settings.remove_window_tray());
+    assert_eq!(settings.buttons.as_deref(), Some(&[other()][..]));
+    assert!(settings.top.is_empty());
+    assert!(settings.drawers.values().all(|drawer| drawer.buttons.is_empty()));
+    assert!(!settings.remove_window_tray());
+}
+
 /// Only one Window tray placement item survives, on a top-level bar; copies
 /// in drawers or floating blocks go, so the above-dock fallback stands.
 #[test]
