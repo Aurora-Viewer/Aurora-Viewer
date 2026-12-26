@@ -161,7 +161,8 @@ fn system_pill(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::ChatLi
                         env.want_names,
                         &line.text,
                         chat_size(ui.ctx(), 12.0),
-                        tone.unwrap_or(p.muted),
+                        tone.or_else(|| crate::ui::colors::now_playing_color(line, world))
+                            .unwrap_or(p.muted),
                         true,
                         mark,
                         brackets,

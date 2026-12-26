@@ -220,11 +220,25 @@ pub fn keyword_or_contact_color_toned(line: &ChatLine, world: &World, toned: boo
         .or_else(|| contact_chat_color(line, world))
 }
 
+/// Aurora separates stream titles from other system messages, unlike Firestorm's
+/// system chat and Alchemy's StreamInfo notification.
+pub fn now_playing_color(line: &ChatLine, world: &World) -> Option<Color32> {
+    now_playing_color_with_settings(line, world, get)
+}
+
+fn now_playing_color_with_settings(line: &ChatLine, world: &World, settings: impl FnOnce() -> ColorSettings) -> Option<Color32> {
+    (line.kind == ChatKind::System && world.notice_topics.of(line) == crate::world::notice_topics::Topic::Media)
+        .then(|| text(settings().chat_now_playing))
+}
+
 /// Text color of a chat line (LLViewerChat::getChatColor): the keyword
 /// colour for a line that holds a keyword, else its contact set's, else the
 /// sender's.
 pub fn chat_color(line: &ChatLine, world: &World) -> Color32 {
     if let Some(color) = keyword_or_contact_color(line, world) {
+        return color;
+    }
+    if let Some(color) = now_playing_color(line, world) {
         return color;
     }
     let k = get();
@@ -467,6 +481,26 @@ pub(crate) mod tests {
         assert_eq!(line_alpha(&line(ChatKind::Local(ChatType::Normal), true), 0.0), 0.0);
         assert_eq!(line_alpha(&line(ChatKind::Local(ChatType::Normal), true), 1.7), 1.0);
         assert_eq!(line_alpha(&line(ChatKind::Local(ChatType::Normal), true), -0.5), 0.0);
+    }
+
+    #[test]
+    fn now_playing_color_only_applies_to_media_notices() {
+        use crate::world::notice_topics::Topic;
+        let mut world = world();
+        world.system_notice("Now playing: a track", Topic::Media);
+        let media = world.chat.back().expect("media notice").clone();
+        let settings = ColorSettings {
+            chat_now_playing: [255, 0, 0, 255],
+            chat_system: [0, 255, 0, 255],
+            ..Default::default()
+        };
+        assert_eq!(
+            now_playing_color_with_settings(&media, &world, || settings.clone()),
+            Some(Color32::RED)
+        );
+        world.system_notice("Other notice", Topic::Region);
+        assert_eq!(now_playing_color(world.chat.back().expect("region notice"), &world), None);
+        assert_eq!(now_playing_color(&line(ChatKind::Local(ChatType::Normal), false), &world), None);
     }
 
     #[test]
