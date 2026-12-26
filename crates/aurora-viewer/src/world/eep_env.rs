@@ -274,25 +274,39 @@ pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-environment-retry", "local environment");
 
 /// The local environment kept for the next session, whole or not at all;
-/// `None`: there is nothing to keep, its file goes.
+/// `None`: there is nothing to keep, its file goes. Written on the file's
+/// save thread (`saves`): a slider of the personal lighting asks for it at
+/// each step.
 pub fn write_session(path: &std::path::Path, data: Option<&Llsd>) {
-    let written = match data {
-        Some(data) => OWED.write(path, aurora_llsd::to_binary(data)),
-        None => OWED.remove(path),
-    };
-    if let Err(e) = written {
-        log::warn!("local environment not saved ({e}): {}", path.display());
-    }
+    let bytes = data.map(aurora_llsd::to_binary);
+    let path = path.to_owned();
+    crate::saves::replace(path.clone(), move || {
+        let written = match bytes {
+            Some(bytes) => OWED.write(&path, bytes),
+            None => OWED.remove(&path),
+        };
+        if let Err(e) = written {
+            log::warn!("local environment not saved ({e}): {}", path.display());
+        }
+    });
 }
 
 /// What `write_session` kept, written yet or not.
 pub fn read_session(path: &std::path::Path) -> Option<Vec<u8>> {
+    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+    if OWED.removal_owed(path) {
+        return None;
+    }
     OWED.owed(path).or_else(|| std::fs::read(path).ok())
 }
 
-/// The viewer closing: a refused one is tried once more.
+/// The viewer closing: a refused one is tried once more, waited for 3 s at
+/// most like the settings' (settings.rs): a disk that does not answer never
+/// keeps the viewer open.
 pub fn save_before_exit() {
-    OWED.finish();
+    if !OWED.finish_within(std::time::Duration::from_secs(3)) {
+        log::warn!("local environment: the last try of a refused write still runs, the viewer closes without it");
+    }
 }
 
 /// A day cycle in one of the environment slots (LLEnvironment::DayInstance).
@@ -2683,23 +2697,27 @@ pub(super) mod tests {
         let path = dir.join("account").join(LOCAL_ENV_FILE);
         let data = aurora_llsd::llsd_map! { "day_id" => DAY };
         let bytes = aurora_llsd::to_binary(&data);
+        let write = |data| {
+            write_session(&path, data);
+            assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        };
         // a file stands where the account's folder goes
         std::fs::write(dir.join("account"), b"").unwrap();
-        write_session(&path, Some(&data));
+        write(Some(&data));
         assert!(std::fs::read(&path).is_err());
         assert_eq!(read_session(&path).as_ref(), Some(&bytes));
         std::fs::remove_file(dir.join("account")).unwrap();
         OWED.retry_now();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(OWED.owed(&path).is_none());
-        write_session(&path, None);
+        write(None);
         assert!(!path.exists() && read_session(&path).is_none());
         // gone while its write is still owed: no later try makes it
         std::fs::remove_dir(dir.join("account")).unwrap();
         std::fs::write(dir.join("account"), b"").unwrap();
-        write_session(&path, Some(&data));
+        write(Some(&data));
         assert!(OWED.owed(&path).is_some());
-        write_session(&path, None);
+        write(None);
         std::fs::remove_file(dir.join("account")).unwrap();
         OWED.retry_now();
         assert!(!path.exists() && read_session(&path).is_none());
