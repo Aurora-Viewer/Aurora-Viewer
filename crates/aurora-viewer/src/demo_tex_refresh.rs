@@ -87,7 +87,8 @@ impl TexRefreshDemo {
             log::warn!("demo texture refresh: served file not written ({e})");
             return;
         }
-        match super::asset_server::start(Arc::new(vec![served]), DELAY, |id| (*id == TEXTURE).then_some(0)) {
+        let link = super::asset_server::Link::new(DELAY, None);
+        match super::asset_server::start(Arc::new(vec![served]), link, |id| (*id == TEXTURE).then_some(0)) {
             Ok(url) => {
                 let mut caps = world.main().map(|r| (*r.caps).clone()).unwrap_or_default();
                 caps.insert("ViewerAsset".to_owned(), url);
