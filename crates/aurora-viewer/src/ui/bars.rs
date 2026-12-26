@@ -4312,7 +4312,9 @@ fn toolbar_row_dyn(
             rects.push(rect);
             continue;
         }
-        if super::toolbar::ToolbarUi::intercepting(ui.ctx()) {
+        // (unlocked, the bar makes a button of a landmark, but not on Favorites)
+        let favorite = b.command == "favorites" && !row.editing && favorites::takes(ui.ctx(), row.favorites);
+        if !favorite && super::toolbar::ToolbarUi::intercepting(ui.ctx()) {
             let response = super::toolbar::edit_mode::cell(ui, p, icons, toolbar, b, row.bar, row.style, row.locked, look(b));
             reveal(ui, &b.command, response.rect);
             rects.push(response.rect);
@@ -4552,7 +4554,12 @@ fn toolbar_row_dyn(
         }
         if b.command == "favorites" {
             islands::demo_open(ui.ctx(), &response, demo::Open::Favorites);
-            let mut fav = None;
+            // (while the bars are arranged, a landmark is a button to be)
+            let mut fav = if row.editing {
+                None
+            } else {
+                favorites::button_drop(ui, row.favorites, &response, !row.locked)
+            };
             let open = menu::dropdown_placed(
                 &response,
                 p,

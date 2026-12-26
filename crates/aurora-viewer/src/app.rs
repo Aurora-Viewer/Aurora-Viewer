@@ -4960,6 +4960,10 @@ impl App {
                 self.resource_material_copied(request, result);
                 return;
             }
+            if self.world.favorites.awaits(request) {
+                self.favorite_copied(request, result);
+                return;
+            }
             self.wear_copied(request, result);
             return;
         }
@@ -20208,6 +20212,19 @@ impl App {
                 }
             }
             FavAction::Move(item, rank) => self.world.favorites.rearrange(&self.world.inventory, item, rank),
+            // LLFavoritesBarCtrl::handleNewFavoriteDragAndDrop
+            FavAction::Add(steps, rank) => {
+                // asked again: the answer kept for the drag may be older than
+                // a lock
+                let folder = crate::world::appearance::system_folder(&self.world.inventory, crate::world::favorites::FOLDER_FAVORITES);
+                let now =
+                    crate::world::favorites::incoming::Incoming::Landmarks(steps).unless(|item| self.favorite_copy_locked(item, folder));
+                if let crate::world::favorites::incoming::Incoming::Landmarks(steps) = now {
+                    for (request, copy) in self.world.favorites.drop_in(&self.world.inventory, &steps, rank) {
+                        self.send(NetCommand::CopyInventoryItem { request, copy });
+                    }
+                }
+            }
             FavAction::AddHere => self.landmark_star(ui::bars::StarAction::AddFavorite),
             FavAction::OpenPlaces => self.open_places_favorites(),
             FavAction::Access(access) => {
@@ -20291,13 +20308,22 @@ impl App {
         let shown = shown || access == FavoritesAccess::Row;
         let folder = crate::world::appearance::system_folder(&self.world.inventory, crate::world::favorites::FOLDER_FAVORITES);
         let state = folder.and_then(|f| self.world.inventory.folders.get(&f)).map(|f| f.state);
-        if shown
+        let cargo = self.favorites_cargo();
+        // (a landmark dragged there needs to know what the folder holds)
+        if (shown || cargo.is_some())
             && let Some(f) = folder
             && matches!(state, Some(FetchState::Unknown | FetchState::Failed))
         {
             self.world.inventory.request(f);
         }
         let ids = self.world.favorites.list(&self.world.inventory).to_vec();
+        let incoming = match cargo {
+            None => Default::default(),
+            Some(cargo) => self.world.favorites.weighed(&self.world.inventory, &cargo).unwrap_or_else(|| {
+                let answer = self.favorites_incoming(&ids, &cargo, folder);
+                self.world.favorites.weigh(&self.world.inventory, cargo, answer)
+            }),
+        };
         let mut list = Vec::with_capacity(ids.len());
         let now = std::time::Instant::now();
         for id in ids {
@@ -20386,6 +20412,48 @@ impl App {
                 self.settings.favorites_row_folded
             },
             loading: state != Some(FetchState::Fetched),
+            incoming,
+        }
+    }
+
+    /// The inventory entries dragged now, those of a landmark of Places
+    /// included. The right button's drag asks what to do where it is let go,
+    /// which only the inventory windows do.
+    fn favorites_cargo(&self) -> Option<Vec<uuid::Uuid>> {
+        ui::inventory::drag::give_ids(&self.egui_ctx).filter(|_| !ui::inventory::drag::right_drag(&self.egui_ctx))
+    }
+
+    /// Whether RLVa's folder locks refuse the copy of `item` into Favorites
+    /// (`folder`), as they do the inventory's copies
+    /// (`World::rlva_inventory_move_allowed`).
+    fn favorite_copy_locked(&self, item: uuid::Uuid, folder: Option<uuid::Uuid>) -> bool {
+        !folder.is_some_and(|f| self.world.rlva_inventory_move_allowed(item, f, uuid::Uuid::nil()))
+    }
+
+    /// What dropping `cargo` on the favourites (`ids`) would do.
+    fn favorites_incoming(
+        &self,
+        ids: &[uuid::Uuid],
+        cargo: &[uuid::Uuid],
+        folder: Option<uuid::Uuid>,
+    ) -> crate::world::favorites::incoming::Incoming {
+        crate::world::favorites::incoming::incoming(&self.world.inventory, ids, cargo)
+            .unless(|item| self.favorite_copy_locked(item, folder))
+    }
+
+    /// The answer to the copy of a landmark dropped on the favourites
+    /// (`FavAction::Add`): it takes the place it was dropped at.
+    fn favorite_copied(&mut self, request: uuid::Uuid, result: Result<aurora_net::inventory::InvItem, String>) {
+        match result {
+            Ok(item) => {
+                // the server's inventory update may follow this callback
+                self.world.inventory.add_items(vec![item.clone()]);
+                self.world.favorites.arrived(&self.world.inventory, request, Some(&item));
+            }
+            Err(reason) => {
+                self.world.favorites.arrived(&self.world.inventory, request, None);
+                self.world.system_message(reason);
+            }
         }
     }
 

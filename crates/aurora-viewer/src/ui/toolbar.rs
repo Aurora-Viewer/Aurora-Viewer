@@ -1489,6 +1489,12 @@ impl ToolbarUi {
         egui::DragAndDrop::has_payload_of_type::<Drag>(ctx) || items::cargo(ctx).is_some()
     }
 
+    /// Something above or in the bars takes what is dragged this frame: they
+    /// neither show a place for its button nor take the drop.
+    pub(crate) fn keep_drop(ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drop_handled"), true));
+    }
+
     /// The button, or the block, a drag carries to the bars: their own
     /// drag, or the inventory item that makes a button (`items`).
     fn carried(ctx: &egui::Context) -> Option<std::sync::Arc<Drag>> {

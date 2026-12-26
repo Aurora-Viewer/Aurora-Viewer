@@ -545,6 +545,15 @@ pub(crate) fn feedback(ctx: &egui::Context, cursor: egui::CursorIcon) {
     });
 }
 
+/// The cursor [`feedback`] was given in the last pass.
+#[cfg(test)]
+pub(crate) fn fed_back(ctx: &egui::Context) -> Option<egui::CursorIcon> {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<Feedback>(feedback_id()))
+        .filter(|f| f.pass + 1 >= pass)
+        .map(|f| f.cursor)
+}
+
 /// The cargo of `AURORA_DEMO_CONV_GIVE`: one item, or a selection of several.
 pub(crate) fn demo_carry(ctx: &egui::Context, ids: Vec<Uuid>) {
     match ids[..] {
