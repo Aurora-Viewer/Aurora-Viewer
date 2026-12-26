@@ -36,6 +36,7 @@ pub(crate) use pages::aurora::{aurora_color, aurora_word};
 pub use phototools::{PhotoLayer, PhotoState, Section as PhotoSection};
 mod saved_graphics;
 mod scale;
+pub mod share;
 
 pub(crate) use pages::aurora::{Look, set_all as set_look};
 pub(crate) use pages::graphics::dlss_update_line;
@@ -413,6 +414,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         }
     } else if what == "cogs" {
         st.demo_open_cogs = true;
+    } else if what == "share" || what == "share-import" {
+        st.share.demo = Some(what == "share-import");
     } else if what == "system-fonts" || what == "system-fonts-scroll" {
         st.demo_font_list = Some(what == "system-fonts-scroll");
     } else if let Some(query) = what.strip_prefix("search=") {
@@ -728,6 +731,8 @@ pub struct OptionsUi {
     pub restore: Option<backup::Pending>,
     pub backup_status: String,
     pub restore_status: String,
+    /// The share code's windows and the undo of the last import.
+    pub share: share::State,
 }
 
 impl OptionsUi {
@@ -942,10 +947,16 @@ impl OptionsUi {
     /// scale), and the shadows follow their quality.
     fn after_reset(&mut self, page: Page, s: &mut Settings, r: &mut OptionsResult) {
         s.shadows = s.shadow_quality > 0;
+        r.reset_camera |= matches!(page, Page::Camera);
+        self.after_page_change(page, r);
+    }
+
+    /// Import and undo follow ordinary Preferences edits. Only a reset
+    /// should replace all camera values or infer shadows from quality.
+    fn after_page_change(&mut self, page: Page, r: &mut OptionsResult) {
         r.changed = true;
         r.font_changed |= matches!(page, Page::Appearance);
         r.audio_changed |= matches!(page, Page::Sound | Page::Media);
-        r.reset_camera |= matches!(page, Page::Camera);
         r.ui_scale_changed |= matches!(page, Page::Layout);
         self.cancel_capture();
         self.keyword_sound_text = None;
@@ -1815,6 +1826,53 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
     out
 }
 
+/// The page of each setting a row of Preferences edits (`Page::key`), its
+/// path and the row's label after its group's title, in the interface's
+/// language: what a share code may carry (`settings/share.rs`). A setting
+/// a page only keeps in step (`Cx::track`) has its path for a label; a
+/// setting another page shows too (`Cx::borrow`) comes again with that
+/// page, after every page's own rows.
+pub fn setting_pages() -> Vec<(&'static str, String, String)> {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut s = Settings::default();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    let mut out = Vec::new();
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+        for page in Page::ALL {
+            run_page(&mut cx, page, None);
+        }
+        let groups: HashMap<&'static str, String> = std::mem::take(&mut cx.grouped).into_iter().collect();
+        // a label alone ("Direct") may need its group ("Chat colours")
+        let labels: HashMap<String, String> = std::mem::take(&mut cx.described)
+            .into_iter()
+            .map(|(path, label, _)| {
+                let label = match groups.get(path) {
+                    Some(group) if !group.is_empty() && !label.contains(group.as_str()) => format!("{group} › {label}"),
+                    _ => label,
+                };
+                (path.replace(' ', ""), label)
+            })
+            .collect();
+        // the rows a page borrows come after every page's own rows: the
+        // owner keeps the setting, unless the borrower is never shared
+        let borrowed = std::mem::take(&mut cx.borrowed);
+        out = std::mem::take(&mut cx.collected)
+            .into_iter()
+            .chain(borrowed)
+            .map(|(page, path)| {
+                let path = path.replace(' ', "");
+                let label = labels.get(&path).cloned().unwrap_or_else(|| path.clone());
+                (page.key(), path, label)
+            })
+            .collect();
+    });
+    out
+}
+
 /// The row a "Copy link to setting" id leads to.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LinkDest {
@@ -2350,6 +2408,10 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    // Clear the previous session's preview and Undo before drawing the page.
+    if *open {
+        st.share.sync_session(s);
+    }
     if *open && !st.was_open {
         st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
         // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
@@ -2408,6 +2470,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     chat_import_modal(ctx, p, st, &mut r, *open);
     legacy_lists::modal(ctx, p, st, &mut r, *open);
     backup::restore_modal(ctx, p, s, st, &mut r, *open);
+    share::modals(ctx, p, s, st, &mut r, *open);
     saved_graphics::confirm(ctx, p, s, st, &mut r, *open);
     #[cfg(any(windows, target_os = "linux"))]
     pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);

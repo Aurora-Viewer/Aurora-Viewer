@@ -75,6 +75,7 @@ pub mod draw_stepping;
 mod hover_height;
 pub mod interface_account;
 pub mod registry;
+pub mod share;
 pub mod stream_list;
 mod test_hold;
 

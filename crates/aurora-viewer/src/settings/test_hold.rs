@@ -249,8 +249,8 @@ impl TestHold {
         }
     }
 
-    /// The setting `key` (`camera.fov`) of `s` was chosen by hand by its
-    /// name, before the bounds of `Settings::sanitized` applied to all of
+    /// The setting named by `key` was explicitly chosen in `s`,
+    /// before the bounds of `Settings::sanitized` applied to all of
     /// them, which gave `bounded`: a variable's value brought within them
     /// (`AURORA_MAX_AVATARS=300`) is not one the user changed.
     pub(super) fn chosen(&self, key: &str, s: &Settings, bounded: &Settings) {
@@ -263,6 +263,29 @@ impl TestHold {
         for (path, h) in held.iter_mut() {
             h.applied = at(&bounded, path).cloned();
         }
+        *self.last_profile() = None;
+    }
+
+    /// Learn earlier manual edits before applying a selective import.
+    /// Unlike a direct edit, importing a value never chooses its linked
+    /// switch. Keep watching the value for a later manual edit.
+    pub(super) fn imported(&self, keys: &[&str], before: &Settings, after: &Settings) {
+        let (Some(before), Some(after)) = (document(before), document(after)) else {
+            return;
+        };
+        self.learn(&before);
+        let mut held = self.lock();
+        held.retain(|path, h| {
+            h.applied = at(&after, path).cloned();
+            if !keys.iter().any(|key| path.iter().map(String::as_str).eq(key.split('.'))) {
+                return true;
+            }
+            if LINKED.iter().any(|&(_, value, _)| path.as_slice() == [value]) {
+                h.user.clone_from(&h.applied);
+                return true;
+            }
+            false
+        });
         *self.last_profile() = None;
     }
 

@@ -257,6 +257,35 @@ Check live silhouette changes, filtering, Ctrl/Shift selection, changing full
 detail, removing exceptions and adding residents from the shared picker.
 `empty` starts with no exceptions. Both scenarios use only demo settings.
 
+**Share codes.** `AURORA_DEMO_OPTIONS=system:share` opens Preferences ›
+Language and updates with the Share window: change a few graphics or
+appearance settings first and check that only those pages and settings are
+in the code, never a Privacy, Protections, RLVa, Network, Language and
+updates, Confirmations, Commands or Game Controls setting (nor a row another
+page borrows from them), night sky coordinates or a protective setting of
+a shared page (voice and call controls, typing notifications, gaze direction,
+the switches for media and prim media, first-click interaction rules, media or music auto-play,
+the media filter and its first-use explanation, media on
+other avatars, automatic link previews in any chat and group image blurring,
+script errors on a chat channel, the warnings before items move into an
+object…); Looks only, Everything changed and None tick the pages;
+Copy the code puts it on the clipboard. `system:share-import` opens the
+Import window with a sample code of a friend (draw distance, vsync, a chat
+colour with its swatch, the camera's field of view): every change shows its
+page, its label, the current value and the new one; unticking a page leaves
+it out of Apply; "Also put the other settings of these pages back to their
+defaults" adds those resets, marked "(default)"; a text without the header
+says it is not a code. After Apply, "Undo the last import" puts back only
+the settings it changed. Check that the camera angle changes without
+resetting the camera offsets. Lock a camera setting after import and try
+Undo. Other values should return immediately, and Undo should stay
+available for the locked setting until it can be restored in that session.
+Edit an imported value before Undo or after unlocking it before a retry.
+Undo should keep the newer value and tell you it did. Edit the name of a
+code and copy it immediately. The preview and the copy should match.
+Logging out (including in the offline demo) clears the preview and Undo, even
+if a setting was still locked or the same account logs in again.
+
 **Saved graphics presets (#1218).** `AURORA_DEMO_BARS=profiles` installs three
 demo profiles, including two with identical quality; add `AURORA_DEMO_OPTIONS=graphics` to inspect
 their editor. Use `graphics:profiles-list` to open its dropdown with one bin per
@@ -8791,7 +8820,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
-| `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
+| `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, a graphics preset dialog/list, or the share code windows |
 | `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
 | `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else as a spinner in the navigation bar |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
