@@ -3397,6 +3397,12 @@ It selects the torus at 625 and adds the face of the mesh with Shift at 645.
 Capture at 646 then 730: temporary highlight, inner and outer silhouettes of
 the two selected faces, materials unchanged after the fade.
 
+`multi-mesh-materials,138,126` places two separate mesh roots, selects
+both, and focuses the view. Capture at 660 and 730 with
+`AURORA_DEMO_BUILD_TAB=texture:bp`: both roots remain selected while the
+Blinn-Phong material panel is shown. The regression test simulates the
+Shift-click and checks the shared environment edit on both roots.
+
 `faces-picker,object:99620` selects a face at 625 and opens its texture
 picker at 635, with a very long name in a "Project textures" subfolder.
 Capture at 660 then 960: the 320 × 720-point picker (limited to the work area) stays bounded without
@@ -14203,7 +14209,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `file:` page or `about:blank`: only web pages go to the system browser),
   the status line and load bar under the page. An http(s) link clicked in
   a page opens in the same window; a SLURL acts in the viewer; a link that
-  asks for a new window (`target="_blank"`) does nothing.
+  asks for a new window (`target="_blank"`) does nothing. The page is
+  silent like every media of the demo: add `AURORA_DEMO_SOUND=ui` to hear
+  it. Its sound follows the Master and Media volumes and their mutes, also
+  while the window is rolled up, and stops when the window is closed.
 - **`AURORA_DEMO_AVATAR_WELCOME=<page>|sl`**: the Avatar Welcome Pack
   (toolbar `avatar`, Me › Avatar Welcome Pack… after Experiences,
   LLFloaterAvatarWelcomePack) stands for this page in demo and opens at
