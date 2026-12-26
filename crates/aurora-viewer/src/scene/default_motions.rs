@@ -55,6 +55,15 @@ pub(crate) fn walk_run_asset(id: Uuid, male: bool) -> Uuid {
     }
 }
 
+/// AGENT_WALK_ANIMS (LLVOAvatar::processAnimationStateChanges) that move:
+/// the walk, run and crouch-walk the Second Life viewer plays through
+/// LLKeyframeWalkMotion, matched to the ground speed (anim/gait.rs). Its
+/// turns are in that list too, but stand in place.
+pub(crate) fn walk_adjusted(id: Uuid) -> bool {
+    use crate::own_motion::{ANIM_CROUCHWALK, ANIM_RUN, ANIM_WALK};
+    [ANIM_WALK, ANIM_RUN, ANIM_CROUCHWALK].contains(&id)
+}
+
 // The reference viewer's static asset cache supplies these native clips.
 // Embed the same files so default locomotion needs no asset-server request.
 const GAITS: [(Uuid, &[u8]); 4] = [
@@ -156,6 +165,12 @@ fn emote_animation() -> Animation {
         hand_pose: 0,
         joints: Vec::new(),
     }
+}
+
+/// The bundled native gaits, for the walk-speed tests (anim/gait.rs).
+#[cfg(test)]
+pub(crate) fn gait_assets() -> &'static [(Uuid, &'static [u8])] {
+    &GAITS
 }
 
 /// Register built-in expressions (LLVOAvatar, LLEmote::create) and native
