@@ -3993,9 +3993,10 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 demo_selection(selection, &mode, &drawn, copied.ends());
             }
             lines_id = Some(content.id);
-            to_field = select_lines(ui, &content, &drawn, selection, &copied);
             let drafting = st.drafts.get(&st.selected).is_some_and(|draft| !draft.is_empty());
+            // before `select_lines`: what it holds back is not typed yet
             navigate_transcript(ui, &content, st.selected, drafting, viewport.translate(egui::vec2(0.0, correction)));
+            to_field = select_lines(ui, &content, &drawn, selection, &copied);
             if matches!(rows, Rows::Thread(_)) {
                 line_menu::demo_mark(ui, &drawn);
                 let first = clock.first;
@@ -4044,20 +4045,50 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     to_field
 }
 
+/// Keyboard input `navigate_transcript` can hand to the message field a
+/// frame later. Not Escape and Tab: egui moves the focus for them as the
+/// pass begins.
+fn can_wait(event: &egui::Event) -> bool {
+    use egui::{Event, Key};
+    match event {
+        Event::Key { key, .. } => !matches!(key, Key::Escape | Key::Tab),
+        Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_) => true,
+        _ => false,
+    }
+}
+
+/// Puts what `navigate_transcript` held back ahead of this pass's events, if
+/// it is from the frame before (or this frame's discarded pass) and the
+/// field has the keyboard; else it is dropped.
+fn replay_held_keys(ui: &egui::Ui, composer: egui::Id, held_id: egui::Id) {
+    let ctx = ui.ctx();
+    let Some((at, held)) = ctx.data_mut(|d| d.remove_temp::<(u64, Vec<egui::Event>)>(held_id)) else {
+        return;
+    };
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    if frame.saturating_sub(at) <= 1 && ui.memory(|m| m.has_focus(composer)) {
+        ui.input_mut(|i| {
+            i.events.splice(0..0, held);
+        });
+    }
+}
+
 /// Page Up / Down and Home / End from the lines or the message field. The
 /// field keeps a key bound to one of its chat shortcuts, and Home and End
-/// while it holds a draft (`drafting`), for its caret.
-fn navigate_transcript(
-    ui: &egui::Ui,
-    transcript: &egui::Response,
-    conversation: Option<uuid::Uuid>,
-    mut drafting: bool,
-    viewport: egui::Rect,
-) {
+/// while it holds a draft (`drafting`), for its caret. A Home or End after
+/// something the field has yet to do in this pass (an edit, or taking the
+/// keyboard from the lines) waits for the next frame with the keys behind
+/// it: only then is the draft known.
+fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation: Option<uuid::Uuid>, drafting: bool, viewport: egui::Rect) {
     use egui::{Event, Key, Modifiers, PointerButton};
 
     let composer = egui::Id::unique(("conv_input", conversation));
     let ctx = ui.ctx();
+    let held_id = composer.with("held_keys");
+    if !ui.is_sizing_pass() {
+        // before the test below, which looks for these keys
+        replay_held_keys(ui, composer, held_id);
+    }
     if !ui.is_enabled()
         || ui.is_sizing_pass()
         || !ui.input(|i| {
@@ -4126,23 +4157,28 @@ fn navigate_transcript(
     let end = (transcript.rect.height() - height).max(0.0);
     let start = viewport.min.y.clamp(0.0, end);
     let mut offset = start;
+    // the field has an earlier event of this pass still to process
+    let mut pending = false;
+    let mut held = Vec::new();
     ui.input_mut(|i| {
         i.events.retain(|event| {
+            if !held.is_empty() {
+                if !can_wait(event) {
+                    return true;
+                }
+                held.push(event.clone());
+                return false;
+            }
             match event {
                 Event::PointerButton { pressed: true, .. } => {
                     focused = presses.next().flatten();
-                    return true;
-                }
-                // text typed earlier in this frame is a draft already
-                Event::Text(_) | Event::Paste(_) | Event::Ime(egui::ImeEvent::Commit(_)) if focused == Some(true) => {
-                    drafting = true;
                     return true;
                 }
                 // typed on the lines, it goes to the field (`select_lines`),
                 // and the keys after it are the field's
                 Event::Text(t) if focused == Some(false) && !t.chars().any(char::is_control) => {
                     focused = Some(true);
-                    drafting = true;
+                    pending = true;
                     return true;
                 }
                 Event::Key {
@@ -4151,14 +4187,27 @@ fn navigate_transcript(
                     ..
                 } if focused == Some(false) => {
                     focused = Some(true);
+                    pending = true;
                     return true;
                 }
                 Event::Key {
-                    key: Key::Home | Key::End, ..
-                } if focused == Some(true) && drafting => return true,
-                _ if focused == Some(true) && keys.any_pressed(event) => return true,
+                    key: Key::Home | Key::End,
+                    pressed,
+                    ..
+                } if focused == Some(true) && (pending || drafting) => {
+                    // a click still to come may take the keyboard away: the
+                    // key stays the field's then, without waiting
+                    if !(pending && *pressed && presses.len() == 0) {
+                        return true;
+                    }
+                    held.push(event.clone());
+                }
+                _ if focused == Some(true) && keys.any_pressed(event) => {
+                    pending = true;
+                    return true;
+                }
                 Event::Key {
-                    key,
+                    key: key @ (Key::PageUp | Key::PageDown | Key::Home | Key::End),
                     pressed: true,
                     modifiers: Modifiers::NONE,
                     ..
@@ -4167,15 +4216,26 @@ fn navigate_transcript(
                         Key::PageUp => (offset - page).max(0.0),
                         Key::PageDown => (offset + page).min(end),
                         Key::Home => 0.0,
-                        Key::End => end,
-                        _ => return true,
+                        _ => end,
                     };
+                }
+                // may change the draft
+                Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) | Event::Key { pressed: true, .. }
+                    if focused == Some(true) =>
+                {
+                    pending = true;
+                    return true;
                 }
                 _ => return true,
             }
             false
         });
     });
+    if !held.is_empty() {
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(held_id, (frame, held)));
+        ctx.request_repaint();
+    }
     if offset != start {
         ui.scroll_with_delta_animation(egui::vec2(0.0, viewport.min.y - offset), egui::style::ScrollAnimation::none());
         ctx.request_repaint();
@@ -6706,6 +6766,19 @@ mod tests {
             frame_with_correction(composer, &[Key::Home, Key::PageDown], Modifiers::NONE, true, 0.0, 12.0),
             6.0
         );
+        // a click after them in the same frame: Home stays the field's
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        let clicked = vec![
+            egui::Event::Text("x".into()),
+            key(Key::Home),
+            egui::Event::PointerButton {
+                pos: egui::pos2(500.0, 500.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        assert_eq!(frame_with_events(composer, clicked, true, 0.0, 100.0), end);
     }
 
     fn transcript_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
