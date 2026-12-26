@@ -414,8 +414,7 @@ struct Network {
     /// The lengths at which the first bytes of each file were ever held.
     lengths: BTreeMap<(usize, usize), BTreeSet<usize>>,
     /// The textures that an error may have left short of bytes since they last
-    /// began: their line broke behind some, which are lost, or their first
-    /// picture had to make do with what was held (`Storm::frame`).
+    /// began: their line broke behind some, which are lost.
     left_short: BTreeSet<usize>,
 }
 
@@ -992,7 +991,7 @@ impl Storm {
             adaptive,
             ..
         } = self;
-        let make_do = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             if let Some(shop) = shop.filter(|_| together) {
                 scope.spawn(move || network.goes_on(&shop));
             }
@@ -1006,20 +1005,6 @@ impl Storm {
             s.take_finished(Duration::from_millis(if late { 0 } else { 50 }));
             s.adaptive.tick(now, *adaptive && !s.full_resolution, moving);
             s.update(jobs, &b.fetcher, ONLINE);
-            // (after a failure the first picture is made by the usual rule,
-            // `after_failure` in `TextureStreamer::update`. That one may call a
-            // lossless file finished with a quarter of the bytes that the early
-            // rule asks for: no more of them are asked for at that size)
-            let makes_do = |texture: &usize| {
-                let failed = |e: &&Entry| e.failures > 0 && e.decoded.is_none() && !e.data.is_empty();
-                let Some(e) = s.entries.get(&WORLD[*texture].id).filter(failed) else {
-                    return false;
-                };
-                let picture = e.usual_picture();
-                let enough = |info| early::enough(info, &e.data, e.complete, picture.level);
-                picture.from == FINISHED && e.info.as_ref().is_some_and(|info| !enough(info))
-            };
-            let make_do: Vec<usize> = (0..WORLD.len()).filter(makes_do).collect();
             s.reduce(frame, |slot, levels, waited| card.shrink(slot, levels, waited));
             card.frame();
             s.upload_in(card, jobs, UploadBudget::for_frame(frame));
@@ -1061,9 +1046,7 @@ impl Storm {
                 bytes: live,
             };
             s.travel_on(card, jobs, room, now);
-            make_do
         });
-        self.network.left_short.extend(make_do);
         let silent = self.b.s.silent.is_some_and(|until| Instant::now() < until);
         self.met[0] += u64::from(silent);
         // (by what was known of them before this frame: see above)
@@ -1515,9 +1498,9 @@ impl Storm {
             })
             .collect();
         // (these ask for what an error left them short of: their line broke once
-        // what had come made their picture, and those bytes are lost; or what was
-        // held at a failure had to do. A good reply since clears the failure, and
-        // may have brought less than they lack: hence the note)
+        // what had come made their picture, and those bytes are lost. A good reply
+        // since clears the failure, and may have brought less than they lack: hence
+        // the note)
         let short = |texture: &usize| self.network.left_short.contains(texture) && self.lacks_bytes(*texture);
         let sound = uses.keys().copied().filter(|texture| WORLD[*texture].sound());
         let short: BTreeSet<usize> = sound.filter(short).collect();

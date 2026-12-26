@@ -5312,7 +5312,16 @@ impl TextureStreamer {
                             }
                             // Decode at the best level the data allows.
                             None => {
-                                let picture = e.usual_picture();
+                                let mut picture = e.usual_picture();
+                                // (that rule ends a lossless file with a quarter
+                                // of the bytes that the early one asks for: the
+                                // others still come, once this picture is shown)
+                                if after_failure
+                                    && e.may_show_early(ui_wanted.contains(&id))
+                                    && e.info.is_some_and(|info| !early::enough(&info, &e.data, e.complete, picture.level))
+                                {
+                                    picture.from = e.data.len();
+                                }
                                 e.needs_decode(picture.level).then_some(picture)
                             }
                         };
@@ -13442,6 +13451,29 @@ mod tests {
             e.complete = true;
             assert_eq!(e.finished_level(), Some(2));
         }
+    }
+
+    /// A failed request leaves a lossless file with the blurred picture of the
+    /// usual rule, rather than with nothing. Its rest is still asked for, and
+    /// makes the last one.
+    #[test]
+    fn a_lossless_file_is_finished_once_its_rest_comes_after_a_failure() {
+        let mut b = RefreshBench::with_pack();
+        let (id, file) = (Uuid::from_u128(0x7ea2), textured_as(1024, true));
+        let info = aurora_assets::j2k_info(&file).unwrap();
+        let part = aurora_assets::bytes_for_discard(&info, 2);
+        assert!(!early::enough(&info, &file[..part], false, 2));
+        b.received(id, (&file[..part], false), 256.0);
+        for failures in 1..=4 {
+            b.range_error(id);
+            b.s.entries.get_mut(&id).unwrap().retry_at = None;
+            let first = if failures == 1 { vec![(2, false)] } else { vec![] };
+            assert_eq!(b.shows(id), first, "made once, and kept");
+            assert_eq!(b.s.entries[&id].sharp(), failures > 3, "what waits for it goes on in the end");
+        }
+        assert_eq!(b.answers(id, &file), part - 1);
+        assert_eq!(b.shows(id), [(2, false)]);
+        assert!(b.s.entries[&id].made_from == FINISHED && !b.s.entries[&id].has_work());
     }
 
     #[test]
