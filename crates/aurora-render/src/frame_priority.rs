@@ -1,6 +1,8 @@
 //! Priority of the threads a frame waits for: the main thread, the render
-//! thread and the pool workers that help the main thread in the frame's
-//! parallel loops (frame_par.rs).
+//! thread and those that help them: the pool workers in the frame's parallel
+//! loops (frame_par.rs), those that end its command buffers (helpers.rs) and
+//! those that work out the next one's sea (water_sea.rs). The voice's threads
+//! have it too: they do little, every 10 ms.
 //!
 //! At normal priority they share the cores with every other program's
 //! threads: while a compiler, a browser or another viewer keeps the cores
@@ -13,11 +15,16 @@
 //! processor. One step above normal, these threads get a core first when
 //! they have work; they sleep between frames (frame limiter, wait for the
 //! packet, workers without a loop), so they take nothing from the others
-//! then. The background decodes stay below normal (scene/jobs.rs).
+//! then. The workers that make textures and meshes are behind them: level with
+//! the other programs where there are only a few, below normal elsewhere, as
+//! the threads that only save and write always are (scene/jobs.rs).
 //!
 //! The wanted priority is global; each thread applies it to itself at its
 //! next turn ([`apply`]), so it can change while the viewer runs
-//! (AURORA_FRAME_PRIORITY=alt compares both, second after second).
+//! (AURORA_FRAME_PRIORITY=alt compares both, second after second). A thread
+//! has to run to do so, and starts at normal priority, whoever starts it: one
+//! made for a single frame first waits behind all that keeps the cores busy.
+//! Those that a frame waits for stay from one frame to the next.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -59,7 +66,7 @@ pub fn raised() -> bool {
     WANTED.load(Ordering::Relaxed) == RAISED
 }
 
-/// Give the calling thread, one of the frame's, the wanted priority if it
+/// Give the calling thread, one of the frame's or the voice's, the wanted priority if it
 /// does not have it yet (a load and a compare when it has).
 pub fn apply() {
     let wanted = WANTED.load(Ordering::Relaxed);

@@ -200,6 +200,10 @@ pub struct Frame<'a> {
     /// What the light panel's studio lights are placed with; None where
     /// there are none (the Avatar Studio, which has its own).
     pub placed: Option<placed_lights::PlacedView>,
+    /// The texture the studio spot shown there projects.
+    pub placed_texture: Option<placed_lights::ShownTexture>,
+    /// The interface's pictures, by texture.
+    pub images: &'a std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
 }
 
 /// The keys the help and the hints name.

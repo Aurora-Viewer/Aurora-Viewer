@@ -219,6 +219,12 @@ impl SignupUi {
         self.is_open() && [&self.web, &self.legal_web].iter().any(|w| w.focused && w.running())
     }
 
+    /// The pages of the window and of the Terms, for their volume
+    /// (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        [&mut self.web, &mut self.legal_web].into_iter()
+    }
+
     pub fn focused_web(&mut self) -> Option<&mut WebView> {
         if !self.is_open() {
             return None;

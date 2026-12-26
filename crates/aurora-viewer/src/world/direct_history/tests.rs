@@ -838,7 +838,7 @@ fn recent_participants_merge_without_opening_chats_and_obey_revoked_gates() {
     w.poll_chat_service();
     w.chat_log.cfg.log_im = true;
     w.mutes.state = LoadState::Requested(Instant::now() - Duration::from_secs(31));
-    assert!(w.mutes.check_timeout(None));
+    assert!(w.mutes.check_timeout(None).is_some());
     w.poll_chat_service();
     w.on_recent_conversations(vec![pending.clone()]);
     assert_eq!(w.recent.len(), 1, "a fallback mute cache is insufficient");
@@ -1254,6 +1254,37 @@ fn an_automatic_response_reopened_keeps_its_prefix() {
     let prefixed = aurora_i18n::tr!("world-status-auto-response", value0 = "Busy");
     // the resident's line, as it showed live
     assert_eq!(again[1], (prefixed, Origin::Log, ChatKind::Im));
+}
+
+/// #6189: the History window looked at a resident first, then their
+/// conversation opens: its read is its own, and its history shows.
+#[test]
+fn a_conversation_opened_after_the_history_window_gets_its_own_history() {
+    let root = temp();
+    archive(&root, &[row(1, "from the service")]);
+    let mut w = world(&root);
+    assert!(w.open_direct_preview(JANE, None));
+    w.chat_service_settle();
+    assert!(w.chat_service.take_preview(JANE).is_some());
+    // twice: the conversation closed and opened again reads again
+    for _ in 0..2 {
+        open_jane(&mut w);
+        settle(&mut w);
+        assert!(!w.chat_service.views[&JANE].loading);
+        assert_eq!(texts(&w).len(), 1, "the history shows");
+        assert!(w.chat_service.take_preview(JANE).is_none(), "nothing for the window");
+        w.social.ims.clear();
+        w.poll_chat_service();
+        assert!(!w.chat_service.views.contains_key(&JANE));
+    }
+    // a second look at the window while the conversation reads: each gets its answer
+    open_jane(&mut w);
+    assert!(w.open_direct_preview(JANE, None));
+    settle(&mut w);
+    assert!(!w.chat_service.views[&JANE].loading);
+    assert_eq!(texts(&w).len(), 1);
+    assert_eq!(w.chat_service.take_preview(JANE).map(|m| m.len()), Some(1));
+    clean(&w, &root);
 }
 
 #[test]

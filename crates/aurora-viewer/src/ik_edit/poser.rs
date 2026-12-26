@@ -186,6 +186,9 @@ pub(super) struct State {
     /// AURORA_DEMO_POSER=bvh: Also .bvh counts as ticked for this launch,
     /// without touching the setting, which is saved for every viewer.
     demo_bvh: bool,
+    /// AURORA_DEMO_POSER=compact-hidden: the armature counts as hidden until
+    /// an eye is clicked, the saved setting untouched in the same way.
+    demo_hidden: bool,
     name: String,
     priority: i32,
     pub(super) group: usize,
@@ -299,6 +302,15 @@ impl State {
     /// Whether the poses show what an export writes: Also .bvh.
     fn export_on_screen(&self) -> bool {
         self.config.also_bvh || self.demo_bvh
+    }
+    /// Whether the bones, the joints and the handles are drawn (the eye).
+    fn armature_shown(&self) -> bool {
+        self.config.markers && !self.demo_hidden
+    }
+    /// The eye's click, in either window, and the settings' switch.
+    fn toggle_armature(&mut self) {
+        self.config.markers = !self.armature_shown();
+        self.demo_hidden = false;
     }
 }
 impl Deref for State {
@@ -784,6 +796,8 @@ impl Editor {
             self.poser.joint_open = mode == "poser-compact-sliders";
             // compact-options: the gear's popover open
             self.poser.options_open = mode == "poser-compact-options";
+            // compact-hidden: the eye struck through, nothing on the avatar
+            self.poser.demo_hidden = mode == "poser-compact-hidden";
             self.poser.demo_bvh = mode == "poser-bvh" || mode == "poser-bvh-move";
             self.pose_layers(world);
         }
