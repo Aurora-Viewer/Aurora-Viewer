@@ -16523,6 +16523,11 @@ impl Backend {
         let was_held = self.capturing || self.snapshot_window.is_some();
         self.capturing = draws_capture(wanted.as_ref(), in_parts(&params));
         let held = self.capturing || self.snapshot_window.is_some();
+        // the window's targets were made again as the picture ended, while its
+        // frames still counted as held (`rebuild_targets`): refused, they are
+        // tried again now, before anything else asks for them. (Not between a
+        // film's frames, which would not match)
+        let retry = was_held && !held && params.film_job.is_none() && self.oom.picture_over();
         // a capture's first frame decides for all of it whether a refused
         // Ray Reconstruction is tried again (an external renderer has none)
         if !self.external {
@@ -16618,7 +16623,7 @@ impl Backend {
         if params.photo_context == crate::types::PhotoContext::None && self.gtao.drop_context() {
             self.rebuild_targets();
         }
-        if self.oom.targets_due(Instant::now()) || self.rt_leaves_room() {
+        if self.oom.targets_due(Instant::now()) || self.rt_leaves_room() || (retry && self.oom.first_use_refused) {
             self.rebuild_targets();
         }
         let snapshot = match wanted {

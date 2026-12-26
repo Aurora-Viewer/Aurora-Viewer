@@ -999,6 +999,15 @@ impl Refusals {
         first
     }
 
+    /// The first frame after a photo's or a 360° picture's: the window's
+    /// render targets, refused as it ended, are tried at once, not after the
+    /// wait of a refused set: they were asked for while the picture's still
+    /// held their room. Returns whether they were refused.
+    pub fn picture_over(&mut self) -> bool {
+        self.first_use_refused |= self.targets;
+        self.targets
+    }
+
     /// The render targets are about to be made again. `beside`: a required
     /// target was refused beside a set with ray tracing's targets. Returns
     /// whether ray tracing gives way to it. Not the first time: a set is made
@@ -1551,6 +1560,23 @@ pub(crate) mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    /// #7166: the world was gone for 2 s after a photo on a full card.
+    #[test]
+    fn the_window_refused_as_a_photo_ends_is_tried_at_once() {
+        let t0 = Instant::now();
+        let mut r = Refusals::default();
+        assert!(!r.picture_over() && !r.first_use_refused, "a photo with room");
+        r.targets_failed(t0);
+        assert!(!r.targets_due(t0), "the wait of a refused set");
+        assert!(r.picture_over());
+        // the same set with the photo's gone, then without ray tracing
+        // (`Backend::rebuild_targets`)
+        let beside = std::mem::take(&mut r.first_use_refused);
+        assert!(beside && !r.remake(beside), "the photo's may still have held the room");
+        r.targets_made();
+        assert!(!r.picture_over() && !r.first_use_refused);
     }
 
     #[test]
