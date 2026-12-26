@@ -164,6 +164,33 @@ fn frame(ctx: &egui::Context, plates: &mut Plates, tags: &[Tag<'_>], now: f64) -
     (rects, output.shapes.into_iter().map(|s| s.shape).collect())
 }
 
+/// A plate under the pointer grows and comes to the front, whatever its
+/// distance, and pushes the others (`declutter`) with its size at rest: the
+/// pointer going over a cloud of plates moves none of them.
+#[test]
+fn a_hovered_plate_comes_to_the_front_and_pushes_with_its_size_at_rest() {
+    let ctx = egui::Context::default();
+    let mut plates = Plates {
+        expand_on_hover: true,
+        ..Default::default()
+    };
+    // far first, as drawn: two compact pills
+    let tags = [tag(1, 25.0, content()), tag(2, 20.0, content())];
+    let (ids, now) = (|rects: &[(Uuid, Rect)]| rects.iter().map(|(id, _)| *id).collect::<Vec<_>>(), 1.0);
+    let (rects, _) = frame(&ctx, &mut plates, &tags, now);
+    assert_eq!(ids(&rects), [tags[0].id, tags[1].id]);
+    let rest = plates.steady_size(tags[0].id).expect("drawn at rest");
+    assert_eq!(rest, rects[0].1.size());
+    plates.hovered = Some(tags[0].id);
+    for step in 1..=20 {
+        let (rects, _) = frame(&ctx, &mut plates, &tags, now + f64::from(step) * 0.05);
+        assert_eq!(ids(&rects), [tags[1].id, tags[0].id], "the hovered plate last, on top");
+        assert_eq!(plates.steady_size(tags[0].id), Some(rest), "step {step}");
+    }
+    let grown = frame(&ctx, &mut plates, &tags, now + 1.1).0[1].1.size();
+    assert!(grown.x > rest.x && grown.y > rest.y, "expanded on hover: {grown:?} {rest:?}");
+}
+
 fn walk<'a>(shapes: &'a [egui::Shape], visit: &mut impl FnMut(&'a egui::Shape)) {
     for shape in shapes {
         match shape {
