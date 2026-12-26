@@ -2271,6 +2271,65 @@ mod tests {
         }
     }
 
+    /// #7277: the row clicked before a teleport kept the movement keys.
+    #[test]
+    fn a_teleport_gives_the_movement_keys_back_and_keeps_the_selection() {
+        use crate::app::teleport_keyboard::{Moment, release};
+        for classic in [false, true] {
+            for moment in [Moment::Leaving, Moment::Landing] {
+                let mut h = Harness::new();
+                h.classic = classic;
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                }
+                h.select(id(8100), false);
+                assert!(h.ctx.egui_wants_keyboard_input());
+                let selection = h.st.selection.clone();
+                assert!(release(&h.ctx, [&mut h.st, &mut h.dual], moment, false));
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                    assert!(!h.ctx.egui_wants_keyboard_input(), "movement keys belong to the avatar");
+                }
+                assert_eq!(h.st.selection, selection);
+                // a click in the list takes the keyboard again
+                h.select(id(8100), false);
+                assert!(h.ctx.egui_wants_keyboard_input());
+            }
+        }
+    }
+
+    /// #7277, in the right pane of the two-pane layout: its list has a state
+    /// of its own, and took the keyboard back on the next frame.
+    #[test]
+    fn a_teleport_gives_the_movement_keys_back_from_the_right_pane_too() {
+        use crate::app::teleport_keyboard::{Moment, release};
+        for classic in [false, true] {
+            for moment in [Moment::Leaving, Moment::Landing] {
+                let mut h = Harness::new();
+                h.classic = classic;
+                h.prefs.dual_panel = true;
+                super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 900.0));
+                h.dual.show_original(&h.world.inventory, id(8100));
+                h.dual.expand_all = Some(true);
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                }
+                let row = h
+                    .ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", h.dual.ui_id, id(8100)))))
+                    .expect("right pane row");
+                h.click(row.left_center() + egui::vec2(80.0, 0.0), Default::default());
+                assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.dual))));
+                assert!(release(&h.ctx, [&mut h.st, &mut h.dual], moment, false));
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                    assert!(!h.ctx.egui_wants_keyboard_input(), "movement keys belong to the avatar");
+                }
+                assert_eq!(h.dual.selected, Some(id(8100)));
+            }
+        }
+    }
+
     #[test]
     fn delete_after_inventory_rez_targets_the_world_until_the_inventory_is_clicked_again() {
         use crate::build::{BuildSettings, BuildTool, FLAGS_CREATE_SELECTED, Mods, Tool};
