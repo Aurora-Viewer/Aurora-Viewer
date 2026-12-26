@@ -1595,8 +1595,8 @@ mod tests {
 
     /// The safe graphics, forced or chosen (Use), while the viewer holds
     /// other values than the user's for a while: the user's own are kept
-    /// aside, and Restore gives those back, never a photo's 512 m and
-    /// MSAA 8x or the first step's 32 m.
+    /// aside, and Restore gives those back, never a photo's 512 m or the
+    /// first step's 32 m.
     #[test]
     fn values_held_for_a_while_are_never_kept_aside() {
         let mut own = crate::settings::Settings::default();
