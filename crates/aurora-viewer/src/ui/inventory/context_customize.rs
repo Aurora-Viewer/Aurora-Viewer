@@ -160,6 +160,9 @@ struct Editor {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) help: std::collections::BTreeMap<String, String>,
+    /// The groups whose heading opens a window when clicked: the command it
+    /// chooses, and its tooltip.
+    pub(crate) headings: std::collections::BTreeMap<String, (usize, &'static str)>,
     root: Option<(Uuid, Id, String)>,
     /// The window the menu is drawn in (`lost_window_focus`).
     viewport: egui::ViewportId,
@@ -817,6 +820,17 @@ impl View<'_> {
                                 self.state.regions.push(ui.min_rect().expand(4.0));
                             },
                         );
+                        // not while the menu is arranged, nor in an icon bar,
+                        // where the click is what opens the sub-menu
+                        if self.profile.locked
+                            && !icon
+                            && entry.enabled
+                            && !hidden_zone(self.resolved, zone)
+                            && let Some((index, tip)) = self.state.headings.get(&entry.id)
+                            && menu::heading_clicked(response, tip)
+                        {
+                            self.chosen = Some(*index);
+                        }
                     }
                 } else {
                     let mut expanded = self.profile.open.get(&entry.id).copied().unwrap_or(open);

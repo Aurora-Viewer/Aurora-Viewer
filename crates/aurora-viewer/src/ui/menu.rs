@@ -1582,9 +1582,37 @@ pub fn submenu(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool,
 }
 
 /// [`submenu`] that returns its own row, for a heading that is also an
-/// action when clicked (the import menu).
+/// action when clicked ([`heading_clicked`]).
 pub fn submenu_heading(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: impl FnOnce(&mut Ui)) -> egui::Response {
     command_submenu(ui, p, icon, label, enabled, body)
+}
+
+/// Whether the heading of a sub-menu that also opens a window was clicked:
+/// `row` is what [`submenu_heading`] gave, `tip` says what the click opens.
+/// The caller closes the menu. Only a click of the pointer counts: Enter and
+/// Space on the focused row enter its sub-menu, as on every other heading.
+///
+/// An Aurora addition: in Firestorm, Alchemy and the Second Life viewer a
+/// branch of a menu only opens its sub-menu (LLMenuItemBranchGL,
+/// indra/llui/llmenugl.cpp).
+pub(crate) fn heading_clicked(row: &egui::Response, tip: &str) -> bool {
+    if heading_demo().is_some() {
+        let at = crate::ui::bar_scale::layer_rect_on_screen(&row.ctx, row.layer_id, row.rect).center();
+        row.ctx.data_mut(|d| d.insert_temp(Id::unique(("menu_heading_demo", tip)), at));
+    }
+    // egui hides the tooltip of a row whose sub-menu is open, which it is as
+    // soon as the pointer is on it: shown here once the pointer rests
+    if row.hovered() {
+        let ctx = &row.ctx;
+        let delay = ctx.global_style().interaction.tooltip_delay;
+        let still = ctx.input(|i| i.pointer.time_since_last_movement());
+        if still < delay {
+            ctx.request_repaint_after_secs(delay - still);
+        } else {
+            egui::Tooltip::for_widget(row).show(|ui| ui.label(tip));
+        }
+    }
+    row.clicked_by(egui::PointerButton::Primary)
 }
 
 pub(crate) fn command_submenu(
@@ -2238,22 +2266,8 @@ pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     if !matches!(frame, 540 | 541 | 550 | 560) {
         return Vec::new();
     }
-    let wolf = [
-        Id::unique("bars_island_menu"),
-        Id::unique("classic_main_menu"),
-        super::bars::tool_button_id("aurora_menu"),
-    ]
-    .into_iter()
-    .find_map(|id| ctx.read_response(id))
-    .map_or(egui::pos2(30.0, 30.0), |button| {
-        crate::ui::bar_scale::layer_rect_on_screen(ctx, button.layer_id, button.rect).center()
-    });
-    let click = |pressed| egui::Event::PointerButton {
-        pos: wolf,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
+    let wolf = demo_wolf_button(ctx);
+    let click = |pressed| demo_press(wolf, pressed);
     match frame {
         540 => vec![egui::Event::PointerMoved(wolf), click(true)],
         541 => vec![click(false)],
@@ -2262,6 +2276,89 @@ pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
         560 => vec![egui::Event::Text(query.clone())],
         _ => Vec::new(),
     }
+}
+
+/// The centre of the wolf menu's button, wherever it is.
+fn demo_wolf_button(ctx: &egui::Context) -> egui::Pos2 {
+    [
+        Id::unique("bars_island_menu"),
+        Id::unique("classic_main_menu"),
+        super::bars::tool_button_id("aurora_menu"),
+    ]
+    .into_iter()
+    .find_map(|id| ctx.read_response(id))
+    .map_or(egui::pos2(30.0, 30.0), |button| {
+        crate::ui::bar_scale::layer_rect_on_screen(ctx, button.layer_id, button.rect).center()
+    })
+}
+
+fn demo_press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// `AURORA_DEMO_MENU_HEADING=<heading>[,click]`: the heading and whether it
+/// is clicked.
+fn heading_demo() -> Option<&'static (String, bool)> {
+    static HEADING: std::sync::OnceLock<Option<(String, bool)>> = std::sync::OnceLock::new();
+    HEADING
+        .get_or_init(|| {
+            let value = std::env::var("AURORA_DEMO_MENU_HEADING").ok()?;
+            let (heading, click) = value.split_once(',').unwrap_or((&value, ""));
+            Some((heading.trim().to_owned(), click.trim() == "click"))
+        })
+        .as_ref()
+}
+
+/// `AURORA_DEMO_MENU_HEADING=import|environment|appearance|community|disturbance[,click]`:
+/// the pointer rests on a heading that also opens a window, from frame 620.
+/// The first two are reached through the wolf menu, opened at frames 540–541;
+/// the others need the right-click menu of `AURORA_DEMO_RCLICK`. `click`
+/// clicks it at frames 700–701.
+pub fn heading_demo_input(ctx: &egui::Context, frame: u64, raw: &mut egui::RawInput) {
+    let Some((heading, click)) = heading_demo() else {
+        return;
+    };
+    // the menus close when the window loses the keyboard, and a capture runs
+    // behind the other windows of the PC
+    raw.focused = true;
+    raw.events.retain(|event| !matches!(event, egui::Event::WindowFocused(false)));
+    if let Some(viewport) = raw.viewports.get_mut(&raw.viewport_id) {
+        viewport.focused = Some(true);
+    }
+    if !matches!(frame, 540 | 541 | 570 | 620 | 700 | 701) {
+        return;
+    }
+    let (parent, tip) = match heading.as_str() {
+        "import" => ("menu:common-build", aurora_i18n::tr!("import-menu-heading-tip")),
+        "environment" => ("menu:common-world", aurora_i18n::tr!("ui-bars-environment-heading-tip")),
+        "appearance" => ("", aurora_i18n::tr!("ui-context-appearance-tip")),
+        "community" => ("", aurora_i18n::tr!("ui-context-community-tip")),
+        "disturbance" => ("", aurora_i18n::tr!("ui-context-disturbance-tip")),
+        _ => return,
+    };
+    let wolf = demo_wolf_button(ctx);
+    let row = ctx.data(|d| d.get_temp::<egui::Pos2>(Id::unique(("menu_heading_demo", tip))));
+    let events = match frame {
+        540 if !parent.is_empty() => vec![egui::Event::PointerMoved(wolf), demo_press(wolf, true)],
+        541 if !parent.is_empty() => vec![demo_press(wolf, false)],
+        570 => ctx
+            .data(|d| d.get_temp::<egui::Rect>(Id::unique(("main_menu_entry", parent))))
+            .map(|row| egui::Event::PointerMoved(row.center()))
+            .into_iter()
+            .collect(),
+        620 => {
+            log::info!("demo menu heading {heading}: {row:?}");
+            row.map(egui::Event::PointerMoved).into_iter().collect()
+        }
+        700 | 701 if *click => row.map(|at| demo_press(at, frame == 700)).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    raw.events.extend(events);
 }
 
 #[cfg(test)]

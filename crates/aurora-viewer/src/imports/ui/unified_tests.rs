@@ -1719,6 +1719,24 @@ fn import_with_the_floating_bar_brings_the_bar_and_the_window_only_when_the_queu
     assert!(f.imports.launcher_open && f.imports.open);
 }
 
+/// A click on Build › Import itself opens the window and never hides it, the
+/// queue empty or not; the floating bar comes with it only with its setting.
+#[test]
+fn a_click_on_the_import_heading_never_hides_the_window() {
+    for with_bar in [false, true] {
+        let mut f = Fixture::new();
+        f.prefs.use_import_bar = with_bar;
+        f.imports.open = false;
+        f.imports.entries.clear();
+        for _ in 0..2 {
+            f.imports.open_import(&f.ctx, with_bar);
+            f.settle();
+            assert!(f.imports.open);
+            assert_eq!(f.imports.launcher_open, with_bar);
+        }
+    }
+}
+
 /// The import block's shortcut (Ctrl+U as given) and its button: the window
 /// alone with the window's own Add files, the floating bar's rule with the
 /// setting.

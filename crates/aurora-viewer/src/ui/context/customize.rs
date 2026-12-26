@@ -96,6 +96,7 @@ impl Customization {
             .filter(|(_, entry)| matches!(entry.kind, entries::Kind::Unavailable))
             .map(|(id, _)| (id.clone(), crate::ui::menu::not_yet().into()))
             .collect();
+        self.editor.headings = catalog.headings.clone();
         let root = ui.layer_id().id;
         self.editor.prepare(ui.ctx(), item, root, scope, prefs);
         let profile = profile(prefs, scope);
@@ -124,6 +125,9 @@ pub(super) struct Catalog {
     pub(super) entries: Vec<layout::Entry>,
     commands: Vec<entries::Entry>,
     originals: BTreeMap<String, entries::Entry>,
+    /// The groups whose heading opens a window when clicked: its command,
+    /// and what the tooltip says.
+    headings: BTreeMap<String, (usize, &'static str)>,
 }
 
 impl Catalog {
@@ -132,6 +136,7 @@ impl Catalog {
             entries: Vec::new(),
             commands: Vec::new(),
             originals: BTreeMap::new(),
+            headings: BTreeMap::new(),
         };
         catalog.flatten(entries, layout::TEXT, "", true);
         catalog.entries.push(layout::Entry {
@@ -162,6 +167,14 @@ impl Catalog {
             let kind = match &entry.kind {
                 entries::Kind::Submenu(children) => {
                     self.flatten(children, &layout::children(&id), &id, enabled && entry.enabled);
+                    if let Some((action, tip)) = entry.opens.as_ref().filter(|_| enabled && entry.enabled) {
+                        self.headings.insert(id.clone(), (self.commands.len(), *tip));
+                        self.commands.push(entries::Entry {
+                            opens: None,
+                            kind: entries::Kind::Action(action.clone()),
+                            ..entry.clone()
+                        });
+                    }
                     layout::Kind::Group {
                         direction: layout::Direction::Horizontal,
                         open: false,
@@ -208,6 +221,7 @@ impl Catalog {
                     label: entry.label.clone(),
                     enabled: true,
                     checked: None,
+                    opens: None,
                     kind: entries::Kind::Info,
                 });
                 original.label = entry.label.clone();
@@ -259,6 +273,7 @@ pub(super) fn radial_entries(
         label: aurora_i18n::tr!("scene-menu-customize").into(),
         enabled: true,
         checked: None,
+        opens: None,
         kind: entries::Kind::Action(CtxAction::CustomizeMenu(Box::new(menu.clone()))),
     });
     (result, customized)
@@ -387,7 +402,9 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::DisplayName => "DisplayName",
         CtxAction::HoverHeight => "HoverHeight",
         CtxAction::OpenAppearance { .. } => "OpenAppearance",
+        CtxAction::OpenAppearanceWindow => "OpenAppearanceWindow",
         CtxAction::OpenPeople(..) => "OpenPeople",
+        CtxAction::OpenPeopleWindow => "OpenPeopleWindow",
         CtxAction::ZoomAvatar(..) => "ZoomAvatar",
         CtxAction::TeleportToAvatar(..) => "TeleportToAvatar",
         CtxAction::ShowOnMap(..) => "ShowOnMap",

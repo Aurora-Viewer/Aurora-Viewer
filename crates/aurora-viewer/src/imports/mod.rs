@@ -1235,6 +1235,16 @@ impl Imports {
         }
     }
 
+    /// A click on Build › Import itself: the import window, brought to the
+    /// front when it is open already, never hidden. With `with_bar` the bar
+    /// comes with it, as in [`Self::toggle_import`].
+    pub fn open_import(&mut self, ctx: &egui::Context, with_bar: bool) {
+        self.open_window(ctx);
+        if with_bar {
+            crate::ui::widgets::open_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
+        }
+    }
+
     /// The import block's button and its shortcut (Ctrl+U by default,
     /// `ui::toolbar::drawers::ensure_import_bar`). With the window's own Add
     /// files, the window alone, the bar of type buttons put away (human

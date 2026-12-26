@@ -594,3 +594,115 @@ fn toolbar_only_commands_have_a_menu_row() {
         crate::ui::toolbar::ready("vr_view")
     );
 }
+
+const IMPORT: &str = "menu:common-build/import-types";
+const ENVIRONMENT: &str = "menu:common-world/common-environment";
+
+/// Import and Environment open their window when their own row is clicked
+/// (human request, 2026-12-25); the other groups only open their sub-menu,
+/// and Environment too while RLVa holds the environment.
+#[test]
+fn two_group_headings_open_their_window_and_rlva_holds_environment() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let st = super::islands::tests::status(true, true);
+    let mut invoke = |command: &str| {
+        let mut action = BarAction::None;
+        ctx.run_ui(Default::default(), |ui| {
+            collect_menu(ui, &p, &mut panels, &st);
+            commands::request(ui.ctx(), command);
+            action = dispatch_menu(ui, &p, &mut panels, &st);
+        })
+        .textures_delta
+        .clear();
+        let catalogue = commands::catalogue(&ctx);
+        let opening: Vec<String> = catalogue
+            .entries
+            .iter()
+            .filter(|entry| entry.opens.is_some())
+            .map(|entry| entry.button.command.clone())
+            .collect();
+        (action, std::mem::take(&mut panels.environment), opening)
+    };
+    let (action, environment, opening) = invoke(IMPORT);
+    assert!(matches!(action, BarAction::ImportWindow) && !environment);
+    assert_eq!(opening, [ENVIRONMENT, IMPORT]);
+    let (action, environment, _) = invoke(ENVIRONMENT);
+    assert!(matches!(action, BarAction::None) && environment);
+    let (action, environment, _) = invoke("menu:common-build");
+    assert!(matches!(action, BarAction::None) && !environment);
+    ctx.data_mut(|d| d.insert_temp(rlva_env_locked_id(), true));
+    let (action, environment, opening) = invoke(ENVIRONMENT);
+    assert!(matches!(action, BarAction::None) && !environment);
+    assert_eq!(opening, [IMPORT]);
+}
+
+/// The drawn menu: Build only opens its sub-menu; Import shows its imports
+/// and its tooltip under the pointer, and a click asks for its window and
+/// closes the menu.
+#[test]
+fn a_click_on_the_drawn_import_row_asks_for_its_window() {
+    let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&frames.ctx, 1.0);
+    let p = theme.palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let st = super::islands::tests::status(true, true);
+    let mut toolbar = ToolbarUi::default();
+    let mut frame = |events: Vec<egui::Event>| {
+        let texts = frames.run(events, |ui| {
+            collect_menu(ui, &p, &mut panels, &st);
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("Wolf", |ui| {
+                    commands::show(ui, &p, &mut toolbar, &ToolbarSettings::default(), "");
+                });
+            });
+        });
+        (texts, commands::take_request(&frames.ctx))
+    };
+    let mut point = |label: &str, click: bool| {
+        let mut asked = None;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(Vec::new()).0;
+        }
+        let at = texts
+            .iter()
+            .find(|text| text.source == label)
+            .unwrap_or_else(|| panic!("{label} missing"))
+            .rect
+            .center();
+        frame(vec![egui::Event::PointerMoved(at)]);
+        if click {
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                asked = asked.or(frame(vec![button]).1);
+            }
+        }
+        // (a second: the tooltip waits for the pointer to rest, and egui counts
+        // it as moving for a few frames after its last event)
+        for _ in 0..60 {
+            texts = frame(Vec::new()).0;
+        }
+        (texts.into_iter().map(|text| text.source).collect::<Vec<_>>(), asked)
+    };
+    let (build, import) = (aurora_i18n::tr!("common-build"), aurora_i18n::tr!("import-menu"));
+    let shows = |texts: &[String], label: &str| texts.iter().any(|text| text == label);
+    point("Wolf", true);
+    let (texts, asked) = point(build, true);
+    assert_eq!(asked, None);
+    assert!(shows(&texts, import));
+    let (texts, asked) = point(import, false);
+    assert_eq!(asked, None);
+    assert!(shows(&texts, aurora_i18n::tr!("import-menu-textures")));
+    assert!(shows(&texts, aurora_i18n::tr!("import-menu-heading-tip")), "{texts:?}");
+    let (texts, asked) = point(import, true);
+    assert_eq!(asked.as_deref(), Some(IMPORT));
+    assert!(!shows(&texts, import), "the menu closed");
+}

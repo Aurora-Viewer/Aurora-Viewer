@@ -26,6 +26,9 @@ pub struct Entry {
     /// The keys of the row's shortcut, as the menu writes them at its right
     /// end (the Legacy Viewer's menus do too); empty without one.
     pub keys: String,
+    /// For a group whose heading also opens a window when clicked: what its
+    /// tooltip says ([`heading`]). None while it may not (RLVa).
+    pub opens: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,6 +161,7 @@ pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked
                 enabled,
                 checked,
                 keys: keys.to_owned(),
+                opens: None,
             });
         }
         let clicked = enabled && !group && !session.fired && session.target.as_ref() == Some(&id);
@@ -169,6 +173,31 @@ pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked
         response.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
     }
     response
+}
+
+/// The group just scanned opens a window when its heading is clicked: noted
+/// for the menu, which draws from the catalogue. True when it is the command
+/// asked for.
+pub fn heading(tip: &'static str) -> bool {
+    SESSION.with_borrow_mut(|session| {
+        let Some(session) = session else { return false };
+        if session.disabled > 0 {
+            return false;
+        }
+        let id = format!("{PREFIX}{}", session.path.join("/"));
+        let Some(entry) = session
+            .catalogue
+            .entries
+            .iter_mut()
+            .find(|entry| entry.group && entry.button.command == id)
+        else {
+            return false;
+        };
+        entry.opens = Some(tip);
+        let clicked = !session.fired && session.target.as_ref() == Some(&id);
+        session.fired |= clicked;
+        clicked
+    })
 }
 
 pub fn information(icon: &str, label: &str, separator: bool) {
@@ -195,6 +224,7 @@ pub fn information(icon: &str, label: &str, separator: bool) {
             enabled: false,
             checked: None,
             keys: String::new(),
+            opens: None,
         });
     });
 }
@@ -315,7 +345,13 @@ fn show_children(
             });
         }
         toolbar.menu_appearance_context(&response, button);
-        if !entry.group && response.clicked() && entry.enabled && !ToolbarUi::intercepting(ui.ctx()) {
+        // a group's heading only opens its sub-menu, unless it names a window
+        let clicked = if entry.group {
+            entry.opens.is_some_and(|tip| menu::heading_clicked(&response, tip))
+        } else {
+            response.clicked() && entry.enabled
+        };
+        if clicked && !ToolbarUi::intercepting(ui.ctx()) {
             request(ui.ctx(), &button.command);
             ui.close();
         }
