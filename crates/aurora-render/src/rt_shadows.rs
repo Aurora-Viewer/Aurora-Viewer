@@ -13724,6 +13724,134 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
     }
 
+    /// The places on a softbox's disc of `frames` frames at each of 16 x 16
+    /// pixels, a pixel after the other, run on the GPU as the lamps' pass draws
+    /// them (rt_view.wgsl `disc_point`, rt_lights.wgsl `disc_place`): in radii,
+    /// for a disc whose centre stands `height` of its radius over the surface's
+    /// plane, which rises across it towards `uphill` (radians). None without a
+    /// GPU.
+    fn disc_places(frames: u32, height: f32, uphill: f32) -> Option<Vec<glam::Vec2>> {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let function = crate::blend_tests::shader_function;
+        // v.x the pixel, v.y the frame, v.z: 0 for the place's x, 1 for its y
+        let rule = format!(
+            "const PI: f32 = 3.14159265;\n{}{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    let pixel = u32(v.x);
+    let u = disc_point(vec2<u32>(pixel % 16u, pixel / 16u), u32(v.y));
+    return disc_place(u, {height:?}, vec2<f32>({:?}, {:?}))[u32(v.z)];
+}}",
+            function(&view, "ign", &[]),
+            function(&view, "disc_point", &[]),
+            function(&lights, "disc_place", &[]),
+            uphill.cos(),
+            uphill.sin(),
+        );
+        let inputs: Vec<[f32; 4]> = (0..256)
+            .flat_map(|pixel| (0..frames).flat_map(move |frame| [0.0, 1.0].map(|axis| [pixel as f32, frame as f32, axis, 0.0])))
+            .collect();
+        let places = crate::blend_tests::evaluate(&rule, &inputs)?;
+        Some(places.as_chunks::<2>().0.iter().map(|p| glam::Vec2::from_array(*p)).collect())
+    }
+
+    /// The part of the disc over the plane, in small squares of the same size:
+    /// what the places of [`disc_places`] must cover evenly.
+    fn disc_over(height: f32, uphill: f32) -> Vec<glam::Vec2> {
+        let way = glam::Vec2::from_angle(uphill);
+        let across = |i: i32| (i as f32 + 0.5) / 200.0 - 1.0;
+        (0..400)
+            .flat_map(|i| (0..400).map(move |j| glam::Vec2::new(across(i), across(j))))
+            .filter(|p| p.length_squared() < 1.0 && height + p.dot(way) > 0.0)
+            .collect()
+    }
+
+    // A surface nearly edge-on to a softbox, a wall beside it, has a part of
+    // the disc below its own plane. That part gives it no light, with a caster
+    // or without: the filter of the shadow maps leaves it out
+    // (softbox_shadow.wgsl `faced`). The rays that went to it were stopped by
+    // the surface itself and counted as shadow: a bare wall a quarter of the
+    // light's radius away lost a third of its light.
+    #[test]
+    fn rt_shadows_a_softbox_sends_no_ray_under_the_surface() {
+        for uphill in [0.0, 0.9, 2.5, -1.7] {
+            let way = glam::Vec2::from_angle(uphill);
+            for height in [2.0, 0.75, 0.5, 0.25, 0.0] {
+                let Some(places) = disc_places(64, height, uphill) else {
+                    return;
+                };
+                let name = format!("{height} of the radius over the plane, uphill {uphill}");
+                let under = places.iter().filter(|p| height + p.dot(way) < -1e-5).count();
+                assert_eq!(under, 0, "{name}: of {} rays, these go under the plane", places.len());
+                assert!(places.iter().all(|p| p.length() < 1.0 + 1e-5), "{name}: off the disc");
+                // every part of what is seen has its share of them: squares a
+                // quarter of the radius wide
+                let seen = disc_over(height, uphill);
+                let square = |p: &glam::Vec2| ((p.y * 4.0 + 4.0) as usize).min(7) * 8 + ((p.x * 4.0 + 4.0) as usize).min(7);
+                let shares = |places: &[glam::Vec2]| {
+                    let mut shares = [0.0f32; 64];
+                    for p in places {
+                        shares[square(p)] += 1.0 / places.len() as f32;
+                    }
+                    shares
+                };
+                for (k, (found, due)) in shares(&places).iter().zip(shares(&seen)).enumerate() {
+                    assert!((found - due).abs() < 0.004, "{name}: square {k} has {found} of the rays for {due}");
+                }
+            }
+        }
+    }
+
+    // The history of a pixel averages twelve frames, and the denoiser the
+    // pixels around: the places must fill the disc as evenly over those few
+    // when a part of it is left out as when none is, or the penumbra is
+    // grainier.
+    #[test]
+    fn rt_shadows_a_softbox_cut_by_the_surface_stays_as_even() {
+        // how far the light found is from the true one by the 12 frames of a
+        // pixel, and by the 4 x 4 pixels of a frame, under casters that hide a
+        // quarter, a half and three quarters of what is seen, from 16 sides
+        let errors = |height: f32| -> Option<[f32; 2]> {
+            let places = disc_places(12, height, 0.9)?;
+            let block = |k: usize| {
+                let (frame, x, y) = (k % 12, k / 12 % 4 * 4, k / 48 * 4);
+                (0..16).map(|i| places[((y + i / 4) * 16 + x + i % 4) * 12 + frame]).collect()
+            };
+            let of_a_pixel: Vec<Vec<glam::Vec2>> = places.chunks(12).map(<[_]>::to_vec).collect();
+            let of_a_frame: Vec<Vec<glam::Vec2>> = (0..192).map(block).collect();
+            let seen = disc_over(height, 0.9);
+            let mut sums = [0.0f32; 2];
+            for side in 0..16 {
+                let way = glam::Vec2::from_angle(side as f32 * std::f32::consts::TAU / 16.0);
+                let mut order: Vec<f32> = seen.iter().map(|p| p.dot(way)).collect();
+                order.sort_by(f32::total_cmp);
+                for hidden in [0.25, 0.5, 0.75f32] {
+                    let edge = order[(hidden * order.len() as f32) as usize];
+                    for (sum, sets) in sums.iter_mut().zip([&of_a_pixel, &of_a_frame]) {
+                        for set in sets {
+                            let lit = set.iter().filter(|p| p.dot(way) > edge).count() as f32 / set.len() as f32;
+                            *sum += (lit - (1.0 - hidden)).powi(2) / (48 * sets.len()) as f32;
+                        }
+                    }
+                }
+            }
+            Some(sums.map(f32::sqrt))
+        };
+        let Some(whole) = errors(2.0) else {
+            return;
+        };
+        // (places drawn at random: 0.13 and 0.11)
+        assert!(whole[0] < 0.08 && whole[1] < 0.065, "{whole:?} with the whole disc");
+        // (on the plane itself, the light has faded to nothing)
+        for (height, more) in [(0.75, 1.1), (0.5, 1.1), (0.25, 1.15), (0.0, 1.3)] {
+            let cut = errors(height).expect("a GPU, as above");
+            assert!(
+                cut[0] < more * whole[0] && cut[1] < more * whole[1],
+                "{height} of the radius over the plane: off by {cut:?}, {whole:?} with the whole disc"
+            );
+        }
+    }
+
     /// `AURORA_RT_POSED_BUILD`: `trace` alone asks the fast trace.
     #[test]
     fn rt_shadows_posed_build_flags_by_name() {

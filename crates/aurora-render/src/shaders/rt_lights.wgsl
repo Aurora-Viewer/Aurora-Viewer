@@ -852,6 +852,43 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
     return glass_passes(c, posed, dir);
 }
 
+// The place on a light's disc for the numbers `u` (0..1 each), in radii along
+// its two sides, every place of the part used as likely as any other. `height`
+// is how far the disc's centre stands over a plane through the point (m, over
+// 0), `slope` how much higher the rim is on each of its sides: what is under
+// the plane is left out.
+//
+// Seen from its centre, what is left is a triangle, whose far side is where
+// the plane cuts the disc, and the rest of the turn. `u.y` picks a direction by
+// the area up to it, from the middle of the cut each way, and `u.x` how far
+// along it: the places move evenly with `u`, so its sequence fills this part
+// from frame to frame and between neighbours as it fills a whole disc, which it
+// becomes as the plane leaves it. (Another draw for a place under the plane
+// would break the sequence; the place mirrored would count a part twice.)
+fn disc_place(u: vec2<f32>, height: f32, slope: vec2<f32>) -> vec2<f32> {
+    var way = 2.0 * PI * u.y;
+    var out = 1.0;
+    let steep = length(slope);
+    if (height < steep) {
+        // how far off the centre the cut is, the angle from there to its end,
+        // and the area of that half of the triangle
+        let cut = height / steep;
+        let end = acos(cut);
+        let corner = 0.5 * cut * sin(end);
+        let down = atan2(-slope.y, -slope.x);
+        let part = 2.0 * fract(u.y - down / (2.0 * PI) + 0.5) - 1.0;
+        let area = abs(part) * (corner + 0.5 * (PI - end));
+        var off = end + 2.0 * (area - corner);
+        if (area < corner) {
+            let along = 2.0 * area / (cut * cut);
+            off = atan(along);
+            out = cut * sqrt(1.0 + along * along);
+        }
+        way = down + sign(part) * off;
+    }
+    return out * sqrt(u.x) * vec2<f32>(cos(way), sin(way));
+}
+
 // The ray from `origin` to the point `u` (two numbers in 0..1) of light
 // `i`'s disc: w -1 when nothing stands in its way, xyz then what
 // the glass on its way leaves of the light (`lamp_trace`); else w the
@@ -859,9 +896,10 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
 // stopped the ray, from as far behind it as the pixel is, and xyz 0: a
 // stopped ray brings no light, and `cs_layer_direct` adds xyz as the light
 // that arrives, whatever w says. `flat` is the normal of the pixel's
-// triangle. `shift`: raised to how far the shadow of what stopped the ray
-// moved here since last frame (m; `lamp_trace`'s is what casts it).
-fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
+// triangle, `n` its smooth one. `shift`: raised to how far the shadow of
+// what stopped the ray moved here since last frame (m; `lamp_trace`'s is what
+// casts it).
+fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
     let lt = lights[i];
     let size = light_size(i);
     // the sphere about the light's prim, and the disc the rays aim at (a
@@ -876,9 +914,26 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }
     let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
     let up = cross(axis, side);
-    let r = size * sqrt(u.x);
-    let phi = 2.0 * PI * u.y;
-    let toward = aim + (side * cos(phi) + up * sin(phi)) * r;
+    var height = 1.0;
+    var slope = vec2<f32>(0.0);
+    // The part of a softbox's disc below the surface's own plane gives it no
+    // light, shadow or not: no ray goes there, as its shadow map's filter does
+    // not count it (softbox_shadow.wgsl `faced`). Stopped by the surface
+    // itself, such rays darkened a bare wall beside the lamp. The plane is the
+    // triangle's. Where that is turned from the middle of the disc, only the
+    // smooth normal still lights the pixel, along the terminator of a rounded
+    // mesh: that normal's plane, which the triangles about it do not cut
+    // (rt_common.wgsl `shadows`). (A disc of 30 cm at most loses little:
+    // the other lamps keep all of it.)
+    if (lt.apex.w > 0.0) {
+        let face = select(n, flat, dot(flat, aim) > 0.0);
+        if (dot(face, aim) > 0.0) {
+            height = dot(face, aim);
+            slope = size * vec2<f32>(dot(face, side), dot(face, up));
+        }
+    }
+    let at = size * disc_place(u, height, slope);
+    let toward = aim + side * at.x + up * at.y;
     let span = length(toward);
     let dir = toward / max(span, 1e-6);
     // up to where the ray enters the sphere that holds the light's own
@@ -1509,7 +1564,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
         let i = weighted_light(pick.x, total, reaching, world, n);
         let tint = light_tint(i);
         var shift = 0.0;
-        let ray = light_ray(i, origin, flat, pick.yz, &shift);
+        let ray = light_ray(i, origin, flat, n, pick.yz, &shift);
         sent += tint;
         arrived += tint * ray.rgb;
     }
@@ -1688,7 +1743,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
                 to = weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n);
             }
             var shift = 0.0;
-            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
+            let ray = light_ray(to, origin, flat, n, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
             if (ray.w < 0.0) {
                 arrived |= 1u << r;
                 through[r] = ray.xyz;
