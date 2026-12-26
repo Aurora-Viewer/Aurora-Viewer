@@ -112,6 +112,9 @@ pub struct SeaSettings {
     /// "Extreme waves": the sliders go far past nature's (a safety catch
     /// for the seas no one would sail).
     pub extreme: bool,
+    /// "Curling waves": the swell throws its lip over reefs and steep
+    /// beaches (aurora_render::water_curl).
+    pub curls: bool,
 }
 
 impl Default for SeaSettings {
@@ -123,6 +126,7 @@ impl Default for SeaSettings {
             saved: Vec::new(),
             max_height: NO_LIMIT,
             extreme: false,
+            curls: true,
         }
     }
 }
@@ -210,6 +214,8 @@ impl SeaSettings {
             } else {
                 f32::INFINITY
             },
+            curls: self.curls,
+            wind_set: self.source == SeaSource::Mine,
         }
     }
 

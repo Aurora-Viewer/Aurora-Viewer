@@ -311,6 +311,9 @@ struct Ride {
     pivot: Vec3,
     hull: Hull,
     seen: f32,
+    /// how high the curling wave holds it (m, `Rides::lift`): it passes
+    /// faster than a hull's own heave answers, which left the hull in it
+    lift: f32,
 }
 
 impl Ride {
@@ -378,7 +381,15 @@ impl Rides {
     /// and what it turns about (its waterline under its hull's middle, in
     /// the root's frame: `place`).
     pub fn pose(&self, id: &Uuid) -> Option<(f32, Quat, Vec3)> {
-        self.rides.get(id).map(|r| (r.heave.at, r.tilt(), r.pivot))
+        self.rides.get(id).map(|r| (r.heave.at + r.lift, r.tilt(), r.pivot))
+    }
+
+    /// Hold `id`'s ride `lift` m up the curling wave
+    /// (aurora_render::water_barrel).
+    pub fn lift(&mut self, id: &Uuid, lift: f32) {
+        if let Some(r) = self.rides.get_mut(id) {
+            r.lift = if lift.is_finite() { lift.clamp(-MAX_HEAVE, MAX_HEAVE) } else { 0.0 };
+        }
     }
 
     /// Move `id`'s ride toward the `sea` under it at `time`, its hull
@@ -415,6 +426,7 @@ impl Rides {
                         pivot,
                         hull,
                         seen: time,
+                        lift: 0.0,
                     },
                 );
                 true

@@ -263,6 +263,8 @@ mod vr_control;
 pub mod vram;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
+pub mod water_barrel;
+pub mod water_curl;
 pub mod water_effects;
 pub mod water_fft;
 pub mod water_gate;
@@ -752,14 +754,16 @@ struct ProbeFrame {{view_proj:mat4x4<f32>}};
 @group(0) @binding(0) var<uniform> frame:ProbeFrame;
 fn world_clip(p:vec3<f32>)->vec4<f32> {{return frame.view_proj*vec4<f32>(p,1.0);}}
 struct VsIn {{@builtin(vertex_index) vertex:u32,@builtin(instance_index) layer:u32}};
-struct WaterOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>,@location(1) level:f32}};
+struct WaterOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>,@location(1) level:f32,@location(2) rest:vec2<f32>}};
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>}};
 fn water_vertex(input:VsIn)->WaterOut {{
     let corners=array<vec2<f32>,6>(vec2<f32>(-100.0,-100.0),vec2<f32>(100.0,-100.0),vec2<f32>(100.0,100.0),
         vec2<f32>(-100.0,-100.0),vec2<f32>(100.0,100.0),vec2<f32>(-100.0,100.0));
     let world=vec3<f32>(corners[input.vertex],20.0-f32(input.layer)*0.01);
-    return WaterOut(frame.view_proj*vec4<f32>(world,1.0),world,20.0);
+    return WaterOut(frame.view_proj*vec4<f32>(world,1.0),world,20.0,world.xy);
 }}
+// (no curling wave here: no lip to tear)
+fn water_lip_torn(p:vec2<f32>)->bool {{return false;}}
 fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);}}
 @vertex fn vs_exclusion(input:VsIn)->VsOut {{let water=water_vertex(input);return VsOut(water.clip,water.world_pos);}}
 {vertex}
@@ -1089,7 +1093,9 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
 struct Frame {{view_proj:mat4x4<f32>}};
 @group(0) @binding(0) var<uniform> frame:Frame;
 fn world_clip(p:vec3<f32>)->vec4<f32> {{return frame.view_proj*vec4<f32>(p,1.0);}}
-struct WaterOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>}};
+struct WaterOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>,@location(1) rest:vec2<f32>}};
+// (no curling wave here: no lip to tear)
+fn water_lip_torn(p:vec2<f32>)->bool {{return false;}}
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>}};
 @vertex fn vertex(@builtin(vertex_index) v:u32,@builtin(instance_index) layer:u32)->WaterOut {{
     let corners=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
@@ -1097,7 +1103,7 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
     let world=vec3<f32>(corners[v]*w,w);
     // The clip position the frame's matrix gives this point: the depth
     // reads the fragment's 1/w, like the viewer's water.
-    return WaterOut(vec4<f32>(corners[v]*w,0.5*w,w),world);
+    return WaterOut(vec4<f32>(corners[v]*w,0.5*w,w),world,world.xy);
 }}
 {depth}
 "#

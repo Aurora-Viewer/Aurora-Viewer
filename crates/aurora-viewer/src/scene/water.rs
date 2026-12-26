@@ -93,6 +93,11 @@ pub struct WaterGpu {
     quad: Option<MeshAlloc>,
     /// The slabs' graded grids on a curved planet (`slab_lines`).
     slabs: Vec<MeshAlloc>,
+    /// How far the curling wave moves the surface past the waves' own reach
+    /// (m, aurora_render::water_barrel), for what is in view.
+    pub bulge: f32,
+    /// Where the curling waves keep the waves' grids fine.
+    pub fine: Fine,
     /// How far the void water reaches now (`void_reach`).
     reach: f32,
     /// The patches' grids by level (`lod_level`): a whole patch's for the
@@ -147,7 +152,7 @@ impl WaterGpu {
         // meshes nothing draws with them off (every patch one quad)
         if waves && self.lod.is_empty() {
             self.lod = (WHOLE_FROM..=LOD_TOP).map(|level| lod_mesh(renderer, level, None)).collect();
-            self.lod_sub = (0..=WHOLE_FROM)
+            self.lod_sub = (0..=SQUARES_TO)
                 .flat_map(|level| (0..16).map(move |sub| (level, sub)))
                 .map(|(level, sub)| lod_mesh(renderer, level, Some(sub)))
                 .collect();
@@ -319,7 +324,7 @@ impl WaterGpu {
     pub fn draws(&self, view: &super::CullView, quality: Option<u8>, radius: Option<f32>) -> impl Iterator<Item = DrawCmd> + '_ {
         let view = *view;
         let curvature = aurora_render::curvature::Curvature::new(view.eye, radius);
-        let quality = quality.filter(|_| !self.lod.is_empty() && self.lod_sub.len() == 16 * (WHOLE_FROM as usize + 1));
+        let quality = quality.filter(|_| !self.lod.is_empty() && self.lod_sub.len() == 16 * (SQUARES_TO as usize + 1));
         let reach = quality.map_or(0.0, lod_reach);
         let quad = self.quad;
         let cmd = |a: MeshAlloc, record: u32| DrawCmd {
@@ -329,6 +334,7 @@ impl WaterGpu {
             record,
             bounds: [0.0; 4],
         };
+        let bulge = self.bulge.max(0.0);
         self.tiles.iter().flat_map(move |tile| {
             let own = tile.mesh;
             let subdivide = quality.is_some() && !tile.patches.is_empty() && nearest(view.eye, tile.origin, tile.size) < reach;
@@ -342,8 +348,8 @@ impl WaterGpu {
                     // farthest corner (the frustum test is flat)
                     let far = (view.eye.truncate() - center.truncate()).abs() + size * 0.5;
                     let sag = curvature.drop_at(view.eye.truncate() + far);
-                    let drawn =
-                        (i == 0) != subdivide && view.sphere_visible(center - Vec3::Z * sag * 0.5, size.length() * 0.5 + 0.7 + sag * 0.5);
+                    let drawn = (i == 0) != subdivide
+                        && view.sphere_visible(center - Vec3::Z * sag * 0.5, size.length() * 0.5 + 0.7 + bulge + sag * 0.5);
                     if drawn {
                         picks[0] = own.or(quad);
                     }
@@ -353,17 +359,20 @@ impl WaterGpu {
                         && let (None, Some(q)) = (own, quality)
                         && (size - Vec2::splat(PATCH)).abs().max_element() < 0.01
                     {
-                        match lod_level(nearest(view.eye, origin, size), q) {
+                        let level = |origin: Vec3, size: Vec2| lod_level(self.fine.distance(view.eye, origin, size, q), q);
+                        match level(origin, size) {
                             None => {}
-                            Some(level) if level >= WHOLE_FROM => picks[0] = self.lod[(level - WHOLE_FROM) as usize],
-                            // the nearest patches by their 16 m squares, each
-                            // at its own nearest point's level
+                            Some(l) if l >= WHOLE_FROM && Some(l) == lod_level(nearest(view.eye, origin, size), q) => {
+                                picks[0] = self.lod[(l - WHOLE_FROM) as usize]
+                            }
+                            // the nearest patches, and those a curling wave
+                            // stands on, by their 16 m squares, each at its
+                            // own nearest point's level
                             Some(_) => {
                                 for (sub, pick) in picks.iter_mut().enumerate() {
                                     let square = origin + (Vec2::new((sub % 4) as f32, (sub / 4) as f32) * PATCH / 4.0).extend(0.0);
-                                    let level = lod_level(nearest(view.eye, square, Vec2::splat(PATCH / 4.0)), q)
-                                        .map_or(WHOLE_FROM, |l| l.min(WHOLE_FROM));
-                                    *pick = self.lod_sub[(level as usize) * 16 + sub];
+                                    let l = level(square, Vec2::splat(PATCH / 4.0)).map_or(SQUARES_TO, |l| l.min(SQUARES_TO));
+                                    *pick = self.lod_sub[(l as usize) * 16 + sub];
                                 }
                             }
                         }
@@ -385,6 +394,8 @@ const LOD_TOP: u32 = 8;
 /// The levels from which a patch takes one grid; under it, its 16 m squares
 /// take theirs (a whole patch at 12.5 cm would pass 16-bit indices).
 const WHOLE_FROM: u32 = 2;
+/// The coarsest level the 16 m squares have (4 m cells).
+const SQUARES_TO: u32 = 5;
 /// What marks the waves' grids' vertices for env.wgsl (`uv.y`): this plus
 /// the grid's cells across its patch.
 const LOD_MARK: f32 = 1000.0;
@@ -438,6 +449,71 @@ pub(super) fn lod_level(distance: f32, quality: u8) -> Option<u32> {
     (finest..=LOD_TOP).find(|&level| distance < k * lod_cell(level))
 }
 
+/// Where the curling waves keep the waves' grids fine, however far from the
+/// camera: env.wgsl `water_lod_distance`, for whole squares of water.
+#[derive(Debug, Clone, Default)]
+pub struct Fine(Vec<FineCrest>);
+
+#[derive(Debug, Clone)]
+struct FineCrest {
+    /// The way it goes, and where the box it keeps fine lies along it and
+    /// along its crest (m).
+    way: Vec2,
+    from: Vec2,
+    to: Vec2,
+    /// Its least height, and its greatest share of the eased distance.
+    height: f32,
+    on: f32,
+}
+
+impl Fine {
+    pub fn of(curls: &aurora_render::water_barrel::Curls) -> Self {
+        let crests = curls.crests.iter().zip(&curls.nodes).take(curls.count());
+        Self(
+            crests
+                .filter_map(|([[x, y, ahead, along], [spacing, top, ..]], nodes)| {
+                    // (between two nodes it is between them: their bounds)
+                    let least = |k: usize| nodes.iter().map(|n| n[k]).fold(f32::MAX, f32::min);
+                    let most = |k: usize| nodes.iter().map(|n| n[k]).fold(f32::MIN, f32::max);
+                    // (the patches are chosen before the waves go on a
+                    // frame, `App`: a little more than they need, so that no
+                    // crack opens as they move)
+                    let on = (2.0 * most(3) + 0.15).min(1.0);
+                    if most(3) <= 0.0 || most(2) <= 0.9 || least(2) >= 5.25 {
+                        return None;
+                    }
+                    let round = 12.0 + 2.5 * top + 2.0;
+                    let length = spacing * (nodes.len() - 1) as f32;
+                    Some(FineCrest {
+                        way: Vec2::new(*x, *y),
+                        from: Vec2::new(ahead + least(0) - round, along - 0.1),
+                        to: Vec2::new(ahead + most(0) + round, along + length + 0.1),
+                        height: 0.95 * least(1),
+                        on,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The least distance any point of the square at `origin` counts as for
+    /// its grid at `quality`.
+    fn distance(&self, eye: Vec3, origin: Vec3, size: Vec2, quality: u8) -> f32 {
+        let far = nearest(eye, origin, size);
+        let (_, k) = lod_params(quality);
+        let cell = k * 0.25 * [2.0, 1.5, 1.0, 1.0][quality.min(3) as usize];
+        let middle = origin.truncate() + size * 0.5;
+        let near = |c: &&FineCrest| {
+            let at = Vec2::new(middle.dot(c.way), middle.dot(c.way.perp()));
+            let half = 0.5 * Vec2::new(size.dot(c.way.abs()), size.dot(c.way.perp().abs()));
+            (at + half).cmpge(c.from).all() && (at - half).cmple(c.to).all()
+        };
+        (self.0.iter().filter(near))
+            .map(|c| far + (far.min(cell * c.height.max(1.19)) - far) * c.on)
+            .fold(far, f32::min)
+    }
+}
+
 /// The distance from `eye` to the nearest point of the square at `origin`
 /// (its height the water's) `size` across.
 fn nearest(eye: Vec3, origin: Vec3, size: Vec2) -> f32 {
@@ -446,19 +522,19 @@ fn nearest(eye: Vec3, origin: Vec3, size: Vec2) -> f32 {
 }
 
 /// Where env.wgsl's `water_lod_morph` puts a grid vertex of level `level`
-/// at `p` (region metres, on its level's lattice) on water at `z`, seen
-/// from `eye` at `quality`: slid onto each coarser level's lattice as its
+/// at `p` (region metres, on its level's lattice), `distance` what a point
+/// counts as far from the camera (`water_lod_distance`), at `quality`: slid onto each coarser level's lattice as its
 /// distance passes three quarters of that level's reach, all the way by
 /// its reach (the distance from which `lod_level` gives patches that
 /// coarser grid). For the tests.
 #[cfg(test)]
-fn lod_morph(p: Vec2, level: u32, z: f32, eye: Vec3, quality: u8) -> Vec2 {
+fn lod_morph(p: Vec2, level: u32, quality: u8, distance: impl Fn(Vec2) -> f32) -> Vec2 {
     let (_, k) = lod_params(quality);
     let mut q = p;
     for l in level..=LOD_TOP {
         let c = lod_cell(l);
         let top = k * c;
-        let d = eye.distance(q.extend(z));
+        let d = distance(q);
         let t = ((d - 0.75 * top) / (0.25 * top)).clamp(0.0, 1.0);
         let m = t * t * (3.0 - 2.0 * t);
         if m <= 0.0 {
@@ -547,6 +623,7 @@ fn mesh(renderer: &mut Renderer, n: usize) -> Option<MeshAlloc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_render::water_barrel::Curls;
 
     const EARTH: Option<f32> = Some(aurora_render::curvature::EARTH_RADIUS);
 
@@ -575,11 +652,48 @@ mod tests {
         assert!((PATCH / 4.0 / lod_cell(0) + 1.0).powi(2) < u16::MAX as f32);
     }
 
+    /// env.wgsl `water_lod_distance`.
+    fn counts_as(p: Vec2, z: f32, eye: Vec3, quality: u8, curls: &Curls) -> f32 {
+        let smooth = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let far = eye.distance(p.extend(z));
+        let cell = lod_params(quality).1 * 0.25 * [2.0, 1.5, 1.0, 1.0][quality as usize];
+        let mut d = far;
+        for c in 0..curls.count() {
+            let ([x, y, ahead, along], [spacing, ..]) = (curls.crests[c][0], curls.crests[c][1]);
+            let way = Vec2::new(x, y);
+            let at = Vec2::new(p.dot(way) - ahead, p.dot(way.perp()) - along);
+            let f = at.y / spacing;
+            if f <= 0.0 || f >= 23.0 {
+                continue;
+            }
+            let i = (f + 0.5).floor();
+            let s = f - i;
+            let i = i as usize;
+            let parts = [
+                (i.saturating_sub(1), 0.5 * (0.5 - s) * (0.5 - s)),
+                (i, 0.75 - s * s),
+                ((i + 1).min(23), 0.5 * (0.5 + s) * (0.5 + s)),
+            ];
+            let node: [f32; 4] = std::array::from_fn(|k| parts.iter().map(|&(i, w)| curls.nodes[c][i][k] * w).sum());
+            let on = (2.0 * node[3]).min(1.0)
+                * smooth(1.0, 2.0, node[2])
+                * (1.0 - smooth(4.2, 5.2, node[2]))
+                * (1.0 - smooth(0.0, 12.0, (at.x - node[0]).abs() - 2.5 * node[1]));
+            d = d.min(far + (far.min(cell * node[1].max(1.25)) - far) * on);
+        }
+        d
+    }
+
     /// The vertices of the edge x = `x` of the patch at `origin` (64 m, on
     /// water at `z`) as `WaterGpu::draws` draws it from `eye` at `quality`
     /// (its whole grid, its 16 m squares' or one quad) and env.wgsl morphs
     /// them.
-    fn drawn_edge(origin: Vec2, x: f32, z: f32, eye: Vec3, quality: u8) -> Vec<Vec2> {
+    fn drawn_edge(origin: Vec2, x: f32, z: f32, eye: Vec3, quality: u8, curls: &Curls) -> Vec<Vec2> {
+        let fine = Fine::of(curls);
+        let level_of = |origin: Vec2, size: f32| lod_level(fine.distance(eye, origin.extend(z), Vec2::splat(size), quality), quality);
         let column = if (x - origin.x).abs() < 1.0 { 0 } else { 3 };
         let mut out = Vec::new();
         let mut along = |from: f32, length: f32, level: Option<u32>| {
@@ -589,15 +703,17 @@ mod tests {
             };
             let c = lod_cell(level);
             for i in 0..=(length / c).round() as usize {
-                out.push(lod_morph(Vec2::new(x, from + i as f32 * c), level, z, eye, quality));
+                out.push(lod_morph(Vec2::new(x, from + i as f32 * c), level, quality, |p| {
+                    counts_as(p, z, eye, quality, curls)
+                }));
             }
         };
-        match lod_level(nearest(eye, origin.extend(z), Vec2::splat(PATCH)), quality) {
-            Some(level) if level < WHOLE_FROM => {
+        let alone = lod_level(nearest(eye, origin.extend(z), Vec2::splat(PATCH)), quality);
+        match level_of(origin, PATCH) {
+            Some(level) if level < WHOLE_FROM || Some(level) != alone => {
                 for row in 0..4 {
                     let square = origin + Vec2::new(column as f32, row as f32) * 16.0;
-                    let level =
-                        lod_level(nearest(eye, square.extend(z), Vec2::splat(16.0)), quality).map_or(WHOLE_FROM, |l| l.min(WHOLE_FROM));
+                    let level = level_of(square, 16.0).map_or(SQUARES_TO, |l| l.min(SQUARES_TO));
                     along(square.y, 16.0, Some(level));
                 }
             }
@@ -621,11 +737,23 @@ mod tests {
             seed as f32 / u32::MAX as f32
         };
         let (z, a, b) = (20.0, Vec2::new(0.0, 0.0), Vec2::new(64.0, 0.0));
-        for _ in 0..300 {
+        for round in 0..400 {
             let eye = Vec3::new(-300.0 + 700.0 * next(), -300.0 + 700.0 * next(), z + 0.5 + 250.0 * next() * next());
+            // (from the hundredth on, a curling wave somewhere over them)
+            let mut curls = Curls::default();
+            if round >= 100 {
+                let way = Vec2::from_angle(std::f32::consts::TAU * next());
+                let middle = Vec2::new(40.0 + 48.0 * next(), 64.0 * next());
+                let (height, stage, share) = (0.4 + 4.0 * next(), 1.0 + 3.8 * next(), next());
+                curls.crests[0] = [
+                    [way.x, way.y, middle.dot(way), middle.dot(way.perp()) - 30.0],
+                    [2.6, height, -60.0, 60.0],
+                ];
+                curls.nodes[0] = std::array::from_fn(|i| [(i as f32 * 0.4).sin() * 5.0, height, stage + 0.02 * i as f32, share]);
+            }
             for quality in 0..4 {
-                let left = drawn_edge(a, 64.0, z, eye, quality);
-                let right = drawn_edge(b, 64.0, z, eye, quality);
+                let left = drawn_edge(a, 64.0, z, eye, quality, &curls);
+                let right = drawn_edge(b, 64.0, z, eye, quality, &curls);
                 for (from, to) in [(&left, &right), (&right, &left)] {
                     for p in from {
                         assert!(

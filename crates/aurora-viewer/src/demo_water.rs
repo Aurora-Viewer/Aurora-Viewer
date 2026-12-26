@@ -35,10 +35,18 @@ pub fn mode() -> Option<&'static str> {
 /// sliders set to those (on the preset, or on the default shape), to
 /// reproduce a sea someone tuned on the grid.
 fn sea_preset() -> Option<crate::weather::sea::SeaShape> {
-    mode().filter(|m| m.contains("sea"))?;
+    let tube = mode().filter(|m| m.contains("sea"))?.contains("sea-tube");
     let preset = std::env::var("AURORA_DEMO_SEA_PRESET")
         .ok()
-        .and_then(|p| crate::weather::sea::preset(p.trim()));
+        .and_then(|p| crate::weather::sea::preset(p.trim()))
+        // (`sea-tube`: long rollers from far away, a light wind)
+        .or_else(|| {
+            tube.then(|| crate::weather::sea::SeaShape {
+                state: 0.4,
+                swell: 1.5,
+                ..crate::weather::sea::preset("swell").unwrap_or_default()
+            })
+        });
     let shape = std::env::var("AURORA_DEMO_SEA_SHAPE").ok().map(|v| {
         let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         let mut shape = preset.clone().unwrap_or_default();
@@ -65,8 +73,24 @@ pub fn sea_panel_setup(settings: &mut Settings) -> bool {
     if let Some(shape) = sea_preset() {
         settings.sea.source = crate::weather::sea::SeaSource::Mine;
         settings.sea.shape = shape;
+        if mode().is_some_and(|m| m.contains("sea-tube")) {
+            // (whatever the panel was left at: the swell onto the reef)
+            settings.sea.from = 270.0;
+            settings.sea.curls = !mode().is_some_and(|m| m.contains("no-curls"));
+            settings.sea.max_height = f32::MAX;
+        }
     }
     mode().is_some_and(|m| m.contains("sea-panel"))
+}
+
+/// The wind set by hand, `own`, as `sea-swing` turns it: by 60° at one go
+/// after 15 s, the swell coming round to it within the minute.
+pub fn swung(own: glam::Vec2) -> glam::Vec2 {
+    if mode().is_some_and(|m| m.contains("sea-swing")) && sea_clock().elapsed().as_secs_f32() > 15.0 {
+        glam::Vec2::from_angle(-60f32.to_radians()).rotate(own)
+    } else {
+        own
+    }
 }
 
 /// The wind over the demo's water (m/s, blowing toward). The `sea` modes
@@ -227,7 +251,21 @@ pub fn update(
         }
     }
     if crate::ao::water_demo::mode().is_none() && camera.free().is_none() {
-        let (eye, target) = if mode.contains("deep-lights") {
+        let (eye, target) = if mode.contains("sea-tube-boat") {
+            // beside the boat as a wave breaks over the reef under it
+            (Vec3::new(60.0, 146.0, 23.8), Vec3::new(42.0, 131.0, 20.8))
+        } else if mode.contains("sea-tube-in") {
+            // low over the reef, into the tube as it comes up the crest
+            (Vec3::new(46.0, 152.0, 21.6), Vec3::new(38.0, 126.0, 21.2))
+        } else if mode.contains("sea-tube-pier") {
+            (Vec3::new(68.0, 130.0, 29.0), Vec3::new(38.0, 126.0, 20.0))
+        } else if mode.contains("sea-tube-far") {
+            // the same from some 100 m away
+            (Vec3::new(132.0, 168.0, 33.0), Vec3::new(34.0, 126.0, 20.5))
+        } else if mode.contains("sea-tube") {
+            // from the beach's side, over the reef to the open sea
+            (Vec3::new(66.0, 150.0, 25.0), Vec3::new(34.0, 126.0, 20.5))
+        } else if mode.contains("deep-lights") {
             // Looking down at the deep floor of the `deep-lights` set, 48 m
             // under the water line, its lamp in the middle.
             (Vec3::new(32.0, 92.0, -21.0), Vec3::new(40.0, 100.0, -27.6))
@@ -535,6 +573,21 @@ pub fn update(
                 }
             }
         }
+        // (`sea-tube`: the reef and what floats alone)
+        let tube = mode.contains("sea-tube");
+        if tube {
+            parts.clear();
+            // (`sea-tube-pier`: a stone jetty and a low deck on pilings in
+            // the waves' way, which take them down there)
+            if mode.contains("sea-tube-pier") {
+                let stone = [0.42, 0.42, 0.44, 1.0];
+                parts.push((99580, Vec3::new(40.0, 112.0, 19.3), Vec3::new(3.0, 14.0, 5.0), stone));
+                parts.push((99560, Vec3::new(43.0, 144.0, 20.8), Vec3::new(12.0, 8.0, 0.25), wood));
+                for (n, (x, y)) in [(38.0, 141.0), (48.0, 141.0), (38.0, 147.0), (48.0, 147.0)].into_iter().enumerate() {
+                    parts.push((99561 + n as u32, Vec3::new(x, y, 18.5), Vec3::new(0.4, 0.4, 4.6), wood));
+                }
+            }
+        }
         for (id, pos, scale, color) in parts {
             objects.push(super::prim(
                 id,
@@ -553,22 +606,24 @@ pub fn update(
             texture: SEA_REEF_MESH,
             sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
         };
-        objects.push(super::prim(
-            99630,
-            Vec3::new(4.0, 134.0, 19.5),
-            Quat::IDENTITY,
-            Vec3::new(14.0, 14.0, 3.0),
-            aurora_prim::VolumeParams {
-                sculpt: Some(reef),
-                ..Default::default()
-            },
-            super::te([0.42, 0.4, 0.36, 1.0], 0, false, 0.0),
-            aurora_prim::ExtraParams {
-                sculpt: Some(reef),
-                ..Default::default()
-            },
-            "",
-        ));
+        if !tube {
+            objects.push(super::prim(
+                99630,
+                Vec3::new(4.0, 134.0, 19.5),
+                Quat::IDENTITY,
+                Vec3::new(14.0, 14.0, 3.0),
+                aurora_prim::VolumeParams {
+                    sculpt: Some(reef),
+                    ..Default::default()
+                },
+                super::te([0.42, 0.4, 0.36, 1.0], 0, false, 0.0),
+                aurora_prim::ExtraParams {
+                    sculpt: Some(reef),
+                    ..Default::default()
+                },
+                "",
+            ));
+        }
         // `sea-kelp`: a bed of kelp, flexible blades on the lagoon's floor
         // some 4.7 m down, swaying with the swell's surge under the water
         // (scene/flexible.rs `FlexiWater`); half of them with the wind
@@ -700,6 +755,7 @@ pub fn update(
         if id == 99500
             && (crate::ao::water_demo::mode().is_some()
                 || mode.contains("parts-")
+                || mode.contains("sea-tube")
                 || mode.contains("waterline")
                 || mode.contains("deck")
                 || mode.contains("optics-")

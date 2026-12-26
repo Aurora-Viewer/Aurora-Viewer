@@ -643,7 +643,28 @@ fn height(x: f32, y: f32) -> f32 {
     } else {
         0.0
     };
-    21.5 + shore + hill + dune + relief + sea_island(x, y) + steep_hill(x, y) + altitude()
+    let ground = 21.5 + shore + hill + dune + relief + sea_island(x, y) + steep_hill(x, y);
+    tube_reef(x, y, ground) + altitude()
+}
+
+/// The water demo's `sea-tube` modes: the lagoon's floor as a reef, 2.6 m
+/// under the water, rising out of 12 m along an edge set askew to the west
+/// swell, so that its waves plunge over it and peel along it
+/// (aurora_render::water_curl); deeper past its two ends, where they do
+/// not break. `ground` elsewhere.
+fn tube_reef(x: f32, y: f32, ground: f32) -> f32 {
+    static TUBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*TUBE.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea-tube"))) {
+        return ground;
+    }
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let edge = 30.0 + 0.22 * (y - 126.0).clamp(-45.0, 45.0);
+    let channel = 4.0 * smooth(40.0, 60.0, (y - 126.0).abs());
+    let bed = 8.0 + (9.4 - channel) * smooth(edge - 9.0, edge + 7.0, x);
+    bed + (ground - bed) * smooth(50.0, 68.0, x)
 }
 
 /// AURORA_DEMO_STEEP_HILL=1: a 10 m mound north-east of the plaza, its
@@ -691,7 +712,7 @@ pub fn late_land() -> Option<NetEvent> {
 /// swell refracting round it and its shadow.
 fn sea_island(x: f32, y: f32) -> f32 {
     static SEA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*SEA.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea"))) {
+    if !*SEA.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea") && !m.contains("sea-tube"))) {
         return 0.0;
     }
     let r2 = (x - 26.0).powi(2) + (y - 152.0).powi(2);

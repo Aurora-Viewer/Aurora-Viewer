@@ -42,6 +42,16 @@ const MAX_WATER_IMPULSES: usize = 192;
 // quad and collapse the others. Counts remain within the shared particle cap.
 pub(crate) const WATER_PARTICLE_VERTICES: u32 = 18;
 
+/// The curling waves' spray (env.wgsl `vs_water_curl_spray`): the instances
+/// shared out among the crests' places, by the quality; none while no crest
+/// curls.
+pub(crate) fn curl_spray(sea: &Sea, quality: u8, on: bool) -> u32 {
+    if !on || sea.curls.count() == 0 {
+        return 0;
+    }
+    [90, 180, 315, 480][quality.min(3) as usize] * crate::water_barrel::CRESTS as u32
+}
+
 /// The crests' fuzz (env.wgsl `vs_water_crest_mist`): puffs scattered on
 /// the water round the camera, three per instance, shown where the surface
 /// breaks white; this many instances at the Sea panel's Spray of 1 and the
@@ -214,7 +224,8 @@ pub fn surface_level(xy: Vec2, time: f32, settings: WaterEffects, sea: &Sea, lev
     if !settings.enabled || !settings.waves {
         return level;
     }
-    sea.surface(xy, time, (settings.quality.min(3) + 2).min(4) as usize, level, at)
+    let barrel = crate::water_barrel::heights(sea, xy).map_or(0.0, |h| h.float);
+    sea.surface(xy, time, (settings.quality.min(3) + 2).min(4) as usize, level, at) + barrel
 }
 
 /// What the water's particles may use of the particle limit `max` when
@@ -500,7 +511,12 @@ impl WaterGround {
             return fallback;
         }
         let [ground, level] = self.sample(xy).unwrap_or([fallback - 20.0, fallback]);
-        surface_level(xy, time, settings, sea, level, &self.sea_point(xy, sea, level - ground))
+        // (in the curling wave's tube the camera is in the air, over the
+        // tube's floor)
+        let barrel = crate::water_barrel::heights(sea, xy)
+            .filter(|_| settings.enabled && settings.waves)
+            .map_or(0.0, |h| h.low - h.float);
+        surface_level(xy, time, settings, sea, level, &self.sea_point(xy, sea, level - ground)) + barrel
     }
 
     /// Where the sea is read at `xy`: the wave depth and the swell's travel
@@ -771,14 +787,15 @@ fn pack_events(events: &[WaterEvent], settings: WaterEffects, packed: &mut [Wate
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniform {
-    area: [f32; 4],     // origin xy, extent, inverse texel size
-    previous: [f32; 4], // old origin xy, reset, dt
-    clock: [f32; 4],    // now, previous time, fine-wake origin xy
-    counts: [u32; 4],   // events, contacts, flags, quality
-    sea_area: [f32; 4], // sea grid origin xy, extent, caustics' focus
-    sea: Sea,           // the wind's sea (water_sea.rs, WaterSea)
-    fine: [f32; 4],     // the GPU's finer maps: on, the cascades' tiles (water_ocean_gpu.rs); the foam texture's slot
-    wet: [f32; 4],      // the wet look: darkening, shine, beads, water line (WaterEffects::wet_look)
+    area: [f32; 4],                                      // origin xy, extent, inverse texel size
+    previous: [f32; 4],                                  // old origin xy, reset, dt
+    clock: [f32; 4],                                     // now, previous time, fine-wake origin xy
+    counts: [u32; 4],                                    // events, contacts, flags, quality
+    sea_area: [f32; 4],                                  // sea grid origin xy, extent, caustics' focus
+    sea: Sea,                                            // the wind's sea (water_sea.rs, WaterSea)
+    fine: [f32; 4], // the GPU's finer maps: on, the cascades' tiles (water_ocean_gpu.rs); the foam texture's slot
+    wet: [f32; 4],  // the wet look: darkening, shine, beads, water line (WaterEffects::wet_look)
+    sections: [[f32; 4]; crate::water_barrel::SECTIONS], // the curling waves' shapes (water_barrel.rs)
 }
 
 pub(crate) struct WaterGpu {
@@ -878,6 +895,8 @@ pub(crate) struct WaterGpu {
     pub particles: u32,
     /// Instances of the crests' fuzz this frame (`crest_mist`).
     pub crest_mist: u32,
+    /// Instances of the curling waves' spray this frame (`curl_spray`).
+    pub curl_spray: u32,
     /// Which one this is (`WATER_MADE`): a reload's shaders are for it only.
     made: u64,
 }
@@ -1355,6 +1374,7 @@ impl WaterGpu {
             quality: 0,
             particles: 0,
             crest_mist: 0,
+            curl_spray: 0,
             made: WATER_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
@@ -1440,6 +1460,7 @@ impl WaterGpu {
             quality: _,
             particles: _,
             crest_mist: _,
+            curl_spray: _,
             made: _,
         } = old;
         self.ocean_gpu = ocean_gpu.filter(|_| sea_rows);
@@ -1577,6 +1598,7 @@ impl WaterGpu {
                 settings.foam_texture as f32,
             ],
             wet: settings.wet_look(),
+            sections: crate::water_barrel::sections(),
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         if valid_ground
@@ -1817,6 +1839,7 @@ impl WaterGpu {
             0
         };
         self.crest_mist = crest_mist(sea, spray, settings.quality, valid_ground && flags & 0xc0 != 0);
+        self.curl_spray = curl_spray(sea, settings.quality, valid_ground && flags & 0xc0 != 0);
         self.flags = if valid_ground { flags } else { 0 };
         self.quality = settings.quality.min(3);
         self.region = ground.region;
@@ -1954,6 +1977,11 @@ mod tests {
         assert_eq!(crest_mist(&sea, 0.0, 3, true), 0);
         assert_eq!(crest_mist(&sea, f32::NAN, 3, true), 0);
         assert_eq!(crest_mist(&sea, 1.0, 3, false), 0);
+        assert_eq!(curl_spray(&sea, 3, true), 0);
+        let mut curling = sea;
+        curling.curls.crests[0] = [[1.0, 0.0, 0.0, 0.0], [2.6, 3.0, 0.0, 0.0]];
+        assert_eq!(curl_spray(&curling, 3, true), 480 * crate::water_barrel::CRESTS as u32);
+        assert_eq!(curl_spray(&curling, 3, false), 0);
         sea.wind[2] = 6.0;
         assert_eq!(crest_mist(&sea, 1.0, 3, true), 0);
     }

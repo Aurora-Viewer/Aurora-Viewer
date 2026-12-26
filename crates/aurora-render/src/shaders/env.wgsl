@@ -1269,6 +1269,30 @@ struct WaterOut {
 fn water_lod_params(q: u32) -> vec2<f32> {
     return array<vec2<f32>, 4>(vec2<f32>(2.0, 32.0), vec2<f32>(1.0, 48.0), vec2<f32>(0.0, 64.0), vec2<f32>(0.0, 96.0))[min(q, 3u)];
 }
+// How far from the camera a point of the water at `p` counts as for its
+// grid's cells: no farther than keeps them a fraction of a curling wave's
+// height where one stands, easing off round it (scene/water.rs `Fine` gives
+// the patches the grids for it). By its distance alone, the squares 100 m
+// away were as large as the wave: a shapeless lump.
+fn water_lod_distance(p: vec2<f32>, z: f32) -> f32 {
+    let far = distance(vec3<f32>(p, z), frame.camera_pos.xyz);
+    var d = far;
+    if (!water_fx_on(1u)) { return d; }
+    let q = min(water_fx.counts.w, 3u);
+    let cell = water_lod_params(q).y * 0.25 * array<f32, 4>(2.0, 1.5, 1.0, 1.0)[q];
+    if (far <= cell) { return d; }
+    for (var c = 0; c < 8; c++) {
+        let base = water_fx.curls[c * 2]; let reach = water_fx.curls[c * 2 + 1];
+        if (reach.y <= 0.0) { break; }
+        let at = vec2<f32>(dot(p, base.xy) - base.z, dot(p, vec2<f32>(-base.y, base.x)) - base.w);
+        if (at.y <= 0.0 || at.y >= reach.x * 23.0 || at.x < reach.z - 16.0 || at.x > reach.w + 16.0) { continue; }
+        let node = water_barrel_node(c, at.y);
+        let on = min(2.0 * node.w, 1.0) * smoothstep(1.0, 2.0, node.z) * (1.0 - smoothstep(4.2, 5.2, node.z))
+            * (1.0 - smoothstep(0.0, 12.0, abs(at.x - node.x) - 2.5 * node.y));
+        d = min(d, mix(far, min(far, cell * max(node.y, 1.25)), on));
+    }
+    return d;
+}
 // A waves' grid vertex at `p` (on its lattice of `cell` m) slid onto each
 // coarser level's lattice as its distance from the camera passes three
 // quarters of that level's reach, all the way by its reach: where
@@ -1288,7 +1312,7 @@ fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
     // (levels up to the coarsest's, 32 m)
     for (var i = 0; i < 9 && c < 32.5; i++) {
         let top = k * c;
-        let m = smoothstep(0.75 * top, top, distance(vec3<f32>(q, z), frame.camera_pos.xyz));
+        let m = smoothstep(0.75 * top, top, water_lod_distance(q, z));
         if (m <= 0.0) { break; }
         // (the odd lines of this lattice onto the even ones: the coarser's)
         let index = round(q / c);
@@ -1298,6 +1322,18 @@ fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
         c *= 2.0;
     }
     return vec3<f32>(q, cells);
+}
+// How much of the wind's chop the curling wave takes away where its sheet
+// stands and turns over (0 none, 1 all; `at`: WaterBarrel's): a storm's,
+// metres up and sideways, shook its thin lip to rags. None at the sheet's
+// ends, where it joins the sea round it, nor while it only rises (a smooth
+// mound on a rippled sea).
+fn water_curl_calm(at: vec4<f32>) -> f32 {
+    return at.w*smoothstep(1.2,2.1,at.x)*(1.0-smoothstep(4.6,5.8,at.x))*smoothstep(1.0,6.0,at.y)*(1.0-smoothstep(18.0,23.5,at.y));
+}
+// The main swell alone at p, without the wind's chop.
+fn water_curl_swell(p: vec2<f32>, footprint: f32) -> WaterSwell {
+    return water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,water_fx_sea_at(p),water_ocean_none(),footprint);
 }
 fn water_vertex(in: VsIn) -> WaterOut {
     let rec = records[in.instance];
@@ -1325,7 +1361,18 @@ fn water_vertex(in: VsIn) -> WaterOut {
     // Huge void tiles cannot resolve waves. Fade their geometry to avoid aliasing.
     let tile = max(length(rec.model[0].xyz), length(rec.model[1].xyz));
     let geometry = 1.0 - smoothstep(70.0, 140.0, tile);
-    wp = vec4<f32>(wp.xyz + wave * geometry, 1.0);
+    var moved = vec3<f32>(0.0);
+    if (water_fx_on(1u)) {
+        let barrel = water_barrel(still.xy);
+        if (barrel.at.x > 0.0) {
+            moved = barrel.offset;
+            let calm = water_curl_calm(barrel.at);
+            if (calm > 0.001) { wave = mix(wave, water_curl_swell(still.xy, 0.0).offset, 0.9 * calm); }
+            let boiling = water_barrel_boiling(barrel.at) * barrel.way.z;
+            moved.z += boiling * (water_barrel_boil(still.xy) - 0.4);
+        }
+    }
+    wp = vec4<f32>(wp.xyz + wave * geometry + moved, 1.0);
     var out: WaterOut;
     out.clip = world_clip(wp.xyz);
     out.world_pos = wp.xyz;
@@ -1715,14 +1762,66 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
+// How much a point p lies on the water just ahead of a wave that stands up
+// to curl (0 to 1): the swell under it leans forward as it breaks, and its
+// own white crest ran metres ahead of a high wave's curl, as a pale band.
+fn water_curl_ahead(p: vec2<f32>) -> f32 {
+    var most=0.0;
+    if(!water_fx_on(1u)){return most;}
+    for(var c=0;c<8;c++) {
+        let base=water_fx.curls[c*2];let reach=water_fx.curls[c*2+1];
+        if(reach.y<=0.0){break;}
+        let q=vec2<f32>(dot(p,base.xy)-base.z,dot(p,vec2<f32>(-base.y,base.x))-base.w);
+        if(q.y<=0.0||q.y>=reach.x*23.0||q.x<reach.z-1.0*reach.y||q.x>reach.w+8.0*reach.y){continue;}
+        let node=water_barrel_node(c,q.y);
+        if(node.w<=0.001||node.z<=0.7||node.z>=4.4){continue;}
+        let x=(q.x-node.x)/node.y;
+        if(x<=-4.5||x>=10.0){continue;}
+        // (its edges soft, and ragged along the crest: cut sharp, they
+        // drew a line across a storm's white water)
+        let far=3.0*reach.x;
+        let ends=min(node.w,min(water_barrel_node(c,max(q.y-far,0.0)).w,water_barrel_node(c,min(q.y+far,reach.x*23.0)).w));
+        let share=smoothstep(0.0,1.0,(node.w+2.0*ends)/3.0+(water_fx_noise(p*0.3)-0.5)*0.35);
+        most=max(most,smoothstep(-4.5,-0.5,x)*(1.0-smoothstep(3.5,10.0,x))*smoothstep(0.7,1.4,node.z)*(1.0-smoothstep(3.4,4.4,node.z))*share);
+    }
+    return most;
+}
+// Whether the curling wave's lip is torn through at the surface's point p:
+// its edge ends in teeth and holes of several sizes along it, not in a line
+// (they run back along the way the water goes, the same on both of its
+// sides). The lip's foam covers what is left (vs_water_curl_spray).
+fn water_lip_torn(p: vec2<f32>) -> bool {
+    if(!water_fx_on(1u)){return false;}
+    for(var c=0;c<8;c++) {
+        if(water_fx.curls[c*2+1].y<=0.0){break;}
+        let q=water_barrel_near(c,p);
+        if(q.z==0.0){continue;}
+        let node=water_barrel_node(c,q.y);
+        if(node.w<=0.001||node.z<=2.0||node.z>=3.8){continue;}
+        let back=abs(((q.x-node.x)/node.y+3.5)*4.0-13.0);
+        if(back>=0.8){continue;}
+        // (whole again as it lands: its holes showed as a ladder's)
+        let tear=smoothstep(2.05,2.7,node.z)*(1.0-smoothstep(3.6,3.8,node.z));
+        let teeth=water_fx_noise(vec2<f32>(q.y*2.3,back*0.8))*0.4+water_fx_noise(vec2<f32>(q.y*7.9+3.1,back*2.0))*0.35+water_fx_noise(vec2<f32>(q.y*23.0,back*5.0+7.7))*0.25;
+        if(teeth<(1.0-back/0.8)*0.85*tear){return true;}
+    }
+    return false;
+}
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
+    if(water_lip_torn(in.rest)){discard;}
     if(water_fx_on(1u) || water_fx_on(16u)) {
         let depth=water_interface_depth(in.clip.w);
         // Single-sample interface coverage must also retain MSAA edge samples.
         let tolerance=0.6*(abs(dpdx(depth))+abs(dpdy(depth)))+0.000001;
         let first=textureLoad(water_interface,vec2<i32>(in.clip.xy),0);
-        if(depth+tolerance<first){discard;}
+        if(depth+tolerance<first) {
+            // (a curling wave's sheet bends sharply from one triangle to the
+            // next: at their edge the two are some centimetres apart, and
+            // what was dropped there showed as dark rows along its lip)
+            if(depth*1.008+tolerance<first || !water_fx_on(1u)){discard;}
+            if(water_barrel(in.rest).at.x<=0.0){discard;}
+        }
     }
     let uv = screen_uv(in.clip.xy);
     let t = frame.camera_pos.w * 0.5;
@@ -1796,6 +1895,13 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         swash_theta=water_main_theta(water_fx.sea,at,frame.camera_pos.w)+water_swash_shift(at);
         swell=water_sea(flow,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(flow,footprint,true,at),footprint);
     }
+    // the curling wave, whose stage is 0 where there is none
+    var barrel=WaterBarrel(vec3<f32>(0.0),vec3<f32>(1.0,0.0,0.0),vec3<f32>(0.0,1.0,0.0),vec4<f32>(0.0),vec3<f32>(1.0,0.0,1.0));
+    if(water_fx_on(1u)){
+        barrel=water_barrel(flow);
+        let calm=water_curl_calm(barrel.at);
+        if(calm>0.001){swell.gradient=mix(swell.gradient,water_curl_swell(flow,footprint).gradient,0.75*calm);}
+    }
     let rest=flow;
     let wake=water_wake_at(in.world_pos.xy,in.level,bed.y);
     let furrow=1.0-smoothstep(0.003,0.035,-wake.z)*0.7;
@@ -1839,6 +1945,21 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // (x 0.18), a downpour hardly showed on enhanced water)
         n=normalize(vec3<f32>((n.xy*0.18*(1.0-0.8*spectral)-micro.xy*detail*ripple*(1.0-0.8*spectral))*furrow+rain.xy*0.3,1.0)+water_fx_normal(in.world_pos.xy,in.level,wake.xy*stir,swell.gradient+fine.slope*furrow,bed.x));
     } else { n=water_unit(n+water_fx_normal(in.world_pos.xy,in.level,wake.xy,swell.gradient,bed.x)); }
+    // the waves' normal laid on the curling wave's own sheet, which turns
+    // over under its lip
+    if(barrel.at.x>0.0) {
+        let boiling=water_barrel_boiling(barrel.at)*barrel.way.z;
+        if(boiling>0.001) {
+            let here=water_barrel_boil(flow);
+            n=normalize(n-vec3<f32>(water_barrel_boil(flow+vec2<f32>(0.12,0.0))-here,water_barrel_boil(flow+vec2<f32>(0.0,0.12))-here,0.0)*(boiling/0.12));
+        }
+        let up=normalize(cross(barrel.ahead,barrel.along));
+        let ahead=normalize(barrel.ahead);
+        let way=barrel.way.xy;
+        n=normalize(ahead*dot(n.xy,way)+cross(up,ahead)*dot(n.xy,vec2<f32>(-way.y,way.x))+up*n.z);
+        // (seen from its other side)
+        n=select(n,-n,dot(up,view_vec)>0.0);
+    }
     // waterF.glsl: the reflection follows the waves scaled by the EEP normal
     // scale (wave_ibl), the sun glint the unscaled waves flattened with
     // distance (enhanced water off). With a normal scale of 0, wave_ibl is
@@ -1932,8 +2053,13 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             // (a spilling wave's white runs down its front from the crest,
             // not over its whole back: from the middle of the wave up it
             // laid a smooth sheet round every gentle shore)
-            let spilling=smoothstep(0.0,0.6,swell.crest)*0.85;
-            let plunging=smoothstep(0.35,0.95,swell.crest);
+            // (some 15 m either side of the crest at the most: by the share
+            // of the wave alone, a storm's swell, hundreds of metres long,
+            // came in under one flat grey sheet tens of metres deep. As it
+            // was on any wave under 60 m.)
+            let band=cos(min(15.0*length(swash_at.wave),1.5708));
+            let spilling=smoothstep(band,mix(0.6,1.0,band),swell.crest)*0.85;
+            let plunging=smoothstep(max(band,0.35),mix(0.95,1.0,band),swell.crest);
             // The waves lean and steepen from where they start to break
             // (`breaking`, as the depth holds them), but they foam up white
             // only as they break in earnest, over the last of the shallows
@@ -2164,6 +2290,17 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         foam=clamp(foam,0.0,1.0)*mix(smoothstep(0.0,0.06,thick),smoothstep(-0.002,0.012,thick),clamp(swell.swash,0.0,1.0));
     }
 
+    foam*=1.0-0.95*water_curl_ahead(flow)*clamp(swell.breaking*3.0,0.0,1.0);
+    if(barrel.at.x>0.0){
+        // (until its lip falls it is clear water: the breakers' foam is
+        // what it leaves, not what it stands up in)
+        // (nothing at its sheet's own back and front edges)
+        let clear=barrel.at.w*smoothstep(0.3,1.2,barrel.at.x)*(1.0-smoothstep(3.6,4.4,barrel.at.x))*smoothstep(0.0,6.0,barrel.at.y)*(1.0-smoothstep(16.0,23.5,barrel.at.y));
+        foam=max(foam*(1.0-0.92*clear),water_barrel_foam(flow,barrel));
+        foam_body*=1.0-clear;
+        old_foam*=1.0-clear;
+    }
+
     // fresnel (calculateFresnelFactors)
     let fs = frame.water_params.y;
     let fo = frame.water_params.z;
@@ -2298,6 +2435,15 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
+    }
+    // The curling wave's facets look every way, the planar picture only up
+    // from the still water: the sky along the facet's own ray, and where
+    // that ray goes down, or into the tube, the water before it.
+    if(barrel.at.x>0.0) {
+        let ray=reflect(view_vec,n);
+        let above=sky_color(normalize(vec3<f32>(ray.xy,max(ray.z,0.02))));
+        let down=1.0-smoothstep(-0.2,0.25,ray.z);
+        radiance=mix(radiance,mix(above,fb*0.8,down),smoothstep(0.05,0.5,length(barrel.offset)));
     }
     // a downpour's rough surface takes the colour and contrast out of the
     // reflection
@@ -2449,8 +2595,11 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // wave's crest is thin, and lets the light through as a metre's
         // does, where its height alone gave it a tenth of the glow)
         let big_crest = max(smoothstep(-0.1, 1.2, swell.offset.z), smoothstep(-0.05, 0.4, swell.compression));
+        // (the curling wave's lip and upper face are a sheet of water, once
+        // it stands up: a swell before)
+        let sheet = smoothstep(0.15, 0.8, barrel.offset.z / max(barrel.way.z, 0.1)) * barrel.at.w * smoothstep(0.9, 2.1, barrel.at.x);
         let small_crest = smoothstep(0.04, 0.45, fine.fold) * 0.85;
-        let crest = max(big_crest, small_crest) * shelter;
+        let crest = max(max(big_crest, small_crest) * shelter, sheet);
         // the crest's thickness the light crosses (m): a big wave's some
         // 0.8 m, a small one's 0.3 m (fewer particles on the way: a small
         // crest glows less, as it does)
@@ -2485,6 +2634,13 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         let facing = max(dot(vv, n), 0.0);
         let sky_out = tint * sky_in * (0.04 + 0.12 * crest) * facing * facing;
         fb += max(sun_out + sky_out, vec3<f32>(0.0)) * behind;
+        // (a look, not measured: the day's light through the
+        // sheet, from any side, in the water's own hue)
+        // (greener than the deep water's: the light has crossed a metre
+        // of it, not ten; the more, the thinner the sheet, to the lip)
+        let thin = (1.0 - smoothstep(14.0, 21.0, barrel.at.y)) * smoothstep(9.0, 12.0, barrel.at.y) * smoothstep(1.2, 2.6, barrel.at.x);
+        let glow = mix(tint, vec3<f32>(0.10, 1.0, 0.62), 0.55);
+        fb += glow * (sun_e * 0.05 + sky_in * 0.45) * sheet * (0.45 * sheet + 0.9 * thin);
     }
     var reflectance = min(1.0,df2.x);
     var glint = punctual + glitter;
@@ -2578,6 +2734,56 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     return vec4<f32>(color, 1.0);
 }
 
+// How far the fallen wave boils up at a point of it (`WaterBarrel::at`), in
+// wave heights, and its lumps at p (0 to 1), which roll on as it runs in.
+fn water_barrel_boiling(at: vec4<f32>) -> f32 {
+    return 0.34*smoothstep(3.9,4.6,at.x)*(1.0-smoothstep(5.2,5.9,at.x))*smoothstep(7.0,11.0,at.y)*(1.0-smoothstep(19.0,22.5,at.y))*at.w;
+}
+fn water_barrel_boil(p: vec2<f32>) -> f32 {
+    let t=frame.camera_pos.w;
+    let a=water_fx_noise(p*0.75+vec2<f32>(-t*1.3,t*0.21));
+    let b=water_fx_noise(p*1.9+vec2<f32>(t*0.35,-t*1.1)+a*1.5);
+    let c=water_fx_noise(p*4.7+vec2<f32>(-t*1.9,t*0.6)+b);
+    return a*0.5+b*0.32+c*0.18;
+}
+// The curling wave's foam at p: its lip as it is thrown, streaks drawn up
+// its face and over the lip, and the white water of the fallen wave.
+//
+// The streaks go with the water, not with the wave: the water ahead of it
+// hardly moves, the wave runs in under it and draws it from its foot up its
+// face, along the tube's roof and out at the lip's edge (the section's point
+// 24 down to 13). So on that side they lie where the water lay (p along the
+// wave's way). Over its back the crest is thrown forward, to the same edge.
+fn water_barrel_foam(p: vec2<f32>, barrel: WaterBarrel) -> f32 {
+    let stage=barrel.at.x;let u=barrel.at.y;let along=barrel.at.z;
+    let run=select(u-frame.camera_pos.w*2.6,dot(p,barrel.way.xy)*1.35,u>13.0);
+    let fine=water_fx_noise(vec2<f32>(along*3.1,run*0.9));
+    let torn=water_fx_noise(vec2<f32>(along*1.1,run*0.35))*0.6+fine*0.4;
+    let specks=water_fx_noise(p*2.3+vec2<f32>(frame.camera_pos.w*0.6,0.0))*0.55+water_fx_noise(p*6.1)*0.45;
+    let thrown=smoothstep(2.1,2.9,stage);
+    // (threads along the way the water runs, finer than the noise above)
+    let threads=water_fx_noise(vec2<f32>(along*9.0,run*0.8))*0.6+water_fx_noise(vec2<f32>(along*21.0,run*1.2+water_fx_noise(vec2<f32>(along*13.0,2.3))*2.0))*0.4;
+    // (in bunches: here a white sheet, there clear water still)
+    let bunch=water_fx_noise(vec2<f32>(along*0.55+3.7,run*0.12))*0.65+water_fx_noise(vec2<f32>(along*1.7,frame.camera_pos.w*0.4))*0.35;
+    let open=mix(0.78,0.34,smoothstep(0.25,0.75,bunch));
+    // (each drawn out in finer ones still, broken along the way they run)
+    // (each a way along of its own: broken at the same places, they showed
+    // as rows of bricks)
+    let own=run+water_fx_noise(vec2<f32>(along*29.0,5.7))*3.1+water_fx_noise(vec2<f32>(along*61.0,9.1))*1.7;
+    let hairs=water_fx_noise(vec2<f32>(along*47.0+run*0.6,own*0.9))*0.6+water_fx_noise(vec2<f32>(along*83.0-run*0.9,own*1.7))*0.4;
+    let spun=mix(0.25,1.0,smoothstep(0.32,0.62,hairs));
+    let lip=(1.0-smoothstep(0.2,0.7+torn*2.6*bunch,abs(u-13.0)))*thrown*mix(0.35,1.0,smoothstep(0.3,0.62,threads))*mix(0.6,1.0,spun);
+    let curtain=smoothstep(open,open+0.24,threads*0.7+torn*0.3)*smoothstep(8.5+3.0*(1.0-bunch),12.5,u)*(1.0-smoothstep(14.0,17.0,u))*thrown*0.85*spun;
+    let face=smoothstep(0.56,0.8,threads)*smoothstep(0.35,0.65,torn)*smoothstep(13.0,14.0,u)*(1.0-smoothstep(19.5,23.0,u))*smoothstep(1.6,2.6,stage)*0.55*spun;
+    let fallen=smoothstep(3.8,4.5,stage)*(1.0-smoothstep(5.2,6.0,stage));
+    // (the white water boils: thick on its lumps, thin between them, and
+    // coming apart into a lace behind)
+    let boil=water_barrel_boil(p);
+    let white=fallen*smoothstep(8.0,12.0,u)*(1.0-smoothstep(20.5,23.0,u))*mix(smoothstep(0.42,0.66,boil*0.55+specks*0.45),1.0,0.35+0.45*smoothstep(0.45,0.75,boil));
+    let trail=smoothstep(4.2,5.0,stage)*(1.0-smoothstep(5.3,6.0,stage))*smoothstep(0.5,0.8,specks)*smoothstep(2.0,8.0,u)*(1.0-smoothstep(9.0,13.0,u))*0.6;
+    return clamp(max(max(lip,curtain),max(face,max(white,trail)))*barrel.at.w,0.0,1.0);
+}
+
 // The planar water reflection's gate (water_gate.rs): [0..4) the counts the
 // reflection's draws read (its terrain, PBR terrain and objects lists, its
 // GPU bin), shut (zeros) before the main view's water is tested here;
@@ -2646,6 +2852,7 @@ struct WaterMaskOut {
 
 @fragment
 fn fs_water_mask(in:WaterOut)->WaterMaskOut {
+    if(water_lip_torn(in.rest)){discard;}
     return WaterMaskOut(vec4<f32>(1.0),water_interface_depth(in.clip.w));
 }
 
@@ -2656,6 +2863,7 @@ fn fs_water_exclusion(in:VsOut)->WaterMaskOut {
 
 @fragment
 fn fs_water_interface(in:WaterOut)->@builtin(frag_depth) f32 {
+    if(water_lip_torn(in.rest)){discard;}
     return water_interface_depth(in.clip.w);
 }
 
@@ -3245,6 +3453,116 @@ fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_ind
     o.clip=frame.view_proj*vec4<f32>(pos,1.0);o.world=pos;o.uv=quad;
     // (twice the spindrift's mist, as thick as the cap)
     o.life=smoothstep(0.0,0.15,turn)*(1.0-smoothstep(0.4,1.0,turn))*strength*2.0;
+    o.seed=fract(r2.x*7.0+puff*0.31);
+    return o;
+}
+// The curling waves' spray (water_barrel.rs, water_effects.rs
+// `curl_spray`): water torn off the lip all along it for as long as it is
+// thrown. More than half stays on its edge, a thick fringe of foam that
+// hides where the sheet ends, as a real wave's does; the rest is flung on
+// ahead of the wave in an arc or trails behind it over its back; and some
+// is thrown up where it lands. No events: each puff is somewhere along a crest, a new
+// place each time round its loop, and goes with the lip as it is now, a
+// little behind it as the air holds it back. Drawn as the crests' spray
+// (kinds 12, a mist, and 13, white water) with fine drops among it (5).
+@vertex
+fn vs_water_curl_spray(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> WaterParticleOut {
+    var o:WaterParticleOut;
+    o.clip=vec4<f32>(0.0,0.0,-1.0,1.0);o.world=vec3<f32>(0.0);o.uv=vec2<f32>(0.0);o.life=0.0;o.kind=13u;
+    o.level=-1e9;o.normal=vec3<f32>(0.0,0.0,1.0);o.seed=0.0;
+    // (the places with no wave lend theirs to those that have one)
+    var waves=0;
+    for(var i=0;i<8;i++){if(water_fx.curls[i*2+1].y<=0.0){break;}waves++;}
+    let c=i32(instance%8u)%max(waves,1);
+    let reach=water_fx.curls[c*2+1];
+    if(waves==0 || !water_fx_on(1u) || !water_fx_on(64u) || camera_underwater()){return o;}
+    let corners=array<vec2<f32>,6>(vec2<f32>(-1.0,-1.0),vec2<f32>(1.0,-1.0),vec2<f32>(1.0,1.0),vec2<f32>(-1.0,-1.0),vec2<f32>(1.0,1.0),vec2<f32>(-1.0,1.0));
+    let quad=corners[vertex%6u];let puff=f32(vertex/6u);
+    let time=frame.camera_pos.w;
+    let g=water_fx_hash(vec2<f32>(f32(instance)*3.1+puff*17.3,5.3));
+    let period=0.75+0.5*g.x;
+    let cycle=time/period+g.y;
+    let turn=fract(cycle);
+    let r=water_fx_hash(vec2<f32>(f32(instance)*5.7+puff*7.9,floor(cycle)*1.37+8.1));
+    let r2=water_fx_hash(r*vec2<f32>(91.7,37.3)+vec2<f32>(puff,4.7));
+    let along=r.x*23.0*reach.x;
+    let node=water_barrel_node(c,along);
+    let stage=node.z;
+    // (all of it off the lip until that comes down, then half of it there)
+    let landing=r.y>0.5&&stage>3.8;
+    let off=smoothstep(1.7,2.9,stage)*(1.0-select(smoothstep(3.7,4.3,stage),smoothstep(3.5,3.8,stage),r.y>0.5));
+    let when=select(off,smoothstep(3.8,4.05,stage)*(1.0-smoothstep(4.3,4.8,stage)),landing);
+    let strength=when*smoothstep(0.1,0.5,node.w);
+    if(strength<=0.02){return o;}
+    let base=water_fx.curls[c*2];
+    let way=base.xy;let side=vec2<f32>(-way.y,way.x);
+    // the sheet's edge (its point 13), and the sea it stands on
+    let fringe=!landing && fract(r2.y*23.7+r2.x*3.3)<0.62;
+    let u=select(select(13.0-2.2*r2.y*r2.y,13.0-0.45*fract(r2.y*41.0)*fract(r2.x*53.0),fringe),13.0+4.5*fract(r2.y*41.0),landing);
+    let own=vec2<f32>(u*0.25-3.5,0.0);
+    let s=clamp(node.y/2.6,0.35,2.2);
+    let t=turn*period;
+    // (flung ahead, it flies on from where the edge was as it left it: the
+    // stage goes on by about 1.15 a second, water_curl.rs `Wave::step`)
+    let ahead=!landing && !fringe && fract(r2.x*13.7+r2.y*5.1)<0.72;
+    let left=select(stage,min(stage,max(stage-1.15*sqrt(3.0/max(node.y,0.5))*t,1.7)),ahead);
+    let edge=(own+(water_barrel_section(left,u).xy-own)*node.w)*node.y;
+    let foot=way*(base.z+node.x+own.x*node.y)+side*(base.w+along);
+    let level=frame.cam_up.w;
+    let at=water_fx_sea_at(foot);
+    var swell=water_sea(foot,time,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(foot,0.0,false,at),0.0);
+    swell.offset=mix(swell.offset,water_curl_swell(foot,0.0).offset,0.9*water_curl_calm(vec4<f32>(stage,u,along,node.w)));
+    // (flung ahead, mostly drops and mist: its clumps read as torn paper)
+    // (the fringe is mostly a soft white mist, with lumps in it)
+    let fine=select(puff>1.5||(ahead&&r2.x>0.66),r2.x>0.86,fringe);
+    let mist=!fine && r2.x>select(select(select(0.3,0.34,ahead),0.22,landing),0.3,fringe);
+    // its flight beside the lip's own: held back by the air, up and over
+    var fly=vec3<f32>(-(0.6+1.8*r2.y),(g.x-0.5)*1.4,0.5+2.0*r2.x*r2.x)*sqrt(s);
+    if(landing){fly=vec3<f32>(-0.8+2.6*r2.y,(g.x-0.5)*2.2,1.6+3.4*r2.x)*sqrt(s);}
+    // (faster than the edge itself goes out, some 2 m/s, or it is caught)
+    if(ahead){fly=vec3<f32>(3.8+5.4*r2.y,(g.x-0.5)*1.6,0.2+2.4*r2.x*r2.x)*sqrt(s);}
+    if(fringe){fly=vec3<f32>(0.1+1.2*r2.y,(g.x-0.5)*0.8,-0.7+0.6*r2.x)*sqrt(s);}
+    if(mist){fly*=0.7;}
+    // (none thrown up before the lip goes: it showed as the crest hopping)
+    if(!landing){fly.z=min(fly.z,fly.z*smoothstep(2.0,3.0,stage));}
+    let fall=select(select(4.905,select(2.0,3.4,ahead),mist),0.9,fringe);
+    var pos=vec3<f32>(way*(base.z+node.x+edge.x)+side*(base.w+along),level+edge.y)+swell.offset;
+    if(landing){pos.z=max(pos.z,level+swell.offset.z)-0.05;}
+    // (the air holds back what flies ahead, the mist soonest)
+    let drag=select(0.0,select(0.7,1.8,mist),ahead);
+    let gone=select(t,(1.0-exp(-drag*t))/max(drag,0.01),ahead);
+    pos+=vec3<f32>(way*fly.x*gone+side*fly.y*t,fly.z*t-fall*t*t);
+    // (the white water small: large, its billows showed as swirls)
+    var size=(0.05+0.13*r2.x)*(1.0+1.0*turn);
+    if(mist){size=(0.20+0.24*r2.y)*(1.0+1.8*turn);}
+    if(landing){size*=select(0.9,1.5,mist);}
+    if(ahead){size*=select(0.75,1.2,mist);}
+    // (it grows as the lip goes over: whole at once, it stood above the crest)
+    let grown=smoothstep(2.0,3.0,left);
+    if(fringe){size=select(0.10+0.35*r2.x,0.20+0.26*r2.y,mist)*(1.0+0.6*turn)*mix(0.4,1.0,grown);}
+    if(fine){size=0.004+0.007*r2.y*r2.y;}
+    if(fine&&ahead){size*=3.0;}
+    size*=s;
+    // (the fringe in front of the sheet, not cut in half by it)
+    if(fringe){pos+=normalize(frame.camera_pos.xyz-pos)*0.22*s+vec3<f32>(way*0.06,mix(-0.12,0.12,grown)-0.34*fract(r2.y*71.0))*s;}
+    // (a drop under a pixel is drawn as a fainter one of a pixel)
+    let seen_as=select(size,max(size,distance(pos,frame.camera_pos.xyz)*0.0008),fine);
+    let faint=size/seen_as;
+    size=seen_as;
+    let v=vec3<f32>(way*(fly.x*exp(-drag*t)+sqrt(9.81*node.y))+side*fly.y,fly.z-2.0*fall*t);
+    let seen=vec2<f32>(dot(v,frame.cam_right.xyz),dot(v,frame.cam_up.xyz));
+    let speed=length(seen);
+    let d=select(vec2<f32>(0.0,1.0),seen/max(speed,1e-4),speed>0.05);
+    let stretch=select(1.0+min(speed*select(0.08,0.16,ahead),select(0.6,1.4,ahead)),1.0+min(speed*1.1,7.0),fine);
+    let offset=d*quad.y*size*stretch+vec2<f32>(d.y,-d.x)*quad.x*size;
+    pos+=frame.cam_right.xyz*offset.x+frame.cam_up.xyz*offset.y;
+    o.clip=frame.view_proj*vec4<f32>(pos,1.0);o.world=pos;o.uv=quad;
+    o.kind=select(select(13u,12u,mist),5u,fine);
+    // (no big splash in one's face)
+    // (what flies ahead lasts until it is down in front of the wave)
+    o.life=smoothstep(0.0,0.12,turn)*(1.0-smoothstep(select(0.45,0.7,ahead),1.0,turn))*strength*smoothstep(1.0,3.0,distance(pos,frame.camera_pos.xyz));
+    if(mist){o.life*=select(select(0.8,1.5,ahead),6.5,fringe);}
+    o.life*=max(faint,0.5);
     o.seed=fract(r2.x*7.0+puff*0.31);
     return o;
 }

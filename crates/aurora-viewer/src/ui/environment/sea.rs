@@ -445,6 +445,14 @@ fn shape_card(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings) {
                 sea::SHARP_RANGE,
             );
         });
+        card::switch_row(
+            ui,
+            p,
+            "ripple",
+            aurora_i18n::tr!("ui-sea-curls"),
+            aurora_i18n::tr!("ui-sea-curls-tip"),
+            &mut s.curls,
+        );
     });
 }
 
