@@ -88,7 +88,7 @@ fn write_texture(alpha: u8, cache_dir: &Path) {
     };
     let tex = cache_dir.join("tex");
     let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.bc7")));
-    if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| std::fs::write(tex.join(format!("{TEXTURE}.j2c")), &file)) {
+    if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| crate::cache::write_plain(tex.join(format!("{TEXTURE}.j2c")), &file)) {
         log::warn!("demo mask 255: file not written ({e})");
     }
 }

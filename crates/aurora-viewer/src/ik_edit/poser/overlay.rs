@@ -115,14 +115,14 @@ impl Editor {
         }
         // Process tabs first: hidden groups must lose their handles this frame.
         self.poser_ui(ctx, p, world, &frame);
-        if self.poser.active && self.poser.markers {
+        if self.poser.active && self.poser.armature_shown() {
             let shown = self.markers_reveal(ctx, world, proj, &frame);
             let fade = ctx.animate_bool_with_time(egui::Id::unique("poser-markers-fade"), shown, 0.15);
             self.pose_overlay(ctx, p, world, proj, &frame, fade);
             // markers on, shown or not: in "On hover", pointing at another
             // avatar hides the subject's own markers, and its preview must
             // stay for the click that poses it
-            let hint = self.world_hint(ctx, p, world, proj, &frame, self.poser.markers);
+            let hint = self.world_hint(ctx, p, world, proj, &frame, self.poser.armature_shown());
             // the handles give way to it next frame (`poser_ctrl_picks`); the
             // decision taken where a press lands lasts until its release (no
             // hint shows while a button is held), so the click reaches the
@@ -132,7 +132,7 @@ impl Editor {
             }
             // markers on, even hidden "On hover" away from the avatar: a
             // click on the ground still unselects
-            self.click_beside(ctx, world, hint, self.poser.markers);
+            self.click_beside(ctx, world, hint, self.poser.armature_shown());
             // a hint's part or avatar takes the next press, not a HUD's
             self.poser.pointer_owned |= hint != world_hints::Hint::None;
         } else {

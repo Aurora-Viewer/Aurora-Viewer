@@ -150,6 +150,8 @@ mod frame_gen;
 mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
+#[cfg_attr(target_os = "macos", path = "geometry_memory_none.rs")]
+mod geometry_memory;
 pub mod gi;
 pub mod gift_light;
 pub mod gpu_alloc;
@@ -188,6 +190,7 @@ pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
+mod present_apart;
 pub mod present_gate;
 pub mod preview;
 mod preview_blend;

@@ -162,6 +162,9 @@ enum ProfileStep {
 
 struct Job {
     purpose: Purpose,
+    /// The portrait session that asked for it (`outfit_portrait_stamp`): a
+    /// job outlives its session, and its picture is no other session's.
+    portrait: Option<Uuid>,
     size: (u32, u32),
     tiles: Vec<TilePass>,
     next: usize,
@@ -554,6 +557,7 @@ pub(super) struct Snapshots {
     /// What a pixel's render targets take in video memory, as the renderer
     /// last measured them (`RenderStats::target_bytes_per_pixel`).
     target_bytes: Option<f32>,
+    target_memory: Option<aurora_render::TargetMemory>,
     /// The world frozen by the photo mode (`SnapshotUi::freeze_world`):
     /// the instant and the shaders' clock it shows.
     world_freeze: Option<snapshot::Hold>,
@@ -1010,6 +1014,7 @@ impl Default for Snapshots {
             fit_note: false,
             gpu_cost: Default::default(),
             target_bytes: None,
+            target_memory: None,
             world_freeze: None,
             free_flying: false,
             free_opened_controls: false,
@@ -1283,6 +1288,7 @@ impl App {
         self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
+            self.snapshots.target_memory = stats.target_memory;
         }
     }
 
@@ -1434,7 +1440,7 @@ impl App {
                 self.inventory_images.photo = None;
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
-            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.portrait, job.size, job.pixels, job.cutout),
         }
     }
 
@@ -1825,6 +1831,7 @@ impl App {
             known: false,
             first: true,
             purpose,
+            portrait: self.outfit_portrait_stamp(),
             size,
             tiles,
             next: 0,
@@ -1905,6 +1912,11 @@ impl App {
     pub(super) fn photo_pixel_cost(&self, renderer: &Renderer) -> (u64, snapshot::GpuCost) {
         let bytes = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
         (bytes, self.snapshots.gpu_cost)
+    }
+
+    /// The render targets' video memory, as last measured.
+    pub(super) fn photo_target_memory(&self) -> Option<aurora_render::TargetMemory> {
+        self.snapshots.target_memory
     }
 
     /// The library of the user's 3D tables.

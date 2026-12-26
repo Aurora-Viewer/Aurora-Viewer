@@ -23,8 +23,9 @@
 //! thread (LLViewerRegion::unpackRegionHandshake → loadObjectCache), and
 //! sends the same reply right after.
 
-use super::Session;
-use crate::objcache::{RegionObjectCache, Snapshot};
+use super::{NetEvent, Session, emit};
+use crate::objcache::{RegionObjectCache, Snapshot, Taken};
+use crate::objects::{ObjectUpdate, parse_gltf_override};
 use aurora_msg::msgs::RegionHandshakeReply;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -64,10 +65,13 @@ struct Writer {
 pub(super) struct ObjectCaches {
     /// Directory of the files (None = no cache).
     dir: Option<PathBuf>,
+    /// The login server of the session: each grid has its own files
+    /// (`file_id`).
+    login_uri: String,
     caches: HashMap<SocketAddr, RegionObjectCache>,
-    /// Simulators whose file is being read, with the region it is for: their
-    /// RegionHandshakeReply waits for it.
-    loading: HashMap<SocketAddr, Uuid>,
+    /// Simulators whose file is being read, with the region it is for and its
+    /// CacheID: their RegionHandshakeReply waits for it.
+    loading: HashMap<SocketAddr, (Uuid, Uuid)>,
     loaded: mpsc::UnboundedSender<Loaded>,
     /// Started with the first snapshot.
     writer: Option<Writer>,
@@ -80,10 +84,11 @@ pub(super) struct ObjectCaches {
 impl ObjectCaches {
     /// The receiver yields the files that were read: each goes to
     /// `Session::on_object_cache_loaded`.
-    pub fn new(dir: Option<PathBuf>) -> (ObjectCaches, mpsc::UnboundedReceiver<Loaded>) {
+    pub fn new(dir: Option<PathBuf>, login_uri: &str) -> (ObjectCaches, mpsc::UnboundedReceiver<Loaded>) {
         let (loaded, files) = mpsc::unbounded_channel();
         let caches = ObjectCaches {
             dir,
+            login_uri: login_uri.to_owned(),
             caches: HashMap::new(),
             loading: HashMap::new(),
             loaded,
@@ -104,22 +109,31 @@ impl ObjectCaches {
 
     /// Has the file of a simulator's region read, unless its cache is there
     /// already. True when the reply to the handshake has to wait for it.
-    fn load(&mut self, sim: SocketAddr, region_id: Uuid) -> bool {
+    fn load(&mut self, sim: SocketAddr, region_id: Uuid, cache_id: Uuid) -> bool {
         let Some(dir) = self.dir.clone() else {
             return false;
         };
-        if region_id.is_nil() || self.caches.contains_key(&sim) {
+        if region_id.is_nil() {
+            return false;
+        }
+        if let Some(cache) = self.caches.get_mut(&sim) {
+            keep_for(cache, sim, cache_id);
             return false;
         }
         // a handshake sent again while the file is being read
-        if self.loading.insert(sim, region_id) == Some(region_id) {
+        if self
+            .loading
+            .insert(sim, (region_id, cache_id))
+            .is_some_and(|(id, _)| id == region_id)
+        {
             return true;
         }
         let loaded = self.loaded.clone();
         let cleared = self.cleared.load(Ordering::Relaxed);
+        let file = file_id(&self.login_uri, sim, region_id);
         tokio::task::spawn_blocking(move || {
             let start = Instant::now();
-            let cache = RegionObjectCache::load(&dir, region_id);
+            let cache = RegionObjectCache::load(&dir, file);
             let _ = loaded.send(Loaded {
                 sim,
                 region_id,
@@ -134,15 +148,18 @@ impl ObjectCaches {
     /// Takes a file that was read. False when nobody waits for it any more:
     /// the simulator is gone, or it now stands for another region.
     fn accept(&mut self, file: Loaded) -> bool {
-        if self.loading.get(&file.sim) != Some(&file.region_id) {
+        let Some(&(_, cache_id)) = self.loading.get(&file.sim).filter(|(id, _)| *id == file.region_id) else {
             return false;
-        }
+        };
         self.loading.remove(&file.sim);
-        let cache = match &self.dir {
+        let mut cache = match &self.dir {
             // the cache was cleared while the file was being read
-            Some(dir) if file.cleared != self.cleared.load(Ordering::Relaxed) => RegionObjectCache::empty(dir, file.region_id),
+            Some(dir) if file.cleared != self.cleared.load(Ordering::Relaxed) => {
+                RegionObjectCache::empty(dir, file_id(&self.login_uri, file.sim, file.region_id))
+            }
             _ => file.cache,
         };
+        keep_for(&mut cache, file.sim, cache_id);
         self.caches.insert(file.sim, cache);
         true
     }
@@ -157,6 +174,12 @@ impl ObjectCaches {
             self.write(snapshot);
         }
         waiting
+    }
+
+    /// What no longer waits or no longer holds (`RegionObjectCache::overdue`).
+    pub fn overdue(&mut self, now: Instant) -> Vec<(SocketAddr, Taken)> {
+        let caches = self.caches.iter_mut().map(|(sim, cache)| (*sim, cache.overdue(now)));
+        caches.filter(|(_, taken)| !taken.ask.is_empty()).collect()
     }
 
     /// Writes the caches that changed, every `SAVE_PERIOD`.
@@ -209,6 +232,36 @@ impl ObjectCaches {
     }
 }
 
+fn keep_for(cache: &mut RegionObjectCache, sim: SocketAddr, cache_id: Uuid) {
+    if cache.keep_for(cache_id) {
+        log::info!("object cache of {sim}: the region has another CacheID, what was saved is dropped");
+    }
+}
+
+/// The id the cache of a region is filed under: the login server and the
+/// region and, off Second Life, the simulator's address too. A region id is
+/// only unique on its own grid, and the login of an open grid also leads to
+/// regions of other grids (Hypergrid). Second Life moves its regions from one
+/// host to another: their address is left out, or a region would be sent in
+/// full again after each move.
+fn file_id(login_uri: &str, sim: SocketAddr, region_id: Uuid) -> Uuid {
+    use crate::login::{is_linden_login, login_authority};
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new().chain_update(region_id.as_bytes());
+    if is_linden_login(login_uri) {
+        hash.update(login_authority(login_uri).unwrap_or_default());
+    } else {
+        // (one host can serve several grids, each under a path of its own)
+        let address = reqwest::Url::parse(login_uri.trim()).map(String::from);
+        hash.update(address.as_deref().unwrap_or(login_uri).trim_end_matches('/'));
+        hash.update([0]);
+        hash.update(sim.to_string());
+    }
+    let mut id = [0; 16];
+    id.copy_from_slice(&hash.finalize()[..16]);
+    Uuid::from_bytes(id)
+}
+
 /// The writer: one file at a time, in the order of the snapshots, so that
 /// two of the same region never write over each other and the latest wins.
 fn write_all(mut snapshots: mpsc::UnboundedReceiver<(u64, Snapshot)>, cleared: &AtomicU64) {
@@ -232,9 +285,20 @@ fn write_all(mut snapshots: mpsc::UnboundedReceiver<(u64, Snapshot)>, cleared: &
 impl Session<'_> {
     /// Answers a RegionHandshake: at once when the cache of the region is
     /// known (or there is none), else when its file has been read.
-    pub(super) fn answer_region_handshake(&mut self, from: SocketAddr, region_id: Uuid) {
-        if !self.object_cache.load(from, region_id) {
+    pub(super) fn answer_region_handshake(&mut self, from: SocketAddr, region_id: Uuid, cache_id: Uuid) {
+        if !self.object_cache.load(from, region_id, cache_id) {
+            // (a known region may have another CacheID now)
+            self.settle_saved(Instant::now());
             self.send_region_handshake_reply(from);
+        }
+    }
+
+    /// The saved objects that waited too long for their root, or that another
+    /// CacheID has dropped, are asked for (`RegionObjectCache::overdue`).
+    pub(super) fn settle_saved(&mut self, now: Instant) {
+        for (sim, mut taken) in self.object_cache.overdue(now) {
+            self.hide_saved(sim, &mut taken);
+            self.show_saved(sim, taken);
         }
     }
 
@@ -261,6 +325,79 @@ impl Session<'_> {
         self.send_region_handshake_reply(sim);
     }
 
+    /// The saved objects that what the region sends now replaces leave the
+    /// scene, before this comes in.
+    pub(super) fn hide_saved(&mut self, from: SocketAddr, taken: &mut Taken) {
+        if !taken.gone.is_empty() {
+            let (handle, local_ids) = (self.handle_of(from), std::mem::take(&mut taken.gone));
+            log::info!("object cache: {} saved objects were out of date, replaced", local_ids.len());
+            emit(self.sh, NetEvent::ObjectsKilled { handle, local_ids });
+        }
+    }
+
+    /// Shows the saved objects taken from the cache, and asks the region for
+    /// the others.
+    pub(super) fn show_saved(&mut self, from: SocketAddr, taken: Taken) {
+        let Taken {
+            objects, mut ask, refused, ..
+        } = taken;
+        if refused > 0 {
+            log::info!("object cache: {refused} saved objects are asked for again");
+        }
+        ask.sort_unstable();
+        ask.dedup();
+        self.sh.stats.object_cache_hits.fetch_add(objects.len() as u64, Ordering::Relaxed);
+        self.sh.stats.object_cache_misses.fetch_add(ask.len() as u64, Ordering::Relaxed);
+        crate::probe::objects(crate::probe::ObjectKind::CacheHit, objects.len());
+        crate::probe::objects(crate::probe::ObjectKind::CacheMiss, ask.len());
+        self.trace_read(from, crate::worn_trace::Form::Cached, &objects);
+        let handle = self.handle_of(from);
+        if crate::worn_trace::enabled() {
+            self.sh.stats.worn.lock().asked(handle, &ask, Instant::now());
+        }
+        // the simulator does not resend the overrides of a cache hit
+        let cache = self.object_cache.get(from);
+        let overrides: Vec<_> = objects
+            .iter()
+            .filter_map(|o| cache.and_then(|c| c.gltf_override(o.local_id)).and_then(parse_gltf_override))
+            .collect();
+        let (sent, saved): (Vec<_>, Vec<_>) = objects.into_iter().partition(|o| cache.is_some_and(|c| c.is_sent(o.local_id)));
+        if !sent.is_empty() {
+            emit(self.sh, NetEvent::ObjectUpdates { handle, objects: sent });
+        }
+        if !saved.is_empty() {
+            emit(self.sh, NetEvent::SavedObjects { handle, objects: saved });
+        }
+        for (local_id, sides) in overrides {
+            emit(self.sh, NetEvent::GltfOverrides { handle, local_id, sides });
+        }
+        self.request_objects(from, &ask);
+    }
+
+    /// Objects the region has just sent, some of them asked for by the last
+    /// `NetCommand::CheckObjects`. A cache hit (ObjectUpdateCached) is no
+    /// answer.
+    pub(super) fn answer_check(&mut self, from: SocketAddr, objects: &[ObjectUpdate]) {
+        let Some(sim) = self.sims.get_mut(&from) else { return };
+        let handle = sim.handle;
+        let Some((check, unanswered)) = &mut sim.check else { return };
+        let mut answers = |o: &ObjectUpdate| {
+            let at = unanswered.iter().position(|id| *id == o.local_id);
+            at.map(|at| unanswered.swap_remove(at)).is_some()
+        };
+        let objects: Vec<_> = objects.iter().filter(|o| answers(o)).cloned().collect();
+        if !objects.is_empty() {
+            emit(
+                self.sh,
+                NetEvent::ObjectsAnswered {
+                    handle,
+                    check: *check,
+                    objects,
+                },
+            );
+        }
+    }
+
     /// The reply that lets the simulator start sending
     /// (LLViewerRegion::unpackRegionHandshake).
     fn send_region_handshake_reply(&mut self, to: SocketAddr) {
@@ -282,9 +419,14 @@ mod tests {
         std::env::temp_dir().join(format!("aurora-objc-{}", Uuid::new_v4()))
     }
 
+    const SECOND_LIFE: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
+    const OPEN_GRID: &str = "http://grid.example:8002/";
+    const CACHE_ID: Uuid = Uuid::from_u128(0xcac4e);
+
     /// A cache file of one object for this region.
-    fn write_file(dir: &std::path::Path, region_id: Uuid) {
-        let mut cache = RegionObjectCache::empty(dir, region_id);
+    fn write_file(dir: &std::path::Path, file_id: Uuid) {
+        let mut cache = RegionObjectCache::empty(dir, file_id);
+        cache.keep_for(CACHE_ID);
         cache.put(7, 1, 0, &[1, 2, 3]);
         cache.snapshot().expect("changed").write().expect("written");
     }
@@ -300,7 +442,6 @@ mod tests {
     async fn the_handshake_is_answered_once_the_cache_is_read() {
         let dir = temp_dir();
         let (cached, fresh) = (Uuid::new_v4(), Uuid::new_v4());
-        write_file(&dir, cached);
 
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
         let simulators = [
@@ -309,6 +450,7 @@ mod tests {
             UdpSocket::bind("127.0.0.1:0").await.expect("simulator"),
         ];
         let addrs = simulators.each_ref().map(|s| s.local_addr().expect("address"));
+        write_file(&dir, file_id(SECOND_LIFE, addrs[0], cached));
         let (events, _received) = crossbeam_channel::unbounded();
         let sh = Shared {
             http: crate::test_http_client(),
@@ -351,7 +493,7 @@ mod tests {
         let (notecard_copy_tx, _) = mpsc::unbounded_channel();
         let (inventory_move_tx, _) = mpsc::unbounded_channel();
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
-        let (object_cache, mut files) = ObjectCaches::new(Some(dir.clone()));
+        let (object_cache, mut files) = ObjectCaches::new(Some(dir.clone()), SECOND_LIFE);
         let mut session = Session {
             default_perms: Default::default(),
             language_posted: Default::default(),
@@ -418,6 +560,7 @@ mod tests {
         let handshake = |region_id: Uuid| {
             let mut m = RegionHandshake::default();
             m.region_info2.region_id = region_id;
+            m.region_info.cache_id = CACHE_ID;
             m
         };
         async fn reply_flags(simulator: &UdpSocket) -> u32 {
@@ -445,6 +588,18 @@ mod tests {
         // a later handshake of a region whose cache is loaded: answered at once
         session.on_region_handshake(addrs[0], handshake(cached));
         assert_eq!(waiting(&session, 0), 2);
+
+        // the region restarts with another CacheID: what is held of it goes,
+        // and it is told to send everything
+        let mut restarted = handshake(cached);
+        restarted.region_info.cache_id = Uuid::from_u128(0xd1f);
+        session.on_region_handshake(addrs[0], restarted);
+        assert!(session.object_cache.get(addrs[0]).is_some_and(RegionObjectCache::is_empty));
+        assert_eq!(reply_flags(&simulators[0]).await, SUPPORTS_SELF_APPEARANCE | SEND_ALL_CACHEABLE);
+        assert_eq!(
+            reply_flags(&simulators[0]).await,
+            SUPPORTS_SELF_APPEARANCE | SEND_ALL_CACHEABLE | CACHE_EMPTY
+        );
 
         // a region seen for the first time: "cache empty"
         session.on_region_handshake(addrs[1], handshake(fresh));
@@ -524,13 +679,245 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A viewer in a region of a stand-in simulator, and what it says.
+    struct Bench {
+        sh: Shared,
+        sock: Arc<UdpSocket>,
+        simulator: UdpSocket,
+        sim: SocketAddr,
+        received: crossbeam_channel::Receiver<(Instant, NetEvent)>,
+    }
+
+    /// What the viewer is told: the ids of objects, the local ids of those gone.
+    type Told = Vec<(&'static str, Vec<u128>)>;
+
+    impl Bench {
+        async fn new() -> Bench {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let simulator = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+            let (events, received) = crossbeam_channel::unbounded();
+            sock.writable().await.expect("socket ready");
+            Bench {
+                sh: script_dialog_tests::test_shared(events),
+                sock,
+                sim: simulator.local_addr().expect("address"),
+                simulator,
+                received,
+            }
+        }
+
+        fn session(&self) -> Session<'_> {
+            let sims = [(self.sim, Sim::new(self.sim, 10))].into();
+            script_dialog_tests::test_session(&self.sh, self.sock.clone(), sims, self.sim)
+        }
+
+        /// The compressed form of a plain box, its CRC 7.
+        fn object(id: u128, local_id: u32) -> Vec<u8> {
+            let mut d = vec![0; 84 + 1 + 23 + 4];
+            d[..16].copy_from_slice(Uuid::from_u128(id).as_bytes());
+            d[16..20].copy_from_slice(&local_id.to_le_bytes());
+            d[20] = aurora_prim::params::LL_PCODE_VOLUME;
+            d[22..26].copy_from_slice(&7u32.to_le_bytes());
+            d
+        }
+
+        fn save(&self, session: &mut Session, objects: &[(u128, u32)]) {
+            let mut saved = RegionObjectCache::empty(&temp_dir(), Uuid::new_v4());
+            for &(id, local_id) in objects {
+                saved.put(local_id, 7, 0, &Self::object(id, local_id));
+            }
+            session.object_cache.caches.insert(self.sim, saved);
+        }
+
+        fn dispatch<M: Msg>(&self, session: &mut Session, message: &M) -> Told {
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(message, 1, false, false, &[], &mut bytes);
+            session.dispatch(self.sim, &parse_packet(&bytes).expect("packet")).expect("read");
+            let ids = |objects: Vec<crate::objects::ObjectUpdate>| objects.iter().map(|o| o.full_id.as_u128()).collect::<Vec<_>>();
+            let told = self.received.try_iter().filter_map(|(_, event)| match event {
+                NetEvent::SavedObjects { handle: 10, objects } => Some(("saved", ids(objects))),
+                NetEvent::ObjectUpdates { handle: 10, objects } => Some(("sent", ids(objects))),
+                NetEvent::ObjectsAnswered {
+                    handle: 10,
+                    check: 1,
+                    objects,
+                } => Some(("answered 1", ids(objects))),
+                NetEvent::ObjectsAnswered {
+                    handle: 10,
+                    check: 3,
+                    objects,
+                } => Some(("answered 3", ids(objects))),
+                NetEvent::ObjectsKilled { handle: 10, mut local_ids } => {
+                    local_ids.sort_unstable();
+                    Some(("gone", local_ids.into_iter().map(u128::from).collect()))
+                }
+                _ => None,
+            });
+            told.collect()
+        }
+
+        /// The region names saved objects by their local ids and CRC.
+        fn names(&self, session: &mut Session, local_ids: &[u32]) -> Told {
+            let object_data = local_ids.iter().map(|&id| msgs::object_update_cached::ObjectData {
+                id,
+                crc: 7,
+                update_flags: 0,
+            });
+            let named = ObjectUpdateCached {
+                object_data: object_data.collect(),
+                ..Default::default()
+            };
+            self.dispatch(session, &named)
+        }
+
+        /// The region sends an object itself.
+        fn sends(&self, session: &mut Session, id: u128, local_id: u32) -> Told {
+            let sent = ObjectUpdateCompressed {
+                object_data: vec![msgs::object_update_compressed::ObjectData {
+                    update_flags: 0,
+                    data: Self::object(id, local_id),
+                }],
+                ..Default::default()
+            };
+            self.dispatch(session, &sent)
+        }
+
+        /// The region sends an object in the uncompressed form.
+        fn sends_in_full(&self, session: &mut Session, id: u128, local_id: u32) -> Told {
+            let sent = msgs::ObjectUpdate {
+                object_data: vec![msgs::object_update::ObjectData {
+                    id: local_id,
+                    full_id: Uuid::from_u128(id),
+                    crc: 7,
+                    p_code: aurora_prim::params::LL_PCODE_VOLUME,
+                    object_data: vec![0; 60],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            self.dispatch(session, &sent)
+        }
+
+        /// The local ids of the next request.
+        async fn asked(&self) -> Vec<u32> {
+            let mut datagram = [0; 1200];
+            let (size, _) = tokio::time::timeout(Duration::from_secs(2), self.simulator.recv_from(&mut datagram))
+                .await
+                .expect("in time")
+                .expect("request");
+            let request: RequestMultipleObjects = parse_packet(&datagram[..size]).expect("datagram").decode().expect("request");
+            request.object_data.iter().map(|o| o.id).collect()
+        }
+    }
+
+    /// A saved object is shown as one, and what the region sends against it
+    /// comes after it has left the scene.
+    #[tokio::test]
+    async fn what_the_region_sends_replaces_what_the_file_showed() {
+        let bench = Bench::new().await;
+        let mut session = bench.session();
+        // the file and the region do not agree on two objects
+        bench.save(&mut session, &[(12, 100), (11, 200)]);
+        assert_eq!(bench.names(&mut session, &[100, 200, 300]), [("saved", vec![12, 11])]);
+        assert_eq!(bench.asked().await, [300]);
+        assert_eq!(bench.sends(&mut session, 11, 100), [("gone", vec![100, 200]), ("sent", vec![11])]);
+        assert_eq!(bench.asked().await, [200]);
+        // these are saved, and count as sent when named again
+        for (id, local_id) in [(12, 200), (13, 300)] {
+            assert_eq!(bench.sends(&mut session, id, local_id), [("sent", vec![id])]);
+        }
+        assert_eq!(bench.names(&mut session, &[100, 200, 300]), [("sent", vec![11, 12, 13])]);
+        // one sent in full, which is not saved, is a miss when named again
+        assert_eq!(bench.sends_in_full(&mut session, 13, 300), [("sent", vec![13])]);
+        assert_eq!(bench.names(&mut session, &[100, 300]), [("sent", vec![11])]);
+        assert_eq!(bench.asked().await, [300]);
+    }
+
+    /// Each grid has its own file for a region id, and each simulator of an
+    /// open grid; a Second Life region keeps its file when it moves to another
+    /// host.
+    #[tokio::test]
+    async fn each_grid_has_its_own_files() {
+        let dir = temp_dir();
+        let region = Uuid::new_v4();
+        let sim: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let moved: SocketAddr = "127.0.0.2:12035".parse().expect("address");
+        let visit = async |login_uri: &str, sim: SocketAddr, saves: bool| {
+            let (mut caches, mut files) = ObjectCaches::new(Some(dir.clone()), login_uri);
+            assert!(caches.load(sim, region, CACHE_ID));
+            let file = next(&mut files).await;
+            assert!(caches.accept(file));
+            let found = caches.get(sim).map_or(0, RegionObjectCache::len);
+            if saves {
+                caches.get_mut(sim).expect("cache").put(7, 1, 0, &[1]);
+                caches.save();
+                caches.flush().await;
+            }
+            found
+        };
+        const OTHER_GRID: &str = "http://other.example:8002/";
+        const BETA_GRID: &str = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi";
+        const OTHER_HOST: &str = "http://login.agni.lindenlab.com.example/";
+        const OTHER_PATH: &str = "http://grid.example:8002/second/";
+
+        assert_eq!(visit(OPEN_GRID, sim, true).await, 0);
+        assert_eq!(visit(OPEN_GRID, sim, false).await, 1, "the same grid, region and simulator");
+        assert_eq!(visit("http://Grid.example:8002", sim, false).await, 1, "the same address");
+        assert_eq!(visit(OPEN_GRID, moved, false).await, 0, "another simulator of the grid");
+        for grid in [SECOND_LIFE, BETA_GRID, OTHER_GRID, OTHER_HOST, OTHER_PATH] {
+            assert_eq!(visit(grid, sim, false).await, 0, "{grid}");
+        }
+        assert_eq!(visit(SECOND_LIFE, sim, true).await, 0);
+        assert_eq!(visit(SECOND_LIFE, moved, false).await, 1, "a region moved to another host");
+        assert_eq!(visit(BETA_GRID, sim, false).await, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A check is answered by what the region sends after the question, once,
+    /// for the last question.
+    #[tokio::test]
+    async fn the_region_answers_a_check_once() {
+        let bench = Bench::new().await;
+        let mut session = bench.session();
+        // the file and the region do not agree on two objects
+        bench.save(&mut session, &[(12, 100), (11, 200)]);
+        let ask = |session: &mut Session, check: u64, local_ids: &[u32]| {
+            session.on_command(NetCommand::CheckObjects {
+                handle: 10,
+                check,
+                local_ids: local_ids.into(),
+            });
+        };
+        assert_eq!(bench.sends(&mut session, 13, 300), [("sent", vec![13])], "before any question");
+        ask(&mut session, 1, &[100]);
+        assert_eq!(bench.asked().await, [100]);
+        // the local id and the CRC match: the saved object is shown, no more
+        assert_eq!(bench.names(&mut session, &[100, 200]), [("saved", vec![12, 11])]);
+        // the region's object, once the older one has left the scene
+        assert_eq!(
+            bench.sends(&mut session, 11, 100),
+            [("gone", vec![100, 200]), ("answered 1", vec![11]), ("sent", vec![11])]
+        );
+        assert_eq!(bench.asked().await, [200]);
+        assert_eq!(bench.sends(&mut session, 11, 100), [("sent", vec![11])], "answered once");
+        // a question that another one replaces has no answer any more
+        ask(&mut session, 2, &[200]);
+        ask(&mut session, 3, &[100, 300]);
+        assert_eq!(bench.sends(&mut session, 12, 200), [("sent", vec![12])]);
+        assert_eq!(bench.sends(&mut session, 13, 300), [("answered 3", vec![13]), ("sent", vec![13])]);
+        // nor has one asked before the region changed on this circuit
+        session.remove_sim(bench.sim);
+        session.add_sim(bench.sim, 10, (256, 256), false);
+        assert_eq!(bench.sends(&mut session, 11, 100), [("sent", vec![11])]);
+    }
+
     #[tokio::test]
     async fn caches_are_written_off_the_loop_and_in_order() {
         let dir = temp_dir();
         let region = Uuid::new_v4();
         let sim: SocketAddr = "127.0.0.1:13001".parse().expect("address");
-        let (mut caches, mut files) = ObjectCaches::new(Some(dir.clone()));
-        assert!(caches.load(sim, region));
+        let (mut caches, mut files) = ObjectCaches::new(Some(dir.clone()), OPEN_GRID);
+        assert!(caches.load(sim, region, CACHE_ID));
         let file = next(&mut files).await;
         assert!(caches.accept(file));
 
@@ -544,11 +931,11 @@ mod tests {
         caches.forget(sim);
         assert!(caches.get(sim).is_none());
         caches.flush().await;
-        let read = RegionObjectCache::load(&dir, region);
+        let read = RegionObjectCache::load(&dir, file_id(OPEN_GRID, sim, region));
         assert_eq!(read.len(), 2);
 
         // back in the region: the session reads what the previous visit wrote
-        assert!(caches.load(sim, region));
+        assert!(caches.load(sim, region, CACHE_ID));
         let file = next(&mut files).await;
         assert!(caches.accept(file));
         assert_eq!(caches.get(sim).map(RegionObjectCache::len), Some(2));
@@ -559,20 +946,21 @@ mod tests {
     async fn a_cleared_cache_does_not_come_back() {
         let dir = temp_dir();
         let (region, other) = (Uuid::new_v4(), Uuid::new_v4());
-        write_file(&dir, region);
         let sim: SocketAddr = "127.0.0.1:13001".parse().expect("address");
         let neighbour: SocketAddr = "127.0.0.1:13002".parse().expect("address");
-        let (mut caches, mut files) = ObjectCaches::new(Some(dir.clone()));
+        write_file(&dir, file_id(OPEN_GRID, sim, region));
+        let other_file = file_id(OPEN_GRID, neighbour, other);
+        let (mut caches, mut files) = ObjectCaches::new(Some(dir.clone()), OPEN_GRID);
 
         // cleared while the file was being read: the cache starts empty
-        assert!(caches.load(sim, region));
+        assert!(caches.load(sim, region, CACHE_ID));
         caches.clear();
         let file = next(&mut files).await;
         assert!(caches.accept(file));
         assert_eq!(caches.get(sim).map(RegionObjectCache::len), Some(0));
 
         // cleared while a snapshot waited for the writer: it is not written
-        assert!(caches.load(neighbour, other));
+        assert!(caches.load(neighbour, other, CACHE_ID));
         let file = next(&mut files).await;
         assert!(caches.accept(file));
         caches.get_mut(neighbour).expect("cache").put(1, 10, 0, &[1]);
@@ -586,14 +974,14 @@ mod tests {
         tokio::task::spawn_blocking(move || write_all(snapshots, &cleared))
             .await
             .expect("writer");
-        assert!(!dir.join(format!("{other}.objc")).exists());
+        assert!(RegionObjectCache::load(&dir, other_file).is_empty());
         assert_eq!(caches.get(neighbour).map(RegionObjectCache::len), Some(0));
 
         // what arrives after the clearing is cached again
         caches.get_mut(neighbour).expect("cache").put(2, 20, 0, &[2]);
         caches.save();
         caches.flush().await;
-        assert_eq!(RegionObjectCache::load(&dir, other).len(), 1);
+        assert_eq!(RegionObjectCache::load(&dir, other_file).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -36,7 +36,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
 // Both the geometry workers and the renderer use this exact GPU representation.
-pub use aurora_mesh::vertex::{SkinVertex, Vertex, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
+pub use aurora_mesh::vertex::{SkinVertex, Vertex, own_normals, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
 
 /// Pack the four influences of a vertex in parallel. Keep the same
 /// half-step rule as [`pack_skin_weight`], including tiny weights.
@@ -324,7 +324,7 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// z: [`DrawRecord::MARKS`] and a rigged face's product range
     /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
@@ -400,6 +400,14 @@ impl DrawRecord {
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
     pub const FOLIAGE: u32 = 1;
+    /// Bit of `identity[2]`: the vertices' normals are those of the face's
+    /// own triangles (`own_normals`), so they tell under which angle it is
+    /// seen (object.wgsl `sheet_lead`). Never on a rigged face, whose product
+    /// range is beside it (skin_products.rs).
+    pub const OWN_NORMALS: u32 = 1 << 19;
+    /// What the scene writes in `identity[2]`; the rest is the record
+    /// store's.
+    pub const MARKS: u32 = Self::FOLIAGE | Self::OWN_NORMALS;
 
     pub fn foliage(&self) -> bool {
         self.identity[2] & Self::FOLIAGE != 0
@@ -407,6 +415,10 @@ impl DrawRecord {
 
     pub fn set_foliage(&mut self, on: bool) {
         self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    pub fn set_own_normals(&mut self, on: bool) {
+        self.identity[2] = (self.identity[2] & !Self::OWN_NORMALS) | if on { Self::OWN_NORMALS } else { 0 };
     }
 
     /// [`lod_fade_value`] mode of the faces of an object's new level: shown
@@ -3104,6 +3116,24 @@ impl ShaderWork {
     }
 }
 
+/// The video memory of the render targets that follow the image's size, as
+/// last made (`RenderStats::target_memory`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetMemory {
+    /// The world's targets, and the pixels the world is drawn at: fewer than
+    /// the image's when it is upscaled.
+    pub world: u64,
+    pub world_pixels: u64,
+    /// The anti-aliasing's (TAA, FSR, DLSS), and the pixels it draws.
+    pub taa: u64,
+    pub taa_pixels: u64,
+    /// The lists of the exact blend order (`blend_exact.rs`) for the world's
+    /// pixels while that order is on, whether this view has made them or not:
+    /// a view makes them with its first blended face, and one too large for a
+    /// binding of the device has none (`Renderer::blend_lists_fit`).
+    pub blend_lists: u64,
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
@@ -3150,9 +3180,9 @@ pub struct RenderStats {
     /// Texture pages (textures.rs) and their allocated memory.
     pub texture_pages: u32,
     pub texture_page_bytes: u64,
+    /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
-    pub vertex_used: u64,
-    pub index_used: u64,
+    pub geometry_used: u64,
     pub records: u32,
     pub gpu_ms: Option<f32>,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
@@ -3171,6 +3201,8 @@ pub struct RenderStats {
     /// when they were last made. A photo pass needs as much for each of its
     /// pixels, besides its output and readback.
     pub target_bytes_per_pixel: Option<f32>,
+    /// The same video memory in its two parts, measured then.
+    pub target_memory: Option<TargetMemory>,
     /// CPU time the main thread spent on the frame's rendering (ms): the
     /// whole encoding when the renderer runs on it, only the frame packet
     /// with a render thread.
@@ -4174,6 +4206,21 @@ mod tests {
         // too: the prepass draws it with vs_depth)
         for src in [object, crate::env_wgsl()] {
             assert!(!src.contains("out.clip = frame.eye_view_proj * ep;"));
+        }
+    }
+
+    /// The two marks stand apart, and the shader reads the same bit.
+    #[test]
+    fn a_records_marks_are_kept_apart() {
+        let wgsl = crate::common_wgsl();
+        assert!(wgsl.contains(&format!("const OWN_NORMALS_MARK: u32 = {}u;", DrawRecord::OWN_NORMALS)));
+        let mut record = DrawRecord::default();
+        for (foliage, own) in [(true, false), (true, true), (false, true), (false, false)] {
+            record.set_foliage(foliage);
+            record.set_own_normals(own);
+            assert_eq!(record.foliage(), foliage);
+            assert_eq!(record.identity[2] & DrawRecord::OWN_NORMALS != 0, own);
+            assert_eq!(record.identity[2] & !DrawRecord::MARKS, 0);
         }
     }
 
