@@ -2945,6 +2945,48 @@ mod dock_tests {
         assert_eq!(on(864.0, InventoryButton::Absent), 1);
     }
 
+    /// The Inventory button with @showinv: seen, greyed, and it does nothing.
+    #[test]
+    fn a_greyed_button_takes_no_click() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let clicked = |enabled: bool| {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let at = Pos2::new(100.0 + DOCK_SIDE / 2.0, 100.0 + DOCK_SIDE / 2.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let frames = [vec![], vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]];
+            let mut clicks = 0;
+            for (n, events) in frames.into_iter().enumerate() {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                        time: Some(n as f64 * 0.1),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::Area::new(Id::unique("dock_button_test"))
+                            .fade_in(false)
+                            .fixed_pos(Pos2::new(100.0, 100.0))
+                            .show(ui.ctx(), |ui| {
+                                clicks += usize::from(dock_button_if(ui, &p, Face::Text("?"), "tip", false, enabled));
+                            });
+                    },
+                );
+                let _ = crate::ui::login::test_output(output);
+            }
+            clicks
+        };
+        assert_eq!(clicked(true), 1);
+        assert_eq!(clicked(false), 0);
+    }
+
     #[test]
     fn panels_and_windows_stop_at_the_dock() {
         let tall = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 1080.0));
