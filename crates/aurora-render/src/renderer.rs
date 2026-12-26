@@ -8054,6 +8054,7 @@ impl Backend {
             &targets,
             &probes,
             &water_effects,
+            water_effects.ocean_view(),
             &stars,
             &milky_way,
             None,
@@ -10924,6 +10925,7 @@ impl Backend {
         t: &Targets,
         probes: &crate::probes::Probes,
         water_effects: &crate::water_effects::WaterGpu,
+        ocean_view: &wgpu::TextureView,
         stars: &wgpu::Buffer,
         milky_way: &wgpu::TextureView,
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
@@ -11124,7 +11126,7 @@ impl Backend {
                     },
                     wgpu::BindGroupEntry {
                         binding: 45,
-                        resource: wgpu::BindingResource::TextureView(water_effects.ocean_view()),
+                        resource: wgpu::BindingResource::TextureView(ocean_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 46,
@@ -11573,7 +11575,11 @@ impl Backend {
     /// The frame groups made again, bound to the targets and memories as
     /// they are now: alone, when only one of these changed.
     fn remake_frame_groups(&mut self) {
-        self.groups = Self::make_frame_groups(
+        self.groups = self.frame_groups_with_ocean(self.water_effects.ocean_view());
+    }
+
+    fn frame_groups_with_ocean(&self, ocean_view: &wgpu::TextureView) -> FrameGroups {
+        Self::make_frame_groups(
             &self.device,
             &self.frame_layout,
             &self.frame_buffer,
@@ -11587,12 +11593,35 @@ impl Backend {
             &self.targets,
             &self.probes,
             &self.water_effects,
+            ocean_view,
             &self.stars,
             &self.milky_way,
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
             self.aurora_map.as_ref().map(|m| &m.view),
-        );
+        )
+    }
+
+    /// Keep the CPU sea bound until both the fine maps and every group
+    /// sampling them are usable. Neither change needs a new TAA history.
+    fn try_fine_ocean(&mut self) {
+        let now = Instant::now();
+        if !self.oom.fine_ocean_ready(now) {
+            return;
+        }
+        let (ocean, refused) = crate::gpu_alloc::scoped(&self.device, || crate::water_ocean_gpu::OceanGpu::new(&self.device));
+        if !refused && !crate::gpu_alloc::first_use_refused() {
+            let (groups, refused) = crate::gpu_alloc::scoped(&self.device, || self.frame_groups_with_ocean(&ocean.view));
+            if !refused {
+                self.water_effects.install_ocean(ocean);
+                self.groups = groups;
+                self.oom.fine_ocean(false, now);
+                return;
+            }
+        }
+        if !self.lost.get() && self.oom.fine_ocean(true, now) {
+            log::warn!("fine sea: out of video memory, keeping the CPU maps for now");
+        }
     }
 
     /// Recreate every bind group that references size- or setting-dependent targets.
@@ -16165,6 +16194,25 @@ impl Backend {
                 }
             }
         };
+        // A resized water atlas invalidates the old bindings. Check their
+        // replacements before the interface-only path, never mid-frame.
+        let mut water_settings = self.settings.water_effects;
+        water_settings.enabled &= !params.hide_water;
+        if surface_tex.is_some() && !self.oom.targets {
+            match self.water_effects.resize(&self.device, water_settings, &draw_lists.water_ground) {
+                Ok(false) => {}
+                Ok(true) => {
+                    let (groups, refused) =
+                        crate::gpu_alloc::scoped(&self.device, || self.frame_groups_with_ocean(self.water_effects.ocean_view()));
+                    if !first_use(&mut self.oom, "water frame groups", true, refused && !self.lost.get()) {
+                        self.groups = groups;
+                    }
+                }
+                Err(()) => {
+                    first_use(&mut self.oom, "water atlas", true, !self.lost.get());
+                }
+            }
+        }
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused at the window's size (a
         // refusal at an older size is not this one's: with the prototype's
@@ -18238,12 +18286,12 @@ impl Backend {
             stats.gpu_cull = true;
         }
 
-        let mut water_settings = self.settings.water_effects;
-        water_settings.enabled &= !f.hide_water;
         water_settings.foam_texture = f.rain_look.water_foam;
         water_settings.particle_budget = crate::water_effects::water_particle_budget(water_settings.particle_budget, n_particles);
-        if self.water_effects.prepare(
-            &self.device,
+        if self.water_effects.wants_ocean(water_settings, &lists.water_ground) {
+            self.try_fine_ocean();
+        }
+        self.water_effects.prepare(
             &self.queue,
             water_settings,
             f.time,
@@ -18253,9 +18301,7 @@ impl Backend {
             lists.water_spray,
             &lists.water_events,
             &lists.water_contacts,
-        ) {
-            self.rebuild_bind_groups_checked("TAA history after a water effects change");
-        }
+        );
         stats.particles += self.water_effects.particles;
         prof.mark("lists");
         let mut encoder = self
@@ -21452,6 +21498,7 @@ impl Backend {
                 targets,
                 &self.probes,
                 &self.water_effects,
+                self.water_effects.ocean_view(),
                 &self.stars,
                 &self.milky_way,
                 self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),

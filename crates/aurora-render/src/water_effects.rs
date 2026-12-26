@@ -38,6 +38,15 @@ const SEA_LABEL_ROW: u32 = OCEAN_MIP_ROW + ALL_MIP_ROWS;
 const _: () = assert!(SEA_LABEL_ROW == 1792);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
+
+/// Whether `ground` holds a whole grid.
+fn valid_ground(ground: &WaterGround) -> bool {
+    ground.heights.len() == (WATER_GROUND_SIZE * WATER_GROUND_SIZE) as usize && ground.extent > 0.0
+}
+
+fn uses_fine_ocean(valid_ground: bool, flags: u32, quality: u8, maps: &crate::water_fft::OceanMaps) -> bool {
+    valid_ground && flags & 1 != 0 && quality > 0 && crate::water_ocean_gpu::valid_spectrum(maps).is_some()
+}
 // Three connected quads per sheet instance; ordinary droplets use the first
 // quad and collapse the others. Counts remain within the shared particle cap.
 pub(crate) const WATER_PARTICLE_VERTICES: u32 = 18;
@@ -1465,10 +1474,38 @@ impl WaterGpu {
         );
     }
 
-    /// Returns whether the sampled view changed (the frame groups then rebind it).
+    /// Whether this frame draws the wind sea's finer maps and they are not
+    /// made yet: `install_ocean` takes them. Without them the surface keeps
+    /// the CPU's maps, so a full video memory may refuse them.
+    pub(crate) fn wants_ocean(&self, settings: WaterEffects, ground: &WaterGround) -> bool {
+        self.ocean_gpu.is_none() && uses_fine_ocean(valid_ground(ground), settings.flags(), settings.quality, &ground.ocean)
+    }
+
+    /// Install the finer maps, made and checked by the renderer (the frame
+    /// groups then take them in place of the placeholder).
+    pub(crate) fn install_ocean(&mut self, made: crate::water_ocean_gpu::OceanGpu) {
+        self.ocean_gpu = Some(made);
+    }
+
+    /// Resize before the renderer checks whether the world can draw. A changed
+    /// atlas requires new frame groups even when the fine sea is off.
+    pub(crate) fn resize(&mut self, device: &wgpu::Device, settings: WaterEffects, ground: &WaterGround) -> Result<bool, ()> {
+        let resolution = if valid_ground(ground) { settings.resolution() } else { 1 };
+        let sea_rows = settings.flags() != 0;
+        if self.size == resolution && self.sea_rows == sea_rows {
+            return Ok(false);
+        }
+        let (made, refused) = crate::gpu_alloc::scoped(device, || Self::new(device, resolution, sea_rows));
+        if refused {
+            return Err(());
+        }
+        let old = std::mem::replace(self, made);
+        self.keep_from(old, sea_rows);
+        Ok(true)
+    }
+
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         settings: WaterEffects,
         time: f32,
@@ -1478,16 +1515,8 @@ impl WaterGpu {
         spray: f32,
         events: &[WaterEvent],
         contacts: &[WaterEvent],
-    ) -> bool {
-        let valid_ground = ground.heights.len() == (WATER_GROUND_SIZE * WATER_GROUND_SIZE) as usize && ground.extent > 0.0;
-        let resolution = if valid_ground { settings.resolution() } else { 1 };
-        // (the sea's rows of the bathymetry texture while it is on: `new`)
-        let sea_rows = settings.flags() != 0;
-        let resized = self.size != resolution || self.sea_rows != sea_rows;
-        if resized {
-            let old = std::mem::replace(self, Self::new(device, resolution, sea_rows));
-            self.keep_from(old, sea_rows);
-        }
+    ) {
+        let valid_ground = valid_ground(ground);
         let origin = Vec2::from_array(ground.origin);
         let extent = ground.extent.max(1.0);
         let reset = self.region != ground.region
@@ -1522,16 +1551,15 @@ impl WaterGpu {
             );
         }
         let flags = settings.flags();
-        // the wind sea's finer maps, on the GPU, while the waves are on
-        // (made then: the frame groups take them in place of the placeholder)
-        let ocean_made = valid_ground && flags & 1 != 0 && self.ocean_gpu.is_none();
-        if valid_ground && flags & 1 != 0 {
-            let ocean = self.ocean_gpu.get_or_insert_with(|| crate::water_ocean_gpu::OceanGpu::new(device));
-            // (not at low quality: the surface keeps the CPU's maps)
-            ocean.prepare(queue, &ground.ocean);
-            ocean.ready &= settings.quality > 0;
-        } else if let Some(ocean) = &mut self.ocean_gpu {
-            ocean.ready = false;
+        // Low reads only the CPU's maps: nothing is uploaded for it, and the
+        // finer maps are not made before they are drawn (`wants_ocean`)
+        let uses_fine = uses_fine_ocean(valid_ground, flags, settings.quality, &ground.ocean);
+        if let Some(ocean) = &mut self.ocean_gpu {
+            if uses_fine {
+                ocean.prepare(queue, &ground.ocean);
+            } else {
+                ocean.ready = false;
+            }
         }
         let u = Uniform {
             area: [origin.x, origin.y, extent, self.size as f32 / extent],
@@ -1822,7 +1850,6 @@ impl WaterGpu {
         self.region = ground.region;
         self.origin = origin;
         self.last_time = Some(time);
-        resized || ocean_made
     }
 
     /// The wind sea's finer maps (frame group binding 45), or their
@@ -1889,6 +1916,26 @@ impl WaterGpu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fine_ocean_requires_drawable_gpu_detail() {
+        use super::uses_fine_ocean;
+        use crate::water_fft::{FINE_N, FineSpectrum, OceanMaps};
+        use std::sync::Arc;
+
+        let mut maps = OceanMaps::default();
+        assert!(!uses_fine_ocean(true, 1, 1, &maps));
+        maps.fine = Some(Arc::new(FineSpectrum::default()));
+        assert!(!uses_fine_ocean(true, 1, 1, &maps));
+        maps.fine = Some(Arc::new(FineSpectrum {
+            texels: vec![[0.0; 4]; 2 * FINE_N * FINE_N],
+        }));
+        assert!(!uses_fine_ocean(true, 1, 0, &maps));
+        assert!(!uses_fine_ocean(true, 2, 1, &maps));
+        assert!(!uses_fine_ocean(false, 1, 1, &maps));
+        assert!(uses_fine_ocean(true, 1, 1, &maps));
+        assert!(uses_fine_ocean(true, 1, 3, &maps));
+    }
+
     /// The differences read bilinearly are the grid's own, differenced two
     /// cells either side, read bilinearly (`water_fx_sea_at`'s fast way).
     #[test]
@@ -2131,7 +2178,9 @@ mod tests {
         };
         let settings = WaterEffects::default();
         assert_ne!(settings.resolution(), 1);
-        gpu.prepare(&device, &queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &[], &[]);
+        assert_eq!(gpu.resize(&device, settings, &ground), Ok(true));
+        assert_eq!(gpu.resize(&device, settings, &ground), Ok(false));
+        gpu.prepare(&queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &[], &[]);
         assert_eq!(gpu.size, settings.resolution(), "made again");
         assert_eq!(gpu.snow_trail_size, SNOW_TRAIL_SIZE);
         assert_eq!(gpu.snow_trail.width(), SNOW_TRAIL_SIZE);
@@ -2246,18 +2295,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
             };
             settings.interactions = enabled;
             settings.shore_foam = !enabled; // Keep the same atlas allocation while disabling interactions.
-            gpu.prepare(
-                &device,
-                &queue,
-                settings,
-                10.0,
-                Vec2::ZERO,
-                &ground,
-                &Sea::default(),
-                1.0,
-                &events,
-                &[],
-            );
+            gpu.resize(&device, settings, &ground).expect("water atlas");
+            gpu.prepare(&queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &events, &[]);
             assert_eq!(gpu.particles, 0);
             let mut encoder = device.create_command_encoder(&Default::default());
             gpu.encode(&mut encoder);

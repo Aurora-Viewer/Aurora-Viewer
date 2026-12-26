@@ -6831,7 +6831,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_STAGING_OOM_SECONDS=<s>` | With `AURORA_STAGING_OOM`: the refusals end that many seconds after the first staging buffer asked for |
 | `AURORA_GPU_OOM_START=<seconds>` | Video memory full while the renderer is made, that long after the start |
 | `AURORA_GPU_OOM_UI=1` | Video memory too full even for the interface's buffers at the start |
-| `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
+| `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, the fine sea, TAA history), that long |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
@@ -7593,11 +7593,15 @@ both open states and the selection count. Capture at frame 620.
   30 s: the selection outline (`AURORA_DEMO_BUILD`), the depth of field
   (`AURORA_DEMO_DOF`), a photo look, the volumetric clouds (the Legacy
   layer stays; `AURORA_DEMO_CLOUDS`); the log says once `<what>: out of
-  video memory, drawn without it for now`. One the frame cannot go without
+  video memory, drawn without it for now`. The fine sea retries separately
+  so it cannot delay film capture. If its maps or their bindings fail,
+  the CPU waves keep drawing (`AURORA_DEMO_WATER=medium:sea`).
+  One the frame cannot go without
   shows the interface alone, as `AURORA_GPU_OOM_TARGETS` does: RLVa's
   vision spheres and reduced scene (`AURORA_DEMO_RLVA`), the TAA history
-  remade by an anti-aliasing, shadow, probe or water effects change, the
-  rigged blend depth; the log says `<what>: out of video memory, the
+  remade by an anti-aliasing, shadow or probe change, the frame groups
+  after a water atlas resize, and the rigged blend depth. The log says
+  `<what>: out of video memory, the
   interface alone until it can be made`, then `render targets: made again`
   once the time is over. A refused RLVa target never shows the world it
   hides: the frame that found it fails as a whole. Without the check, the
