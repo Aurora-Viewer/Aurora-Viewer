@@ -3206,14 +3206,23 @@ const FG_STALL_RETRY: Duration = Duration::from_secs(5);
 enum FrameTarget {
     Surface(wgpu::SurfaceTexture),
     Offscreen(wgpu::Texture),
+    /// a live film's frame without the window (`Backend::film_image`):
+    /// read back, and shown by nobody
+    Film(wgpu::Texture),
 }
 
 impl FrameTarget {
     fn texture(&self) -> &wgpu::Texture {
         match self {
             FrameTarget::Surface(t) => &t.texture,
-            FrameTarget::Offscreen(t) => t,
+            FrameTarget::Offscreen(t) | FrameTarget::Film(t) => t,
         }
+    }
+
+    /// Whether the frame is one frame generation may show: not a live
+    /// film's own, which never went through its presenter.
+    fn may_be_shown(&self) -> bool {
+        !matches!(self, FrameTarget::Film(_))
     }
 }
 
@@ -16187,7 +16196,7 @@ impl Backend {
         // read back all the same, and not presented)
         let surface_tex = match (surface_tex, &wanted) {
             (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
-                Some(FrameTarget::Offscreen(self.film_image(t_acquire)))
+                Some(FrameTarget::Film(self.film_image(t_acquire)))
             }
             (image, _) => {
                 if window_frame
@@ -16273,6 +16282,7 @@ impl Backend {
                 stats.presented = self.fg_hand_over(false);
                 self.present_gate.untracked();
             }
+            let may_be_shown = surface_tex.may_be_shown();
             if let FrameTarget::Surface(t) = surface_tex {
                 // (a window image the present gate kept: presented by a
                 // later frame, present_gate.rs)
@@ -16306,7 +16316,7 @@ impl Backend {
             } else if let Some(fg) = self
                 .frame_gen
                 .as_mut()
-                .filter(|_| snapshot.is_none() && !external_output && !self.external)
+                .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
             {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
@@ -22877,7 +22887,9 @@ impl Backend {
         }
 
         // frame generation: the scene before the interface
+        let may_be_shown = surface_tex.may_be_shown();
         if let Some(fg) = &mut self.frame_gen
+            && may_be_shown
             && snapshot.is_none()
             && !external_output
             && self
@@ -23974,7 +23986,7 @@ impl Backend {
         } else if let Some(fg) = self
             .frame_gen
             .as_mut()
-            .filter(|_| snapshot.is_none() && !external_output && !self.external)
+            .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
         {
             fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
             stats.presented = true;
