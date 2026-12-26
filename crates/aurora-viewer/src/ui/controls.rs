@@ -1554,7 +1554,7 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     let room = ui.available_size().max(Vec2::new(SMALL_BODY, SMALL_ROW + SMALL_STICK));
     let (body, _) = ui.allocate_exact_size(room, Sense::hover());
     let at = SmallCamera::sized(body.min, body.size());
-    small_views(ui, p, view, at.views, at.tools, out);
+    small_views(ui, p, view, at.views, at.tools, false, out);
     let orbit = joystick(ui, p, at.sticks.orbit, "rotate-360", aurora_i18n::tr!("controls-orbit-tip"));
     if orbit.center {
         out.actions.push(ControlAction::ResetOrbit);
@@ -1590,8 +1590,8 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
 
 /// The seven 18 px buttons of floater_fs_camera_small.xml, in both styles'
 /// compact windows: the four views, a right click saving or restoring them,
-/// then object view, mouselook and reset view.
-fn small_views(ui: &mut egui::Ui, p: &Palette, view: &View, views: [Rect; 4], tools: [Rect; 3], out: &mut Output) {
+/// then object view, mouselook and reset view. `aurora`: see `small_button`.
+fn small_views(ui: &mut egui::Ui, p: &Palette, view: &View, views: [Rect; 4], tools: [Rect; 3], aurora: bool, out: &mut Output) {
     let presets = [
         (CameraPreset::Front, "user-circle"),
         (CameraPreset::Side, "user-square"),
@@ -1599,25 +1599,27 @@ fn small_views(ui: &mut egui::Ui, p: &Palette, view: &View, views: [Rect; 4], to
         (CameraPreset::Shoulder, "user-scan"),
     ];
     for (rect, (preset, icon)) in views.into_iter().zip(presets) {
-        let button = small_button(ui, p, rect, icon, &view_tip(preset), view.preset == preset);
+        let button = small_button(ui, p, rect, icon, &view_tip(preset), view.preset == preset, aurora);
         view_menu(&button, p, view, preset, out);
         if button.clicked() {
             out.actions.push(ControlAction::Preset(preset));
         }
     }
     let [object, mouselook, reset] = tools;
-    if small_button(ui, p, object, "box", aurora_i18n::tr!("controls-object-view-tip"), view.object_view).clicked() {
+    let tip = aurora_i18n::tr!("controls-object-view-tip");
+    if small_button(ui, p, object, "box", tip, view.object_view, aurora).clicked() {
         out.actions.push(ControlAction::ObjectView);
     }
     let look = match pad_binding(view.keys, Action::Mouselook) {
         Some(b) => format!("{} ({})", aurora_i18n::tr!("common-mouselook"), b.label()),
         None => aurora_i18n::tr!("common-mouselook").to_owned(),
     };
-    if small_button(ui, p, mouselook, "eye-filled", &look, view.mouselook).clicked() {
+    if small_button(ui, p, mouselook, "eye-filled", &look, view.mouselook, aurora).clicked() {
         out.actions.push(ControlAction::Mouselook);
     }
     // reset_view of floater_fs_camera_small.xml
-    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-rear-view"), false).clicked() {
+    let tip = aurora_i18n::tr!("controls-reset-rear-view");
+    if small_button(ui, p, reset, "refresh", tip, false, aurora).clicked() {
         out.actions.push(ControlAction::ResetCamera);
     }
 }
@@ -1648,7 +1650,7 @@ fn compact_row(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
         out.actions.push(ControlAction::LevelRoll);
     }
     small_roll(ui, p, view, at.roll_right, 1.0, true, out);
-    small_views(ui, p, view, at.views, at.tools, out);
+    small_views(ui, p, view, at.views, at.tools, true, out);
 }
 
 /// The camera's roll between the compact window's roll buttons; a click
@@ -1677,7 +1679,7 @@ fn small_angle(ui: &mut egui::Ui, p: &Palette, rect: Rect, roll: f32, enabled: b
 }
 
 /// The border of `widgets::action_button` in high contrast, on the compact
-/// row's roll buttons and angle.
+/// row's buttons and angle.
 fn contrast_edge(ui: &egui::Ui, p: &Palette, rect: Rect, hot: bool, enabled: bool) {
     if p.high_contrast {
         let edge = if hot { p.ink } else { p.muted_dim };
@@ -1845,17 +1847,28 @@ impl SmallCamera {
 /// on the accent while `on` (the view shown, object view, mouselook), named
 /// `tip` for its tooltip and screen readers. Placed at `rect`, unlike
 /// `widgets::icon_toggle_sized`, and its response kept for the views'
-/// right click.
-fn small_button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, tip: &str, on: bool) -> egui::Response {
+/// right click. `aurora`: shows the keyboard focus and is edged in high
+/// contrast, as `small_hold`.
+fn small_button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, tip: &str, on: bool, aurora: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with(("small", icon)), Sense::click());
+    let focused = aurora && resp.has_focus();
+    let hot = resp.hovered() || focused;
     let fill = if on {
         p.violet
-    } else if resp.hovered() {
+    } else if hot {
         p.raised
     } else {
         p.field
     };
-    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rect, radius, fill);
+    if focused && on {
+        // the accent stays that of the button on: an edge says the focus
+        let edge = egui::Stroke::new(1.0, p.on_accent);
+        ui.painter().rect_stroke(rect, radius, edge, egui::StrokeKind::Inside);
+    } else if aurora && !on {
+        contrast_edge(ui, p, rect, hot, true);
+    }
     paint_icon(ui, icon, rect.center(), 14.0, if on { p.on_accent } else { p.ink });
     let resp = resp.on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
@@ -3898,11 +3911,11 @@ mod tests {
         assert_eq!(click(at.tools[1], true).1, vec![ControlAction::Mouselook]);
     }
 
-    /// The keyboard goes through the roll buttons and the angle from left to
-    /// right, each lit in turn, and high contrast edges them, as the full
-    /// window's buttons they replace.
+    /// The keyboard goes through the row from left to right, each button and
+    /// the angle lit in turn, the view shown too, and high contrast edges
+    /// those that are not on, as the full window's buttons.
     #[test]
-    fn the_compact_roll_shows_the_keyboard_focus_and_high_contrast() {
+    fn the_compact_row_shows_the_keyboard_focus_and_high_contrast() {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
@@ -3916,7 +3929,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let (row, ..) = compact_frame(&ctx, &p, 0.0, vec![], 0.0, false);
+        let (row, at_rest, _) = compact_frame(&ctx, &p, 0.0, vec![], 0.0, false);
         let at = CompactRow::new(row.min);
         let tab = egui::Event::Key {
             key: egui::Key::Tab,
@@ -3925,20 +3938,23 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let parts = [at.roll_left, at.angle, at.roll_right];
-        for (i, focused) in parts.into_iter().enumerate() {
+        let mut parts = vec![at.roll_left, at.angle, at.roll_right];
+        parts.extend(at.views.into_iter().chain(at.tools));
+        for (i, focused) in parts.iter().enumerate() {
             let time = 0.1 * (i + 1) as f64;
             compact_frame(&ctx, &p, time, vec![tab.clone()], 0.0, false);
             let (_, shapes, _) = compact_frame(&ctx, &p, time + 0.05, vec![], 0.0, false);
-            for part in parts {
-                let lit = faces(&shapes, part)[0].0 != p.raised;
+            for part in &parts {
+                let lit = faces(&shapes, *part) != faces(&at_rest, *part);
                 assert_eq!(lit, part == focused, "tab {i}: {part:?}");
             }
         }
         p.high_contrast = true;
-        let (_, shapes, _) = compact_frame(&ctx, &p, 1.0, vec![], 0.0, false);
+        let (_, shapes, _) = compact_frame(&ctx, &p, 2.0, vec![], 0.0, false);
         for part in parts {
-            assert!(faces(&shapes, part).iter().any(|face| face.1 > 0.0), "{part:?} has no edge");
+            let faces = faces(&shapes, part);
+            let on = faces[0].0 == p.violet;
+            assert!(on || faces.iter().any(|face| face.1 > 0.0), "{part:?} has no edge");
         }
     }
 
