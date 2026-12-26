@@ -1377,6 +1377,24 @@ impl PageStore {
         self.fresh_sent.push_back((index, std::mem::take(&mut self.fresh)));
     }
 
+    /// Whether the write that gave `slot` its layer waits for the answer of
+    /// its frame: until then it may still be lost (`lost_in_frame`).
+    fn unanswered(&self, slot: u32) -> bool {
+        let Some(placed) = self.slots.get(slot as usize).and_then(Option::as_ref).map(|s| s.placed) else {
+            return false;
+        };
+        let sent = self.fresh_sent.iter().flat_map(|(_, fresh)| fresh);
+        self.fresh.iter().chain(sent).any(|f| f.slot == slot && f.placed == placed)
+    }
+
+    /// Once a frame is answered (`lost_in_frame`), of the slots it could not
+    /// write those still to be sent again: one written whole into a new
+    /// layer by a later frame lost only what it held before (freed and
+    /// handed out again, or replaced).
+    fn still_lost(&self, lost: &mut Vec<u32>) {
+        lost.retain(|&slot| !self.unanswered(slot));
+    }
+
     /// The answer of frame `index`, with the slots whose texels it could
     /// not write (`lost`): each of them given a layer of its own by that
     /// frame shows what it showed before again ([`Fresh::back`]), not what
@@ -2209,6 +2227,18 @@ impl TextureTable {
         self.store.lost_in_frame(index, lost)
     }
 
+    /// Whether the frame that writes `slot`'s first texels is not answered
+    /// yet (`lost_in_frame`).
+    pub fn unanswered(&self, slot: u32) -> bool {
+        self.store.unanswered(slot)
+    }
+
+    /// Of the slots the frame just answered (`lost_in_frame`) could not
+    /// write, those no later frame writes whole.
+    pub fn still_lost(&self, lost: &mut Vec<u32>) {
+        self.store.still_lost(lost);
+    }
+
     /// Reserve a smaller layer before the streamer counts the reduction.
     /// The streamer keeps requests waiting for a page and rechecks their
     /// eligibility. Keep the source layer until `maintain`: journal writes
@@ -3036,6 +3066,62 @@ mod tests {
         assert_eq!(store.loc[waiting as usize], WHITE_LOC);
         assert_eq!(store.create_placeholder(), Some(waiting));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
+    }
+
+    #[test]
+    fn a_new_layer_is_unanswered_until_its_frame_is() {
+        let mut store = bare_store(64, page_capacity(64, true));
+        let key = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        let written = |store: &mut PageStore, slot: u32| {
+            let placed = store.stamp();
+            store.slots[slot as usize] = Some(Slot {
+                key,
+                page: 0,
+                layer: 20 + slot,
+                shared: false,
+                revision: AtomicU64::new(placed),
+                placed,
+                origin: PLACEHOLDER,
+            });
+            store.fresh.push(Fresh {
+                slot,
+                placed,
+                back: PLACEHOLDER,
+            });
+        };
+        let (first, second) = (store.create_placeholder().expect("slot"), store.create_placeholder().expect("slot"));
+        assert!(!store.unanswered(first), "nothing written");
+        written(&mut store, first);
+        assert!(store.unanswered(first), "in this frame's journal");
+        store.writes_sent(5);
+        written(&mut store, second);
+        store.writes_sent(6);
+        assert!(store.unanswered(first) && store.unanswered(second), "sent");
+        store.lost_in_frame(5, &[]);
+        assert!(!store.unanswered(first) && store.unanswered(second));
+        // refused: its frame is answered all the same
+        store.lost_in_frame(6, &[second]);
+        assert!(!store.unanswered(second));
+        // freed and handed out again: the write was the earlier texture's
+        written(&mut store, first);
+        store.writes_sent(7);
+        store.free(first);
+        assert!(!store.unanswered(first));
+        assert_eq!(store.create_placeholder(), Some(first));
+        assert!(!store.unanswered(first));
+        assert!(!store.unanswered(WHITE) && !store.unanswered(u32::MAX));
+        // frame 7 lost it, and frame 8 writes the slot's next texture: that
+        // one is not lost, unless frame 8 loses it too
+        written(&mut store, first);
+        store.writes_sent(8);
+        store.lost_in_frame(7, &[first, second]);
+        let mut lost = vec![first, second];
+        store.still_lost(&mut lost);
+        assert_eq!(lost, [second]);
+        store.lost_in_frame(8, &[first]);
+        let mut lost = vec![first];
+        store.still_lost(&mut lost);
+        assert_eq!(lost, [first]);
     }
 
     #[test]

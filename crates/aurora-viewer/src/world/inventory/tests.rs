@@ -1955,6 +1955,99 @@ fn task_script_rights_follow_allow_operation() {
     }
 }
 
+/// The photo mode's studio lights project any texture the agent may copy.
+#[test]
+fn a_studio_light_projects_a_texture_the_agent_may_copy() {
+    let (agent, other, group, library, asset) = (id(9971), id(9972), id(9973), id(9974), id(9975));
+    let mut inv = Inventory {
+        owner: agent,
+        ..Default::default()
+    };
+    assert_eq!(light_texture(&inv, id(9976)), None, "not in the inventory");
+    let mut given = |item: InvItem| {
+        let key = item.id;
+        inv.items.clear();
+        inv.items.insert(key, item);
+        light_texture(&inv, key)
+    };
+    let mine = InvItem {
+        id: id(9976),
+        owner: agent,
+        asset_id: asset,
+        owner_mask: FULL,
+        ..Default::default()
+    };
+    assert_eq!(given(mine.clone()), Some(asset), "full permissions");
+    for (missing, shown) in [(COPY, None), (MODIFY, Some(asset)), (TRANSFER, Some(asset))] {
+        let item = InvItem {
+            owner_mask: FULL & !missing,
+            everyone_mask: FULL,
+            ..mine.clone()
+        };
+        assert_eq!(given(item), shown, "without {missing:x}");
+    }
+    // group-owned, someone else's, the Library's: what they allow everyone,
+    // whatever their owner may do (LLViewerInventoryItem::getPermissionMask)
+    let shared = InvItem {
+        owner: group,
+        group_id: group,
+        group_owned: true,
+        group_mask: FULL,
+        ..mine.clone()
+    };
+    let theirs = InvItem {
+        owner: other,
+        ..mine.clone()
+    };
+    let lib = InvItem {
+        owner: library,
+        ..mine.clone()
+    };
+    for (whose, item) in [("the group's", shared), ("someone else's", theirs), ("the Library's", lib)] {
+        for (everyone, shown) in [(0, None), (MODIFY | TRANSFER, None), (COPY, Some(asset))] {
+            let item = InvItem {
+                everyone_mask: everyone,
+                ..item.clone()
+            };
+            assert_eq!(given(item), shown, "{whose}, {everyone:x} to everyone");
+        }
+    }
+    // a snapshot too, nothing else, and not one with no picture
+    let typed = |asset_type: i32| InvItem {
+        asset_type,
+        inv_type: asset_type,
+        ..mine.clone()
+    };
+    assert_eq!(given(typed(15)), Some(asset), "a snapshot");
+    assert_eq!(given(typed(7)), None, "a notecard");
+    let empty = InvItem {
+        asset_id: Uuid::nil(),
+        ..mine.clone()
+    };
+    assert_eq!(given(empty), None);
+    // a link gives its texture, by the rights of the texture
+    let link = InvItem {
+        id: id(9977),
+        owner: agent,
+        asset_id: mine.id,
+        asset_type: 24,
+        owner_mask: FULL,
+        ..Default::default()
+    };
+    for (owner_mask, shown) in [(COPY, Some(asset)), (FULL & !COPY, None)] {
+        inv.items.clear();
+        inv.items.insert(link.id, link.clone());
+        inv.items.insert(
+            mine.id,
+            InvItem {
+                owner_mask,
+                ..mine.clone()
+            },
+        );
+        assert_eq!(light_texture(&inv, link.id), shown, "linked, {owner_mask:x}");
+    }
+}
+
 #[test]
 fn an_experience_logo_is_a_full_permission_texture_or_none() {
     let (agent, other, group, library, asset) = (id(9981), id(9982), id(9983), id(9984), id(9985));
