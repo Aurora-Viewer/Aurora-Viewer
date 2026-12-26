@@ -21,7 +21,14 @@
 //! the strip and the tube fullbright white faces in the neons' place, which
 //! light the walls around them as the neons do; `projector`: walled up, the
 //! neons plain, and a white projector on the red wall, the room's only
-//! light: the floor, the ball and the walls take the red it bounces.
+//! light: the floor, the ball and the walls take the red it bounces; `glass`:
+//! the `closed` room with a pane of blended glass standing across it (no
+//! blended face is drawn into a probe's capture: the walls beside the pane
+//! read as in `closed`).
+//!
+//! AURORA_DEMO_NEON_LOOK=<degrees> turns the avatar's start, and the camera
+//! behind it: 0 east (the pink strip), 90 north (the red wall), 270 south
+//! (the doorway).
 //!
 //! AURORA_DEMO_GLITTER=1 adds, in any of them, what sparkled under the
 //! ray-traced reflections in a resident's dark room: four polished panels
@@ -105,6 +112,8 @@ pub enum Variant {
     /// `projector`: the doorway walled up, the neons plain, a projector on
     /// the red wall.
     Projector,
+    /// `glass`: `closed`, and a pane of blended glass across the room.
+    Glass,
 }
 
 impl Variant {
@@ -115,6 +124,7 @@ impl Variant {
             "dark" => Some(Self::Dark),
             "board" => Some(Self::Board),
             "projector" => Some(Self::Projector),
+            "glass" => Some(Self::Glass),
             _ => None,
         }
     }
@@ -216,9 +226,29 @@ pub fn start() -> (Vec3, Vec3) {
     let look = match glitter_variant() {
         Some(Glitter::Rods) => RODS_LOOK.normalize(),
         Some(_) => GLITTER_LOOK.normalize(),
-        None => Vec3::X,
+        None => look_env(std::env::var("AURORA_DEMO_NEON_LOOK").ok().as_deref()),
     };
     (at(-1.0, 0.0, 0.05 + 0.84), look)
+}
+
+/// `AURORA_DEMO_NEON_LOOK=<degrees>`: where the avatar looks from its start,
+/// counter-clockwise from the east seen from above. Unset or not a number:
+/// east, the pink strip.
+fn look_env(value: Option<&str>) -> Vec3 {
+    let degrees = value
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|d| d.is_finite())
+        .unwrap_or(0.0);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    Vec3::new(cos, sin, 0.0)
+}
+
+/// The room's probe: its center over the floor level and its size. It holds
+/// every inner face of the room, the floor's top (5 cm over the floor level)
+/// included: a face outside it takes the open sky's probe instead.
+fn probe_box() -> (f32, Vec3) {
+    let top = HEIGHT - 0.1;
+    (top * 0.5, Vec3::new(LENGTH - 0.2, WIDTH - 0.2, top))
 }
 
 /// AURORA_DEMO_GLITTER: from the start position to the panels on the south
@@ -563,11 +593,12 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     ));
     id += 2;
     // the room's probe, an invisible box filling it
+    let (probe_z, probe_size) = probe_box();
     objects.push(prim(
         id,
-        at(0.0, 0.0, HEIGHT * 0.5),
+        at(0.0, 0.0, probe_z),
         Quat::IDENTITY,
-        Vec3::new(LENGTH - 0.2, WIDTH - 0.2, HEIGHT - 0.2),
+        probe_size,
         boxp,
         te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
         ExtraParams {
@@ -621,6 +652,20 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
             "",
         ));
     }
+    // `glass`: a pane of blended glass across the room, between the avatar
+    // and the east wall
+    if variant == Variant::Glass {
+        objects.push(prim(
+            id,
+            at(1.6, 0.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.02, 2.0, 1.6),
+            boxp,
+            te([0.6, 0.8, 1.0, 0.3], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
+    }
     objects
 }
 
@@ -630,10 +675,19 @@ mod tests {
 
     #[test]
     fn neon_room_starts_inside_facing_the_strip() {
-        for variant in [Variant::Open, Variant::Closed, Variant::Dark, Variant::Board, Variant::Projector] {
+        for variant in [
+            Variant::Open,
+            Variant::Closed,
+            Variant::Dark,
+            Variant::Board,
+            Variant::Projector,
+            Variant::Glass,
+        ] {
             let objects = objects_of(1, variant);
-            // the walled-up doorway then the projector take the last ids
-            let fewer = u32::from(variant == Variant::Open) + u32::from(variant != Variant::Projector);
+            // the walled-up doorway, then the projector or the pane, take the
+            // last ids
+            let last = matches!(variant, Variant::Projector | Variant::Glass);
+            let fewer = u32::from(variant == Variant::Open) + u32::from(!last);
             assert_eq!(objects.len() as u32, COUNT - fewer);
             // one light, the projector's, turned to the red wall
             let lights: Vec<_> = objects.iter().filter(|o| o.extra.light.is_some()).collect();
@@ -644,6 +698,16 @@ mod tests {
             }
             // the local ids follow one another from `first`
             assert!(objects.iter().enumerate().all(|(k, o)| o.local_id == 1 + k as u32));
+            // one blended face, the pane's, standing inside the walls
+            let blended: Vec<_> = objects
+                .iter()
+                .filter(|o| {
+                    o.texture_entry
+                        .as_ref()
+                        .is_some_and(|t| t.faces[0].color[3] > 0.0 && t.faces[0].color[3] < 1.0)
+                })
+                .collect();
+            assert_eq!(blended.len(), usize::from(variant == Variant::Glass));
             // the neons send light but in the dark room
             let emissive = objects.iter().filter(|o| !o.extra.render_materials.is_empty()).count();
             let plain = matches!(variant, Variant::Dark | Variant::Board | Variant::Projector);
@@ -660,6 +724,7 @@ mod tests {
             assert_eq!(fullbright, if variant == Variant::Board { 2 } else { 0 });
         }
         assert_eq!(Variant::parse(" closed "), Some(Variant::Closed));
+        assert_eq!(Variant::parse("glass"), Some(Variant::Glass));
         assert_eq!(Variant::parse("0"), None);
         let (pos, look) = start();
         let (hl, hw) = (LENGTH * 0.5, WIDTH * 0.5);
@@ -753,6 +818,58 @@ mod tests {
         for (_, m) in materials() {
             assert!(m.emissive_factor.iter().any(|&c| c > 0.8));
             assert!(m.base_color_factor[..3].iter().all(|&c| c < 0.1));
+        }
+    }
+    /// Where a face's probe is looked up: 1 cm off the face along its normal
+    /// (common.wgsl `probe_point`).
+    const LOOKUP: f32 = 0.01;
+
+    #[test]
+    fn the_probe_holds_every_inner_face_of_the_room() {
+        let (z, size) = probe_box();
+        let inside = |x: f32, y: f32, h: f32| x.abs() < size.x * 0.5 && y.abs() < size.y * 0.5 && (h - z).abs() < size.z * 0.5;
+        // the inner faces: the floor's top and the roof's underside, the
+        // walls 10 cm inside the room's outline
+        let (hl, hw) = (LENGTH * 0.5 - 0.1, WIDTH * 0.5 - 0.1);
+        let (low, high) = (0.05, HEIGHT - 0.1);
+        let steps = |from: f32, to: f32| (0..=8).map(move |k| from + (to - from) * k as f32 / 8.0);
+        // (along a face up to 1 cm from its edges, where the next face starts)
+        for x in steps(-hl + LOOKUP, hl - LOOKUP) {
+            for y in steps(-hw + LOOKUP, hw - LOOKUP) {
+                assert!(inside(x, y, low + LOOKUP), "floor at {x}, {y}");
+                assert!(inside(x, y, high - LOOKUP), "roof at {x}, {y}");
+            }
+            for h in steps(low + LOOKUP, high - LOOKUP) {
+                assert!(inside(x, hw - LOOKUP, h), "north wall at {x}, {h}");
+                assert!(inside(x, -hw + LOOKUP, h), "south wall at {x}, {h}");
+            }
+        }
+        for y in steps(-hw + LOOKUP, hw - LOOKUP) {
+            for h in steps(low + LOOKUP, high - LOOKUP) {
+                assert!(inside(hl - LOOKUP, y, h), "east wall at {y}, {h}");
+                assert!(inside(-hl + LOOKUP, y, h), "west wall at {y}, {h}");
+            }
+        }
+        // and nothing of the outside: the porch stays the open sky's
+        assert!(!inside(1.0, -WIDTH * 0.5 - 1.6, 0.06));
+    }
+
+    #[test]
+    fn neon_look_turns_the_start() {
+        assert_eq!(look_env(None), Vec3::X);
+        assert_eq!(look_env(Some("east")), Vec3::X);
+        assert_eq!(look_env(Some("inf")), Vec3::X);
+        assert!(look_env(Some(" 90 ")).distance(Vec3::Y) < 1e-6);
+        assert!(look_env(Some("270")).distance(Vec3::NEG_Y) < 1e-6);
+        assert!(look_env(Some("-180")).distance(Vec3::NEG_X) < 1e-6);
+        // the camera, 3 m behind the avatar, stays inside the walls whatever
+        // the heading
+        let (pos, _) = start();
+        for k in 0..12 {
+            let look = look_env(Some(&(k * 30).to_string()));
+            let camera = pos - look * 3.0;
+            assert!((camera.x - CENTER.0).abs() < LENGTH * 0.5 - 0.1, "heading {}", k * 30);
+            assert!((camera.y - CENTER.1).abs() < WIDTH * 0.5 - 0.1, "heading {}", k * 30);
         }
     }
 }

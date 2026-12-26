@@ -6782,7 +6782,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
-| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board` or `projector` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector` or `glass` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_LOOK=<degrees>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar looks from its start, counter-clockwise from the east (0 the pink strip, 90 the red wall, 270 the doorway); not a number: east |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -16715,6 +16716,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
 | `AURORA_PROBE_REFRESH=<n>` | Reflection probe refresh rate for this launch, in captures a second (1 to 240), instead of the probe_refresh setting |
 | `AURORA_PROBE_LEVEL=<0-3>` | Reflection probe level for this launch (0 sky only, 1 manual, 2 manual + terrain, 3 full scene), instead of the setting |
+| `AURORA_DEMO_PROBE_REFRESH=<n>` | Demo mode: every reflection probe capture drawn again `n` times (100 at most), 600 frames apart; not a number: none |
 | `AURORA_PROBE_MIN_INTERVAL=<seconds>` | Minimum interval between two captures of the same completed reflection probe for this launch (0 to 60, 2 by default; the default sky probe keeps its own 2 s) |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
@@ -16802,6 +16804,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DITHER=0` | The final image without its dithering, to compare the bands of a slow gradient |
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
+| `AURORA_EXPOSURE_LOCK=<0.1-4>` | The exposure of non-classic skies held at that value for this launch, with the automatic exposure on or off; not a number or out of range: ignored |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
 | `AURORA_FAR_OBJECTS=1` or `0` | The light objects on the far terrain shown or not for this launch, whatever the setting says (the far terrain has to be on) |
 | `AURORA_FAR_OBJECTS_TIER=low`, `medium` or `high` | How much of the light objects is drawn, for this launch, instead of what the machine is given (its video memory and its processor's threads) |
@@ -18610,9 +18613,12 @@ What the inventory must show with these scenarios:
   at night, under the moon), its north wall is red, a strip of pink PBR emissive runs along its east wall
   and a cyan emissive tube stands in its north-east corner (no light of
   their own), with a pale ball by the red wall, a pale box by the doorway
-  and a manual box probe filling the room; outside the doorway, a porch
+  and a manual box probe filling the room, its floor's top included;
+  outside the doorway, a porch
   under a roof on two posts. Our avatar starts inside at the west end,
-  facing the pink strip (`AURORA_DEMO_POS` is ignored). With
+  facing the pink strip (`AURORA_DEMO_POS` is ignored;
+  `AURORA_DEMO_NEON_LOOK=<degrees>` turns it and the camera behind it,
+  which stays inside the walls at every heading). With
   `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`, capture at frame 4000 (the
   traced light settles over a few seconds, not frames: at 260 frames a
   second, frame 900 still shows the room black): the walls and the roof
@@ -18637,6 +18643,11 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_TOD=0` and `AURORA_DEMO_SKY=1.08,0.8,0.1` (a dim sky
   without a probe ambiance) they light the wall, the ceiling and the floor
   beside them, as the neons do.
+  `glass`: `closed`, with a pane of blended pale blue glass (alpha 0.3)
+  standing across the room between our avatar and the east wall. No
+  blended face is drawn into a reflection probe's capture: outside the
+  pane's outline the walls read as in `closed`, with `AURORA_RT_GI=0` and
+  `1`.
   `projector`: walled up, the neons plain, and a white projector by the
   south wall turned to the red one, the room's only light. Under a sky
   that lights nothing (`AURORA_DEMO_TOD=0
@@ -18961,6 +18972,13 @@ What the inventory must show with these scenarios:
   to 2.000)`. Demo: `AURORA_DEMO_SKY=1,0.8,0,1` (a non-classic sky of gamma
   1, like the library Midday) gives that line; `AURORA_DEMO_SKY=1,0.8,1,1`
   (ambient 1) a brighter scene and a lower exposure (about 1.6).
+- **`AURORA_EXPOSURE_LOCK=<0.1-4>`**: the exposure of skies that are not
+  classic held at that value for this launch, with `AURORA_AUTO_EXPOSURE`
+  on or off and without the easing, to compare two builds or two settings
+  at the same exposure (the grain of a dim room shows with the exposure
+  it is seen at). A classic sky keeps 1. The average luminance is still
+  measured: the log line gives it with the held value as the exposure and
+  its target. Not a number, or out of 0.1 to 4: ignored.
 - **`AURORA_PROBE_WALK=list|0|alt|check`**: by default a fragment of the
   main view only walks the reflection probes that cover at once its screen
   column, its row and its depth slice (the sets of the lights,
@@ -21003,6 +21021,9 @@ parts, against the scene without weather. `--scenes` picks some,
     colour after the opaque scene);
   - `g_bloom`: the bloom levels alone (`AURORA_BLOOM`, 0 while off), also
     counted in `g_post`;
+  - `g_exposure`, `g_local_exposure`: the automatic exposure's dispatch
+    and the local exposure's, alone (0 while off), also counted in
+    `g_post`;
   - `g_fg`: DLSS frame generation's work, after the frame's and **not**
     counted in `gpu`: its copies, the generation, the interface mix and the
     copies for sl-ngx's presenter (on Windows only what the viewer submits:

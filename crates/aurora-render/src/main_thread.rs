@@ -2533,6 +2533,7 @@ impl Renderer {
                 far_terrain: self.last_stats.far_terrain,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
+                gpu_exposure: self.last_stats.gpu_exposure,
                 gpu_fg: self.last_stats.gpu_fg,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,

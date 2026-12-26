@@ -29,7 +29,8 @@ struct Params {
     // lowest exposure), y lowest exposure, z highest exposure, w easing
     // speed (1/s); w < 0: hold the last exposure (photos)
     b: vec4<f32>,
-    // x Preferences' exposure as the post pass takes it (`PostU::exposure`)
+    // x Preferences' exposure as the post pass takes it (`PostU::exposure`),
+    // y above 0: the exposure held at that value (AURORA_EXPOSURE_LOCK)
     c: vec4<f32>,
 };
 
@@ -114,6 +115,11 @@ fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invo
     // keep the Legacy Viewer's exposure. Not on a sky without exposure (range 1)
     if (p.b.z > 1.0) {
         goal *= mix(0.4, 1.0, smoothstep(0.003, 0.015, average));
+    }
+    // AURORA_EXPOSURE_LOCK: that value whatever the scene (exposure.rs sends
+    // it with no easing); the average is still measured, for the log
+    if (p.c.y > 0.0) {
+        goal = p.c.y;
     }
     // USE_LAST_EXPOSURE: eased towards with the speed of
     // RenderDynamicExposureSpeedError / SpeedTarget

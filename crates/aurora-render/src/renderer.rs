@@ -2143,6 +2143,8 @@ struct GpuTimer {
     last_soft: Option<f32>,
     /// Last time of the bloom levels (ms).
     last_bloom: Option<f32>,
+    /// The automatic exposure's dispatch, then the local exposure's (ms).
+    last_exposure: Option<[f32; 2]>,
     /// Last times of the rest of the effects (ms), in [`GPU_EFFECT_PARTS`]
     /// order.
     last_effects: Option<[f32; 4]>,
@@ -2245,7 +2247,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 50;
+const GPU_MARKS: u32 = 53;
 /// Where a frame's span timestamps (gpu_outside.rs) are in its readback
 /// buffer: after the frame's timestamps and frame generation's two.
 const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
@@ -2380,6 +2382,12 @@ const MARK_SNOW_END: u32 = 48;
 const MARK_PROBE_SHADOW_END: u32 = 49;
 const MARK_PROBE_RADIANCE_END: u32 = 50;
 const MARK_PROBE_IRRADIANCE_END: u32 = 51;
+/// Around the automatic exposure's dispatch (exposure.rs), then after the
+/// local exposure's (local_exposure.rs; an empty span while it is off); part
+/// of the post.
+const MARK_EXPOSURE_BEGIN: u32 = 52;
+const MARK_EXPOSURE_END: u32 = 53;
+const MARK_LOCAL_EXPOSURE_END: u32 = 54;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -2478,6 +2486,9 @@ const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
     MARK_ST_ACCUM_END,
     MARK_ST_COMPOSITE_END,
     MARK_SCENE_END,
+    MARK_EXPOSURE_BEGIN,
+    MARK_EXPOSURE_END,
+    MARK_LOCAL_EXPOSURE_END,
     MARK_BLOOM_BEGIN,
     MARK_BLOOM_END,
     1,
@@ -2625,6 +2636,7 @@ impl GpuTimer {
             last_far: None,
             last_soft: None,
             last_bloom: None,
+            last_exposure: None,
             st_sum: [0.0; 4],
             st_n: 0,
             last_st: None,
@@ -2698,6 +2710,10 @@ impl GpuTimer {
                             self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
+                            self.last_exposure = Some([
+                                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
+                                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
+                            ]);
                             self.last_st = None;
                             if self.slot_st[slot].get() {
                                 let parts = [
@@ -22344,6 +22360,7 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
+        mark(&mut encoder, MARK_EXPOSURE_BEGIN);
         self.exposure.encode(
             &self.queue,
             &mut encoder,
@@ -22362,6 +22379,8 @@ impl Backend {
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
         );
+        mark(&mut encoder, MARK_EXPOSURE_END);
+        mark(&mut encoder, MARK_LOCAL_EXPOSURE_END);
         // the viewfinder's histogram, of the live view only
         if let Some(exposure) = histogram
             && snapshot.is_none()
@@ -24022,6 +24041,7 @@ impl Backend {
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
+        stats.gpu_exposure = self.timer.as_ref().and_then(|t| t.last_exposure);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
@@ -25567,6 +25587,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             inside(part, GpuElement::Effects);
         }
         inside(&[(MARK_BLOOM_BEGIN, MARK_BLOOM_END)], GpuElement::Post);
+        inside(&[(MARK_EXPOSURE_BEGIN, MARK_LOCAL_EXPOSURE_END)], GpuElement::Post);
     }
 
     #[test]

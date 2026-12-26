@@ -110,6 +110,20 @@ impl Override {
     }
 }
 
+/// `AURORA_EXPOSURE_LOCK=<0.1 to 4>`: the exposure of tone-mapped skies held
+/// at that value for this launch, with the automatic exposure on or off, to
+/// compare two builds or two settings at the same exposure. Not a number or
+/// out of that range: ignored.
+fn lock_env(v: Option<&str>) -> Option<f32> {
+    let lock: f32 = v?.trim().parse().ok()?;
+    (0.1..=4.0).contains(&lock).then_some(lock)
+}
+
+fn lock() -> Option<f32> {
+    static ENV: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| lock_env(std::env::var("AURORA_EXPOSURE_LOCK").ok().as_deref()))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ExposureU {
@@ -361,12 +375,14 @@ impl Exposure {
         // an A/B switch shows at once, without the easing; and without HDR
         // there is no exposure to ease (LLPipeline::renderFinalize skips
         // generateExposure): 1 at once
-        let reset = on == self.was_off || Override::from_env() == Override::Alternate || !f.hdr;
+        // (a classic sky, or no HDR, has no exposure to lock: 1 as ever)
+        let lock = lock().filter(|_| f.tone_mapped && f.hdr);
+        let reset = on == self.was_off || Override::from_env() == Override::Alternate || !f.hdr || lock.is_some();
         self.was_off = !on;
         let u = ExposureU {
             a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
             b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { -SPEED_ERROR.ln() / SPEED_TARGET }],
-            c: [f.scale, 0.0, 0.0, 0.0],
+            c: [f.scale, lock.unwrap_or(0.0), 0.0, 0.0],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         {
@@ -437,6 +453,22 @@ mod tests {
         assert!((target(0.17, r) - (2.0 - 1.5 * 0.1156)).abs() < 1e-3);
         // no exposure to lower on a classic sky
         assert_eq!(target(0.002, range(false, 2.0)), 1.0);
+    }
+
+    #[test]
+    fn lock_takes_a_value_in_its_range_only() {
+        assert_eq!(lock_env(None), None);
+        assert_eq!(lock_env(Some(" 2.45 ")), Some(2.45));
+        assert_eq!(lock_env(Some("0.1")), Some(0.1));
+        assert_eq!(lock_env(Some("4")), Some(4.0));
+        for refused in ["0", "0.05", "4.5", "-1", "nan", "inf", "on", ""] {
+            assert_eq!(lock_env(Some(refused)), None, "{refused}");
+        }
+        // the shader holds the exposure at it, after its dark scene term
+        let shader = include_str!("shaders/exposure.wgsl");
+        let dark = shader.find("smoothstep(0.003, 0.015, average)").expect("the dark scene term");
+        let held = shader.find("goal = p.c.y;").expect("the lock");
+        assert!(held > dark);
     }
 
     #[test]
