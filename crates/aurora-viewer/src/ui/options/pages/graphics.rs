@@ -26,6 +26,25 @@ use super::super::cx::{Custom, Cx, Nothing, field, fields};
 use super::super::{COMBO_W, blend_order_choice, blend_precisions, preset_choice, stepped, toggle};
 use egui::RichText;
 
+/// A slider of a share, 0 to 1, shown in percent.
+fn percent(ui: &mut egui::Ui, share: &mut f32) -> bool {
+    let mut shown = *share * 100.0;
+    let changed = ui
+        .add(
+            egui::Slider::new(&mut shown, 0.0..=100.0)
+                .custom_parser(aurora_i18n::parse_number)
+                .step_by(1.0)
+                .fixed_decimals(0)
+                .suffix(aurora_i18n::tr!("ui-options-share-suffix"))
+                .trailing_fill(true),
+        )
+        .changed();
+    if changed {
+        *share = (shown / 100.0).clamp(0.0, 1.0);
+    }
+    changed
+}
+
 pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => quality(cx),
@@ -359,8 +378,26 @@ fn ray_tracing(cx: &mut Cx) {
             );
             // (Aurora's own, under the traced indirect light it completes)
             cx.greyed(!cx.s.ray_tracing.indirect);
-            cx.experimental()
-                .toggle(tr!("ui-options-gi-probes"), tr!("ui-options-gi-probes-help"), &field!(rt_gi_probes));
+            cx.experimental().toggle(
+                tr!("ui-options-gi-probes"),
+                tr!("ui-options-gi-probes-bounces-help"),
+                &field!(rt_gi_probes),
+            );
+            // (all of it by default: the Second Life viewer lights a closed
+            // place with the sky's ambient, which most places are built for)
+            cx.greyed(!cx.s.ray_tracing.indirect || !cx.s.rt_gi_probes);
+            cx.experimental().row(
+                tr!("ui-options-gi-sky-kept"),
+                tr!("ui-options-gi-sky-kept-help"),
+                &field!(rt_gi_sky_kept),
+                |ui, s| percent(ui, &mut s.rt_gi_sky_kept),
+            );
+            cx.greyed(!cx.s.ray_tracing.indirect);
+            cx.experimental().toggle(
+                tr!("ui-options-gi-larger-bounce"),
+                tr!("ui-options-gi-larger-bounce-help"),
+                &field!(rt_gi_larger_bounce),
+            );
             cx.greyed(false);
             let ssr = cx.s.ssr;
             cx.experimental().row(
@@ -1391,6 +1428,38 @@ fn light(cx: &mut Cx) {
             r.response.on_disabled_hover_text(tr!("ui-options-needs-hdr-emissive"));
             r.inner
         });
+        cx.greyed(!hdr);
+        cx.experimental().toggle(
+            tr!("ui-options-exposure-steady-dark"),
+            tr!("ui-options-exposure-steady-dark-help"),
+            &field!(exposure_steady_dark),
+        );
+        cx.experimental().toggle(
+            tr!("ui-options-exposure-meter-light"),
+            tr!("ui-options-exposure-meter-light-help"),
+            &field!(exposure_meter_light),
+        );
+        cx.experimental().toggle(
+            tr!("ui-options-local-exposure"),
+            tr!("ui-options-local-exposure-help"),
+            &field!(local_exposure),
+        );
+        let off = !cx.s.local_exposure;
+        cx.subs(off, |cx| {
+            cx.row(
+                tr!("ui-options-local-exposure-strength"),
+                tr!("ui-options-local-exposure-strength-help"),
+                &field!(local_exposure_strength),
+                |ui, s| percent(ui, &mut s.local_exposure_strength),
+            );
+            cx.row(
+                tr!("ui-options-local-exposure-shadows"),
+                tr!("ui-options-local-exposure-shadows-help"),
+                &field!(local_exposure_shadows),
+                |ui, s| percent(ui, &mut s.local_exposure_shadows),
+            );
+        });
+        cx.greyed(false);
         cx.toggle(
             tr!("ui-options-glow"),
             tr!("ui-options-glow-around-glowing-faces-as-in-firestorm"),
@@ -1524,6 +1593,11 @@ fn reflections_and_water(cx: &mut Cx) {
                 )
                 .changed()
             },
+        );
+        cx.toggle(
+            tr!("ui-options-probe-cloud-ambient"),
+            tr!("ui-options-probe-cloud-ambient-help"),
+            &field!(probe_cloud_ambient),
         );
     });
     // Aurora's own water effects, experimental and off by default

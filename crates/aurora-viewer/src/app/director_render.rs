@@ -248,6 +248,8 @@ impl App {
             job.not_asked();
             return None;
         }
+        // (before `asked`: the film then stands at this frame)
+        let dt = job.dt();
         let tag = job.asked(n);
         let size = job.size;
         let (width, height) = size;
@@ -256,6 +258,7 @@ impl App {
             size: Some(job.size),
             huds: job.huds,
             shutter,
+            dt: Some(dt),
         });
         self.snapshots.capturing = Some(SnapshotSpec {
             width,
@@ -393,8 +396,13 @@ impl App {
         true
     }
 
-    /// Before the frame is sent: Render pressed starts one.
-    pub(super) fn director_render_frame(&mut self, renderer: &Renderer) {
+    /// Before the frame is sent: Render pressed starts one. What a render
+    /// stopped since had asked, and a busy render thread not taken yet, is
+    /// let go: nobody waits for it.
+    pub(super) fn director_render_frame(&mut self, renderer: &mut Renderer) {
+        if !self.director_rendering() && renderer.film_request.is_some_and(|r| r.tag & RENDER_TAG != 0) {
+            renderer.film_request = None;
+        }
         if std::mem::take(&mut self.director.films.render_request) && !self.director_rendering() {
             self.director_render_start(renderer.size());
         }
@@ -411,6 +419,7 @@ impl App {
             size: None,
             huds,
             shutter: None,
+            dt: None,
         });
         films.live_asked = Some((tag, Instant::now()));
         self.director.record_pending = true;

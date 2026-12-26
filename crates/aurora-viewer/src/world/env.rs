@@ -330,6 +330,7 @@ impl Environment {
             hdr_scale,
             classic: sky.can_auto_adjust,
             no_post: !tone_mapped(sky.probe_ambiance),
+            probe_ambiance: sky.probe_ambiance,
             colored_ambient: false,
             sun_dir: sun,
             moon_dir: moon,

@@ -499,6 +499,9 @@ struct Period {
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
+    /// The automatic exposure's dispatch, then the local exposure's (inside
+    /// g_post).
+    gpu_exposure: [f32; 2],
     gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
@@ -893,6 +896,9 @@ impl FrameProfile {
         p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
+        for (sum, ms) in p.gpu_exposure.iter_mut().zip(render.gpu_exposure.unwrap_or_default()) {
+            *sum += ms;
+        }
         p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);
@@ -1385,6 +1391,14 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)
     let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
+    // the automatic exposure's dispatch and the local exposure's, alone
+    // (inside g_post; 0 while off)
+    let _ = write!(
+        out,
+        " g_exposure={:.3} g_local_exposure={:.3}",
+        p.gpu_exposure[0] / gpu_n,
+        p.gpu_exposure[1] / gpu_n
+    );
     // the far terrain's draws alone (inside g_objects; 0 while off), its
     // patches and the video memory it holds
     let _ = write!(
@@ -1725,7 +1739,7 @@ mod tests {
         assert!(l.contains(" r_finish=0.00 ") && l.contains(" g_objects=0.000 "), "{l}");
         assert!(
             l.contains(
-                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
+                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_exposure=0.000 g_local_exposure=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
             ),
             "{l}"
         );

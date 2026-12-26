@@ -100,12 +100,20 @@ struct PostParams {
     // x: the pixels between the sharpening's taps, 1, or as many as a photo
     // is drawn times its size before it is reduced (FrameParams::photo_reduced)
     sharpen_step: vec4<f32>,
+    // the local exposure (`local_gain`): x 1 while on, y its strength, z the
+    // strength of what it gives the shadows back
+    local_exposure: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> post: PostParams;
 // Blurred glow (512x512, display space), see glow.wgsl.
 @group(0) @binding(3) var glow_tex: texture_2d<f32>;
 // The bloom levels added up (half resolution, scene units), see bloom.wgsl.
 @group(1) @binding(0) var bloom_tex: texture_2d<f32>;
+// The local exposure's grid (sum, count) and its wide blur (the tiles' level,
+// the frame's, the stops the exposure took, the level of white), see
+// local_exposure.wgsl.
+@group(1) @binding(1) var le_grid: texture_3d<f32>;
+@group(1) @binding(2) var le_wide: texture_2d<f32>;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -225,6 +233,39 @@ fn bloom_extract(c: vec3<f32>) -> vec3<f32> {
     return lit * (max(soft, b - post.bloom_threshold) / max(b, 1e-5));
 }
 
+// The range of brightness of the grid (log2), as local_exposure.wgsl's.
+const LE_LOW: f32 = -10.0;
+const LE_HIGH: f32 = 6.0;
+// How much of a part's own level counts, against that of what is around it.
+const LE_NEAR: f32 = 0.4;
+// The stops under and over the frame's level left as they are, and how much
+// of the rest is lifted and cut, a stop at most.
+const LE_SHADOW_BAND: f32 = 1.5;
+const LE_SHADOW: f32 = 0.45;
+const LE_BRIGHT_BAND: f32 = 1.5;
+const LE_BRIGHT: f32 = 0.4;
+const LE_MOST: f32 = 1.0;
+
+// What the local exposure multiplies the scene color `c` at `uv` by.
+// Aurora's own (local_exposure.rs). The lift stays under what the automatic
+// exposure took from the view (`w.b`): a dim room seen alone, at its highest
+// exposure already, is not lifted, and its walls keep one brightness as a
+// bright doorway comes into view.
+fn local_gain(uv: vec2<f32>, c: vec3<f32>) -> f32 {
+    if (post.local_exposure.x < 0.5) {
+        return 1.0;
+    }
+    let whole = post.photo_part.xy + uv * post.photo_part.zw;
+    let w = textureSampleLevel(le_wide, hdr_sampler, whole, 0.0);
+    let l = clamp(log2(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-9)), LE_LOW, w.a);
+    let g = textureSampleLevel(le_grid, hdr_sampler, vec3<f32>(whole, (l - LE_LOW) / (LE_HIGH - LE_LOW)), 0.0);
+    let near = select(w.r, g.r / max(g.g, 1e-6), g.g > 1e-3);
+    let d = mix(w.r, near, LE_NEAR) - w.g;
+    let lift = min(LE_SHADOW * max(-d - LE_SHADOW_BAND, 0.0), w.b) * post.local_exposure.z;
+    let cut = LE_BRIGHT * max(d - LE_BRIGHT_BAND, 0.0);
+    return exp2(clamp((lift - cut) * post.local_exposure.y, -LE_MOST, LE_MOST));
+}
+
 // The scene color with the bloom: the share `bloom` of the light over the
 // threshold leaves the pixel and comes back spread by the levels (brighter
 // by bloom.rs GAIN, folded into bloom_norm): bright spots keep their
@@ -235,7 +276,12 @@ fn scene(uv: vec2<f32>) -> vec3<f32> {
     var lit = c;
     if (post.bloom > 0.0) {
         let spread = textureSampleLevel(bloom_tex, hdr_sampler, uv, 0.0).rgb * post.bloom_norm;
-        lit = c + post.bloom * (spread - bloom_extract(c));
+        let leaves = bloom_extract(c);
+        lit = c + post.bloom * (spread - leaves);
+        // (the bloom that comes back is the bright parts', at their level)
+        lit += (local_gain(uv, c) - 1.0) * (c - post.bloom * leaves);
+    } else {
+        lit = c * local_gain(uv, c);
     }
     if (post.cutout > 0.5) {
         // drawn over black: premultiplied by the coverage, tone mapped as

@@ -165,6 +165,7 @@ struct Frame {
     tex_slots: vec4<u32>,       // cloud, sun, moon, water normal map
     sky_ll: vec4<f32>,          // x classic sky (1 = no reflection probe ambiance), y distance multiplier, z 1 = PBR materials' occlusion applied, w 1 = specular occlusion from GTAO's bent normal (in ao_tex.gba)
     sky_obj_light: vec4<f32>,   // rgb sun / moon color lighting objects (mSunDiffuse, max component <= 1), w colored sky ambient
+    // (w: `traced_ambient`)
     sky_optics: vec4<f32>,      // x moisture level (rainbow), y droplet radius, z ice level (22Â° halo)
     sky_optics_tex: vec4<u32>,  // x rainbow texture slot, y halo texture slot (0: none)
     // night sky (stars.rs StarFrame): region directions of the catalogue's
@@ -226,7 +227,7 @@ struct Frame {
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
-    curvature: vec4<f32>,       // planet curvature (apply_curvature): xy the main camera (region m), z 1 / 2R (0: flat), w unused
+    curvature: vec4<f32>,       // planet curvature (apply_curvature): xy the main camera (region m), z 1 / 2R (0: flat), w the clouds' share of the ambient (the probes' irradiance capture alone, probes.rs `cloud_ambient`; 0 elsewhere)
     // Aurora Weather's fog (fog.rs frame_terms; weather_fog): [0] x extinction
     // at the ground (1/m), y the height it thins over (m), z the ground level
     // away from the volume (m), w the share left high up; [1] rgb its colour
@@ -1082,6 +1083,8 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
     }
     var col0 = vec3<f32>(0.0);
     var col1 = vec3<f32>(0.0);
+    var lit0 = vec3<f32>(0.0);
+    var lit1 = vec3<f32>(0.0);
     var w0 = 0.0;
     var w1 = 0.0;
     var dw1 = 0.0;
@@ -1136,8 +1139,11 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
         }
         var refcol: vec3<f32>;
         if (irradiance) {
-            let irr = textureSampleLevel(probe_irr_tex, probe_sampler, v, i32(p.slot.x), 0.0).rgb * p.params.x;
+            let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, i32(p.slot.x), 0.0);
+            let irr = texel.rgb * p.params.x;
             refcol = mix(amblit, irr, min(p.params.x, 1.0));
+            let lit = irradiance_lit(texel) * p.params.x * min(p.params.x, 1.0) * w;
+            if (manual) { lit1 += lit; } else { lit0 += lit; }
         } else {
             refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y;
             if (i == 0u) {
@@ -1153,6 +1159,7 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             w0 += w;
         }
     }
+    walk_lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
     // mix automatic and manual probes
     if (sample_automatic && w0 > 0.0) {
         col0 /= w0;
@@ -1178,7 +1185,27 @@ struct ProbeLookup {
 struct ProbePair {
     a: vec4<f32>,
     b: vec4<f32>,
+    // the part of `a`, an irradiance, that comes from what is lit in the
+    // place (the sun's bounce, lamps, glow), the rest being the sky's
+    lit: vec3<f32>,
 }
+
+// The luminance of a linear colour.
+fn grey_of(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// What of a probe's irradiance texel comes from what is lit in the place:
+// its alpha holds that part's luminance (probe_filter.wgsl
+// `cs_irradiance_capture`; 0 where the capture did not tell them apart).
+fn irradiance_lit(texel: vec4<f32>) -> vec3<f32> {
+    return texel.rgb * clamp(texel.a / max(grey_of(texel.rgb), 1e-6), 0.0, 1.0);
+}
+
+// The lit part of the last `probe_tap` of an irradiance, and of the last
+// `sample_probes_ex`.
+var<private> tap_lit: vec3<f32> = vec3<f32>(0.0);
+var<private> walk_lit: vec3<f32> = vec3<f32>(0.0);
 
 // A probe's contribution to a lookup, along `v` in its cube (tapRefMap,
 // tapIrradianceMap); `outside` as `default_probe_outside`'s.
@@ -1186,7 +1213,9 @@ fn probe_tap(i: u32, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outsi
     let slot = i32(probe_set.probes[i].slot.x);
     let scale = probe_set.probes[i].params;
     if (lookup.irradiance) {
-        let irr = textureSampleLevel(probe_irr_tex, probe_sampler, v, slot, 0.0).rgb * scale.x;
+        let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, slot, 0.0);
+        let irr = texel.rgb * scale.x;
+        tap_lit = irradiance_lit(texel) * scale.x * min(scale.x, 1.0);
         return mix(amblit, irr, min(scale.x, 1.0));
     }
     let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y;
@@ -1286,6 +1315,7 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     let outside = default_probe_outside(frag);
     if (walk == PROBE_WALK_PER_LOOKUP) {
         out.a = sample_probes_ex(pos, a.dir, a.lod, a.irradiance, amblit, !automatic, outside);
+        out.lit = walk_lit;
         if (want_b) {
             out.b = sample_probes_ex(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
         }
@@ -1323,6 +1353,8 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     var a1 = vec3<f32>(0.0);
     var b0 = vec3<f32>(0.0);
     var b1 = vec3<f32>(0.0);
+    var lit0 = vec3<f32>(0.0);
+    var lit1 = vec3<f32>(0.0);
     var w0 = 0.0;
     var w1 = 0.0;
     var dw1 = 0.0;
@@ -1374,7 +1406,9 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
                 dw = base * atten * max(r, 1.0) * 4.0;
                 w = base * atten;
             }
+            tap_lit = vec3<f32>(0.0);
             let ca = probe_tap(i, va, a, amblit, outside) * w;
+            let la = tap_lit * w;
             var cb = vec3<f32>(0.0);
             if (want_b) {
                 cb = probe_tap(i, vb, b, amblit, outside) * w;
@@ -1382,16 +1416,19 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
             if (manual) {
                 a1 += ca;
                 b1 += cb;
+                lit1 += la;
                 w1 += w;
                 dw1 += dw;
             } else {
                 a0 += ca;
                 b0 += cb;
+                lit0 += la;
                 w0 += w;
             }
         }
     }
     out.a = probe_mix(a0, a1, w0, w1, dw1, sample_automatic);
+    out.lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
     if (want_b) {
         out.b = probe_mix(b0, b1, w0, w1, dw1, sample_automatic);
     }
@@ -2207,6 +2244,9 @@ const GRAIN_OWN_OFF: u32 = 0x10000u;
 // which works it out again from the G-buffer's roughness (object.wgsl
 // `env_roughness`)
 const TRACED_REFLECTIONS: u32 = 0x4000u;
+// the traced bounce and the light the probes hold of it: the larger of the
+// two, not their sum (`ambient_with_bounce`, RtTuning::larger_bounce)
+const TRACED_LARGER: u32 = 0x20000u;
 // frame.light_mode.z: normal maps on a unit, orthogonal tangent frame as the
 // Legacy Viewer's per-vertex tangents (AURORA_TANGENTS, perturb_normal)
 const TANGENT_UNIT: u32 = 0x800u;
@@ -3110,6 +3150,66 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao + fiber;
 }
 
+// How much of its ambient a face takes from the traced global illumination
+// (`screen_sky` of the sky's ambient), the rest the sky's ambient as it is,
+// whatever stands over the face: what Preferences do not keep of the sky's
+// light (gi.rs `ambient_share`), under every sky alike. None while the sky's
+// light is kept whole in closed places (`RtTuning::sky_kept` 1, the
+// default): a face then keeps the ambient it has without ray tracing.
+// `frame.sky_optics.w` holds it, and 2 more for `traced_bounced` (gi.rs
+// `traced_shares`); 1 without the traced indirect light.
+fn traced_ambient() -> f32 {
+    let w = frame.sky_optics.w;
+    return select(w, w - 2.0, w >= 2.0);
+}
+
+// How much of the traced indirect light (`screen_indirect`) a face takes:
+// all of it under every sky, where that light is of what arrives alone (the
+// sun's, the lamps', a glow, the sky's where the probes see it; never the
+// ambient `traced_ambient` leaves a face whatever stands over it, gi.rs
+// `traced_shares`). Aurora's own over the Second Life viewer's lighting, as
+// the screen-space indirect light is. `traced_ambient`'s share where the
+// kept ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
+fn traced_bounced() -> f32 {
+    let w = frame.sky_optics.w;
+    return select(w, 1.0, w >= 2.0);
+}
+
+// The larger of two lights on a face of colour `base`, by the luminance each
+// gives it: a red wall sends back nothing of a green light, which must not
+// stand for the red one it shows. `p`'s where they are close, without a step
+// as one passes the other: by that luminance never under `p`, never over the
+// larger, at most a twentieth of `p` under it (gi/tests.rs mirrors it). Its
+// hue is the sum's: the larger's own drew an edge on a wall where a grey
+// light met a coloured one. A channel of `p` may drop.
+fn larger_of(p: vec3<f32>, t: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let shown = grey_of(base);
+    let sent = select(vec3<f32>(1.0), base / max(shown, 1e-6), shown > 1e-6);
+    let lp = grey_of(p * sent);
+    let lt = grey_of(t * sent);
+    if (lt <= 0.0) { return p; }
+    let d = max(lt - lp, 0.0);
+    let k = max(0.1 * lp, 1e-6);
+    let f = select(d - 0.5 * k, d * d / (2.0 * k), d < k);
+    return (p + t) * ((lp + f) / (lp + lt));
+}
+
+// A face's ambient `kept`, of which the reflection probes give `lit` from
+// what is lit in the place, with the traced bounce of those same lights.
+// The probes' captures hold the lamps' and the sun's first bounce already,
+// so their sum counted a lamp-lit room twice: the larger of the two stands
+// for that light. A face is never darker than without ray tracing, and
+// takes the bounce the probes miss. Their sum with "larger bounce" off, and
+// with the screen's own indirect light. `base`: the face's diffuse colour,
+// which the result is multiplied by. Aurora's own: the Second Life viewer
+// has no traced light.
+fn ambient_with_bounce(kept: vec3<f32>, lit: vec3<f32>, bounced: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    if (!traced_mode(TRACED_LARGER)) {
+        return kept + bounced;
+    }
+    return kept - lit + larger_of(lit, bounced, base);
+}
+
 // `screen_sky` and `screen_open` in a reflection pass, which has no screen
 // of the traced light: how open the place the pass is drawn from is, for
 // all its faces (rt_gi.wgsl `gi_points`: texel 0 a probe's capture, 1 the
@@ -3133,7 +3233,7 @@ fn reflection_open() -> f32 {
 // traced indirect light's (`screen_indirect`), so that none is counted
 // twice. An Aurora difference, with the traced indirect light only: the
 // Legacy Viewer's sky ambient reaches every place alike, darkened by its
-// screen-space occlusion alone.
+// screen-space occlusion alone. The ambient takes it by `traced_ambient`.
 fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
@@ -3312,6 +3412,30 @@ fn read_skip() -> bool {
     return (frame_light_mode_w() & READ_SKIP_OFF) == 0u;
 }
 
+// The probes' irradiance capture keeps in its alpha the luminance of what
+// the sky gives a texel (the dome whole, a face's ambient), which its
+// filtering takes from the colour to tell the light of the place apart
+// (probe_filter.wgsl `cs_irradiance_capture`).
+override CAPTURE_SKY_ALPHA: bool = false;
+var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
+// Whether the water's fog lies on the way to the face just shaded, as its
+// shading asked `water_fogs_source`: `capture_sky_through` does not ask again.
+var<private> shaded_in_water: bool = false;
+
+// The sky's part of a face at `world_pos` as the capture sees it: dimmed by
+// the water over it and by what lies on the way, whose own light (the haze's,
+// the fog's) is the sky's too. After the shading, before `capture_alpha`.
+fn capture_sky_through(world_pos: vec3<f32>) {
+    if (CAPTURE_SKY_ALPHA) {
+        capture_sky = apply_fog_known(capture_sky * water_scene_light(world_pos), world_pos, shaded_in_water);
+    }
+}
+
+fn capture_alpha(alpha: f32) -> f32 {
+    if (CAPTURE_SKY_ALPHA) { return grey_of(capture_sky); }
+    return alpha;
+}
+
 fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in: f32, mat_ao: f32, n: vec3<f32>, v: vec3<f32>,
              world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, legacy: bool) -> vec3<f32> {
     let roughness = clamp(roughness_in, 0.04, 1.0);
@@ -3401,8 +3525,11 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
     // the sky's reflection, where no reflection probe gives the place's,
-    // takes the traced probes' sight of the sky as the ambient does
+    // takes the traced probes' sight of the sky as far as the ambient does
+    // (`traced_ambient`): with the sky's light kept, a closed place is never
+    // darker than without ray tracing
     var env_of_sky = true;
+    var lit = vec3<f32>(0.0);
     if (probes_on()) {
         // non classic skies: ambient from the probes' irradiance along the
         // normal, each probe mixed with the sky ambient by its ambiance
@@ -3411,6 +3538,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), !legacy, true, hemi);
         if (s.a.w > 0.0) {
             amb = s.a.rgb * probe_pass_ambiance();
+            lit = s.lit * probe_pass_ambiance();
         }
         if (s.b.w > 0.0) {
             env = s.b.rgb * probe_pass_radiance();
@@ -3418,16 +3546,24 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             env_of_sky = false;
         }
     }
+    // The irradiance capture has no ambient but the clouds' share
+    // (calcAtmosphericVarsLinear with an ambient colour of zero:
+    // `ambientLighting`, made linear, grey).
+    if (frame.curvature.w > 0.0) {
+        amb = srgb_to_linear(vec3<f32>(frame.curvature.w * ll_ambient_lighting(n)));
+    }
     if (lazy && !legacy && env_of_sky) {
         env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
-    let sky = screen_sky(frag);
+    let sky = mix(1.0, screen_sky(frag), traced_ambient());
     if (env_of_sky) {
         occl *= sky;
     }
-    col += diffuse_color * amb * ao * mat_ao * sky;
-    col += diffuse_color * screen_indirect(frag) * mat_ao;
+    let kept = ao * sky;
+    capture_sky = diffuse_color * amb * (kept * mat_ao);
+    let bounced = screen_indirect(frag) * traced_bounced();
+    col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
     if (legacy) {
         return col;
     }
@@ -4140,8 +4276,9 @@ fn ll_ssao(irr: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     let ao = screen_ao(frag);
     let occluded = min(irr * 0.6, vec3<f32>(0.18));
     let effect = occluded - vec3<f32>(0.2 * (occluded.r + occluded.g + occluded.b) / 3.0);
-    // (and the traced probes' sight of the sky, `screen_sky`)
-    return mix(effect, irr, ao) * screen_sky(frag);
+    // (and the traced probes' sight of the sky, `screen_sky`, by
+    // `traced_ambient`)
+    return mix(effect, irr, ao) * mix(1.0, screen_sky(frag), traced_ambient());
 }
 
 // softenLightF.glsl final_scale: 1.1 on classic skies, applied to the whole
@@ -4166,13 +4303,13 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
         let irr = ll_ssao(a.amblit * ll_ambient_lighting(n), frag);
         let sun_contrib = vec3<f32>(classic_shadowed(pow(nl_sun, 1.2), shadow));
         // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag)) * base;
+        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag) * traced_bounced()) * base;
     }
     // linear mode: grey sky ambient, linear sunlight, plain lambert
     let amb_lin = srgb_to_linear(a.amblit * ll_ambient_lighting(n));
     let amb_grey = vec3<f32>(dot(amb_lin, vec3<f32>(0.2126, 0.7152, 0.0722)));
     let irr = ll_ssao(select(amb_grey, amb_lin, colored_sky_ambient()), frag);
-    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag)) * base;
+    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag) * traced_bounced()) * base;
 }
 
 // Local lights on a classic surface (multiPointLightF): light color x n.l x
@@ -4240,7 +4377,7 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     }
     var col = srgb_to_linear(ll_linear_to_srgb(irr * diffuse_color) + ll_linear_to_srgb(final_sun) * 1.1);
     // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-    col += diffuse_color * screen_indirect(frag) * mat_ao;
+    col += diffuse_color * screen_indirect(frag) * mat_ao * traced_bounced();
     // pbrBaseLight adds the image based specular (pbrIbl: radiance x
     // (F0 x brdf.x + brdf.y) x ao) on classic skies too. LL samples its
     // reflection probes; without them the radiance is the sky reflection,

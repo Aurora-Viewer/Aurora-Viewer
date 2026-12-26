@@ -238,6 +238,34 @@ fn refresh_env(value: Option<&str>) -> Option<f32> {
     v.is_finite().then(|| v.clamp(1.0, 240.0))
 }
 
+/// `AURORA_DEMO_PROBE_REFRESH=<n>` (demo mode): every capture drawn again
+/// `n` times, [`DEMO_REFRESH_FRAMES`] frames apart, to check that a capture
+/// never builds on the one before it (the same picture after each). Not a
+/// number: none.
+pub fn demo_refresh_due(frame: u64) -> bool {
+    static COUNT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let count = *COUNT.get_or_init(|| {
+        if std::env::var("AURORA_DEMO").is_ok_and(|v| v.trim() == "1") {
+            demo_refresh_env(std::env::var("AURORA_DEMO_PROBE_REFRESH").ok().as_deref())
+        } else {
+            0
+        }
+    });
+    refresh_due(frame, count)
+}
+
+/// Frames between two refreshes of `AURORA_DEMO_PROBE_REFRESH`: time for
+/// every probe of a demo scene to be drawn again.
+const DEMO_REFRESH_FRAMES: u64 = 600;
+
+fn demo_refresh_env(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(0, |n| n.min(100))
+}
+
+fn refresh_due(frame: u64, count: u64) -> bool {
+    frame > 0 && frame.is_multiple_of(DEMO_REFRESH_FRAMES) && frame / DEMO_REFRESH_FRAMES <= count
+}
+
 /// `AURORA_PROBE_MIN_INTERVAL=<seconds>`: the minimum interval between
 /// two captures of the same probe for this launch (0 to 60), without
 /// changing the default.
@@ -299,6 +327,9 @@ pub struct ProbeManager {
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
     pub hdr: bool,
+    /// Whether the captures keep the clouds' share of the ambient
+    /// (`Settings::probe_cloud_ambient`): the same.
+    pub cloud_ambient: bool,
     probes: HashMap<Key, Probe>,
     default_complete: bool,
     default_last: Option<Instant>,
@@ -357,6 +388,7 @@ impl Default for ProbeManager {
             level: level::FULL,
             slots: 32,
             hdr: true,
+            cloud_ambient: true,
             probes: HashMap::new(),
             default_complete: false,
             default_last: None,
@@ -1083,6 +1115,19 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::sync::Arc;
+
+    #[test]
+    fn the_demo_refreshes_its_captures_the_count_asked_then_stops() {
+        assert_eq!(demo_refresh_env(None), 0);
+        assert_eq!(demo_refresh_env(Some(" 10 ")), 10);
+        assert_eq!(demo_refresh_env(Some("1000")), 100);
+        for refused in ["-1", "2.5", "on", ""] {
+            assert_eq!(demo_refresh_env(Some(refused)), 0, "{refused}");
+        }
+        let due: Vec<u64> = (0..5000).filter(|&f| refresh_due(f, 3)).collect();
+        assert_eq!(due, [600, 1200, 1800]);
+        assert!((0..5000).all(|f| !refresh_due(f, 0)));
+    }
 
     #[test]
     fn only_a_high_ambiance_dims_the_local_lights_of_its_capture() {

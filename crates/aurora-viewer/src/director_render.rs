@@ -658,6 +658,9 @@ mod tests {
         assert!((job.dt() - 0.1).abs() < 1e-6);
         assert!((job.hold().clock - 10.1).abs() < 1e-5);
         job.asked(1);
+        // no step is left once it is asked: what eases by the film's time
+        // reads it before
+        assert_eq!(job.dt(), 0.0);
         // two in flight: the window's frame, the world held at the last
         let Step::Window { time } = job.plan(late) else {
             panic!("a window frame");

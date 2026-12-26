@@ -1273,6 +1273,9 @@ pub struct Projector {
     pub origin: Vec3,
     /// Direction the projector points to (the prim's -Z).
     pub direction: Vec3,
+    /// The top of its image (the prim's +Y): it turns with the prim about
+    /// `direction`, which stays.
+    pub up: Vec3,
     /// Distance from the apex to the face of the prim the light leaves.
     pub near: f32,
     /// Depth of the frustum, from that face to its far plane.
@@ -1340,6 +1343,7 @@ impl Projector {
             matrix: bias * perspective * light_to_world.inverse(),
             origin,
             direction,
+            up: (rotation * Vec3::Y).normalize_or(Vec3::Y),
             near,
             range: far - near,
             focus: params.y,
@@ -1524,9 +1528,20 @@ pub struct RtTuning {
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
     /// The traced indirect light's global illumination probes (gi.rs):
-    /// more bounces, and the sky's light shut out of closed rooms.
-    /// `AURORA_GI=0` leaves them out whatever this says.
+    /// more bounces, and the sky's light kept out of closed rooms as far as
+    /// `sky_kept` asks for it. `AURORA_GI=0` leaves them out whatever this
+    /// says.
     pub probes: bool,
+    /// How much of the sky's ambient the places the probes find closed keep
+    /// (gi.rs `ambient_share`), 0 to 1. 1 by default: a place keeps the
+    /// ambient it has without ray tracing, as it was built for; at 0 its
+    /// lamps, its glow and the light that comes in light it alone. The
+    /// probes' alone: the viewer leaves it at 1 without them.
+    pub sky_kept: f32,
+    /// Where the reflection probes hold the light of a place's lamps and
+    /// the traced light bounces it too, a face takes the larger of the two
+    /// (common.wgsl `ambient_with_bounce`), not their sum.
+    pub larger_bounce: bool,
     // The traced indirect light's cost, set by the ray tracing quality
     // (High is the default, as before the qualities: Medium 3, 1024, 2;
     // Low 4, 512, 1). Each lowers its cost and keeps it on.
@@ -1555,6 +1570,8 @@ impl Default for RtTuning {
             sun_more: 64,
             projectors: true,
             probes: true,
+            sky_kept: 1.0,
+            larger_bounce: true,
             gi_step: 2,
             gi_probe_updates: crate::gi::BUDGET,
             gi_neighbours: 2,
@@ -1597,6 +1614,79 @@ impl RtTuning {
     /// tester's setting without writing the shared settings.
     pub fn sun_softness_from_env() -> Option<f32> {
         softness_named(std::env::var("AURORA_RT_SUN_SOFTNESS").ok()?.as_str())
+    }
+
+    /// `AURORA_GI=0` (docs/TESTING.md): the launch leaves the probes out
+    /// whatever Preferences say.
+    pub fn probes_off_from_env() -> bool {
+        std::env::var("AURORA_GI").is_ok_and(|v| v.trim() == "0")
+    }
+
+    /// `AURORA_RT_SKY_KEPT=<0 to 100>` (docs/TESTING.md): `sky_kept` for
+    /// this launch in percent, in place of Preferences'.
+    pub fn sky_kept_from_env() -> Option<f32> {
+        percent_named(std::env::var("AURORA_RT_SKY_KEPT").ok()?.as_str())
+    }
+
+    /// `AURORA_RT_LARGER_BOUNCE=0|1` (docs/TESTING.md): `larger_bounce` for
+    /// this launch, in place of Preferences'.
+    pub fn larger_bounce_from_env() -> Option<bool> {
+        switch_named(std::env::var("AURORA_RT_LARGER_BOUNCE").ok()?.as_str())
+    }
+}
+
+/// `AURORA_PROBE_CLOUD_AMBIENT=0|1` (docs/TESTING.md):
+/// [`RenderSettings::probe_cloud_ambient`] for this launch.
+pub fn probe_cloud_ambient_from_env() -> Option<bool> {
+    switch_named(std::env::var("AURORA_PROBE_CLOUD_AMBIENT").ok()?.as_str())
+}
+
+/// The local exposure's settings (local_exposure.rs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalExposureSettings {
+    pub on: bool,
+    /// 0 to 1: how much of it, and of what it gives the shadows back (0:
+    /// the bright parts alone are held back).
+    pub strength: f32,
+    pub shadows: f32,
+}
+
+impl Default for LocalExposureSettings {
+    fn default() -> Self {
+        LocalExposureSettings {
+            on: true,
+            strength: 1.0,
+            shadows: 1.0,
+        }
+    }
+}
+
+impl LocalExposureSettings {
+    /// With `AURORA_LOCAL_EXPOSURE=0|1`, `AURORA_LOCAL_EXPOSURE_STRENGTH`
+    /// and `AURORA_LOCAL_EXPOSURE_SHADOWS` (0 to 100) in place of
+    /// Preferences' for this launch (docs/TESTING.md).
+    pub fn for_launch(self) -> Self {
+        let read = |name: &str| std::env::var(name).ok();
+        let share = |name: &str, or: f32| read(name).and_then(|v| percent_named(&v)).unwrap_or(or);
+        LocalExposureSettings {
+            on: read("AURORA_LOCAL_EXPOSURE").and_then(|v| switch_named(&v)).unwrap_or(self.on),
+            strength: share("AURORA_LOCAL_EXPOSURE_STRENGTH", self.strength),
+            shadows: share("AURORA_LOCAL_EXPOSURE_SHADOWS", self.shadows),
+        }
+    }
+}
+
+/// A percentage, 0 to 100, as a share of 1.
+fn percent_named(value: &str) -> Option<f32> {
+    let percent: f32 = value.trim().parse().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+}
+
+fn switch_named(value: &str) -> Option<bool> {
+    match value.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -1927,6 +2017,19 @@ pub struct RenderSettings {
     pub ray_tracing: RayTracing,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
+    /// The reflection probes' irradiance captures keep the cloud cover's
+    /// share of the sky's ambient (probes.rs `cloud_ambient`), as the Second
+    /// Life viewer's do. A change shows once they are drawn again.
+    pub probe_cloud_ambient: bool,
+    /// Whether a scene is dark, for the automatic exposure, is told by its
+    /// log-average luminance, which stays put as lamps enter and leave the
+    /// view (exposure.wgsl `dark_factor`), not by its average.
+    pub exposure_steady_dark: bool,
+    /// The automatic exposure measures the light on the surfaces, not the
+    /// picture (exposure.rs `meter_light`).
+    pub exposure_meter_light: bool,
+    /// The local exposure (local_exposure.rs).
+    pub local_exposure: LocalExposureSettings,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
     /// while it rains, even with them off, for the wet surfaces' smooth
     /// facings and materials (the reflections themselves only with `ssr`).
@@ -2027,6 +2130,10 @@ impl Default for RenderSettings {
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
             rt_tuning: RtTuning::default(),
+            probe_cloud_ambient: true,
+            exposure_steady_dark: true,
+            exposure_meter_light: false,
+            local_exposure: LocalExposureSettings::default(),
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
@@ -2080,6 +2187,10 @@ pub struct SkyParams {
     pub classic: bool,
     /// Reflection probe ambiance is 0: no tone mapping (Firestorm no_post).
     pub no_post: bool,
+    /// The sky's reflection probe ambiance, the least every probe has: how
+    /// much of a face's ambient the Second Life viewer takes from the probes
+    /// around it, the rest staying the sky's own (gi.rs `ambient_share`).
+    pub probe_ambiance: f32,
     /// The sky ambient keeps its colour at full strength, as the first PBR
     /// release lit it (an experimental setting): the classic and linear
     /// shading paths read it (common.wgsl
@@ -2141,6 +2252,7 @@ impl Default for SkyParams {
             hdr_scale: 1.0,
             classic: true,
             no_post: true,
+            probe_ambiance: 0.0,
             colored_ambient: false,
             sun_dir: sun,
             moon_dir: -sun,
@@ -2688,6 +2800,13 @@ pub struct FrameParams {
     /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`). Its
     /// number, another for each film.
     pub film_job: Option<u64>,
+    /// This frame is one of that film's: the film's time since the one
+    /// before it, which the exposure eases by. Set from its request
+    /// (`FilmRequest::dt`).
+    pub film_dt: Option<f32>,
+    /// The view is of another place than the last frame's (a teleport's
+    /// arrival): the local exposure takes its level at once.
+    pub exposure_cut: bool,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
@@ -3247,6 +3366,9 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of the automatic exposure's dispatch, then of the local
+    /// exposure's (ms), part of [`GpuElement::Post`] (0 while off).
+    pub gpu_exposure: Option<[f32; 2]>,
     /// GPU time of DLSS frame generation's work (ms): its copies, the
     /// generation, the interface mix and the copies for sl-ngx's
     /// presenter, after the frame's own GPU time and not in it (None in a
@@ -3642,6 +3764,9 @@ mod tests {
         assert_eq!(super::softness_named("-1"), None);
         assert_eq!(super::softness_named("soft"), None);
         assert_eq!(super::softness_named("NaN"), None);
+        assert_eq!(super::switch_named(" 1 "), Some(true));
+        assert_eq!(super::switch_named("0"), Some(false));
+        assert_eq!(super::switch_named("on"), None);
     }
 
     use super::*;

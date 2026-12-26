@@ -112,12 +112,11 @@ struct Level {
 struct Targets {
     size: (u32, u32),
     levels: Vec<Level>,
-    /// The post pass's group 1 reading the first level.
-    post_bg: wgpu::BindGroup,
 }
 
 pub(crate) struct Bloom {
-    /// Group 1 of the post pipelines: the bloom they spread.
+    /// Group 1 of the post pipelines: the bloom they spread, and the local
+    /// exposure's grid and wide blur (local_exposure.rs).
     pub(crate) post_layout: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -125,7 +124,7 @@ pub(crate) struct Bloom {
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
     /// Black, for the post passes while the bloom is off.
-    off_bg: wgpu::BindGroup,
+    black: wgpu::TextureView,
     targets: Option<Targets>,
 }
 
@@ -148,7 +147,18 @@ impl Bloom {
     pub(crate) fn new(device: &wgpu::Device, main_post_layout: &wgpu::BindGroupLayout) -> Bloom {
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom post"),
-            entries: &[tex_entry(0)],
+            entries: &[
+                tex_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    ..tex_entry(1)
+                },
+                tex_entry(2),
+            ],
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom"),
@@ -230,7 +240,6 @@ impl Bloom {
         let up = pipe("bloom up", &module, &layout, "vs_bloom", "fs_bloom_up", true);
         // a new texture reads zero: black
         let black = crate::renderer::make_view(device, "bloom off", 1, 1, FORMAT, 1, wgpu::TextureUsages::TEXTURE_BINDING).1;
-        let off_bg = Self::post_group(device, &post_layout, &black);
         Bloom {
             post_layout,
             layout,
@@ -238,26 +247,24 @@ impl Bloom {
             prefilter,
             down,
             up,
-            off_bg,
+            black,
             targets: None,
         }
     }
 
-    fn post_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView) -> wgpu::BindGroup {
+    /// What the post pass binds as its group 1: the levels while they
+    /// exist, black otherwise, and the local exposure's `(grid, wide)`.
+    pub(crate) fn post_group(&self, device: &wgpu::Device, (grid, wide): (&wgpu::TextureView, &wgpu::TextureView)) -> wgpu::BindGroup {
+        let bloom = self.targets.as_ref().map_or(&self.black, |t| &t.levels[0].view);
+        let entry = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bloom post"),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(view),
-            }],
+            layout: &self.post_layout,
+            entries: &[entry(0, bloom), entry(1, grid), entry(2, wide)],
         })
-    }
-
-    /// What the post pass binds as its group 1: the levels while they
-    /// exist, black otherwise.
-    pub(crate) fn post_bg(&self) -> &wgpu::BindGroup {
-        self.targets.as_ref().map_or(&self.off_bg, |t| &t.post_bg)
     }
 
     /// 1 / the number of levels added up (0 while off).
@@ -298,8 +305,7 @@ impl Bloom {
                 Level { view, bg }
             })
             .collect();
-        let post_bg = Self::post_group(device, &self.post_layout, &levels[0].view);
-        self.targets = Some(Targets { size, levels, post_bg });
+        self.targets = Some(Targets { size, levels });
     }
 
     /// The levels from the image the post pass reads (`scene_bg`, its

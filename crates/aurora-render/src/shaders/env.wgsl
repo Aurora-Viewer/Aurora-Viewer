@@ -659,7 +659,9 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    return sky_pixel(in);
+    let sky = sky_pixel(in);
+    capture_sky = sky.rgb;
+    return vec4<f32>(sky.rgb, capture_alpha(sky.a));
 }
 
 @fragment
@@ -1036,6 +1038,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     }
     // (asked once for both skies: water_fogs_source)
     let in_water = water_fogs_source(in.world_pos);
+    shaded_in_water = in_water;
     if (is_classic_sky()) {
         let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
         // (ll_classic_diffuse, its local lights kept aside for water_scene_lit;
@@ -1081,6 +1084,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
         let in_water = water_fogs_source(in.world_pos);
+        shaded_in_water = in_water;
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
             var local: vec3<f32>;
@@ -1121,7 +1125,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // M3 and later (AGX G15/G16) aborts while emitting this pipeline.
     var out = vec4<f32>(0.0);
     if (!reflection_clip(in.world_pos)) {
-        out = vec4<f32>(terrain_color(in), 1.0);
+        let color = terrain_color(in);
+        capture_sky_through(in.world_pos);
+        out = vec4<f32>(color, capture_alpha(1.0));
     } else {
         discard;
     }
@@ -1143,7 +1149,8 @@ fn fs_terrain_pbr(in: TerrainPbrOut) -> @location(0) vec4<f32> {
     if (reflection_clip(in.world_pos)) {
         discard;
     }
-    return shaded.color;
+    capture_sky_through(in.world_pos);
+    return vec4<f32>(shaded.color.rgb, capture_alpha(shaded.color.a));
 }
 
 @fragment

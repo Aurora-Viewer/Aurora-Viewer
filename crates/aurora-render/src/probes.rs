@@ -7,6 +7,12 @@
 //   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llsettingsvo.cpp
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -179,6 +185,21 @@ pub(crate) mod capture_lighting {
             (LIT, LIT | AMBIANCE)
         }
     }
+}
+
+/// What is left of the sky's ambient in the irradiance capture: the cloud
+/// cover's share. The Second Life viewer takes the sky's ambient colour out
+/// of that pass (LLSettingsVOSky::applySpecial, indra/newview/
+/// llsettingsvo.cpp), and calcAtmosphericVars (atmosphericsFuncs.glsl) still
+/// lightens an ambient of zero by half the cloud shadow, then takes its 0.9
+/// curve and 0.57. The value before `ambientLighting` and before it is made
+/// linear (common.wgsl `shade_pbr`). It is what keeps a closed room from
+/// going black there. 0 for a sky without clouds.
+pub(crate) fn cloud_ambient(cloud_shadow: f32) -> f32 {
+    if !cloud_shadow.is_finite() {
+        return 0.0;
+    }
+    (0.5 * cloud_shadow.clamp(0.0, 1.0)).powf(0.9) * 0.57
 }
 
 /// How a fragment walks the probes (AURORA_PROBE_WALK; the image is the
@@ -363,6 +384,15 @@ pub(crate) struct Probes {
 /// (pipeline_fold.rs).
 pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
     u32::from(enabled && probes > 0)
+}
+
+/// Whether the view takes the clouds' share of the ambient from the probes,
+/// so that the traced hits leave it out (gi.rs `cloud_carried`): their
+/// captures keep it (`RenderSettings::probe_cloud_ambient`), and the shaders
+/// read them. Before the sky probe's first capture they do not, and the
+/// hits have it all.
+pub(crate) fn clouds_read(kept: bool, enabled: bool, probes: usize) -> bool {
+    kept && enabled_word(enabled, probes) != 0
 }
 
 impl Probes {
@@ -979,6 +1009,23 @@ mod tests {
     }
 
     #[test]
+    fn the_irradiance_capture_keeps_the_clouds_share_of_the_ambient() {
+        // (atmosphericsFuncs.glsl, an ambient colour of zero)
+        // the hits leave it out where the probes are read alone
+        for (kept, enabled, probes) in [(false, true, 3), (true, false, 3), (true, true, 0)] {
+            assert!(!clouds_read(kept, enabled, probes));
+        }
+        assert!(clouds_read(true, true, 1));
+        assert_eq!(cloud_ambient(0.0), 0.0);
+        assert!((cloud_ambient(0.27) - 0.5f32.mul_add(0.27, 0.0).powf(0.9) * 0.57).abs() < 1e-6);
+        assert!(cloud_ambient(0.5) > cloud_ambient(0.27));
+        assert_eq!(cloud_ambient(3.0), cloud_ambient(1.0));
+        for odd in [f32::NAN, f32::INFINITY, -1.0] {
+            assert_eq!(cloud_ambient(odd), 0.0, "{odd}");
+        }
+    }
+
+    #[test]
     fn captures_are_lit_by_the_probes_only_where_they_light_the_scene() {
         use capture_lighting::{AMBIANCE, DOME, LIT, bits};
         // the dome bit stands apart: every capture sets it, whatever the lighting
@@ -1285,11 +1332,17 @@ mod tests {
 
     /// The six faces of the capture cube, each of one color.
     fn capture(probes: &Probes, encoder: &mut wgpu::CommandEncoder, colors: [[f64; 3]; 6]) {
-        capture_into(encoder, colors, |face| probes.capture_target(face));
+        capture_into(encoder, colors, 1.0, |face| probes.capture_target(face));
     }
 
-    /// The same into the faces `target` gives.
-    fn capture_into<'a>(encoder: &mut wgpu::CommandEncoder, colors: [[f64; 3]; 6], target: impl Fn(u32) -> &'a wgpu::TextureView) {
+    /// The same into the faces `target` gives, `alpha` with it: in the
+    /// irradiance capture, the luminance of what the sky gives.
+    fn capture_into<'a>(
+        encoder: &mut wgpu::CommandEncoder,
+        colors: [[f64; 3]; 6],
+        alpha: f64,
+        target: impl Fn(u32) -> &'a wgpu::TextureView,
+    ) {
         for (face, c) in colors.into_iter().enumerate() {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -1302,7 +1355,7 @@ mod tests {
                             r: c[0],
                             g: c[1],
                             b: c[2],
-                            a: 1.0,
+                            a: alpha,
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -1335,7 +1388,15 @@ mod tests {
             return;
         };
         let probes = Probes::new(&device, 8);
-        let close = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32)) && a[3] == 1.0;
+        let same = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32));
+        let close = |a: [f32; 4], b: [f64; 3]| same(a, b) && a[3] == 1.0;
+        // an irradiance's alpha is the luminance of what the sky does not
+        // give: none told apart without the irradiance capture
+        let lit = |a: [f32; 4], b: [f64; 3], sky: f64| {
+            let grey = b[0] * 0.2126 + b[1] * 0.7152 + b[2] * 0.0722;
+            same(a, b) && (a[3] - (grey - sky).max(0.0) as f32).abs() <= 4e-3
+        };
+        let untold = |a: [f32; 4], b: [f64; 3]| same(a, b) && a[3] == 0.0;
         // a cube of one color stays that color at every roughness
         let plain = [0.5, 2.0, 0.125];
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -1350,7 +1411,7 @@ mod tests {
                 assert_eq!(off, None, "radiance face {face} mip {mip}: {:?}", off.map(|i| texels[i]));
             }
             let texels = read(&device, &queue, &probes.irradiance, 0, 3 * 6 + face);
-            let off = texels.iter().position(|t| !close(*t, plain));
+            let off = texels.iter().position(|t| !untold(*t, plain));
             assert_eq!(off, None, "irradiance face {face}: {:?}", off.map(|i| texels[i]));
             // the slots around it are left alone
             for slot in [2, 4] {
@@ -1381,19 +1442,19 @@ mod tests {
         // with its irradiance capture, a probe's irradiance comes from it and
         // its radiance from the radiance capture, both stored as the Legacy
         // Viewer stores its probes: 0.7 truncated to 6 bits of mantissa in
-        // red and green, 5 in blue
+        // red and green, 5 in blue; a quarter of it the sky's
         let grey = [0.7, 0.7, 0.7];
         let stored = [0.6953125, 0.6953125, 0.6875];
         let mut encoder = device.create_command_encoder(&Default::default());
         capture(&probes, &mut encoder, [plain; 6]);
-        capture_into(&mut encoder, [grey; 6], |face| probes.irr_capture_target(face));
+        capture_into(&mut encoder, [grey; 6], 0.25, |face| probes.irr_capture_target(face));
         probes.filter(&mut encoder, 5, true, true);
         queue.submit([encoder.finish()]);
         for face in 0..6 {
             let radiance = read(&device, &queue, &probes.array, 0, 5 * 6 + face);
             assert!(radiance.iter().all(|t| close(*t, plain)), "radiance face {face}");
             let irradiance = read(&device, &queue, &probes.irradiance, 0, 5 * 6 + face);
-            let off = irradiance.iter().position(|t| !close(*t, stored));
+            let off = irradiance.iter().position(|t| !lit(*t, stored, 0.25));
             assert_eq!(off, None, "irradiance face {face}: {:?}", off.map(|i| irradiance[i]));
         }
         // without HDR every stage is 8 bits: clamped to 1, in 1 / 255 steps
@@ -1403,15 +1464,24 @@ mod tests {
         for (slot, irr_capture) in [(6, false), (7, true)] {
             let mut encoder = device.create_command_encoder(&Default::default());
             capture(&probes, &mut encoder, [plain; 6]);
-            capture_into(&mut encoder, [plain; 6], |face| probes.irr_capture_target(face));
+            capture_into(&mut encoder, [plain; 6], 0.25, |face| probes.irr_capture_target(face));
             probes.filter(&mut encoder, slot, irr_capture, false);
             queue.submit([encoder.finish()]);
             for face in 0..6 {
-                for (texture, mip) in [(&probes.array, 0), (&probes.array, PROBE_MIPS - 1), (&probes.irradiance, 0)] {
-                    let texels = read(&device, &queue, texture, mip, slot * 6 + face);
+                for mip in [0, PROBE_MIPS - 1] {
+                    let texels = read(&device, &queue, &probes.array, mip, slot * 6 + face);
                     let off = texels.iter().position(|t| !close(*t, ldr));
                     assert_eq!(off, None, "slot {slot} face {face} mip {mip}: {:?}", off.map(|i| texels[i]));
                 }
+                let texels = read(&device, &queue, &probes.irradiance, 0, slot * 6 + face);
+                let off = texels.iter().position(|t| {
+                    if irr_capture {
+                        !lit(*t, ldr, 64.0 / 255.0)
+                    } else {
+                        !untold(*t, ldr)
+                    }
+                });
+                assert_eq!(off, None, "irradiance slot {slot} face {face}: {:?}", off.map(|i| texels[i]));
             }
         }
     }

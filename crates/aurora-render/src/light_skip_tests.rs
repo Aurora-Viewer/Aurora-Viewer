@@ -26,6 +26,7 @@ fn surroundings(common: &str) -> String {
     sky_horizon: vec4<f32>,
     sky_zenith: vec4<f32>,
     soft: vec4<f32>,
+    curvature: vec4<f32>,
     light_mode: vec4<u32>,
 }
 var<private> frame: Frame;
@@ -73,13 +74,19 @@ fn probes_on() -> bool { return true; }
 fn probe_point(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return world_pos; }
 fn probe_max_lod() -> f32 { return 5.0; }
 fn probe_pass_ambiance() -> f32 { return 1.0; }
+fn traced_ambient() -> f32 { return 1.0; }
+fn traced_bounced() -> f32 { return 1.0; }
+fn traced_mode(bits: u32) -> bool { return true; }
+const TRACED_LARGER: u32 = 0x20000u;
+var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
 fn probe_pass_radiance() -> f32 { return 1.0; }
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
                       amblit: vec3<f32>) -> ProbePair {
     lookups += 1u;
     // an ambiance, and no reflection probe unless asked for: the sky's
     // reflection, which the sun's shadow dims
-    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe));
+    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe),
+                     vec3<f32>(0.1));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
 // a normal `angle` away from the sun's direction
@@ -96,6 +103,9 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
 }
 ";
     for name in [
+        "grey_of",
+        "larger_of",
+        "ambient_with_bounce",
         "projector_walk",
         "next_light",
         "ll_light_atten",
@@ -309,12 +319,12 @@ fn the_shortcuts_make_no_value_that_is_not_finite_gpu() {
         + &shader_function(&common, "shade_pbr", &[])
         + &shader_function(&object, "not_finite", &[])
         + "
-fn bad(c: vec3<f32>) -> bool {
-    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
-}
 // v: the normal's angle from the sun, the shadow read, the case (1 a sky
 // with a probe ambiance, 2 no sun direction, LIGHT_SKIP_OFF as the frame
-// holds it for the whole lighting), the grey
+// holds it for the whole lighting; from 4 on, what is read back: the whole
+// lighting's three components, the shortcuts' three, whether something not
+// finite was injected), the grey. Judged on the CPU: with both colours'
+// tests in it, NVIDIA's compiler took every value for a finite one
 fn rule(v: vec4<f32>) -> f32 {
     let which = u32(v.z);
     frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
@@ -358,12 +368,10 @@ fn rule(v: vec4<f32>) -> f32 {
         frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (LIGHT_SKIP_OFF << 1u));
         after = shade_pbr(base, 0.0, 0.6, 0.6, 1.0, n, view, vec3<f32>(0.0), max(shadow, 0.0), vec2<f32>(0.0), true);
     }
-    var out = 0u;
-    if (bad(before)) { out |= 1u; }
-    if (bad(after)) { out |= 2u; }
-    if (same(before, after)) { out |= 4u; }
-    if (not_finite(v.x) || not_finite(v.y) || not_finite(v.w)) { out |= 8u; }
-    return f32(out);
+    let read = (which >> 2u) & 7u;
+    if (read == 6u) { return f32(not_finite(v.x) || not_finite(v.y) || not_finite(v.w)); }
+    if (read >= 3u) { return after[read - 3u]; }
+    return before[read];
 }";
     const LIGHT_SKIP_OFF: f32 = 2048.0;
     assert!(common.contains("const LIGHT_SKIP_OFF: u32 = 0x800u;"), "the switch the cases carry");
@@ -377,22 +385,40 @@ fn rule(v: vec4<f32>) -> f32 {
             }
         }
     }
-    let Some(results) = evaluate(&source, &cases) else {
+    let reads: Vec<[f32; 4]> = cases
+        .iter()
+        .flat_map(|c| (0..7u8).map(|read| [c[0], c[1], c[2] + 4.0 * f32::from(read), c[3]]))
+        .collect();
+    let Some(results) = evaluate(&source, &reads) else {
         return;
     };
-    for (case, result) in cases.iter().zip(&results) {
-        let result = *result as u32;
-        let injected = !(case[0].is_finite() && case[1].is_finite() && case[3].is_finite());
+    for (case, read) in cases.iter().zip(results.as_chunks::<7>().0) {
+        let [before, after, injected] = [&read[..3], &read[3..6], &read[6..]];
         assert_eq!(
-            result & 8 != 0,
-            injected,
+            injected[0] != 0.0,
+            !(case[0].is_finite() && case[1].is_finite() && case[3].is_finite()),
             "what is injected reaches the shader and is seen there: {case:?}"
         );
-        if result & 1 == 0 {
-            assert_eq!(result & 2, 0, "the shortcuts make no value that is not finite: {case:?}");
-            assert_ne!(result & 4, 0, "nor change a finite one: {case:?}");
+        if before.iter().all(|c| c.is_finite()) {
+            assert!(
+                after.iter().all(|c| c.is_finite()),
+                "the shortcuts make no value that is not finite: {case:?}, {after:?}"
+            );
+            // (`same`, in `surroundings`)
+            let same = before
+                .iter()
+                .zip(after)
+                .all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()) + 1e-6);
+            assert!(same, "nor change a finite one: {case:?}, {before:?}, {after:?}");
         }
     }
+    let finite = results
+        .as_chunks::<7>()
+        .0
+        .iter()
+        .filter(|r| r[..3].iter().all(|c| c.is_finite()))
+        .count();
+    assert!((1..cases.len()).contains(&finite), "both kinds are met: {finite}");
 }
 
 /// What makes a face `plain` in `shade_material`: without highlights nor

@@ -1,19 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//   [Firestorm] newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
 //     Copyright (C) 2007, Linden Research, Inc.
 //     Copyright (c) 2018 Sascha Willems
 //     originally LGPL 2.1 only, with parts under the MIT licence
-//   newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl
+//   [Firestorm] newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   [Firestorm] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
 //   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
 //   newview/llvowlsky.cpp,
 //   newview/app_settings/shaders/class1/deferred/skyV.glsl,
 //   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
 //   newview/app_settings/shaders/class1/environment/srgbF.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -34,6 +37,8 @@ struct HitLight {
     light: vec4<f32>,
     // the sun's radiance and the hemisphere's ambient
     sun_color: vec4<f32>,
+    // (w: how much of its ambient a face takes from the traced global
+    // illumination, `sky_reach`)
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
     // (w: 1 while the diagnosis `AURORA_RT_AB=glowmap` takes the emissive
@@ -70,6 +75,10 @@ struct HitLight {
     air_horizon: vec4<f32>,
     // rgb: the blue density, w: the haze density.
     air_density: vec4<f32>,
+    // The clouds' share of the ambient (probes.rs `cloud_ambient`), x its
+    // value, y how much of it the reflection probes carry (gi.rs
+    // `cloud_carried`): gi_hit.wgsl `sky_sent`.
+    clouds: vec4<f32>,
     // Aurora Weather's lying snow, for the hits (rt_snow.wgsl;
     // rt_hit_light.rs `snow_rows`): xy the weather memory's corner, z its
     // side (m; 0: no snow), w how far the snow is drawn (m).
@@ -90,10 +99,17 @@ struct Light {
     source: vec4<f32>,
     // A projector's: world to its texture (common.wgsl `projector_at`:
     // inside its frustum where z >= 0 and x / w, y / w are in 0..1), and
-    // the apex of its frustum (xyz), which its rays aim at. Zero for a
-    // point light.
+    // the apex of its frustum (xyz), which its rays aim at, and how far it
+    // turned about its own direction since last frame (w, radians). Zero for
+    // a point light.
     beam: mat4x4<f32>,
     apex: vec4<f32>,
+    // A projector's direction (xyz) and the depth of its frustum (w), then
+    // its image's texture slot (x), its ambiance (y) and the distance past
+    // which the image blurs (z): what a hit is lit by (`projector_light`),
+    // and how far its direction turned since last frame (w, radians).
+    aim: vec4<f32>,
+    image: vec4<f32>,
 };
 
 // The point lights at a hit.
@@ -228,32 +244,116 @@ fn unblocked(origin: vec3<f32>, dir: vec3<f32>, reach: f32, posed: bool) -> bool
     return rayQueryGetCommittedIntersection(&rp).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
-// The diffuse light point light `i` gives a face at `p` turned to `n`,
+// A projector's image at `tc` of its frustum and at `lod`, linear, kept
+// inside the image (common.wgsl `projector_sample`).
+fn projector_image(slot: u32, tc: vec2<f32>, lod: f32) -> vec4<f32> {
+    let loc = tex_loc.values[slot];
+    let size = vec2<f32>(textureDimensions(tex_pages[texture_page_index(loc)]));
+    let half_texel = 0.5 * exp2(ceil(lod)) / size;
+    let uv = clamp(vec2<f32>(tc.x, 1.0 - tc.y), half_texel, vec2<f32>(1.0) - half_texel);
+    let c = sample_tex_level(slot, uv, lod);
+    return vec4<f32>(srgb_to_linear(c.rgb), c.a);
+}
+
+// The diffuse light a lamp gives a face, unshadowed: what its shadow ray
+// stops, and a projector's ambiance, which nothing stops (spotLightF, as
+// common.wgsl `projector_at` has it).
+struct LampLight {
+    beam: vec3<f32>,
+    ambiance: vec3<f32>,
+};
+
+// The diffuse light the projector `lt` gives a face at `p` turned to `n`,
+// unshadowed, before its base colour, as the view's pixels take it
+// (common.wgsl `projector_at`, `projector_diffuse`, `projector_ambiance`,
+// then `pbr_local_light` and `ll_diffuse_light`): its image through its
+// frustum, blurred past its focus, the reach from the light's centre and
+// the direction from its apex; its ambiance with the beam on a PBR face,
+// on the faces turned from it on a legacy one. Without it a wall a
+// projector lights sent none of that light on once a hit was lit here and
+// no longer copied from the screen (rt_gi.wgsl `kept`).
+fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight {
+    let none = LampLight(vec3<f32>(0.0), vec3<f32>(0.0));
+    let to_l = lt.pos_radius.xyz - p;
+    let dist = length(to_l);
+    let radius = lt.pos_radius.w;
+    if (dist >= radius) {
+        return none;
+    }
+    let tc = lt.beam * vec4<f32>(p, 1.0);
+    if (tc.z < 0.0) {
+        return none;
+    }
+    let uv = tc.xy / tc.w;
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) {
+        return none;
+    }
+    let f = max(lt.color_falloff.w, 0.0);
+    let x = 1.0 - clamp((dist / radius + f) / (1.0 + f), 0.0, 1.0);
+    let atten = 2.0 * x * x;
+    let nl = dot(n, normalize(lt.apex.xyz - p));
+    let ambiance = lt.image.y;
+    if (atten <= 0.0 || (nl <= 0.0 && (pbr || ambiance <= 0.0))) {
+        return none;
+    }
+    let slot = u32(lt.image.x);
+    let last = f32(textureNumLevels(tex_pages[texture_page_index(tex_loc.values[slot])])) - 1.0;
+    var amb = vec3<f32>(0.0);
+    if (ambiance > 0.0) {
+        // the image's mean colour, fading from the middle of the frustum:
+        // its alpha with it, as getTexture2DLodAmbient fades all four
+        let mean = projector_image(slot, vec2<f32>(0.5), last);
+        let off = uv - vec2<f32>(0.5);
+        let fade = clamp((0.25 - dot(off, off)) / 0.25, 0.0, 1.0);
+        amb = lt.color_falloff.rgb * mean.rgb * mean.a * (fade * fade);
+    }
+    if (nl <= 0.0) {
+        // spotLightF: the ambiance lights a legacy face turned away
+        return LampLight(vec3<f32>(0.0), amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25);
+    }
+    let blur = clamp((-dot(to_l, lt.aim.xyz) - lt.image.z) / max(lt.aim.w, 1e-4), 0.0, 1.0);
+    var c = projector_image(slot, uv, blur * last);
+    let dist_edge = vec2<f32>(0.5) - abs(uv - vec2<f32>(0.5));
+    let edge = 0.25 * min(2.0 * blur, 1.0);
+    if (edge > 0.0) {
+        c *= clamp(min(dist_edge.x, dist_edge.y) / edge, 0.0, 1.0);
+    }
+    let beam = lt.color_falloff.rgb * c.rgb * c.a * atten;
+    if (!pbr) {
+        return LampLight(beam * nl / 3.25, vec3<f32>(0.0));
+    }
+    let amb_da = min(((nl * 0.5 + 0.5) + 1.0 + (nl * nl * 0.5 + 0.5)) * ambiance * atten, 1.0);
+    return LampLight(beam * nl / PI, amb * amb_da * nl / PI);
+}
+
+// The diffuse light light `i` gives a face at `p` turned to `n`,
 // unshadowed, before its base colour: common.wgsl's, over pi on a PBR face
-// (`shade_pbr`) and over 3.25 on a legacy one (`ll_local_diffuse`). None
-// from a projector, which lights its frustum through its texture.
-fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
+// (`shade_pbr`) and over 3.25 on a legacy one (`ll_local_diffuse`). A
+// projector's through its image (`projector_light`).
+fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLight {
+    let none = LampLight(vec3<f32>(0.0), vec3<f32>(0.0));
     let lt = lights[i];
     if (lt.source.y > 0.5) {
-        return vec3<f32>(0.0);
+        return projector_light(lt, p, n, pbr);
     }
     let to_l = lt.pos_radius.xyz - p;
     let dist = length(to_l);
     let radius = lt.pos_radius.w;
     if (dist >= radius) {
-        return vec3<f32>(0.0);
+        return none;
     }
     let nl = dot(n, to_l / max(dist, 1e-4));
     if (nl <= 0.0) {
-        return vec3<f32>(0.0);
+        return none;
     }
     // common.wgsl `ll_light_atten`
     let f = max(lt.color_falloff.w, 0.0);
     let x = 1.0 - clamp((dist / radius + f) / (1.0 + f), 0.0, 1.0);
-    return lt.color_falloff.rgb * (2.0 * x * x * nl / select(3.25, PI, pbr));
+    return LampLight(lt.color_falloff.rgb * (2.0 * x * x * nl / select(3.25, PI, pbr)), vec3<f32>(0.0));
 }
 
-// The ray from `start` to point light `i`: xyz its direction, w how far it
+// The ray from `start` to light `i` (a point light's centre, a projector's
+// apex, as rt_lights.wgsl `light_aim`): xyz its direction, w how far it
 // goes, up to the bounds of the light's own prim; w 0 from inside them. A
 // hit of the indirect light or of a reflection stops there, where the
 // view's own pixels trace on to the light past every face but its prim's
@@ -261,7 +361,7 @@ fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
 // light hardly shows.
 fn lamp_ray(i: u32, start: vec3<f32>) -> vec4<f32> {
     let lt = lights[i];
-    let to_l = lt.pos_radius.xyz - start;
+    let to_l = select(lt.pos_radius.xyz, lt.apex.xyz, lt.source.y > 0.5) - start;
     let dist = length(to_l);
     return vec4<f32>(to_l / max(dist, 1e-6), max(dist - max(lt.source.x, 0.05), 0.0));
 }
@@ -273,7 +373,8 @@ struct Direct {
     // 1 where the sun's shadow ray met nothing, 0 in a shadow
     free: f32,
     // the point lights' light, over pi on a PBR face and over 3.25 on a
-    // legacy one (`lamp_light`), their shadows in it
+    // legacy one (`lamp_light`), their shadows in it but on a projector's
+    // ambiance
     lamps: vec3<f32>,
 };
 
@@ -302,6 +403,36 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, cl <= vec3<f32>(0.0031308));
 }
 
+// The traced light's share of a face's ambient, as the view's pixels take
+// it (common.wgsl `traced_ambient`; gi.rs `ambient_share`):
+// `lit.sky_zenith.w`, which holds 2 more for `bounce_of_arriving`.
+fn traced_share(lit: HitLight) -> f32 {
+    let w = lit.sky_zenith.w;
+    return select(w, w - 2.0, w >= 2.0);
+}
+
+// Whether the bounced light is of the light that arrives alone, and is
+// taken whole (gi.rs `traced_shares`; common.wgsl `traced_bounced`).
+fn bounce_of_arriving(lit: HitLight) -> bool {
+    return lit.sky_zenith.w >= 2.0;
+}
+
+// The share of the sky's ambient a face shows where its place sees `open`
+// of the sky (gi_sample.wgsl `gi_sky_share`), as the view's pixels take it
+// (common.wgsl `screen_sky` by `traced_ambient`): the ambient the face
+// keeps whatever stands over it, and the probes' sight of the sky for the
+// rest. For a hit that is shown (a reflection's); one of the indirect light
+// takes gi_hit.wgsl `hit_reach`.
+fn sky_reach(lit: HitLight, open: f32) -> f32 {
+    return mix(1.0, open, traced_share(lit));
+}
+
+// How much of the light the faces around bounce a hit takes, as the view's
+// pixels do (common.wgsl `traced_bounced`).
+fn bounced_share(lit: HitLight) -> f32 {
+    return select(traced_share(lit), 1.0, bounce_of_arriving(lit));
+}
+
 // The diffuse colour a hit's surface sends back, lit as the view's pixels
 // are by the frame's sky (object.wgsl `fs_main`), so that a face shaded
 // here and the same face copied from the screen agree: a reflection or the
@@ -309,9 +440,10 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 // `base` and `metallic`: the face's; `v`: towards where it is seen from;
 // `ambient`: the sky's ambient there in the tone-mapped model, what hides
 // the sky from the face taken out of it; `open`: the share of the sky's
-// ambient that reaches the face, for the classic models, whose ambient is
-// the sky's own; `around`: the light the faces around bounce onto it, over
-// pi (common.wgsl `screen_indirect`).
+// ambient that reaches the face (`sky_reach`), for the classic models, whose
+// ambient is the sky's own; `bounced`: the light the faces around bounce
+// onto it, over pi (common.wgsl `screen_indirect`), the share of it a face
+// takes (`bounced_share`).
 //
 // A sky with a reflection probe ambiance (`lit.sunlit.w` 0), common.wgsl
 // `shade_pbr`: the sunlight over pi on a PBR face, a third of it on a
@@ -322,15 +454,15 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 // Not here: the ambient occlusion and the sun through a tinted pane, which
 // are the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
-               ambient: vec3<f32>, open: f32, around: vec3<f32>) -> vec3<f32> {
+               ambient: vec3<f32>, open: f32, bounced: vec3<f32>) -> vec3<f32> {
     let model = lit.sunlit.w;
     // common.wgsl `shadow_lift`
     let lifted = d.free + (1.0 - d.free) * lit.more.y;
     if (model < 0.5) {
         if (pbr) {
-            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + around);
+            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced);
         }
-        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + around);
+        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced);
     }
     let classic = model < 1.5;
     let final_scale = select(1.0, 1.1, classic);
@@ -349,7 +481,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let irr = srgb_to_linear(amblit * (open * 0.9));
         let sun_light = srgb_to_linear(ll_linear_to_srgb(vec3<f32>(sun)) * lit.sunlit.rgb * (1.35 * 0.7));
         let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
-        let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * around;
+        let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * bounced;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
         return col * final_scale + color * d.lamps * local_scale;
     }
@@ -364,7 +496,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return base * ((light + around) * final_scale + d.lamps * local_scale);
+    return base * ((light + bounced) * final_scale + d.lamps * local_scale);
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,

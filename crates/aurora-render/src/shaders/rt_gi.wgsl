@@ -153,6 +153,9 @@ const PICK_RAYS: f32 = 20.0;
 // tenth, 0.9 with this (0.3 between two runs of the same), for a twentieth
 // more grain.
 const LAMP_LAG: f32 = 0.03;
+// How far around a projector's image, as a share of it, a place counts as
+// lit by it (`lamp_step`).
+const BEAM_MARGIN: f32 = 0.25;
 const PICK_RAYS_MOVING: f32 = 8.0;
 // The changes the diagnosis `AURORA_RT_AB` takes out again in one launch,
 // and whether this frame runs with one (`params.jitter_back.z`,
@@ -367,13 +370,37 @@ fn dithered(c: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
     return (lo + vec3<f32>(u < (q - lo))) * step;
 }
 
+// How far the light of `lt` at `p` went since last frame (m): as far as the
+// lamp, and a projector's as its beam sweeps at that distance. `hit`: `p` is
+// where a ray landed, which sends on what the lamp gives it there: -1 where a
+// projector gives it nothing, with a margin around its image for the light
+// that has just left. A place that receives the bounce takes it from
+// wherever the beam lands, so outside the beam as well.
+fn lamp_step(lt: Light, p: vec3<f32>, hit: bool) -> f32 {
+    if (lt.source.y < 0.5) {
+        return lt.source.z;
+    }
+    let tc = lt.beam * vec4<f32>(p, 1.0);
+    let uv = tc.xy / max(tc.w, 1e-4);
+    if (hit && (tc.z < 0.0 || any(uv < vec2<f32>(-BEAM_MARGIN)) || any(uv > vec2<f32>(1.0 + BEAM_MARGIN)))) {
+        return -1.0;
+    }
+    let d = p - lt.apex.xyz;
+    // turned about its own direction, its image goes round that line: where
+    // a ray landed by its distance from it, and a place that receives the
+    // bounce, which takes it from all of the image, by the beam's length
+    let off = select(length(d), length(cross(lt.aim.xyz, d)), hit);
+    return lt.source.z + lt.image.w * length(d) + lt.apex.w * off;
+}
+
 // The share of a frame in the history of the light at `p`, `slowest` where
 // no lamp moves: the light a lamp that moves carries with it goes as far,
 // and a history of half a second trailed it across a room. Each lamp's share
 // is its step over what `LAMP_LAG` of its distance allows, and they are
 // weighed by their light at `p` among the lamps', the sky's and the sun's:
-// under the day's light a lamp that moves shortens nothing.
-fn lamps_fresh(p: vec3<f32>, slowest: f32) -> f32 {
+// under the day's light a lamp that moves shortens nothing. `hit`: `p` is
+// where a ray landed (`lamp_step`).
+fn lamps_fresh(p: vec3<f32>, hit: bool, slowest: f32) -> f32 {
     // the frames no lamp moves, which is most of them, read no light
     if (params.lamps.z < 0.5) {
         return slowest;
@@ -388,14 +415,18 @@ fn lamps_fresh(p: vec3<f32>, slowest: f32) -> f32 {
     for (var i = 0u; i < count; i++) {
         let lt = lights[i];
         let d = distance(lt.pos_radius.xyz, p);
-        if (lt.source.y > 0.5 || d >= lt.pos_radius.w) {
+        if (d >= lt.pos_radius.w) {
+            continue;
+        }
+        let step = lamp_step(lt, p, hit);
+        if (step < 0.0) {
             continue;
         }
         let f = max(lt.color_falloff.w, 0.0);
         let x = 1.0 - clamp((d / lt.pos_radius.w + f) / (1.0 + f), 0.0, 1.0);
         let w = luma(lt.color_falloff.rgb) * 2.0 * x * x / PI;
         all += w;
-        fresh += w * clamp(lt.source.z / (LAMP_LAG * max(d, 0.5)), slowest, 1.0);
+        fresh += w * clamp(step / (LAMP_LAG * max(d, 0.5)), slowest, 1.0);
     }
     return fresh / max(all, 1e-6);
 }
@@ -1050,6 +1081,22 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var one = vec3<f32>(0.0);
         var facing = vec3<f32>(0.0);
         var before = seen_before(hit, dir);
+        // Under a sky that leaves a face part of its ambient whatever
+        // stands over it, the screen's colour holds that part, which is no
+        // light that arrives (gi_hit.wgsl `hit_reach`): copied, the fill
+        // of each wall lit the others, frame after frame. Every hit is
+        // lit here then, the ones the view shows as the others. But a
+        // fullbright face: its colour on the screen is its own, with no
+        // fill in it, and lit here it sent a lit face's light, nearly none
+        // in a room its signs alone light.
+        // (The face lit is the hit's, or its twin where the ray met a
+        // one-sided face from behind, which the screen then shows: known
+        // below. So is a photo's, whose copy takes any hit.)
+        let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;
+        let twinned = behind && !two_sided(record) && part(PART_TWIN);
+        if (kept && !twinned && params.scene.w < 0.5 && !is_fullbright(record)) {
+            before.seen = false;
+        }
         // a hit the lying snow covers is lit here, on the screen or not
         // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
         // after the copy) and holds deep snow, and brightening it by the
@@ -1057,7 +1104,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
         if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
             before.seen = false;
         }
-        if (before.seen && params.scene.w < 0.5) {
+        if (before.seen && params.scene.w < 0.5 && !(kept && twinned)) {
             one = before.light;
             facing = before.normal;
         } else {
@@ -1088,6 +1135,10 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 bary = other.barycentrics;
             }
             let s = surface_at(record, primitive, bary, dir);
+            // (a photo, or a twin: the face that is lit)
+            if (kept && !is_fullbright(record)) {
+                before.seen = false;
+            }
             if (before.seen) {
                 one = before.light;
             } else {
@@ -1186,7 +1237,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                     direct = d;
                 }
                 let open = gi_sky_share(gathered);
-                let ambient = hemisphere(params.lit, s.normal) * open;
+                let ambient = sky_sent(params.lit, s.normal) * hit_reach(params.lit, open);
                 one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
             }
             facing = s.normal;
@@ -1230,7 +1281,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
         // is one on something that moved away, `follows`)
         if (q.x >= 0 && !light_changed(was.hit) && there) {
             let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);
-            was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
+            was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, true, 1.0 / longest)) * spread(world, n, back);
             let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
             sum += w;
             pick.rays += was.rays;
@@ -1455,7 +1506,7 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         // AURORA_RT_RAW's cap of one, rt_shadows.rs `history_cap`, and
         // otherwise at least 32, above HISTORY_MOVING)
         var most = min(select(params.half.w, HISTORY_MOVING, back.moving), params.half.w);
-        most = 1.0 / lamps_fresh(world, 1.0 / most);
+        most = 1.0 / lamps_fresh(world, false, 1.0 / most);
         if (light_changed(world)) {
             most = min(most, params.changes.z);
         }

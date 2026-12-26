@@ -464,6 +464,12 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(rt && rt_lights, "rt-lamps", Some(u32::from(s.rt_shadow_lamps)));
     word(rt && rt_indirect, "rt-indirect", None);
     word(rt && rt_indirect && s.rt_gi_probes, "rt-gi-probes", None);
+    word(
+        rt && rt_indirect && s.rt_gi_probes,
+        "rt-sky-kept",
+        Some(hundredths(s.rt_gi_sky_kept)),
+    );
+    word(rt && rt_indirect && s.rt_gi_larger_bounce, "rt-larger-bounce", None);
     word(rt && rt_reflections && s.ssr, "rt-reflections", None);
     // Anti-aliasing, graphics card, frames per second, parcels
     // FSR and DLSS (`aa7`) set the world's size in the render scale's place;
@@ -543,6 +549,11 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // greyed without HDR, as tone mapping and sharpening below
     let hdr = s.hdr_emissive;
     word(hdr, "exposure", Some(hundredths(s.exposure)));
+    word(hdr && s.exposure_steady_dark, "exposure-steady", None);
+    word(hdr && s.exposure_meter_light, "exposure-light", None);
+    let local = hdr && s.local_exposure;
+    word(local, "local-exposure", Some(hundredths(s.local_exposure_strength)));
+    word(local, "local-shadows", Some(hundredths(s.local_exposure_shadows)));
     word(s.glow, "glow", None);
     word(s.bloom, "bloom", None);
     word(s.bloom, "bloom-strength", Some(hundredths(s.bloom_strength)));
@@ -554,6 +565,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "probes", Some(u32::from(s.reflection_probes)));
     word(true, "probe-count", Some(s.probe_count));
     word(true, "probe-range", Some(whole(s.probe_range)));
+    word(s.probe_cloud_ambient, "probe-clouds", None);
     word(water, "water-fx", None);
     word(water, "water-fx-quality", Some(u32::from(water_quality)));
     for (on, name) in [
@@ -981,6 +993,8 @@ mod tests {
             rt_lamp_softness: 4.0,
             rt_shadow_lamps: 64,
             rt_gi_probes: true,
+            rt_gi_sky_kept: 1.0,
+            rt_gi_larger_bounce: true,
             antialiasing: 7,
             dlss: true,
             metalfx_reactive: true,
@@ -1077,6 +1091,8 @@ mod tests {
             wet_drying: 1,
             wet_test_level: 0.0,
         };
+        s.exposure_meter_light = true;
+        s.probe_cloud_ambient = true;
         s.motion_blur.enabled = true;
         s.world_look.on = true;
         s.dof.enabled = true;
