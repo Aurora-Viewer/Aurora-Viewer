@@ -8,8 +8,8 @@
 //!
 //! A menu or a window about an object keeps it as it was shown when it came
 //! up (`Interactions::hold`), and closes when the object has changed. The user
-//! then picks it in the world again (`Interactions::pick_again`), where it
-//! stands now.
+//! then picks it again as it is now, in the world
+//! (`Interactions::pick_again`) or in Area Search.
 
 use super::*;
 use crate::world::objects::Object;
@@ -227,8 +227,9 @@ impl Interactions {
             handle: picked.region,
             local_ids: picked.prims.iter().map(|p| p.local_id).collect(),
         });
-        // (a tip is on what the pointer rests on in the world)
-        if holder == Holder::Tip {
+        // (a tip is on what the pointer rests on in the world, and a refusal
+        // clears the selection of Area Search: this one is new)
+        if matches!(holder, Holder::Tip | Holder::AreaSearch) {
             self.refused.retain(|id| !picked.names(*id));
         }
         self.picks.insert(holder, picked);
@@ -578,6 +579,24 @@ mod tests {
             state.pick_again(&w, w.objects.index_of_uuid(&id).unwrap());
             assert!(state.open_checked(&w, pay(&w)).is_ok());
         }
+    }
+
+    /// A refusal lasts as long as the row of Area Search stays selected, and
+    /// not once the user has selected it again.
+    #[test]
+    fn a_row_selected_again_can_be_paid() {
+        let w = world();
+        let idx = index(&w, 972);
+        let id = w.objects.get(idx).map(|o| o.full_id).unwrap();
+        let target = menu_target(&w, idx, Action::Pay).unwrap();
+        let mut state = Interactions::default();
+        state.hold(Holder::AreaSearch, Some(id), &w);
+        state.refuse(&[id]);
+        state.hold(Holder::AreaSearch, Some(id), &w);
+        assert!(state.open_checked(&w, target).is_err());
+        state.hold(Holder::AreaSearch, None, &w);
+        state.hold(Holder::AreaSearch, Some(id), &w);
+        assert!(state.open_checked(&w, target).is_ok());
     }
 
     /// An object that is what it was shown to be goes where it wants after

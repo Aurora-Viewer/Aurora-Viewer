@@ -10,7 +10,7 @@
 
 use super::RegionObjectCache;
 use crate::objects::{ObjectUpdate, compressed_ids, compressed_parent, parse_compressed};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -43,6 +43,12 @@ pub(super) struct Visit {
     /// Saved children named before their root, by its local id, and since
     /// when.
     orphans: HashMap<u32, (Instant, Vec<ObjectUpdate>)>,
+    /// Roots of parts with a page that the region has sent, by local id: the
+    /// page waits for them too.
+    awaited: HashSet<u32>,
+    /// What was shown from the file before the region changed its CacheID
+    /// (`RegionObjectCache::drop_shown`), for the next `overdue`.
+    dropped: Taken,
     /// Objects sent under the CRC they were saved with, but not the same.
     differing: u32,
 }
@@ -102,7 +108,7 @@ impl Visit {
         if !self.is_sent(u.local_id) {
             self.note(&u, true, true);
             // a page waits for the region to send its object and the root
-            if u.has_media() {
+            if u.has_media() || self.awaited.contains(&u.local_id) {
                 taken.ask.push(u.local_id);
                 if u.parent_id != 0 && !self.is_sent(u.parent_id) {
                     taken.ask.push(u.parent_id);
@@ -145,6 +151,9 @@ impl Visit {
     pub(super) fn killed(&mut self, local_id: u32) {
         self.forget(local_id);
         self.orphans.remove(&local_id);
+        for (_, children) in self.orphans.values_mut() {
+            children.retain(|c| c.local_id != local_id);
+        }
     }
 }
 
@@ -182,6 +191,8 @@ impl RegionObjectCache {
     /// it saved.
     pub fn sent(&mut self, u: &ObjectUpdate, me: Uuid, taken: &mut Taken) -> bool {
         let stands = u.stands_in_region(me);
+        // (its saved record, if its root came just before in the same message)
+        taken.objects.retain(|o| o.local_id != u.local_id);
         if self.outdates_file(u) {
             self.drop_file(taken);
             taken.ask.retain(|&at| at != u.local_id);
@@ -216,6 +227,13 @@ impl RegionObjectCache {
         self.visit.note(u, stands, false);
         if stands && u.parent_id == 0 {
             self.visit.adopt(u.local_id, taken);
+        }
+        // (a page waits for the root of its object too)
+        if stands && u.parent_id != 0 && u.has_media() && !self.is_sent(u.parent_id) {
+            self.visit.awaited.insert(u.parent_id);
+            if self.visit.known.contains_key(&u.parent_id) {
+                taken.ask.push(u.parent_id);
+            }
         }
         if !stands {
             self.dirty |= self.entries.remove(&u.local_id).is_some();
@@ -256,12 +274,7 @@ impl RegionObjectCache {
             "object cache: the file of the region ({} objects) is out of date, dropped",
             self.entries.len()
         );
-        let shown: Vec<u32> = self.visit.known.iter().filter(|(_, k)| k.saved).map(|(&at, _)| at).collect();
-        for local_id in shown {
-            self.drop_saved(local_id, taken);
-        }
-        let waiting = self.visit.orphans.drain().flat_map(|(_, (_, children))| children);
-        taken.ask.extend(waiting.map(|c| c.local_id));
+        self.hide_file(taken);
         // (what the region has sent since stays)
         let visit = &self.visit;
         self.entries.retain(|&at, _| visit.is_sent(at));
@@ -269,8 +282,28 @@ impl RegionObjectCache {
         self.dirty = true;
     }
 
+    /// All that was shown from the file, and the parts that wait for their
+    /// root.
+    fn hide_file(&mut self, taken: &mut Taken) {
+        let shown: Vec<u32> = self.visit.known.iter().filter(|(_, k)| k.saved).map(|(&at, _)| at).collect();
+        for local_id in shown {
+            self.drop_saved(local_id, taken);
+        }
+        let waiting = self.visit.orphans.drain().flat_map(|(_, (_, children))| children);
+        taken.ask.extend(waiting.map(|c| c.local_id));
+    }
+
+    /// The region has another CacheID: what this visit shows from the file
+    /// goes too, with the next `overdue`.
+    pub(super) fn drop_shown(&mut self) {
+        let mut dropped = std::mem::take(&mut self.visit.dropped);
+        self.hide_file(&mut dropped);
+        self.visit.dropped = dropped;
+    }
+
     fn drop_saved(&mut self, local_id: u32, taken: &mut Taken) {
         self.visit.forget(local_id);
+        taken.objects.retain(|o| o.local_id != local_id);
         self.dirty |= self.entries.remove(&local_id).is_some();
         self.overrides.remove(&local_id);
         taken.gone.push(local_id);
@@ -287,9 +320,10 @@ impl RegionObjectCache {
         }
     }
 
-    /// Children whose root did not come in time: the region is asked for them.
+    /// Children whose root did not come in time, and what another CacheID has
+    /// dropped: the region is asked for them.
     pub fn overdue(&mut self, now: Instant) -> Taken {
-        let mut taken = Taken::default();
+        let mut taken = std::mem::take(&mut self.visit.dropped);
         let Visit { known, orphans, .. } = &mut self.visit;
         orphans.retain(|_, (since, children)| {
             let waits = now.duration_since(*since) < ROOT_WAIT;
@@ -409,6 +443,65 @@ mod tests {
         assert_eq!(name(&mut c, &[11]), NOTHING);
         send(&mut c, &prim(11, 11, 10));
         assert_eq!(name(&mut c, &[10]), (vec![10], vec![], vec![]));
+    }
+
+    /// A part the region sends right after its root, in the same message, is
+    /// not followed by its saved record that waited for the root.
+    #[test]
+    fn a_part_sent_with_its_root_is_not_shown_as_it_was() {
+        let mut c = file(&[prim(10, 10, 0), prim(11, 11, 10), prim(12, 12, 10)]);
+        assert_eq!(name(&mut c, &[11, 12]), NOTHING);
+        let mut part = prim(11, 11, 10);
+        part.crc = 8;
+        let mut taken = Taken::default();
+        for u in [prim(10, 10, 0), part] {
+            c.sent(&u, ME, &mut taken);
+        }
+        assert_eq!(said(taken), (vec![12], vec![], vec![]));
+        assert!(c.is_sent(11) && !c.is_sent(12));
+    }
+
+    #[test]
+    fn a_part_that_is_killed_does_not_come_back_with_its_root() {
+        let mut c = file(&[prim(10, 10, 0), prim(11, 11, 10), prim(12, 12, 10)]);
+        assert_eq!(name(&mut c, &[11, 12]), NOTHING);
+        c.kill(&[11]);
+        assert_eq!(name(&mut c, &[10]), (vec![10, 12], vec![], vec![]));
+    }
+
+    /// The CacheID changes during the visit: what was shown from the file
+    /// leaves and is asked for, once; what the region has sent stays.
+    #[test]
+    fn another_cache_id_drops_what_was_shown() {
+        let mut c = file(&[prim(1, 1, 0), prim(2, 2, 0), prim(31, 31, 30)]);
+        assert_eq!(name(&mut c, &[1, 2, 31]).0, [1, 2]);
+        send(&mut c, &prim(2, 2, 0));
+        assert!(c.keep_for(Uuid::from_u128(5)));
+        assert_eq!(said(c.overdue(Instant::now())), (vec![], vec![1, 31], vec![1]));
+        assert!(c.is_empty() && c.is_sent(2));
+        assert_eq!(said(c.overdue(Instant::now())), NOTHING);
+        assert_eq!(send(&mut c, &prim(30, 30, 0)), NOTHING, "no part waits for it");
+    }
+
+    /// The page of a part the region has sent waits for its root too, whichever
+    /// is known first.
+    #[test]
+    fn the_root_of_a_page_is_asked_for() {
+        let mut page = prim(11, 11, 10);
+        page.media_url = "x-mv:0000000001/00000000-0000-0000-0000-000000000000".into();
+        page.crc = 8;
+        for root_first in [true, false] {
+            let mut c = file(&[prim(10, 10, 0), prim(11, 11, 10)]);
+            if root_first {
+                assert_eq!(name(&mut c, &[10]), (vec![10], vec![], vec![]));
+                assert_eq!(send(&mut c, &page), (vec![], vec![10], vec![]));
+            } else {
+                assert_eq!(send(&mut c, &page), NOTHING);
+                assert_eq!(name(&mut c, &[10]), (vec![10], vec![10], vec![]));
+            }
+            send(&mut c, &prim(10, 10, 0));
+            assert_eq!(send(&mut c, &page), NOTHING);
+        }
     }
 
     /// A saved part is shown under a root that stands in the region; under

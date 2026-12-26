@@ -224,13 +224,12 @@ impl RegionObjectCache {
     /// this region, discarding"). Whether there were any.
     pub fn keep_for(&mut self, cache_id: Uuid) -> bool {
         let stale = self.cache_id != cache_id && !self.entries.is_empty();
-        if stale {
-            self.entries.clear();
-            self.dirty = true;
-        }
         if self.cache_id != cache_id {
+            self.drop_shown();
+            self.entries.clear();
             self.overrides.clear();
             self.cache_id = cache_id;
+            self.dirty |= stale;
         }
         stale
     }

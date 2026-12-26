@@ -2279,9 +2279,7 @@ impl Session<'_> {
         self.send_queued_attachment(now);
         self.publish_motion();
         self.object_cache.save_when_due(now);
-        for (sim, taken) in self.object_cache.overdue(now) {
-            self.show_saved(sim, taken);
-        }
+        self.settle_saved(now);
         let stats = self.sh.stats.clone();
         // Deferred CompleteAgentMovement once UseCircuitCode is acked. At
         // login it waits for the ack itself, as llstartup.cpp STATE_WORLD_WAIT

@@ -70,9 +70,22 @@ pub(super) struct ObjectMenu {
 }
 
 impl ObjectMenu {
-    /// The question asked before an action goes, unanswered.
-    pub(super) fn drop_question(&mut self) {
-        self.confirm = None;
+    /// The question asked before an action on one of these objects goes,
+    /// unanswered; so does one about an object that is no longer there.
+    pub(super) fn drop_question(&mut self, ids: &[Uuid], world: &World) {
+        let at = |key: ObjKey| {
+            let object = world.objects.index_of(&key).and_then(|idx| world.objects.get(idx));
+            object.is_none_or(|o| ids.contains(&o.full_id))
+        };
+        let asked = self.confirm.as_ref().is_some_and(|(confirm, _)| match confirm {
+            Confirm::Return { handle, local_ids } => local_ids.iter().any(|&local_id| at(ObjKey { region: *handle, local_id })),
+            Confirm::Take(pending) => pending.property_ids().any(|id| ids.contains(&id)),
+            Confirm::Drop(key) => at(*key),
+            Confirm::Scripts(_, objects) => objects.iter().any(|(id, _)| ids.contains(id)),
+        });
+        if asked {
+            self.confirm = None;
+        }
     }
 
     pub(super) fn take_property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
@@ -827,5 +840,47 @@ fn linked_item(world: &World, id: Uuid) -> Uuid {
     match world.inventory.items.get(&id) {
         Some(it) if it.asset_type == AT_LINK && !it.asset_id.is_nil() => it.asset_id,
         _ => id,
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    /// A question goes with the object it is about, and stays when another one
+    /// has changed.
+    #[test]
+    fn a_question_about_another_object_stays() {
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library);
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        let id = crate::demo::action_id(972);
+        let idx = world.objects.index_of_uuid(&id).expect("the Pay cube");
+        let key = world.objects.get(idx).expect("the Pay cube").key;
+        let gone = ObjKey { local_id: 987_020, ..key };
+        let returned = |key: ObjKey| Confirm::Return {
+            handle: key.region,
+            local_ids: vec![key.local_id],
+        };
+        let scripts = || Confirm::Scripts(QueueKind::Reset, vec![(id, String::new())]);
+        let other = crate::demo::action_id(971);
+        for (confirm, changed, stays) in [
+            (returned(key), other, true),
+            (returned(key), id, false),
+            (returned(gone), other, false),
+            (Confirm::Drop(key), other, true),
+            (Confirm::Drop(key), id, false),
+            (scripts(), other, true),
+            (scripts(), id, false),
+        ] {
+            let mut menu = ObjectMenu {
+                confirm: Some((confirm, false)),
+                ..Default::default()
+            };
+            menu.drop_question(&[changed], &world);
+            assert_eq!(menu.confirm.is_some(), stays);
+        }
     }
 }

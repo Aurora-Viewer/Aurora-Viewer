@@ -176,7 +176,7 @@ impl ObjectCaches {
         waiting
     }
 
-    /// Children whose root did not come in time (`RegionObjectCache::overdue`).
+    /// What no longer waits or no longer holds (`RegionObjectCache::overdue`).
     pub fn overdue(&mut self, now: Instant) -> Vec<(SocketAddr, Taken)> {
         let caches = self.caches.iter_mut().map(|(sim, cache)| (*sim, cache.overdue(now)));
         caches.filter(|(_, taken)| !taken.ask.is_empty()).collect()
@@ -287,7 +287,18 @@ impl Session<'_> {
     /// known (or there is none), else when its file has been read.
     pub(super) fn answer_region_handshake(&mut self, from: SocketAddr, region_id: Uuid, cache_id: Uuid) {
         if !self.object_cache.load(from, region_id, cache_id) {
+            // (a known region may have another CacheID now)
+            self.settle_saved(Instant::now());
             self.send_region_handshake_reply(from);
+        }
+    }
+
+    /// The saved objects that waited too long for their root, or that another
+    /// CacheID has dropped, are asked for (`RegionObjectCache::overdue`).
+    pub(super) fn settle_saved(&mut self, now: Instant) {
+        for (sim, mut taken) in self.object_cache.overdue(now) {
+            self.hide_saved(sim, &mut taken);
+            self.show_saved(sim, taken);
         }
     }
 

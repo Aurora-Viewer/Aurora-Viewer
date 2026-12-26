@@ -374,7 +374,7 @@ impl App {
         if contents.is_some_and(|t| ids.contains(&t.clicked_id) || ids.contains(&t.root)) {
             self.interactions.contents = None;
         }
-        self.object_menu.drop_question();
+        self.object_menu.drop_question(ids, &self.world);
         if self
             .delete_confirm
             .as_ref()
@@ -415,7 +415,10 @@ impl App {
             .objects
             .index_of_uuid(&target.root)
             .map_or_else(Vec::new, |root| crate::build::family(&self.world, root));
-        shown.extend(self.world.objects.index_of(&target.clicked));
+        // (another object may have this local id by now: it stays)
+        let clicked = self.world.objects.index_of(&target.clicked);
+        let is_clicked = |&i: &usize| self.world.objects.get(i).is_some_and(|o| o.full_id == target.clicked_id);
+        shown.extend(clicked.filter(is_clicked));
         let mut ids = vec![target.clicked_id, target.root];
         ids.extend(shown.iter().filter_map(|&i| self.world.objects.get(i)).map(|o| o.full_id));
         self.close_object_windows(&ids);
