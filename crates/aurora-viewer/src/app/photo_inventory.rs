@@ -22,6 +22,8 @@ const WINDOW: &str = "inventory";
 #[derive(Default)]
 pub(super) struct PhotoInventory {
     pub over: bool,
+    /// The main window was live outside the viewer's last frame.
+    main_outside: bool,
 }
 
 /// What decides whether the photo mode shows it.
@@ -46,7 +48,7 @@ pub(super) struct Facts {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Shown {
     Hidden,
-    /// Its windows outside the viewer's.
+    /// Its windows outside the viewer's, and what they open from now on.
     OutsideOnly,
     /// All of them, over the picture.
     Over,
@@ -84,10 +86,20 @@ impl Facts {
 }
 
 impl PhotoInventory {
-    /// Every frame: the photo mode over (closed, a teleport, another look
-    /// chosen in Preferences…) or @showinv ends it.
-    pub fn follow(&mut self, full_frame: bool, blocked: bool) {
-        self.over &= full_frame && !blocked;
+    /// Every frame: the photo mode over (closed, another look chosen in
+    /// Preferences, a logout…) or @showinv ends it. Sent outside the viewer,
+    /// the main window is `Panels::inventory`'s, closed there once and for
+    /// all; brought back inside meanwhile, it shows over the picture.
+    pub fn follow(&mut self, full_frame: bool, facts: Facts) {
+        let outside = full_frame && facts.main_outside();
+        let brought_back = self.main_outside && facts.panel && !facts.outside;
+        self.over = full_frame && !facts.blocked && !outside && (self.over || brought_back);
+        self.main_outside = outside;
+    }
+
+    /// Escape closes it before it leaves the photo mode: true when it did.
+    pub fn escape(&mut self) -> bool {
+        std::mem::take(&mut self.over)
     }
 
     /// The inventory's own windows may ask for the main one ("Show in Main
@@ -112,13 +124,14 @@ pub(super) enum PreviewKind {
     Document,
 }
 
-/// The action opens a window which is not the inventory's: it waits behind
-/// the photo mode, and nothing would show for the click. `preview`: what a
-/// `Preview` opens, None when it opens nothing (a folder, @viewnote…).
+/// The action opens a window the photo mode does not draw with the
+/// inventory's: it waits behind, and nothing would show for the click.
+/// `preview`: what a `Preview` opens, None when it opens nothing (a folder,
+/// @viewnote…).
 pub(super) fn waits_behind(action: &InvAction, preview: Option<PreviewKind>) -> bool {
     match action {
         InvAction::Panel { action, .. } => waits_behind(action, preview),
-        InvAction::Preview(..) => preview.is_some_and(|kind| kind != PreviewKind::Document),
+        InvAction::Preview(..) => preview.is_some_and(|kind| !matches!(kind, PreviewKind::Document | PreviewKind::Library)),
         InvAction::Profile(_)
         | InvAction::AboutLandmark(..)
         | InvAction::ShowLandmarkOnMap(_)
@@ -130,9 +143,11 @@ pub(super) fn waits_behind(action: &InvAction, preview: Option<PreviewKind>) -> 
 }
 
 /// The viewfinder reads a key of the keyboard (Enter is its shutter): not one
-/// typed in a field, nor in a window outside the viewer's.
-pub(super) fn viewfinder_hears(from_outside: bool, typing: bool) -> bool {
-    !from_outside && !typing
+/// typed in a field, nor in an inventory window outside the viewer's
+/// (`from_inventory`). Another window outside, the poser's say, hands on what
+/// it does not read: pose there, then shoot.
+pub(super) fn viewfinder_hears(from_inventory: bool, typing: bool) -> bool {
+    !from_inventory && !typing
 }
 
 /// A photo carries the interface: `wanted` in the photo window, with the
@@ -241,6 +256,9 @@ impl App {
             Shown::Over => PhotoWindows::Raised,
         };
         self.photo_windows_room(ctx);
+        // (as the ordinary frame does before its windows)
+        self.poll_inventory_animation_stats();
+        self.poll_preview_animations();
         let inventory = self.settings.inventory.clone();
         let imports = self.settings.imports.clone();
         ui::widgets::set_photo_windows(ctx, how);
@@ -248,12 +266,14 @@ impl App {
             let mut open = true;
             self.inventory_windows(ctx, p, &mut open, landmark);
             self.panels.inventory = open;
+            self.library_previews_over_photo(ctx, p);
         } else {
             // (lowered while its windows are drawn: `take_main`)
             let kept = std::mem::take(&mut self.panels.inventory);
             let over = how == PhotoWindows::Raised;
             let mut open = over || kept;
             self.inventory_windows(ctx, p, &mut open, landmark);
+            self.library_previews_over_photo(ctx, p);
             // (one put away can still be closed: "Close All Windows")
             let kept = if over { kept } else { open };
             if over {
@@ -263,6 +283,15 @@ impl App {
         }
         ui::widgets::set_photo_windows(ctx, PhotoWindows::Ordinary);
         self.inventory_settings_follow(ctx, &inventory, &imports);
+    }
+
+    /// The previews of the textures and materials the inventory opens, and
+    /// their exports, are the texture library's: drawn without its own window,
+    /// which stays as it is for the ordinary frame.
+    fn library_previews_over_photo(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        let library = std::mem::take(&mut self.panels.texture_library);
+        self.show_texture_library(ctx, p);
+        self.panels.texture_library = library;
     }
 }
 
@@ -358,13 +387,77 @@ mod tests {
     #[test]
     fn leaving_photo_mode_or_showinv_ends_it() {
         for (full_frame, blocked, stays) in [(true, false, true), (false, false, false), (true, true, false)] {
-            let mut state = PhotoInventory { over: true };
-            state.follow(full_frame, blocked);
+            let mut state = asked();
+            state.follow(
+                full_frame,
+                Facts {
+                    over: true,
+                    blocked,
+                    ..NONE
+                },
+            );
             assert_eq!(state.over, stays, "{full_frame} {blocked}");
         }
         let mut closed = PhotoInventory::default();
-        closed.follow(true, false);
+        closed.follow(true, NONE);
+        closed.follow(true, Facts { panel: true, ..NONE });
         assert!(!closed.over, "never opened by itself");
+    }
+
+    /// Asked for over the picture.
+    fn asked() -> PhotoInventory {
+        PhotoInventory {
+            over: true,
+            ..Default::default()
+        }
+    }
+
+    /// Open before the photo mode, opened over the picture, then sent to
+    /// another screen: one window, closed once.
+    #[test]
+    fn sent_outside_and_closed_it_does_not_come_back_over_the_picture() {
+        let mut state = asked();
+        let facts = |state: &PhotoInventory, panel: bool, outside: bool| Facts {
+            over: state.over,
+            panel,
+            outside,
+            ..NONE
+        };
+        state.follow(true, facts(&state, true, true));
+        assert_eq!(facts(&state, true, true).shown(), Shown::OutsideOnly, "live over there");
+        // its cross, the button or the shortcut lower `Panels::inventory`
+        state.follow(true, facts(&state, false, true));
+        assert_eq!(facts(&state, false, true).shown(), Shown::Hidden, "closed");
+        assert_eq!(facts(&state, false, true).button(), InventoryButton::Closed);
+    }
+
+    #[test]
+    fn brought_back_inside_it_shows_over_the_picture() {
+        let mut state = PhotoInventory::default();
+        let outside = Facts {
+            panel: true,
+            outside: true,
+            ..NONE
+        };
+        let inside = Facts { panel: true, ..NONE };
+        state.follow(true, outside);
+        assert!(!state.over);
+        state.follow(true, inside);
+        assert!(state.over, "the user brought it here");
+        // not once the photo mode is over, nor the next time it opens
+        let mut state = PhotoInventory::default();
+        state.follow(true, outside);
+        state.follow(false, inside);
+        state.follow(true, inside);
+        assert!(!state.over);
+    }
+
+    #[test]
+    fn escape_closes_the_inventory_before_the_photo_mode() {
+        let mut state = asked();
+        assert!(state.escape(), "the inventory took it");
+        assert!(!state.over);
+        assert!(!state.escape(), "the next one is the photo mode's");
     }
 
     #[test]
@@ -390,7 +483,6 @@ mod tests {
         let id = Uuid::from_u128(1);
         let preview = || InvAction::Preview(id, None);
         for kind in [
-            PreviewKind::Library,
             PreviewKind::Gesture,
             PreviewKind::WornShape,
             PreviewKind::WornPhysics,
@@ -398,7 +490,9 @@ mod tests {
         ] {
             assert!(waits_behind(&preview(), Some(kind)), "{kind:?}");
         }
-        assert!(!waits_behind(&preview(), Some(PreviewKind::Document)), "shown over the picture");
+        for kind in [PreviewKind::Document, PreviewKind::Library] {
+            assert!(!waits_behind(&preview(), Some(kind)), "{kind:?}: shown over the picture");
+        }
         assert!(!waits_behind(&preview(), None), "nothing opens");
 
         let elsewhere = [
@@ -434,7 +528,7 @@ mod tests {
     #[test]
     fn keys_of_the_inventory_never_reach_the_shutter() {
         assert!(viewfinder_hears(false, false));
-        assert!(!viewfinder_hears(true, false), "typed in a window outside");
+        assert!(!viewfinder_hears(true, false), "typed in its window outside");
         assert!(!viewfinder_hears(false, true), "typed in a field");
     }
 

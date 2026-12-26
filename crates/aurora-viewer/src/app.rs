@@ -29956,8 +29956,13 @@ impl ApplicationHandler for App {
                     }
                     // the photo viewfinder's keys (the shutter, its menu…),
                     // judged by the window the key came from
+                    let from_inventory = from_outside
+                        && self
+                            .outside
+                            .viewport_of(id)
+                            .is_some_and(|from| ui::widgets::photo_window_outside(&self.egui_ctx, from));
                     if behind.is_none()
-                        && photo_inventory::viewfinder_hears(from_outside, self.egui_ctx.egui_wants_keyboard_input())
+                        && photo_inventory::viewfinder_hears(from_inventory, self.egui_ctx.egui_wants_keyboard_input())
                         && self.viewfinder_key(code, &ke.logical_key, pressed, ke.repeat)
                     {
                         self.down.remove(&Input::key(code));

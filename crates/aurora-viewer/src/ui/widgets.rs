@@ -1286,9 +1286,7 @@ impl<'a> Floater<'a> {
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
         // (stepped aside for this frame, unless minimised: `hide_this_frame`)
         let stepped_aside = hidden_this_frame(ctx, window_id) && !(!self.headless && floater_minimized(ctx, self.id));
-        // (or the photo mode draws only the windows outside: `PhotoWindows`)
-        let photo_hides = photo_windows(ctx) == PhotoWindows::OutsideOnly;
-        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside || photo_hides;
+        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside;
         if self.order == egui::Order::Middle {
             self.order = window_order(ctx);
         }
@@ -1298,6 +1296,15 @@ impl<'a> Floater<'a> {
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
         let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        // (the photo mode, which draws some of the windows: `PhotoWindows`)
+        let photo = photo_windows(ctx);
+        let hidden = hidden || (photo == PhotoWindows::OutsideOnly && put_away(ctx, window_id, *open && !outside));
+        if outside && *open && photo != PhotoWindows::Ordinary {
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id())
+                    .insert(crate::outside::viewport(window_id))
+            });
+        }
         // A window of a group closed before it took its own reset opens as
         // a new one, after the others and at the rect its group remembers:
         // the reset was the closed window's
@@ -3150,9 +3157,50 @@ pub(crate) enum PhotoWindows {
     Ordinary,
     /// Above the viewfinder's controls.
     Raised,
-    /// Only the windows outside the viewer's, which cover nothing of the
-    /// picture: the others stay open, not drawn.
+    /// The windows outside the viewer's, which cover nothing of the picture,
+    /// and what they open meanwhile, raised. Those inside that were open when
+    /// this began stay open, not drawn (`put_away`).
     OutsideOnly,
+}
+
+/// The windows inside the viewer's `PhotoWindows::OutsideOnly` keeps out of
+/// sight: those open on the frame it began (`capture`).
+#[derive(Clone)]
+struct PutAway {
+    capture: u64,
+    ids: std::collections::HashSet<egui::Id>,
+}
+
+fn put_away_id() -> egui::Id {
+    egui::Id::unique("aurora_photo_put_away")
+}
+
+/// The window `id`, `open` inside the viewer's or not, is kept out of sight
+/// this frame. One opened since shows, and so does one asked to the front.
+fn put_away(ctx: &egui::Context, id: egui::Id, open: bool) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let mut state = d.get_temp::<PutAway>(put_away_id()).unwrap_or(PutAway {
+            capture: frame,
+            ids: Default::default(),
+        });
+        let asked = d.get_temp::<u64>(id.with(FRONT)).is_some_and(|at| at + 1 >= frame);
+        let hidden = if !open || (asked && state.capture != frame) {
+            state.ids.remove(&id);
+            false
+        } else if state.capture == frame {
+            state.ids.insert(id);
+            true
+        } else {
+            state.ids.contains(&id)
+        };
+        d.insert_temp(put_away_id(), state);
+        hidden
+    })
+}
+
+fn photo_outside_id() -> egui::Id {
+    egui::Id::unique("aurora_photo_outside")
 }
 
 fn photo_windows_id() -> egui::Id {
@@ -3160,19 +3208,39 @@ fn photo_windows_id() -> egui::Id {
 }
 
 pub(crate) fn set_photo_windows(ctx: &egui::Context, how: PhotoWindows) {
-    ctx.data_mut(|d| d.insert_temp(photo_windows_id(), how));
+    ctx.data_mut(|d| {
+        d.insert_temp(photo_windows_id(), how);
+        if how == PhotoWindows::Raised {
+            // (all shown: those left open are put away anew afterwards)
+            d.remove::<PutAway>(put_away_id());
+        }
+    });
 }
 
 fn photo_windows(ctx: &egui::Context) -> PhotoWindows {
     ctx.data(|d| d.get_temp(photo_windows_id())).unwrap_or_default()
 }
 
+/// The photo mode is over: the next one starts anew (`PhotoWindows`).
+pub(crate) fn end_photo_windows(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<PutAway>(put_away_id());
+        d.remove::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id());
+    });
+}
+
+/// `viewport` is the window, outside the viewer's, of one drawn for the photo
+/// mode with `set_photo_windows`: the inventory's.
+pub(crate) fn photo_window_outside(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    ctx.data(|d| d.get_temp::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id()))
+        .is_some_and(|known| known.contains(&viewport))
+}
+
 /// The layer of a window that chose none of its own (`Floater::order`).
 pub(crate) fn window_order(ctx: &egui::Context) -> egui::Order {
-    if photo_windows(ctx) == PhotoWindows::Raised {
-        egui::Order::Foreground
-    } else {
-        egui::Order::Middle
+    match photo_windows(ctx) {
+        PhotoWindows::Ordinary => egui::Order::Middle,
+        PhotoWindows::Raised | PhotoWindows::OutsideOnly => egui::Order::Foreground,
     }
 }
 

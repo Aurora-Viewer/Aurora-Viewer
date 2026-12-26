@@ -2585,8 +2585,11 @@ impl App {
 
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
-        let blocked = self.world.rlva.has("showinv");
-        self.snapshots.inventory_over.follow(self.photo_full_frame(), blocked);
+        let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
+        self.snapshots.inventory_over.follow(full_frame, facts);
+        if !full_frame {
+            crate::ui::widgets::end_photo_windows(&self.egui_ctx);
+        }
         // every opening (toolbar, menu, shortcut, Phototools…) draws a fresh
         // preview, as LLFloaterSnapshot::onOpen's updateSnapshot(true); the
         // preview's own guards (frozen, viewfinder, 360°) still hold it
@@ -3647,8 +3650,8 @@ LUT_3D_SIZE {n}
 
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
-    /// closes, the free camera comes back, the first person view ends, then
-    /// the photo mode closes.
+    /// closes, then the inventory over the picture, the free camera comes
+    /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
         if self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
@@ -3671,6 +3674,8 @@ LUT_3D_SIZE {n}
             } else if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
+            } else if self.snapshots.inventory_over.escape() {
+                // the inventory over the picture closes, the shot stays
             } else if self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
                 self.photo_free_camera();
@@ -3685,6 +3690,9 @@ LUT_3D_SIZE {n}
             if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
+                return true;
+            }
+            if self.snapshots.inventory_over.escape() {
                 return true;
             }
             self.snapshots.ui.full_frame = false;

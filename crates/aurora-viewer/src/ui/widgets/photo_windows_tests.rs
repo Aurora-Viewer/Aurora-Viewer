@@ -112,6 +112,60 @@ fn a_window_inside_stays_open_but_undrawn_with_outside_only() {
     assert_eq!(w.place(), place, "back where it was");
 }
 
+/// The inventory on a second screen opens an item's properties: they show over
+/// the picture, unlike what was open when the photo mode began.
+#[test]
+fn a_window_opened_since_shows_with_outside_only() {
+    let mut w = Shown::new(None);
+    w.open = false;
+    w.frames(PhotoWindows::OutsideOnly);
+    w.open = true;
+    w.frames(PhotoWindows::OutsideOnly);
+    assert!(w.drawn(Order::Foreground), "above the viewfinder's controls");
+    assert!(w.bodies > 0);
+
+    // put away with the rest when the inventory over the picture closes
+    w.frames(PhotoWindows::Raised);
+    w.frames(PhotoWindows::OutsideOnly);
+    assert!(!w.drawn(Order::Foreground) && w.open);
+    // asked to the front, it is wanted now
+    bring_floater_front(&w.ctx, WINDOW);
+    w.frames(PhotoWindows::OutsideOnly);
+    assert!(w.drawn(Order::Foreground));
+}
+
+#[test]
+fn the_next_photo_mode_starts_with_a_clear_view() {
+    let mut w = Shown::new(None);
+    w.open = false;
+    w.frames(PhotoWindows::OutsideOnly);
+    w.open = true;
+    w.frames(PhotoWindows::OutsideOnly);
+    end_photo_windows(&w.ctx);
+    w.frames(PhotoWindows::Ordinary);
+    w.frames(PhotoWindows::OutsideOnly);
+    assert!(!w.drawn(Order::Middle) && !w.drawn(Order::Foreground), "open before it: put away");
+}
+
+/// The viewfinder leaves the inventory's keys alone, not those pressed in the
+/// poser's window on the same screen.
+#[test]
+fn the_photo_modes_windows_outside_are_known_by_their_viewport() {
+    let mut w = Shown::new(None);
+    let window = Id::unique(WINDOW);
+    let viewport = crate::outside::viewport(window);
+    crate::outside::want(&w.ctx, window, true);
+    w.frames(PhotoWindows::Ordinary);
+    assert!(
+        !photo_window_outside(&w.ctx, viewport),
+        "drawn by the ordinary frame, or as the poser is"
+    );
+    w.frames(PhotoWindows::OutsideOnly);
+    assert!(photo_window_outside(&w.ctx, viewport));
+    end_photo_windows(&w.ctx);
+    assert!(!photo_window_outside(&w.ctx, viewport));
+}
+
 /// The photo mode's dock takes a strip on the right (`windows_room`): a window
 /// against that edge moves clear of it, and is back where it was afterwards.
 #[test]
