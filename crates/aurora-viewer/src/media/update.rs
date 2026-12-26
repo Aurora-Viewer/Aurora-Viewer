@@ -346,6 +346,11 @@ impl MediaManager {
         // instead of asking again at once and keeping the simulator's rate
         // limit full for every other screen
         let version = entry::media_version(&o.media_url);
+        // an object of the object cache: its page waits for the region to
+        // send it (objcache/visit.rs)
+        if world.objects.is_saved(idx) {
+            return;
+        }
         let need = match (e.fetched_version, version) {
             (None, _) => true,
             (Some(have), Some(v)) => v > have,
@@ -433,7 +438,7 @@ impl MediaManager {
             let Some(data) = om.data.as_ref() else {
                 continue;
             };
-            if !allowed || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
+            if !allowed || world.objects.is_saved(om.idx) || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
                 continue;
             }
             let from_self = om.changed_by == world.agent_id && !om.changed_by.is_nil();
@@ -1753,6 +1758,30 @@ mod tests {
         Arc::make_mut(w.parcel.as_mut().expect("demo parcel")).media.media_id = other;
         track(&mut m, &mut w);
         assert_eq!(listed(&m), users(&w, other));
+    }
+
+    /// The page of an object of the object cache waits for the region to send
+    /// the object.
+    #[test]
+    fn the_page_of_a_saved_object_waits_for_the_region() {
+        let (mut w, screen) = world();
+        let (aurora_net::NetEvent::ObjectUpdates { handle, objects }, ..) = crate::demo::media_screen() else {
+            panic!("object update");
+        };
+        w.objects.remove_idx(w.objects.index_of_uuid(&screen).expect("screen"));
+        w.apply(aurora_net::NetEvent::SavedObjects {
+            handle,
+            objects: objects.clone(),
+        });
+        let saved = |w: &World| w.objects.index_of_uuid(&screen).and_then(|i| w.objects.get(i)).map(|o| o.saved);
+        assert_eq!(saved(&w), Some(true));
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        assert!(!m.client.is_queued(&screen));
+        w.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
+        assert_eq!(saved(&w), Some(false));
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
     }
 
     #[test]

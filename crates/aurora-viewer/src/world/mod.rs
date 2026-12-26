@@ -4196,6 +4196,18 @@ impl World {
                 self.friend_join_arrived(handle);
                 Some(NetEvent::AgentMovementComplete { handle, position, look_at })
             }
+            NetEvent::SavedObjects { handle, objects } => {
+                let (objects, others): (Vec<_>, Vec<_>) = objects.into_iter().partition(|u| self.objects.has_room_for_saved(handle, u));
+                if !others.is_empty() {
+                    self.derender.ask_again(handle, others.iter().map(|u| u.local_id).collect());
+                }
+                let local_ids: Vec<u32> = objects.iter().map(|o| o.local_id).collect();
+                let applied = self.apply(NetEvent::ObjectUpdates { handle, objects });
+                for local_id in local_ids {
+                    self.objects.mark_saved(&ObjKey { region: handle, local_id });
+                }
+                applied
+            }
             NetEvent::ObjectUpdates { handle, objects } => {
                 let me = self.agent_id;
                 // "About Land" open on a parcel of this region: a
@@ -8568,6 +8580,44 @@ mod motion_tests {
             objects: vec![seat, child, ao, avatar.clone()],
         });
         (world, avatar, handle, root, linked)
+    }
+
+    /// A saved object that would join an avatar, or take the place of an object
+    /// the region has sent, is asked for instead.
+    #[test]
+    fn a_saved_object_gives_way_to_what_the_region_sent() {
+        let (mut world, me, handle) = fixture();
+        let prim = |local_id: u32, parent_id: u32, state: u8| {
+            let mut u = me.clone();
+            (u.full_id, u.local_id, u.parent_id, u.state) = (Uuid::from_u128(local_id.into()), local_id, parent_id, state);
+            u.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+            u
+        };
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), prim(7001, me.local_id, 0x32), prim(7002, 0, 0)],
+        });
+        let mut twin = prim(7003, 0, 0);
+        twin.full_id = Uuid::from_u128(7002);
+        let saved = vec![
+            prim(7010, me.local_id, 0),
+            prim(7011, 7001, 0),
+            twin,
+            prim(7012, 7002, 0),
+            prim(7013, 0, 0),
+        ];
+        world.apply(NetEvent::SavedObjects { handle, objects: saved });
+        assert_eq!(world.derender.take_requests(), [(handle, vec![7010, 7011, 7003])]);
+        let at = |world: &World, local_id: u32| world.objects.index_of(&ObjKey { region: handle, local_id });
+        assert!([7010, 7011, 7003].iter().all(|&id| at(&world, id).is_none()));
+        assert!(!world.objects.is_saved(at(&world, 7002).unwrap()));
+        assert!(world.objects.is_saved(at(&world, 7012).unwrap()) && world.objects.is_saved(at(&world, 7013).unwrap()));
+        // sent by the region: shown
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![prim(7012, 7002, 0), prim(7010, me.local_id, 0x32)],
+        });
+        assert!(!world.objects.is_saved(at(&world, 7012).unwrap()) && at(&world, 7010).is_some());
     }
 
     fn camera_source(world: &mut World, handle: RegionHandle, object: Uuid, locked: bool) {

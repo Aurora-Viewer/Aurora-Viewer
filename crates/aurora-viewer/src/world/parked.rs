@@ -133,6 +133,7 @@ impl World {
         }
         let handle = match &ev {
             NetEvent::ObjectUpdates { handle, .. }
+            | NetEvent::SavedObjects { handle, .. }
             | NetEvent::TerseUpdates { handle, .. }
             | NetEvent::ObjectsKilled { handle, .. }
             | NetEvent::GltfOverrides { handle, .. }
@@ -322,6 +323,36 @@ mod tests {
         world.leak_at_exit();
         drop(world);
         assert_eq!(Arc::strong_count(&parked), held, "the parked region's objects");
+    }
+
+    /// A saved object that comes while its region is parked is still known as
+    /// saved once the region is back, until the region sends it.
+    #[test]
+    fn an_object_saved_for_a_parked_region_comes_back_as_saved() {
+        let (mut world, handle) = crate::world::derender::tests_support::demo_world();
+        let prims = |e: NetEvent| match e {
+            NetEvent::ObjectUpdates { objects, .. } => objects,
+            _ => Vec::new(),
+        };
+        let mut saved = crate::demo::events()
+            .into_iter()
+            .flat_map(prims)
+            .find(|o| o.parent_id == 0 && o.stands_in_region(world.agent_id))
+            .expect("a prim of the demo");
+        (saved.local_id, saved.full_id) = (987_020, Uuid::from_u128(987_020));
+        world.park_region(handle, 1e6);
+        let objects = vec![saved.clone()];
+        world.apply(NetEvent::SavedObjects { handle, objects });
+        assert!(world.objects.index_of_uuid(&saved.full_id).is_none(), "parked");
+        world.unpark_region(handle);
+        let is_saved = |world: &World| {
+            let idx = world.objects.index_of_uuid(&saved.full_id).expect("back");
+            world.objects.is_saved(idx)
+        };
+        assert!(is_saved(&world));
+        let objects = vec![saved.clone()];
+        world.apply(NetEvent::ObjectUpdates { handle, objects });
+        assert!(!is_saved(&world));
     }
 
     const SIZE: (u32, u32) = (256, 256);

@@ -820,6 +820,11 @@ impl Derender {
         restore
     }
 
+    /// The region is asked for these objects with the next requests.
+    pub fn ask_again(&mut self, handle: RegionHandle, local_ids: Vec<u32>) {
+        self.requests.push((handle, local_ids));
+    }
+
     /// RequestMultipleObjects for what came back, taken by the app.
     pub fn take_requests(&mut self) -> Vec<(RegionHandle, Vec<u32>)> {
         std::mem::take(&mut self.requests)
