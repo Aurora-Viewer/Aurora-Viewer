@@ -250,6 +250,10 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
+    if key == "draw_distance" {
+        // the steps end on it, also where it is the step's own
+        next.draw_stepping = None;
+    }
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();

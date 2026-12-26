@@ -221,6 +221,8 @@ impl App {
                 let d = amount.apply(self.settings.draw_distance);
                 // the slider's range (the Legacy Viewer does not clamp here)
                 self.settings.draw_distance = d.clamp(crate::settings::DRAW_DISTANCE_MIN, crate::settings::DRAW_DISTANCE_MAX);
+                // the steps end on it, also where it is the step's own
+                self.settings.draw_stepping = None;
                 self.report_command(aurora_i18n::tr!(
                     "app-chat-commands-draw-distance-set-to-m",
                     value0 = format!("{:.0}", self.settings.draw_distance)

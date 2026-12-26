@@ -400,7 +400,13 @@ impl Settings {
     /// out again only once something it depends on changed.
     pub(crate) fn own_profile(&self) -> Saved {
         let Some(hold) = &self.test_hold else {
-            return Saved::capture(self);
+            // (a copy of the settings, asked every frame: during the steps
+            // only, `capture` knows the other holds)
+            return if self.draw_stepping.is_some() {
+                Saved::capture_own(self)
+            } else {
+                Saved::capture(self)
+            };
         };
         let from = ProfileFrom::read(self);
         if let Some((last, saved)) = &*hold.last_profile()

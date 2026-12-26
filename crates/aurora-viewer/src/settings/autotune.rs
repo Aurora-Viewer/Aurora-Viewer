@@ -306,21 +306,17 @@ impl Hold {
 
     /// A graphics level or a saved profile the user chose was just written:
     /// its values are the user's, even one equal to a tuned value. Not
-    /// under the photo quality, which holds the user's values itself, nor the
-    /// draw distance under the steps (they end on the value set during them).
+    /// under the photo quality, which holds the user's values itself. The
+    /// draw distance steps end on the distance chosen: one equal to the
+    /// step's would not be told from it (`draw_stepping::tick`).
     pub fn chosen(s: &mut Settings) {
+        s.draw_stepping = None;
         if s.photo_held.is_some() {
             return;
         }
-        let stepping = s.draw_stepping.is_some();
         let now = Tuned::read(s);
         if let Some(h) = &mut s.autotune_hold {
-            if !stepping {
-                h.user.draw_distance = now.draw_distance;
-                h.applied.draw_distance = now.draw_distance;
-            }
-            h.user.max_avatars = now.max_avatars;
-            h.applied.max_avatars = now.max_avatars;
+            *h = Self { user: now, applied: now };
         }
     }
 

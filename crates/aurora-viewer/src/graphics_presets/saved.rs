@@ -378,4 +378,79 @@ mod tests {
         assert_ne!(Saved::read(&s), user);
         assert_eq!(Saved::capture_own(&s), user);
     }
+
+    /// 256 m chosen by the user, the draw distance steps under way at `step`,
+    /// with or without an Autotune that brought it down to 100 m.
+    fn stepping_at(step: f32, tuned: bool) -> Settings {
+        use crate::settings::autotune::{Hold, Tuned};
+        use std::time::{Duration, Instant};
+        let mut s = Settings {
+            draw_distance: 256.0,
+            ..Settings::default()
+        };
+        if tuned {
+            let mut hold = Hold::new(&s);
+            let to = Tuned {
+                draw_distance: 100.0,
+                max_avatars: s.max_avatars,
+            };
+            hold.write(&mut s, to);
+            s.autotune_hold = Some(hold);
+        }
+        let (mut steps, _) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+        steps.step = step;
+        (s.draw_stepping, s.draw_distance) = (Some(steps), step);
+        s
+    }
+
+    /// "Save as…" then "Save" while the draw distance climbs: both have the
+    /// user's distance, and the profile shows no change of theirs.
+    #[test]
+    fn graphics_saved_save_during_the_steps_keeps_the_users_draw_distance() {
+        for tuned in [false, true] {
+            let mut s = stepping_at(64.0, tuned);
+            s.graphics_saved.insert("Mine".into(), Saved::capture_own(&s));
+            s.graphics_saved_active = Some("Mine".into());
+            assert!(!modified(&s), "just saved, tuned {tuned}");
+            s.max_complexity += 1_000;
+            assert!(modified(&s), "changed by hand, tuned {tuned}");
+            assert!(save_selected(&mut s) && !modified(&s), "Save clears it, tuned {tuned}");
+            assert_eq!(s.graphics_saved["Mine"].quality.draw_distance, 256.0, "tuned {tuned}");
+            assert!(
+                s.draw_stepping.is_some() && s.draw_distance == 64.0,
+                "still climbing, tuned {tuned}"
+            );
+        }
+    }
+
+    /// A distance chosen while the draw distance climbs is the user's, also
+    /// where it is the very distance of the step: the steps end on it. One
+    /// set on the slider can only differ from the step, which shows there.
+    #[test]
+    fn a_draw_distance_chosen_at_the_step_ends_the_steps() {
+        let near = Saved::read(&Settings {
+            draw_distance: 64.0,
+            ..Settings::default()
+        });
+        let choices: [(&str, fn(&mut Settings)); 3] = [
+            ("a level", |s| Preset::Potato.apply(s)),
+            ("a saved profile", |s| assert!(select(s, "Near"))),
+            ("Debug Settings", |s| {
+                crate::settings::registry::set(s, "draw_distance", serde_json::json!(64.0)).expect("set");
+            }),
+        ];
+        for tuned in [false, true] {
+            for (what, choose) in choices {
+                let mut s = stepping_at(64.0, tuned);
+                s.graphics_saved.insert("Near".into(), near.clone());
+                choose(&mut s);
+                assert_eq!(s.draw_stepping, None, "{what}, tuned {tuned}");
+                assert_eq!(s.draw_distance, 64.0, "{what}, tuned {tuned}");
+                assert_eq!(s.to_saved().draw_distance, 64.0, "{what} in the file, tuned {tuned}");
+            }
+            let mut s = stepping_at(64.0, tuned);
+            s.draw_distance = 80.0;
+            assert_eq!(s.to_saved().draw_distance, 80.0, "the slider, tuned {tuned}");
+        }
+    }
 }
