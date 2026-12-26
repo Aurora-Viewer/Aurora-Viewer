@@ -65,14 +65,19 @@ pub(super) fn remember(what: Remember) {
 
 fn keep(root: &Path, what: Remember, now: u64) {
     let path = root.join(FILE);
+    // renamed over the one before it: whole or not at all
+    let write = |text: String| {
+        let pending = root.join("gpu-lost-at.pending");
+        std::fs::write(&pending, text).and_then(|()| std::fs::rename(&pending, &path))
+    };
     let _ = match what {
-        Remember::Loss => std::fs::write(path, now.to_string()),
+        Remember::Loss => write(now.to_string()),
         // its time stays: the seven days are the first loss's
         Remember::Missed => match held(root) {
-            Some((at, _)) => std::fs::write(path, format!("{at} {MISSED}")),
+            Some((at, _)) => write(format!("{at} {MISSED}")),
             None => return,
         },
-        Remember::Nothing => std::fs::remove_file(path),
+        Remember::Nothing => std::fs::remove_file(&path),
     };
 }
 
@@ -142,6 +147,21 @@ mod tests {
         assert_eq!(held(root), Some((at + 86_400, false)));
         keep(root, Remember::Nothing, at + 86_400);
         assert_eq!(held(root), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_loss_that_could_not_be_written_leaves_the_one_before_it() {
+        let dir = root();
+        let root = dir.as_path();
+        let at = 1_800_000_000;
+        keep(root, Remember::Loss, at);
+        // in the way of the new one, as a full disk is
+        std::fs::create_dir(root.join("gpu-lost-at.pending")).unwrap();
+        for what in [Remember::Loss, Remember::Missed] {
+            keep(root, what, at + 86_400);
+            assert_eq!(held(root), Some((at, false)));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -228,6 +228,11 @@ impl LaterLoss {
         self.markers.read()
     }
 
+    /// Both are of one loss, whatever was read of its markers so far.
+    pub fn same_loss(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+
     /// Whether `self` takes the place of `held`, the later loss on record:
     /// the first one whose markers said where the GPU stopped stays (a
     /// loss soon after it runs with the safe graphics), until then the newest.

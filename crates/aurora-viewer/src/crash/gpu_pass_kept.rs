@@ -80,7 +80,8 @@ fn keeps(root: &Path) -> bool {
 
 /// Keeps the pass of the session `dir`, unless a newer one is kept already
 /// (two viewers open at once). False where it could not be read or written
-/// and a report could still name it.
+/// and a report could still name it: not older than its seven days, nor
+/// than the one kept.
 fn keep(dir: &Path, now: u64) -> bool {
     let Some(root) = dir.parent() else { return true };
     let mut unread = false;
@@ -98,15 +99,17 @@ fn keep(dir: &Path, now: u64) -> bool {
         Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
     };
     let over = |at: u64| now.saturating_sub(at) > super::gpu_lost_lately::KEPT_S;
+    let newer_kept = |at: u64| held(root).is_some_and(|held| (at..=now).contains(&held.at));
     if unread {
-        return written(GPU_FAULT).max(written(GPU_FAULT_LATER)).is_none_or(over);
+        let newest = written(GPU_FAULT).max(written(GPU_FAULT_LATER));
+        return newest.is_none_or(|at| over(at) || newer_kept(at.min(now)));
     }
     let Some(passes) = Passes::of(first.as_deref(), later.as_deref()) else {
         return true;
     };
     let name = if passes.later.is_some() { GPU_FAULT_LATER } else { GPU_FAULT };
     let at = written(name).unwrap_or(now).min(now);
-    if held(root).is_some_and(|held| (at..=now).contains(&held.at)) {
+    if newer_kept(at) {
         return true;
     }
     let earlier = written(GPU_FAULT)
@@ -246,6 +249,31 @@ mod tests {
         }
     }
 
+    /// Its pass is read after it, by the thread that waits for the driver.
+    #[test]
+    fn a_later_loss_keeps_its_date_when_its_pass_is_read() {
+        let now = super::super::unix_now();
+        let (root, dir) = session();
+        let save = |text| super::super::write_loss(&dir, "pending", GPU_FAULT_LATER, text);
+        // the same loss, and one of its own
+        for (text, age) in [
+            ("l1 2 8 6\n", "9 h before this report, loss 2: "),
+            ("l1 3 8 6\n", "less than an hour before this report, loss 3: "),
+        ] {
+            save("l1 2 4 0\n");
+            let file = std::fs::File::options().write(true).open(dir.join(GPU_FAULT_LATER)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - 9 * 3600))
+                .unwrap();
+            drop(file);
+            save(text);
+            let now = super::super::unix_now();
+            keep(&dir, now);
+            let text = row(&dir, now).unwrap();
+            assert!(text.starts_with(age), "{text}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The driver gives its report on the first loss hours after it, if at all.
     #[test]
     fn a_driver_s_late_report_leaves_the_loss_its_date() {
@@ -319,6 +347,20 @@ mod tests {
             assert!(text.contains("the ray-traced passes"), "{name}: {text}");
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn a_session_whose_pass_could_not_be_read_goes_once_a_newer_one_is_kept() {
+        let (root, dir) = session();
+        std::fs::write(dir.join("normal"), []).unwrap();
+        std::fs::create_dir(dir.join(GPU_FAULT_LATER)).unwrap();
+        let lost = super::super::unix_now();
+        for (kept, waits) in [(lost - 100, true), (lost, false)] {
+            std::fs::write(root.join(FILE), format!("k1 {kept}\nl1 3 8 1\n")).unwrap();
+            remove_session(&dir, &root);
+            assert_eq!(dir.exists(), waits, "{}", lost - kept);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

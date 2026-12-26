@@ -595,16 +595,21 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
 /// failed write leaves the one before it whole. Not when `name` says the
 /// same already: every later loss saves them all again, and the time of the
 /// file is that of its own loss (gpu_pass_kept.rs), which the driver's
-/// report, added to the first one whenever the driver gives it, leaves too.
+/// report, added to the first one whenever the driver gives it, leaves too,
+/// and so does the pass of a later one, read after it.
 fn write_loss(dir: &Path, pending: &str, name: &str, text: &str) {
+    use aurora_render::gpu_diagnostics::{LaterLoss, Report};
     let (pending, path) = (dir.join(pending), dir.join(name));
     let written = read_limited(&path, 256).ok();
     if written.as_deref() == Some(text) {
         return;
     }
+    let same_loss = |written: &String| match LaterLoss::decode_public(written) {
+        Some(later) => LaterLoss::decode_public(text).is_some_and(|new| new.same_loss(&later)),
+        None => Report::decode_public(written).is_some_and(|first| first.after_loss()),
+    };
     let lost_at = written
-        .and_then(|written| aurora_render::gpu_diagnostics::Report::decode_public(&written))
-        .filter(aurora_render::gpu_diagnostics::Report::after_loss)
+        .filter(same_loss)
         .and_then(|_| std::fs::metadata(&path).ok()?.modified().ok());
     if std::fs::write(&pending, text).is_ok() {
         if let Some(at) = lost_at
