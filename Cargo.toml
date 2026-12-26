@@ -70,6 +70,9 @@ opt-level = 1
 [profile.ci.package.aurora-mesh]
 opt-level = 1
 
+[profile.ci.package.aurora-bc7]
+opt-level = 1
+
 # "Debug viewer" of aurora-tools.cmd (target\debugging): a console window,
 # debug assertions and overflow checks, full debug info for Aurora's own
 # crates (line tables only for the dependencies, to keep it to a few GB).
