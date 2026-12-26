@@ -13029,6 +13029,18 @@ impl App {
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.net_profile.events_left(self.net.events.len());
+        // an unfinished host bake follows its avatar to another simulator even
+        // when nothing rebuilds its faces (a rebake held back, an appearance
+        // not sent again); before the answers, so that the old region's late
+        // "missing" does not count
+        let world = &self.world;
+        self.scene.textures.retarget_host_bakes(|avatar| world.avatar_host_region(*avatar));
+        for (id, region, generation, bytes) in self.world.take_host_images() {
+            self.scene.textures.note_host_image(id, region, generation, bytes);
+        }
+        for (id, region, generation) in self.world.take_reopened_host_images() {
+            self.scene.textures.reopen_host_image(id, region, generation);
+        }
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
             aurora_net::transition::step(|| format!("position of our avatar corrected by {:.2} m", corrections.largest));
@@ -14776,6 +14788,9 @@ impl App {
             let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
             self.scene
                 .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget, frame_time);
+            if let Some(wants) = self.scene.textures.take_host_wants() {
+                self.send(NetCommand::SyncHostImages(wants));
+            }
             texture_frame = Some(frame_time);
         } else {
             let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);

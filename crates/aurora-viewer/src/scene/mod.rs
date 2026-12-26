@@ -7803,6 +7803,7 @@ impl Scene {
         let t = Instant::now();
         let va = world.viewer_asset_url();
         let va = va.as_deref();
+        self.textures.set_agent(&world.agent_id);
         // Sample before submitting this frame's requests. A continuous
         // supply of short texture jobs otherwise hides spare time on small pools.
         let spare_before =

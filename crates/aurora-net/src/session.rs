@@ -624,6 +624,8 @@ struct Session<'a> {
     attach_queue: attach_queue::AttachQueue,
     inventory_merchant_pending: bool,
     next_inventory_callback: u32,
+    /// Bakes fetched from the simulator with `RequestImage` (`image_udp`).
+    images: crate::image_udp::Fetch,
 }
 
 /// The packet counters the bandwidth asked is adjusted from.
@@ -933,6 +935,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
         offer_hosts: Default::default(),
         inventory_merchant_pending: false,
         next_inventory_callback: 0,
+        images: Default::default(),
     };
 
     log::info!(
@@ -2155,6 +2158,7 @@ impl Session<'_> {
 
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
+        self.images.circuit_closed(addr);
         if let Some(mut sim) = self.sims.remove(&addr) {
             sim.cancel_features();
             transition::link(|| {
@@ -2222,6 +2226,7 @@ impl Session<'_> {
     }
 
     fn tick(&mut self) {
+        self.flush_host_images(Instant::now());
         if self.logout_started.is_none() && self.viewer_stats.due(Instant::now(), self.agent_moved) {
             self.send_viewer_stats();
         }
@@ -4059,6 +4064,24 @@ impl Session<'_> {
                 }
             }
             NetCommand::ClearObjectCache => self.object_cache.clear(),
+            NetCommand::SyncHostImages(wants) => {
+                // (a want the simulator already answered missing: the viewer
+                // is told again, else its texture would wait for nothing)
+                for id in self.images.sync(&wants) {
+                    if let Some((region, generation)) = self.images.request(&id) {
+                        emit(
+                            self.sh,
+                            NetEvent::HostImage {
+                                id,
+                                region,
+                                generation,
+                                bytes: None,
+                            },
+                        );
+                    }
+                }
+                self.flush_host_images(Instant::now());
+            }
             NetCommand::Build(b) => self.on_build(b),
             // handled by on_social_command
             NetCommand::RequestMuteList { .. }
@@ -5642,6 +5665,127 @@ impl Session<'_> {
         self.sims.get(&addr).map(|s| s.handle).unwrap_or(0)
     }
 
+    /// `LLMessageSystem::sendSemiReliable` (indra/llmessage/message.cpp):
+    /// one reliable send, never resent, given up after
+    /// `max(1 s, 5 × getPingDelayAveraged())`, the circuit's own timeout
+    /// for a reliable packet (`timeout: None`).
+    fn send_semi<M: Msg>(&mut self, addr: SocketAddr, msg: &M) {
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        let _ = sim.circuit.send_reliable_with(
+            &self.sock,
+            &self.sh.stats,
+            msg,
+            Resend {
+                timeout: None,
+                max_retries: 0,
+            },
+        );
+    }
+
+    fn flush_host_images(&mut self, now: Instant) {
+        // a region without a circuit keeps its requests due: they leave when
+        // it connects, not 10 s later (LLMessageSystem drops a send to an
+        // unknown host, and Firestorm waits for its next pass)
+        let mut images = std::mem::take(&mut self.images);
+        let batches = images.take_outbound(now, |region| self.sim_for_handle(region), |addr| self.sims.contains_key(&addr));
+        for (id, region, generation) in images.take_reopened() {
+            emit(self.sh, NetEvent::HostImageReopened { id, region, generation });
+        }
+        self.images = images;
+        for batch in batches {
+            let message = crate::image_udp::request_message(self.agent_id(), self.session_id(), &batch.items);
+            self.send_semi(batch.to, &message);
+        }
+    }
+
+    /// Whether `from` is the circuit the image is asked of, and still its
+    /// region's: two can hold one handle while a region hands over.
+    fn answers_host_image(&self, id: &Uuid, from: SocketAddr) -> bool {
+        self.images.asked(id) == Some(from) && self.sim_for_handle(self.handle_of(from)) == Some(from)
+    }
+
+    fn on_image_data(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+        let message: ImageData = pkt.decode()?;
+        let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
+        let region = self.handle_of(from);
+        if let Some(arrival) = self.images.header(
+            id,
+            region,
+            message.image_id.packets,
+            message.image_id.size,
+            message.image_data.data,
+            Instant::now(),
+        ) {
+            self.emit_host_image(id, region, arrival);
+        }
+        Ok(())
+    }
+
+    fn emit_host_image(&self, id: Uuid, region: u64, arrival: crate::image_udp::Arrival) {
+        let Some((_, generation)) = self.images.request(&id) else {
+            return;
+        };
+        let bytes = match arrival {
+            crate::image_udp::Arrival::Complete(bytes) => Some(bytes),
+            crate::image_udp::Arrival::GaveUp => {
+                log::info!("host bake {id}: its packets never added up to its size, given up");
+                None
+            }
+        };
+        emit(
+            self.sh,
+            NetEvent::HostImage {
+                id,
+                region,
+                generation,
+                bytes,
+            },
+        );
+    }
+
+    fn on_image_packet(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+        let message: ImagePacket = pkt.decode()?;
+        let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
+        let region = self.handle_of(from);
+        if let Some(arrival) = self
+            .images
+            .packet(id, region, message.image_id.packet, message.image_data.data, Instant::now())
+        {
+            self.emit_host_image(id, region, arrival);
+        }
+        Ok(())
+    }
+
+    fn on_image_missing(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+        let message: ImageNotInDatabase = pkt.decode()?;
+        let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
+        if self.images.not_in_database(id, self.handle_of(from))
+            && let Some((region, generation)) = self.images.request(&id)
+        {
+            emit(
+                self.sh,
+                NetEvent::HostImage {
+                    id,
+                    region,
+                    generation,
+                    bytes: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn dispatch(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
         let id = pkt.id;
         if self.dispatch_inventory_upload(from, pkt)?
@@ -5658,6 +5802,13 @@ impl Session<'_> {
             || self.dispatch_god(pkt)?
         {
             return Ok(());
+        }
+        if id == ImageData::ID {
+            return self.on_image_data(from, pkt);
+        } else if id == ImagePacket::ID {
+            return self.on_image_packet(from, pkt);
+        } else if id == ImageNotInDatabase::ID {
+            return self.on_image_missing(from, pkt);
         }
         if id == PacketAck::ID {
             let m: PacketAck = pkt.decode()?;
@@ -8867,6 +9018,7 @@ mod event_queue_tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
+            images: Default::default(),
         }
     }
 
@@ -11165,6 +11317,7 @@ mod script_dialog_tests {
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
+            images: Default::default(),
         }
     }
 
