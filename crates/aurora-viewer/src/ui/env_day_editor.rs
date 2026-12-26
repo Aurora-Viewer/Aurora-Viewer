@@ -214,6 +214,19 @@ impl DayEditorUi {
         true
     }
 
+    /// As `EnvEditorUi::save_refused`.
+    pub fn save_refused(&mut self, error: String) {
+        self.sent = None;
+        self.dirty = true;
+        self.message = Some((error, true));
+    }
+
+    /// As `EnvEditorUi::load_failed`.
+    pub fn load_failed(&mut self) {
+        self.sent = self.item.and_then(|item| self.away.back(item));
+        self.saving = self.sent.as_ref().map(Sent::request);
+    }
+
     /// As `EnvEditorUi::away_answered`.
     pub fn away_answered(&mut self, request: Uuid) -> Option<String> {
         self.away.answered(request).map(|doc| doc.name().to_owned())
@@ -1283,7 +1296,18 @@ mod save_tests {
         assert_eq!(ui.doc.as_ref().map(DayDoc::name), Some("Dawn"));
         ui.start_loading(b);
         assert!(ui.saving.is_none());
+        // that one fails to load: the first day's save is the window's again
+        ui.load_failed();
+        assert_eq!((ui.saving, ui.sent_name()), (Some(request), Some("Dawn")));
+        ui.start_loading(b);
         assert_eq!(ui.away_answered(request).as_deref(), Some("Dawn"));
+        assert!(!ui.resume(a));
+        // refused: opened again, it is the inventory's
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a));
+        ui.saving = None;
+        ui.save_refused("no".into());
+        ui.close();
         assert!(!ui.resume(a));
         for changed in [false, true] {
             ui.start(day("Dawn"), Some(a), Rights::FREE);

@@ -251,6 +251,21 @@ impl EnvEditorUi {
         true
     }
 
+    /// The save was refused: nothing is on its way any more, and the settings
+    /// shown are still to be saved.
+    pub fn save_refused(&mut self, error: String) {
+        self.sent = None;
+        self.dirty = true;
+        self.message = Some((error, true));
+    }
+
+    /// The item to open could not be loaded: the settings shown before stay,
+    /// and so does their save if it is still to be answered.
+    pub fn load_failed(&mut self) {
+        self.sent = self.item.and_then(|item| self.away.back(item));
+        self.saving = self.sent.as_ref().map(Sent::request);
+    }
+
     /// The answer of a save whose settings left the window: the name they
     /// were saved with.
     pub fn away_answered(&mut self, request: Uuid) -> Option<String> {
@@ -1330,6 +1345,30 @@ mod tests {
             ui.start(sky("Dusk"), Some(b), Rights::FREE);
             assert_eq!(ui.away_answered(first).as_deref(), Some("Dawn"));
             assert!(ui.away_answered(first).is_none() && !ui.resume(a));
+        }
+    }
+
+    /// A refused save is over: the item opened again is the inventory's. One
+    /// still under way stays the window's when another item fails to load.
+    #[test]
+    fn a_refused_save_is_not_taken_up_and_a_failed_load_keeps_the_one_under_way() {
+        let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
+        for refused in [true, false] {
+            let mut ui = EnvEditorUi::default();
+            ui.start(sky("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(request, Some(a));
+            if refused {
+                ui.saving = None;
+                ui.save_refused("no".into());
+                assert!(ui.dirty);
+            }
+            ui.start_loading(SettingsKind::Sky, b);
+            assert!(ui.saving.is_none());
+            ui.load_failed();
+            assert_eq!((ui.item, ui.saving), (Some(a), (!refused).then_some(request)));
+            assert_eq!(ui.sent_name(), (!refused).then_some("Dawn"));
+            ui.close();
+            assert_eq!(ui.resume(a), !refused);
         }
     }
 

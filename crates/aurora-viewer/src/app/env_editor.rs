@@ -147,6 +147,7 @@ impl App {
             // stays to say why, the previous settings with it if any)
             let name = self.world.inventory.items.get(&item).map(|it| it.name.clone()).unwrap_or_default();
             log::warn!("environment settings of item {item} could not be loaded");
+            self.env_editor.load_failed();
             self.env_editor.message = Some((aurora_i18n::tr!("ui-env-editor-load-failed", name = name), true));
             return;
         };
@@ -430,7 +431,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("environment settings not saved: {e}");
-                self.env_editor.message = Some((e, true));
+                self.env_editor.save_refused(e);
             }
         }
     }
