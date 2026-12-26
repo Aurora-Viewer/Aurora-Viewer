@@ -36,9 +36,11 @@ use crate::build::export::textures::{Saved, TexturePermit, TextureSaver};
 use crate::build::export::{Format, ImageFormat, Settings, TextureFiles, collada, gltf, model, obj, sidecar};
 use crate::build::ui::export::{Action, Progress, Summary};
 use crate::scene::jobs::Jobs;
+use crate::scene::meshes::{MaterialStatus, MaterialStreamer, render_material};
 use crate::scene::textures::{EXPORT_TRANSFERS, PreviewSource, TextureStreamer};
 use crate::world::inventory::actions::ExportGrid;
-use crate::world::objects::ObjKey;
+use crate::world::objects::{ObjKey, Object};
+use aurora_assets::material::{PbrMaterial, PbrOverride};
 use aurora_net::fetch::MAX_EXPORT_ORIGINAL_BYTES;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -57,6 +59,9 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 const COMMENT_WAIT: Duration = Duration::from_secs(15);
 /// The shapes not held by then are left out of the file.
 const SHAPES_WAIT: Duration = Duration::from_secs(30);
+/// A face's PBR material not loaded by then is written with its texture
+/// entry, as the other formats do.
+const MATERIAL_WAIT: Duration = Duration::from_secs(15);
 
 /// The export's state on the app's side.
 #[derive(Default)]
@@ -70,6 +75,11 @@ pub(super) struct Job {
     permits: HashMap<Uuid, TexturePermit>,
     /// What Save offered to the user, minus what reached the writer.
     missing: Missing,
+    /// The textures the rights take out of the allowed PBR materials.
+    withheld: HashSet<Uuid>,
+    /// The allowed PBR materials that cannot be read, or did not come in
+    /// time: their faces keep their texture and colour.
+    unread_materials: HashSet<Uuid>,
     /// Texture and sculpt map uploaders read from their J2C comments
     /// (None: no comment, or not read in time).
     comments: HashMap<Uuid, Option<Upload>>,
@@ -81,6 +91,10 @@ pub(super) struct Job {
     pending: VecDeque<ReadTask>,
     /// Only a still-eligible mesh whose uploader is unknown holds Save open.
     waiting_mesh: bool,
+    /// A PBR material the file may hold is still loading (glTF).
+    waiting_material: bool,
+    /// When Save began to verify the selection again.
+    saving: Option<Instant>,
     storage: Option<Arc<Storage>>,
     asked: HashMap<ObjKey, Instant>,
     refreshed: Option<Instant>,
@@ -91,6 +105,7 @@ pub(super) struct Job {
 struct Missing {
     shapes: HashSet<Uuid>,
     textures: HashSet<Uuid>,
+    materials: HashSet<Uuid>,
 }
 
 impl Missing {
@@ -98,6 +113,7 @@ impl Missing {
         Self {
             shapes: allowed.iter().map(|s| s.object).collect(),
             textures: files.iter().map(|(id, _)| *id).collect(),
+            materials: HashSet::new(),
         }
     }
 
@@ -286,6 +302,10 @@ struct ModelWriter {
     files: Vec<(Uuid, String)>,
     permits: HashMap<Uuid, TexturePermit>,
     missing: Missing,
+    /// The textures taken out of the faces' PBR materials: one of them
+    /// offered in the window is missing from the file, whatever else its
+    /// face does without.
+    withheld: HashSet<Uuid>,
 }
 
 impl ModelWriter {
@@ -309,12 +329,24 @@ impl ModelWriter {
         let model = model::build(&prims, &self.settings);
         let mut used = HashSet::new();
         if self.settings.textures {
-            used.extend(model.materials.iter().map(|m| m.texture));
+            // a PBR face draws its material's textures, not its entry's
+            for m in &model.materials {
+                match &m.pbr {
+                    Some(pbr) => used.extend(pbr.textures()),
+                    None => {
+                        used.insert(m.texture);
+                    }
+                }
+            }
             // A face skipped by the model needs no image. Only discount
             // faces we actually gathered so a lost prim still gets reported.
             for face in prims.iter().flat_map(|p| &p.faces) {
-                if !used.contains(&face.te.texture) {
-                    self.missing.textures.remove(&face.te.texture);
+                let pbr = face.pbr.iter().flat_map(|pbr| pbr.textures());
+                for id in pbr
+                    .chain([face.te.texture])
+                    .filter(|id| !used.contains(id) && !self.withheld.contains(id))
+                {
+                    self.missing.textures.remove(&id);
                 }
             }
         }
@@ -385,6 +417,7 @@ impl Job {
 
     fn verifying(&self) -> bool {
         self.waiting_mesh
+            || self.waiting_material
             || !self.pending.is_empty()
             || self
                 .reading
@@ -581,6 +614,7 @@ impl Job {
         self.reset(jobs);
         self.missing = offered;
         self.storage = Some(Arc::default());
+        self.saving = Some(now);
         Stage::Verifying { path, since: now }
     }
 
@@ -705,6 +739,17 @@ impl App {
         job.refreshed = Some(now);
         job.collect_comments(now, &self.scene.textures);
         let grid = self.export_grid();
+        // the PBR materials of the faces as drawn: only glTF writes them
+        let gltf = self.settings.build.export.format == Format::Gltf;
+        let mut drawn: HashMap<ObjKey, Vec<FacePbr>> = HashMap::new();
+        if gltf {
+            for target in &self.object_export_job.prims {
+                if let Some(o) = target.resolve(&self.world) {
+                    let overrides = self.world.gltf_overrides.get(&o.key).map(|o| &o[..]);
+                    drawn.insert(o.key, face_pbr(o, overrides, &mut self.scene.materials));
+                }
+            }
+        }
         let props = |id: Uuid| self.object_export_props(id);
         // every texture and sculpt map of the selection, its items read in
         // one pass of the inventory
@@ -716,8 +761,10 @@ impl App {
             .flat_map(|o| {
                 let map = o.volume.sculpt.filter(|s| !s.is_mesh()).map(|s| s.texture);
                 let faces = o.te.iter().flat_map(|te| te.faces.iter().map(|f| f.texture));
-                map.into_iter().chain(faces)
+                let materials = o.extra.render_materials.iter().map(|(_, id)| *id);
+                map.into_iter().chain(faces).chain(materials)
             })
+            .chain(drawn.values().flatten().flat_map(FacePbr::textures))
             .collect();
         let cx = Context::new(self.world.agent_id, grid, &self.world.inventory, &assets);
         let mut total = 0;
@@ -775,8 +822,38 @@ impl App {
                 allowed.push(gather::Selection::new(o, uploaded, mesh_creator));
             }
         }
+        // the PBR materials of the prims we may export, and the name each is
+        // written under when the rights of its item and of a prim that has
+        // it let it be; a prim that does not give its materials (a creation
+        // of ours that came back restricted) keeps its texture and colour
+        let mut materials: HashMap<Uuid, Option<String>> = HashMap::new();
+        for selected in &allowed {
+            let index = self.world.objects.index_of(&selected.key);
+            let Some((i, o)) = index.and_then(|i| Some((i, self.world.objects.get(i)?))) else {
+                continue;
+            };
+            let gives = self.build.object_exports_materials(&self.world, i);
+            if !gives {
+                drawn.remove(&selected.key);
+            }
+            for (face, id) in &o.extra.render_materials {
+                if !id.is_nil() && usize::from(*face) < selected.face_count() {
+                    let name = materials.entry(*id).or_default();
+                    if gives && name.is_none() {
+                        *name = rights::material(&cx, *id);
+                    }
+                }
+            }
+        }
+        let named = |id: &Uuid| materials.get(id).and_then(Option::as_ref);
         // the textures of the prims we may export (updateTextureInfo)
-        let textures: HashSet<Uuid> = allowed.iter().flat_map(|s| s.faces().map(|f| f.texture)).collect();
+        let mut textures: HashSet<Uuid> = allowed.iter().flat_map(|s| s.faces().map(|f| f.texture)).collect();
+        for selected in &allowed {
+            let faces = drawn.get(&selected.key).into_iter().flatten();
+            for face in faces.filter(|f| f.face < selected.face_count() && named(&f.asset).is_some()) {
+                textures.extend(face.textures());
+            }
+        }
         let mut files = Vec::new();
         let mut permits = HashMap::new();
         let mut unread = HashSet::new();
@@ -807,9 +884,39 @@ impl App {
                 files.push((*id, name));
             }
         }
+        // each PBR face written with its material, less the textures the
+        // rights keep out of the file
+        let waited = self.object_export_job.saving.is_none_or(|t| now.duration_since(t) > MATERIAL_WAIT);
+        let mut waiting_material = false;
+        let mut withheld = HashSet::new();
+        let mut unread_materials = HashSet::new();
+        // (a map asks more than a face's own texture: `rights::material_map`)
+        let written: HashSet<Uuid> = files
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| rights::material_map(&cx, *id))
+            .collect();
+        for selected in &mut allowed {
+            for face in drawn.remove(&selected.key).into_iter().flatten() {
+                let Some(name) = named(&face.asset) else { continue };
+                waiting_material |= face.pending && face.face < selected.face_count() && !waited;
+                withheld.extend(face.textures().filter(|id| !written.contains(id)));
+                if let Some(material) = face.material {
+                    let pbr = model::Pbr {
+                        name: name.clone(),
+                        material: with_textures(material, &written),
+                    };
+                    selected.set_pbr(face.face, pbr);
+                } else if face.face < selected.face_count() {
+                    unread_materials.insert(face.asset);
+                }
+            }
+        }
         let summary = Summary {
             total,
             allowed: allowed.len(),
+            materials_total: materials.len(),
+            materials: materials.values().filter(|m| m.is_some()).count(),
             waiting,
             textures_total: textures.len(),
             textures: {
@@ -837,6 +944,9 @@ impl App {
         job.files = files;
         job.permits = permits;
         job.waiting_mesh = !meshes.is_empty() && phase == Verification::Save;
+        job.waiting_material = waiting_material && phase == Verification::Save;
+        job.withheld = withheld;
+        job.unread_materials = unread_materials;
         job.pending.clear();
         // The last pass consumes buffered replies and rebuilds the selection
         // without submitting work that would be discarded immediately.
@@ -1107,6 +1217,7 @@ impl App {
                 job.missing.gathered(selected.object, false);
             }
         }
+        job.missing.materials = std::mem::take(&mut job.unread_materials);
         if ordered.is_empty() {
             self.object_export_done(&path, Err("no shapes available".into()));
             return Stage::Idle;
@@ -1122,6 +1233,7 @@ impl App {
             files: std::mem::take(&mut job.files),
             permits: std::mem::take(&mut job.permits),
             missing: std::mem::take(&mut job.missing),
+            withheld: std::mem::take(&mut job.withheld),
         };
         job.reset(&self.scene.jobs);
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -1173,6 +1285,13 @@ impl App {
                     body.push(' ');
                     body.push_str(&aurora_i18n::tr!("object-export-textures-missing", count = missing_textures));
                 }
+                if !missing.materials.is_empty() {
+                    body.push(' ');
+                    body.push_str(&aurora_i18n::tr!(
+                        "object-export-materials-missing",
+                        count = missing.materials.len()
+                    ));
+                }
                 self.world
                     .notifications
                     .push(Kind::Info, aurora_i18n::tr!("object-export-title").to_owned(), body, Data::None);
@@ -1220,6 +1339,9 @@ impl App {
                 }
                 let parent = self.world.inventory.root;
                 self.world.inventory.add_items(fixture::inventory_items(parent));
+                for (id, material) in fixture::materials() {
+                    self.scene.materials.insert(id, material);
+                }
                 log::info!("demo object export: lamp at {at:?}");
             }
             700 => {
@@ -1236,11 +1358,13 @@ impl App {
                     && matches!(self.object_export_job.stage, Stage::Idle)
                 {
                     log::info!(
-                        "demo object export: {}/{} prims, {}/{} textures, saving",
+                        "demo object export: {}/{} prims, {}/{} textures, {}/{} PBR materials, saving",
                         self.object_export.summary.allowed,
                         self.object_export.summary.total,
                         self.object_export.summary.textures.len(),
-                        self.object_export.summary.textures_total
+                        self.object_export.summary.textures_total,
+                        self.object_export.summary.materials,
+                        self.object_export.summary.materials_total
                     );
                     self.object_export_job.stage = self.object_export_job.begin_save(path, Instant::now(), &self.scene.jobs);
                     self.object_export.progress = Some(Progress::Writing);
@@ -1249,6 +1373,70 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// A face's PBR material as drawn: the asset, its override on top.
+struct FacePbr {
+    face: usize,
+    asset: Uuid,
+    /// None while it loads (`pending`), or when it cannot be read.
+    material: Option<PbrMaterial>,
+    pending: bool,
+}
+
+impl FacePbr {
+    fn textures(&self) -> impl Iterator<Item = Uuid> + use<> {
+        let ids = self.material.as_ref().map(texture_slots);
+        ids.into_iter().flatten().flatten().filter(|id| !id.is_nil())
+    }
+}
+
+fn texture_slots(m: &PbrMaterial) -> [Option<Uuid>; 4] {
+    [
+        m.base_color_texture,
+        m.normal_texture,
+        m.metallic_roughness_texture,
+        m.emissive_texture,
+    ]
+}
+
+/// The PBR faces of `o`; a material not loaded yet is asked for. The
+/// object's own materials, not a local one shown on this viewer only, as the
+/// other formats leave local textures out (`gather::Selection`).
+fn face_pbr(o: &Object, overrides: Option<&[(u8, PbrOverride)]>, streamer: &mut MaterialStreamer) -> Vec<FacePbr> {
+    let faces = o.extra.render_materials.iter().filter(|(_, id)| !id.is_nil());
+    faces
+        .map(|(face, id)| {
+            let status = streamer.resolve(id);
+            let ov = overrides.and_then(|o| o.iter().find(|(f, _)| f == face).map(|(_, ov)| ov));
+            FacePbr {
+                face: usize::from(*face),
+                asset: *id,
+                material: matches!(status, MaterialStatus::Loaded(_)).then(|| render_material(&status, ov)),
+                pending: matches!(status, MaterialStatus::Pending),
+            }
+        })
+        .collect()
+}
+
+/// `material` with only the textures of `written`. The transparent texture
+/// leaves its alpha, 0 everywhere, whether it is written or not (its pixels
+/// may not be read in time): the face it hides stays hidden, in "Skip
+/// transparent" (`model::skip_face`) and in the file.
+fn with_textures(mut material: PbrMaterial, written: &HashSet<Uuid>) -> PbrMaterial {
+    let clear = aurora_prim::te::TRANSPARENT_TEXTURE;
+    if material.base_color_texture == Some(clear) {
+        material.base_color_factor[3] = 0.0;
+    }
+    for slot in [
+        &mut material.base_color_texture,
+        &mut material.normal_texture,
+        &mut material.metallic_roughness_texture,
+        &mut material.emissive_texture,
+    ] {
+        *slot = slot.filter(|id| written.contains(id));
+    }
+    material
 }
 
 #[cfg(test)]
@@ -1286,6 +1474,7 @@ mod tests {
             files: Vec::new(),
             permits: HashMap::new(),
             missing: Missing::default(),
+            withheld: HashSet::new(),
         }
     }
 
@@ -1305,8 +1494,7 @@ mod tests {
                         texture,
                         ..Default::default()
                     },
-                    joints: Vec::new(),
-                    weights: Vec::new(),
+                    ..Default::default()
                 })
                 .collect(),
             skin: None,
@@ -1362,6 +1550,96 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(out.join("wood.png")).unwrap(), "previous image");
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The transparent texture, not saved, still hides the faces it hid.
+    #[test]
+    fn the_transparent_texture_left_out_keeps_the_face_transparent() {
+        let clear = aurora_prim::te::TRANSPARENT_TEXTURE;
+        let material = |base| PbrMaterial {
+            base_color_texture: Some(base),
+            alpha_mode: aurora_assets::material::AlphaMode::Blend,
+            ..Default::default()
+        };
+        let skipped = |material| {
+            let pbr = model::Pbr {
+                name: "Clear".into(),
+                material,
+            };
+            model::skip_face(
+                &Settings {
+                    skip_transparent: true,
+                    ..Default::default()
+                },
+                &Default::default(),
+                &Some(Arc::new(pbr)),
+            )
+        };
+        let none = HashSet::new();
+        assert!(skipped(with_textures(material(clear), &none)));
+        assert!(skipped(with_textures(material(clear), &HashSet::from([clear]))));
+        assert!(!skipped(with_textures(material(Uuid::from_u128(1)), &none)));
+        // written or not: its pixels may still fail to be read
+        let kept = with_textures(material(clear), &HashSet::from([clear]));
+        assert_eq!(kept.base_color_factor[3], 0.0);
+    }
+
+    /// A PBR face in a glTF file asks for its material's textures, not its
+    /// texture entry's, which is then not reported as missing.
+    #[test]
+    fn a_pbr_face_embeds_its_materials_textures_only() {
+        let dir = std::env::temp_dir().join(format!("aurora-export-pbr-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let [entry, base, normal] = [1, 2, 3].map(Uuid::from_u128);
+        let mut writer = model_writer(Format::Gltf);
+        writer.files = vec![(entry, "entry".into()), (base, "steel".into())];
+        writer.permits = HashMap::from([entry, base].map(|id| (id, TexturePermit::Inventory)));
+        // offered in the window, then kept out by the checks of the save
+        let offered = [writer.files.clone(), vec![(normal, "bumps".into())]].concat();
+        writer.missing = Missing::offered(&[], &offered);
+        writer.withheld = HashSet::from([normal]);
+        let material = PbrMaterial {
+            base_color_texture: Some(base),
+            normal_texture: Some(normal),
+            ..Default::default()
+        };
+        let written = writer.files.iter().map(|(id, _)| *id).collect();
+        let material = with_textures(material, &written);
+        assert_eq!(
+            texture_slots(&material),
+            [Some(base), None, None, None],
+            "the rights keep the normal map out"
+        );
+        // the second face's own entry, unused too, is the normal map kept out
+        let mut prim = textured_prim(&[entry, normal]);
+        let pbr = Arc::new(model::Pbr {
+            name: "Steel".into(),
+            material,
+        });
+        for face in &mut prim.faces {
+            face.pbr = Some(pbr.clone());
+        }
+        let path = dir.join("model.glb");
+        let missing = writer
+            .write(&path, [(Uuid::new_v4(), Ok(prim))], |saver| {
+                assert_eq!(saver.left(), 1, "the base colour map alone");
+                let image = gltf::Embedded {
+                    png: vec![7; 8],
+                    alpha: false,
+                };
+                Ok(Saved {
+                    written: HashSet::from([base]),
+                    embedded: HashMap::from([(base, image)]),
+                })
+            })
+            .unwrap();
+        assert_eq!(missing.textures, HashSet::from([normal]), "the entry's texture is not missed");
+        let bytes = std::fs::read(&path).unwrap();
+        let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        assert_eq!(doc["materials"][0]["name"], "Steel");
+        assert_eq!(doc["images"].as_array().unwrap().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

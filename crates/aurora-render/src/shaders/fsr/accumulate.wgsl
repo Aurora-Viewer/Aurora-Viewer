@@ -370,7 +370,8 @@ fn fs_accumulate(in: VsOut) -> AccumulateOut {
 
 // ---- RCAS: robust contrast adaptive sharpening of the internal colour.
 // Its neighbours are held inside the image, where the SDK's loads give 0
-// (a darker border).
+// (a darker border). In a photo drawn at twice its size they are two pixels
+// away, the neighbours of the reduced photo's pixel (post.wgsl `cas`).
 
 const RCAS_LIMIT: f32 = 0.25 - 1.0 / 16.0;
 
@@ -386,17 +387,16 @@ fn min3(a: f32, b: f32, c: f32) -> f32 {
     return min(a, min(b, c));
 }
 
-@fragment
-fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
-    let p = px_of(in);
+fn rcas(p: vec2<i32>) -> vec3<f32> {
     //    b
     //  d e f
     //    h
-    let b = rcas_load(p + vec2<i32>(0, -1));
-    let d = rcas_load(p + vec2<i32>(-1, 0));
+    let away = max(i32(fsr.rcas_step), 1);
+    let b = rcas_load(p + vec2<i32>(0, -away));
+    let d = rcas_load(p + vec2<i32>(-away, 0));
     let e = rcas_load(p);
-    let f = rcas_load(p + vec2<i32>(1, 0));
-    let h = rcas_load(p + vec2<i32>(0, 1));
+    let f = rcas_load(p + vec2<i32>(away, 0));
+    let h = rcas_load(p + vec2<i32>(0, away));
     // luma times 2
     let bl = b.b * 0.5 + (b.r * 0.5 + b.g);
     let dl = d.b * 0.5 + (d.r * 0.5 + d.g);
@@ -417,7 +417,12 @@ fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
     var lobe = max(-RCAS_LIMIT, min(max3(lobe3.r, lobe3.g, lobe3.b), 0.0)) * fsr.rcas;
     lobe *= nz;
     let rcp_l = 1.0 / (4.0 * lobe + 1.0);
-    let c = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcp_l / fsr.exposure;
+    return (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcp_l / fsr.exposure;
+}
+
+@fragment
+fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
+    let p = px_of(in);
     let glow = textureLoad(t4, clamp_load(vec2<i32>(vec2<f32>(p) * fsr.downscale), vec2<i32>(0), fsr.render_size), 0).a;
-    return vec4<f32>(c, glow);
+    return vec4<f32>(rcas(p), glow);
 }
