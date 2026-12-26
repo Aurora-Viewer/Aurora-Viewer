@@ -421,11 +421,11 @@ fn media_activation_and_the_filter_explanation_stay_local_even_when_the_page_is_
     assert!(exported.values.is_empty());
 
     // An ordinary preference on the same page still resets.
-    let first_click = s.media.first_click_interact;
-    s.media.first_click_interact = !first_click;
+    let player_limit = s.media.max_instances;
+    s.media.max_instances = 2;
     let reset = Plan::new(&exported, &s, &catalog, &Locks::default(), true);
     assert_eq!(apply(&reset, &mut s, &["media"]), 1);
-    assert_eq!(s.media.first_click_interact, first_click);
+    assert_eq!(s.media.max_instances, player_limit);
     assert!(!s.media.enabled);
     assert!(!s.media.prim_media);
     assert!(s.media.filter_explained);
@@ -442,6 +442,41 @@ fn media_activation_and_the_filter_explanation_stay_local_even_when_the_page_is_
         assert_eq!(plan.refused, 3);
         assert!(plan.changes.is_empty());
     }
+}
+
+#[test]
+fn media_first_click_rules_stay_local_on_export_import_and_reset() {
+    let rows = crate::ui::options::setting_pages();
+    let catalog = Catalog::new(rows.into_iter().map(|(page, path, _)| (page, path)));
+    let mut s = Settings::default();
+    s.media.first_click_interact = false;
+    s.media.first_click = crate::media::first_click::FirstClick {
+        hud: false,
+        own: false,
+        friend: false,
+        group: false,
+        land: false,
+        any: true,
+        all_faces: true,
+    };
+    let exported = Code::parse(&export(&s, &catalog, &["media"], "")).unwrap();
+    assert_eq!(exported.pages, ["media"]);
+    assert!(exported.values.is_empty());
+    let reset = Plan::new(&exported, &s, &catalog, &Locks::default(), true);
+    assert!(reset.changes.is_empty());
+
+    s.media.first_click.any = false;
+    s.media.first_click.all_faces = false;
+    let code = Code::parse(&format!(
+        "{HEADER}\npages: media\nmedia.first_click_interact = true\n\
+         media.first_click.hud = true\nmedia.first_click.own = true\n\
+         media.first_click.friend = true\nmedia.first_click.group = true\n\
+         media.first_click.land = true\nmedia.first_click.any = true\nmedia.first_click.all_faces = true"
+    ))
+    .unwrap();
+    let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
+    assert_eq!(plan.refused, 8);
+    assert!(plan.changes.is_empty());
 }
 
 #[test]

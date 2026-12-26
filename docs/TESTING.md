@@ -264,7 +264,7 @@ in the code, never a Privacy, Protections, RLVa, Network, Language and
 updates, Confirmations, Commands or Game Controls setting (nor a row another
 page borrows from them), night sky coordinates or a protective setting of
 a shared page (voice and call controls, typing notifications, gaze direction,
-the switches for media and prim media, media or music auto-play,
+the switches for media and prim media, first-click interaction rules, media or music auto-play,
 the media filter and its first-use explanation, media on
 other avatars, automatic link previews in any chat and group image blurring,
 script errors on a chat channel, the warnings before items move into an

@@ -30,7 +30,7 @@
 //!   RLVa, network and proxy, language and updates, confirmations, chat
 //!   commands and game controls; and selected settings on the other pages
 //!   ([`PROTECTIVE`]: voice, incoming calls, typing notifications, gaze aim, auto-accepting inventory, media
-//!   activation, media and music autoplay, the site filter, media on other
+//!   activation and first-click interaction, media and music autoplay, the site filter, media on other
 //!   avatars, link previews fetched by themselves, announces and script
 //!   errors on a chat channel, the warnings before items move into an
 //!   object, the hold before an Aurora Pay payment, the scripted bridge). A
@@ -152,6 +152,9 @@ const PROTECTIVE: &[&str] = &[
     // Both switches default to on. A page reset must respect a local opt-out.
     "media.enabled",
     "media.prim_media",
+    // Only the recipient decides when a focus click also reaches the embedded page.
+    "media.first_click_interact",
+    "media.first_click",
     // media that plays by itself or a site not asked about reveals the
     // user's IP address to whoever hosts it
     "audio.media_autoplay",
