@@ -733,31 +733,7 @@ pub(super) fn tray_island(
                 crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
             }
             crate::ui::menu::context_menu(&resp, p, |ui| {
-                // the dock's rules, one window instance at a time: Restore
-                // brings the window front and expands it when minimized,
-                // Minimize reduces it, Close follows the window's own cross,
-                // Close others takes the other closable windows of the tray
-                let frontmost = front.as_deref() == Some(entry.id.as_str());
-                let restore = entry.minimized || !frontmost;
-                if crate::ui::menu::item_if(ui, p, "restore", aurora_i18n::tr!("window-tray-restore"), restore) {
-                    crate::ui::widgets::bring_floater_front_of(&ctx, &entry.id, entry.instance);
-                }
-                if crate::ui::menu::item_if(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize"), !entry.minimized) {
-                    crate::ui::widgets::minimize_floater_of(&ctx, &entry.id, entry.instance);
-                }
-                if entry.closable && crate::ui::menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
-                    crate::ui::widgets::close_floater_of(&ctx, &entry.id, entry.instance);
-                }
-                let others: Vec<&crate::ui::widgets::tray::Entry> = entries
-                    .iter()
-                    .copied()
-                    .filter(|other| other.id != entry.id && other.closable)
-                    .collect();
-                if crate::ui::menu::item_if(ui, p, "circle-x", aurora_i18n::tr!("window-tray-close-others"), !others.is_empty()) {
-                    for other in others {
-                        crate::ui::widgets::close_floater_of(&ctx, &other.id, other.instance);
-                    }
-                }
+                tray_entry_menu(&ctx, ui, p, entry, entries, front.as_deref());
             });
         };
         if entries.len() <= fits {
@@ -824,8 +800,29 @@ pub(super) fn tray_island(
                                     aurora_i18n::tr!("window-tray-open")
                                 };
                                 let label = format!("{} — {}", entry.title, state);
-                                if crate::ui::menu::item(ui, p, entry.icon(), &label) {
+                                let row = crate::ui::menu::item_row(ui, p, entry.icon(), &label);
+                                if row.clicked() {
                                     crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
+                                    ui.close();
+                                }
+                                // the chicklet's menu on an overflow row too:
+                                // the list closes and the menu opens at the
+                                // pointer on the next frame (egui keeps one
+                                // popup open at a time)
+                                if row.secondary_clicked() {
+                                    let at = row.interact_pointer_pos().or(row.hover_pos()).unwrap_or(row.rect.center());
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(
+                                            Id::unique("window_tray_row_menu"),
+                                            RowMenu {
+                                                id: entry.id.clone(),
+                                                instance: entry.instance,
+                                                pos: at,
+                                                open: true,
+                                            },
+                                        );
+                                    });
+                                    ui.close();
                                 }
                             }
                         });
@@ -849,6 +846,37 @@ pub(super) fn tray_island(
             );
         }
     });
+    // the overflow rows' right-click menu, at the pointer: the list closed
+    // itself on the row's right click, since egui keeps one popup open at a
+    // time. The row's window instance is checked, so a replacement window
+    // never receives the old one's menu.
+    let row_menu_id = Id::unique("window_tray_row_menu");
+    let mut row_menu = ctx.data(|d| d.get_temp::<RowMenu>(row_menu_id)).unwrap_or_default();
+    if row_menu.open {
+        let entry = entries
+            .iter()
+            .copied()
+            .find(|entry| entry.id == row_menu.id && entry.instance == row_menu.instance);
+        if let Some(entry) = entry {
+            crate::ui::menu::popup_at(
+                &ctx,
+                Id::unique("window_tray_row_menu_popup"),
+                row_menu.pos,
+                &mut row_menu.open,
+                p,
+                |ui| {
+                    tray_entry_menu(&ctx, ui, p, entry, entries, front.as_deref());
+                },
+            );
+        } else {
+            row_menu.open = false;
+        }
+    }
+    if row_menu.open {
+        ctx.data_mut(|d| d.insert_temp(row_menu_id, row_menu));
+    } else {
+        ctx.data_mut(|d| d.remove_temp::<RowMenu>(row_menu_id));
+    }
     // a dropped chicklet takes the slot under the pointer, remembered with
     // the layout; open-time order stays the default for windows not placed
     if let Some((id, at)) = drag_done {
@@ -961,6 +989,27 @@ fn tray_slot_at(x: f32, left: f32, slot: f32, visible: usize) -> usize {
     idx.clamp(0.0, (visible - 1) as f32) as usize
 }
 
+/// An overflow row's right-click menu: the window it belongs to (id and
+/// instance), where the pointer asked for it, and whether it still shows.
+#[derive(Clone)]
+struct RowMenu {
+    id: String,
+    instance: u64,
+    pos: Pos2,
+    open: bool,
+}
+
+impl Default for RowMenu {
+    fn default() -> Self {
+        RowMenu {
+            id: String::new(),
+            instance: 0,
+            pos: Pos2::ZERO,
+            open: false,
+        }
+    }
+}
+
 /// The preview card last shown: its window, the chicklet it hangs on, its
 /// rect, and when the pointer left it (to cross the gap to the card).
 #[derive(Clone)]
@@ -978,6 +1027,42 @@ impl Default for PreviewHold {
             anchor: Rect::NOTHING,
             card: Rect::NOTHING,
             left: None,
+        }
+    }
+}
+
+/// The right-click menu of one tray window, shared by the chicklets and the
+/// overflow rows: the dock's rules, one window instance at a time. Restore
+/// brings the window front and expands it when minimized, Minimize reduces
+/// it, Close follows the window's own close cross, Close others takes the
+/// other closable windows of the tray.
+fn tray_entry_menu(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    entry: &crate::ui::widgets::tray::Entry,
+    entries: &[&crate::ui::widgets::tray::Entry],
+    front: Option<&str>,
+) {
+    let frontmost = front == Some(entry.id.as_str());
+    let restore = entry.minimized || !frontmost;
+    if crate::ui::menu::item_if(ui, p, "restore", aurora_i18n::tr!("window-tray-restore"), restore) {
+        crate::ui::widgets::bring_floater_front_of(ctx, &entry.id, entry.instance);
+    }
+    if crate::ui::menu::item_if(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize"), !entry.minimized) {
+        crate::ui::widgets::minimize_floater_of(ctx, &entry.id, entry.instance);
+    }
+    if entry.closable && crate::ui::menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
+        crate::ui::widgets::close_floater_of(ctx, &entry.id, entry.instance);
+    }
+    let others: Vec<&crate::ui::widgets::tray::Entry> = entries
+        .iter()
+        .copied()
+        .filter(|other| other.id != entry.id && other.closable)
+        .collect();
+    if crate::ui::menu::item_if(ui, p, "circle-x", aurora_i18n::tr!("window-tray-close-others"), !others.is_empty()) {
+        for other in others {
+            crate::ui::widgets::close_floater_of(ctx, &other.id, other.instance);
         }
     }
 }
@@ -1849,6 +1934,168 @@ mod tests {
         frame(release(center(0)), &mut open_a, &mut open_b);
         frame(vec![], &mut open_a, &mut open_b);
         assert!(!crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "restored on the release");
+    }
+
+    /// The overflow list rows carry the chicklet's right-click menu too:
+    /// Restore, Minimize, Close and Close others, with the same instance
+    /// rules (no Close on a window without a close cross).
+    #[test]
+    fn overflow_rows_offer_the_chicklet_menu_with_close() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut open_a = true;
+        let mut open_b = true;
+        let mut open_c = true;
+        let geo = Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            // two slots: A is a chicklet, B and C hide in the overflow list
+            tray: Rect::from_min_size(Pos2::new(600.0, 500.0), Vec2::new(PAD * 2.0 + 2.0 * 34.0 + GAP, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let center = |i: usize| {
+            let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+            Pos2::new(inner.left() + i as f32 * (34.0 + GAP) + 17.0, inner.top() + 17.0)
+        };
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let make = |id: &str, title: &str, closable: bool| tray::Entry {
+                        id: id.into(),
+                        title: title.into(),
+                        minimized: crate::ui::widgets::floater_minimized(ui.ctx(), id),
+                        compact: false,
+                        headless: false,
+                        closable,
+                        attention: false,
+                        badge: false,
+                        instance: tray::instance_of(ui.ctx(), id).unwrap_or(0),
+                    };
+                    let entry_a = make("tray_a", "Tray A", true);
+                    let entry_b = make("tray_b", "Tray B", true);
+                    let entry_c = make("tray_c", "Tray C", false);
+                    let entries: Vec<&tray::Entry> = vec![&entry_a, &entry_b, &entry_c];
+                    tray::publish(
+                        ui.ctx(),
+                        ["tray_a", "tray_b", "tray_c"].into_iter().map(egui::Id::unique).collect(),
+                        false,
+                    );
+                    tray_island(ui, &p, &icons, &geo, &entries, false);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_a, |_| {});
+                    Floater::new("tray_b", "Tray B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_b, |_| {});
+                    Floater::new("tray_c", "Tray C", Pos2::new(300.0, 200.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_c, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let pointer = |pos: Pos2, button: egui::PointerButton, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let find = |out: &egui::FullOutput, prefix: &str, exact: bool| {
+            out.shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if if exact {
+                        t.galley.text() == prefix
+                    } else {
+                        t.galley.text().starts_with(prefix)
+                    } =>
+                {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+        };
+        let click = |at: Pos2, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            frame(pointer(at, egui::PointerButton::Primary, true), open_a, open_b, open_c);
+            frame(pointer(at, egui::PointerButton::Primary, false), open_a, open_b, open_c);
+            for _ in 0..2 {
+                frame(vec![], open_a, open_b, open_c);
+            }
+        };
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        // make sure the overflow list is showing its rows
+        let ensure_overflow = |open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| -> egui::FullOutput {
+            let out = frame(vec![], open_a, open_b, open_c);
+            if find(&out, "Tray B — ", false).is_some() || find(&out, "Tray C — ", false).is_some() {
+                return out;
+            }
+            click(center(1), open_a, open_b, open_c);
+            frame(vec![], open_a, open_b, open_c)
+        };
+        let open_menu = |prefix: &str, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| -> egui::FullOutput {
+            let out = ensure_overflow(open_a, open_b, open_c);
+            let at = find(&out, prefix, false).unwrap_or_else(|| panic!("missing overflow row {prefix}"));
+            frame(pointer(at, egui::PointerButton::Secondary, true), open_a, open_b, open_c);
+            frame(pointer(at, egui::PointerButton::Secondary, false), open_a, open_b, open_c);
+            // the list closed on the row's right click: the menu shows next frame
+            frame(vec![], open_a, open_b, open_c)
+        };
+        let choose = |out: &egui::FullOutput, text: &str, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            let at = find(out, text, true).unwrap_or_else(|| panic!("missing menu row {text}"));
+            frame(pointer(at, egui::PointerButton::Primary, true), open_a, open_b, open_c);
+            frame(pointer(at, egui::PointerButton::Primary, false), open_a, open_b, open_c);
+            for _ in 0..3 {
+                frame(vec![], open_a, open_b, open_c);
+            }
+        };
+        // overflow row B: the full menu, Restore raises the covered window
+        let out = open_menu("Tray B — ", &mut open_a, &mut open_b, &mut open_c);
+        for row in [
+            aurora_i18n::tr!("window-tray-restore"),
+            aurora_i18n::tr!("window-tray-minimize"),
+            aurora_i18n::tr!("common-close"),
+            aurora_i18n::tr!("window-tray-close-others"),
+        ] {
+            assert!(find(&out, row, true).is_some(), "overflow row menu offers {row}");
+        }
+        choose(&out, aurora_i18n::tr!("window-tray-restore"), &mut open_a, &mut open_b, &mut open_c);
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("tray_b"),
+            "Restore raised the overflow window"
+        );
+        // Close on the overflow row closes B only
+        let out = open_menu("Tray B — ", &mut open_a, &mut open_b, &mut open_c);
+        choose(&out, aurora_i18n::tr!("common-close"), &mut open_a, &mut open_b, &mut open_c);
+        assert!(!open_b, "Close on the overflow row closed the window");
+        assert!(open_a && open_c, "the other windows stay open");
+        // C has no close cross: its overflow menu offers Close others, no Close
+        let out = open_menu("Tray C — ", &mut open_a, &mut open_b, &mut open_c);
+        assert!(find(&out, aurora_i18n::tr!("window-tray-close-others"), true).is_some());
+        assert!(
+            find(&out, aurora_i18n::tr!("common-close"), true).is_none(),
+            "no Close without a close cross"
+        );
+        choose(
+            &out,
+            aurora_i18n::tr!("window-tray-close-others"),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        assert!(!open_a, "Close others from the overflow row closed the other closable window");
+        assert!(open_c, "the window without a close cross stays open");
     }
 
     /// Dragging a chicklet to another slot reorders the tray and remembers

@@ -1407,6 +1407,13 @@ pub fn item(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> bool {
     item_if(ui, p, icon, label, true)
 }
 
+/// Enabled entry whose response is handed back, for a row with its own
+/// right-click menu (the tray's overflow list). It does not close the
+/// menu: the caller does what the row stands for, then closes.
+pub fn item_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> egui::Response {
+    row(ui, p, icon, label, true, End::None, false)
+}
+
 /// A toolbar catalogue command with a right-click action to add or remove
 /// its toolbar button. `menu::command(…, key).toolbar_command(id)` gives the
 /// same row a stable menu identity for interface customization.
