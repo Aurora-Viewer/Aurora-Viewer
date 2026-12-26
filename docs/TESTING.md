@@ -682,10 +682,12 @@ A timed run has neither of those two, and power saving's only when
 `AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for it. Its other caps
 stay, and the lowest wins: the user cap, the `--fps-limit` argument's, and on
 the login screen, as in every run, the screen's refresh rate, even with the
-user cap off (`frame_cap`). A headset that presents is the one exception: it
-paces the frames itself, so of these caps only `--fps-limit` holds it, not the
-user cap (`AURORA_FPS_LIMIT` included), the background cap nor the screen's
-rate.
+user cap off (`frame_cap`). The Director's offline render leaves the user cap
+out while the film has a frame to draw, `AURORA_FPS_LIMIT` included, and keeps
+the others (`render_cap`); a live recording is held to it. A headset that
+presents is the other exception: it paces the frames itself, so of these caps
+only `--fps-limit` holds it, not the user cap (`AURORA_FPS_LIMIT` included),
+the background cap nor the screen's rate.
 
 ## Screenshots
 
