@@ -5646,18 +5646,20 @@ impl World {
                 }
                 None
             }
-            NetEvent::InventoryItems(items) => {
+            NetEvent::InventoryItems(mut items) => {
                 let ids: Vec<_> = items.iter().map(|item| item.id).collect();
                 self.inventory.items_answered(&ids, false);
+                self.inventory.drop_removed(&mut items, std::time::Instant::now());
                 self.inventory.add_items(items);
                 None
             }
-            NetEvent::AttachmentInventoryItems { items, coalesced } => {
+            NetEvent::AttachmentInventoryItems { mut items, coalesced } => {
                 let ids: Vec<_> = items.iter().map(|item| item.id).collect();
                 self.inventory.items_answered(&ids, true);
                 if coalesced {
                     self.inventory.items_answered(&ids, false);
                 }
+                self.inventory.drop_removed(&mut items, std::time::Instant::now());
                 self.inventory.add_attachment_items(items);
                 None
             }
@@ -5701,18 +5703,12 @@ impl World {
                 }
                 None
             }
-            NetEvent::InventoryMoved { id, parent, folder } => {
-                if folder {
-                    if let Some(f) = self.inventory.folders.get(&id) {
-                        let mut moved = f.info.clone();
-                        moved.parent = parent;
-                        self.inventory.server_updated(vec![moved], Vec::new());
-                    }
-                } else if let Some(item) = self.inventory.items.get(&id) {
-                    let mut moved = item.clone();
-                    moved.parent = parent;
-                    self.inventory.server_updated(Vec::new(), vec![moved]);
-                }
+            NetEvent::InventoryRemoved { folders, items } => {
+                self.inventory.server_removed(&folders, &items);
+                None
+            }
+            NetEvent::InventoryMoved { id, parent, folder, name } => {
+                self.inventory.server_moved(id, parent, folder, name);
                 None
             }
             NetEvent::InventoryItemsFailed {

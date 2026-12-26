@@ -1046,6 +1046,8 @@ pub struct InventoryUi {
     view: view::ViewCache,
     plain: rows::PlainTree,
     result_tree: view::TreeState,
+    /// The list the selection was last kept to (`keyboard::keep_shown`).
+    list_drawn: Option<keyboard::DrawnList>,
     result_width: f32,
     creator_generation: Option<u64>,
     creators: HashSet<Uuid>,
@@ -2159,6 +2161,11 @@ impl InventoryUi {
     fn reveal_item(&mut self, inv: &Inventory, id: Uuid) {
         self.reveal = Some(id);
         self.reveal_path.clear();
+        self.open_path(inv, id);
+    }
+
+    /// The folders above `id` open with the next list drawn.
+    fn open_path(&mut self, inv: &Inventory, id: Uuid) {
         let mut parent = rules::parent(inv, id);
         while let Some(id) = parent {
             if !self.reveal_path.insert(id) {
@@ -2187,10 +2194,14 @@ impl InventoryUi {
 
     pub fn selected_ids(&self, id: Uuid) -> Vec<Uuid> {
         let mut ids: Vec<_> = if self.selection.contains(&id) {
-            self.selection.iter().copied().collect()
+            keyboard::shown_selection(self)
         } else {
             vec![id]
         };
+        // (the row clicked is shown)
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
         ids.sort();
         ids
     }
@@ -3753,6 +3764,7 @@ fn list(
     hold_list_scroll(st, inv.generation, key, user, ui.input(|i| i.time));
     clipboard::list_focus(ui, st, list_h);
     if root.is_nil() {
+        keyboard::nothing_shown(ui, st);
         return list_scroll(ui, list_h).show(ui, |ui| {
             let text = if st.tab == RECEIVED_TAB {
                 aurora_i18n::tr!("ui-inventory-no-received-purchases")
@@ -3806,7 +3818,9 @@ fn list(
                     }
                 }
             } else {
-                if let Some(search) = st.recent_search.take() {
+                let searched = st.recent_search.take();
+                let ended = searched.is_some();
+                if let Some(search) = searched {
                     st.result_tree.restore_closed(search.saved, RECENT_TAB);
                 }
                 let open_matches = st.filters.always_folders && st.filters.smart.is_none();
@@ -3817,6 +3831,13 @@ fn list(
                     .collect();
                 if !open_matches && !fresh.is_empty() {
                     st.result_tree.collapse_folders(fresh, RECENT_TAB);
+                }
+                if ended {
+                    // LLOpenFoldersWithSelection: every row selected in the
+                    // search stays in sight, and so selected
+                    for id in &st.selection {
+                        st.result_tree.reveal(inv, *id, RECENT_TAB);
+                    }
                 }
             }
         }
@@ -5323,6 +5344,15 @@ mod tests {
         assert_eq!(st.selection, HashSet::from([other]));
         assert_eq!(st.reveal, Some(other), "the selection given back is revealed");
         assert!(st.reveal_path.contains(&sub) && !st.reveal_path.contains(&folder));
+        // the row last chosen left the results of a longer search: the
+        // others selected are still revealed
+        let mut st = InventoryUi {
+            selection: HashSet::from([other]),
+            ..Default::default()
+        };
+        controls::after_search(&folder_inv, &mut st, true);
+        assert_eq!((st.selected, st.reveal), (None, Some(other)));
+        assert!(st.reveal_path.contains(&sub));
         // with nothing selected before: the plain list's place from before
         // the search, and no reveal
         let st = cleared(None);
@@ -5653,7 +5683,18 @@ mod tests {
             let mut st = InventoryUi::default();
             set_tab(&mut st, &prefs, RECENT_TAB);
             st.search = search.into();
+            // a row of the list, which every case's search keeps
             let before = Uuid::from_u128(7_000_009);
+            inv.add_items(vec![aurora_net::inventory::InvItem {
+                id: before,
+                parent: root,
+                name: "Red hat".into(),
+                asset_type: 7,
+                inv_type: 7,
+                owner: agent,
+                created_at: view::now(),
+                ..Default::default()
+            }]);
             st.selected = Some(before);
             st.selection = HashSet::from([before]);
             let palette = crate::theme::Theme::default().palette();
@@ -5851,6 +5892,103 @@ mod tests {
         assert!(st.visible.contains(&folder), "the folder shows");
         assert_eq!(st.selected, Some(folder));
         assert_eq!(st.reveal, None, "the reveal done");
+    }
+
+    /// Emptying a search on Recent Items folds the folders again but those
+    /// above the rows selected, all of them: none leaves the selection for
+    /// being out of sight.
+    #[test]
+    fn every_row_selected_in_a_recent_search_stays_in_sight_after_it() {
+        let ctx = egui::Context::default();
+        let mut inv = view_inventory(false);
+        let root = inv.root;
+        let agent = Uuid::from_u128(2);
+        let ids = [7_100_001u128, 7_100_002, 7_100_003];
+        inv.created_folders(
+            ids.iter()
+                .map(|id| aurora_net::inventory::InvFolder {
+                    id: Uuid::from_u128(*id),
+                    parent: root,
+                    name: format!("Folder {id}"),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        let hat = |id: u128| Uuid::from_u128(id + 100);
+        inv.add_items(
+            ids.iter()
+                .map(|id| aurora_net::inventory::InvItem {
+                    id: hat(*id),
+                    parent: Uuid::from_u128(*id),
+                    name: format!("Hat {id}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: agent,
+                    created_at: view::now(),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        inv.generation += 1;
+        let facts = Facts {
+            agent,
+            ..Default::default()
+        };
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        let palette = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
+            st.take_visible();
+            let (search, filters) = (st.search.clone(), st.filters.clone());
+            st.view
+                .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+            headless_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(
+                        ui,
+                        &palette,
+                        &icons,
+                        inv,
+                        st,
+                        &mut prefs,
+                        &facts,
+                        &mut vec![],
+                        360.0,
+                        root,
+                        true,
+                        true,
+                    );
+                },
+            ));
+        };
+        for _ in 0..2 {
+            frame(&mut inv, &mut st);
+        }
+        assert!(!st.visible.contains(&hat(ids[0])), "folded at first");
+        st.search = "hat".into();
+        for _ in 0..2 {
+            frame(&mut inv, &mut st);
+        }
+        assert!(ids.iter().all(|id| st.visible.contains(&hat(*id))));
+        let chosen = HashSet::from([hat(ids[0]), hat(ids[1])]);
+        st.selected = Some(hat(ids[0]));
+        st.selection = chosen.clone();
+        frame(&mut inv, &mut st);
+        st.search.clear();
+        controls::after_search(&inv, &mut st, true);
+        for _ in 0..3 {
+            frame(&mut inv, &mut st);
+        }
+        assert_eq!(st.selection, chosen);
+        assert!(chosen.iter().all(|id| st.visible.contains(id)));
+        assert!(!st.visible.contains(&hat(ids[2])), "the others are folded again");
     }
 
     /// #5646 in the Legacy style, its rows 20 points high, with a name wide

@@ -1452,6 +1452,14 @@ pub enum NetEvent {
         id: Uuid,
         parent: Uuid,
         folder: bool,
+        /// The name the server's MoveInventoryItem gives it, if any.
+        name: Option<String>,
+    },
+    /// The simulator took these out of the inventory (RemoveInventoryItem,
+    /// RemoveInventoryFolder, RemoveInventoryObjects).
+    InventoryRemoved {
+        folders: Vec<Uuid>,
+        items: Vec<Uuid>,
     },
     InventoryProgress {
         request: Uuid,

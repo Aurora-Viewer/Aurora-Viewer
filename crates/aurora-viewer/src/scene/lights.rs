@@ -685,19 +685,19 @@ mod tests {
     #[test]
     fn the_studio_lights_come_first_and_over_the_maximum() {
         let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
-        let mut mine = placed(&view, 4, 2);
+        let mut mine = placed(&view, 8, 2);
         let texture = Uuid::from_u128(5);
         mine[0].texture = Some(texture);
-        for (max, world) in [(0, 0), (8, 8), (62, 60), (MAX_LIGHTS, 60)] {
+        for (max, world) in [(0, 0), (8, 8), (62, 56), (MAX_LIGHTS, 56)] {
             let mut lights: Vec<Candidate> = (0..80)
                 .map(|i| candidate(&view, i, view.eye + Vec3::X * (1.0 + i as f32), 1.0))
                 .collect();
             select_with_placed(&mut lights, max, &mine);
-            assert_eq!(lights.len(), 4 + world, "at a maximum of {max}");
-            assert!(lights[..4].iter().all(|c| is_placed(&c.light)));
+            assert_eq!(lights.len(), 8 + world, "at a maximum of {max}");
+            assert!(lights[..8].iter().all(|c| is_placed(&c.light)));
             assert_eq!(lights[0].texture, Some(texture), "a slot is asked for it");
-            assert!(lights[1..4].iter().all(|c| c.texture.is_none()));
-            assert!(lights[4..].iter().enumerate().all(|(i, c)| c.idx == i), "the nearest kept");
+            assert!(lights[1..8].iter().all(|c| c.texture.is_none()));
+            assert!(lights[8..].iter().enumerate().all(|(i, c)| c.idx == i), "the nearest kept");
             // (each followed on its own from a frame to the next)
             let ids: std::collections::HashSet<usize> = lights.iter().map(|c| c.idx).collect();
             assert_eq!(ids.len(), lights.len());
@@ -728,6 +728,25 @@ mod tests {
         slots.clear_world();
         assert_eq!(slots.lights, [None, Some(spot), None, None]);
         assert_eq!(slots.fade, [0.0, 0.6, 0.0, 0.0]);
+    }
+
+    /// As many studio spots as there can be: each has a shadow map of its own.
+    #[test]
+    fn every_studio_spot_has_a_shadow_map() {
+        use std::collections::HashSet;
+        let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
+        let mut lights = Vec::new();
+        select_with_placed(&mut lights, MAX_LIGHTS, &placed(&view, 8, 8));
+        let mut ranked: Vec<(f32, usize)> = lights
+            .iter()
+            .filter_map(|c| Some((shadow_weight(&c.light, &view)?, c.idx)))
+            .collect();
+        let mut slots = SpotShadowSlots::default();
+        let targets = slots.targets(&mut ranked, 8);
+        slots.update(&targets[..8], view.eye, view.dt);
+        let held: HashSet<usize> = slots.lights.iter().copied().flatten().collect();
+        assert_eq!(held.len(), 8);
+        assert_eq!(held, lights.iter().map(|c| c.idx).collect::<HashSet<_>>());
     }
 
     /// A studio spot takes a shadow map before the world's projectors, from
