@@ -16,11 +16,14 @@
 //! handle_rebake_textures (indra/newview/llviewermenu.cpp, originally LGPL
 //! 2.1): the textures are forgotten and downloaded again
 //! (`TextureStreamer::refresh`), and for a rebake the server is asked to
-//! bake our outfit again (`World::rebake`).
+//! bake our outfit again (`World::rebake`) — or, on a region without a
+//! baking of its own, our own bakes are composed and uploaded again
+//! (`local_bakes.rs`).
 
 use super::App;
 use crate::scene::avatar;
 use aurora_net::NetCommand;
+use std::time::Instant;
 use uuid::Uuid;
 
 impl App {
@@ -59,17 +62,25 @@ impl App {
 
     /// Advanced.RebakeTextures (handle_rebake_textures): the server bakes
     /// our outfit again (`World::rebake`) and our bakes are downloaded again
-    /// (FIRE-11800). Its local parts have no counterpart here: Aurora only
-    /// knows server bakes (forceBakeAllTextures), and the mesh LOD reset
-    /// and the region-crossing flag are not ported.
+    /// (FIRE-11800). Its local parts have no counterpart here: the mesh LOD
+    /// reset and the region-crossing flag are not ported. On a region
+    /// without a baking of its own there is no server to ask: the bakes are
+    /// composed and uploaded again, as its RebakeAvatarTextures does
+    /// (`local_bakes.rs`).
     pub(super) fn rebake(&mut self) {
         if !self.in_world() {
             return;
         }
-        log::info!("rebake: asking the server for a new appearance");
-        self.world.rebake();
-        for cmd in std::mem::take(&mut self.world.outfit.commands) {
-            self.send(cmd);
+        if self.world.bakes_locally() {
+            if self.local_bakes.rebake(Instant::now()) {
+                log::info!("rebake: baking our own appearance again");
+            }
+        } else {
+            log::info!("rebake: asking the server for a new appearance");
+            self.world.rebake();
+            for cmd in std::mem::take(&mut self.world.outfit.commands) {
+                self.send(cmd);
+            }
         }
         let me = self.world.agent_id;
         self.refresh_avatar_textures(me);
