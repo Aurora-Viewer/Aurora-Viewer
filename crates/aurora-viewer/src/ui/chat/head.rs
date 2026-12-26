@@ -243,7 +243,7 @@ pub(super) fn show(
             // without room for the panel the window widens for it
             // (`workspace::members_asked`); FSFloaterIM::onSlide
             // (Firestorm, indra/newview/fsfloaterim.cpp) opens it at any
-            // width, over the messages' own
+            // width, taking it from the messages
             let r = tool(ui, p, slot(), "users", tip, Tone::active(open));
             workspace::members_demo_mark(&r);
             crate::ui::widgets::pointer_follow::follow(&r);

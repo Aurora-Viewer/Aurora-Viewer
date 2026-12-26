@@ -1,9 +1,11 @@
 //! The pointer follows a button its own click moved: "Show the members"
 //! widens its window (`panel_room`) and the button goes with the edge, so
-//! that the next click would press what stands there now (#7354). The
-//! reference viewers have no such button. The system's pointer goes by as
-//! much as the button did, only where the button shows, and never when the
-//! hand has already taken it elsewhere.
+//! that the next click would press what stands there now (#7354). Aurora's
+//! own: in the Second Life viewer and Alchemy the list's button goes away
+//! with the edge of a torn-off window and the pointer stays
+//! (LLFloaterIMSessionTab), and in Firestorm the window keeps its width. The
+//! system's pointer goes by as much as the button did, only where the button
+//! shows, and never when the hand has already taken it elsewhere.
 
 use egui::{Pos2, Rect, Response, ViewportId};
 

@@ -272,6 +272,15 @@ pub(crate) fn native(ctx: &egui::Context, window: egui::Id) -> bool {
     ctx.data(|d| d.get_temp::<bool>(window.with("outside native"))).unwrap_or(false)
 }
 
+/// The window outside of `window` is maximized or full screen: it takes no
+/// size of ours (`reconcile`), and what it measures is the system's.
+pub(crate) fn maximized(ctx: &egui::Context, window: egui::Id) -> bool {
+    ctx.input_for(viewport(window), |i| {
+        let info = i.raw.viewports.get(&i.raw.viewport_id);
+        info.is_some_and(|info| info.maximized == Some(true) || info.fullscreen == Some(true))
+    })
+}
+
 pub(crate) fn set_native(ctx: &egui::Context, window: egui::Id, native: bool) {
     ctx.data_mut(|d| {
         if native {
@@ -355,9 +364,10 @@ fn continue_tearoff_drag(window: &Window) {
 }
 
 /// `size` brought down to the screen the window is on, `room` in the
-/// interface's points: its content scrolls in what is left.
-fn fitting(size: egui::Vec2, room: Option<egui::Vec2>) -> egui::Vec2 {
-    room.map_or(size, |room| egui::vec2(size.x.min(room.x), size.y.min(room.y * SCREEN_SHARE)))
+/// interface's points: its content scrolls in what is left. Never under
+/// `has`, the size a window sized by the user has already.
+fn fitting(size: egui::Vec2, room: Option<egui::Vec2>, has: egui::Vec2) -> egui::Vec2 {
+    room.map_or(size, |room| size.min(egui::vec2(room.x, room.y * SCREEN_SHARE).max(has)))
 }
 
 /// The size `size` (in the interface's points) to ask of the system at the
@@ -963,7 +973,7 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
             native.route.window(fresh, native.overlay.is_some(), &mut cut)
         };
         let size = native.window.inner_size();
-        pass_input(
+        let mut input = pass_input(
             raw,
             ids,
             (size.width, size.height),
@@ -971,7 +981,12 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
             zoom,
             native.focused,
             clock,
-        )
+        );
+        if let Some(info) = input.viewports.get_mut(&ids.this) {
+            info.maximized = Some(native.window.is_maximized());
+            info.fullscreen = Some(native.window.fullscreen().is_some());
+        }
+        input
     });
     // (egui wants the window's code run whatever happens: `Outside::show`
     // only asks for a window that is open, so this is never the case)
@@ -1236,7 +1251,19 @@ impl Outside {
                     let room = crate::screen_info::size(&monitor)?.to_logical::<f32>(monitor.scale_factor());
                     Some(egui::vec2(room.width / zoom, room.height / zoom))
                 });
-                let size = whole(fitting(size, room), zoom);
+                // (a window the user sizes never loses what it has: only what
+                // it would gain is cut to the screen)
+                let has = if held {
+                    egui::Vec2::ZERO
+                } else {
+                    let has = native.window.inner_size().to_logical::<f32>(native.window.scale_factor());
+                    egui::vec2(has.width / zoom, has.height / zoom)
+                };
+                let fitted = fitting(size, room, has);
+                if fitted.x < size.x {
+                    crate::ui::widgets::panel_room::fitted(ctx, window, fitted.x);
+                }
+                let size = whole(fitted, zoom);
                 // a held size is the least and the most the system allows:
                 // both are lifted for the change, then set to the new size
                 if held {
@@ -2142,8 +2169,22 @@ mod tests {
     }
 
     #[test]
+    fn a_window_the_user_sized_keeps_what_it_has() {
+        let room = Some(egui::vec2(1280.0, 800.0));
+        // widened for a panel: only the width is cut, its height stays
+        let has = egui::vec2(1200.0, 780.0);
+        assert_eq!(fitting(egui::vec2(1303.0, 780.0), room, has), egui::vec2(1280.0, 780.0));
+        // already over two screens: it does not shrink
+        let has = egui::vec2(1500.0, 600.0);
+        assert_eq!(fitting(egui::vec2(1603.0, 600.0), room, has), egui::vec2(1500.0, 600.0));
+        // made smaller, it is
+        assert_eq!(fitting(egui::vec2(700.0, 500.0), room, has), egui::vec2(700.0, 500.0));
+    }
+
+    #[test]
     fn a_size_larger_than_the_screen_is_brought_down_to_it() {
         let room = Some(egui::vec2(1280.0, 800.0));
+        let fitting = |size, room| fitting(size, room, egui::Vec2::ZERO);
         assert_eq!(fitting(egui::vec2(400.0, 600.0), room), egui::vec2(400.0, 600.0));
         // taller than the screen less the system's bars: its content scrolls
         assert_eq!(fitting(egui::vec2(400.0, 1100.0), room), egui::vec2(400.0, 720.0));

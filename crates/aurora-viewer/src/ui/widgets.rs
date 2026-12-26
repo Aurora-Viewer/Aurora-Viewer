@@ -1349,7 +1349,10 @@ impl<'a> Floater<'a> {
             // "Reset window positions and sizes": back inside the viewer's,
             // where it takes its default place and size below
             crate::outside::want(ctx, window_id, false);
-            ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
+            ctx.data_mut(|d| {
+                d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE));
+                panel_room::forget(d, window_id, true);
+            });
         }
         let min_id = egui::Id::unique((self.id, "minimized"));
         // `place_floater` asked a position and a size: they beat the rect a
@@ -1377,7 +1380,7 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 if !placed {
                     d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
-                    panel_room::forget(d, window_id);
+                    panel_room::forget(d, window_id, false);
                 }
             });
             if self.cascade.is_some() {
@@ -2228,6 +2231,7 @@ impl<'a> Floater<'a> {
                 .data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)))
                 .or_else(|| inside.and_then(|s| s.size))
                 .unwrap_or(self.default_size);
+            panel_room::opens_outside(ctx, window_id);
             let mut min = inside.map_or(self.default_pos, |s| s.left_top_pos());
             let tearoff = crate::outside::take_start_drag(ctx, window_id);
             if let Some(pointer) = tearoff {

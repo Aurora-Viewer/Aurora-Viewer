@@ -211,7 +211,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         }
         let siblings = windows.iter().filter(|w| w.group == group).map(|w| w.id).collect();
         // placed anew, at a size no panel added to
-        super::panel_room::forget(data, id);
+        super::panel_room::forget(data, id, false);
         siblings
     });
     leaving.retain(|&sibling| crate::ui::layout::reset_pending(ctx, sibling));

@@ -1,13 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   [Second Life viewer] newview/llfloaterimsessiontab.cpp
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
 //   newview/llgiveinventory.cpp, newview/llgiveinventory.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (timestamp options)
-//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   [Firestorm] newview/fsfloaternearbychat.cpp,
+//   newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -148,9 +152,12 @@ fn members_room_now(was: Option<bool>, width: f32) -> bool {
 
 /// Before a window of conversations draws: what its members' button asked
 /// at the last frame, so that the panel and the window's width change
-/// together. The window `id` widens by what the panel lacks, from the size
-/// it has, and takes its own width back once the panel is closed, or gone
-/// with the style (`workspace` false).
+/// together (outside the viewer, the system sizes it in its own time). The window `id` widens by what the panel lacks, from the size
+/// it has, as a torn-off group chat does for its list in the Second Life
+/// viewer and Alchemy (LLFloaterIMSessionTab::onSlide and forceReshape,
+/// indra/newview/llfloaterimsessiontab.cpp), where Firestorm narrows the
+/// messages instead (FSFloaterIM::onSlide). Aurora's own: it takes its width
+/// back once the panel is closed, or gone with the style (`workspace` false).
 pub(super) fn members_asked(ctx: &egui::Context, id: &str, workspace: bool, st: &mut ChatUi) {
     use crate::ui::widgets::panel_room;
     st.layout_jump = false;
