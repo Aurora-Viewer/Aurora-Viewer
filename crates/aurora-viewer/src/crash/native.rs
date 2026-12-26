@@ -114,17 +114,28 @@ mod platform {
         let mut code = 1;
         // SAFETY: valid process handle and output pointer.
         anyhow::ensure!(unsafe { GetExitCodeProcess(process.0, &mut code) } != 0, "cannot query viewer exit");
-        if super::super::should_report(dir, code)
-            && !super::super::ended_by_update(dir, code, || {
-                aurora_updater::install::ended_by_update(super::super::UPDATE_ROLLBACK_WAIT)
-            })
-        {
-            super::super::preserve(dir, code)?;
-            super::super::show_once(dir)?;
-        } else {
+        let report = super::super::should_report(dir, code);
+        let claim = (report && super::super::killed_by_test_harness(dir, code)).then(|| super::super::claim_quiet_end(dir));
+        match claim {
+            // An automated test's own end: removed.
+            Some(Ok(())) => super::super::remove_quiet_end(dir),
+            // Another viewer's recovery claimed it first: its window shows
+            // it, files intact. A claim that cannot be written for another
+            // reason hands it to nobody: reported as usual, below.
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            _ if report
+                && !super::super::ended_by_update(dir, code, || {
+                    aurora_updater::install::ended_by_update(super::super::UPDATE_ROLLBACK_WAIT)
+                }) =>
+            {
+                super::super::preserve(dir, code)?;
+                super::super::show_once(dir)?;
+            }
             // The viewer has exited and closed its files. This directory is
             // the validated UUID session supplied by our own parent only.
-            let _ = std::fs::remove_dir_all(dir);
+            _ => {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
         Ok(())
     }

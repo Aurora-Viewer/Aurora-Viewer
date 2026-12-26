@@ -14,6 +14,7 @@
 //! trapezoids. The result is in the mesh's own space (-0.5 to 0.5 along an
 //! axis the mesh fills): a map stretches and turns it like the object.
 
+use crate::scene::meshes::NoFaces;
 use aurora_assets::mesh::MeshFace;
 use glam::Vec2;
 use std::collections::{HashMap, HashSet};
@@ -430,8 +431,12 @@ fn trapezoids(loops: &[Vec<Vec2>], into: &mut Ground) {
 
 /// What is known of the footprint of a mesh seen along an axis.
 enum Known {
-    /// Being made, and what it was until then.
-    AtWork(Option<Arc<Footprint>>),
+    /// Being made. What it was until then, and the level that this was made from (None:
+    /// it is the first time).
+    AtWork {
+        footprint: Option<Arc<Footprint>>,
+        lod: Option<u8>,
+    },
     /// Made from level `lod` of the mesh (0 to 3; None: that level gives
     /// nothing a map can use, the mesh keeps its box). `asked`: when the
     /// scene was last asked for a finer level.
@@ -440,11 +445,14 @@ enum Known {
         lod: u8,
         asked: Instant,
     },
-    /// The scene did not hold the mesh when it was last asked.
+    /// The scene did not hold the mesh when it was last asked, or the disk had lost
+    /// it.
     NotHeld(Instant),
 }
 
-type Made = ((Uuid, u8), u8, Option<Footprint>);
+/// Of a mesh seen along an axis, from this level: None when that gives nothing a map
+/// can use.
+type Made = ((Uuid, u8), u8, Result<Option<Footprint>, NoFaces>);
 
 /// The footprints of the meshes the maps drew, kept for the session.
 pub struct Footprints {
@@ -455,6 +463,16 @@ pub struct Footprints {
     at_work: usize,
     /// Counts the footprints that arrived: a map redraws its meshes then.
     revision: u64,
+}
+
+impl Known {
+    /// Nothing finer came than what was there, from level `lod`.
+    fn as_before(footprint: Option<Arc<Footprint>>, lod: Option<u8>, asked: Instant) -> Known {
+        match lod {
+            Some(lod) => Known::Made { footprint, lod, asked },
+            None => Known::NotHeld(asked),
+        }
+    }
 }
 
 impl Default for Footprints {
@@ -476,7 +494,7 @@ impl Footprints {
     pub fn get(&self, id: Uuid, axis: usize) -> Option<Arc<Footprint>> {
         let key = (id, axis as u8);
         let (footprint, settled) = match self.known.get(&key) {
-            Some(Known::AtWork(footprint)) => (footprint.clone(), true),
+            Some(Known::AtWork { footprint, .. }) => (footprint.clone(), true),
             Some(Known::Made { footprint, lod, .. }) => (footprint.clone(), *lod >= FINEST),
             Some(Known::NotHeld(_)) | None => (None, false),
         };
@@ -495,19 +513,24 @@ impl Footprints {
     /// asked for. `held` gives the finest level the scene holds of a mesh
     /// (0 to 3) and what decodes its triangles (None while it holds none),
     /// `run` starts a job away from the frame.
-    pub fn refresh<M: FnOnce() -> Option<Vec<MeshFace>> + Send + 'static>(
+    pub fn refresh<M: FnOnce() -> Result<Vec<MeshFace>, NoFaces> + Send + 'static>(
         &mut self,
         now: Instant,
         mut held: impl FnMut(&Uuid) -> Option<(u8, M)>,
         mut run: impl FnMut(Box<dyn FnOnce() + Send>),
     ) {
-        while let Ok((key, lod, footprint)) = self.made.1.try_recv() {
+        while let Ok((key, lod, made)) = self.made.1.try_recv() {
             self.at_work = self.at_work.saturating_sub(1);
-            let before = match self.known.remove(&key) {
-                Some(Known::AtWork(before)) => before,
-                _ => None,
+            let (before, tried) = match self.known.remove(&key) {
+                Some(Known::AtWork { footprint, lod }) => (footprint, lod),
+                _ => (None, None),
             };
-            let footprint = footprint.filter(|f| lod >= FINEST || f.span.min_element() >= FILLS).map(Arc::new);
+            if made == Err(NoFaces::Gone) {
+                self.known.insert(key, Known::as_before(before, tried, now));
+                continue;
+            }
+            let believed = |f: &Footprint| lod >= FINEST || f.span.min_element() >= FILLS;
+            let footprint = made.ok().flatten().filter(believed).map(Arc::new);
             self.revision += u64::from(footprint.is_some());
             self.known.insert(
                 key,
@@ -525,12 +548,12 @@ impl Footprints {
             return;
         }
         if self.known.len() > MOST_KNOWN {
-            self.known.retain(|_, known| matches!(known, Known::AtWork(_)));
+            self.known.retain(|_, known| matches!(known, Known::AtWork { .. }));
         }
         let mut later = HashSet::new();
         for key in wanted.drain() {
             let (tried, asked, before) = match self.known.get(&key) {
-                Some(Known::AtWork(_)) => continue,
+                Some(Known::AtWork { .. }) => continue,
                 Some(Known::Made { footprint, lod, asked }) => (Some(*lod), Some(*asked), footprint.clone()),
                 Some(Known::NotHeld(asked)) => (None, Some(*asked), None),
                 None => (None, None, None),
@@ -547,25 +570,20 @@ impl Footprints {
             }
             match held(&key.0) {
                 Some((lod, faces)) if tried.is_none_or(|tried| lod > tried) => {
-                    self.known.insert(key, Known::AtWork(before));
+                    let known = Known::AtWork {
+                        footprint: before,
+                        lod: tried,
+                    };
+                    self.known.insert(key, known);
                     self.at_work += 1;
                     let made = self.made.0.clone();
                     run(Box::new(move || {
-                        let footprint = faces().and_then(|faces| Footprint::of_faces(&faces, key.1 as usize));
+                        let footprint = faces().map(|faces| Footprint::of_faces(&faces, key.1 as usize));
                         let _ = made.send((key, lod, footprint));
                     }));
                 }
-                // nothing finer than what it was made from
                 _ => {
-                    let known = match tried {
-                        Some(lod) => Known::Made {
-                            footprint: before,
-                            lod,
-                            asked: now,
-                        },
-                        None => Known::NotHeld(now),
-                    };
-                    self.known.insert(key, known);
+                    self.known.insert(key, Known::as_before(before, tried, now));
                 }
             }
         }
@@ -612,7 +630,7 @@ mod tests {
         }
     }
 
-    type Faces = fn() -> Option<Vec<MeshFace>>;
+    type Faces = fn() -> Result<Vec<MeshFace>, NoFaces>;
 
     #[test]
     fn a_box_is_one_outline_of_four_corners() {
@@ -746,7 +764,7 @@ mod tests {
             now,
             |id| {
                 asked += 1;
-                (*id == held).then_some((FINEST, || Some(vec![square_face(1.0)])))
+                (*id == held).then_some((FINEST, || Ok(vec![square_face(1.0)])))
             },
             |job| jobs.push(job),
         );
@@ -784,7 +802,7 @@ mod tests {
         let round = |footprints: &mut Footprints, at: Instant, lod: u8, side: f32| {
             let _ = footprints.get(id, 2);
             let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
-            footprints.refresh(at, |_| Some((lod, move || Some(vec![square_face(side)]))), |job| jobs.push(job));
+            footprints.refresh(at, |_| Some((lod, move || Ok(vec![square_face(side)]))), |job| jobs.push(job));
             let started = jobs.len();
             jobs.drain(..).for_each(|job| job());
             footprints.refresh(at, |_| -> Option<(u8, Faces)> { None }, |_| {});
@@ -808,5 +826,36 @@ mod tests {
         assert_eq!(footprints.revision(), 2);
         assert!(!Arc::ptr_eq(&low, &high));
         assert_eq!(round(&mut footprints, now + RETRY * 10, 3, 1.0), 0);
+    }
+
+    /// The mesh left the memory, and the disk has lost it or does not answer.
+    #[test]
+    fn a_level_that_is_gone_is_asked_for_again() {
+        let id = Uuid::from_u128(1);
+        let square: Faces = || Ok(vec![square_face(1.0)]);
+        let round = |footprints: &mut Footprints, at: Instant, lod: u8, faces: Faces| {
+            let _ = footprints.get(id, 2);
+            let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+            footprints.refresh(at, |_| Some((lod, faces)), |job| jobs.push(job));
+            let started = jobs.len();
+            jobs.drain(..).for_each(|job| job());
+            footprints.refresh(at, |_| -> Option<(u8, Faces)> { None }, |_| {});
+            started
+        };
+        let now = Instant::now();
+        // (known from a coarser level before that, or not at all)
+        for had in [false, true] {
+            let mut footprints = Footprints::default();
+            assert!(!had || round(&mut footprints, now, 2, square) == 1);
+            let gone = now + RETRY * 2;
+            assert_eq!(round(&mut footprints, gone, FINEST, || Err(NoFaces::Gone)), 1);
+            assert_eq!(footprints.get(id, 2).is_some(), had);
+            assert_eq!(round(&mut footprints, gone + Duration::from_secs(1), FINEST, square), 0);
+            // (a coarser one than what is there is of no use)
+            assert_eq!(round(&mut footprints, gone + RETRY * 2, 1, square), usize::from(!had));
+            assert_eq!(round(&mut footprints, gone + RETRY * 4, FINEST, square), 1);
+            assert!(footprints.get(id, 2).is_some());
+            assert_eq!(round(&mut footprints, gone + RETRY * 6, FINEST, square), 0);
+        }
     }
 }

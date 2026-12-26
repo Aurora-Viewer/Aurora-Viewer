@@ -79,7 +79,7 @@ impl TexRefreshDemo {
         for ext in ["part", "bc7"] {
             let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.{ext}")));
         }
-        if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| std::fs::write(tex.join(format!("{TEXTURE}.j2c")), &stale)) {
+        if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| crate::cache::write_plain(tex.join(format!("{TEXTURE}.j2c")), &stale)) {
             log::warn!("demo texture refresh: stale file not written ({e})");
         }
         let served: PathBuf = std::env::temp_dir().join("aurora-demo-texrefresh.j2c");
@@ -87,7 +87,8 @@ impl TexRefreshDemo {
             log::warn!("demo texture refresh: served file not written ({e})");
             return;
         }
-        match super::asset_server::start(Arc::new(vec![served]), DELAY, |id| (*id == TEXTURE).then_some(0)) {
+        let link = super::asset_server::Link::new(DELAY, None);
+        match super::asset_server::start(Arc::new(vec![served]), link, |id| (*id == TEXTURE).then_some(0)) {
             Ok(url) => {
                 let mut caps = world.main().map(|r| (*r.caps).clone()).unwrap_or_default();
                 caps.insert("ViewerAsset".to_owned(), url);

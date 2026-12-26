@@ -23,7 +23,12 @@
 //! others are still written. The Legacy Viewer saves one texture per frame
 //! from its texture cache; here three at a time, decoded and encoded on
 //! workers.
+//!
+//! A glTF file holds its textures: `TextureSaver::embed` fetches them the
+//! same way, under the same permits, but keeps each as PNG bytes in memory,
+//! written into the file once they are all here.
 
+use super::gltf::Embedded;
 use super::storage::Stored;
 use super::{ImageFormat, TextureFiles};
 use crate::scene::Scene;
@@ -47,7 +52,7 @@ struct Job {
     permit: TexturePermit,
     path: PathBuf,
     since: Instant,
-    writing: Option<Receiver<Result<(), String>>>,
+    writing: Option<Receiver<Result<Option<Embedded>, String>>>,
 }
 
 pub enum TexturePermit {
@@ -55,9 +60,20 @@ pub enum TexturePermit {
     Upload(Arc<Stored>),
 }
 
+/// What a finished saver hands back to the model's writer.
+#[derive(Default)]
+pub struct Saved {
+    /// The textures written beside the model, or held in `embedded`.
+    pub written: HashSet<Uuid>,
+    /// The PNG images of an embedding saver, by texture.
+    pub embedded: HashMap<Uuid, Embedded>,
+}
+
 /// The texture files of one export, written over the next frames.
 pub struct TextureSaver {
     format: ImageFormat,
+    /// Keep the textures in memory (`embedded`) instead of writing files.
+    embed: bool,
     queue: VecDeque<(Uuid, PathBuf, TexturePermit)>,
     active: Vec<Job>,
     pub total: usize,
@@ -65,6 +81,7 @@ pub struct TextureSaver {
     pub written: HashSet<Uuid>,
     /// To keep resident while they are written (drained by the app).
     pub wanted_images: HashSet<Uuid>,
+    embedded: HashMap<Uuid, Embedded>,
 }
 
 impl TextureSaver {
@@ -79,11 +96,30 @@ impl TextureSaver {
         queue.sort_by(|a, b| a.1.cmp(&b.1));
         Self {
             format,
+            embed: false,
             total: queue.len(),
             queue: queue.into(),
             active: Vec::new(),
             written: HashSet::new(),
             wanted_images: HashSet::new(),
+            embedded: HashMap::new(),
+        }
+    }
+
+    /// The textures of `files` as PNG in memory, for a glTF file (no path is
+    /// written).
+    pub fn embed(files: &TextureFiles, permits: HashMap<Uuid, TexturePermit>) -> Self {
+        Self {
+            embed: true,
+            ..Self::new(files, Path::new(""), ImageFormat::Png, permits)
+        }
+    }
+
+    /// The textures that reached their destination, once none is left.
+    pub fn finish(self) -> Saved {
+        Saved {
+            written: self.written,
+            embedded: self.embedded,
         }
     }
 
@@ -104,7 +140,7 @@ impl TextureSaver {
                 writing: None,
             });
         }
-        let format = self.format;
+        let (format, embed) = (self.format, self.embed);
         let mut finished = Vec::new();
         for (n, job) in self.active.iter_mut().enumerate() {
             if let Some(rx) = &job.writing {
@@ -135,14 +171,21 @@ impl TextureSaver {
             job.writing = Some(rx);
             let (id, path, wake) = (job.id, job.path.clone(), ctx.clone());
             scene.jobs.execute(move || {
-                let _ = tx.send(write(id, source, &path, format));
+                let _ = tx.send(if embed {
+                    embed_png(id, source).map(Some)
+                } else {
+                    write(id, source, &path, format).map(|()| None)
+                });
                 wake.request_repaint();
             });
         }
         for (n, result) in finished.into_iter().rev() {
             let job = self.active.swap_remove(n);
             match result {
-                Ok(()) => {
+                Ok(image) => {
+                    if let Some(image) = image {
+                        self.embedded.insert(job.id, image);
+                    }
                     self.written.insert(job.id);
                 }
                 Err(reason) => log::warn!("object export: a texture was not saved: {reason}"),
@@ -161,22 +204,53 @@ enum Source {
     Upload(Arc<Stored>),
 }
 
+/// The pixels of an uploaded original. HTTP completion and a readable COM
+/// marker do not prove that the entire image arrived: the decoder checks it.
+fn original_pixels(data: &[u8]) -> Result<Arc<aurora_render::preview::Image>, String> {
+    let pixels = aurora_assets::j2k::decode_export_original(data).map_err(|e| e.to_string())?;
+    Ok(Arc::new(aurora_render::preview::Image {
+        size: [pixels.width, pixels.height],
+        rgba: crate::scene::jobs::to_rgba(pixels.components, &pixels.data, (pixels.width * pixels.height) as usize).into(),
+    }))
+}
+
+fn encode(image: &aurora_render::preview::Image, kind: image::ImageFormat) -> Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(&mut out, &image.rgba, image.size[0], image.size[1], image::ColorType::Rgba8, kind)
+        .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// A texture as PNG in memory, for a glTF file; `alpha` when a pixel is not
+/// opaque (the material then blends).
+fn embed_png(id: Uuid, source: Source) -> Result<Embedded, String> {
+    let image = match source {
+        Source::Upload(original) => original_pixels(&original.read().map_err(|e| e.to_string())?)?,
+        Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
+    };
+    Ok(Embedded {
+        png: encode(&image, image::ImageFormat::Png)?,
+        alpha: has_alpha(&image.rgba),
+    })
+}
+
+/// Whether any RGBA pixel is not fully opaque.
+fn has_alpha(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 255)
+}
+
 /// CacheReadResponder::completed. A comment grants access only to the
 /// bytes it came from. Never resolve a second source by UUID or path.
 fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(), String> {
     let image = match source {
         Source::Upload(original) => {
             let data = original.read().map_err(|e| e.to_string())?;
-            // HTTP completion and a readable COM marker do not prove that
-            // the entire image arrived. Check the original even for J2C.
-            let pixels = aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
+            // Check the original even for J2C.
+            let image = original_pixels(&data)?;
             if format == ImageFormat::J2c {
                 return super::sidecar::write(path, &data).map_err(|e| e.to_string());
             }
-            Arc::new(aurora_render::preview::Image {
-                size: [pixels.width, pixels.height],
-                rgba: crate::scene::jobs::to_rgba(pixels.components, &pixels.data, (pixels.width * pixels.height) as usize).into(),
-            })
+            image
         }
         Source::Inventory(source) if format == ImageFormat::J2c => {
             if source.decoded != Some(0) {
@@ -192,15 +266,12 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
         }
         Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
     };
-    let mut out = std::io::Cursor::new(Vec::new());
     let kind = if format == ImageFormat::Png {
         image::ImageFormat::Png
     } else {
         image::ImageFormat::Tga
     };
-    image::write_buffer_with_format(&mut out, &image.rgba, image.size[0], image.size[1], image::ColorType::Rgba8, kind)
-        .map_err(|e| e.to_string())?;
-    super::sidecar::write(path, out.get_ref()).map_err(|e| e.to_string())
+    super::sidecar::write(path, &encode(&image, kind)?).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -250,5 +321,37 @@ fn all_formats_save_the_checked_upload_even_when_the_resident_texture_changed() 
             assert_eq!(image::open(path).unwrap().to_rgba8().into_raw(), [42, 42, 42, 255].repeat(16 * 16));
         }
     }
+    // a glTF file gets the same checked pixels, and no file is written
+    let listed = std::fs::read_dir(&dir).unwrap().count();
+    let files = TextureFiles::new([(id, "wood".into())], ImageFormat::Png);
+    let mut saver = TextureSaver::embed(&files, HashMap::from([(id, TexturePermit::Upload(original.clone()))]));
+    saver.poll(&ctx, &mut scene, now);
+    saver.poll(&ctx, &mut scene, now);
+    assert_eq!(saver.left(), 0);
+    let saved = saver.finish();
+    assert_eq!(saved.written, HashSet::from([id]));
+    let image = &saved.embedded[&id];
+    assert!(!image.alpha);
+    let pixels = image::load_from_memory(&image.png).unwrap().to_rgba8().into_raw();
+    assert_eq!(pixels, [42, 42, 42, 255].repeat(16 * 16));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), listed);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_embedding_saver_needs_a_permit_and_names_png() {
+    let (allowed, refused) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let files = TextureFiles::new([(allowed, "Brick".into()), (refused, "Wood".into())], ImageFormat::Png);
+    let saver = TextureSaver::embed(&files, HashMap::from([(allowed, TexturePermit::Inventory)]));
+    assert!(saver.embed);
+    assert_eq!(saver.format, ImageFormat::Png);
+    assert_eq!((saver.total, saver.left()), (1, 1));
+    assert_eq!(saver.queue[0].0, allowed);
+}
+
+#[test]
+fn alpha_is_any_pixel_below_opaque() {
+    assert!(!has_alpha(&[1, 2, 3, 255, 4, 5, 6, 255]));
+    assert!(has_alpha(&[1, 2, 3, 255, 4, 5, 6, 254]));
+    assert!(!has_alpha(&[]));
 }

@@ -143,6 +143,13 @@ What each part tells the one who fixes it:
   to the user with `dmesg` restricted, the line pushed out by 1,000 later
   kernel lines or outside the window, the viewer in a container with its
   own process numbers, and systemd-oomd's kills are not kernel lines.
+  On Windows, an offline demo viewer of an automated test (title tagged
+  `[AUTOMATION - DO NOT TOUCH]`) that the test harness stopped from outside
+  (exit code 0xFFFFFFFF or 1) is not reported either, when it shows no sign
+  of a problem of its own: it was healthy until then (its window answered,
+  the watchdog saw no freeze, and it never lost its GPU). A crash, a freeze
+  the watchdog saw, a GPU loss or a window that never answered in such a
+  viewer is reported.
 - **Windows restart**, **Windows error record**, **Windows hang record**
   (Windows only, when Windows recorded them; read from its event log with
   the OS GPU reset records, under the same two-second budget,
