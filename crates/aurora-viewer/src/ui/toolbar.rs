@@ -1533,6 +1533,24 @@ impl ToolbarUi {
     /// What was let go over `zone`, a drawer's or a floating block's panel,
     /// this frame, taken from egui: as `Response::dnd_release_payload`, for
     /// `carried`.
+    /// A drawer or a floating block holds controls only: the Window tray
+    /// placement item stays on a bar, so these refuse it with the
+    /// not-allowed cursor instead of silently dropping it.
+    pub(super) fn tray_refused(ctx: &egui::Context, zone: &Response) -> bool {
+        let tray = Self::carried(ctx).is_some_and(|drag| {
+            structure::is_tray(&drag.button.command) || drag.members.iter().any(|button| structure::is_tray(&button.command))
+        });
+        if !tray || !zone.contains_pointer() {
+            return false;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        if ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary)) {
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drop_handled"), true));
+            egui::DragAndDrop::clear_payload(ctx);
+        }
+        true
+    }
+
     fn released_on(zone: &Response) -> Option<std::sync::Arc<Drag>> {
         if zone.dnd_hover_payload::<Drag>().is_some() {
             return zone.dnd_release_payload::<Drag>();

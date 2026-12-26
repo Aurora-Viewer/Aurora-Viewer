@@ -5416,6 +5416,23 @@ fn the_interfaces_block_is_a_drawer_of_the_presets_its_eyes_keep() {
     assert!(settings.drawers[drawers::INTERFACES].buttons.is_empty());
 }
 
+#[test]
+fn window_tray_is_refused_by_drawers_and_floating_blocks() {
+    let drag = Drag {
+        button: tests::button(structure::WINDOW_TRAY),
+        from: Some(Bar::Bottom),
+        members: Vec::new(),
+    };
+    assert!(drawers::insertion_edit("drawer", 0, &drag).is_none());
+    assert!(drawers::insertion_edit(drawers::FLOATING_PREVIEW, 0, &drag).is_none());
+    let group = Drag {
+        button: tests::button("people"),
+        from: Some(Bar::Top),
+        members: vec![tests::button("people"), tests::button(structure::WINDOW_TRAY)],
+    };
+    assert!(drawers::insertion_edit("drawer", 0, &group).is_none());
+}
+
 /// "Interfaces" sits before "Separator" in the window, out of the searched
 /// catalogue, and rests once placed (human request, 2026-11-26).
 #[test]
