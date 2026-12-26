@@ -949,6 +949,23 @@ impl ModalGround {
     }
 }
 
+/// A modal the app has requested this pass, before its dialog is drawn.
+/// egui's `top_modal_layer()` names only the previous pass's modal, so code
+/// that runs before the first draw (the build shortcuts' modal guard) cannot
+/// see a dialog on its opening pass without this.
+pub fn note_modal_pending(ctx: &egui::Context) {
+    let id = egui::Id::unique("aurora_modal_pending");
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(id, pass));
+}
+
+/// Whether a modal was requested or shown in this pass.
+pub fn modal_pending(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique("aurora_modal_pending");
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(id)).is_some_and(|at| at == pass)
+}
+
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
@@ -1032,6 +1049,7 @@ impl Modal {
     }
 
     fn show_here(self, ctx: &egui::Context, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::ModalResponse<()> {
+        note_modal_pending(ctx);
         let layer = self.0.area.layer();
         let (offset_id, rect_id) = (layer.id.with("modal_offset"), layer.id.with("modal_rect"));
         let mut modal = self.0;

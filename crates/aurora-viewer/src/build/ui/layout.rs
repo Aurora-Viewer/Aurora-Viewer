@@ -75,6 +75,7 @@ pub(super) fn title(item: Item) -> &'static str {
         Item::Actions => aurora_i18n::tr!("build-layout-actions"),
         Item::Face => aurora_i18n::tr!("build-compact-select-face"),
         Item::StretchTextures => aurora_i18n::tr!("build-compact-stretch-textures"),
+        Item::StretchLinksets => aurora_i18n::tr!("build-compact-stretch-linksets"),
         Item::Linked => aurora_i18n::tr!("build-compact-linked"),
         Item::ScaleBoth => aurora_i18n::tr!("build-compact-both-sides"),
         Item::RootAxis => aurora_i18n::tr!("build-compact-root-axis"),
@@ -814,6 +815,7 @@ pub(super) fn control(
         Item::Face => tool.edit_mode == EditMode::Face,
         Item::Linked => s.edit_linked,
         Item::StretchTextures => s.scale_stretch_textures,
+        Item::StretchLinksets => s.stretch_linksets,
         Item::ScaleBoth => s.scale_uniform,
         Item::RootAxis => s.actual_root,
         Item::Highlight => s.show_highlight,
@@ -841,6 +843,10 @@ pub(super) fn control(
     let link = (item == Item::Linked && value && !s.legacy_window).then(|| tool.selected_link_number(world));
     ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(width);
+        let experimental = item == Item::StretchLinksets;
+        if experimental {
+            ui.spacing_mut().item_spacing.x = 6.0;
+        }
         let label = match link {
             Some(number) => aurora_i18n::tr!(
                 "build-compact-link-value",
@@ -851,7 +857,14 @@ pub(super) fn control(
         if item == Item::ShowDetailedSelection && !tool.wireframe_supported {
             ui.disable();
         }
-        let response = widgets::checkbox(ui, p, &mut value, RichText::new(label).size(common::BODY));
+        let response = ui
+            .scope(|ui| {
+                if experimental {
+                    ui.set_max_width((ui.available_width() - 19.0).max(1.0));
+                }
+                widgets::checkbox(ui, p, &mut value, RichText::new(label).size(common::BODY))
+            })
+            .inner;
         let response = match item {
             Item::ShowDetailedSelection if !tool.wireframe_supported => {
                 response.on_disabled_hover_text(aurora_i18n::tr!("build-selection-wireframe-unavailable"))
@@ -860,6 +873,10 @@ pub(super) fn control(
             Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
             _ => response,
         };
+        if experimental {
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
+            widgets::experimental_mark(ui, p, mark, ui.scope_id().with("stretch-linksets-experimental"));
+        }
         if let Some(number) = link {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -892,6 +909,7 @@ pub(super) fn control(
                 Item::Face => tool.set_edit_mode(world, s, if value { EditMode::Face } else { EditMode::Move }),
                 Item::Linked => tool.set_edit_linked(world, s, value),
                 Item::StretchTextures => s.scale_stretch_textures = value,
+                Item::StretchLinksets => s.stretch_linksets = value,
                 Item::ScaleBoth => s.scale_uniform = value,
                 Item::RootAxis => s.actual_root = value,
                 Item::Highlight => s.show_highlight = value,
@@ -1300,6 +1318,7 @@ pub(super) fn settings(
                     if s.legacy_window {
                         for item in [
                             Item::Snap,
+                            Item::StretchLinksets,
                             Item::OwnedOnly,
                             Item::MovableOnly,
                             Item::Surrounding,

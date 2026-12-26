@@ -753,7 +753,7 @@ pub fn show_transform_arranged(
     }
     if let Some(v) = paste {
         tool.set_transform(world, s, Some(pasted_position(world, idx, v)), None, None, true);
-    } else if e.changed {
+    } else if e.changed && !tool.manip.dragging() {
         tool.set_transform(world, s, Some(Vec3::from_array(pos)), None, None, e.commit);
     }
     let mut size = scale.to_array();
@@ -780,7 +780,7 @@ pub fn show_transform_arranged(
     }
     if let Some(v) = paste {
         tool.set_transform(world, s, None, Some(v), None, true);
-    } else if e.changed {
+    } else if e.changed && !tool.manip.dragging() {
         tool.set_transform(world, s, None, Some(Vec3::from_array(size)), None, e.commit);
     }
     let mut slot_ui = slot(ui, 2);
@@ -808,7 +808,7 @@ pub fn show_transform_arranged(
     let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_typed_degrees(Vec3::from_array(r));
     if let Some(v) = paste {
         tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
-    } else if e.changed {
+    } else if e.changed && !tool.manip.dragging() {
         tool.set_transform(world, s, None, None, Some(to_q(rot)), e.commit);
     }
 }
