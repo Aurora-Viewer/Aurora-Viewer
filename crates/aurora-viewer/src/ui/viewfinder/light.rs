@@ -70,7 +70,14 @@ impl Viewfinder {
                         .max_height(room)
                         .min_scrolled_height(room)
                         .show(ui, |ui| match studio {
-                            Some(placed) => super::placed_lights::section(ui, p, &mut panel.placed, placed),
+                            Some(placed) => {
+                                let mut textures = super::placed_lights::Textures {
+                                    shown: f.placed_texture.as_ref(),
+                                    images: f.images,
+                                    pick: &mut panel.placed_texture,
+                                };
+                                super::placed_lights::section(ui, p, &mut panel.placed, placed, &mut textures);
+                            }
                             None => panel.light_only(ui, p, view, &mut actions),
                         });
                     out.extend(actions.into_iter().map(Out::Panel));

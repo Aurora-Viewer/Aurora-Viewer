@@ -358,6 +358,7 @@ const BEFORE: &[&str] = &[
     "show_recent_emojis",
     "compact_automated_chat",
     "compact_im_system_lines",
+    "compact_keyword_alerts",
     "chat_keep_focus",
     "chat_enter_toggles",
     "chat_enter_last_field",
