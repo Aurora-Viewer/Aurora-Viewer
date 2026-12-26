@@ -22,7 +22,8 @@
 //!   built or invalid, whatever left it so (a build whose scratch memory was
 //!   refused, say; [`note_gpu_error`]), and one the renderer saw rejected
 //!   for another reason, or never submitted ([`Making::frame_lost`]). Lost
-//!   again within a second of that, they are waited for like a refusal.
+//!   again within a second of that or of a wait's end, with levels made in
+//!   between, they are waited for like a refusal.
 //!
 //! Aurora's own: the Legacy Viewer has no ray tracing.
 
@@ -34,8 +35,10 @@ use crate::gpu_alloc::{Backoff, LogThrottle};
 
 /// A frame lost this soon after the last one counts as a refusal
 /// ([`Making::reset_due`]): frames lost one after another would otherwise
-/// have the levels made at each, and each batch is held 8 frames more
-/// (`RETIRE_FRAMES` in rt_shadows.rs; a skeleton's is 100 MB or more).
+/// have the levels made at each, and each batch is held until a later frame
+/// is built without it and, for the skeletons' (100 MB or more each), until
+/// the card is done with that frame (`Retired` in rt_shadows.rs). It counts
+/// from the end of a wait too, where the next batch is made.
 const LOST_AGAIN: Duration = Duration::from_secs(1);
 
 /// Submits wgpu rejected for an acceleration structure never built, since
@@ -115,6 +118,10 @@ pub(crate) struct Making {
     frame_lost: bool,
     /// When the levels were last due afresh for a lost frame.
     lost_at: Option<Instant>,
+    /// When the last wait ends, or ended.
+    wait_end: Option<Instant>,
+    /// Something was made since the last loss and the last refusal.
+    made_since: bool,
 }
 
 impl Making {
@@ -125,6 +132,8 @@ impl Making {
             rejected: REJECTED.load(Ordering::Relaxed),
             frame_lost: false,
             lost_at: None,
+            wait_end: None,
+            made_since: false,
         }
     }
 
@@ -134,11 +143,15 @@ impl Making {
         self.frame_lost = true;
     }
 
-    /// Whether a frame was rejected since the last one, for a level never
-    /// built or as [`Self::frame_lost`] tells: the levels are then all made
-    /// again, the faces traced as they come back. At once for one lost
-    /// frame; for one lost less than [`LOST_AGAIN`] after the last, only
-    /// after the wait of a refusal ([`Self::waiting`]).
+    /// The start of a frame. Whether a frame was rejected since the last
+    /// one, for a level never built or as [`Self::frame_lost`] tells: the
+    /// levels are then all made again, the faces traced as they come back.
+    /// At once for one lost frame; for one lost less than [`LOST_AGAIN`]
+    /// after the last or after the end of a wait, with levels made between,
+    /// only after the wait of a refusal ([`Self::waiting`]). With none lost,
+    /// and no wait under way, the next wait starts from the shortest again: a
+    /// lost frame does not count as one that went through, or the builds
+    /// refused at each batch would have two made every 2 s for good.
     pub(crate) fn reset_due(&mut self) -> bool {
         let due = self.rejected_since(REJECTED.load(Ordering::Relaxed), Instant::now());
         if due
@@ -157,11 +170,23 @@ impl Making {
     fn rejected_since(&mut self, count: u64, now: Instant) -> bool {
         let lost = std::mem::take(&mut self.frame_lost);
         let due = std::mem::replace(&mut self.rejected, count) != count || lost;
-        if due && self.lost_at.replace(now).is_some_and(|at| now.duration_since(at) < LOST_AGAIN) {
+        if !due {
+            self.wait.settle();
+            return false;
+        }
+        // (zero for a wait still under way)
+        let again = [self.lost_at.replace(now), self.wait_end]
+            .into_iter()
+            .flatten()
+            .any(|at| now.saturating_duration_since(at) < LOST_AGAIN);
+        // (with nothing made there is no batch to hold back: what else loses
+        // frames during a wait does not lengthen it)
+        if std::mem::take(&mut self.made_since) && again {
             // (a wait under way keeps its end)
             self.wait.failed_try(now);
+            self.wait_end = self.wait.next_try();
         }
-        due
+        true
     }
 
     /// A bottom level, unless the memory refuses it or a refusal is being
@@ -213,10 +238,13 @@ impl Making {
             Ok(made) => {
                 // (a refusal later in the frame lengthens the wait)
                 self.wait.made();
+                self.made_since = true;
                 Some(made)
             }
             Err(why) => {
                 self.wait.failed(now);
+                self.wait_end = self.wait.next_try();
+                self.made_since = false;
                 let message = format!("ray tracing: {label} refused ({why}): what it holds is not traced until it is made");
                 if let Some(line) = self.log.note(&message, now) {
                     log::warn!("{line}");
@@ -224,11 +252,6 @@ impl Making {
                 None
             }
         }
-    }
-
-    /// The end of a frame: one with no refusal ends the wait.
-    pub(crate) fn settle(&mut self) {
-        self.wait.settle();
     }
 }
 
@@ -340,7 +363,7 @@ mod tests {
             }),
             None
         );
-        m.settle();
+        assert!(!m.rejected_since(m.rejected, t0));
         assert_eq!(
             m.make("level", t0 + s(1), || {
                 tried = true;
@@ -362,18 +385,19 @@ mod tests {
         let s = Duration::from_secs;
         let mut m = Making::new();
         let refuse = || Err::<u32, String>("out of memory".into());
+        let seen = m.rejected;
         assert_eq!(m.make("level", t0, refuse), None);
-        m.settle();
+        assert!(!m.rejected_since(seen, t0));
         // after 2 s, one made then one refused in the same frame: 4 s
         let t1 = t0 + s(2);
         assert_eq!(m.make("level", t1, || Ok::<_, String>(1)), Some(1));
         assert_eq!(m.make("level", t1, refuse), None);
-        m.settle();
+        assert!(!m.rejected_since(seen, t1));
         assert_eq!(m.make("level", t1 + s(3), || Ok::<_, String>(2)), None);
         let t2 = t1 + s(4);
         assert_eq!(m.make("level", t2, || Ok::<_, String>(2)), Some(2));
         // a frame that went through: the next refusal waits 2 s again
-        m.settle();
+        assert!(!m.rejected_since(seen, t2));
         assert_eq!(m.make("level", t2, refuse), None);
         assert_eq!(m.make("level", t2 + s(2), || Ok::<_, String>(3)), Some(3));
     }
@@ -414,7 +438,7 @@ mod tests {
         assert!(m.rejected_since(seen, t0));
         assert!(!m.waiting(t0), "one lost frame starts afresh at once");
         assert_eq!(m.make("level", t0, || Ok::<_, String>(1)), Some(1));
-        m.settle();
+        assert!(!m.rejected_since(seen, t0));
         // the next one lost too, by either cause
         let t1 = t0 + ms(500);
         assert!(m.rejected_since(seen + 1, t1));
@@ -428,7 +452,6 @@ mod tests {
         };
         assert_eq!(try_at(&mut m, t1), None);
         // another during the wait keeps its end
-        m.settle();
         m.frame_lost();
         assert!(m.rejected_since(seen + 1, t1 + ms(16)));
         assert_eq!(try_at(&mut m, t1 + ms(1999)), None);
@@ -446,7 +469,70 @@ mod tests {
             m.frame_lost();
             assert!(m.rejected_since(seen, now));
             assert!(!m.waiting(now));
-            m.settle();
+            assert_eq!(m.make("level", now, || Ok::<_, String>(1)), Some(1));
+            assert!(!m.rejected_since(seen, now));
+        }
+    }
+
+    /// Frames lost at each batch, their own builds refused: the wait grows,
+    /// also where the loss follows a wait's end by less than a second.
+    #[test]
+    fn a_batch_lost_after_a_wait_waits_longer() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut m = Making::new();
+        let seen = m.rejected;
+        let batch = |m: &mut Making, now| m.make("level", now, || Ok::<_, String>(1));
+        assert_eq!(batch(&mut m, t0), Some(1));
+        // one lost frame: made again at once
+        m.frame_lost();
+        assert!(m.rejected_since(seen, t0 + ms(16)));
+        assert_eq!(batch(&mut m, t0 + ms(16)), Some(1));
+        // lost again: 2 s
+        m.frame_lost();
+        let t1 = t0 + ms(32);
+        assert!(m.rejected_since(seen, t1));
+        assert_eq!(batch(&mut m, t1 + ms(1999)), None);
+        let t2 = t1 + ms(2000);
+        assert!(!m.rejected_since(seen, t2 - ms(16)));
+        assert_eq!(batch(&mut m, t2), Some(1));
+        // the batch made at the wait's end lost: 4 s, no second one at once
+        m.frame_lost();
+        let t3 = t2 + ms(16);
+        assert!(m.rejected_since(seen, t3));
+        assert_eq!(batch(&mut m, t3), None);
+        assert_eq!(batch(&mut m, t3 + ms(3999)), None);
+        assert_eq!(batch(&mut m, t3 + ms(4000)), Some(1));
+    }
+
+    /// Frames lost for another reason while nothing can be made leave the
+    /// wait as it is.
+    #[test]
+    fn frames_lost_during_a_wait_do_not_lengthen_it() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        // a wait after a refusal, then one after two lost batches
+        for refused in [true, false] {
+            let mut m = Making::new();
+            let seen = m.rejected;
+            let batch = |m: &mut Making, now| m.make("level", now, || Ok::<_, String>(1));
+            assert_eq!(batch(&mut m, t0), Some(1));
+            if refused {
+                assert_eq!(m.make("level", t0, || Err::<u32, _>("out of memory".into())), None);
+            } else {
+                m.frame_lost();
+                assert!(m.rejected_since(seen, t0));
+                assert_eq!(batch(&mut m, t0), Some(1));
+                m.frame_lost();
+                assert!(m.rejected_since(seen, t0));
+            }
+            for frame in 1..=125 {
+                let now = t0 + ms(16 * frame);
+                m.frame_lost();
+                assert!(m.rejected_since(seen, now));
+                // (the wait ends when it did: at the first frame 2 s on)
+                assert_eq!(batch(&mut m, now), (frame == 125).then_some(1), "frame {frame}");
+            }
         }
     }
 

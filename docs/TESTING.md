@@ -6242,7 +6242,8 @@ both open states and the selection count. Capture at frame 620.
   of that frame`): watch for that line. With `AURORA_PROFILE=1`, the
   `rt shadows: a slow build` lines give each slow frame's levels, and the
   `rt shadows memory` lines what the skeletons' levels asked of video
-  memory (sizes from the driver): 14 levels and 1,278 MB made with
+  memory (sizes from the driver; at their end, the bottom levels released,
+  the time that took and the most in one frame): 14 levels and 1,278 MB made with
   `AURORA_RT_SETTLE=0`, 3 and 196 MB without, and up to 160 MB of build
   scratch a frame either way (wgpu allocates it at each build), before the
   levels were updated in place (`AURORA_RT_POSED_UPDATE`); an update counts
