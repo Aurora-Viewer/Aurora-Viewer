@@ -34,6 +34,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const ROW: f32 = 40.0;
+/// Where an item's path starts under the top of its row, at normal text size.
+const PATH_TOP: f32 = 22.0;
 /// While the whole inventory loads, its generation changes with every
 /// folder received: the list follows at this pace, not at every frame.
 const LOADING_REBUILD: Duration = Duration::from_millis(1_000);
@@ -302,9 +304,37 @@ fn labelled_row(
     (row.with_min_x(row.min.x + column), response)
 }
 
+/// An item's name and path, each cut to a row `width` wide.
+fn item_texts(ui: &egui::Ui, p: &Palette, width: f32, name: &str, path: &str) -> [std::sync::Arc<egui::Galley>; 2] {
+    [(name, 13.0, p.ink), (path, 11.0, p.muted)].map(|(text, size, color)| {
+        egui::WidgetText::from(RichText::new(text).size(size).color(color)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (width - 34.0).max(0.0),
+            egui::TextStyle::Body,
+        )
+    })
+}
+
+/// Where the path goes and how tall the "Old:" or "New:" row is: `ROW`, or
+/// more when the text is drawn large and the path would cover the name.
+fn item_fit([name, path]: &[std::sync::Arc<egui::Galley>; 2]) -> (f32, f32) {
+    let path_top = PATH_TOP.max(3.0 + name.size().y);
+    (path_top, ROW.max(path_top + path.size().y + 3.0))
+}
+
 /// An item's icon, name and path in `rect`.
 #[allow(clippy::too_many_arguments)]
-fn paint_item(ui: &egui::Ui, p: &Palette, icons: &Icons, rect: egui::Rect, icon: &str, tint: egui::Color32, name: &str, path: &str) {
+fn paint_item(
+    ui: &egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    rect: egui::Rect,
+    icon: &str,
+    tint: egui::Color32,
+    [name, path]: [std::sync::Arc<egui::Galley>; 2],
+    path_top: f32,
+) {
     if let Some(icon) = icons.get(icon) {
         ui.painter().image(
             icon.id(),
@@ -313,18 +343,8 @@ fn paint_item(ui: &egui::Ui, p: &Palette, icons: &Icons, rect: egui::Rect, icon:
             tint,
         );
     }
-    for (text, offset, size, color) in [
-        (name, egui::vec2(28.0, 3.0), 13.0, p.ink),
-        (path, egui::vec2(28.0, 22.0), 11.0, p.muted),
-    ] {
-        let galley = egui::WidgetText::from(RichText::new(text).size(size).color(color)).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            (rect.width() - 34.0).max(0.0),
-            egui::TextStyle::Body,
-        );
-        ui.painter().galley(rect.min + offset, galley, color);
-    }
+    ui.painter().galley(rect.min + egui::vec2(28.0, 3.0), name, p.ink);
+    ui.painter().galley(rect.min + egui::vec2(28.0, path_top), path, p.muted);
 }
 
 /// The window; false once closed, done or cancelled.
@@ -401,7 +421,6 @@ pub(super) fn show(
                 .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), p.ink)
         });
         let column = old_label.size().x.max(new_label.size().x) + 8.0;
-        let (current, old_row) = labelled_row(ui, p, old_label, column, ROW);
         // the window also opens on a link to a folder: the old one is then that
         // folder
         let shown = match inv.items.get(&picker.old) {
@@ -418,9 +437,15 @@ pub(super) fn show(
                 )
             }),
         };
-        if let Some((icon, tint, parent)) = shown {
+        let shown = shown.map(|(icon, tint, parent)| {
             let path = folder_path(inv, parent, None).unwrap_or_default();
-            paint_item(ui, p, icons, current, icon, tint, &old, &path);
+            let texts = item_texts(ui, p, ui.available_width() - column, &old, &path);
+            (icon, tint, path, texts)
+        });
+        let (path_top, height) = shown.as_ref().map_or((PATH_TOP, ROW), |(.., texts)| item_fit(texts));
+        let (current, old_row) = labelled_row(ui, p, old_label, column, height);
+        if let Some((icon, tint, path, texts)) = shown {
+            paint_item(ui, p, icons, current, icon, tint, texts, path_top);
             // painted, so named for screen readers, and whole on hover when the
             // row cuts it short
             let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old");
@@ -441,9 +466,14 @@ pub(super) fn show(
         }
 
         // the drop field of the Legacy Viewer, which shows the chosen target
-        // the hint of the empty field takes two lines at most, and the field
-        // grows with them when the text is drawn large
-        let hint = picker.selected.and_then(|id| inv.items.get(&id)).is_none().then(|| {
+        let chosen = picker.selected.and_then(|id| inv.items.get(&id)).map(|it| {
+            let path = folder_path(inv, it.parent, None).unwrap_or_default();
+            let texts = item_texts(ui, p, ui.available_width() - column, &it.name, &path);
+            (it, path, texts)
+        });
+        // the hint of the empty field takes two lines at most; the field grows
+        // with what it holds when the text is drawn large
+        let hint = chosen.is_none().then(|| {
             let mut job = egui::text::LayoutJob::simple(
                 aurora_i18n::tr!("ui-inventory-dialogs-replace-links-drop").to_owned(),
                 egui::FontId::proportional(12.0),
@@ -453,7 +483,10 @@ pub(super) fn show(
             job.wrap.max_rows = 2;
             ui.painter().layout_job(job)
         });
-        let height = hint.as_ref().map_or(ROW, |galley| ROW.max(galley.size().y + 8.0));
+        let (path_top, height) = match &chosen {
+            Some((.., texts)) => item_fit(texts),
+            None => (PATH_TOP, hint.as_ref().map_or(ROW, |galley| ROW.max(galley.size().y + 8.0))),
+        };
         let (zone, response) = labelled_row(ui, p, new_label, column, height);
         let hovered = response
             .dnd_hover_payload::<InvDrag>()
@@ -481,20 +514,12 @@ pub(super) fn show(
         }
         #[cfg(test)]
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_drop", st.ui_id)), zone));
-        match picker.selected.and_then(|id| inv.items.get(&id)) {
-            Some(it) => {
-                let path = folder_path(inv, it.parent, None).unwrap_or_default();
+        // a drop made in this frame shows in the next one, the field sized for it
+        match chosen {
+            Some((it, path, texts)) => {
                 let tint = item_icon_color(it.asset_type, it.inv_type, p);
-                paint_item(
-                    ui,
-                    p,
-                    icons,
-                    zone,
-                    item_icon(it.asset_type, it.inv_type, it.flags),
-                    tint,
-                    &it.name,
-                    &path,
-                );
+                let icon = item_icon(it.asset_type, it.inv_type, it.flags);
+                paint_item(ui, p, icons, zone, icon, tint, texts, path_top);
                 let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-new");
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {}", it.name)));
                 response.on_hover_text(format!("{}\n{path}", it.name));
@@ -556,7 +581,8 @@ pub(super) fn show(
                         }
                         let tint = item_icon_color(row.asset_type, row.inv_type, p);
                         let icon = item_icon(row.asset_type, row.inv_type, row.flags);
-                        paint_item(ui, p, icons, rect, icon, tint, &row.name, &row.path);
+                        let texts = item_texts(ui, p, rect.width(), &row.name, &row.path);
+                        paint_item(ui, p, icons, rect, icon, tint, texts, PATH_TOP);
                         #[cfg(test)]
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_row", st.ui_id, row.id)), rect));
                         if response.on_hover_text(&row.path).clicked() {
@@ -1050,6 +1076,16 @@ mod tests {
             (y(&inv.folders[&folder].info.name) - old_label).abs() < ROW / 2.0,
             "the old folder is on the Old row"
         );
+
+        // large text: the path goes under the name and the row holds both
+        crate::ui::fonts::set_scale(&ctx, 2.0);
+        st.begin_replace_links(old);
+        st.fetch_all = false;
+        drawn(&mut st);
+        let name = ctx.fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(13.0)));
+        let row = ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("inventory_replace_links_old", st.ui_id))));
+        assert!(name + 3.0 > PATH_TOP, "the text is large enough to need it");
+        assert!(row.expect("the Old row is drawn").height() > 3.0 + name * 1.5);
     }
 
     #[test]
