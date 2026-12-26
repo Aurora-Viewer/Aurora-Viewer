@@ -248,8 +248,9 @@ struct Window {
     classifieds_asked: bool,
     /// Pick / classified / parcel details already asked for.
     asked: HashSet<Uuid>,
-    /// "Delete…" waiting for a yes.
-    confirm_delete: bool,
+    /// The pick or classified whose "Delete…" waits for a yes: asked while
+    /// that one is shown, never of another.
+    confirm_delete: Option<Uuid>,
     /// Rights we grant this friend, being edited (LLFloaterProfilePermissions).
     rights_edit: Option<i32>,
     /// Height under "Info" in the "Second Life" tab (previous frame).
@@ -380,17 +381,9 @@ impl Window {
         self.confirm_close = false;
     }
 
-    /// The tab was `before` until now (a click, the toolbar's Picks): the web page lets the
-    /// keyboard go, and a question to delete does not follow to another tab's
-    /// pick or classified (both tabs share it).
-    fn tab_changed(&mut self, before: usize) {
-        if self.tab == before {
-            return;
-        }
-        self.confirm_delete = false;
-        if before == TAB_FEED {
-            self.web.focused = false;
-        }
+    /// "Delete…" was pressed on `shown`, and not answered yet.
+    fn asks_delete(&self, shown: Option<Uuid>) -> bool {
+        shown.is_some() && self.confirm_delete == shown
     }
 
     fn new(id: Uuid) -> Window {
@@ -412,7 +405,7 @@ impl Window {
             classified_sel: None,
             classifieds_asked: false,
             asked: HashSet::new(),
-            confirm_delete: false,
+            confirm_delete: None,
             rights_edit: None,
             bottom_h: 200.0,
             editing: false,
@@ -757,16 +750,14 @@ impl ProfileUi {
                 // unsaved edits: the profile comes forward with its question
                 w.raise |= w.confirm_close;
             } else {
-                let before = std::mem::replace(&mut w.tab, TAB_PICKS);
-                w.tab_changed(before);
+                w.tab = TAB_PICKS;
                 w.raise = true;
             }
             return;
         }
         self.open(world, me);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == me) {
-            let before = std::mem::replace(&mut w.tab, TAB_PICKS);
-            w.tab_changed(before);
+            w.tab = TAB_PICKS;
         }
     }
 
@@ -973,7 +964,9 @@ impl ProfileUi {
                         (aurora_i18n::tr!("common-notes"), true),
                     ],
                 );
-                w.tab_changed(before);
+                if before == TAB_FEED && w.tab != TAB_FEED {
+                    w.web.focused = false;
+                }
                 ui.add_space(6.0);
                 let c = TabCtx {
                     p,
@@ -1280,14 +1273,12 @@ fn save_all(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileActio
             w.classified_sel = Some(Uuid::nil());
             w.tab = TAB_CLASSIFIEDS;
             w.confirm_close = false;
-            w.confirm_delete = false; // (it was about the one shown before)
             return false;
         } else if aurora::tabs::classified_name_error(&e.name).is_some() {
             // (its form says why)
             w.classified_sel = Some(e.id);
             w.tab = TAB_CLASSIFIEDS;
             w.confirm_close = false;
-            w.confirm_delete = false; // (it was about the one shown before)
             return false;
         } else {
             e.location = None;
@@ -2268,9 +2259,9 @@ fn picks_tab(
                 .add_enabled(w.pick_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
             {
-                w.confirm_delete = true;
+                w.confirm_delete = w.pick_sel;
             }
-            if w.confirm_delete {
+            if w.asks_delete(w.pick_sel) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-delete-this-favorite"))
                         .size(12.0)
@@ -2282,10 +2273,10 @@ fn picks_tab(
                     }
                     w.pick_edit = None;
                     w.pick_sel = None;
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
             }
         });
@@ -2317,7 +2308,7 @@ fn picks_tab(
         } else if before != w.pick_sel {
             // another pick: an unsaved new one is dropped
             w.pick_edit = None;
-            w.confirm_delete = false;
+            w.confirm_delete = None;
         }
         ui.add_space(6.0);
         ui.vertical(|ui| {
@@ -2600,9 +2591,9 @@ fn classifieds_tab(
                 .add_enabled(w.classified_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
             {
-                w.confirm_delete = true;
+                w.confirm_delete = w.classified_sel;
             }
-            if w.confirm_delete {
+            if w.asks_delete(w.classified_sel) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-delete-this-classified"))
                         .size(12.0)
@@ -2612,10 +2603,10 @@ fn classifieds_tab(
                     if let Some(id) = w.classified_sel.take() {
                         actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
                     }
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                    w.confirm_delete = false;
+                    w.confirm_delete = None;
                 }
             }
         });
@@ -3285,11 +3276,9 @@ mod tests {
             ui.toggle_picks(&ctx, &mut world, classic);
             assert!(ui.picks_shown(me), "classic {classic}: opens on Picks");
             // another tab shown: the button switches to Picks, the window stays
-            ui.windows[0].tab = TAB_CLASSIFIEDS;
-            ui.windows[0].confirm_delete = true;
+            ui.windows[0].tab = TAB_SL;
             ui.toggle_picks(&ctx, &mut world, classic);
             assert!(ui.picks_shown(me), "classic {classic}: switches to Picks");
-            assert!(!ui.windows[0].confirm_delete, "a classified's question is not a pick's");
             // minimized on Picks: it expands rather than closes
             crate::ui::widgets::minimize_floater(&ctx, &win_id);
             ui.toggle_picks(&ctx, &mut world, classic);

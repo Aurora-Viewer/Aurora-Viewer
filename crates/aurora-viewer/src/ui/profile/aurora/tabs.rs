@@ -335,7 +335,7 @@ fn start_new_pick(w: &mut Window, world: &World) {
     w.editing = true;
     w.pick_edit = Some((new_pick(world), PickEdit::default()));
     w.pick_sel = Some(Uuid::nil());
-    w.confirm_delete = false;
+    w.confirm_delete = None;
 }
 
 /// Picks: the chosen one featured, the others as thumbnails under
@@ -404,7 +404,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
         Some(v) => feature(ui, env, w, &v, editing, compact),
         None => loading(ui, p),
     }
-    if editing && w.confirm_delete {
+    if editing && w.asks_delete(Some(sel)) {
         let name = w.pick_edit.as_ref().map(|(e, _)| e.name.clone()).unwrap_or_default();
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-pick", name = name)) {
             Some(true) => {
@@ -413,9 +413,9 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
                 }
                 w.pick_edit = None;
                 w.pick_sel = None;
-                w.confirm_delete = false;
+                w.confirm_delete = None;
             }
-            Some(false) => w.confirm_delete = false,
+            Some(false) => w.confirm_delete = None,
             None => {}
         }
     }
@@ -660,7 +660,7 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
-                w.confirm_delete = true;
+                w.confirm_delete = Some(e.id);
             }
         });
     });
@@ -753,7 +753,7 @@ fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, Stri
                 w.pick_edit = None;
             }
             w.pick_sel = Some(id);
-            w.confirm_delete = false;
+            w.confirm_delete = None;
         }
     }
     if adding {
@@ -956,7 +956,7 @@ pub(in crate::ui::profile) fn publishable(name: &str, balance: Option<i32>) -> R
 /// goes either way: it was about the classified shown until then.
 fn edit_classified(w: &mut Window, edit: (ClassifiedEdit, ClassifiedEdit)) {
     let unsaved = w.classified_edit.as_ref().filter(|(e, base)| e != base).map(|(e, _)| e.id);
-    w.confirm_delete = false;
+    w.confirm_delete = None;
     if let Some(open) = unsaved.filter(|open| *open != edit.0.id) {
         w.classified_sel = Some(open);
         return;
@@ -972,7 +972,7 @@ fn classified_deleted(w: &mut Window, id: Uuid) {
         w.classified_edit = None;
     }
     w.classified_sel = w.classified_edit.as_ref().map(|(e, _)| e.id);
-    w.confirm_delete = false;
+    w.confirm_delete = None;
 }
 
 /// The strip that asks the price of a new classified (floater_price_for_listing.xml).
@@ -1085,17 +1085,17 @@ fn classified_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, id: Uuid, o
     }
     if toggle {
         w.classified_sel = if w.classified_sel == Some(id) { None } else { Some(id) };
-        w.confirm_delete = false;
+        w.confirm_delete = None;
     }
     // (the one unfolded: another may be open in its form)
-    if w.classified_sel == Some(id) && w.confirm_delete && !id.is_nil() {
+    if w.classified_sel == Some(id) && w.asks_delete(Some(id)) && !id.is_nil() {
         let name = info.map(|c| c.name.clone()).unwrap_or_default();
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name)) {
             Some(true) => {
                 env.actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
                 classified_deleted(w, id);
             }
-            Some(false) => w.confirm_delete = false,
+            Some(false) => w.confirm_delete = None,
             None => {}
         }
     }
@@ -1260,7 +1260,7 @@ fn classified_more(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, c: &Classif
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
-                    w.confirm_delete = true;
+                    w.confirm_delete = Some(c.id);
                 }
             });
         }
@@ -1582,7 +1582,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     }
     if let Some(id) = delete {
         w.classified_sel = Some(id);
-        w.confirm_delete = true;
+        w.confirm_delete = Some(id);
     }
 }
 
@@ -2000,9 +2000,9 @@ mod tests {
         w.publish = None;
         w.classified_edit = Some((named(id, ""), named(id, "Hats")));
         w.confirm_close = true;
-        w.confirm_delete = true; // asked for another one
+        w.confirm_delete = Some(Uuid::from_u128(6));
         assert!(!save_all(&mut w, Some(5000), &mut actions) && actions.is_empty() && w.publish.is_none());
-        assert!(!w.confirm_delete, "the question does not move to this one");
+        assert!(!w.asks_delete(w.classified_sel), "another one's question");
         assert!(
             w.classified_sel == Some(id) && !w.confirm_close,
             "its form is shown, which says why"
@@ -2028,9 +2028,9 @@ mod tests {
         w.classified_edit = Some((named(first, "Caps"), named(first, "Hats")));
         // (its Delete was pressed first)
         w.classified_sel = Some(second);
-        w.confirm_delete = true;
+        w.confirm_delete = Some(second);
         edit_classified(&mut w, (named(second, "Shoes"), named(second, "Shoes")));
-        assert!(!w.confirm_delete, "the question does not move to the other one");
+        assert!(w.confirm_delete.is_none(), "the question does not move to the other one");
         assert!(w.classified_edit.as_ref().is_some_and(|(e, _)| e.name == "Caps"));
         assert_eq!(w.classified_sel, Some(first), "the unsaved one is shown");
         w.classified_edit = Some((named(first, "Hats"), named(first, "Hats")));
@@ -2038,16 +2038,16 @@ mod tests {
         assert!(w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == second));
     }
 
+    /// Whatever changes what is shown (a cancelled draft, another tab, a list
+    /// that selects its first), the question stays with the one it was about.
     #[test]
-    fn a_question_to_delete_stays_on_its_tab() {
-        use crate::ui::profile::{TAB_CLASSIFIEDS, TAB_PICKS};
+    fn a_question_to_delete_is_about_one_listing() {
+        let [first, second] = [5, 6].map(Uuid::from_u128);
         let mut w = Window::new(Uuid::from_u128(1));
-        w.tab = TAB_CLASSIFIEDS;
-        w.confirm_delete = true;
-        w.tab_changed(TAB_CLASSIFIEDS);
-        assert!(w.confirm_delete, "the same tab");
-        w.tab_changed(TAB_PICKS);
-        assert!(!w.confirm_delete);
+        assert!(!w.asks_delete(None), "nothing shown, nothing asked");
+        w.confirm_delete = Some(second);
+        assert!(w.asks_delete(Some(second)));
+        assert!(!w.asks_delete(Some(first)) && !w.asks_delete(None));
     }
 
     #[test]
@@ -2063,11 +2063,11 @@ mod tests {
             let mut w = Window::new(Uuid::from_u128(1));
             w.classified_edit = Some((edit(open), ClassifiedEdit::default()));
             w.classified_sel = Some(second);
-            w.confirm_delete = true;
+            w.confirm_delete = Some(second);
             classified_deleted(&mut w, second);
             assert_eq!(w.classified_edit.is_some(), kept);
             assert_eq!(w.classified_sel, kept.then_some(open));
-            assert!(!w.confirm_delete);
+            assert!(w.confirm_delete.is_none());
         }
     }
 
