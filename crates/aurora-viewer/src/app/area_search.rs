@@ -520,6 +520,10 @@ impl App {
             }
             Action::Return(ids) => self.ask_return_objects(&ids),
             Action::Delete(ids) => {
+                // (checked again once confirmed)
+                if self.replace_holds() {
+                    return;
+                }
                 // LLSelectMgr::selectDelete's question, on all their linksets
                 let flags: Vec<u32> = ids
                     .iter()
@@ -534,11 +538,13 @@ impl App {
             }
             Action::Blacklist(ids) => {
                 // the rows chosen, never the rest of a selection of the build
-                // tools one of them is in
+                // tools one of them is in; a linked part's row is that part
+                // alone (FSPanelAreaSearchList kills the row's own object)
                 for id in ids {
                     // (gone with a row of the same linkset before it)
-                    if self.world.objects.index_of_uuid(&id).is_some() {
-                        self.derender_one(id, true, false);
+                    if let Some(idx) = self.world.objects.index_of_uuid(&id) {
+                        let part = context_menu::linkset_root(&self.world, idx) != idx;
+                        self.derender_one(id, true, part);
                     }
                 }
             }
@@ -574,6 +580,16 @@ impl App {
             // (none left of them: the tools stay as they were)
             self.settings.build.edit_linked &= self.build.selection.is_empty();
         } else {
+            self.replace_holds();
+        }
+        selected
+    }
+
+    /// Whether the build tools' Replace holds the selection, with a notice
+    /// that says so.
+    fn replace_holds(&mut self) -> bool {
+        let holds = self.build.replacement_active();
+        if holds {
             self.world.notifications.push(
                 crate::world::notifications::Kind::Alert,
                 aurora_i18n::tr!("replace-button"),
@@ -581,7 +597,7 @@ impl App {
                 crate::world::notifications::Data::None,
             );
         }
-        selected
+        holds
     }
 
     /// Delete to the trash, confirmed: the objects of the rows chosen, one
