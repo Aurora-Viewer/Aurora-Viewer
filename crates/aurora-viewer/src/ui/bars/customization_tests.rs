@@ -661,6 +661,7 @@ fn a_click_on_the_drawn_import_row_asks_for_its_window() {
         });
         (texts, commands::take_request(&frames.ctx))
     };
+    let touch = std::cell::Cell::new(false);
     let mut point = |label: &str, click: bool| {
         let mut asked = None;
         let mut texts = Vec::new();
@@ -682,7 +683,15 @@ fn a_click_on_the_drawn_import_row_asks_for_its_window() {
                     pressed,
                     modifiers: Default::default(),
                 };
-                asked = asked.or(frame(vec![button]).1);
+                // (egui-winit sends the touch, then the button it stands for)
+                let finger = touch.get().then_some(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: if pressed { egui::TouchPhase::Start } else { egui::TouchPhase::End },
+                    pos: at,
+                    force: None,
+                });
+                asked = asked.or(frame(finger.into_iter().chain([button]).collect()).1);
             }
         }
         // (a second: the tooltip waits for the pointer to rest, and egui counts
@@ -702,6 +711,11 @@ fn a_click_on_the_drawn_import_row_asks_for_its_window() {
     assert_eq!(asked, None);
     assert!(shows(&texts, aurora_i18n::tr!("import-menu-textures")));
     assert!(shows(&texts, aurora_i18n::tr!("import-menu-heading-tip")), "{texts:?}");
+    touch.set(true);
+    let (texts, asked) = point(import, true);
+    assert_eq!(asked, None, "a tap only opens the sub-menu");
+    assert!(shows(&texts, aurora_i18n::tr!("import-menu-textures")), "{texts:?}");
+    touch.set(false);
     let (texts, asked) = point(import, true);
     assert_eq!(asked.as_deref(), Some(IMPORT));
     assert!(!shows(&texts, import), "the menu closed");

@@ -89,14 +89,14 @@ impl Customization {
             Target::Ground => uuid::Uuid::nil(),
         };
         self.scope = Some(scope.into());
-        let catalog = Catalog::new(entries);
+        let mut catalog = Catalog::new(entries);
         self.editor.help = catalog
             .originals
             .iter()
             .filter(|(_, entry)| matches!(entry.kind, entries::Kind::Unavailable))
             .map(|(id, _)| (id.clone(), crate::ui::menu::not_yet().into()))
             .collect();
-        self.editor.headings = catalog.headings.clone();
+        self.editor.headings = std::mem::take(&mut catalog.headings);
         let root = ui.layer_id().id;
         self.editor.prepare(ui.ctx(), item, root, scope, prefs);
         let profile = profile(prefs, scope);

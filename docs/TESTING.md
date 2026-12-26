@@ -2310,7 +2310,7 @@ when unfocused") is ignored during a screenshot.
   themselves (frame 540); the others need the right-click menu, for example
   `AURORA_DEMO_RCLICK="x,y"` on our own name tag with `AURORA_DEMO_PIE=0`
   (`disturbance`: on an object, or `AURORA_DEMO_RCLICK=tag` for another
-  avatar). With `AURORA_FPS_LIMIT=60`, capture frame 690: the submenu is open
+  avatar). Keep the bars at 100 %. With `AURORA_FPS_LIMIT=60`, capture frame 690: the submenu is open
   and the tooltip says what a click opens. With `click`, capture frame 760:
   the menu is closed and the window open (the import window, the environment
   picker, Appearance, People, People on its Blocked tab).

@@ -1590,7 +1590,8 @@ pub fn submenu_heading(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
 /// Whether the heading of a sub-menu that also opens a window was clicked:
 /// `row` is what [`submenu_heading`] gave, `tip` says what the click opens.
 /// The caller closes the menu. Only a click of the pointer counts: Enter and
-/// Space on the focused row enter its sub-menu, as on every other heading.
+/// Space on the focused row enter its sub-menu, as on every other heading,
+/// and so does the tap of a finger, which has no other way in.
 ///
 /// An Aurora addition: in Firestorm, Alchemy and the Second Life viewer a
 /// branch of a menu only opens its sub-menu (LLMenuItemBranchGL,
@@ -1612,7 +1613,10 @@ pub(crate) fn heading_clicked(row: &egui::Response, tip: &str) -> bool {
             egui::Tooltip::for_widget(row).show(|ui| ui.label(tip));
         }
     }
-    row.clicked_by(egui::PointerButton::Primary)
+    let tapped = row
+        .ctx
+        .input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Touch { .. })));
+    row.clicked_by(egui::PointerButton::Primary) && !tapped
 }
 
 pub(crate) fn command_submenu(

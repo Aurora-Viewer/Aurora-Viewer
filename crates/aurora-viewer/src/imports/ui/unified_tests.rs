@@ -1733,6 +1733,8 @@ fn a_click_on_the_import_heading_never_hides_the_window() {
             f.settle();
             assert!(f.imports.open);
             assert_eq!(f.imports.launcher_open, with_bar);
+            // (raised when it was open already: `show_floater`)
+            assert!(crate::ui::widgets::take_floater_shown(&f.ctx, super::WINDOW));
         }
     }
 }

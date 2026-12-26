@@ -1239,7 +1239,8 @@ impl Imports {
     /// front when it is open already, never hidden. With `with_bar` the bar
     /// comes with it, as in [`Self::toggle_import`].
     pub fn open_import(&mut self, ctx: &egui::Context, with_bar: bool) {
-        self.open_window(ctx);
+        crate::ui::widgets::show_floater(ctx, ui::WINDOW, &mut self.open);
+        self.reconcile_active();
         if with_bar {
             crate::ui::widgets::open_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
         }

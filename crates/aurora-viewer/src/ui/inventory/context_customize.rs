@@ -821,7 +821,8 @@ impl View<'_> {
                             },
                         );
                         // not while the menu is arranged, nor in an icon bar,
-                        // where the click is what opens the sub-menu
+                        // where the click is what opens the sub-menu (nor in
+                        // a vertical group, below: it folds and unfolds it)
                         if self.profile.locked
                             && !icon
                             && entry.enabled

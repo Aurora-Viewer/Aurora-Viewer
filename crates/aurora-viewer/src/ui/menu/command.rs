@@ -45,23 +45,14 @@ impl<K: AsRef<str>> Named<'_, K> {
     }
 
     /// A sub-menu whose heading also opens a window when `opens`: true when
-    /// it was clicked (`super::heading_clicked`), the menu closing. `tip`
-    /// says which window.
+    /// it was asked for (`commands::heading`). `tip` says which window.
     pub fn submenu_opening(self, icon: &str, label: &str, opens: bool, tip: &'static str, body: impl FnOnce(&mut Ui)) -> bool {
         let Self { ui, palette, key } = self;
         identified(ui, key, |ui| {
-            let row = super::submenu_heading(ui, palette, icon, label, true, body);
-            if !opens {
-                return false;
-            }
-            if crate::ui::toolbar::commands::scanning() {
-                return crate::ui::toolbar::commands::heading(tip);
-            }
-            let clicked = super::heading_clicked(&row, tip);
-            if clicked {
-                ui.close();
-            }
-            clicked
+            super::submenu_heading(ui, palette, icon, label, true, body);
+            // (the menu is drawn, and the click read, from the catalogue:
+            // `commands::show`)
+            opens && crate::ui::toolbar::commands::heading(tip)
         })
     }
 }

@@ -1737,7 +1737,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             aurora_i18n::tr!("ui-bars-environment-heading-tip"),
             environment,
         ) {
-            super::widgets::open_floater(ui.ctx(), "environment_selector", &mut panels.environment);
+            super::widgets::show_floater(ui.ctx(), "environment_selector", &mut panels.environment);
         }
         // menu_viewer.xml: World › Asset Blacklist, after the explorers
         menu::identified(ui, "toolbar-command-sound-explorer", |ui| {

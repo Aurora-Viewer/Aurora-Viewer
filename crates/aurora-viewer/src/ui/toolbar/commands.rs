@@ -347,7 +347,9 @@ fn show_children(
         toolbar.menu_appearance_context(&response, button);
         // a group's heading only opens its sub-menu, unless it names a window
         let clicked = if entry.group {
-            entry.opens.is_some_and(|tip| menu::heading_clicked(&response, tip))
+            entry
+                .opens
+                .is_some_and(|tip| !ToolbarUi::intercepting(ui.ctx()) && menu::heading_clicked(&response, tip))
         } else {
             response.clicked() && entry.enabled
         };

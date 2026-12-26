@@ -990,7 +990,7 @@ impl App {
                 self.show_world_map();
             }
             CtxAction::OpenAppearanceWindow => {
-                crate::ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
+                crate::ui::widgets::show_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
             }
             CtxAction::OpenAppearance { tab, editing } => {
                 crate::ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
@@ -1223,10 +1223,10 @@ impl App {
                 }
             }
             CtxAction::OpenPeopleWindow => {
-                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
             }
             CtxAction::OpenPeople(tab) => {
-                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
                 self.panels.people_tab = tab;
             }
             CtxAction::ZoomAvatar(id) => {
