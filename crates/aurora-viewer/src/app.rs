@@ -4354,13 +4354,18 @@ impl App {
     /// another account's, which must not see nor send them. The reference
     /// viewers close with the session.
     fn close_account_windows(&mut self) {
+        // (the pictures' banners stay with the pictures, which are kept too:
+        // they are only made with them, `picture_pixels`)
+        let banners = std::mem::take(&mut self.profile_ui.banners);
         self.profile_ui = Default::default();
+        self.profile_ui.banners = banners;
         self.group_profile_ui = Default::default();
         self.experience_profile_ui = Default::default();
         self.report_abuse = Default::default();
         self.pay_ui = Default::default();
         self.buy_land_ui = Default::default();
         self.land_ui = Default::default();
+        self.panels.about_land = false;
         self.display_name_ui = Default::default();
         self.create_landmark_ui = Default::default();
         self.call_invite_ui = Default::default();
@@ -4369,6 +4374,7 @@ impl App {
         self.contacts_people_ui = Default::default();
         // the region's changes, its messages and the questions asked
         self.region_ui = Default::default();
+        self.panels.region_estate = false;
         self.sim_console_input = Default::default();
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
