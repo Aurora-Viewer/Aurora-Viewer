@@ -9,6 +9,7 @@
 use super::director::{Action, Live, Record, clock, film_format, row};
 use super::widgets::{self, ActionKind};
 use crate::director_render::Resolution;
+use crate::film_memory::Fit;
 use crate::recorder;
 use crate::theme::Palette;
 use egui::{Color32, RichText, Vec2};
@@ -20,6 +21,8 @@ pub struct RenderState {
     pub progress: Option<(u64, u64, Option<f32>)>,
     /// The size its frames have (or would have now).
     pub size: (u32, u32),
+    /// Whether the video memory has room for it.
+    pub memory: Fit,
     /// The track can be rendered: two keyframes, the camera free of RLVa.
     pub can_render: bool,
     /// The encoder of the chosen format's sound; `None`: the ffmpeg found
@@ -31,6 +34,33 @@ const BUTTON: Vec2 = Vec2::new(0.0, 26.0);
 
 fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.label(RichText::new(text).size(12.0).color(color));
+}
+
+/// Why a render does not fit in the video memory, and what to do; empty
+/// when it does.
+fn too_large(fit: Fit) -> String {
+    let Fit::TooLarge { need_mb, free_mb, smaller } = fit else {
+        return String::new();
+    };
+    match smaller {
+        Some((_, (w, h))) => aurora_i18n::tr!(
+            "director-render-no-room-smaller",
+            need = need_mb,
+            free = free_mb,
+            size = format!("{w} × {h}")
+        ),
+        None => aurora_i18n::tr!("director-render-no-room", need = need_mb, free = free_mb),
+    }
+}
+
+/// What the video memory leaves the render, when it is short.
+fn memory_note(ui: &mut egui::Ui, p: &Palette, fit: Fit) {
+    match fit {
+        Fit::Whole => {}
+        Fit::Waits => note(ui, aurora_i18n::tr!("director-render-waits"), p.warn),
+        Fit::WaitsFront => note(ui, aurora_i18n::tr!("director-render-waits-front"), p.warn),
+        Fit::TooLarge { .. } => note(ui, &too_large(fit), p.warn),
+    }
 }
 
 fn resolution_text(resolution: Resolution) -> String {
@@ -146,7 +176,10 @@ pub fn output_section(
     );
     *changed |= *options != before;
     if options.render {
-        render_part(ui, p, options, &render, finishing, recording.is_some(), live, actions);
+        if let Some(smaller) = render_part(ui, p, options, &render, finishing, recording.is_some(), live, actions) {
+            options.resolution = smaller;
+            *changed = true;
+        }
     } else {
         live_part(ui, p, options, &render, recording, finishing, live, actions);
     }
@@ -274,7 +307,8 @@ fn live_part(
     }
 }
 
-/// Render: the button, then the progress and Cancel while it renders.
+/// Render: the button, then the progress and Cancel while it renders. The
+/// size pressed when the one chosen does not fit in the video memory.
 #[allow(clippy::too_many_arguments)]
 fn render_part(
     ui: &mut egui::Ui,
@@ -285,16 +319,31 @@ fn render_part(
     recording: bool,
     live: &Live,
     actions: &mut Vec<Action>,
-) {
+) -> Option<Resolution> {
     let Some((done, count, left)) = render.progress else {
-        let ready = render.can_render && (options.png || live.can_record) && !finishing && !recording;
+        let no_room = too_large(render.memory);
+        let ready = render.can_render && (options.png || live.can_record) && !finishing && !recording && no_room.is_empty();
         let why = if !render.can_render {
             aurora_i18n::tr!("director-render-needs-track")
         } else if finishing || recording {
             aurora_i18n::tr!("director-record-finishing")
-        } else {
+        } else if !(options.png || live.can_record) {
             aurora_i18n::tr!("director-record-unavailable")
+        } else {
+            &no_room
         };
+        memory_note(ui, p, render.memory);
+        let mut chosen = None;
+        if let Fit::TooLarge {
+            smaller: Some((resolution, (w, h))),
+            ..
+        } = render.memory
+        {
+            let text = aurora_i18n::tr!("director-render-use-size", size = format!("{w} × {h}"));
+            if widgets::action_button(ui, p, "aspect-ratio-filled", &text, ActionKind::Flat, BUTTON).clicked() {
+                chosen = Some(resolution);
+            }
+        }
         if widgets::action_button_if(
             ui,
             p,
@@ -310,7 +359,7 @@ fn render_part(
         {
             actions.push(Action::Render);
         }
-        return;
+        return chosen;
     };
     let fraction = if count == 0 { 0.0 } else { done as f32 / count as f32 };
     let text = match left {
@@ -324,6 +373,7 @@ fn render_part(
     };
     let width = ui.available_width().min(300.0);
     widgets::progress(ui, p, "director_render_progress", fraction, width, &text, None);
+    memory_note(ui, p, render.memory);
     if widgets::action_button(
         ui,
         p,
@@ -337,6 +387,7 @@ fn render_part(
     {
         actions.push(Action::CancelRender);
     }
+    None
 }
 
 /// The last film (or images): where it is, or why it failed.

@@ -557,6 +557,7 @@ pub(super) struct Snapshots {
     /// What a pixel's render targets take in video memory, as the renderer
     /// last measured them (`RenderStats::target_bytes_per_pixel`).
     target_bytes: Option<f32>,
+    target_memory: Option<aurora_render::TargetMemory>,
     /// The world frozen by the photo mode (`SnapshotUi::freeze_world`):
     /// the instant and the shaders' clock it shows.
     world_freeze: Option<snapshot::Hold>,
@@ -1013,6 +1014,7 @@ impl Default for Snapshots {
             fit_note: false,
             gpu_cost: Default::default(),
             target_bytes: None,
+            target_memory: None,
             world_freeze: None,
             free_flying: false,
             free_opened_controls: false,
@@ -1286,6 +1288,7 @@ impl App {
         self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
+            self.snapshots.target_memory = stats.target_memory;
         }
     }
 
@@ -1909,6 +1912,11 @@ impl App {
     pub(super) fn photo_pixel_cost(&self, renderer: &Renderer) -> (u64, snapshot::GpuCost) {
         let bytes = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
         (bytes, self.snapshots.gpu_cost)
+    }
+
+    /// The render targets' video memory, as last measured.
+    pub(super) fn photo_target_memory(&self) -> Option<aurora_render::TargetMemory> {
+        self.snapshots.target_memory
     }
 
     /// The library of the user's 3D tables.
