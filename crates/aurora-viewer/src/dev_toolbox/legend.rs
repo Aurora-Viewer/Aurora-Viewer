@@ -8,10 +8,10 @@
 use crate::world::inventory::asset_ids::{HIDDEN, TAG_LEN};
 use std::collections::{HashMap, HashSet};
 
-const ID_LEN: usize = 36;
+pub(super) const ID_LEN: usize = 36;
 
 /// A hyphenated UUID at the start of `b`.
-fn is_uuid(b: &[u8]) -> bool {
+pub(super) fn is_uuid(b: &[u8]) -> bool {
     b.len() >= ID_LEN
         && b[..ID_LEN].iter().enumerate().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => *c == b'-',
