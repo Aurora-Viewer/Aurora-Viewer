@@ -25,13 +25,13 @@
 //! (indra/newview/llstartup.cpp, indra/llfilesystem/lldir.cpp), so a folder
 //! picked, or a yes to sharing, on one grid is never the other's. An entry
 //! keyed by the agent id alone (this file's first form, never released)
-//! cannot tell its grid: it stays in the file, so the uninstall still lists
+//! cannot tell its grid: it stays in the file, so the uninstall still names
 //! its folder, but no login takes it.
 
 use super::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +149,19 @@ impl Settings {
             }
         }
         out
+    }
+
+    /// Whether an account shares `folder` (one of `chat_log_locations`) with
+    /// the Legacy Viewer: its yes, whatever the others said.
+    pub fn chat_log_shared(&self, folder: &Path) -> bool {
+        let shares = |location: &str, share: bool| share && Path::new(location.trim()) == folder;
+        shares(&self.chat_log_location, self.log_legacy_layout)
+            || self
+                .chat_log_accounts
+                .iter()
+                .flat_map(|accounts| accounts.values())
+                .chain(&self.chat_log_legacy_default)
+                .any(|p| shares(&p.chat_log_location, p.log_legacy_layout))
     }
 }
 
@@ -297,6 +310,29 @@ mod tests {
                 PathBuf::from("F:\\LegacyDefault"),
             ]
         );
+    }
+
+    #[test]
+    fn a_chat_folder_is_shared_when_one_account_shares_it() {
+        let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut settings = Settings::default();
+        settings.select_chat_log_account("agni", first);
+        settings.chat_log_location = " D:\\Both ".into();
+        settings.log_legacy_layout = true;
+        assert!(settings.chat_log_shared(Path::new("D:\\Both")), "the account logged in");
+        settings.select_chat_log_account("agni", second);
+        settings.chat_log_location = "D:\\Both".into();
+        settings.release_chat_log_account();
+        let mut settings = restart(&settings);
+        assert!(settings.chat_log_shared(Path::new("D:\\Both")), "a saved account");
+        assert!(!settings.chat_log_shared(Path::new("D:\\Mine")));
+        settings.chat_log_accounts = None;
+        settings.chat_log_legacy_default = Some(Preferences {
+            chat_log_location: "D:\\Mine".into(),
+            log_legacy_layout: true,
+        });
+        assert!(settings.chat_log_shared(Path::new("D:\\Mine")), "the inherited default");
+        assert!(!settings.chat_log_shared(Path::new("D:\\Both")));
     }
 
     #[test]

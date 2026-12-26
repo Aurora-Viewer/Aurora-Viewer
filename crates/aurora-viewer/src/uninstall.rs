@@ -33,7 +33,9 @@
 //! The folders stay: the running viewer uses them, and deleting a folder
 //! after the exit would need a process outliving the viewer, deleting
 //! whatever path the settings name. The user deletes them, from the list
-//! the result shows (`remaining`).
+//! the result shows (`remaining`). A folder of the user's own (chosen for
+//! the chat history, or holding their photos and films) is never in that
+//! list: it is named apart, with what Aurora put in it (`kept`).
 //!
 //! The rules are pure functions over [`System`]: the computer itself
 //! (`system::Computer`), or the demo's dry run (`system::DryRun`), which
@@ -43,6 +45,7 @@ pub mod system;
 #[cfg(test)]
 mod tests;
 
+use crate::settings::Settings;
 use std::path::{Path, PathBuf};
 
 /// What the removal acts on: the computer, or a stand-in.
@@ -143,6 +146,9 @@ pub struct Report {
     pub blender: Vec<AddonRemoval>,
     /// What stays for the user to delete.
     pub remaining: Vec<Remaining>,
+    /// The user's own folders Aurora saved files in, never to be deleted
+    /// whole.
+    pub kept: Vec<Kept>,
     pub dry_run: bool,
 }
 
@@ -245,13 +251,21 @@ pub enum Kind {
     /// The ffmpeg pack the Director's recording downloads
     /// (`director_ffmpeg::pack_root`).
     FfmpegPack,
+    /// The reports the built-in bug report form saved, with their logs and
+    /// screenshots (releases 0.3.1 to 0.5.1; the form is out of the build).
+    BugReports,
+    /// Chat history in a folder the user chose (`Kept` only, as the photos
+    /// and the films).
     Transcripts,
+    Photos,
+    Films,
     BlenderBackups,
     /// The LiveMesh link's secret files (`blender_live::token`).
     BlenderLive,
     /// The NVIDIA DLSS files Preferences installs (a `dlss` build only).
     Dlss,
-    /// The desktop entry and icon a Linux user installed from the archive.
+    /// The desktop entry and icon on Linux, written by the viewer
+    /// (`desktop_entry.rs`) or installed by the user from the archive.
     MenuEntry,
     /// The viewer's own executable (its bundle on macOS).
     Viewer,
@@ -273,6 +287,21 @@ impl Remaining {
             self.path.parent().map_or_else(|| self.path.clone(), Path::to_path_buf)
         }
     }
+}
+
+/// A folder of the user's own that Aurora saved files in. It may hold
+/// anything else (their documents, another viewer's whole profile): it is
+/// named for information, never offered for deletion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub kinds: Vec<Kind>,
+    pub path: PathBuf,
+    /// Aurora's own folders in it (`own_chat_folders`).
+    pub own: Vec<PathBuf>,
+    /// Another viewer uses it too.
+    pub shared: bool,
+    /// It is in a folder listed for deletion (`remaining`).
+    pub inside: bool,
 }
 
 /// The places that exist, each once: one inside another joins it (macOS
@@ -349,19 +378,122 @@ pub fn known_bases() -> Vec<(&'static str, PathBuf)> {
     }
 }
 
-/// The chat history folders the user chose; in the demo, those of
+/// The chat history folders the user chose, each with whether an account
+/// shares it with another viewer; in the demo, those of
 /// `AURORA_DEMO_UNINSTALL_CHAT` when it is set (several separated as in
 /// `PATH`): the demo's settings, shared by every worktree, stay as they are.
-pub fn transcript_folders(settings: &crate::settings::Settings) -> Vec<PathBuf> {
-    std::env::var_os("AURORA_DEMO")
-        .and_then(|_| std::env::var_os("AURORA_DEMO_UNINSTALL_CHAT"))
-        .map_or_else(|| settings.chat_log_locations(), |folders| std::env::split_paths(&folders).collect())
+fn transcript_folders(settings: &Settings) -> Vec<(PathBuf, bool)> {
+    let demo = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var_os("AURORA_DEMO_UNINSTALL_CHAT"));
+    match demo {
+        Some(folders) => std::env::split_paths(&folders).map(|dir| (dir, false)).collect(),
+        None => settings
+            .chat_log_locations()
+            .into_iter()
+            .map(|dir| {
+                let shared = settings.chat_log_shared(&dir);
+                (dir, shared)
+            })
+            .collect(),
+    }
 }
 
-/// Where the viewer keeps its files, from the path helpers the viewer
-/// itself uses (the demo's subfolders are inside them). `chosen_cache` and
-/// `transcripts`: the folders the user chose in the preferences.
-pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blender: &[AddonRemoval]) -> Vec<(Kind, PathBuf)> {
+/// What stays on the computer: Aurora's own places, to delete, and the
+/// user's own folders it saved files in. It reads folders, some of them
+/// perhaps on a network share: never on the frame.
+pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, Vec<Kept>) {
+    let chosen_cache = crate::cache_location::own_roots(&settings.cache_location);
+    let remaining = remaining(folder_candidates(&chosen_cache, blender), Path::exists);
+    let mut users: Vec<(Kind, PathBuf, bool)> = transcript_folders(settings)
+        .into_iter()
+        .map(|(dir, shared)| (Kind::Transcripts, dir, shared))
+        .collect();
+    users.push((Kind::Photos, settings.snapshot.folder(), false));
+    users.push((Kind::Photos, crate::snapshot::default_folder(), false));
+    users.push((Kind::Films, crate::recorder::default_folder(), false));
+    let kept = kept(users, &remaining);
+    (remaining, kept)
+}
+
+/// The user's own folders that exist, each once, in the order given: what
+/// each holds, whether it is shared (`true` in `folders`, or another
+/// viewer's folder by its name), and whether it is in a place of
+/// `remaining`. Two spellings of a folder, or a link to it, are that folder.
+pub fn kept(folders: Vec<(Kind, PathBuf, bool)>, remaining: &[Remaining]) -> Vec<Kept> {
+    // (a drive that cannot resolve a path still says that it exists)
+    let resolved = |path: &Path| std::fs::canonicalize(path).ok().or_else(|| path.exists().then(|| path.to_path_buf()));
+    let listed: Vec<PathBuf> = remaining.iter().filter_map(|place| resolved(&place.path)).collect();
+    let mut out: Vec<(PathBuf, Kept)> = Vec::new();
+    for (kind, path, shared) in folders {
+        let Some(resolved) = resolved(&path) else {
+            continue;
+        };
+        let at = out.iter().position(|(known, _)| *known == resolved).unwrap_or_else(|| {
+            let inside = listed.iter().any(|place| resolved.starts_with(place));
+            let kept = Kept {
+                kinds: Vec::new(),
+                path,
+                own: Vec::new(),
+                shared: false,
+                inside,
+            };
+            out.push((resolved, kept));
+            out.len() - 1
+        });
+        let kept = &mut out[at].1;
+        if !kept.kinds.contains(&kind) {
+            kept.kinds.push(kind);
+        }
+        if kind == Kind::Transcripts {
+            kept.own = own_chat_folders(&kept.path);
+            kept.shared |= shared || crate::legacy_profile::is_viewer_root(&kept.path);
+        }
+    }
+    out.into_iter().map(|(_, kept)| kept).collect()
+}
+
+/// Aurora's own folders in a chat history folder, `<account id>/chat_logs`
+/// (`world::chat_log::store::folder`): no other viewer names an account's
+/// folder by its id.
+fn own_chat_folders(root: &Path) -> Vec<PathBuf> {
+    let mut own: Vec<PathBuf> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_str()
+                .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name))
+        })
+        .map(|entry| entry.path().join("chat_logs"))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    own.sort();
+    own
+}
+
+/// What is to be said of a folder of the user's, under its path; `show`
+/// writes a path.
+pub fn kept_notes(kept: &Kept, show: impl Fn(&Path) -> String) -> Vec<String> {
+    use aurora_i18n::tr;
+    let mut notes = Vec::new();
+    if kept.shared {
+        notes.push(tr!("uninstall-kept-shared").to_owned());
+    }
+    for own in &kept.own {
+        notes.push(tr!("uninstall-kept-own", path = show(own)).to_owned());
+    }
+    if kept.inside {
+        notes.push(tr!("uninstall-kept-inside").to_owned());
+    }
+    notes
+}
+
+/// Where the viewer keeps its own files, from the path helpers the viewer
+/// itself uses (the demo's subfolders are inside them). `chosen_cache`: its
+/// folders inside the cache folders the user chose
+/// (`cache_location::own_roots`). Never a folder the user chose: it may
+/// hold anything, and would swallow the other entries (`remaining`).
+pub fn folder_candidates(chosen_cache: &[PathBuf], blender: &[AddonRemoval]) -> Vec<(Kind, PathBuf)> {
     let mut out = vec![
         (Kind::Settings, crate::settings::default_config_root()),
         (Kind::Cache, crate::settings::default_cache_root()),
@@ -371,7 +503,8 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
     out.push((Kind::Instances, crate::instances::folder()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));
     out.push((Kind::FfmpegPack, crate::director_ffmpeg::pack_root()));
-    out.extend(transcripts.iter().cloned().map(|dir| (Kind::Transcripts, dir)));
+    // written by `bug_report::files::save`, which is out of the build (main.rs)
+    out.push((Kind::BugReports, crate::logging::logs_dir().with_file_name("bug-reports")));
     out.extend(
         blender
             .iter()
@@ -379,7 +512,7 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
     );
     out.extend(crate::blender_live::token_folder().map(|dir| (Kind::BlenderLive, dir)));
     out.extend(dlss_listed(aurora_render::dlss_folder(), aurora_render::dlss_default_folder()).map(|dir| (Kind::Dlss, dir)));
-    // docs/LINUX.md, "Start the viewer": installed by the user, from the archive
+    // the names `desktop_entry::apply` writes, those of the archive's files
     if cfg!(target_os = "linux")
         && let Some(base) = directories::BaseDirs::new()
     {
@@ -460,7 +593,10 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Instances => tr!("uninstall-kind-instances"),
         Kind::MediaPlugins => tr!("uninstall-kind-media-plugins"),
         Kind::FfmpegPack => tr!("uninstall-kind-ffmpeg-pack"),
+        Kind::BugReports => tr!("uninstall-kind-bug-reports"),
         Kind::Transcripts => tr!("uninstall-kind-transcripts"),
+        Kind::Photos => tr!("uninstall-kind-photos"),
+        Kind::Films => tr!("uninstall-kind-films"),
         Kind::BlenderBackups => tr!("uninstall-kind-blender-backups"),
         Kind::BlenderLive => tr!("uninstall-kind-blender-live"),
         Kind::Dlss => tr!("uninstall-kind-dlss"),
@@ -500,7 +636,7 @@ pub fn saved_logins(current: Option<Login>) -> Vec<Login> {
 pub fn command_line() -> i32 {
     #[cfg(windows)]
     attach_console();
-    let settings = crate::settings::Settings::load();
+    let settings = Settings::load();
     // the saved language, unless the command line chose one
     crate::language_file::select(&settings.language, settings.custom_language);
     let mut system = system::for_run();
@@ -515,10 +651,10 @@ pub fn command_line() -> i32 {
     };
     let plan = plan(system.as_ref(), &logins);
     let (steps, blender) = run(&plan, system.as_mut());
-    let chosen_cache: Vec<PathBuf> = crate::cache_location::root_for(&settings.cache_location).into_iter().collect();
-    let transcripts = transcript_folders(&settings);
+    let (remaining, kept) = left(&settings, &blender);
     let report = Report {
-        remaining: remaining(folder_candidates(&chosen_cache, &transcripts, &blender), Path::exists),
+        remaining,
+        kept,
         steps,
         blender,
         dry_run: system.dry_run(),
@@ -553,6 +689,19 @@ pub fn printed(report: &Report) -> String {
     lines.push(tr!("uninstall-left-text").to_owned());
     for place in &report.remaining {
         lines.push(format!("  {}: {}", kinds_label(&place.kinds), place.path.display()));
+    }
+    if !report.kept.is_empty() {
+        lines.push(String::new());
+        lines.push(tr!("uninstall-kept").to_owned());
+        lines.push(tr!("uninstall-kept-text").to_owned());
+    }
+    for kept in &report.kept {
+        lines.push(format!("  {}: {}", kinds_label(&kept.kinds), kept.path.display()));
+        lines.extend(
+            kept_notes(kept, |path| path.display().to_string())
+                .into_iter()
+                .map(|note| format!("      {note}")),
+        );
     }
     lines.join("\n")
 }

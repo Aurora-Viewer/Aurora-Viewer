@@ -7,7 +7,6 @@
 use super::App;
 use crate::ui::uninstall::{Action, UninstallUi};
 use crate::uninstall::{self, Login, Report};
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -76,14 +75,7 @@ impl App {
             return;
         }
         self.uninstall.ui.report = None;
-        // the cache folder of this run, and the one chosen for the next
-        let mut chosen_cache: Vec<PathBuf> = crate::cache_location::chosen().map(Path::to_path_buf).into_iter().collect();
-        if let Some(next) = crate::cache_location::root_for(&self.settings.cache_location)
-            && !chosen_cache.contains(&next)
-        {
-            chosen_cache.push(next);
-        }
-        let transcripts = uninstall::transcript_folders(&self.settings);
+        let settings = self.settings.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("aurora-uninstall".into()).spawn(move || {
@@ -94,11 +86,12 @@ impl App {
                 if system.dry_run() { " (dry run)" } else { "" }
             );
             let (steps, blender) = uninstall::run(&plan, system.as_mut());
-            let remaining = uninstall::remaining(uninstall::folder_candidates(&chosen_cache, &transcripts, &blender), Path::exists);
+            let (remaining, kept) = uninstall::left(&settings, &blender);
             let _ = tx.send(Report {
                 steps,
                 blender,
                 remaining,
+                kept,
                 dry_run: system.dry_run(),
             });
             ctx.request_repaint();

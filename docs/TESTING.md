@@ -8199,7 +8199,9 @@ action. `confirm` shows the confirmation and its list (the demo's made-up
 link classes, notification identity, two saved logins and one Blender);
 `running` the result window while the removal works; `result` the window
 once the dry run finished, with the folders that remain, read from the
-viewer's path helpers (shown from `%APPDATA%`, `%LOCALAPPDATA%` or `~`);
+viewer's path helpers (shown from `%APPDATA%`, `%LOCALAPPDATA%` or `~`),
+then "Your own folders", those of the user's that hold chat history, photos
+or films;
 `left` the same window scrolled down to those folders and their "Open
 folder" buttons. `AURORA_DEMO_UNINSTALL_CHAT=<folder>` (several separated
 as in `PATH`: `;` on Windows, `:` elsewhere) stands for the chat history
