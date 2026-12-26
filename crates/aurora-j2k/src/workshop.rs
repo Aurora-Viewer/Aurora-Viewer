@@ -113,7 +113,7 @@ pub struct Workshop {
     /// Blocks leave the lanes whenever they may.
     #[cfg(test)]
     is_restless: bool,
-    /// A machine panics with that one of its blocks in hand, the next one being number 1.
+    /// A panic comes with that one of the blocks in hand, the next one being number 1.
     #[cfg(test)]
     panics_at: AtomicUsize,
 }
@@ -127,6 +127,12 @@ impl Default for Workshop {
 impl Workshop {
     pub fn new() -> Workshop {
         Workshop::default()
+    }
+
+    /// A worker has one more block in hand, for a machine or by itself: where the panics come that the tests ask for.
+    #[cfg(test)]
+    fn has_block_in_hand(&self) {
+        assert!(self.panics_at.fetch_sub(1, Relaxed) != 1, "on purpose, with a block in hand");
     }
 
     fn with(stock: &'static Stock, usual_bounds: Bounds, late_bounds: Bounds) -> Workshop {

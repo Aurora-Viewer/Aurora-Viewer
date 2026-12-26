@@ -288,6 +288,8 @@ impl<'w> Worker<'w> {
     fn decode_now(&mut self, site: &Held, block: u32) -> bool {
         self.has_begun = true;
         let map = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            self.shop.has_block_in_hand();
             // SAFETY: the caller holds the texture.
             let mut job = unsafe { site.job(block) };
             if let Some(map) = site.at_hand(block, &job, self.tools) {

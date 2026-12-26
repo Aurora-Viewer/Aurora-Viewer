@@ -75,7 +75,7 @@ fn a_source_that_panics() {
     assert!(kept.into_iter().all(|made| Some(Shown::of(made)) == usual));
 }
 
-/// A machine panics with blocks in it: the textures that they are of are made again, by the general decoder.
+/// A panic comes with blocks in hand, in a machine or not: the textures that they are of are made again, by the general decoder.
 #[test]
 fn a_machine_that_panics() {
     let orders: Vec<Order> = (0..3).map(|seed| wanted(&file(seed, [512, 400], 3, true), 0)).collect();

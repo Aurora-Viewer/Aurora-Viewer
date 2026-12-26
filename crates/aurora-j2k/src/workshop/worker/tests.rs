@@ -330,22 +330,30 @@ fn one_that_fails_is_made_again() {
     assert_eq!(source.counts().1, 1);
 }
 
-/// So is one that has lost a block on its way into the machine, because of a panic: nobody else would end that block.
+/// So is one that has lost a block because of a panic, on its way into the machine or in the hands of a worker: nobody else would end that
+/// block.
 #[test]
 fn one_that_has_lost_a_block_is_made_again() {
-    let (mut source, shop, mut tools) = (FileFirst::new([320, 320], 0), Workshop::new(), Tools::new(&STOCK));
-    // (whose blocks are all known: none stays in the machine)
-    let length = source.file().from.bytes().len();
-    source.file = source.file.after_part(source.record.clone(), length);
-    let mut worker = Worker::new(&shop, &source, &Nobody, &mut tools);
-    assert!(worker.open_next(None, 0) == Next::Blocks && shop.board.len() == 1);
-    shop.panics_at.store(2, Relaxed);
-    let mut machines = Machines::new();
-    worker.run(&mut machines, true);
-    while worker.decode(&mut machines) || worker.help() {}
-    assert_eq!((shop.panics_at.load(Relaxed), source.counts().1), (0, 1));
-    drop(worker);
-    shop.check_at_rest();
+    for is_by_hand in [false, true] {
+        let (mut source, shop, mut tools) = (FileFirst::new([320, 320], 0), Workshop::new(), Tools::new(&STOCK));
+        // (whose blocks are all known: none stays in the machine)
+        let length = source.file().from.bytes().len();
+        source.file = source.file.after_part(source.record.clone(), length);
+        let mut worker = Worker::new(&shop, &source, &Nobody, &mut tools);
+        assert!(worker.open_next(None, 0) == Next::Blocks && shop.board.len() == 1);
+        shop.panics_at.store(2, Relaxed);
+        let mut machines = Machines::new();
+        if is_by_hand {
+            let site = worker.find().expect("the only texture");
+            worker.decode_by_hand(&site, usize::MAX);
+        } else {
+            worker.run(&mut machines, true);
+        }
+        while worker.decode(&mut machines) || worker.help() {}
+        assert_eq!((shop.panics_at.load(Relaxed), source.counts().1), (0, 1));
+        drop(worker);
+        shop.check_at_rest();
+    }
 }
 
 /// One that is called away ends what it cannot leave to the others: a texture of which somebody else has a block.
