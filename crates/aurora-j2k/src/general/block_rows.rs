@@ -108,8 +108,9 @@ impl BandRows {
     /// Whether a [`Job`] can say what a block is.
     fn is_common(&self, block: &Block) -> bool {
         let planes = u32::from(block.planes);
-        // below the shift, a block holds nothing of the region of interest
-        let is_plain = self.shape.region_shift == 0 || planes <= self.shape.region_shift;
+        // Below the shift, a block holds nothing of the region of interest. Planes between those of its band and that region, which only a
+        // damaged file has, belong to neither: a machine would take them for the samples'
+        let is_plain = self.shape.region_shift == 0 || planes <= self.shape.region_shift.min(self.shape.band_planes);
         usize::from(block.width.max(block.height)) <= SIDE
             && planes <= PLANES
             && is_plain
