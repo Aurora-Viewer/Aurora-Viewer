@@ -152,6 +152,24 @@ fn publish_if(path: &Path, bytes: &[u8], durable: bool, still: impl FnOnce() -> 
     publish_from_if(path, durable, |file| file.write_all(bytes), still)
 }
 
+/// Whether `name` is one of the temporary files written here, beside the
+/// file they become.
+pub fn is_temporary(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(".aurora-") && name.ends_with(".tmp"))
+}
+
+/// How the names of the temporary files of this process begin.
+fn own_prefix() -> String {
+    format!(".aurora-{}-", std::process::id())
+}
+
+/// Whether `name` is a temporary file of this process: a write of its own,
+/// however long ago it began (the computer slept in the middle of it).
+pub fn is_own_temporary(name: &std::ffi::OsStr) -> bool {
+    is_temporary(name) && name.to_str().is_some_and(|name| name.starts_with(&own_prefix()))
+}
+
 fn publish_from_if(
     path: &Path,
     durable: bool,
@@ -159,7 +177,7 @@ fn publish_from_if(
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = parent.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
+    let temporary = parent.join(format!("{}{}.tmp", own_prefix(), uuid::Uuid::new_v4()));
     let result = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
         write(&mut file)?;
