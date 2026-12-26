@@ -237,6 +237,10 @@ fn stock_counts_follow_compute_stock_count() {
     // a stock folder not loaded cannot be counted
     inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Unknown;
     assert_eq!(data.stock_count(&inv, root, id(10), false), STOCK_NOT_EVALUATED);
+    // nor what an ordinary folder not loaded holds
+    inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Fetched;
+    inv.folders.get_mut(&id(11)).unwrap().state = FetchState::Unknown;
+    assert_eq!(data.stock_count(&inv, root, id(10), false), STOCK_NOT_EVALUATED);
     assert!(data.activation_state(id(11)), "the version folder of a listed listing is active");
     assert!(data.is_version_folder(id(11)));
     assert_eq!(data.listing_url(&inv, root, id(101)), "https://m/7");
@@ -276,6 +280,10 @@ fn create_listing_takes_the_only_version_folder() {
             count: 0
         }
     );
+    // the stock loads before the answer, which holds the count sent: the
+    // inventory is read again after it
+    inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Fetched;
+    assert!(data.waiting() && !data.reconcile(&inv, root));
     data.apply(
         &inv,
         root,
@@ -286,6 +294,11 @@ fn create_listing_takes_the_only_version_folder() {
     assert_eq!(data.listing_id(id(10)), 9);
     assert!(!data.is_updating(&inv, root, id(10)));
     assert!(!data.create_listing(&inv, root, id(10)), "a folder has one listing");
+    assert!(!data.waiting() && data.reconcile(&inv, root));
+    assert!(matches!(
+        data.take_requests(Instant::now())[..],
+        [SlmRequest::Update { id: 9, count: 3, .. }]
+    ));
 }
 
 #[test]
@@ -437,6 +450,37 @@ fn reconcile_keeps_slm_in_step_with_the_inventory() {
     );
     data.reconcile(&inv, root);
     assert_eq!(data.take_requests(Instant::now()), vec![SlmRequest::Delete { id: 7 }]);
+}
+
+/// The version folder is loaded and its stock folder is not: it only looks
+/// empty, and the listing stays on sale with its stock.
+#[test]
+fn reconcile_waits_for_the_stock_folders() {
+    let mut inv = inventory();
+    let root = id(LISTINGS_ROOT);
+    let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
+    let stock = std::mem::take(&mut inv.folders.get_mut(&id(13)).unwrap().items);
+    for state in [FetchState::Unknown, FetchState::Fetching] {
+        inv.folders.get_mut(&id(13)).unwrap().state = state;
+        data.reconcile(&inv, root);
+        assert!(data.take_alerts().is_empty());
+        assert!(data.take_requests(Instant::now()).is_empty());
+    }
+    // loaded with its items: nothing to change
+    let folder = inv.folders.get_mut(&id(13)).unwrap();
+    folder.items = stock;
+    folder.state = FetchState::Fetched;
+    data.reconcile(&inv, root);
+    assert!(data.take_requests(Instant::now()).is_empty());
+    // loaded and really empty, a request about the listing on its way: left
+    // for after the answer
+    inv.folders.get_mut(&id(13)).unwrap().items.clear();
+    data.refresh_listing(&inv, root, id(10));
+    assert!(data.waiting() && !data.reconcile(&inv, root));
+    assert!(data.take_alerts().is_empty());
+    data.set_updating(id(10), false);
+    assert!(!data.waiting() && data.reconcile(&inv, root));
+    assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
 }
 
 #[test]

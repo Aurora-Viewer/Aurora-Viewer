@@ -120,6 +120,15 @@ fn loaded(inv: &Inventory, id: Uuid) -> bool {
     inv.folders.get(&id).is_some_and(|f| f.state == FetchState::Fetched)
 }
 
+/// The folder and all its subfolders are loaded: what is counted in them is
+/// what they hold.
+fn tree_loaded(inv: &Inventory, id: Uuid) -> bool {
+    fn walk(inv: &Inventory, id: Uuid, seen: &mut HashSet<Uuid>) -> bool {
+        !seen.insert(id) || loaded(inv, id) && subfolders(inv, id).iter().all(|c| walk(inv, *c, seen))
+    }
+    walk(inv, id, &mut HashSet::new())
+}
+
 /// count_descendants_items.
 pub fn count_items(inv: &Inventory, id: Uuid) -> usize {
     fn walk(inv: &Inventory, id: Uuid, seen: &mut HashSet<Uuid>) -> usize {
@@ -408,6 +417,11 @@ impl MarketplaceData {
         // listings are at most a few levels deep; a cycle stops here
         if level > 16 {
             return STOCK_INFINITE;
+        }
+        // stock folders may still be on their way: the reference viewers count
+        // without them, and could send an unlimited stock
+        if f.state != FetchState::Fetched {
+            return STOCK_NOT_EVALUATED;
         }
         let mut current = STOCK_INFINITE;
         for child in &f.children {
@@ -721,10 +735,17 @@ impl MarketplaceData {
     /// after the inventory changed: a listing folder moved out of the
     /// listings is disassociated, a version folder moved away is cleared, an
     /// empty listed version is unlisted, and the stock follows the inventory.
-    pub fn reconcile(&mut self, inv: &Inventory, root: Uuid) {
-        if !self.is_merchant() || self.fetch != Fetch::Done || root.is_nil() || self.pending.contains(&root) {
-            return;
+    /// False when requests are on their way: the listing each is about is
+    /// left out, and one being created is not known yet. To be done again
+    /// after the answers (`waiting`), the inventory not having to change.
+    pub fn reconcile(&mut self, inv: &Inventory, root: Uuid) -> bool {
+        if !self.is_merchant() || self.fetch != Fetch::Done || root.is_nil() {
+            return true;
         }
+        if self.pending.contains(&root) {
+            return false;
+        }
+        let complete = !self.waiting();
         let mut folders: Vec<Uuid> = self.records.keys().copied().collect();
         folders.sort();
         for listing in folders {
@@ -748,7 +769,14 @@ impl MarketplaceData {
                 self.set_version_folder(inv, root, listing, Uuid::nil());
                 continue;
             }
-            if !version.is_nil() && loaded(inv, version) && self.activation_state(version) && count_items(inv, version) == 0 {
+            // The stock is in subfolders, which load after the version folder.
+            // The reference viewers look at the version folder alone
+            // (isCategoryComplete), and would unlist a listing whose stock is
+            // still on its way.
+            if !version.is_nil() && !tree_loaded(inv, version) {
+                continue;
+            }
+            if !version.is_nil() && self.activation_state(version) && count_items(inv, version) == 0 {
                 log::info!("SLM: unlist a listing whose version folder is empty");
                 self.alerts.push(Alert::VersionEmpty);
                 self.activate_listing(inv, root, listing, false);
@@ -758,5 +786,11 @@ impl MarketplaceData {
                 self.update_count_on_hand(inv, root, listing);
             }
         }
+        complete
+    }
+
+    /// Requests about listings still wait for their answers.
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
     }
 }
