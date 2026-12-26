@@ -116,3 +116,45 @@ pub fn overlay_events() -> Vec<NetEvent> {
         })
         .collect()
 }
+
+/// AURORA_DEMO_TRACK_BEACON (#6717): a wall stands between the camera and
+/// a destination beacon set behind it; `water`: the beacon 1 m over the
+/// lagoon, whose surface hides the lower column. Returns the objects, the
+/// beacon's spot (region-local), the camera's eye and its focus.
+pub fn track_beacon(mode: &str) -> (NetEvent, Vec3, Vec3, Vec3) {
+    if mode == "water" {
+        let spot = Vec3::new(40.0, 124.0, 21.0);
+        return (
+            NetEvent::ObjectUpdates {
+                handle: HANDLE,
+                objects: Vec::new(),
+            },
+            spot,
+            Vec3::new(72.0, 118.0, 26.0),
+            Vec3::new(40.0, 124.0, 18.0),
+        );
+    }
+    let ground = floor_at(140.0, 124.0);
+    let wall = prim(
+        68400,
+        Vec3::new(140.0, 124.0, ground + 3.0),
+        Quat::IDENTITY,
+        Vec3::new(0.5, 8.0, 6.0),
+        Default::default(),
+        te([0.75, 0.75, 0.78, 1.0], 0, false, 0.0),
+        Default::default(),
+        "",
+    );
+    let spot = Vec3::new(148.0, 124.0, floor_at(148.0, 124.0) + 1.0);
+    let eye = Vec3::new(128.0, 121.0, ground + 2.5);
+    let focus = Vec3::new(140.0, 124.0, ground + 3.0);
+    (
+        NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![wall],
+        },
+        spot,
+        eye,
+        focus,
+    )
+}

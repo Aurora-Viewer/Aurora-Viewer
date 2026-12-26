@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/lltracker.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] llmessage/llavatarnamecache.cpp,
 //   llmessage/llavatarnamecache.h, newview/lldrawpoolavatar.cpp,
 //   newview/lldrawpoolavatar.h, newview/llfloatermap.cpp,
@@ -2437,10 +2440,33 @@ impl BeaconHit {
     }
 }
 
+/// What the beacon's water clip needs to know of the view.
+#[derive(Clone, Copy)]
+pub struct BeaconView {
+    /// the camera's position
+    pub eye: Vec3,
+    /// false when the view leaves the world's water out (Rendering types,
+    /// an isolated photo on an empty background, Avatar Studio's stage, the
+    /// 3D drawing paused): it hides nothing then
+    pub water_shown: bool,
+    /// the void sea's height past the loaded regions, with far terrain on
+    /// (`Scene::void_water_height`)
+    pub void_water: Option<f32>,
+}
+
 /// LLTracker::renderBeacon / drawMarker (indra/newview/lltracker.cpp): a
 /// column and a clickable marker, including a direction arrow off screen.
 /// Aurora adds a contrasted pin and a glass label with a dismissal hint.
-pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super::hud::Projector, hovered: bool) -> Option<BeaconHit> {
+/// `view` says where the camera is and which water the view draws, which
+/// decides whether the water hides the columns under its surface.
+pub fn draw_beacon(
+    ctx: &egui::Context,
+    p: &Palette,
+    world: &World,
+    proj: &super::hud::Projector,
+    view: BeaconView,
+    hovered: bool,
+) -> Option<BeaconHit> {
     let t = world.map.track.as_ref().filter(|t| !t.pending && !t.invalid)?;
     let (ox, oy) = world.main_origin()?;
     let base = Vec3::new((t.x - ox as f64) as f32, (t.y - oy as f64) as f32, t.z);
@@ -2454,19 +2480,34 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
     // division so a summit or a foot outside the viewport keeps its beam.
     // The lower beam keeps the skin's violet (`Palette::marks`): with the
     // interface accent, a red accent drew both beams red (#6124).
-    for (end, color) in [
-        (base + Vec3::Z * 200.0, p.danger),
-        (Vec3::new(base.x, base.y, 0.0), p.marks.violet_light),
-    ] {
-        if end != base
-            && let Some([a, b]) = beacon_segment(clip, proj.view_proj * end.extend(1.0), proj)
+    // The columns are compared with the scene's depth and write none, as
+    // renderBeacon does (`LLGLDepthTest gls_depth(GL_TRUE, GL_FALSE)`):
+    // objects and terrain in front of them hide them (#6717). The pin, the
+    // arrow and the label stay over everything, like its LLHUDText with
+    // `setZCompare(false)`.
+    // (past the loaded regions, the void sea, then the main region's water,
+    // as `fall_seen_at`; the spot's water is compared with the eye's height,
+    // which only errs across two neighbouring regions of different water
+    // heights. Water the view leaves out hides nothing.)
+    let water = view.water_shown.then(|| {
+        world
+            .water_height_at(base)
+            .or(view.void_water)
+            .unwrap_or_else(|| world.main_water_height())
+    });
+    let [upper, lower] = beacon_columns(base, view.eye, water);
+    for (column, color) in [(upper, p.danger), (lower, p.marks.violet_light)] {
+        if let Some((from, to)) = column
+            && let Some([a, b]) = beacon_segment(proj.view_proj * from.extend(1.0), proj.view_proj * to.extend(1.0), proj)
         {
+            aurora_render::world_line_at(ctx, from, to);
             painter.line_segment([a, b], Stroke::new(16.0, color.gamma_multiply(0.12)));
             painter.line_segment([a, b], Stroke::new(8.0, color.gamma_multiply(0.25)));
             painter.line_segment([a, b], Stroke::new(3.0, color));
             painter.line_segment([a, b], Stroke::new(1.0, p.on_accent.gamma_multiply(0.85)));
         }
     }
+    aurora_render::world_label_at(ctx, None);
     let icon_center = if on_screen { at - vec2(0.0, 19.0) } else { at };
     let icon_rect = Rect::from_center_size(icon_center, vec2(32.0, 32.0));
     let icon = if on_screen { "map-pin-filled" } else { "arrow-right" };
@@ -2527,6 +2568,32 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
         label_rect,
         target: (t.x, t.y, t.z),
     })
+}
+
+/// The two columns of the beacon at `base`, each from its foot to its
+/// end: 200 m up, and down to altitude zero. In the Second Life viewer the
+/// beacon is depth-tested after the water is drawn (render_hud_elements
+/// comes after the post-deferred water pass), so seen from above the water
+/// surface hides what is under it; Aurora's water keeps a depth of its
+/// own, which the labels' depth test does not read. Seen
+/// from above the water, a vertical column under its flat surface is all
+/// hidden: each of renderBeacon's two columns keeps only its part above the
+/// surface (#6717), whatever the water's height, below zero included. From
+/// under the water, or with no water drawn, the columns keep their whole
+/// length, a spot set below zero (`trkpos`) included.
+///
+/// Known limit: a water exclusion surface (a boat's hull) opens the water
+/// for the pixels behind it, which this height cannot tell. The part of a
+/// column below the surface stays hidden there, where the Second Life
+/// viewer shows it; the pin and the label are never hidden.
+pub(super) fn beacon_columns(base: Vec3, eye: Vec3, water: Option<f32>) -> [Option<(Vec3, Vec3)>; 2] {
+    let floor = water.filter(|w| eye.z > *w).unwrap_or(f32::NEG_INFINITY);
+    // the part of a vertical segment above the floor: both ends raised to it
+    let above = |from: f32, to: f32| {
+        let (from, to) = (from.max(floor), to.max(floor));
+        (from != to).then(|| (Vec3::new(base.x, base.y, from), Vec3::new(base.x, base.y, to)))
+    };
+    [above(base.z, base.z + 200.0), above(base.z, 0.0)]
 }
 
 fn beacon_screen(c: glam::Vec4, proj: &super::hud::Projector) -> Pos2 {
@@ -2900,6 +2967,166 @@ mod beacon_tests {
         track.pending = false;
         track.invalid = true;
         assert!(!hit.contains(hit.rect.center(), &track));
+    }
+
+    /// Seen from above the water, the columns stop at its surface; from
+    /// under it, or with no water known, they keep their whole length.
+    #[test]
+    fn beacon_columns_stop_at_the_water_seen_from_above() {
+        let z = |c: Option<(Vec3, Vec3)>| c.map(|(a, b)| (a.z, b.z));
+        let base = Vec3::new(10.0, 20.0, 21.0);
+        let above = Vec3::new(0.0, 0.0, 26.0);
+        let below = Vec3::new(0.0, 0.0, 15.0);
+        // a spot over the water: the lower column stops at the surface
+        assert_eq!(
+            beacon_columns(base, above, Some(20.0)).map(z),
+            [Some((21.0, 221.0)), Some((21.0, 20.0))]
+        );
+        // from under the water, down to altitude zero as renderBeacon draws it
+        assert_eq!(
+            beacon_columns(base, below, Some(20.0)).map(z),
+            [Some((21.0, 221.0)), Some((21.0, 0.0))]
+        );
+        assert_eq!(beacon_columns(base, above, None).map(z), [Some((21.0, 221.0)), Some((21.0, 0.0))]);
+        // a spot under the water: no lower column, the upper one from the surface
+        let deep = Vec3::new(10.0, 20.0, 5.0);
+        assert_eq!(beacon_columns(deep, above, Some(20.0)).map(z), [Some((20.0, 205.0)), None]);
+        // on land above the water nothing changes but the lower column's end
+        let hill = Vec3::new(10.0, 20.0, 40.0);
+        assert_eq!(
+            beacon_columns(hill, above, Some(20.0)).map(z),
+            [Some((40.0, 240.0)), Some((40.0, 20.0))]
+        );
+        // a spot at altitude zero has no lower column
+        assert_eq!(beacon_columns(Vec3::new(1.0, 2.0, 0.0), below, None)[1], None);
+        // water below zero: the lower column keeps its whole length above
+        // it, and a spot under that water keeps the part above the surface
+        assert_eq!(
+            beacon_columns(Vec3::new(10.0, 20.0, 30.0), above, Some(-20.0)).map(z),
+            [Some((30.0, 230.0)), Some((30.0, 0.0))]
+        );
+        assert_eq!(
+            beacon_columns(Vec3::new(10.0, 20.0, -30.0), above, Some(-20.0)).map(z),
+            [Some((-20.0, 170.0)), Some((-20.0, 0.0))]
+        );
+        // a spot below zero (`trkpos`) keeps both columns when no surface
+        // clips them: water hidden, or the camera under the water
+        let sunk = Vec3::new(10.0, 20.0, -10.0);
+        assert_eq!(beacon_columns(sunk, above, None).map(z), [Some((-10.0, 190.0)), Some((-10.0, 0.0))]);
+        assert_eq!(
+            beacon_columns(sunk, below, Some(20.0)).map(z),
+            [Some((-10.0, 190.0)), Some((-10.0, 0.0))]
+        );
+    }
+
+    /// LLTracker::renderBeacon: the two columns are compared with the
+    /// scene's depth (each is marked with its world ends before its
+    /// strokes), the pin and the label are not (#6717).
+    #[test]
+    fn beacon_columns_are_depth_tested_and_the_pin_and_label_are_not() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.main_region = Some(aurora_net::origin_to_handle(256000, 256000));
+        world.map.track = Some(crate::world::worldmap::Track {
+            x: 256010.0,
+            y: 256020.0,
+            z: 30.0,
+            label: String::new(),
+            tooltip: String::new(),
+            pending: false,
+            teleport: false,
+            invalid: false,
+        });
+        let base = Vec3::new(10.0, 20.0, 30.0);
+        let eye = base + Vec3::new(-60.0, 0.0, 0.0);
+        let proj = super::super::hud::Projector {
+            view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(1.2, 16.0 / 9.0, 0.05)
+                * glam::camera::rh::view::look_to_mat4(eye, (base - eye).normalize(), Vec3::Z),
+            width: 1600.0,
+            height: 900.0,
+            ppp: 1.0,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+            ..Default::default()
+        };
+        // (the pin's icon comes from the loaded skin)
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+            assert!(
+                draw_beacon(
+                    ui.ctx(),
+                    &p,
+                    &world,
+                    &proj,
+                    BeaconView {
+                        eye,
+                        water_shown: true,
+                        void_water: None
+                    },
+                    false,
+                )
+                .is_some()
+            );
+        }));
+        // (the beacon is all this bare frame paints)
+        use aurora_render::WorldMark;
+        #[derive(Debug, PartialEq)]
+        enum Kind {
+            Mark(WorldMark),
+            Stroke,
+            Text,
+            // (the beacon's only mesh: the pin icon, or the arrow off screen)
+            Pin,
+            Other,
+        }
+        let shapes: Vec<Kind> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Noop => None,
+                egui::Shape::Callback(c) => Some(aurora_render::world_mark(c).map_or(Kind::Other, Kind::Mark)),
+                egui::Shape::LineSegment { .. } => Some(Kind::Stroke),
+                egui::Shape::Text(_) => Some(Kind::Text),
+                egui::Shape::Mesh(_) => Some(Kind::Pin),
+                _ => Some(Kind::Other),
+            })
+            .collect();
+        let marks: Vec<(usize, WorldMark)> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| match k {
+                Kind::Mark(m) => Some((i, *m)),
+                _ => None,
+            })
+            .collect();
+        // the upper column, then the lower one: each a depth-tested line
+        // along its own world ends, its 4 strokes right after it
+        let [upper, lower] = beacon_columns(base, eye, Some(world.main_water_height()));
+        for ((i, mark), column) in marks.iter().zip([upper, lower]) {
+            let (from, to) = column.expect("both columns stand");
+            assert_eq!(*mark, WorldMark::Line(from, to), "{shapes:?}");
+            assert!(shapes[i + 1..i + 5].iter().all(|k| *k == Kind::Stroke), "{shapes:?}");
+        }
+        // then the depth test ends, and the pin and the label come after:
+        // no later mark turns it back on
+        assert_eq!(marks.get(2).map(|m| m.1), Some(WorldMark::Label(None)), "{shapes:?}");
+        assert_eq!(marks.len(), 3, "{shapes:?}");
+        let label = shapes.iter().position(|k| *k == Kind::Text).expect("the label's text");
+        assert!(label > marks[2].0, "the label follows the end of the depth test: {shapes:?}");
+        let pins: Vec<usize> = shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| **k == Kind::Pin)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!pins.is_empty(), "the pin is drawn: {shapes:?}");
+        assert!(
+            pins.iter().all(|i| *i > marks[2].0),
+            "the pin follows the end of the depth test: {shapes:?}"
+        );
     }
 }
 

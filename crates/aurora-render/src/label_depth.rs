@@ -104,6 +104,27 @@ pub fn world_line_at(ctx: &egui::Context, a: Vec3, b: Vec3) {
     });
 }
 
+/// What a mark of [`world_label_at`], [`world_label_of`] or
+/// [`world_line_at`] says: for the
+/// tests of the overlays that set them, which cannot see the private marks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WorldMark {
+    /// `world_label_at` or `world_label_of`: hidden behind the scene at
+    /// that point, or never
+    Label(Option<Vec3>),
+    /// `world_line_at`: hidden along the segment between those ends
+    Line(Vec3, Vec3),
+}
+
+/// The mark a paint callback carries, if it is one.
+pub fn world_mark(callback: &egui::PaintCallback) -> Option<WorldMark> {
+    if let Some(At { at, .. }) = callback.callback.downcast_ref::<At>() {
+        Some(WorldMark::Label(*at))
+    } else {
+        callback.callback.downcast_ref::<Along>().map(|Along(a, b)| WorldMark::Line(*a, *b))
+    }
+}
+
 /// Minimum clip-space W for the world's overlay lines and build handles.
 pub const WORLD_OVERLAY_NEAR_W: f32 = 0.02;
 
