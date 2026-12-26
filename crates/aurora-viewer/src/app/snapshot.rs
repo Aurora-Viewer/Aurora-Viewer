@@ -628,6 +628,15 @@ impl Snapshots {
         }
     }
 
+    /// The safe graphics, forced after GPU losses, ended the photo quality
+    /// (`safe_graphics.rs`): its step goes, and a crash later in the session
+    /// is not laid to it.
+    pub(super) fn photo_quality_ended(&mut self) {
+        crate::crash::photo_quality(false);
+        self.fit = None;
+        self.fit_note = false;
+    }
+
     /// A new portrait shot is asked for: the reason of the one before is
     /// not its own.
     pub(super) fn forget_portrait_failure(&mut self) {

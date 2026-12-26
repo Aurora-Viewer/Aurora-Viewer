@@ -1057,6 +1057,14 @@ fn keep_aside(
     let on_potato = potato_changes_nothing(&settings.own());
     let answer = queue_keep_aside(queue, path, on_potato, Backup::read(settings), why, done);
     job.queued(Step::KeepAside { answer }, card);
+    // Photo quality ends here, switch and all, before the level: what it
+    // still held could be raised again over the level while the photo
+    // window stays open, on a card just lost twice
+    if let Some(mut held) = settings.photo_held.take() {
+        held.sync(settings);
+        held.restore(settings);
+        settings.snapshot.quality = false;
+    }
     // the draw distance steps end here: at 64 m, the level's own distance,
     // they would climb on to the user's, and a save before the next frame
     // would write that one over the level's
@@ -1235,6 +1243,7 @@ impl App {
     /// later at most), the card hidden meanwhile ([`Waiting`]).
     fn safe_graphics_forced(&mut self, why: &'static str) {
         let ctx = self.egui_ctx.clone();
+        let photo_quality = self.settings.photo_held.is_some();
         keep_aside(
             &mut self.settings,
             &mut self.safe_graphics,
@@ -1243,6 +1252,10 @@ impl App {
             why,
             move || ctx.request_repaint(),
         );
+        if photo_quality {
+            self.snapshots.photo_quality_ended();
+            log::info!("photo quality: off with the safe graphics");
+        }
         // in turn after the backup, on the same queue
         self.settings.save();
         self.snapshots.settings_changed = true;
@@ -1692,6 +1705,37 @@ mod tests {
         assert!(!left_by_hand(true, Preset::matching(&saved)));
         assert_eq!(read_backup(&path).expect("kept aside").values.draw_distance, user);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The safe graphics forced while Photo quality is on, lowered for want
+    /// of video memory to a step equal to the Potato level in part: nothing
+    /// is left for it to raise again, and its switch goes off, or the next
+    /// frame would raise everything afresh. The user's own settings are the
+    /// ones kept aside.
+    #[test]
+    fn the_photo_quality_ends_with_the_forced_safe_graphics() {
+        use crate::snapshot::quality;
+        let mut own = crate::settings::Settings::default();
+        Preset::Low.apply(&mut own);
+        own.snapshot.quality = true;
+        for step in [0, usize::MAX] {
+            let (dir, queue, path) = files();
+            let mut settings = own.clone();
+            let mut held = quality::boost(&mut settings);
+            let ladder = quality::ladder(held.user());
+            held.retarget(&mut settings, ladder[step.min(ladder.len() - 1)]);
+            settings.photo_held = Some(held);
+            let (mut job, mut card) = (Job::default(), None);
+            let (done, woke) = woken();
+            force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+            woke.recv_timeout(Duration::from_secs(10)).expect("written");
+            assert_eq!(settings.photo_held, None, "step {step}");
+            assert!(!settings.snapshot.quality, "step {step}");
+            assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "step {step}");
+            assert_eq!(Preset::matching(&settings.to_saved()), Some(Preset::Potato), "step {step}");
+            assert_eq!(read_backup(&path).expect("kept aside"), Backup::read(&own), "step {step}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// A user on Potato since earlier safe graphics: values the viewer holds
