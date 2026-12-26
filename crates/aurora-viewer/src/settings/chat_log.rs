@@ -152,7 +152,8 @@ impl Settings {
     }
 
     /// Whether an account shares `folder` (one of `chat_log_locations`) with
-    /// the Legacy Viewer: its yes, whatever the others said.
+    /// another viewer that keeps its chat logs there (Firestorm, the Second
+    /// Life viewer or Alchemy, for example): its yes, whatever the others said.
     pub fn chat_log_shared(&self, folder: &Path) -> bool {
         let shares = |location: &str, share: bool| share && Path::new(location.trim()) == folder;
         shares(&self.chat_log_location, self.log_legacy_layout)
