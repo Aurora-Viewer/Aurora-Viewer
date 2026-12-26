@@ -1932,7 +1932,12 @@ fn line_job(
     if let Some(color) = super::colors::contact_sender_color(line, world) {
         name_fmt.color = color;
     }
-    let text_fmt = message_emphasis(line.kind, emote || ((pill.is_some() || body_only) && line.kind.is_notice())).format(ctx, size, col);
+    let text_fmt = message_emphasis(
+        line.kind,
+        conversation_options::emote_italics(&conversation_options::current(), emote)
+            || ((pill.is_some() || body_only) && line.kind.is_notice()),
+    )
+    .format(ctx, size, col);
     // (before the name, after it, body)
     let (before, after, body) = match line.kind {
         ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_) => ("", "", &line.text[..]),
@@ -3447,11 +3452,15 @@ fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str, us
 }
 
 /// The text of a message and whether it is in italics: an emote is the
-/// sender's name in italics, a shout or a whisper says so.
+/// sender's name in italics (unless Preferences › Chat turns emote italics
+/// off, `conversation_options::emote_italics`), a shout or a whisper says so.
 pub(crate) fn line_body(line: &crate::world::ChatLine, name: &str) -> (String, bool) {
     let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");
     if emote {
-        (format!("{}{}", name, &line.text[3..]), true)
+        (
+            format!("{}{}", name, &line.text[3..]),
+            conversation_options::current().emotes_use_italic,
+        )
     } else {
         let prefix = match line.kind.volume() {
             Some(ChatType::Shout) => aurora_i18n::tr!("status-shouts-2"),
