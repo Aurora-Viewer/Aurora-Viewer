@@ -14,8 +14,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// Calls a function of a kind of processor, with its name, for every kind that this one is of, and for the plain registers.
 macro_rules! for_every_kind {
     ($test:ident) => {{
-        use $crate::lanes::registers::plain::Plain;
-        for_every_kind!($test: Plain<16>, Plain<32>);
+        use $crate::lanes::registers::{neon::Neon, plain::Plain};
+        for_every_kind!($test: Plain<16>, Plain<32>, Neon);
         #[cfg(target_arch = "x86_64")]
         {
             use $crate::lanes::registers::x86::{Avx, Avx2, Sse41};
@@ -30,7 +30,7 @@ macro_rules! for_every_kind {
 }
 pub(super) use for_every_kind;
 
-/// Lanes of plain registers, which are on any x86-64 processor. They take some hundred times longer than the others.
+/// Lanes of plain registers, which ask nothing of the processor. They take some hundred times longer than the others.
 fn plain_ones() -> Lanes {
     Lanes {
         machine: machine::of::<Plain<16>>().expect("plain registers"),
@@ -88,7 +88,7 @@ fn a_job_out_of_its_bounds_is_passed_over() {
 
 #[test]
 fn there_are_no_lanes_without_registers() {
-    Processor::each(|processor| assert_eq!(Lanes::new().is_some(), processor >= Processor::Sse41));
+    Processor::each(|processor| assert_eq!(Lanes::new().is_some(), processor > Processor::Portable));
 }
 
 /// A list for two decoders in turn: the lanes, which share once they have asked so many times whether they should, then another one, which

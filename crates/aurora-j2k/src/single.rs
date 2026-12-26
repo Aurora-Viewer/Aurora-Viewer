@@ -28,6 +28,11 @@ mod functions;
 mod laid_out;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod lanes;
+/// Those are for x86-64. The lanes of whole blocks have their tables too.
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod lanes {
+    pub(crate) mod tables;
+}
 mod open_block;
 pub(crate) mod passes;
 #[cfg(target_arch = "x86_64")]

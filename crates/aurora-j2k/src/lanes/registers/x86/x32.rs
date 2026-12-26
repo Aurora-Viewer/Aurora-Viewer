@@ -125,7 +125,6 @@ unsafe impl Register for X32 {
         down_32 _mm256_srli_epi32
         down_64 _mm256_srli_epi64
         down_signed_16 _mm256_srai_epi16
-        down_signed_32 _mm256_srai_epi32
     }
     #[inline(always)]
     fn up_64_by(self, count: u32) -> Self {
@@ -161,7 +160,6 @@ unsafe impl Register for X32 {
         is_32 _mm256_cmpeq_epi32
         is_above_8 _mm256_cmpgt_epi8
         where_some_8 _mm256_sign_epi8
-        weigh _mm256_maddubs_epi16
         look_up _mm256_shuffle_epi8
         zip_low_8 _mm256_unpacklo_epi8
         zip_high_8 _mm256_unpackhi_epi8
@@ -173,13 +171,6 @@ unsafe impl Register for X32 {
         zip_high_64 _mm256_unpackhi_epi64
         pack_32 _mm256_packs_epi32
         pack_16 _mm256_packs_epi16
-        pack_unsigned_32 _mm256_packus_epi32
-        pack_unsigned_16 _mm256_packus_epi16
-    }
-    #[inline(always)]
-    fn first_then_second(self, other: Self) -> Self {
-        // SAFETY: the same.
-        unsafe { X32(_mm256_blend_epi32::<0b1100_1100>(self.0, other.0)) }
     }
     #[inline(always)]
     fn after_word(self, before: Self) -> Self {
@@ -209,16 +200,6 @@ unsafe impl Register for X32 {
         // SAFETY: asked of the caller.
         unsafe { X32::all_32(157) }
     }
-    /// As those of 16 bytes find them. (Nothing asks: these lanes go `ByShifts`.)
-    #[inline(always)]
-    fn places(words: [Self; 4], _own: &X32) -> Self {
-        // SAFETY: the same.
-        let exponent = |i: usize| unsafe { X32(_mm256_castps_si256(_mm256_cvtepi32_ps(words[i].0))).down_32::<23>() };
-        // SAFETY: the same.
-        let (low_byte, bias) = unsafe { (X32::all_16(0xFF), X32::all_8(127)) };
-        let two = |i: usize| exponent(i).pack_32(exponent(i + 1)) & low_byte;
-        two(0).pack_unsigned_16(two(2)).sub_8(bias)
-    }
     #[inline(always)]
     fn raise(self, other: Self, own: &X32) -> [Self; 3] {
         // SAFETY: the same.
@@ -240,5 +221,29 @@ unsafe impl Register for X32 {
     fn closed_up(self, first: [u32; 2]) -> [u64; 2] {
         // SAFETY: the same.
         unsafe { X16(_mm256_castsi256_si128(self.0)).closed_up(first) }
+    }
+}
+
+impl ForWords for X32 {
+    shifts! { down_signed_32 _mm256_srai_epi32 }
+    of_two! {
+        weigh _mm256_maddubs_epi16
+        pack_unsigned_32 _mm256_packus_epi32
+        pack_unsigned_16 _mm256_packus_epi16
+    }
+    #[inline(always)]
+    fn first_then_second(self, other: Self) -> Self {
+        // SAFETY: the same.
+        unsafe { X32(_mm256_blend_epi32::<0b1100_1100>(self.0, other.0)) }
+    }
+    /// As those of 16 bytes find them. (Nothing asks: these lanes go `ByShifts`.)
+    #[inline(always)]
+    fn places(words: [Self; 4], _own: &X32) -> Self {
+        // SAFETY: the same.
+        let exponent = |i: usize| unsafe { X32(_mm256_castps_si256(_mm256_cvtepi32_ps(words[i].0))).down_32::<23>() };
+        // SAFETY: the same.
+        let (low_byte, bias) = unsafe { (X32::all_16(0xFF), X32::all_8(127)) };
+        let two = |i: usize| exponent(i).pack_32(exponent(i + 1)) & low_byte;
+        two(0).pack_unsigned_16(two(2)).sub_8(bias)
     }
 }

@@ -1,5 +1,6 @@
 //! What the ways of writing with vectors share: the form of a block as they work it out, and small tables.
 
+#[cfg(target_arch = "x86_64")]
 use super::super::tables::SHAPES;
 use super::super::{AS_IS, FIRST_PASS, HALF_BITS};
 
@@ -56,6 +57,7 @@ impl Form {
 }
 
 /// How many bits a number has, by 4 of them when those above are zero: with no bit below them, 4, 8 and 12.
+#[cfg(target_arch = "x86_64")]
 pub const LENGTHS: [[u8; 16]; 4] = {
     let mut lengths = [[0; 16]; 4];
     let mut i = 0;
@@ -69,9 +71,11 @@ pub const LENGTHS: [[u8; 16]; 4] = {
 };
 
 /// 8 times the span of a tile, by 15 less its largest difference.
+#[cfg(target_arch = "x86_64")]
 pub const SPANS: [u8; 16] = [32, 32, 32, 32, 32, 32, 32, 32, 24, 24, 24, 24, 16, 16, 8, 8];
 
 /// Where each group of a shape is in what `by_group` gives, which goes from rows 0, 1, 4 and 5 to rows 2, 3, 6 and 7.
+#[cfg(target_arch = "x86_64")]
 pub const PLACES: [[usize; 8]; SHAPES] = [
     [0, 1, 4, 5, 2, 3, 6, 7],
     [0, 1, 4, 5, 2, 3, 6, 7],

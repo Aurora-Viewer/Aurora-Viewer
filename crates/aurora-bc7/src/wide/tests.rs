@@ -52,6 +52,12 @@ impl Numbers {
     }
 }
 
+/// The same without -32768, among its i16.
+fn no_least(lane: u32) -> u32 {
+    let half = |half: u32| if half == 0x8000 { 0x8001 } else { half };
+    half(lane & 0xffff) | half(lane >> 16) << 16
+}
+
 /// # Safety
 ///
 /// The instructions of `W`.
@@ -79,8 +85,8 @@ unsafe fn compare<W: Wide>() {
                     $(same!($float, stringify!($operation), a.$operation(b), x.$operation(y));)*
                 };
             }
-            of_two!(false: add16 sub16 add16_saturating sub_u16_saturating mul16 mul_q15 min16 max16 gt16 eq16 dot16 dot8);
-            of_two!(false: add32 sub32 eq32 gt32 and or xor and_not pick pack_i16 pack_u8 min_u8);
+            of_two!(false: add16 sub16 add16_saturating sub_u16_saturating mul16 min16 max16 gt16 eq16 dot16 dot8);
+            of_two!(false: add32 sub32 eq32 gt32 and or xor and_not pack_i16 pack_u8 min_u8);
             of_two!(false: zip_low32 zip_high32 zip_low64 zip_high64 ltf);
             of_two!(true: addf subf mulf divf minf maxf);
             macro_rules! of_one {
@@ -107,6 +113,11 @@ unsafe fn compare<W: Wide>() {
             same!(false, "shr32_signed", a.shr32_signed::<31>(), x.shr32_signed::<31>());
             same!(false, "when", a.when(b, c), x.when(y, z));
             assert_eq!(a.top_bits(), x.top_bits(), "{name}, top_bits");
+            // (what these two never get)
+            let (fraction, places) = (inputs[1].map(no_least), inputs[1].map(|lane| lane & 0x8f8f_8f8f));
+            let (fraction, places) = (fraction.as_ptr().cast(), places.as_ptr().cast());
+            same!(false, "mul_q15", a.mul_q15(W::load(fraction)), x.mul_q15(Portable::load(fraction)));
+            same!(false, "pick", a.pick(W::load(places)), x.pick(Portable::load(places)));
             for places in [&LOW_TWICE, &HIGH_TWICE, &INTERLEAVE16, &BY_CHANNEL] {
                 let (wide, plain) = (W::in_both_halves(places), Portable::in_both_halves(places));
                 same!(false, "pick", a.pick(wide), x.pick(plain));
@@ -153,14 +164,18 @@ unsafe fn compare<W: Wide>() {
 
 #[test]
 fn every_operation_gives_the_same_bits_on_every_processor() {
-    // SAFETY: looked at just before.
+    // SAFETY: looked at just before; the instructions of ARM are either there, or plain Rust.
     unsafe {
-        if is_x86_feature_detected!("sse4.1") {
-            compare::<Sse41>();
+        #[cfg(target_arch = "x86_64")]
+        {
+            if is_x86_feature_detected!("sse4.1") {
+                compare::<Sse41>();
+            }
+            if is_x86_feature_detected!("avx2") {
+                compare::<Avx2>();
+            }
+            compare::<Sse2>();
         }
-        if is_x86_feature_detected!("avx2") {
-            compare::<Avx2>();
-        }
-        compare::<Sse2>();
+        compare::<Neon>();
     }
 }

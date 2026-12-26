@@ -118,7 +118,7 @@ unsafe impl<R: Register> Register for Pair<R> {
     fn zeros_32(self) -> u32 {
         self.0.zeros_32() | self.1.zeros_32() << 4
     }
-    shifts! { up_32 up_64 down_16 down_32 down_64 down_signed_16 down_signed_32 }
+    shifts! { up_32 up_64 down_16 down_32 down_64 down_signed_16 }
     #[inline(always)]
     fn up_64_by(self, count: u32) -> Self {
         Pair(self.0.up_64_by(count), self.1.up_64_by(count))
@@ -133,9 +133,9 @@ unsafe impl<R: Register> Register for Pair<R> {
         add_8 add_16 add_32 sub_8 sub_16 sub_32 add_capped_8 add_signed_capped_8 mean_8
         mul_16 mul_top_16 mul_fraction_16 mul_32
         max_8 max_16 min_16 min_32
-        is_8 is_16 is_32 is_above_8 where_some_8 weigh
-        look_up zip_low_8 zip_high_8 zip_low_16 zip_high_16 zip_low_32 zip_high_32 zip_low_64 zip_high_64 first_then_second
-        pack_32 pack_16 pack_unsigned_32 pack_unsigned_16
+        is_8 is_16 is_32 is_above_8 where_some_8
+        look_up zip_low_8 zip_high_8 zip_low_16 zip_high_16 zip_low_32 zip_high_32 zip_low_64 zip_high_64
+        pack_32 pack_16
     }
     #[inline(always)]
     fn after_word(self, before: Self) -> Self {
@@ -155,10 +155,6 @@ unsafe impl<R: Register> Register for Pair<R> {
     unsafe fn own() -> R::Own {
         // SAFETY: asked of the caller.
         unsafe { R::own() }
-    }
-    #[inline(always)]
-    fn places([a, b, c, d]: [Self; 4], own: &R::Own) -> Self {
-        Pair(R::places([a.0, b.0, c.0, d.0], own), R::places([a.1, b.1, c.1, d.1], own))
     }
     #[inline(always)]
     fn raise(self, other: Self, own: &R::Own) -> [Self; 3] {

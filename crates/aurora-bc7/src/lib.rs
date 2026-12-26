@@ -81,6 +81,8 @@ mod foretell;
 mod forms;
 mod level;
 mod line_format;
+#[cfg(any(target_arch = "aarch64", test))]
+mod neon;
 mod one_colour;
 mod one_line;
 mod opaque;

@@ -4,6 +4,8 @@
 use super::registers::{Kind, Register};
 use super::tables::{self, Mix, Next, States, Table};
 use super::way::Way;
+#[cfg(any(target_arch = "x86_64", test))]
+use super::way::by_words::Numbers;
 
 #[repr(C)]
 pub struct Look<K: Kind> {
@@ -19,8 +21,8 @@ pub struct Look<K: Kind> {
     pub way: <K::Way as Way<K>>::Look,
     pub own: <K::Lanes as Register>::Own,
     bytes: [K::Lanes; tables::BYTES.len()],
-    halves: [K::Lanes; tables::HALVES.len()],
-    words: [K::Lanes; tables::WORDS.len()],
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub numbers: Numbers<K::Lanes>,
 }
 
 impl<K: Kind> Look<K> {
@@ -55,7 +57,7 @@ impl<K: Kind> Look<K> {
                     phase: all(phase),
                     done: all(done),
                 }),
-                away: tables::AWAY.map(all),
+                away: <K::Way>::AWAY.map(all),
                 uniform_state: all(tables::UNIFORM_STATE),
                 after: all(tables::AFTER),
                 of_group: tables::OF_GROUP.map(|tables| tables.map(all)),
@@ -63,8 +65,8 @@ impl<K: Kind> Look<K> {
                 way: <K::Way>::look(),
                 own: <K::Lanes>::own(),
                 bytes: tables::BYTES.map(|byte| <K::Lanes>::all_8(byte)),
-                halves: tables::HALVES.map(|half| <K::Lanes>::all_16(half)),
-                words: tables::WORDS.map(|word| <K::Lanes>::all_32(word)),
+                #[cfg(any(target_arch = "x86_64", test))]
+                numbers: Numbers::new(),
             }
         }
     }
@@ -79,30 +81,12 @@ impl<K: Kind> Look<K> {
             }
             i
         }
-        self.bytes[const { place(V) }]
-    }
-    /// Of that half, one of `tables::HALVES`.
-    #[inline(always)]
-    pub fn half<const V: u16>(&self) -> K::Lanes {
-        const fn place(value: u16) -> usize {
-            let mut i = 0;
-            while tables::HALVES[i] != value {
-                i += 1;
-            }
-            i
+        let place = const { place(V) };
+        if <K::Lanes>::MADE {
+            // SAFETY: the processor has the registers of those here.
+            unsafe { <K::Lanes>::all_8(V) }
+        } else {
+            self.bytes[place]
         }
-        self.halves[const { place(V) }]
-    }
-    /// Of that word, one of `tables::WORDS`.
-    #[inline(always)]
-    pub fn word<const V: u32>(&self) -> K::Lanes {
-        const fn place(value: u32) -> usize {
-            let mut i = 0;
-            while tables::WORDS[i] != value {
-                i += 1;
-            }
-            i
-        }
-        self.words[const { place(V) }]
     }
 }
