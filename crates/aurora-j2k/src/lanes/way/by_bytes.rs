@@ -1,8 +1,8 @@
 //! By whole bytes, then by a multiplication.
 
-use super::{Around, Way};
+use super::{Around, Way, by_words};
 use crate::lanes::look::Look;
-use crate::lanes::registers::{Kind, Register, inlined};
+use crate::lanes::registers::{ForWords, Kind, Register, inlined};
 use crate::lanes::tables::Table;
 use crate::lanes::unit::Unit;
 
@@ -72,7 +72,7 @@ const TABLES: Tables<Table> = {
     }
 };
 
-impl<K: Kind<Way = ByBytes>> Way<K> for ByBytes {
+impl<K: Kind<Way = ByBytes, Lanes: ForWords>> Way<K> for ByBytes {
     type Look = Tables<K::Lanes>;
     unsafe fn look() -> Self::Look {
         // SAFETY: asked of the caller.
@@ -95,7 +95,10 @@ impl<K: Kind<Way = ByBytes>> Way<K> for ByBytes {
         Place { bytes: zero, beyond: zero }
     }
 
-    const FROM_BIT_16: bool = true;
+    type Windows = [K::Lanes; 4];
+    fn no_windows(zero: K::Lanes) -> Self::Windows {
+        [zero; 4]
+    }
 
     #[inline(always)]
     fn look_around<const CLEANUP: bool, const SIGNS: bool>(unit: &Unit<K>, look: &Look<K>, around: &mut Around<K>) {
@@ -122,6 +125,19 @@ impl<K: Kind<Way = ByBytes>> Way<K> for ByBytes {
                 around.negative[g] = window(&unit.negative);
             }
         }
+    }
+
+    #[inline(always)]
+    fn neighbours<const CLEANUP: bool, const WORD: u32, const HALF: u16>(windows: &Self::Windows, look: &Look<K>) -> K::Lanes {
+        if CLEANUP {
+            by_words::neighbours::<K, false, WORD, HALF>(windows, look)
+        } else {
+            by_words::neighbours::<K, true, WORD, HALF>(windows, look)
+        }
+    }
+    #[inline(always)]
+    fn occupied(windows: &Self::Windows, look: &Look<K>) -> K::Lanes {
+        by_words::occupied(windows, look)
     }
 
     #[inline(always)]
@@ -180,7 +196,7 @@ impl<K: Kind<Way = ByBytes>> Way<K> for ByBytes {
                     zero.zip_high_16(weights[g / 2])
                 };
                 // all of it in the upper halves of the words
-                let new = bits.mul_top_16(weight) | look.word::<{ 1 << 16 }>();
+                let new = bits.mul_top_16(weight) | look.numbers.word::<{ 1 << 16 }>();
                 new.sub_32(weight.down_32::<1>()).down_signed_32::<16>()
             },
         );

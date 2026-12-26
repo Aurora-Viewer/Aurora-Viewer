@@ -3290,6 +3290,10 @@ impl App {
         ) {
             let show_progress = self.world.tp_show_progress;
             self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
+            // LLAgent::teleportCore, for a teleport no `begin_teleport` came
+            // before (RLVa's @tpto): off the seat, its motions stopped first
+            self.world.leave_seat_for_request(&cmd);
+            self.send_animation_stops();
         }
         // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
         if self.demo
@@ -3556,8 +3560,8 @@ impl App {
                     objects: vec![crate::demo::action_avatar(false)],
                 });
             }
-            if let NetCommand::RequestObjects { handle, local_ids } = &cmd {
-                let objects = local_ids
+            if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+                let objects: Vec<_> = local_ids
                     .iter()
                     .filter_map(|local_id| {
                         self.world
@@ -3570,6 +3574,9 @@ impl App {
                             .map(crate::build::replace::demo_update)
                     })
                     .collect();
+                if let NetCommand::CheckObjects { check, .. } = &cmd {
+                    self.on_objects_answered(*handle, *check, &objects);
+                }
                 self.world.apply(NetEvent::ObjectUpdates { handle: *handle, objects });
                 return;
             }
@@ -5255,6 +5262,7 @@ impl App {
                 let props = self.area_search_build_properties(props, &area_reads);
                 self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
+            NetEvent::ObjectsAnswered { handle, check, objects } => self.on_objects_answered(handle, check, &objects),
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
             NetEvent::AbuseReportSent(result) => self.report_abuse_sent(result),
@@ -8740,6 +8748,7 @@ impl App {
 
     fn pump_network_events(&mut self, t_ev: Instant) {
         let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
+        self.hold_picks();
         while let Ok((sent, ev)) = self.net.events.try_recv() {
             // Bind this account's transcript folder before `world.apply_received`
             // opens `chat_log` or runs auto-import: the account on this grid,
@@ -8779,6 +8788,7 @@ impl App {
                 break;
             }
         }
+        self.close_not_picked();
     }
 
     /// Before a logout: the rights choices still waiting behind a grant in
