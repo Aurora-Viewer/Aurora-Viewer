@@ -401,6 +401,11 @@ impl Sim {
         self.owes_features() && !*self.features_live.lock()
     }
 
+    /// Its seed capability is asked, or about to be, and not answered.
+    fn seed_awaited(&self) -> bool {
+        self.caps.is_empty() && (self.caps_requested || self.seed_after_cam)
+    }
+
     fn start_event_queue(&mut self, addr: SocketAddr, url: String, sh: &Shared, tx: &mpsc::UnboundedSender<EqMessage>) {
         transition::link(|| format!("event queue of region {} started", transition::grid(self.handle)));
         if let Some(t) = self.eq_task.take() {
@@ -1368,9 +1373,6 @@ impl Session<'_> {
             sim.seed = Some(seed);
             sim.caps_requested = false;
             sim.caps = Arc::default();
-            // the queue of the old seed runs until the new one's answer
-            // starts another: that it gives up meanwhile is not a loss
-            sim.eq_queue = caps::next_queue();
             if let Some(old) = sim.caps_again_task.take() {
                 old.abort();
             }
@@ -1640,6 +1642,7 @@ impl Session<'_> {
                             ),
                         },
                     );
+                    self.old_event_queue_lost(addr);
                 }
                 return;
             }
@@ -1658,7 +1661,12 @@ impl Session<'_> {
         });
         if let Some(eq) = caps.get("EventQueueGet").cloned() {
             sim.start_event_queue(addr, eq, self.sh, &self.eq_tx);
+        } else {
+            self.old_event_queue_lost(addr);
         }
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
         let caps = Arc::new(caps);
         sim.caps = caps.clone();
         let handle = sim.handle;
@@ -5204,6 +5212,14 @@ impl Session<'_> {
         self.sims.iter().find(|(_, s)| s.handle == handle).map(|(a, _)| *a)
     }
 
+    /// The answer to a new seed starts no event queue: the old one, if it
+    /// gave up while the answer was awaited, is lost after all.
+    fn old_event_queue_lost(&mut self, addr: SocketAddr) {
+        if self.main == Some(addr) && self.sims.get(&addr).is_some_and(|sim| sim.eq_lost.load(Ordering::Acquire)) {
+            self.disconnect_without_events(addr);
+        }
+    }
+
     /// The event queue of a simulator gave up. Like LLEventPollImpl (the end
     /// of eventPollCoro): without the queue of the agent's region teleports,
     /// IM sessions, parcel events and region crossings all fail and nothing
@@ -5228,6 +5244,16 @@ impl Session<'_> {
             log::warn!("event queue of neighbour {addr} lost: it stays without its events until the agent enters it");
             return;
         }
+        // (the old seed's queue runs until the new one's answer starts
+        // another: if none does, `on_caps` comes back here)
+        if self.sims.get(&addr).is_some_and(Sim::seed_awaited) {
+            log::warn!("event queue of the agent's region {addr} lost: its new seed capability may start another");
+            return;
+        }
+        self.disconnect_without_events(addr);
+    }
+
+    fn disconnect_without_events(&mut self, addr: SocketAddr) {
         log::warn!("event queue of the agent's region {addr} lost: disconnecting");
         // (STATE_STARTED: the first arrival is behind; a logout under way
         // has already sent its request)
@@ -9167,14 +9193,40 @@ mod event_queue_tests {
         // a new seed: the queue of the old one may give up before the new
         // seed's answer starts another
         session.set_main(neighbour_addr, "https://sim.example/other".into());
+        session.sims[&neighbour_addr].eq_lost.store(true, Ordering::Release);
         session.on_eq_lost(neighbour_addr, started);
         assert!(!session.finished);
         let sim = session.sims.get_mut(&neighbour_addr).expect("simulator");
         let url = "http://127.0.0.1:9/queue".to_owned();
-        sim.start_event_queue(neighbour_addr, url, session.sh, &session.eq_tx);
+        sim.start_event_queue(neighbour_addr, url.clone(), session.sh, &session.eq_tx);
+        sim.caps = Arc::new(HashMap::from([("EventQueueGet".to_owned(), url)]));
         let current = sim.eq_queue;
         session.on_eq_lost(neighbour_addr, current);
         assert!(session.finished, "given up again, in the agent's region");
+
+        // a new seed again, whose answer starts none: lost after all
+        session.finished = false;
+        let last = "https://sim.example/last";
+        session.set_main(neighbour_addr, last.into());
+        session.on_caps(neighbour_addr, last, Err("no answer".into()));
+        assert!(!session.finished, "the old queue still runs");
+        session.set_main(main_addr, "https://sim.example/main".into());
+        session.set_main(neighbour_addr, last.into());
+        session.sims[&neighbour_addr].eq_lost.store(true, Ordering::Release);
+        session.on_eq_lost(neighbour_addr, current);
+        assert!(!session.finished);
+        session.on_caps(neighbour_addr, last, Err("no answer".into()));
+        assert!(session.finished);
+
+        // answered, without a queue
+        session.finished = false;
+        session.set_main(main_addr, "https://sim.example/main".into());
+        session.set_main(neighbour_addr, last.into());
+        session.on_eq_lost(neighbour_addr, current);
+        assert!(!session.finished);
+        let without = HashMap::from([("Other".to_owned(), "http://127.0.0.1:9/other".to_owned())]);
+        session.on_caps(neighbour_addr, last, Ok(without));
+        assert!(session.finished);
     }
 
     /// #750: the first answer to a neighbour's seed lacks the inventory
