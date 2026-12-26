@@ -349,6 +349,7 @@ mod outfit_portrait;
 mod outside;
 mod own_motion;
 mod pay;
+mod photo_inventory;
 mod photo_isolate;
 mod photo_reel;
 mod phototools;
@@ -6832,6 +6833,7 @@ impl App {
             Action::Friends => self.people_tab_shortcut(ui::people::TAB_FRIENDS),
             Action::Groups => self.people_tab_shortcut(ui::people::TAB_GROUPS),
             Action::ContactSets => self.people_tab_shortcut(ui::people::TAB_SETS),
+            Action::Inventory if self.photo_full_frame() => self.photo_inventory_toggle(),
             Action::Inventory => ui::widgets::toggle_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory),
             Action::NewInventoryWindow => self.inventory_ui.open_additional_window(&self.egui_ctx),
             // The shortcut of Me › Appearance (menu_viewer.xml's "Outfits"),
@@ -22064,6 +22066,8 @@ impl App {
                         let reset = self.personal_lighting(&ctx, &p, true);
                         self.env_actions(reset);
                     }
+                    // the inventory, asked for over the picture (#2349)
+                    self.inventory_over_photo(&ctx, &p, &mut a.landmark);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and
@@ -29957,9 +29961,10 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
-                    // the photo viewfinder's keys (the shutter, its menu…)
+                    // the photo viewfinder's keys (the shutter, its menu…),
+                    // judged by the window the key came from
                     if behind.is_none()
-                        && !self.egui_ctx.egui_wants_keyboard_input()
+                        && photo_inventory::viewfinder_hears(from_outside, self.egui_ctx.egui_wants_keyboard_input())
                         && self.viewfinder_key(code, &ke.logical_key, pressed, ke.repeat)
                     {
                         self.down.remove(&Input::key(code));

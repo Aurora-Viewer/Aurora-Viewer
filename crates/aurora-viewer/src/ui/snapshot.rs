@@ -204,6 +204,8 @@ pub struct InventoryView {
 
 /// What the window shows besides the settings.
 pub struct View<'a> {
+    /// The viewfinder's drawer: its photos never carry the interface.
+    pub viewfinder: bool,
     pub window: (u32, u32),
     pub photo: (u32, u32),
     /// Parts the photo is drawn in (1: one pass).
@@ -885,12 +887,17 @@ impl SnapshotUi {
             ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-not-in-360")).size(11.0).color(p.muted)).wrap());
         }
         ui.add_enabled_ui(!pano, |ui| {
-            let interface_possible = crate::snapshot::same_proportions(view.photo, view.window);
+            let interface_possible = crate::snapshot::same_proportions(view.photo, view.window) && !view.viewfinder;
+            let hint = if view.viewfinder {
+                aurora_i18n::tr!("photo-interface-viewfinder-hint")
+            } else {
+                aurora_i18n::tr!("photo-interface-hint")
+            };
             row(
                 ui,
                 p,
                 aurora_i18n::tr!("photo-interface"),
-                (!interface_possible && !pano).then(|| aurora_i18n::tr!("photo-interface-hint")),
+                (!interface_possible && !pano).then_some(hint),
                 |ui| {
                     let mut on = s.interface && interface_possible && !pano;
                     ui.add_enabled_ui(interface_possible, |ui| {
@@ -2361,6 +2368,7 @@ mod tests {
 
     fn test_view<'a>(catalog: &'a crate::world::env_select::SettingsCatalog) -> View<'a> {
         View {
+            viewfinder: false,
             window: (1280, 720),
             photo: (1280, 720),
             tiles: 1,

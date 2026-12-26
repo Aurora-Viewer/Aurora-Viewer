@@ -1068,7 +1068,11 @@ lying on its side), `qualitywarn` the warning a first "Photo quality"
 shows (Cancel leaves it off, "Enable anyway" turns it on and is
 remembered: the log gives `photo quality: warning accepted`), `poser` the poser opened over it (the dock's wand
 button: its window, the joints and the gizmo drawn over the viewfinder; a
-click on a joint selects it without moving the AF point), `focus`
+click on a joint selects it without moving the AF point), `inventory` the
+inventory opened over it (the dock's briefcase button lit, its window above
+the dock and the bars), `interface` the photo's "Interface" on for the run
+(greyed in the drawer: with `frozen` and `shoot`, the photo saved is the same
+with and without `inventory`), `focus`
 the own avatar's face aimed at
 and the shutter half-pressed at `AURORA_DEMO_SNAPSHOT_FRAME`, `shoot` the
 same then released two frames later (the photo saved to disk; with `timer`

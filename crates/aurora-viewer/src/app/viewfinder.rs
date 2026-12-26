@@ -1232,6 +1232,7 @@ impl App {
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
+            inventory: self.photo_inventory_facts().button(),
             reel: &reel,
             placed: self.placed_view(),
             placed_texture: self.placed_texture_shown(),
@@ -1299,6 +1300,7 @@ impl App {
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
                 }
+                Out::Inventory => self.photo_inventory_toggle(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }

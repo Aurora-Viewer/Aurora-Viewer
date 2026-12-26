@@ -195,6 +195,8 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
+    /// The dock's Inventory button.
+    pub inventory: InventoryButton,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
     /// What the light panel's studio lights are placed with; None where
@@ -204,6 +206,18 @@ pub struct Frame<'a> {
     pub placed_texture: Option<placed_lights::ShownTexture>,
     /// The interface's pictures, by texture.
     pub images: &'a std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
+}
+
+/// The dock's Inventory button (app/photo_inventory.rs).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum InventoryButton {
+    /// None in the outfit's square photo mode.
+    #[default]
+    Absent,
+    /// Greyed: RLVa's @showinv.
+    Blocked,
+    Closed,
+    Open,
 }
 
 /// The keys the help and the hints name.
@@ -240,6 +254,8 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
+    /// The inventory opened over the picture, or closed (#2349).
+    Inventory,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
@@ -1910,6 +1926,20 @@ impl Viewfinder {
                     if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
                         out.push(Out::Poser);
                     }
+                    // the toolbar's Inventory: change clothes or add an item
+                    // without leaving the shot
+                    if f.inventory != InventoryButton::Absent {
+                        let blocked = f.inventory == InventoryButton::Blocked;
+                        let tip = if blocked {
+                            aurora_i18n::tr!("photo-vf-inventory-blocked-tip")
+                        } else {
+                            aurora_i18n::tr!("photo-vf-inventory-tip")
+                        };
+                        let lit = f.inventory == InventoryButton::Open;
+                        if dock_button_if(ui, p, Face::Icon("briefcase-filled"), tip, lit, !blocked) {
+                            out.push(Out::Inventory);
+                        }
+                    }
                     if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
                         self.help = !self.help;
                         self.menu = false;
@@ -2466,14 +2496,23 @@ pub(crate) fn dock_frame(p: &Palette, visuals: &egui::Visuals, margin: i8) -> eg
 
 /// A 44-point button of the dock; true when clicked.
 fn dock_button(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DOCK_SIDE), Sense::click());
-    dock_face(ui.painter(), p, rect, resp.hovered(), on, 1.0);
+    dock_button_if(ui, p, face, tip, on, true)
+}
+
+/// `dock_button`; not `enabled`, it is greyed, takes no click and its tip
+/// says why.
+fn dock_button_if(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool, enabled: bool) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DOCK_SIDE), sense);
+    let alpha = if enabled { 1.0 } else { 0.5 };
+    let ink = p.ink.gamma_multiply(alpha);
+    dock_face(ui.painter(), p, rect, enabled && resp.hovered(), on, alpha);
     match face {
-        Face::Icon(name) => icon(ui.painter(), name, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), p.ink),
+        Face::Icon(name) => icon(ui.painter(), name, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), ink),
         Face::Text(text) => {
             let size = if text.chars().count() == 1 { 16.0 } else { 11.0 };
             ui.painter()
-                .text(rect.center(), Align2::CENTER_CENTER, text, bold(ui.ctx(), size), p.ink);
+                .text(rect.center(), Align2::CENTER_CENTER, text, bold(ui.ctx(), size), ink);
         }
     }
     keep_keys(&resp);

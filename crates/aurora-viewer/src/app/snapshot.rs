@@ -608,6 +608,8 @@ pub(super) struct Snapshots {
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
     pub(super) isolate_hover: Option<Uuid>,
+    /// The inventory asked for over the picture (`app::photo_inventory`).
+    pub(super) inventory_over: super::photo_inventory::PhotoInventory,
 }
 
 impl Snapshots {
@@ -846,6 +848,10 @@ struct DemoViewfinder {
     tilt: f32,
     /// The poser opened over the viewfinder (the dock's Poser, #1389).
     poser: bool,
+    /// The inventory opened over it (the dock's Inventory, #2349).
+    inventory: bool,
+    /// The photo's "Interface" on: a photo from the viewfinder has none.
+    interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
     quality_warning: bool,
 }
@@ -1035,6 +1041,7 @@ impl Default for Snapshots {
             isolate_picks: Vec::new(),
             isolate_point: None,
             isolate_hover: None,
+            inventory_over: Default::default(),
         }
     }
 }
@@ -1807,7 +1814,12 @@ impl App {
         }
         // an outfit's picture shows the outfit: never the interface, the
         // HUDs or the photo's looks, whatever the Photo window has chosen
-        let interface = !outfit && s.interface && snapshot::same_proportions(full, window);
+        let interface = super::photo_inventory::photo_interface(
+            s.interface,
+            snapshot::same_proportions(full, window),
+            outfit,
+            self.photo_full_frame(),
+        );
         // (with the ambient occlusion on: GTAO may be forced over its method)
         let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
         // (the outfit's photo mode keeps the viewfinder's looks: the
@@ -2089,7 +2101,8 @@ impl App {
     /// The GPU time a part is planned within (ms).
     fn photo_pass_ms(&self) -> f32 {
         let s = &self.settings.snapshot;
-        if s.interface || s.huds {
+        // (a view that hides the interface takes none: `photo_interface`)
+        if (s.interface && !self.photo_full_frame()) || s.huds {
             snapshot::OVERLAY_PASS_GPU_MS
         } else {
             snapshot::PASS_GPU_MS
@@ -2572,6 +2585,8 @@ impl App {
 
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
+        let blocked = self.world.rlva.has("showinv");
+        self.snapshots.inventory_over.follow(self.photo_full_frame(), blocked);
         // every opening (toolbar, menu, shortcut, Phototools…) draws a fresh
         // preview, as LLFloaterSnapshot::onOpen's updateSnapshot(true); the
         // preview's own guards (frozen, viewfinder, 360°) still hold it
@@ -3392,6 +3407,7 @@ LUT_3D_SIZE {n}
             self.photo_env_lists(ctx);
             let env_ui = std::mem::take(&mut self.env_ui);
             let view = crate::ui::snapshot::View {
+                viewfinder: true,
                 window,
                 photo,
                 tiles,
@@ -3488,6 +3504,7 @@ LUT_3D_SIZE {n}
             let no_time = |_: i64| String::new();
             let gallery = s.gallery.clone();
             let view = crate::ui::snapshot::View {
+                viewfinder: false,
                 window,
                 photo,
                 tiles,
@@ -4297,6 +4314,8 @@ LUT_3D_SIZE {n}
                         0.0
                     },
                     poser: has("poser"),
+                    inventory: has("inventory"),
+                    interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
             });
@@ -4443,6 +4462,10 @@ LUT_3D_SIZE {n}
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
                 }
+                if v.inventory {
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.snapshots.inventory_over.over);
+                }
+                self.settings.snapshot.interface |= v.interface;
                 self.snapshots.quality_ask = v.quality_warning;
             }
         }
