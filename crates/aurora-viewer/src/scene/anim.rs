@@ -2552,7 +2552,8 @@ impl Controller {
             &mut out[..n]
         };
         if let Some((pose, model)) = &self.poser {
-            for (slot, matrix) in palette.iter_mut().zip(pose.matrices(rig, *model)) {
+            let joints = pose.matrices_with_animation(rig, *model, rotations, positions, pelvis);
+            for (slot, matrix) in palette.iter_mut().zip(joints) {
                 *slot = matrix.to_cols_array_2d();
             }
         } else {

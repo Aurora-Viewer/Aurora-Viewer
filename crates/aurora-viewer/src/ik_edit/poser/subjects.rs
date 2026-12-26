@@ -355,7 +355,10 @@ impl Editor {
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return false;
         };
-        if !session.enabled {
+        // a joint switched off follows the animation and takes no edit, from
+        // either window or the world (Firestorm skips a joint it is not
+        // posing: `currentlyPosingJoint`, indra/newview/fsfloaterposer.cpp)
+        if !session.enabled || !session.pose.enabled[bone] {
             return true;
         }
         let own_axis = std::mem::take(&mut self.poser.own_axis_turn);
@@ -389,7 +392,7 @@ impl Editor {
             // newview/fsmaniprotatejoint.cpp, fsjointpose.cpp, originally
             // LGPL 2.1); any other turn is the world's
             let start = data::drag_start(&self.poser.gesture, self.poser.subject, session, true);
-            let facing = |pose: &SubjectPose| pose.matrices(rig, frame.model)[bone].to_scale_rotation_translation().1;
+            let facing = |pose: &SubjectPose| world_rotation(rig, &pose.drawn(rig, frame).rotations, bone);
             let mut shown = (*start).clone();
             shown.release_joints(rig, &[bone]);
             let (from, to) = (facing(&start), facing(&shown));
@@ -406,7 +409,7 @@ impl Editor {
         }
         if !rotate {
             if release {
-                let at = |pose: &SubjectPose| pose.matrices(rig, frame.model)[bone].w_axis.truncate();
+                let at = |pose: &SubjectPose| pose.drawn_matrices(rig, frame)[bone].w_axis.truncate();
                 let mut shown = (*raw).clone();
                 if shown.release_joints(rig, &self.move_bends(rig, bone)) {
                     shift += at(&shown) - at(&raw);
@@ -414,7 +417,7 @@ impl Editor {
                 }
             }
             target = match change {
-                Some(change) => change + data::reference(&base, &raw).matrices(rig, frame.model)[bone].w_axis.truncate(),
+                Some(change) => change + data::reference_drawn(&base, &raw, rig, frame)[bone].w_axis.truncate(),
                 None => target + shift,
             };
             if !target.is_finite() || target.abs().max_element() > 100.0 {
@@ -457,9 +460,12 @@ impl Editor {
         if self.poser.move_joint_only {
             return Vec::new();
         }
+        let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
+            return Vec::new();
+        };
         std::iter::once(bone)
-            .chain(self.followers())
-            .flat_map(|joint| kinematics::bent_by_move(rig, joint))
+            .chain(self.posed_followers())
+            .flat_map(|joint| kinematics::bent_by_move(rig, joint, &session.pose.enabled))
             .collect()
     }
     /// `raw` with the selected joint turned to `rotation` (avatar frame) or
@@ -477,10 +483,13 @@ impl Editor {
     ) -> Option<SubjectPose> {
         let rotate = place.is_none();
         let bone = self.selected?;
-        let followers = self.followers();
+        let followers = self.posed_followers();
         let selected = self.selected;
         let move_joint_only = self.poser.move_joint_only;
-        let before = raw.resolved(rig, frame.model);
+        // the gizmo starts from the joint as drawn: under a switched-off
+        // parent that is the animation's, so the edit is turned back into
+        // local values in that same frame (`SubjectPose::drawn`)
+        let before = raw.drawn(rig, frame);
         let mut edited = raw.clone();
         edited.rotations.clone_from(&before.rotations);
         edited.positions.clone_from(&before.positions);
@@ -490,8 +499,7 @@ impl Editor {
                 return None;
             }
         } else {
-            let matrices = rig.world_with(&before.rotations, Vec3::ZERO, &before.positions, &edited.scales);
-            let parent_q = rig.parent[bone].map_or(Quat::IDENTITY, |p| matrices[p].to_scale_rotation_translation().1);
+            let parent_q = rig.parent[bone].map_or(Quat::IDENTITY, |p| world_rotation(rig, &before.rotations, p));
             edited.rotations[bone] = (parent_q.inverse() * rotation).normalize();
         }
         // the joints this drag changed itself (the leader, the followers and
@@ -522,9 +530,11 @@ impl Editor {
             let positions = edited.positions.clone();
             for (changed, position) in positions.into_iter().enumerate() {
                 if position != before.positions[changed]
+                    && edited.enabled[changed]
                     && let Some(other) = self.mirrors.counterpart(changed)
                     && Some(other) != selected
                     && !dragged[other]
+                    && edited.enabled[other]
                 {
                     edited.positions[other] =
                         base.positions[other] + crate::ik_edit::rig_controls::reflect(position - base.positions[changed]);
@@ -535,9 +545,11 @@ impl Editor {
             for (changed, rotation) in rotations.into_iter().enumerate() {
                 // a joint selected with the others takes their change, not a reflection
                 if rotation != before.rotations[changed]
+                    && edited.enabled[changed]
                     && let Some(other) = self.mirrors.counterpart(changed)
                     && Some(other) != selected
                     && !dragged[other]
+                    && edited.enabled[other]
                 {
                     edited.rotations[other] = data::mirrored(rig, rotation, changed, other);
                     edited.origin[other] = data::mirrored(rig, edited.origin[changed], changed, other);
@@ -546,6 +558,7 @@ impl Editor {
                 }
             }
         }
+        edited.keep_switched_off(raw);
         Some(edited)
     }
     /// The subject button: picture, name and kind, opening the subject menu
@@ -919,4 +932,12 @@ fn person_row(
         row
     };
     (row.clicked() && !on_button, clicked_button)
+}
+
+/// The world rotation of `bone` (avatar frame) composed from the local ones,
+/// as `Rig::world_with` builds it: read back from its matrix, a joint a shape
+/// slider mirrors on Y or Z would come out half a turn off (the decomposition
+/// puts the sign on X).
+fn world_rotation(rig: &Rig, rotations: &[Quat], bone: usize) -> Quat {
+    std::iter::successors(Some(bone), |j| rig.parent[*j]).fold(Quat::IDENTITY, |below, j| (rotations[j] * below).normalize())
 }

@@ -739,7 +739,16 @@ impl Editor {
                 let Some(mut value) = self.joint_value(rig, frame, bone) else {
                     return;
                 };
-                if self.axis_sliders(ui, p, &mut value, &rig.canonical_names[bone]) {
+                // a joint switched off (in the full window, or by a pose
+                // file) keeps its values shown, not editable, as there
+                let posed = self.joint_posed(bone);
+                if !posed {
+                    ui.label(egui::RichText::new(aurora_i18n::tr!("poser-joint-off")).size(11.5).color(p.muted));
+                }
+                let edited = ui
+                    .add_enabled_ui(posed, |ui| self.axis_sliders(ui, p, &mut value, &rig.canonical_names[bone]))
+                    .inner;
+                if edited {
                     self.apply_joint_value(rig, frame, bone, value);
                 }
                 // the full window's Position switch: the joint alone, or its
@@ -899,7 +908,9 @@ impl Editor {
         };
         let changed = |b: usize| session.edited(b) || session.pose.locks.contains_key(&b);
         if whole {
-            return !session.pose.locks.is_empty() || (0..session.pose.rotations.len()).any(|b| session.edited(b));
+            // (`Pose::leave_switched_off`: a joint switched off stays as it is)
+            return !session.pose.locks.is_empty()
+                || (0..session.pose.rotations.len()).any(|b| session.pose.enabled[b] && session.edited(b));
         }
         self.reset_joints().into_iter().any(changed)
     }

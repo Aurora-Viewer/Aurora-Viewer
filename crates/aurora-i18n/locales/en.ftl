@@ -15103,6 +15103,11 @@ poser-flip = Flip
 poser-symmetry-lr = Left → right
 poser-symmetry-rl = Right → left
 poser-world-lock = Lock / unlock in-world
+poser-joint-pose = Pose this joint
+poser-joint-pose-tip = Turn off to let the current animation move this joint.
+poser-joints-pose-tip = Turn off to let the current animation move this joint and those selected with it. In Mirror, their opposites change too.
+poser-joint-off = Following animation
+poser-world-lock-animation-tip = A pin below a joint following animation can move with that animation.
 poser-together = { $count ->
     [one] + { $count } joint moves with it
    *[other] + { $count } joints move with it
@@ -15130,11 +15135,13 @@ poser-file-filter = Aurora or Legacy Viewer pose, native animation or BVH
 poser-import-legacy = Import Legacy Viewer or Alchemy poses…
 poser-import-legacy-title = Folder of Legacy Viewer or Alchemy poses
 poser-legacy-invalid = This file is not a Legacy Viewer or Alchemy pose.
+poser-load-refused = This pose was not loaded: one of its values is out of range on this avatar.
 poser-imported = Poses added to the library: { $added }. Already there, kept: { $kept }. Unreadable: { $unreadable }.
 poser-saved-to = Pose saved to { $path }.
 poser-saved-with-bvh = Pose saved to { $path }, and the .bvh to { $bvh }.
 poser-export-shown = The joints you changed now show what the export holds: your changes, without the animation that was playing.
 poser-lock-needs-export = Also .bvh is on: a joint can be locked once every joint its lock bends shows what the export holds. Turn these first: { $joints }.
+poser-lock-needs-switched-on = Also .bvh is on: a joint cannot be locked while its lock bends a joint that is switched off, which the export leaves out. Switch these on first: { $joints }.
 poser-save-as = Save as…
 poser-pose-filter = Aurora pose
 poser-format-limits = The local pose format retains scales and collision volumes. Native animations and BVH do not contain scale tracks; BVH also omits collision volumes. Upload always opens the normal preview and fee confirmation.

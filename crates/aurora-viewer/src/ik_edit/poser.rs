@@ -705,6 +705,8 @@ impl Editor {
             let Some(session) = self.poser.sessions.get_mut(&subject) else {
                 continue;
             };
+            // the last load's answer goes with it (a refusal, a failure)
+            self.poser.storage.message = None;
             let mut replaced = false;
             match loaded {
                 storage::Loaded::Pose(document, mode) => {
@@ -712,47 +714,14 @@ impl Editor {
                         self.poser.name = document.name;
                         self.poser.priority = document.priority;
                         replaced = true;
+                    } else {
+                        // read well, but a value leaves the poser's bounds on
+                        // this body: nothing changed, say so
+                        self.poser.storage.message = Some(aurora_i18n::tr!("poser-load-refused").to_string());
                     }
                 }
                 storage::Loaded::Animation(animation, mode) => {
-                    let mut pose = ik::LocalPose {
-                        rotations: session.pose.rotations.clone(),
-                        positions: session.pose.positions.clone(),
-                    };
-                    let sample = ik::animations::Sample {
-                        animation: Arc::new(BoundAnim::bind(animation, &world.avatar_lib.rig)),
-                        frame: 0,
-                        time_seconds: None,
-                    };
-                    ik::animations::apply(&world.avatar_lib.rig, &mut pose, Vec3::ZERO, &[sample]);
-                    let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
-                    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
-                    let edited: Vec<_> = (0..world.avatar_lib.rig.len()).map(|b| session.edited(b)).collect();
-                    session.checkpoint();
-                    let current = Arc::make_mut(&mut session.pose);
-                    let mut released = vec![false; edited.len()];
-                    let mut whole = vec![false; edited.len()];
-                    for (bone, edited) in edited.iter().enumerate() {
-                        if selective && *edited {
-                            continue;
-                        }
-                        // a joint the file drives is the file's, not the capture's
-                        if current.rotations[bone].dot(pose.rotations[bone]).abs() < 0.9999999 {
-                            released[bone] = !current.exports_in_full(&world.avatar_lib.rig, bone);
-                            current.origin[bone] = world.avatar_lib.rig.local_rot[bone];
-                        }
-                        current.rotations[bone] = pose.rotations[bone];
-                        if !rotations {
-                            // an animation's position is the joint's whole offset
-                            whole[bone] = current.positions[bone] != pose.positions[bone];
-                            current.positions[bone] = pose.positions[bone];
-                        }
-                        current.locks.remove(&bone);
-                    }
-                    // a joint kept in a selective load keeps its lock, unless
-                    // the file now drives its chain (`Pose::forget_locks`)
-                    current.forget_locks(&world.avatar_lib.rig, &released);
-                    current.keep_offsets(&world.avatar_lib.rig, &session.base, &whole);
+                    load_animation(&world.avatar_lib.rig, session, animation, mode);
                     replaced = true;
                 }
             }
@@ -860,6 +829,14 @@ impl Editor {
             }
             if mode == "poser-connected" {
                 self.pose_operation(rig, &pose, controls::Operation::TPose);
+            } else if mode == "poser-joint-off" {
+                self.toggle_pose_joint(rig.names["mHead"]);
+            } else if mode == "poser-finger-off" {
+                self.poser.group = 2;
+                self.set_pose_side(Side::Mirror, rig, &pose);
+                let bone = rig.names["mHandIndex1Left"];
+                self.select(bone, rig, &pose);
+                self.toggle_pose_joint(bone);
             } else if mode == "poser-scale" {
                 self.poser.transform = 2;
             } else if mode == "poser-hands" {
@@ -926,4 +903,63 @@ impl Editor {
             }
         }
     }
+}
+
+/// An animation or BVH file loaded into the poser: its first frame poses the
+/// joints it drives. A selective load leaves the joints the user posed, but
+/// not one switched off, and a joint the file drives is posed again, as a
+/// pose file's selective load does (FSFloaterPoser::loadPoseFromXml,
+/// setPosingAvatarJoint(enabled || loadSelective)): the file's value would
+/// not show on a joint left to the animations.
+fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_assets::anim::Animation, mode: document::LoadMode) {
+    let mut pose = ik::LocalPose {
+        rotations: session.pose.rotations.clone(),
+        positions: session.pose.positions.clone(),
+    };
+    let bound = Arc::new(BoundAnim::bind(animation, rig));
+    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
+    // only a joint given a value: an empty track gives none, nor does a
+    // position in a load of the rotations alone
+    let mut driven = vec![false; rig.len()];
+    for (track, bone) in bound.anim.joints.iter().zip(&bound.joints) {
+        if let Some(d) = bone.and_then(|b| driven.get_mut(b)) {
+            *d |= !track.rot_keys.is_empty() || !rotations && !track.pos_keys.is_empty();
+        }
+    }
+    let sample = ik::animations::Sample {
+        animation: bound,
+        frame: 0,
+        time_seconds: None,
+    };
+    ik::animations::apply(rig, &mut pose, Vec3::ZERO, &[sample]);
+    let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
+    let held = session.held_by(selective);
+    session.checkpoint();
+    let current = Arc::make_mut(&mut session.pose);
+    let mut released = vec![false; held.len()];
+    let mut whole = vec![false; held.len()];
+    for (bone, held) in held.iter().enumerate() {
+        if *held {
+            continue;
+        }
+        // a joint the file drives is the file's, not the capture's
+        if current.rotations[bone].dot(pose.rotations[bone]).abs() < 0.9999999 {
+            released[bone] = !current.exports_in_full(rig, bone);
+            current.origin[bone] = rig.local_rot[bone];
+        }
+        current.rotations[bone] = pose.rotations[bone];
+        if !rotations {
+            // an animation's position is the joint's whole offset
+            whole[bone] = current.positions[bone] != pose.positions[bone];
+            current.positions[bone] = pose.positions[bone];
+        }
+        current.locks.remove(&bone);
+        if driven[bone] {
+            current.enabled[bone] = true;
+        }
+    }
+    // a joint kept in a selective load keeps its lock, unless the file now
+    // drives its chain (`Pose::forget_locks`)
+    current.forget_locks(rig, &released);
+    current.keep_offsets(rig, &session.base, &whole, &held);
 }

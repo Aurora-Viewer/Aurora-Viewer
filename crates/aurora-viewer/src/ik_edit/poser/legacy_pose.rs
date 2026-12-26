@@ -82,11 +82,22 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         if attachment_point(rig, bone) {
             continue;
         }
-        if !value.is_map() || joints.iter().any(|(b, _)| *b == bone) {
+        if !value.is_map() {
             continue;
         }
-        // a joint left out of the posing keeps what moves it already
-        if value.has("enabled") && !value.get("enabled").as_bool() {
+        // a joint left out of the posing keeps its values and is loaded
+        // switched off: the animation under the pose moves it again
+        // (FSFloaterPoser::loadPoseFromXml, setPosingAvatarJoint(enabled ||
+        // loadSelective), indra/newview/fsfloaterposer.cpp)
+        // A joint without the key is read as posed, so a load with "All"
+        // switches it on with the file's values. Firestorm calls
+        // setPosingAvatarJoint only when the key is there and leaves such a
+        // joint as it was; showing what the file holds is deliberate.
+        let enabled = !value.has("enabled") || value.get("enabled").as_bool();
+        // one joint under two of its names: the first, but a posed one
+        // before one left out of the posing
+        let other = joints.iter().position(|(b, _)| *b == bone);
+        if other.is_some_and(|at| joints[at].1.enabled() || !enabled) {
             continue;
         }
         let vector = |field: &str| value.has(field).then(|| Vec3::from_array(value.get(field).as_vec3()));
@@ -105,13 +116,15 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         // at zero (LLAvatarAppearance::buildCharacter), which
         // `Document::apply` adds on the subject's own
         let rest_position = if bone == rig.pelvis { Vec3::ZERO } else { rig.local_pos[bone] };
-        let (translation, scale) = match channels {
-            Channels::LegacyAbsolute => (
-                vector("position").unwrap_or(rest_position),
-                vector("scale").unwrap_or(rig.scale[bone]),
-            ),
-            _ => (vector("position").unwrap_or(Vec3::ZERO), vector("scale").unwrap_or(Vec3::ZERO)),
+        let rest = match channels {
+            Channels::LegacyAbsolute => (rest_position, rig.scale[bone]),
+            _ => (Vec3::ZERO, Vec3::ZERO),
         };
+        let (mut translation, mut scale) = (vector("position").unwrap_or(rest.0), vector("scale").unwrap_or(rest.1));
+        // values nothing shows do not refuse the pose of the other joints
+        if !enabled && !channels.accept(translation, scale) {
+            (translation, scale) = rest;
+        }
         if !rotation.is_finite() || !translation.is_finite() || !scale.is_finite() {
             continue;
         }
@@ -126,6 +139,10 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         };
         let collision_volume = !rig.canonical_names[bone].starts_with('m');
         let locked = value.get("worldLocked").as_bool();
+        // only now: values that are no numbers leave the other name's
+        if let Some(at) = other {
+            joints.remove(at);
+        }
         joints.push((
             bone,
             Joint::new(
@@ -135,7 +152,8 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
                 scale,
                 locked,
                 !zero_base || collision_volume,
-            ),
+            )
+            .with_enabled(enabled),
         ));
     }
     joints.sort_by_key(|(bone, _)| *bone);
@@ -428,6 +446,7 @@ mod tests {
             locks: std::collections::HashMap::new(),
             origin: rig.local_rot.clone(),
             hold_rotation: vec![false; rig.len()],
+            enabled: vec![true; rig.len()],
         })
     }
 
@@ -466,7 +485,76 @@ mod tests {
     }
 
     #[test]
-    fn disabled_joints_and_unknown_keys_are_left_out() {
+    fn a_disabled_joint_neither_refuses_the_file_nor_hides_a_posed_one() {
+        let rig = rig();
+        // a size and a place out of the poser's bounds, on a joint left out
+        for version in [3, 8] {
+            let head = |enabled| joint("mHead", enabled, [0.1, 0.0, 0.0], [500.0, 0.0, 0.0], [900.0; 3], "");
+            let chest = joint("mChest", true, [0.2, 0.0, 0.0], [0.0; 3], [1.0; 3], "");
+            let pose = document(&file(version, Some(true), &(head(false) + &chest)), "Chest".into(), &rig).expect("pose");
+            assert!(!find(&pose, "mHead").expect("head").enabled());
+            assert!(find(&pose, "mChest").expect("chest").enabled());
+            assert!(document(&file(version, Some(true), &(head(true) + &chest)), "Chest".into(), &rig).is_err());
+        }
+        // the same joint under two of its names, in both orders of the file
+        let bone = rig.names["mHead"];
+        let alias = rig
+            .names
+            .iter()
+            .find(|(name, b)| **b == bone && *name != "mHead")
+            .map(|(name, _)| name.clone())
+            .expect("another name of the head");
+        for (posed, left_out) in [("mHead", alias.as_str()), (alias.as_str(), "mHead")] {
+            let bytes = file(
+                8,
+                Some(true),
+                &(joint(left_out, false, [0.9, 0.0, 0.0], [0.0; 3], [0.0; 3], "")
+                    + &joint(posed, true, [0.3, 0.0, 0.0], [0.0; 3], [0.0; 3], "")),
+            );
+            let pose = document(&bytes, "Head".into(), &rig).expect("pose");
+            assert_eq!(pose.joints.len(), 1);
+            let head = find(&pose, "mHead").expect("head");
+            assert!(head.enabled());
+            assert!(head.rotation().angle_between(Quat::from_rotation_x(0.3)) < 1e-5);
+            // a posed one that is no number does not take its place
+            let bytes = file(
+                8,
+                Some(true),
+                &(joint(left_out, false, [0.9, 0.0, 0.0], [0.0; 3], [0.0; 3], "")
+                    + &joint(posed, true, [f32::NAN, 0.0, 0.0], [0.0; 3], [0.0; 3], "")),
+            );
+            let pose = document(&bytes, "Head".into(), &rig).expect("pose");
+            assert_eq!(pose.joints.len(), 1);
+            assert!(!find(&pose, "mHead").expect("head").enabled());
+        }
+    }
+
+    /// A place within the file's bound that leaves the poser's once added to
+    /// the subject's own: it refuses the pose of a posed joint, not that of
+    /// the others when its joint is left out.
+    #[test]
+    fn a_disabled_joint_out_of_bounds_on_this_body_does_not_refuse_the_pose() {
+        let rig = rig();
+        let far = |enabled| {
+            let pelvis = joint("mPelvis", enabled, [0.0; 3], [0.0, 0.0, 99.99], [0.0; 3], "");
+            let chest = joint("mChest", true, [0.2, 0.0, 0.0], [0.0; 3], [0.0; 3], "");
+            document(&file(8, Some(true), &(pelvis + &chest)), "Far".into(), &rig).expect("pose")
+        };
+        let (pelvis, chest) = (rig.pelvis, rig.names["mChest"]);
+        let mut session = self::session(&rig);
+        let own = session.base.positions[pelvis];
+        assert!(own.z > 0.01, "the sum leaves the bound");
+        for mode in [document::LoadMode::All, document::LoadMode::Selective] {
+            let mut session = self::session(&rig);
+            assert!(far(false).apply(&rig, &mut session, mode, Mat4::IDENTITY));
+            assert_eq!(session.pose.positions[pelvis], own);
+            assert!(session.pose.rotations[chest].angle_between(session.base.rotations[chest]) > 0.1);
+        }
+        assert!(!far(true).apply(&rig, &mut session, document::LoadMode::All, Mat4::IDENTITY));
+    }
+
+    #[test]
+    fn disabled_joints_load_switched_off_and_unknown_keys_are_left_out() {
         let rig = rig();
         let bytes = file(
             8,
@@ -476,7 +564,19 @@ mod tests {
                 + &joint("mChest", true, [0.2, 0.0, 0.0], [0.0; 3], [0.0; 3], "")),
         );
         let document = document(&bytes, "Chest".into(), &rig).expect("pose");
-        assert_eq!(document.joints.iter().map(|j| j.name.as_str()).collect::<Vec<_>>(), ["mChest"]);
+        assert_eq!(
+            document.joints.iter().map(|j| j.name.as_str()).collect::<Vec<_>>(),
+            ["mChest", "mHead"]
+        );
+        assert!(!find(&document, "mHead").expect("head").enabled());
+        assert!(find(&document, "mChest").expect("chest").enabled());
+        // a whole load switches the head off, a selective one keeps it posed
+        let head = rig.names["mHead"];
+        for (mode, posed) in [(document::LoadMode::All, false), (document::LoadMode::Selective, true)] {
+            let mut session = session(&rig);
+            assert!(document.apply(&rig, &mut session, mode, Mat4::IDENTITY));
+            assert_eq!(session.pose.enabled[head], posed, "{mode:?}");
+        }
     }
 
     #[test]

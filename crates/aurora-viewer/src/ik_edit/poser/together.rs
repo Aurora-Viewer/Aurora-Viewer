@@ -36,6 +36,23 @@ impl Editor {
     pub(super) fn followers(&self) -> Vec<usize> {
         self.poser.together.iter().copied().filter(|b| Some(*b) != self.selected).collect()
     }
+    /// The followers an edit changes: not those switched off, which follow
+    /// the animation, as Firestorm's per-joint actions skip a joint it is
+    /// not posing (`if (!currentlyPosingJoint) continue;`,
+    /// indra/newview/fsfloaterposer.cpp).
+    pub(super) fn posed_followers(&self) -> Vec<usize> {
+        let mut followers = self.followers();
+        followers.retain(|b| self.joint_posed(*b));
+        followers
+    }
+    /// Whether `bone` is posed (its switch on) in the subject's session; true
+    /// without a session.
+    pub(super) fn joint_posed(&self, bone: usize) -> bool {
+        self.poser
+            .sessions
+            .get(&self.poser.subject)
+            .is_none_or(|s| s.pose.enabled.get(bone).copied().unwrap_or(true))
+    }
     /// Whether `bone` is the selected joint or one of its followers.
     pub(super) fn in_selection(&self, bone: usize) -> bool {
         self.selected == Some(bone) || self.poser.together.contains(&bone)
@@ -105,7 +122,8 @@ pub(super) enum Change {
 /// Give each follower the change `lead` went through from `before` to
 /// `after`: a rotation turned by the same amount in the follower's own
 /// frame, a move by the same offset in the avatar's frame, a scale by the
-/// same ratio. A follower's world lock goes, as the leader's does.
+/// same ratio. A follower's world lock goes, as the leader's does. A
+/// follower switched off takes nothing (`Editor::posed_followers`).
 pub(super) fn follow(
     rig: &Rig,
     before: &SubjectPose,
@@ -115,7 +133,11 @@ pub(super) fn follow(
     change: Change,
     only: bool,
 ) {
-    let followers: Vec<_> = followers.iter().copied().filter(|f| *f != lead && *f < rig.len()).collect();
+    let followers: Vec<_> = followers
+        .iter()
+        .copied()
+        .filter(|f| *f != lead && *f < rig.len() && before.enabled.get(*f).copied().unwrap_or(true))
+        .collect();
     if followers.is_empty() {
         return;
     }
@@ -197,6 +219,7 @@ mod tests {
             locks: Default::default(),
             origin: rig.local_rot.clone(),
             hold_rotation: vec![false; rig.len()],
+            enabled: vec![true; rig.len()],
         }
     }
 

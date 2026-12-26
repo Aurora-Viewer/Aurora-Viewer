@@ -15117,6 +15117,11 @@ poser-flip = Inverser
 poser-symmetry-lr = Gauche → droite
 poser-symmetry-rl = Droite → gauche
 poser-world-lock = Bloquer / libérer dans le monde
+poser-joint-pose = Poser cette articulation
+poser-joint-pose-tip = Désactivez pour laisser l’animation actuelle déplacer cette articulation.
+poser-joints-pose-tip = Désactivez pour laisser l’animation actuelle déplacer cette articulation et celles sélectionnées avec elle. En mode miroir, leurs opposées changent aussi.
+poser-joint-off = Suit l’animation
+poser-world-lock-animation-tip = Une articulation épinglée sous une articulation animée peut se déplacer avec l’animation.
 poser-together = { $count ->
     [one] + { $count } articulation suit celle-ci
    *[other] + { $count } articulations suivent celle-ci
@@ -15144,11 +15149,13 @@ poser-file-filter = Pose Aurora ou Legacy Viewer, animation native ou BVH
 poser-import-legacy = Importer des poses du Legacy Viewer ou d'Alchemy…
 poser-import-legacy-title = Dossier de poses du Legacy Viewer ou d'Alchemy
 poser-legacy-invalid = Ce fichier n'est pas une pose du Legacy Viewer ou d'Alchemy.
+poser-load-refused = Cette pose n'a pas été chargée : une de ses valeurs est hors limites sur cet avatar.
 poser-imported = Poses ajoutées à la bibliothèque : { $added }. Déjà présentes, conservées : { $kept }. Illisibles : { $unreadable }.
 poser-saved-to = Pose enregistrée dans { $path }.
 poser-saved-with-bvh = Pose enregistrée dans { $path }, et le .bvh dans { $bvh }.
 poser-export-shown = Les articulations modifiées montrent maintenant ce que contient l'export : vos changements, sans l'animation qui jouait.
 poser-lock-needs-export = « Aussi en .bvh » est activé : une articulation ne peut être bloquée que si toutes celles que son blocage plie montrent ce que contient l'export. Tournez d'abord : { $joints }.
+poser-lock-needs-switched-on = « Aussi en .bvh » est activé : une articulation ne peut pas être bloquée tant que son blocage plie une articulation désactivée, que l'export laisse de côté. Activez d'abord : { $joints }.
 poser-save-as = Enregistrer sous…
 poser-pose-filter = Pose Aurora
 poser-format-limits = Le format local conserve les échelles et les volumes de collision. Les animations natives et le BVH n’ont pas de pistes d’échelle ; le BVH exclut aussi les volumes de collision. L’import ouvre toujours l’aperçu et la confirmation du prix.
