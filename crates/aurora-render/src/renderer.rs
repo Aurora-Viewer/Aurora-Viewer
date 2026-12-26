@@ -15146,6 +15146,7 @@ impl Backend {
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
+            p.params.film_dt = None;
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
@@ -22419,7 +22420,12 @@ impl Backend {
                 // (a cut-out photo's empty background would raise it: the
                 // subject keeps the exposure the whole scene gave it;
                 // without HDR there is none to keep)
-                hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
+                // (a film's own frame measures itself; the window's frames
+                // between them would drag it along their clock)
+                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout)
+                    && self.settings.hdr,
+                film_dt: f.film_dt,
+                steady_dark: self.settings.exposure_steady_dark,
                 glow: self.glow_drawn,
                 scale: post.exposure,
             },

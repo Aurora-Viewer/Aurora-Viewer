@@ -24,7 +24,9 @@
 //! the same grid (`shaders/exposure.wgsl`) and the result is copied into the
 //! post pass's uniforms, with no read back to the CPU. Classic skies (probe
 //! ambiance 0) get the exposure 1, as there. A truly dark scene stays darker
-//! than in the Legacy Viewer, on purpose (`shaders/exposure.wgsl`).
+//! than in the Second Life viewer, on purpose, by the log-average of the same
+//! grid, which a lamp entering or leaving the view hardly moves
+//! (`shaders/exposure.wgsl` `dark_factor`).
 
 use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
@@ -44,6 +46,12 @@ pub(crate) const DIFFUSE_SCALE: f32 = 0.5;
 /// seconds.
 const SPEED_ERROR: f32 = 0.1;
 const SPEED_TARGET: f32 = 2.0;
+/// The log-average luminance under which a scene is truly dark, and the
+/// stops above it over which it stops being (exposure.wgsl `dark_factor`).
+const DARK_LOW: f32 = 0.0006;
+const DARK_STOPS: f32 = 4.0;
+/// The bytes of the state on the GPU (exposure.wgsl `state`).
+const STATE_BYTES: u64 = 6 * 4;
 /// How often the exposure is read back for the log (to compare with the
 /// Legacy Viewer on the grid), and how long after a change of sky.
 const LOG_INTERVAL: Duration = Duration::from_secs(30);
@@ -66,8 +74,21 @@ pub(crate) fn range(tone_mapped: bool, hdr_scale: f32) -> (f32, f32) {
     }
 }
 
+/// exposure.wgsl `dark_factor`, for the tests.
+#[cfg(test)]
+fn dark_factor(level: f32, (low, stops): (f32, f32)) -> f32 {
+    let t = ((level.max(2.0f32.powi(-13)) / low).log2() / stops).clamp(0.0, 1.0);
+    0.4 * 2.5f32.powf(t)
+}
+
+/// exposure.wgsl's easing, for the tests.
+#[cfg(test)]
+fn eased(prev: f32, goal: f32, dt: f32) -> f32 {
+    prev + (goal - prev) * (1.0 - (SPEED_ERROR.ln() / SPEED_TARGET * dt).exp())
+}
+
 /// exposureF.glsl's target for an average luminance, and Aurora's dark scene
-/// term (mirrors the shader, for the tests).
+/// term by that average (mirrors the shader, for the tests).
 #[cfg(test)]
 fn target(average: f32, (lo, hi): (f32, f32)) -> f32 {
     let l = average.clamp(0.0, COEFFICIENT) / COEFFICIENT;
@@ -124,6 +145,37 @@ fn lock() -> Option<f32> {
     *ENV.get_or_init(|| lock_env(std::env::var("AURORA_EXPOSURE_LOCK").ok().as_deref()))
 }
 
+/// `AURORA_EXPOSURE_DARK=mean|level`: a truly dark scene told by its average
+/// luminance or by its log-average for this launch, in place of Preferences'
+/// ("Steady brightness in dim rooms"). Anything else: Preferences'.
+fn steady_env(v: Option<&str>) -> Option<bool> {
+    match v?.trim() {
+        "mean" => Some(false),
+        "level" => Some(true),
+        _ => None,
+    }
+}
+
+/// `AURORA_EXPOSURE_DARK_BAND=<low>,<stops>`: another [`DARK_LOW`] and
+/// [`DARK_STOPS`] for this launch, to compare in-world without a build.
+fn band_env(v: Option<&str>) -> Option<(f32, f32)> {
+    let (low, stops) = v?.split_once(',')?;
+    let (low, stops): (f32, f32) = (low.trim().parse().ok()?, stops.trim().parse().ok()?);
+    ((0.0002..=1.0).contains(&low) && (0.1..=16.0).contains(&stops)).then_some((low, stops))
+}
+
+/// The band of the dark scene's term, or none for the one by the average.
+fn dark_band(steady: bool) -> Option<(f32, f32)> {
+    static ENV: std::sync::OnceLock<(Option<bool>, Option<(f32, f32)>)> = std::sync::OnceLock::new();
+    let (rule, band) = *ENV.get_or_init(|| {
+        (
+            steady_env(std::env::var("AURORA_EXPOSURE_DARK").ok().as_deref()),
+            band_env(std::env::var("AURORA_EXPOSURE_DARK_BAND").ok().as_deref()),
+        )
+    });
+    rule.unwrap_or(steady).then(|| band.unwrap_or((DARK_LOW, DARK_STOPS)))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ExposureU {
@@ -153,6 +205,12 @@ pub(crate) struct FrameExposure {
     pub(crate) hdr_scale: f32,
     /// A photo: keep the exposure of the live view.
     pub(crate) hold: bool,
+    /// A frame of an offline film, and the film's time since its last one
+    /// (`FrameParams::film_dt`): the exposure eases by it, whatever the time
+    /// the frame took to draw.
+    pub(crate) film_dt: Option<f32>,
+    /// "Steady brightness in dim rooms" (`RenderSettings::exposure_steady_dark`).
+    pub(crate) steady_dark: bool,
     /// The glow of the last frame is there to add (RenderGlow).
     pub(crate) glow: bool,
     /// Preferences' exposure as the post pass takes it (`PostU::exposure`:
@@ -170,6 +228,9 @@ pub(crate) struct Exposure {
     start: Instant,
     /// The automatic exposure was off last frame (`AURORA_AUTO_EXPOSURE`).
     was_off: bool,
+    /// The last frame measured was a film's: the first of a film, and the
+    /// window's first after one, start from their target.
+    was_film: bool,
     /// The log's read back: a copy of `state`, its map state, when the next
     /// one is due, and the range it was taken with.
     readback: wgpu::Buffer,
@@ -249,13 +310,13 @@ impl Exposure {
             device,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("auto exposure state"),
-                contents: bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0]),
+                contents: bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0]),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             },
         );
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("auto exposure read back"),
-            size: crate::readback::readback_size(16),
+            size: crate::readback::readback_size(STATE_BYTES),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -269,6 +330,7 @@ impl Exposure {
             last: None,
             start: now,
             was_off: false,
+            was_film: false,
             readback,
             read_state: Arc::new(AtomicU8::new(IDLE)),
             next_log: now + LOG_AFTER_CHANGE,
@@ -296,15 +358,16 @@ impl Exposure {
         match self.read_state.load(Ordering::Acquire) {
             MAPPED => {
                 if let Ok(view) = self.readback.get_mapped_range(..)
-                    && let Some(b) = view.get(..12)
+                    && let Some(b) = view.get(..STATE_BYTES as usize)
                 {
                     let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                     let (lo, hi) = self.read_range;
                     log::info!(
-                        "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, range {lo:.3} to {hi:.3})",
+                        "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, level {:.4}, range {lo:.3} to {hi:.3})",
                         f(0),
                         f(4),
-                        f(8)
+                        f(8),
+                        f(16)
                     );
                 }
                 self.readback.unmap();
@@ -312,7 +375,7 @@ impl Exposure {
             }
             FAILED => self.read_state.store(IDLE, Ordering::Release),
             IDLE if now >= self.next_log => {
-                encoder.copy_buffer_to_buffer(&self.state, 0, &self.readback, 0, 16);
+                encoder.copy_buffer_to_buffer(&self.state, 0, &self.readback, 0, STATE_BYTES);
                 self.read_state.store(ENCODED, Ordering::Release);
                 self.read_range = self.range;
                 self.next_log = now + LOG_INTERVAL;
@@ -362,9 +425,13 @@ impl Exposure {
             return;
         };
         let now = Instant::now();
-        let dt = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        let passed = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        let dt = f.film_dt.unwrap_or(passed);
+        let film = f.film_dt.is_some();
+        let turned = !f.hold && film != self.was_film;
         if !f.hold {
             self.last = Some(now);
+            self.was_film = film;
         }
         let on = Override::from_env().on(now.duration_since(self.start).as_secs());
         let (lo, hi) = if on { range(f.tone_mapped, f.hdr_scale) } else { (1.0, 1.0) };
@@ -377,12 +444,13 @@ impl Exposure {
         // generateExposure): 1 at once
         // (a classic sky, or no HDR, has no exposure to lock: 1 as ever)
         let lock = lock().filter(|_| f.tone_mapped && f.hdr);
-        let reset = on == self.was_off || Override::from_env() == Override::Alternate || !f.hdr || lock.is_some();
+        let reset = on == self.was_off || Override::from_env() == Override::Alternate || !f.hdr || lock.is_some() || turned;
         self.was_off = !on;
+        let (low, stops) = dark_band(f.steady_dark).unwrap_or((0.0, 1.0));
         let u = ExposureU {
             a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
             b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { -SPEED_ERROR.ln() / SPEED_TARGET }],
-            c: [f.scale, lock.unwrap_or(0.0), 0.0, 0.0],
+            c: [f.scale, lock.unwrap_or(0.0), low, stops],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         {
@@ -421,6 +489,8 @@ mod tests {
         let shader = include_str!("shaders/exposure.wgsl");
         assert!(shader.contains("c: vec4<f32>,"));
         assert!(shader.contains("state[3] = s * p.c.x;"));
+        assert!(shader.contains("state: array<f32, 6>;"));
+        assert_eq!(STATE_BYTES, 6 * 4);
     }
 
     #[test]
@@ -453,6 +523,54 @@ mod tests {
         assert!((target(0.17, r) - (2.0 - 1.5 * 0.1156)).abs() < 1e-3);
         // no exposure to lower on a classic sky
         assert_eq!(target(0.002, range(false, 2.0)), 1.0);
+    }
+
+    // a dim room keeps the exposure its light calls for whether its lamp is
+    // in view or not; the plaza's level is far above the band, a room with no
+    // light under it
+    #[test]
+    fn a_lamp_leaving_the_view_hardly_moves_a_dim_rooms_exposure() {
+        let band = (DARK_LOW, DARK_STOPS);
+        let near = |a: f32, b: f32| (a - b).abs() < 2e-3;
+        assert!(near(dark_factor(0.0, band), 0.4));
+        assert!(near(dark_factor(DARK_LOW, band), 0.4));
+        assert!(near(dark_factor(0.0024, band), 0.4 * 2.5f32.powf(0.5)));
+        assert!(near(dark_factor(0.0096, band), 1.0));
+        assert!(near(dark_factor(3.0, band), 1.0));
+        // the log-average with the strip in view and out of it, and what the
+        // average made of the same turn
+        let steady = dark_factor(0.0042, band) / dark_factor(0.0036, band);
+        assert!(steady < 1.08, "{steady}");
+        let r = range(true, 2.449);
+        let average = target(0.0095, r) / target(0.0045, r);
+        assert!(average > 1.5, "{average}");
+        let shader = include_str!("shaders/exposure.wgsl");
+        assert!(shader.contains("let t = clamp(log2(max(level, LEVEL_FLOOR) / low) / stops, 0.0, 1.0);"));
+        assert!(shader.contains("return 0.4 * pow(2.5, t);"));
+    }
+
+    #[test]
+    fn the_dark_rule_and_its_band_parse() {
+        assert_eq!(steady_env(Some("mean")), Some(false));
+        assert_eq!(steady_env(Some(" level ")), Some(true));
+        for ignored in [None, Some(""), Some("1"), Some("lamp")] {
+            assert_eq!(steady_env(ignored), None);
+        }
+        assert_eq!(band_env(Some("0.003, 2.3")), Some((0.003, 2.3)));
+        for ignored in [None, Some("0.003"), Some("0,2"), Some("nan,2"), Some("0.003,0"), Some("a,b")] {
+            assert_eq!(band_env(ignored), None, "{ignored:?}");
+        }
+    }
+
+    // a film's exposure follows its own time: the same however fast its
+    // frames are drawn, and in the time the window takes
+    #[test]
+    fn the_easing_goes_by_the_time_given_whatever_the_steps() {
+        let run = |steps: u32, dt: f32| (0..steps).fold(1.0, |e, _| eased(e, 2.4, dt));
+        assert!((run(30, 1.0 / 30.0) - run(200, 1.0 / 200.0)).abs() < 1e-3);
+        assert!((run(1, 1.0) - run(10, 0.1)).abs() < 1e-3);
+        let shader = include_str!("shaders/exposure.wgsl");
+        assert!(shader.contains("let step = 1.0 - exp(-p.b.w * p.a.x);"));
     }
 
     #[test]

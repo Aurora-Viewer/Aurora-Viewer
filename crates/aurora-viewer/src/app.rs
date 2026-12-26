@@ -15390,6 +15390,7 @@ impl App {
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
+            film_dt: self.director_render_dt().filter(|_| gfx.renderer.film_request.is_some()),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR

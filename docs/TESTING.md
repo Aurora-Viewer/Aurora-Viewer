@@ -16806,6 +16806,8 @@ What the inventory must show with these scenarios:
 | `AURORA_DITHER=0` | The final image without its dithering, to compare the bands of a slow gradient |
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
+| `AURORA_EXPOSURE_DARK=mean` or `level` | A dark scene told by its average luminance (the way before) or its log-average, for this launch, instead of the setting |
+| `AURORA_EXPOSURE_DARK_BAND=<low>,<stops>` | The log-average under which a scene is truly dark, and the stops above it over which it stops being (`0.0006,4`); invalid: ignored |
 | `AURORA_EXPOSURE_LOCK=<0.1-4>` | The exposure of non-classic skies held at that value for this launch, with the automatic exposure on or off; not a number or out of range: ignored |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
 | `AURORA_FAR_OBJECTS=1` or `0` | The light objects on the far terrain shown or not for this launch, whatever the setting says (the far terrain has to be on) |
@@ -18970,10 +18972,18 @@ What the inventory must show with these scenarios:
   and `sqrt(gamma) x 2` of the sky, eased towards over about two seconds:
   a dark scene opens up, a bright one closes down; a classic sky keeps 1.
   The log gives the value every 30 s and 4 s after a change of sky:
-  `auto exposure: 1.805 (target 1.809, average luminance 0.178, range 0.500
-  to 2.000)`. Demo: `AURORA_DEMO_SKY=1,0.8,0,1` (a non-classic sky of gamma
+  `auto exposure: 1.805 (target 1.809, average luminance 0.178, level
+  0.0912, range 0.500 to 2.000)`. Demo: `AURORA_DEMO_SKY=1,0.8,0,1` (a non-classic sky of gamma
   1, like the library Midday) gives that line; `AURORA_DEMO_SKY=1,0.8,1,1`
   (ambient 1) a brighter scene and a lower exposure (about 1.6).
+- **`AURORA_EXPOSURE_DARK=mean|level`**, **`AURORA_EXPOSURE_DARK_BAND=<low>,<stops>`**:
+  a truly dark scene is shown darker than in the Second Life viewer, down to
+  0.4 of its exposure. `level` (the default, Preferences' "Steady brightness
+  in dim rooms") tells it by the log-average of the measured grid (`level` in
+  the log line): at `low` or under, 0.4; `stops` above, the whole exposure.
+  `mean` tells it by the average, the way before, which followed the lamps in
+  view: turn in the neon room (`AURORA_DEMO_NEON_ROOM=closed`,
+  `AURORA_DEMO_NEON_LOOK`) until the strip leaves the view and the walls dim.
 - **`AURORA_EXPOSURE_LOCK=<0.1-4>`**: the exposure of skies that are not
   classic held at that value for this launch, with `AURORA_AUTO_EXPOSURE`
   on or off and without the easing, to compare two builds or two settings

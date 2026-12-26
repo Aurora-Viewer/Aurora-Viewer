@@ -1970,6 +1970,10 @@ pub struct RenderSettings {
     /// share of the sky's ambient (probes.rs `cloud_ambient`), as the Second
     /// Life viewer's do. A change shows once they are drawn again.
     pub probe_cloud_ambient: bool,
+    /// Whether a scene is dark, for the automatic exposure, is told by its
+    /// log-average luminance, which stays put as lamps enter and leave the
+    /// view (exposure.wgsl `dark_factor`), not by its average.
+    pub exposure_steady_dark: bool,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
     /// while it rains, even with them off, for the wet surfaces' smooth
     /// facings and materials (the reflections themselves only with `ssr`).
@@ -2071,6 +2075,7 @@ impl Default for RenderSettings {
             ray_tracing: RayTracing::default(),
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
+            exposure_steady_dark: true,
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
@@ -2737,6 +2742,9 @@ pub struct FrameParams {
     /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`). Its
     /// number, another for each film.
     pub film_job: Option<u64>,
+    /// This frame is one of that film's: the film's time since the one
+    /// before it, which the exposure eases by.
+    pub film_dt: Option<f32>,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,

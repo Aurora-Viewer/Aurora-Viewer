@@ -1424,6 +1424,13 @@ fn light(cx: &mut Cx) {
             r.response.on_disabled_hover_text(tr!("ui-options-needs-hdr-emissive"));
             r.inner
         });
+        cx.greyed(!hdr);
+        cx.experimental().toggle(
+            tr!("ui-options-exposure-steady-dark"),
+            tr!("ui-options-exposure-steady-dark-help"),
+            &field!(exposure_steady_dark),
+        );
+        cx.greyed(false);
         cx.toggle(
             tr!("ui-options-glow"),
             tr!("ui-options-glow-around-glowing-faces-as-in-firestorm"),

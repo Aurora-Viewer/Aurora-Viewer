@@ -308,6 +308,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "indirect-light",
     "indirect-intensity",
     "exposure",
+    "exposure-steady",
     "glow",
     "bloom",
     "bloom-strength",

@@ -2352,6 +2352,9 @@ pub struct Settings {
     /// ambient, as the Second Life viewer's do (aurora-render
     /// `RenderSettings::probe_cloud_ambient`).
     pub probe_cloud_ambient: bool,
+    /// Dim rooms keep their brightness as lamps leave the view
+    /// (aurora-render `RenderSettings::exposure_steady_dark`).
+    pub exposure_steady_dark: bool,
     /// Reflection probe cube slots (RenderReflectionProbeCount; 8..=256).
     pub probe_count: u32,
     /// How far automatic reflection probes are placed around the camera
@@ -3599,6 +3602,7 @@ impl Default for Settings {
             water_reflections: 1,
             reflection_probes: 3,
             probe_cloud_ambient: true,
+            exposure_steady_dark: true,
             probe_count: 256,
             probe_range: 512.0,
             probe_refresh: PROBE_REFRESH_DEFAULT,
@@ -5364,6 +5368,7 @@ impl Settings {
             ray_tracing: self.ray_tracing.render(),
             rt_tuning: self.rt_tuning(),
             probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(self.probe_cloud_ambient),
+            exposure_steady_dark: self.exposure_steady_dark,
             // set each frame by the app while it rains
             rain_surfaces: false,
             anisotropy: self.anisotropy,

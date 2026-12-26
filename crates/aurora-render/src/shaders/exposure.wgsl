@@ -30,7 +30,9 @@ struct Params {
     // speed (1/s); w < 0: hold the last exposure (photos)
     b: vec4<f32>,
     // x Preferences' exposure as the post pass takes it (`PostU::exposure`),
-    // y above 0: the exposure held at that value (AURORA_EXPOSURE_LOCK)
+    // y above 0: the exposure held at that value (AURORA_EXPOSURE_LOCK),
+    // z the level under which a scene is truly dark, w the stops above it
+    // over which it stops being (`dark_factor`); z 0: by the average instead
     c: vec4<f32>,
 };
 
@@ -40,13 +42,19 @@ struct Params {
 @group(0) @binding(3) var<uniform> p: Params;
 // [0] the exposure, [1] its target, [2] the average luminance (diagnostics),
 // [3] the whole exposure the tone mapping applies, Preferences' times [0]
-// (post.wgsl `exposure`), which DLSS reads (dlss.rs `exposure`)
-@group(0) @binding(4) var<storage, read_write> state: array<f32, 4>;
+// (post.wgsl `exposure`), which DLSS reads (dlss.rs `exposure`),
+// [4] the log-average luminance (`dark_factor`), [5] exposureF.glsl's own
+// exposure, without the dark scene's part and eased as [0] is: what the
+// local exposure may give back (local_exposure.wgsl)
+@group(0) @binding(4) var<storage, read_write> state: array<f32, 6>;
 
 const SIDE: u32 = 16u;
 const GRID: f32 = 256.0;
 
-var<workgroup> partial: array<f32, 256>;
+var<workgroup> partial: array<vec2<f32>, 256>;
+
+// Black counts as this in the log-average.
+const LEVEL_FLOOR: f32 = 0.0001220703125; // 2^-13
 
 fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -76,6 +84,15 @@ fn cell_luminance(cell: vec2<u32>) -> f32 {
     return select(0.0, max(lum(c), 0.0), lum(c) == lum(c));
 }
 
+// What a truly dark scene keeps of the exposure, by its log-average
+// luminance `level`: 0.4 under `low`, all of it `stops` above. The average
+// followed the lamps in view: a dim room lost up to three quarters of a stop
+// as one left the view. A lamp moves the log-average by a few hundredths.
+fn dark_factor(level: f32, low: f32, stops: f32) -> f32 {
+    let t = clamp(log2(max(level, LEVEL_FLOOR) / low) / stops, 0.0, 1.0);
+    return 0.4 * pow(2.5, t);
+}
+
 @compute @workgroup_size(16, 16)
 fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (p.b.w < 0.0) {
@@ -87,10 +104,11 @@ fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invo
     }
     // each thread sums 16 x 16 cells, interleaved so that neighbouring
     // threads read neighbouring texels
-    var sum = 0.0;
+    var sum = vec2<f32>(0.0);
     for (var j = 0u; j < SIDE; j++) {
         for (var i = 0u; i < SIDE; i++) {
-            sum += cell_luminance(vec2<u32>(i * SIDE + lid.x, j * SIDE + lid.y));
+            let l = cell_luminance(vec2<u32>(i * SIDE + lid.x, j * SIDE + lid.y));
+            sum += vec2<f32>(l, log2(max(l, LEVEL_FLOOR)));
         }
     }
     partial[li] = sum;
@@ -106,15 +124,21 @@ fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invo
     }
     // exposureF.glsl: the brighter the scene up to the coefficient, the
     // closer to the lowest exposure, on a square curve
-    let average = partial[0] / (GRID * GRID);
+    let average = partial[0].x / (GRID * GRID);
+    let level = exp2(partial[0].y / (GRID * GRID));
     let max_l = max(p.b.x, 1e-4);
     let l = clamp(average, 0.0, max_l) / max_l;
-    var goal = mix(p.b.z, p.b.y, l * l);
+    let curve = mix(p.b.z, p.b.y, l * l);
+    var goal = curve;
     // An Aurora difference, on purpose: a truly dark scene stays dark, where the
     // Legacy Viewer lifts it to its highest exposure. Dim interiors and daylight
     // keep the Legacy Viewer's exposure. Not on a sky without exposure (range 1)
     if (p.b.z > 1.0) {
-        goal *= mix(0.4, 1.0, smoothstep(0.003, 0.015, average));
+        if (p.c.z > 0.0) {
+            goal *= dark_factor(level, p.c.z, p.c.w);
+        } else {
+            goal *= mix(0.4, 1.0, smoothstep(0.003, 0.015, average));
+        }
     }
     // AURORA_EXPOSURE_LOCK: that value whatever the scene (exposure.rs sends
     // it with no easing); the average is still measured, for the log
@@ -125,11 +149,16 @@ fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invo
     // RenderDynamicExposureSpeedError / SpeedTarget
     let prev = state[0];
     var s = goal;
+    var kept = curve;
     if (p.a.w < 0.5 && prev > 0.0 && prev == prev) {
-        s = mix(prev, goal, 1.0 - exp(-p.b.w * p.a.x));
+        let step = 1.0 - exp(-p.b.w * p.a.x);
+        s = mix(prev, goal, step);
+        kept = mix(state[5], curve, step);
     }
     state[0] = s;
     state[1] = goal;
     state[2] = average;
     state[3] = s * p.c.x;
+    state[4] = level;
+    state[5] = kept;
 }
