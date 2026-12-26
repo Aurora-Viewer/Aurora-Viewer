@@ -160,7 +160,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             } else {
                 t.trim().parse().unwrap_or(parcel.other_clean_time)
             };
-            if minutes != parcel.other_clean_time {
+            // (a region that is gone gets no command: nothing is shown as set)
+            let there = world.land.sel.as_ref().is_some_and(|sel| world.regions.contains_key(&sel.handle));
+            if minutes != parcel.other_clean_time && there {
                 world
                     .land
                     .parcel_command(|handle, local_id| LandCommand::SetOtherCleanTime { handle, local_id, minutes });
@@ -171,7 +173,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 world.land.update(|_| {});
             } else {
                 // (refused, or the same: what the parcel has, at once)
-                s.clean_time.reset(&minutes.to_string());
+                s.clean_time.reset(&parcel.other_clean_time.to_string());
             }
         }
     });

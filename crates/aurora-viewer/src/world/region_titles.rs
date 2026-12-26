@@ -301,6 +301,16 @@ pub enum LookupResult {
     NotFound(String),
 }
 
+fn write(path: &std::path::Path, saved: &Saved) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
+    // whole or not at all: a viewer killed here left an empty file, and
+    // every rule was gone
+    crate::atomic_file::write(path, &bytes)
+}
+
 /// The thread that writes the rules: the write waits for the disk, and on
 /// Windows for a program that holds the file. Dropped, it finishes first.
 struct Writer {
@@ -312,15 +322,7 @@ impl Writer {
     fn start(path: PathBuf) -> Option<Self> {
         let (rules, received) = crossbeam_channel::unbounded::<Saved>();
         let worker = std::thread::Builder::new().name("aurora-region-titles".into()).spawn(move || {
-            crate::save_retry::write_latest("region group titles", &received, |saved| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
-                // whole or not at all: a viewer killed here left an empty
-                // file, and every rule was gone
-                crate::atomic_file::write(&path, &bytes)
-            });
+            crate::save_retry::write_latest("region group titles", &received, |saved| write(&path, saved));
         });
         match worker {
             Ok(worker) => Some(Writer {
@@ -328,7 +330,7 @@ impl Writer {
                 worker: Some(worker),
             }),
             Err(e) => {
-                log::warn!("region group titles not saved, no writer thread ({e})");
+                log::warn!("region group titles: no writer thread ({e}), written on the spot");
                 None
             }
         }
@@ -404,6 +406,8 @@ impl RegionTitles {
         }
         if let Some(rules) = self.writer.as_ref().and_then(|w| w.rules.as_ref()) {
             let _ = rules.send(self.saved.clone());
+        } else if let Err(e) = write(path, &self.saved) {
+            log::warn!("region group titles not saved ({e}): {}", path.display());
         }
     }
 

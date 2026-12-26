@@ -602,11 +602,12 @@ fn csv_line(line: &str) -> Vec<String> {
     fields
 }
 
-/// An id as the viewers write it. The bare 32 digits would fit in a group's
-/// name (35 characters), which could then pass for the row's id.
-fn csv_id(field: &str) -> Option<Uuid> {
+/// An id in any form where the row says which field it is; as the viewers
+/// write it (`strict`) where it is looked for: the bare 32 digits would fit
+/// in a group's name (35 characters), which could then pass for the row's id.
+fn csv_id(field: &str, strict: bool) -> Option<Uuid> {
     let field = field.trim();
-    (field.len() == 36).then(|| Uuid::parse_str(field).ok()).flatten()
+    (!strict || field.len() == 36).then(|| Uuid::parse_str(field).ok()).flatten()
 }
 
 /// ll_sd_from_csv + the "UUID" column of each row. In a row whose name has
@@ -626,7 +627,7 @@ pub(crate) fn import_csv(text: &str) -> Vec<Uuid> {
         .filter_map(|l| {
             let fields = csv_line(l);
             let extra = fields.len().saturating_sub(header.len());
-            let mut ids = fields.iter().skip(at).take(extra + 1).filter_map(|f| csv_id(f));
+            let mut ids = fields.iter().skip(at).take(extra + 1).filter_map(|f| csv_id(f, extra > 0));
             ids.next().filter(|_| ids.next().is_none())
         })
         .filter(|id| !id.is_nil())
@@ -722,6 +723,8 @@ mod tests {
         assert!(import_csv(&format!("Name,UUID\na,{other},{id}\n")).is_empty());
         // the bare digits, which fit in a group's name, are never one
         assert_eq!(import_csv(&format!("Name,UUID\na,{},{id}\n", other.simple())), vec![id]);
+        // (they are, in a row that says which field it is)
+        assert_eq!(import_csv(&format!("Name,UUID\nJane Doe,{}\n", id.simple())), vec![id]);
         // quotes in a name of a file that quotes nothing
         for name in ["\"Best\" of all", "\"Never closed", "\"Never, closed", "6\" heels"] {
             assert_eq!(import_csv(&format!("Name,UUID\n{name},{id}\n")), vec![id], "{name}");

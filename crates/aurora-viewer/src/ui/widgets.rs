@@ -5097,23 +5097,33 @@ pub fn height_slider(
 /// is not dirty does not commit). `before` is the value the field was given.
 pub fn keep_edit_in<T: PartialOrd + Copy>(r: &mut egui::Response, value: &mut T, before: T, range: std::ops::RangeInclusive<T>) {
     if r.changed() {
+        let within = |v: T| {
+            if v < *range.start() {
+                *range.start()
+            } else if v > *range.end() {
+                *range.end()
+            } else {
+                v
+            }
+        };
         // what is typed is applied as it is typed: a change that only comes
         // as the focus leaves is the text the field was opened with
-        let typed = |i: &egui::InputState| {
+        let (typed, removed) = r.ctx.input(|i| {
             use egui::{Event, Key};
-            i.key_pressed(Key::Backspace)
-                || i.key_pressed(Key::Delete)
-                || i.events
+            (
+                i.events
                     .iter()
-                    .any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_)))
-        };
-        if r.lost_focus() && !r.ctx.input(typed) {
+                    .any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Ime(_))),
+                i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete) || i.events.contains(&Event::Cut),
+            )
+        });
+        // (Backspace at the start of the text removes nothing)
+        let edited = typed || (removed && *value != within(before));
+        if r.lost_focus() && !edited {
             *value = before;
             r.flags.remove(egui::response::Flags::CHANGED);
-        } else if *value < *range.start() {
-            *value = *range.start();
-        } else if *value > *range.end() {
-            *value = *range.end();
+        } else {
+            *value = within(*value);
         }
     }
 }
@@ -6847,7 +6857,10 @@ mod keep_edit_tests {
         let mut cut = vec![key(egui::Key::End, none)];
         cut.extend([(); 3].map(|()| key(egui::Key::ArrowLeft, shift)));
         cut.push(egui::Event::Cut);
-        for (mut events, after) in [(typed, 7.0), (cut, 25.0)] {
+        // these remove nothing: the field is as it was found
+        let start = vec![key(egui::Key::Home, none), key(egui::Key::Backspace, none)];
+        let end = vec![key(egui::Key::End, none), key(egui::Key::Delete, none)];
+        for (mut events, after) in [(typed, 7.0), (cut, 25.0), (start, 250.0), (end, 250.0)] {
             events.push(key(egui::Key::Enter, none));
             let mut frames = Frames::new();
             let mut value = 250.0;
@@ -6871,7 +6884,7 @@ mod keep_edit_tests {
             };
             draw(&mut frames, Vec::new(), true);
             assert_eq!(draw(&mut frames, Vec::new(), false), (250.0, false));
-            assert_eq!(draw(&mut frames, events, false), (after, true));
+            assert_eq!(draw(&mut frames, events, false), (after, after != 250.0));
             assert_eq!(draw(&mut frames, Vec::new(), false), (after, false));
         }
     }
