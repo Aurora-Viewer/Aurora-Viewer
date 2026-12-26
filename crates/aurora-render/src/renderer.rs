@@ -3869,6 +3869,18 @@ pub(crate) struct Backend {
     outside: crate::outside::Surfaces,
 }
 
+/// Drops `held` once the GPU is through everything submitted to `queue` so
+/// far, where the device is next polled or submitted to (at the latest as
+/// the queue goes).
+///
+/// For the ray tracer. A frame in flight keeps alive the top level it traces
+/// and the bottom levels that top level names *now*, not those a later build
+/// of it dropped (wgpu-core: `Tlas::dependencies`): only the tracer holds
+/// them, and wgpu destroys an acceleration structure as its last handle goes.
+fn drop_after_submitted<T: Send + 'static>(queue: &wgpu::Queue, held: T) {
+    queue.on_submitted_work_done(move || drop(held));
+}
+
 impl Drop for Backend {
     /// After a device loss the swapchain image of the last frame never comes
     /// back: the work that holds it never finishes, and destroying the
@@ -3920,6 +3932,12 @@ impl Drop for Backend {
             self.present_gate.leak();
             return;
         }
+        // (a renderer made again leaves its device, and often its surface,
+        // to the new one: nothing below then waits for the frames that still
+        // trace this one's ray tracer)
+        if let Some(rt) = self.rt.take() {
+            drop_after_submitted(&self.queue, rt);
+        }
         // (the image the present gate kept, before the surface)
         self.present_gate.release();
         self.pipeline_build = None;
@@ -3953,6 +3971,10 @@ impl Drop for Backend {
             // still pass through its interposer on Windows
             drop(std::mem::take(&mut self.outside));
         }
+        // the ray tracer now, where the surface's drop has waited for the
+        // device: a callback left unrun would hold its queue (Metal's ray
+        // tracer keeps a clone of it) past the renderer
+        self.lost.poll(&self.device);
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
@@ -13020,7 +13042,8 @@ impl Backend {
             // (one still being made is dropped as its worker ends)
             self.rt_build = None;
             self.rt_failed = false;
-            if self.rt.take().is_some() {
+            if let Some(rt) = self.rt.take() {
+                drop_after_submitted(&self.queue, rt);
                 log::info!("ray tracing off");
             }
             return;
@@ -27004,5 +27027,28 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
         assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
         assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
+    }
+
+    /// The ray tracer switched off is held for the frames still on the GPU
+    /// ([`drop_after_submitted`]): nothing drops it at the call.
+    #[test]
+    fn what_the_frames_in_flight_use_is_dropped_only_once_the_gpu_is_through() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Held(Arc<AtomicBool>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let dropped = Arc::new(AtomicBool::new(false));
+        queue.submit([device.create_command_encoder(&Default::default()).finish()]);
+        drop_after_submitted(&queue, Held(dropped.clone()));
+        assert!(!dropped.load(Ordering::Acquire), "dropped under the submitted work");
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        assert!(dropped.load(Ordering::Acquire), "still held once the GPU is through");
     }
 }
