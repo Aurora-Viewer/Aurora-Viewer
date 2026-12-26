@@ -3372,7 +3372,6 @@ ui-contacts-create = Criar
 build-ui-tools-create-ctrl-4 = Criar (Ctrl+4)
 ui-places-create-folder = Criar pasta
 ui-inventory-context-create-folder-from-selection = Criar pasta a partir da seleção
-common-create-favorite = Criar favorito
 ui-profile-create-place = Criar lugar
 ui-contacts-create-a-new-contact-set-named = Criar um novo conjunto de contactos com o nome:
 ui-places-create-landmark = Criar landmark

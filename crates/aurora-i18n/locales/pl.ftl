@@ -3419,7 +3419,6 @@ ui-contacts-create = Utwórz
 build-ui-tools-create-ctrl-4 = Utwórz (Ctrl+4)
 ui-places-create-folder = Utwórz folder
 ui-inventory-context-create-folder-from-selection = Utwórz folder z zaznaczenia
-common-create-favorite = Utwórz ulubione
 ui-profile-create-place = Utwórz miejsce
 ui-contacts-create-a-new-contact-set-named = Utwórz nowy zestaw kontaktów o nazwie:
 ui-places-create-landmark = Utwórz landmark

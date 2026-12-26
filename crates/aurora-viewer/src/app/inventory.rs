@@ -526,6 +526,25 @@ impl App {
         self.edit_inventory_with_places_selection(change, drag, editor, None);
     }
 
+    /// A command of the Legacy Places tabs, or of a landmark's profile.
+    pub(super) fn run_places_inventory(&mut self, ctx: &egui::Context, request: ui::places::legacy_inventory::Request) {
+        let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+        let favorite = request.adds_favorite();
+        for action in ui::places::legacy_inventory::execute(
+            ctx,
+            &self.world.inventory,
+            &mut self.inventory_ui,
+            &self.settings.inventory,
+            &facts,
+            request,
+        ) {
+            if favorite && matches!(action, ui::inventory::InvAction::Edit(_)) {
+                self.world.favorites.expect_added();
+            }
+            self.apply_inventory_action(action);
+        }
+    }
+
     pub(super) fn edit_places_folder(&mut self, change: aurora_net::inventory::operations::Mutation) {
         use aurora_net::inventory::operations::Operation;
 

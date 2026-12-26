@@ -1434,6 +1434,12 @@ impl Rlva {
         !self.enabled || !self.has(behaviour) || self.is_exception(behaviour, target)
     }
 
+    /// RlvActions::canGiveInventory (rlvactions.cpp): @share leaves at least
+    /// one resident to give to, an exception naming them.
+    pub fn can_give_inventory(&self) -> bool {
+        !self.has("share") || self.rules_for("share", Uuid::nil()).any(|(_, option)| !option.is_empty())
+    }
+
     fn is_exception(&self, behaviour: &str, target: &str) -> bool {
         if !self.enabled {
             return false;

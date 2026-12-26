@@ -3346,7 +3346,6 @@ ui-contacts-create = 创建
 build-ui-tools-create-ctrl-4 = 创建（Ctrl+4）
 ui-places-create-folder = 创建文件夹
 ui-inventory-context-create-folder-from-selection = 从所选内容创建文件夹
-common-create-favorite = 创建收藏
 ui-profile-create-place = 创建地点
 ui-contacts-create-a-new-contact-set-named = 创建新的联系人分组，名称：
 ui-places-create-landmark = 创建地标
