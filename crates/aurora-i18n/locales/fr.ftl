@@ -4047,6 +4047,7 @@ uninstall-kind-menu-entry = Entrée du menu du bureau
 uninstall-kind-viewer = Le viewer
 uninstall-kept = Vos propres dossiers
 uninstall-kept-text = Ces dossiers sont à vous et peuvent contenir d’autres fichiers : ne les supprimez pas sans regarder ce qu’ils contiennent. Aurora y enregistre l’historique de vos conversations, vos photos ou vos films.
+uninstall-kept-cache = Aurora y gardait son cache, souvent plusieurs gigaoctets. Regardez dans ce dossier : si rien n’y est à vous, vous pouvez le supprimer.
 uninstall-kept-shared = Un autre viewer utilise aussi ce dossier et y garde ses propres fichiers.
 uninstall-kept-own = Dossier propre à Aurora, à l’intérieur : { $path }
 uninstall-kept-inside = Il se trouve dans un dossier de la liste ci-dessus : déplacez ce que vous voulez garder avant de supprimer ce dernier.

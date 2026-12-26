@@ -754,6 +754,86 @@ fn a_chosen_folder_is_told_once_whatever_it_is() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The marker of the last run's cache says where it was, not whose the folder
+/// is now: it is named, with what to do of it, and never offered whole.
+#[test]
+fn the_last_runs_cache_is_named_but_never_offered_for_deletion() {
+    let root = scratch("old-cache");
+    let name = crate::cache_location::ROOT_NAME;
+    let (current, old) = (root.join("new disk").join(name), root.join("old disk").join(name));
+    for dir in [&current, &old] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(old.join("thesis.odt"), b"the user's by now").unwrap();
+    let settings = Settings::default();
+    let (remaining, kept) = left_with(&settings, &[], (vec![current.clone()], Some(old.clone())));
+    assert!(remaining.iter().any(|place| place.path == current), "the cache in use is Aurora's");
+    assert!(remaining.iter().all(|place| !old.starts_with(&place.path)), "{remaining:?}");
+    let row = kept.iter().find(|kept| kept.path == old).expect("the old cache has its row");
+    assert_eq!(row.kinds, [Kind::ChosenCache]);
+    assert_eq!(
+        kept_notes(row, |path| path.display().to_string()),
+        [aurora_i18n::tr!("uninstall-kept-cache")]
+    );
+    // the cache in use, spelled another way: still that one place to delete
+    let around = root.join("new disk/../new disk").join(name);
+    let (remaining, kept) = left_with(&settings, &[], (vec![current.clone()], Some(around)));
+    assert!(remaining.iter().any(|place| place.path == current));
+    assert!(kept.iter().all(|kept| !kept.kinds.contains(&Kind::ChosenCache)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One of Aurora's places chosen by the user is not to be deleted: what
+/// Aurora keeps apart inside it is, and keeps its own row.
+#[test]
+fn auroras_places_in_a_chosen_one_keep_their_rows() {
+    let root = scratch("nested");
+    let (settings, elsewhere) = (root.join("settings"), root.join("elsewhere"));
+    let (cache, logs) = (settings.join(crate::cache_location::ROOT_NAME), settings.join("logs"));
+    let deep = logs.join("instances");
+    for dir in [&cache, &deep, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let candidates = vec![
+        (Kind::Settings, settings.clone()),
+        (Kind::ChosenCache, cache.clone()),
+        (Kind::Logs, logs.clone()),
+        (Kind::Instances, deep),
+        (Kind::MediaPlugins, elsewhere.clone()),
+    ];
+    let row = |kinds: &[Kind], path: &Path| Remaining {
+        kinds: kinds.to_vec(),
+        path: path.to_path_buf(),
+    };
+    // nothing chosen: the settings folder stands for all it holds
+    let (remaining, kept) = places(candidates.clone(), Vec::new());
+    assert_eq!(
+        remaining,
+        [
+            row(&[Kind::Settings, Kind::ChosenCache, Kind::Logs, Kind::Instances], &settings),
+            row(&[Kind::MediaPlugins], &elsewhere),
+        ]
+    );
+    assert!(kept.is_empty());
+    // chosen for the chat history, it is kept: the places in it have rows
+    let (remaining, kept) = places(candidates, vec![(Kind::Transcripts, settings.clone(), false)]);
+    assert_eq!(
+        remaining,
+        [
+            row(&[Kind::ChosenCache], &cache),
+            row(&[Kind::Logs, Kind::Instances], &logs),
+            row(&[Kind::MediaPlugins], &elsewhere),
+        ]
+    );
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].kinds.as_slice(), &kept[0].path),
+        ([Kind::Transcripts, Kind::Settings].as_slice(), &settings)
+    );
+    assert!(!kept[0].inside);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_dlss_folder_other_than_the_default_is_never_listed() {
     let root = std::env::temp_dir().join(format!("aurora-uninstall-dlss-{}", std::process::id()));

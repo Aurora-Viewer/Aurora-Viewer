@@ -401,8 +401,18 @@ fn transcript_folders(settings: &Settings) -> Vec<(PathBuf, bool)> {
 /// user's own folders it saves files in. It reads folders, some of them
 /// perhaps on a network share: never on the frame.
 pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, Vec<Kept>) {
-    let chosen_cache = crate::cache_location::own_roots(&settings.cache_location);
-    let mut remaining = remaining(folder_candidates(&chosen_cache, blender), Path::exists);
+    left_with(settings, blender, crate::cache_location::own_roots(&settings.cache_location))
+}
+
+/// `left`, with the cache's folders of `cache_location::own_roots`. The last
+/// run's is named with the user's folders, never offered for deletion: they
+/// may have put it to another use since.
+fn left_with(
+    settings: &Settings,
+    blender: &[AddonRemoval],
+    (chosen_cache, previous_cache): (Vec<PathBuf>, Option<PathBuf>),
+) -> (Vec<Remaining>, Vec<Kept>) {
+    let candidates = folder_candidates(&chosen_cache, blender);
     let mut users: Vec<(Kind, PathBuf, bool)> = transcript_folders(settings)
         .into_iter()
         .map(|(dir, shared)| (Kind::Transcripts, dir, shared))
@@ -410,8 +420,40 @@ pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, V
     users.push((Kind::Photos, settings.snapshot.folder(), false));
     users.push((Kind::Photos, crate::snapshot::default_folder(), false));
     users.push((Kind::Films, crate::recorder::default_folder(), false));
+    // (another spelling of a place already listed is that place)
+    let known = |dir: &PathBuf| candidates.iter().any(|(_, place)| resolved(place) == resolved(dir));
+    users.extend(
+        previous_cache
+            .filter(|dir| dir.is_dir() && !known(dir))
+            .map(|dir| (Kind::ChosenCache, dir, false)),
+    );
+    places(candidates, users)
+}
+
+/// The two lists of these places. One of Aurora's that the user chose as a
+/// folder of theirs takes no other into its row, since it is not to be
+/// deleted: what Aurora keeps apart inside it stays a place to delete.
+fn places(candidates: Vec<(Kind, PathBuf)>, users: Vec<(Kind, PathBuf, bool)>) -> (Vec<Remaining>, Vec<Kept>) {
+    let folders: Vec<PathBuf> = users
+        .iter()
+        .filter_map(|(_, dir, _)| resolved(dir))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    let (chosen, own): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|(_, path)| resolved(path).is_some_and(|path| folders.contains(&path)));
+    let mut remaining = remaining(own, Path::exists);
+    remaining.extend(chosen.into_iter().map(|(kind, path)| Remaining { kinds: vec![kind], path }));
     let kept = kept(users, &mut remaining);
     (remaining, kept)
+}
+
+/// A place that exists, its links followed (a drive that cannot resolve a
+/// path still says that it exists).
+fn resolved(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| path.exists().then(|| path.to_path_buf()))
 }
 
 /// The user's own folders that exist, each once, in the order given: what
@@ -421,12 +463,6 @@ pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, V
 /// A place of `remaining` the user chose as such a folder leaves that list:
 /// it is named here, with what Aurora keeps in it.
 pub fn kept(folders: Vec<(Kind, PathBuf, bool)>, remaining: &mut Vec<Remaining>) -> Vec<Kept> {
-    // (a drive that cannot resolve a path still says that it exists)
-    let resolved = |path: &Path| {
-        std::fs::canonicalize(path)
-            .ok()
-            .or_else(|| path.exists().then(|| path.to_path_buf()))
-    };
     let mut out: Vec<(PathBuf, Kept)> = Vec::new();
     for (kind, path, shared) in folders {
         let Some(resolved) = resolved(&path).filter(|dir| dir.is_dir()) else {
@@ -498,6 +534,9 @@ fn own_chat_folders(root: &Path) -> Vec<PathBuf> {
 pub fn kept_notes(kept: &Kept, show: impl Fn(&Path) -> String) -> Vec<String> {
     use aurora_i18n::tr;
     let mut notes = Vec::new();
+    if kept.kinds.contains(&Kind::ChosenCache) {
+        notes.push(tr!("uninstall-kept-cache").to_owned());
+    }
     if kept.shared {
         notes.push(tr!("uninstall-kept-shared").to_owned());
     }

@@ -4041,6 +4041,7 @@ uninstall-kind-menu-entry = Desktop menu entry
 uninstall-kind-viewer = The viewer
 uninstall-kept = Your own folders
 uninstall-kept-text = These folders are yours and may hold other files: do not delete them without looking inside. Aurora saves your chat history, photos or films in them.
+uninstall-kept-cache = Aurora kept its cache here, often many gigabytes. Look inside: if nothing in it is yours, you can delete it.
 uninstall-kept-shared = Another viewer uses this folder too, and keeps its own files in it.
 uninstall-kept-own = Aurora’s own folder in it: { $path }
 uninstall-kept-inside = It is inside a folder listed above: move what you want to keep before you delete that one.

@@ -124,13 +124,20 @@ pub fn chosen() -> Option<&'static Path> {
     CHOSEN.get().and_then(|c| c.as_deref())
 }
 
-/// The viewer's own folder in each folder chosen for the cache: this run's,
-/// the one `next` (the settings) names, and the last run's (the marker),
-/// which a change of folder leaves until the next start. Never a chosen
-/// folder itself, which is the user's.
-pub fn own_roots(next: &str) -> Vec<PathBuf> {
+/// The viewer's own folder in each folder chosen for the cache: this run's
+/// and the one `next` (the settings) names. Never a chosen folder itself,
+/// which is the user's. Then, apart, the last run's when it is another one
+/// (the marker), which a change of folder leaves until the next start: the
+/// marker says where a cache was, not whose that folder is by now.
+pub fn own_roots(next: &str) -> (Vec<PathBuf>, Option<PathBuf>) {
     let last = std::fs::read_to_string(crate::settings::config_dir().join(MARKER)).ok();
-    own_roots_from(chosen(), next, last.as_deref())
+    told_apart(chosen(), next, last.as_deref())
+}
+
+fn told_apart(in_use: Option<&Path>, next: &str, last: Option<&str>) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let known = own_roots_from(in_use, next, None);
+    let previous = own_roots_from(in_use, next, last).into_iter().find(|root| !known.contains(root));
+    (known, previous)
 }
 
 fn own_roots_from(in_use: Option<&Path>, next: &str, last: Option<&str>) -> Vec<PathBuf> {
@@ -261,6 +268,19 @@ mod tests {
         // the default folder has its own row, and no other folder is ours
         assert!(own_roots_from(None, " ", Some("some/default/cache")).is_empty());
         assert!(own_roots_from(None, "", Some("")).is_empty());
+    }
+
+    #[test]
+    fn the_last_runs_folder_is_told_apart_from_the_ones_in_use() {
+        let (used, last) = (Path::new("used").join(ROOT_NAME), Path::new("last").join(ROOT_NAME));
+        assert_eq!(
+            told_apart(None, "used", last.join("demo").to_str()),
+            (vec![used.clone()], Some(last.clone()))
+        );
+        assert_eq!(told_apart(Some(&used), "", last.to_str()), (vec![used.clone()], Some(last)));
+        // the usual case: the last run used the same folder, or the default
+        assert_eq!(told_apart(None, "used", used.to_str()), (vec![used.clone()], None));
+        assert_eq!(told_apart(Some(&used), "used", Some("some/default/cache")), (vec![used], None));
     }
 
     #[test]
