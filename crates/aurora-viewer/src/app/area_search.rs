@@ -521,9 +521,7 @@ impl App {
             Action::Return(ids) => self.ask_return_objects(&ids),
             Action::Delete(ids) => {
                 // (checked again once confirmed)
-                if self.replace_holds() {
-                    return;
-                }
+                let Some(ids) = self.selectable(&ids) else { return };
                 // LLSelectMgr::selectDelete's question, on all their linksets
                 let flags: Vec<u32> = ids
                     .iter()
@@ -571,18 +569,46 @@ impl App {
     }
 
     /// Selects these objects for an action on them; false, with a notice,
-    /// while the build tools' Replace holds the selection: the action would
-    /// go to the object being replaced instead.
+    /// when none can be (`selectable`).
     pub(super) fn select_objects(&mut self, ids: &[Uuid]) -> bool {
+        let Some(ids) = self.selectable(ids) else { return false };
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
         let selected = self.build.select_many(&mut self.world, &self.settings.build, &idxs);
         if selected {
             // (none left of them: the tools stay as they were)
             self.settings.build.edit_linked &= self.build.selection.is_empty();
-        } else {
-            self.replace_holds();
         }
         selected
+    }
+
+    /// Those of these objects the build tools take now; None, with a notice,
+    /// while their Replace holds the selection (the action would go to the
+    /// object being replaced instead), or when "Select only my objects" and
+    /// the options beside it leave every one out (LLSelectMgr::
+    /// canSelectObject, where the action then does nothing without a word).
+    fn selectable(&mut self, ids: &[Uuid]) -> Option<Vec<Uuid>> {
+        if self.replace_holds() {
+            return None;
+        }
+        let present: Vec<(Uuid, usize)> = ids
+            .iter()
+            .filter_map(|id| Some((*id, self.world.objects.index_of_uuid(id)?)))
+            .collect();
+        let taken: Vec<Uuid> = present
+            .iter()
+            .filter(|(_, idx)| crate::build::passes_select_filters(&self.world, &self.settings.build, *idx))
+            .map(|(id, _)| *id)
+            .collect();
+        if taken.is_empty() && !present.is_empty() {
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("toolbar-command-area-search"),
+                aurora_i18n::tr!("area-search-select-only-left-out"),
+                crate::world::notifications::Data::None,
+            );
+            return None;
+        }
+        Some(taken)
     }
 
     /// Whether the build tools' Replace holds the selection, with a notice

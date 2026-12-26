@@ -3456,7 +3456,7 @@ fn select_many_forgets_the_faces_picked_before() {
     let key = world.objects.get(idx).unwrap().key;
     let other = ObjKey { region: 1, local_id: 1 };
     tool.faces = HashMap::from([(key, vec![2]), (other, vec![3])]);
-    tool.select_many(&mut world, &settings, &[idx]);
+    assert!(tool.select_many(&mut world, &settings, &[idx]));
     assert_eq!(tool.selection, [key]);
     assert_eq!(tool.faces, HashMap::from([(other, vec![3])]));
 }
