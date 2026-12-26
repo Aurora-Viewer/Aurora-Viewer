@@ -331,6 +331,9 @@ pub struct RenderJob {
     shutter: Option<(f32, u32)>,
     /// Frames asked and not back, in order.
     asked: VecDeque<u64>,
+    /// No other frame is begun: the video memory is short
+    /// (`film_memory.rs`).
+    pub waits: bool,
     /// Frames back and not taken by the writer yet, in order.
     backlog: VecDeque<Png>,
     /// Frames handed to the writer.
@@ -345,6 +348,9 @@ pub struct RenderJob {
     pub step: Option<Step>,
     /// The track time of the last film frame asked.
     shown: f32,
+    /// The latest of them: what moves by steps has come this far, also while
+    /// a frame is drawn again (`draw_again`).
+    stepped: f32,
     pub out: PathBuf,
     /// The HUD attachments are drawn in it.
     pub huds: bool,
@@ -370,6 +376,7 @@ impl RenderJob {
             sub: 0,
             shutter: None,
             asked: VecDeque::new(),
+            waits: false,
             backlog: VecDeque::new(),
             written: 0,
             writer,
@@ -378,6 +385,7 @@ impl RenderJob {
             titles_until: None,
             step: None,
             shown: 0.0,
+            stepped: 0.0,
             out,
             huds,
         }
@@ -434,6 +442,9 @@ impl RenderJob {
         let at = self.base.0 + Duration::from_secs_f32(time);
         let film = self.titles_until.is_none()
             && self.next < self.schedule.count()
+            // (a frame begun is drawn whole: the renderer lets go of the sum
+            // of its sub-frames when none comes for a while)
+            && (!self.waits || self.sub > 0)
             && self.asked.len() < IN_FLIGHT
             && self.backlog.is_empty()
             && now.saturating_duration_since(self.last_window) < WINDOW_EVERY
@@ -453,11 +464,15 @@ impl RenderJob {
     }
 
     /// The world's instant and clock, and whether it holds still, for this
-    /// frame (`snapshot::Hold`).
+    /// frame (`snapshot::Hold`). The network's events wait between two film
+    /// frames, but not while the render itself waits (`waits`), which may be
+    /// as long as the window stays behind: chat, messages, a teleport and a
+    /// lost link go on then. They come in the world's past as during a slow
+    /// render (`App::director_render_stamp`), and its instant stays.
     pub fn hold(&self) -> crate::snapshot::Hold {
         let (time, later) = match self.step {
             Some(Step::Film { time, .. }) => (time, false),
-            Some(Step::Window { time }) => (time, true),
+            Some(Step::Window { time }) => (time, !self.waits),
             None => (self.shown, true),
         };
         crate::snapshot::Hold {
@@ -469,10 +484,11 @@ impl RenderJob {
 
     /// The time stepped by this frame: from the last film frame (or
     /// sub-frame) asked to this one, 1 / fps without a shutter (none for
-    /// the first), none for the window's.
+    /// the first), none for the window's, nor again for the sub-frames of a
+    /// frame drawn again.
     pub fn dt(&self) -> f32 {
         match self.step {
-            Some(Step::Film { time, .. }) if self.next > 0 || self.sub > 0 => (time - self.shown).max(0.0),
+            Some(Step::Film { time, .. }) if self.next > 0 || self.sub > 0 => (time - self.stepped).max(0.0),
             _ => 0.0,
         }
     }
@@ -481,6 +497,7 @@ impl RenderJob {
     /// tag. With a shutter, a sub-frame before the last is answered by
     /// nothing: the frame is waited for once its last is asked.
     pub fn asked(&mut self, n: u64) -> u64 {
+        self.stepped = self.stepped.max(self.film_time(n, self.sub));
         self.shown = self.film_time(n, self.sub);
         match self.sub_frame(self.sub) {
             Some(s) if !s.last() => self.sub += 1,
@@ -491,6 +508,13 @@ impl RenderJob {
             }
         }
         n | RENDER_TAG
+    }
+
+    /// The frame begun is drawn again from its first sub-frame, which
+    /// starts its sum anew (aurora-render's shutter.rs): what it holds and
+    /// what comes after a long wait would not make one picture.
+    pub fn draw_again(&mut self) {
+        self.sub = 0;
     }
 
     /// The frame planned could not be asked (a photo went first): the
@@ -793,6 +817,118 @@ mod tests {
         assert!(matches!(job.plan(start + limit), Step::Window { .. } | Step::Film { n: 0, .. }));
         assert_eq!(job.titles_until, None);
         assert!(matches!(job.plan(start + limit), Step::Film { n: 0, .. }));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_told_to_wait_draws_the_frame_it_began_whole() {
+        let root = std::env::temp_dir().join(format!("aurora-render-wait-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 4);
+        let late = job.started;
+        assert!(matches!(job.plan(late), Step::Film { n: 0, .. }));
+        job.asked(0);
+        // short of memory after the first of four sub-frames
+        job.waits = true;
+        for sub in 1..4 {
+            let Step::Film { n: 0, shutter, .. } = job.plan(late) else {
+                panic!("sub-frame {sub} of the frame begun");
+            };
+            assert_eq!(shutter.map(|s| s.index), Some(sub));
+            job.asked(0);
+        }
+        assert!(matches!(job.plan(late), Step::Window { .. }), "no other frame is begun");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_frame_drawn_again_starts_at_its_first_sub_frame() {
+        let root = std::env::temp_dir().join(format!("aurora-render-again-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 4);
+        let late = job.started;
+        let index = |step| match step {
+            Step::Film { n, shutter: Some(s), .. } => (n, s.index),
+            other => panic!("{other:?}"),
+        };
+        for sub in 0..2 {
+            assert_eq!(index(job.plan(late)), (0, sub));
+            job.asked(0);
+        }
+        // behind, its textures gone: nothing more of it is drawn meanwhile
+        job.draw_again();
+        job.waits = true;
+        assert!(matches!(job.plan(late), Step::Window { .. }));
+        job.waits = false;
+        for sub in 0..4 {
+            assert_eq!(index(job.plan(late)), (0, sub));
+            assert!(job.dt() >= 0.0, "the world never steps back");
+            job.asked(0);
+        }
+        assert_eq!(index(job.plan(late)), (1, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_frame_drawn_again_does_not_step_the_world_twice() {
+        let root = std::env::temp_dir().join(format!("aurora-render-again-dt-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        // the time stepped by two frames, the first begun again after `begun`
+        // of its four sub-frames
+        let stepped = |begun: u32| {
+            let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 4);
+            let late = job.started;
+            let mut sum = 0.0;
+            let mut film = |job: &mut RenderJob, n: u64, count: u32| {
+                for _ in 0..count {
+                    assert!(matches!(job.plan(late), Step::Film { n: planned, .. } if planned == n));
+                    sum += job.dt();
+                    job.asked(n);
+                }
+            };
+            film(&mut job, 0, begun);
+            job.draw_again();
+            film(&mut job, 0, 4);
+            film(&mut job, 1, 4);
+            sum
+        };
+        let whole = stepped(0);
+        for begun in 1..4 {
+            assert!(
+                (stepped(begun) - whole).abs() < 1e-6,
+                "{begun} sub-frames: {} for {whole}",
+                stepped(begun)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_networks_events_come_in_while_a_render_waits() {
+        let root = std::env::temp_dir().join(format!("aurora-render-events-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        let start = job.started;
+        assert!(matches!(job.plan(start), Step::Film { n: 0, .. }));
+        job.asked(0);
+        assert!(matches!(job.plan(start), Step::Film { n: 1, .. }));
+        job.asked(1);
+        // two on their way: the window's frame between them holds the events
+        assert!(matches!(job.plan(start), Step::Window { .. }));
+        let between = job.hold();
+        assert!(between.later);
+        // behind with its textures gone, for an hour: they come in at every
+        // frame, and the world shows the instant it had
+        job.waits = true;
+        for s in [1, 60, 3600] {
+            assert!(matches!(job.plan(start + Duration::from_secs(s)), Step::Window { .. }));
+            let hold = job.hold();
+            assert!(!hold.later, "after {s} s");
+            assert_eq!((hold.at, hold.clock, job.dt()), (between.at, between.clock, 0.0));
+        }
+        job.waits = false;
+        assert!(matches!(job.plan(start), Step::Window { .. }));
+        assert!(job.hold().later);
         let _ = std::fs::remove_dir_all(&root);
     }
 

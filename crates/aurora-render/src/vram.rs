@@ -397,6 +397,14 @@ struct Sample {
     passing: u64,
 }
 
+impl Sample {
+    /// Bytes free of this `budget`, for who needs them for long: what goes
+    /// back in a moment ([`VideoMemory::passing`]) counts as free.
+    fn lasting(&self, budget: u64) -> i64 {
+        budget as i64 - self.usage.saturating_sub(self.passing) as i64
+    }
+}
+
 /// wgpu's bytes allocated as a driver query ran, from those read just
 /// before it (`before`) and just after (`after`): the lesser, so what was
 /// freed while it ran lowers the baseline, and what was made counts in
@@ -779,6 +787,22 @@ impl VideoMemoryProbe {
         Some((budget as i64 - sample.usage as i64, sample.began))
     }
 
+    /// As [`free`](Self::free), for who needs the memory for long: what goes
+    /// back in a moment counts as free. No driver call.
+    pub fn free_lasting(&self) -> Option<i64> {
+        let sample = self.sampler.sample()?;
+        Some(sample.lasting(gate_budget(forced_budget(), sample.budget)))
+    }
+
+    /// As [`free_lasting`](Self::free_lasting), of the budget the driver
+    /// reports now, not the lowest of the last [`BUDGET_WINDOW`]: for who
+    /// waits for memory that comes back. No driver call.
+    pub fn free_now(&self) -> Option<i64> {
+        let sample = self.sampler.sample()?;
+        let (budget, _, shared_budget, _) = sample.reading.heaps;
+        Some(sample.lasting(gate_budget(forced_budget(), budget.saturating_add(shared_budget))))
+    }
+
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
     /// began and wgpu's bytes allocated as it ran (None without them: a
@@ -944,6 +968,25 @@ mod tests {
         assert_eq!(largest_of(held.into_iter(), 2), "shadow=7.0 (2), arena=5.0 (1), others=1.5");
         assert_eq!(largest_of(held.into_iter().take(1), 2), "shadow=3.0 (1), others=0.0");
         assert_eq!(largest_of([].into_iter(), 2), "others=0.0");
+    }
+
+    #[test]
+    fn what_goes_back_in_a_moment_is_free_for_who_stays() {
+        let sample = |usage: u64, passing: u64| Sample {
+            budget: 8_000 * MB,
+            usage: usage * MB,
+            shared_budget: 0,
+            headroom: 0,
+            reading: (8_000 * MB, usage * MB, 0, 0).into(),
+            began: Instant::now(),
+            allocated: None,
+            passing: passing * MB,
+        };
+        let free = |usage, passing, budget: u64| sample(usage, passing).lasting(budget * MB) / MB as i64;
+        assert_eq!(free(5_000, 0, 8_000), 3_000);
+        assert_eq!(free(5_200, 200, 8_000), 3_000, "200 MB of meshes there twice");
+        assert_eq!(free(5_200, 200, 4_000), -1_000, "past the budget");
+        assert_eq!(free(100, 200, 8_000), 8_000, "never more than the budget");
     }
 
     #[test]

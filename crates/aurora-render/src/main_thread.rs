@@ -1524,6 +1524,12 @@ impl Renderer {
         self.device.limits().max_texture_dimension_2d
     }
 
+    /// Whether a view of `pixels` can have the lists of the exact blend order
+    /// (blend_exact.rs): a binding of the device holds them.
+    pub fn blend_lists_fit(&self, pixels: u64) -> bool {
+        crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
+    }
+
     /// The window was resized: the swapchain and the render targets follow
     /// with the next frame. Minimised (0 x 0), the last real size stays and
     /// the frames stop asking the swapchain for an image until it is back.
