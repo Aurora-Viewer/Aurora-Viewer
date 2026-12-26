@@ -323,10 +323,11 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
     });
 }
 
+/// What it is, and under the types, over the whole row, that it casts no
+/// shadow now: in the label's column, the three types would cover the hint
+/// where their names are long (Japanese).
 fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
-    let unshadowed = light.kind.beams() && !view.shadows;
-    let hint = unshadowed.then(|| tr!("photo-placed-no-shadows"));
-    level_row(ui, p, tr!("photo-placed-type"), hint, |ui| {
+    level_row(ui, p, tr!("photo-placed-type"), None, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // (right to left: the bulb first, the softbox last)
         for (kind, label, tip) in [
@@ -339,6 +340,10 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
             }
         }
     });
+    if light.kind.beams() && !view.shadows {
+        let hint = RichText::new(tr!("photo-placed-no-shadows")).size(11.0).color(p.muted);
+        ui.add(egui::Label::new(hint).wrap());
+    }
 }
 
 /// What the light is like.
@@ -982,8 +987,9 @@ mod tests {
 
     /// The three types stay beside their label: they are laid out from the
     /// right, so that too wide a row would run over it, not out of the panel.
-    /// What casts no shadow while the photo's are off says so under it: a spot
-    /// and a softbox, never a bulb, which casts none.
+    /// What casts no shadow while the photo's are off says so under them, a
+    /// spot and a softbox, never a bulb, which casts none: on a line of its
+    /// own, as the types in Japanese leave no room beside them.
     #[test]
     fn the_types_stay_off_their_label_and_say_when_they_cast_no_shadow() {
         let mut lights = PlacedLights::default();
@@ -1010,8 +1016,10 @@ mod tests {
                 let said = page.has(tr!("photo-placed-no-shadows"));
                 assert_eq!(said, kind.beams() && !shadows, "{kind:?}, shadows {shadows}: the hint");
                 if said {
-                    let hint = page.type_at(tr!("photo-placed-no-shadows")).right();
-                    assert!(first > hint, "{kind:?}: the types from {first}, the hint up to {hint}");
+                    // (a chip is 24 points high, its text in the middle)
+                    let bottom = page.type_at(types[0]).center().y + 12.0;
+                    let hint = page.type_at(tr!("photo-placed-no-shadows")).top();
+                    assert!(hint >= bottom, "{kind:?}: the hint from {hint}, the types down to {bottom}");
                 }
             }
         }
