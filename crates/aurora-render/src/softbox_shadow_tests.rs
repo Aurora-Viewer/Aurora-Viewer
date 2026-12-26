@@ -30,6 +30,51 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
+/// The same for points that each lie on a triangle of a mesh: `faces` holds, for
+/// each, the triangle's normal and the mesh's smooth one. PLANE is the plane
+/// that the viewer gives the filter there (`viewer_plane`), whose names this
+/// declares as `projector_shadow` has them.
+const MESH_HARNESS: &str = "
+struct Lamp { m: mat4x4<f32>, n: vec4<f32>, map: vec4<f32> }
+struct Apex { origin: vec4<f32> }
+struct Frame { projectors: array<Apex, 1> }
+@group(0) @binding(0) var<uniform> lamp: Lamp;
+@group(0) @binding(1) var map: texture_depth_2d;
+@group(0) @binding(2) var compare: sampler_comparison;
+@group(0) @binding(3) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> light: array<f32>;
+@group(0) @binding(5) var<storage, read> faces: array<vec4<f32>>;
+var<private> shadow_face: vec3<f32>;
+var<private> shadow_smooth: vec3<f32>;
+var<private> frame: Frame;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&points)) { return; }
+    let i = 0;
+    let world_pos = points[id.x].xyz;
+    shadow_face = faces[2u * id.x].xyz;
+    shadow_smooth = faces[2u * id.x + 1u].xyz;
+    let n = shadow_smooth;
+    frame.projectors[0].origin = vec4<f32>(lamp.n.xyz, 0.0);
+    light[id.x] = softbox_light(map, compare, lamp.m, world_pos, PLANE, lamp.map.xy, lamp.map.z, lamp.map.w, points[id.x].w);
+}
+";
+
+/// The plane that `projector_shadow` (common.wgsl) gives the softbox's filter,
+/// word for word, and the functions that it calls.
+fn viewer_plane() -> (String, String) {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let call = "softbox_light(shadow_map, shadow_sampler, frame.spot_vp[k], world_pos,";
+    let plane = common
+        .split(call)
+        .nth(1)
+        .and_then(|rest| rest.split(", origin, half, light").next());
+    let plane = plane.expect("the call of the filter").trim().to_owned();
+    let functions = ["softbox_face", "softbox_plane"].map(|name| crate::blend_tests::shader_function(&common, name, &[]));
+    (plane, functions.concat())
+}
+
 const CASTERS: &str = "
 @group(0) @binding(0) var<storage, read> corners: array<vec4<f32>>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return corners[i]; }
@@ -39,6 +84,9 @@ const CASTERS: &str = "
 fn quad(corner: Vec3, a: Vec3, b: Vec3) -> [Vec3; 6] {
     [corner, corner + a, corner + a + b, corner, corner + a + b, corner + b]
 }
+
+/// The apex of the beam of [`lamp`], which its map is drawn from.
+const APEX: Vec3 = Vec3::new(0.0, 0.0, 3.0);
 
 /// The matrix of the lamp's map: a softbox 3 m up that shines straight down,
 /// its beam 90 degrees wide, reaching 15 m.
@@ -145,6 +193,19 @@ impl Gpu {
 
     /// [`Self::light_of`] under the lamp whose map has the matrix `m`.
     fn light_from(&self, m: Mat4, radius: f32, casters: &[Vec3], n: Vec3, points: &[(Vec3, f32)]) -> Vec<f32> {
+        self.filtered(m, radius, casters, n, points, None)
+    }
+
+    /// The light at points of a mesh, under the lamp of [`lamp`], as the viewer
+    /// asks the filter for it: `faces` has the normal of each point's triangle
+    /// and the mesh's smooth one there.
+    fn light_on_mesh(&self, radius: f32, casters: &[Vec3], points: &[(Vec3, f32)], faces: &[[Vec3; 2]]) -> Vec<f32> {
+        self.filtered(lamp(), radius, casters, APEX, points, Some(faces))
+    }
+
+    /// The filter's light at `points`: on surfaces of normal `n`, or on the
+    /// triangles `faces`, `n` then the lamp's apex.
+    fn filtered(&self, m: Mat4, radius: f32, casters: &[Vec3], n: Vec3, points: &[(Vec3, f32)], faces: Option<&[[Vec3; 2]]>) -> Vec<f32> {
         let (device, queue) = (&self.device, &self.queue);
         let map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("softbox shadow test atlas"),
@@ -197,9 +258,16 @@ impl Gpu {
                 resource: corners.as_entire_binding(),
             }],
         });
+        let harness = match faces {
+            Some(_) => {
+                let (plane, functions) = viewer_plane();
+                MESH_HARNESS.replace("PLANE", &plane) + &functions
+            }
+            None => HARNESS.to_owned(),
+        };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("softbox shadow test filter"),
-            source: wgpu::ShaderSource::Wgsl(format!("{HARNESS}\n{}", crate::softbox_shadow_wgsl()).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{harness}\n{}", crate::softbox_shadow_wgsl()).into()),
         });
         let read = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
             label: Some("softbox shadow test filter"),
@@ -236,31 +304,38 @@ impl Gpu {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let faces: Vec<[f32; 4]> = faces.unwrap_or(&[]).iter().flatten().map(|n| n.extend(0.0).to_array()).collect();
+        let faces = (!faces.is_empty()).then(|| self.buffer(bytemuck::cast_slice(&faces), wgpu::BufferUsages::STORAGE));
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: lamp.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&map_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&compare),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: at.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: out.as_entire_binding(),
+            },
+        ];
+        entries.extend(faces.iter().map(|faces| wgpu::BindGroupEntry {
+            binding: 5,
+            resource: faces.as_entire_binding(),
+        }));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &read.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: lamp.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&map_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&compare),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: at.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: out.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -839,6 +914,57 @@ fn a_softbox_shadow_takes_the_face_on_the_side_of_the_normal_gpu() {
     }
 }
 
+/// The plane of that filter is the face's where the middle of the light is over it
+/// by two lifts, else the one it is higher over of that and the mesh's smooth one,
+/// never a normal map's, and none if it is over neither. It lifts the point by
+/// half that height at most.
+#[test]
+fn a_softbox_shadow_takes_a_plane_that_faces_the_light_gpu() {
+    use crate::blend_tests::{evaluate, shader_function};
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    // the light straight up; the face leans to -x and the mesh to +x, by the
+    // heights given: over 0, towards the light. `v.z`: as seen from behind
+    let filter = crate::softbox_shadow_wgsl().replace("\r\n", "\n");
+    let lift = filter.lines().find(|line| line.starts_with("const SOFTBOX_LIFT:"));
+    let choice = String::from("var<private> shadow_face:vec3<f32>;\nvar<private> shadow_smooth:vec3<f32>;\n")
+        + lift.expect("the lift of the filter")
+        + &shader_function(&common, "softbox_face", &[])
+        + &shader_function(&common, "softbox_plane", &[]);
+    let source = choice.clone()
+        + "fn rule(v:vec4<f32>)->f32 {
+shadow_face=v.z*normalize(vec3<f32>(-1.0,2.0,v.x)); shadow_smooth=v.w*normalize(vec3<f32>(1.0,2.0,v.y));
+let bumped=normalize(vec3<f32>(0.3,2.0,0.4));
+let plane=softbox_plane(bumped,vec3<f32>(0.0,0.0,3.0)); return select(sign(plane.x),9.0,abs(plane.x-bumped.x)<1e-4);}";
+    let inputs = [
+        // the face's, whatever the mesh's; the mesh's; none
+        [0.2, 0.3, 1.0, 1.0],
+        [0.2, -0.3, 1.0, 1.0],
+        [-0.2, 0.3, 1.0, 1.0],
+        [-0.2, -0.3, 1.0, 1.0],
+        // `shadow_face` from the other side, then the mesh's normal too
+        [-0.2, 0.3, -1.0, 1.0],
+        [-0.2, 0.3, 1.0, -1.0],
+        // the light a millimetre over the face's plane, then over the mesh's
+        [0.001, 0.3, 1.0, 1.0],
+        [0.3, 0.001, 1.0, 1.0],
+    ];
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    assert_eq!(values, [-1.0, -1.0, 1.0, 0.0, 1.0, 1.0, 1.0, -1.0]);
+
+    // the light 3 m away, `v.x` metres over the plane: the lift is of 1 cm
+    let source = choice
+        + "fn rule(v:vec4<f32>)->f32 {
+shadow_face=normalize(vec3<f32>(-1.0,0.0,v.x/3.0)); shadow_smooth=shadow_face;
+return length(softbox_plane(shadow_face,vec3<f32>(0.0,0.0,3.0)));}";
+    let heights = [1.0, 0.02, 0.01, 0.001, 0.0, -1.0];
+    let Some(lifts) = evaluate(&source, &heights.map(|height| [height, 0.0, 0.0, 0.0])) else {
+        return;
+    };
+    for (lift, expected) in lifts.iter().zip([1.0, 1.0, 0.5, 0.05, 0.0, 0.0]) {
+        assert!((lift - expected).abs() < 1e-2, "{lifts:?}");
+    }
+}
+
 /// A caster close above what it shades (a head over a shoulder): its penumbra
 /// is a few centimetres, and whether a pixel finds it must not depend on how
 /// its samples are turned, or the edge is dotted.
@@ -1212,5 +1338,227 @@ fn a_softbox_shadow_has_some_dots_under_layers_and_rows_of_thin_casters_gpu() {
             "dots in a thousand with 1 m, 1.5 m and 2 m:\n{}",
             failed.join("\n")
         );
+    });
+}
+
+/// A round body of few triangles, as a sphere prim: `around` sides, half as many
+/// from pole to pole, and its poles off every axis.
+struct RoundBody {
+    /// The corners of each triangle.
+    triangles: Vec<[Vec3; 3]>,
+    centre: Vec3,
+}
+
+impl RoundBody {
+    fn new(centre: Vec3, radius: f32, around: usize) -> RoundBody {
+        let rows = around / 2;
+        let tilt = Quat::from_rotation_x(0.3);
+        let at = |i: usize, j: usize| {
+            let (down, about) = (
+                std::f32::consts::PI * j as f32 / rows as f32,
+                std::f32::consts::TAU * (i % around) as f32 / around as f32 + 0.2,
+            );
+            let way = Vec3::new(down.sin() * about.cos(), down.sin() * about.sin(), down.cos());
+            centre + radius * (tilt * way)
+        };
+        let triangles = (0..rows)
+            .flat_map(|j| (0..around).map(move |i| (i, j)))
+            .flat_map(|(i, j)| {
+                let (a, b, c, d) = (at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j));
+                [[a, b, c], [a, c, d]]
+            })
+            // (the poles: a side of no length)
+            .filter(|[a, b, c]| (*b - *a).cross(*c - *a).length() > 1e-6)
+            .collect();
+        RoundBody { triangles, centre }
+    }
+
+    /// The normal of the triangle `k`, and the body's smooth one at `at` on it.
+    fn normals(&self, k: usize, at: Vec3) -> [Vec3; 2] {
+        let [a, b, c] = self.triangles[k];
+        let face = (b - a).cross(c - a);
+        let area = face.length();
+        let part = |p: Vec3, q: Vec3| (p - at).cross(q - at).length() / area;
+        let way = |p: Vec3| (p - self.centre).normalize();
+        let smooth = part(b, c) * way(a) + part(c, a) * way(b) + part(a, b) * way(c);
+        let face = face / area;
+        [face * face.dot(a - self.centre).signum(), smooth.normalize()]
+    }
+
+    /// A net of places over the triangles, `fine` along each side, with their
+    /// normals.
+    fn places(&self, fine: usize) -> impl Iterator<Item = (Vec3, [Vec3; 2])> + '_ {
+        let part = move |i: usize| (i as f32 + 0.33) / fine as f32;
+        self.triangles.iter().enumerate().flat_map(move |(k, [a, b, c])| {
+            (0..fine)
+                .flat_map(move |i| (0..fine - i).map(move |j| (part(i), part(j))))
+                .map(move |(u, v)| *a + u * (*b - *a) + v * (*c - *a))
+                .map(move |at| (at, self.normals(k, at)))
+        })
+    }
+
+    fn corners(&self) -> Vec<Vec3> {
+        self.triangles.iter().flatten().copied().collect()
+    }
+}
+
+/// The mean of the filter over the turns at places of a mesh.
+fn mean_on_mesh(gpu: &Gpu, radius: f32, casters: &[Vec3], places: &[(Vec3, [Vec3; 2])]) -> Vec<f32> {
+    let turns = || (0..TURNS).map(|turn| turn as f32 / TURNS as f32);
+    let points: Vec<(Vec3, f32)> = places.iter().flat_map(|(at, _)| turns().map(move |turn| (*at, turn))).collect();
+    let faces: Vec<[Vec3; 2]> = places.iter().flat_map(|(_, normals)| turns().map(move |_| *normals)).collect();
+    let lit = gpu.light_on_mesh(radius, casters, &points, &faces);
+    lit.chunks(TURNS).map(|lit| lit.iter().sum::<f32>() / TURNS as f32).collect()
+}
+
+/// What the lamp's light shares out over a surface of normal `n`.
+fn lamp_on(at: Vec3, n: Vec3) -> f32 {
+    n.dot((APEX - at).normalize())
+}
+
+/// Along the edge of a softbox's light on a round body, its triangles do not
+/// show: some are turned from the lamp while the smooth normal, which lights
+/// them, still faces it. Both sides of every edge between two triangles have the
+/// same share of the light, nothing being in its way but the body. It is the
+/// whole of it from 15 sides on. The triangles of 9 sides are so large that such
+/// a body does hide the lamp from their far ends: darker there, but by degrees.
+#[test]
+fn a_coarse_round_body_shows_no_triangles_at_the_edge_of_the_light_gpu() {
+    on_gpu(|gpu| {
+        let mut found = Vec::new();
+        for (radius, around) in [0.5, 1.0].into_iter().flat_map(|r| [9, 15, 24].into_iter().map(move |a| (r, a))) {
+            let body = RoundBody::new(Vec3::new(-0.5, 0.0, 1.5), 0.4, around);
+            // three places along each edge, 4 mm to each side of it
+            let mut sides: std::collections::HashMap<[[i32; 3]; 2], Vec<(usize, [Vec3; 3])>> = Default::default();
+            let key = |p: Vec3| (p * 1e5).round().as_ivec3().to_array();
+            for (k, t) in body.triangles.iter().enumerate() {
+                for (a, b, c) in [(t[0], t[1], t[2]), (t[1], t[2], t[0]), (t[2], t[0], t[1])] {
+                    let mut edge = [(key(a), a), (key(b), b)];
+                    edge.sort_by_key(|(key, _)| *key);
+                    let places = [0.25, 0.5, 0.75].map(|s| {
+                        let on = edge[0].1.lerp(edge[1].1, s);
+                        on + (c - on).normalize() * 0.004
+                    });
+                    sides.entry([edge[0].0, edge[1].0]).or_default().push((k, places));
+                }
+            }
+            let mut places = Vec::new();
+            for pair in sides.values().filter(|pair| pair.len() == 2) {
+                for i in 0..3 {
+                    let two = [pair[0], pair[1]].map(|(k, at)| (at[i], body.normals(k, at[i])));
+                    // (under 3 % of the light it gives face on, no step is seen)
+                    if two.iter().all(|(at, [_, smooth])| lamp_on(*at, *smooth) > 0.03) {
+                        places.extend(two);
+                    }
+                }
+            }
+            let turned = places.iter().filter(|(at, [face, _])| lamp_on(*at, *face) < 0.0).count();
+            assert!(turned > 20, "{around} sides: {turned} places on triangles turned from the lamp");
+            let lit = mean_on_mesh(gpu, radius, &body.corners(), &places);
+            let worst = lit.chunks(2).map(|two| (two[0] - two[1]).abs()).fold(0.0, f32::max);
+            let least = lit.iter().copied().fold(1.0, f32::min);
+            let whole = around == 9 || least > 0.97;
+            found.push((
+                worst < 0.03 && whole,
+                format!("radius {radius}, {around} sides: a step of {worst}, {least} at least"),
+            ));
+        }
+        let list: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(
+            found.iter().all(|(even, _)| *even),
+            "from a triangle to the next:\n{}",
+            list.join("\n")
+        );
+    });
+}
+
+/// The light on that body goes down to nothing where the smooth normal turns
+/// from the lamp, and does not stop short of it: the filter lifts the point off
+/// the surface, and must not lift it past the lamp. Nearer the lamp, the last of
+/// the light is a wider band. Nor is a triangle dark whose plane the lamp is
+/// just in, half a millimetre over it: that plane tells nothing of the disc.
+#[test]
+fn a_coarse_round_body_is_lit_up_to_the_edge_of_the_light_gpu() {
+    on_gpu(|gpu| {
+        let mut bodies = Vec::new();
+        for around in [15, 24] {
+            let far = RoundBody::new(Vec3::new(-0.5, 0.0, 1.5), 0.4, around);
+            // the triangle that is lit and nearest to have the lamp in its plane
+            let over = |k: usize| {
+                let middle = far.triangles[k].iter().sum::<Vec3>() / 3.0;
+                let [face, smooth] = far.normals(k, middle);
+                (face, (APEX - middle).dot(face), lamp_on(middle, smooth))
+            };
+            let lit = (0..far.triangles.len()).map(over).filter(|(_, _, light)| *light > 0.0);
+            let edge_on = lit.min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+            let (face, height, _) = edge_on.expect("a triangle in the light");
+            let moved = far.centre + face * (height - 0.0005);
+            bodies.push((
+                format!("{around} sides, the lamp in a triangle's plane"),
+                RoundBody::new(moved, 0.4, around),
+            ));
+            bodies.push((format!("{around} sides, 1.5 m from the lamp"), far));
+            let near = RoundBody::new(Vec3::new(-0.35, 0.0, 2.3), 0.4, around);
+            bodies.push((format!("{around} sides, 0.7 m from the lamp"), near));
+        }
+        let mut found = Vec::new();
+        for (name, body) in &bodies {
+            let places: Vec<(Vec3, [Vec3; 2])> = body.places(12).filter(|(at, [_, smooth])| lamp_on(*at, *smooth) > 0.0).collect();
+            for radius in [0.5, 1.0] {
+                let lit = mean_on_mesh(gpu, radius, &body.corners(), &places);
+                let missing = |((at, [_, smooth]), lit): (&(Vec3, [Vec3; 2]), &f32)| (1.0 - lit) * lamp_on(*at, *smooth);
+                let worst = places.iter().zip(&lit).map(missing).fold(0.0, f32::max);
+                found.push((worst, format!("radius {radius}, {name}: {worst} of the light missing")));
+            }
+        }
+        let list: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(
+            found.iter().all(|(missing, _)| *missing < 0.003),
+            "at the edge:\n{}",
+            list.join("\n")
+        );
+    });
+}
+
+/// The triangles turned from the lamp still take the shadow of what stands in
+/// its light: a bar over the same body. Their light is that of the part of the
+/// disc over the smooth normal's plane, counted ray by ray, as the traced shadows
+/// have it (rt_lights.wgsl `light_ray`).
+#[test]
+fn a_coarse_round_body_keeps_a_shadow_at_the_edge_of_the_light_gpu() {
+    on_gpu(|gpu| {
+        let mut found = Vec::new();
+        for (radius, around) in [0.5, 1.0].into_iter().flat_map(|r| [15, 24].into_iter().map(move |a| (r, a))) {
+            let body = RoundBody::new(Vec3::new(-0.5, 0.0, 1.5), 0.4, around);
+            let bar = block(Vec3::new(-0.42, -0.8, 2.2), Vec3::new(-0.34, 0.8, 2.28));
+            let turned = |(at, [face, smooth]): &(Vec3, [Vec3; 2])| lamp_on(*at, *face) < 0.0 && lamp_on(*at, *smooth) > 0.03;
+            let places: Vec<(Vec3, [Vec3; 2])> = body.places(8).filter(turned).collect();
+            let mut casters = body.corners();
+            casters.extend(&bar);
+            let lit = mean_on_mesh(gpu, radius, &casters, &places);
+            let (mut worst, mut shaded) = ((0.0, String::new()), 0);
+            for ((at, [_, smooth]), lit) in places.iter().zip(&lit) {
+                let from = *at + *smooth * 0.01;
+                let (mut open, mut free) = (0, 0);
+                for i in 0..2048 {
+                    let (sin, cos) = (2.399_963_2 * i as f32).sin_cos();
+                    let away = radius * ((i as f32 + 0.5) / 2048.0).sqrt();
+                    let ray = APEX + Vec3::new(away * cos, away * sin, 0.0) - from;
+                    if ray.dot(*smooth) > 0.0 {
+                        open += 1;
+                        free += usize::from(!bar.chunks(3).any(|t| crosses(from, ray, [t[0], t[1], t[2]])));
+                    }
+                }
+                let exact = free as f32 / open.max(1) as f32;
+                shaded += usize::from(exact < 0.9);
+                if (lit - exact).abs() > worst.0 {
+                    worst = ((lit - exact).abs(), format!("at {at}: {lit}, exactly {exact}"));
+                }
+            }
+            assert!(shaded > 20, "{around} sides: {shaded} places in the bar's shadow");
+            found.push((worst.0, format!("radius {radius}, {around} sides: off by {}, {}", worst.0, worst.1)));
+        }
+        let list: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(found.iter().all(|(off, _)| *off < 0.06), "under a bar:\n{}", list.join("\n"));
     });
 }

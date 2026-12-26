@@ -2319,6 +2319,9 @@ fn specular_aa_gloss(gloss: f32, variance: f32) -> f32 {
 // plane is not known.
 var<private> shadow_face: vec3<f32> = vec3<f32>(0.0);
 var<private> shadow_flat: f32 = 0.0;
+// The mesh's smooth normal there, whatever a normal map does to the shading's:
+// known where `shadow_face` is.
+var<private> shadow_smooth: vec3<f32> = vec3<f32>(0.0);
 
 // Whether the shadow map read was drawn with the slope's bias: a probe's
 // face has its own, and AURORA_SHADOW_BIAS=texels draws the cascades so.
@@ -2327,10 +2330,10 @@ fn shadow_casters_biased() -> bool {
         || (in_reflection_pass() && dot(frame.clip_plane.xyz, frame.clip_plane.xyz) < 0.5);
 }
 
-// Sets `shadow_face` and `shadow_flat` for a fragment drawn at `clip` (its
-// builtin position), for the surfaces the shadow map holds: the objects and
-// the terrain. Called where control flow is still uniform (the derivatives
-// need it). `normal`: the vertices', interpolated.
+// Sets `shadow_face`, `shadow_flat` and `shadow_smooth` for a fragment drawn at
+// `clip` (its builtin position), for the surfaces the shadow map holds: the
+// objects and the terrain. Called where control flow is still uniform (the
+// derivatives need it). `normal`: the vertices', interpolated.
 //
 // Over a flat face one over the clip w is linear on the screen, a x + b y + c,
 // and w is a row of the view projection: so the face's plane is that row's
@@ -2364,6 +2367,7 @@ fn set_shadow_surface(clip: vec4<f32>, world_pos: vec3<f32>, normal: vec3<f32>) 
         let bend = turn / max(step, vec2<f32>(1e-4));
         shadow_face = f * inverseSqrt(l);
         shadow_flat = plane_flatness(max(bend.x, bend.y));
+        shadow_smooth = n;
     }
 }
 
@@ -3818,7 +3822,7 @@ fn photo_pixel(frag: vec2<f32>) -> vec2<f32> {
     return frag + round(part.xy / part.zw * frame.screen.xy);
 }
 
-// The normal a softbox's filter lays the receiver's plane along: that of the
+// The normal of the receiver's own plane, for a softbox's filter: that of the
 // face the fragment is on (`shadow_face`), since the shading normal of a
 // normal map would tilt the plane from pixel to pixel and speckle the shadow.
 // `shadow_face` points from the camera: turned to the side of `n`, towards
@@ -3830,6 +3834,37 @@ fn softbox_face(n: vec3<f32>) -> vec3<f32> {
         return n;
     }
     return shadow_face * sign(along);
+}
+
+// The normal of the plane a softbox's filter reads the shadow from: what stands
+// over it casts, and the part of the light's disc under it does not count
+// (softbox_shadow.wgsl). `toward` goes to the middle of the disc, which has to
+// be over that plane: seen from under it, over and under change places, the part
+// of the disc that lights the point is left out and the body's own surface casts
+// on it, a dark triangle. So the face's plane where the middle is over it. Where
+// only the smooth normal still faces it, along the edge of the light on a
+// rounded mesh, that normal's: its neighbours have the same one there, and what
+// stands over it still casts. (With the face's plane turned over, nothing
+// would.) Zero where neither does: no plane, and the whole disc counts. The
+// traced shadows go by the same rule (rt_lights.wgsl `light_ray`).
+//
+// But the filter lifts the point off the surface, by this vector times
+// SOFTBOX_LIFT, and must not lift it past the middle of the disc. Where that is
+// less than two lifts over the face's plane, the smooth normal's is taken if it
+// is higher over that one, and the lift is half the height at most: the vector
+// is then shorter than 1.
+fn softbox_plane(n: vec3<f32>, toward: vec3<f32>) -> vec3<f32> {
+    var plane = softbox_face(n);
+    var height = dot(plane, toward);
+    if (height < 2.0 * SOFTBOX_LIFT) {
+        let mesh = shadow_smooth * sign(dot(shadow_smooth, n));
+        let over = dot(mesh, toward);
+        if (over > height) {
+            plane = mesh;
+            height = over;
+        }
+    }
+    return plane * clamp(height / (2.0 * SOFTBOX_LIFT), 0.0, 1.0);
 }
 
 // Light left by the shadow map of projector `i` (1: lit, or no map), as
@@ -3874,8 +3909,8 @@ fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>)
     var s = -1.0;
     let light = frame.projectors[i].params.z;
     if (SOFTBOX_PATH && light > 0.0) {
-        s = softbox_light(shadow_map, shadow_sampler, frame.spot_vp[k], world_pos, softbox_face(n), origin, half, light,
-            fog_ign(photo_pixel(frag)));
+        s = softbox_light(shadow_map, shadow_sampler, frame.spot_vp[k], world_pos,
+            softbox_plane(n, frame.projectors[i].origin.xyz - world_pos), origin, half, light, fog_ign(photo_pixel(frag)));
     } else if (SOFT_PATH && frame_soft().z > 0.0) {
         s = projector_soft(k, world_pos + n * 0.04, n, uv, ndc.z, lp.w, origin, half, dims, texel);
     }

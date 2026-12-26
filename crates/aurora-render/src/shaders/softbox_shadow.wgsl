@@ -240,7 +240,10 @@ fn softbox_out(step: f32) -> f32 {
     return 1.2 * step * sqrt(step) + (SOFTBOX_TOP - 1.2) * cube * cube * cube * cube;
 }
 
-// The light (1 lit, 0 in the shadow) at `world`, on a surface of normal `n`.
+// The light (1 lit, 0 in the shadow) at `world`, on a surface of normal `n`,
+// which faces the centre of the light (common.wgsl `softbox_plane`). A shorter
+// one than 1 lifts the point by less; zero is no surface, and the whole disc
+// counts.
 // `m`: the world in the map's clip space; `origin`, `side`: the map's square
 // in the atlas (texels); `light`: the light's radius (m); `turn`, 0 to 1: how
 // far the reads are turned. `compare` is not used: a comparison does not tell
