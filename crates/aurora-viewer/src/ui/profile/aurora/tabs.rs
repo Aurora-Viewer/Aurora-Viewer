@@ -2039,6 +2039,18 @@ mod tests {
     }
 
     #[test]
+    fn a_question_to_delete_stays_on_its_tab() {
+        use crate::ui::profile::{TAB_CLASSIFIEDS, TAB_PICKS};
+        let mut w = Window::new(Uuid::from_u128(1));
+        w.tab = TAB_CLASSIFIEDS;
+        w.confirm_delete = true;
+        w.tab_changed(TAB_CLASSIFIEDS);
+        assert!(w.confirm_delete, "the same tab");
+        w.tab_changed(TAB_PICKS);
+        assert!(!w.confirm_delete);
+    }
+
+    #[test]
     fn deleting_a_classified_keeps_the_form_of_another() {
         let [first, second] = [5, 6].map(Uuid::from_u128);
         let edit = |id| ClassifiedEdit {

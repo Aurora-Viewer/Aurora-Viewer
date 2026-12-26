@@ -380,6 +380,19 @@ impl Window {
         self.confirm_close = false;
     }
 
+    /// The tab was `before` until this frame's click: the web page lets the
+    /// keyboard go, and a question to delete does not follow to another tab's
+    /// pick or classified (both tabs share it).
+    fn tab_changed(&mut self, before: usize) {
+        if self.tab == before {
+            return;
+        }
+        self.confirm_delete = false;
+        if before == TAB_FEED {
+            self.web.focused = false;
+        }
+    }
+
     fn new(id: Uuid) -> Window {
         Window {
             id,
@@ -958,9 +971,7 @@ impl ProfileUi {
                         (aurora_i18n::tr!("common-notes"), true),
                     ],
                 );
-                if before == TAB_FEED && w.tab != TAB_FEED {
-                    w.web.focused = false;
-                }
+                w.tab_changed(before);
                 ui.add_space(6.0);
                 let c = TabCtx {
                     p,

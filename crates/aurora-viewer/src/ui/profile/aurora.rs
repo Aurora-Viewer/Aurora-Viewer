@@ -450,9 +450,7 @@ fn body(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
         header(ui, env, w, &f);
         ui.add_space(10.0);
     }
-    if before == TAB_FEED && w.tab != TAB_FEED {
-        w.web.focused = false;
-    }
+    w.tab_changed(before);
     // the bar of the edits not saved stays at the bottom
     w.pick_wait_notice(ui, env.p, env.world, env.actions);
     let closing = w.confirm_close;
