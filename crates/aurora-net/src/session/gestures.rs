@@ -18,13 +18,14 @@ use glam::Vec3;
 use uuid::Uuid;
 
 impl Session<'_> {
-    pub(super) fn load_gesture(&self, item: Uuid, asset: Uuid) {
+    pub(super) fn load_gesture(&self, item: Uuid, asset: Uuid, urgent: bool) {
         let Some(cap) = self.main_cap("ViewerAsset") else {
             emit(
                 self.sh,
                 NetEvent::GestureLoaded {
                     item,
                     asset,
+                    raw: Vec::new(),
                     result: Err(aurora_i18n::tr!("gesture-load-unavailable").into()),
                 },
             );
@@ -33,18 +34,20 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let result = match crate::inventory::operations::preview_retried(&http, &cap, "gesture_id", asset).await {
+            let loaded = crate::inventory::operations::preview_retried(&http, &cap, "gesture_id", asset, urgent).await;
+            let (raw, result) = match loaded {
                 Ok(data) => tokio::task::spawn_blocking(move || {
-                    aurora_assets::gesture::Gesture::decode(&data).map_err(|error| {
+                    let result = aurora_assets::gesture::Gesture::decode(&data).map_err(|error| {
                         log::warn!("gesture asset {asset}: {error}");
                         aurora_i18n::tr!("gesture-invalid").to_owned()
-                    })
+                    });
+                    (data, result)
                 })
                 .await
-                .unwrap_or_else(|_| Err(aurora_i18n::tr!("gesture-invalid").into())),
-                Err(error) => Err(error),
+                .unwrap_or_else(|_| (Vec::new(), Err(aurora_i18n::tr!("gesture-invalid").into()))),
+                Err(error) => (Vec::new(), Err(error)),
             };
-            events.send(NetEvent::GestureLoaded { item, asset, result });
+            events.send(NetEvent::GestureLoaded { item, asset, raw, result });
         });
     }
 

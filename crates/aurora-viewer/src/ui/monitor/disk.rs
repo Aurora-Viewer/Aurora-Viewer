@@ -23,6 +23,7 @@ fn folder_name(dir: &str) -> &'static str {
         "sound" => tr!("monitor-http-sounds"),
         "settings" => tr!("monitor-http-environments"),
         "terrain" => tr!("monitor-folder-terrain"),
+        "gesture" => tr!("ui-inventory-view-gestures"),
         "clipboard-images" => tr!("ui-chat-preview-clipboard-cache"),
         _ => tr!("monitor-row-other"),
     }
