@@ -449,7 +449,8 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
             let field = |ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f64>, tip: &str| {
                 editable(ui, can, |ui| {
                     let mut v = f64::from(*value);
-                    let r = ui
+                    let before = v;
+                    let mut r = ui
                         .add_sized(
                             [72.0, 24.0],
                             egui::DragValue::new(&mut v)
@@ -462,7 +463,7 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
                                 .custom_formatter(|v, _| aurora_i18n::number(v, 2)),
                         )
                         .on_hover_text(tip);
-                    widgets::keep_edit_in(&r, &mut v, range);
+                    widgets::keep_edit_in(&mut r, &mut v, before, range);
                     if r.changed() {
                         *value = v as f32;
                     }

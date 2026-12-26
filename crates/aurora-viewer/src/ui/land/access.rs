@@ -243,7 +243,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         // another change)
         let (mut price, mut hours) = s.pass_edit.unwrap_or((now.price, now.hours));
         dim(ui, p, aurora_i18n::tr!("ui-land-access-price-in-l"));
-        let r = ui.add_enabled(
+        let before = (price, hours);
+        let mut r = ui.add_enabled(
             pass_on,
             egui::DragValue::new(&mut price)
                 .custom_parser(aurora_i18n::parse_number)
@@ -254,7 +255,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         );
         ui.add_space(16.0);
         dim(ui, p, aurora_i18n::tr!("ui-land-access-duration-in-hours"));
-        let r2 = ui.add_enabled(
+        let mut r2 = ui.add_enabled(
             pass_on,
             egui::DragValue::new(&mut hours)
                 .custom_parser(aurora_i18n::parse_number)
@@ -265,8 +266,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 .speed(0.1)
                 .fixed_decimals(2),
         );
-        widgets::keep_edit_in(&r, &mut price, 0..=500);
-        widgets::keep_edit_in(&r2, &mut hours, 0.0..=24.0);
+        widgets::keep_edit_in(&mut r, &mut price, before.0, 0..=500);
+        widgets::keep_edit_in(&mut r2, &mut hours, before.1, 0.0..=24.0);
         let active = r.dragged() || r.has_focus() || r2.dragged() || r2.has_focus();
         if active {
             s.pass_edit = Some((price, hours));

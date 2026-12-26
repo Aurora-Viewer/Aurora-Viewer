@@ -191,7 +191,8 @@ pub(super) fn show(
             (0, 0)
         };
         let tip = aurora_i18n::tr!("ui-land-media-web-media-size-leave-0-for-the-default");
-        let rw = ui
+        let before = (width, height);
+        let mut rw = ui
             .add_enabled(
                 can && allow_resize,
                 egui::DragValue::new(&mut width)
@@ -202,7 +203,7 @@ pub(super) fn show(
                     .clamp_existing_to_range(false),
             )
             .on_hover_text(tip);
-        let rh = ui
+        let mut rh = ui
             .add_enabled(
                 can && allow_resize,
                 egui::DragValue::new(&mut height)
@@ -214,8 +215,8 @@ pub(super) fn show(
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");
-        widgets::keep_edit_in(&rw, &mut width, 0..=1024);
-        widgets::keep_edit_in(&rh, &mut height, 0..=1024);
+        widgets::keep_edit_in(&mut rw, &mut width, before.0, 0..=1024);
+        widgets::keep_edit_in(&mut rh, &mut height, before.1, 0..=1024);
         let commit = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
         if commit(&rw) || commit(&rh) {
             world.land.update(|u| {

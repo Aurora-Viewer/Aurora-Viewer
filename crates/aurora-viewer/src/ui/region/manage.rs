@@ -326,10 +326,12 @@ pub(super) fn number(
 ) -> bool {
     editable(ui, can, |ui| {
         let mut v = f64::from(*value);
-        let r = ui.add_sized(
+        let before = v;
+        let bounds = f64::from(*range.start())..=f64::from(*range.end());
+        let mut r = ui.add_sized(
             [width, 24.0],
             egui::DragValue::new(&mut v)
-                .range(f64::from(*range.start())..=f64::from(*range.end()))
+                .range(bounds.clone())
                 // what the region has stays until it is edited
                 // (LLSpinCtrl::setValue does not clamp, #5700)
                 .clamp_existing_to_range(false)
@@ -337,10 +339,10 @@ pub(super) fn number(
                 .custom_parser(aurora_i18n::parse_number)
                 .custom_formatter(move |v, _| format!("{}{unit}", aurora_i18n::number(v, decimals))),
         );
+        widgets::keep_edit_in(&mut r, &mut v, before, bounds);
         if r.changed() {
             *value = v as f32;
         }
-        widgets::keep_edit_in(&r, value, range);
         r.changed()
     })
 }
