@@ -52,6 +52,10 @@ pub mod vehicle;
 #[path = "demo_texture_library.rs"]
 pub mod texture_library;
 
+/// A studio spot's textures (AURORA_DEMO_PLACED_LIGHTS=texture).
+#[path = "demo_light_texture.rs"]
+pub mod light_texture;
+
 #[path = "demo_water.rs"]
 pub mod water;
 
@@ -6133,6 +6137,20 @@ pub fn events() -> Vec<NetEvent> {
     for o in fog::objects() {
         add(o);
     }
+    // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
+    // from the photo mode's camera, for a studio spot's texture to be seen on
+    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
+        add(prim(
+            9719,
+            Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),
+            Quat::from_rotation_z(26.5f32.to_radians()),
+            Vec3::new(0.2, 8.0, 4.5),
+            boxp,
+            te([0.82, 0.82, 0.82, 1.0], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
+    }
     if let Ok(mode) = std::env::var("AURORA_DEMO_PROJECTOR") {
         let floor = height(cx, cy) + 0.35;
         let wall = [0.82, 0.82, 0.82, 1.0];
@@ -7737,7 +7755,7 @@ pub fn events() -> Vec<NetEvent> {
         for o in mirror::objects(id) {
             add(o);
         }
-        id += mirror::COUNT;
+        id += mirror::count();
     }
     if neon_room::enabled() {
         for o in neon_room::objects(id) {
@@ -10824,6 +10842,7 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || *id == hud::TEX_MASK_PANEL
         || plants::is_texture(id)
         || neon_room::is_normal_map(id)
+        || light_texture::is_texture(id)
 }
 
 #[cfg(test)]
@@ -11481,6 +11500,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     }
     if let Some(pixels) = texture_library::texture(id) {
         return Some(pixels);
+    }
+    if let Some(texture) = light_texture::texture(id) {
+        return Some(texture);
     }
     let alpha = match *id {
         TEX_PICK_ZERO => Some(0),

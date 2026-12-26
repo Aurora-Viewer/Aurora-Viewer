@@ -1,8 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
 //   [Firestorm] newview/llglsandbox.cpp, newview/llpanelland.cpp,
-//   llinventory/llparcel.cpp, llinventory/llparcel.h, newview/lltoolbrush.cpp,
-//   newview/lltoolbrush.h, newview/lltoolselectland.cpp,
+//   llinventory/llparcel.cpp, llinventory/llparcel.h, newview/llagent.cpp,
+//   newview/lltoolbrush.cpp, newview/lltoolbrush.h, newview/lltoolselectland.cpp,
 //   newview/lltoolselectland.h, newview/llviewerparcelmgr.cpp,
 //   newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -195,6 +195,33 @@ impl LandTool {
     pub fn cancel(&mut self) {
         self.brushing = None;
         self.dragging = None;
+    }
+
+    /// The main region changed (`follow_origin`): the selected land stays
+    /// the same land, as LLViewerParcelMgr keeps its corners (mWestSouth,
+    /// mEastNorth) in global coordinates.
+    pub(super) fn shift(&mut self, by: Vec2) {
+        for (a, b) in self.selection.iter_mut().chain(&mut self.dragging) {
+            *a += by;
+            *b += by;
+        }
+    }
+
+    /// LLViewerParcelMgr::deselectLand: the land selected and its parcel.
+    pub(super) fn forget_selection(&mut self) {
+        self.selection = None;
+        self.dragging = None;
+        self.parcel = None;
+        self.request_parcel = false;
+    }
+
+    /// Land selected in a region no longer here is let go of: the reference
+    /// viewers call deselectLand as a teleport starts
+    /// (LLAgent::teleportCore, indra/newview/llagent.cpp).
+    pub(super) fn drop_unreachable(&mut self, world: &World) {
+        if self.selection.is_some() && self.selection_local(world).is_none() {
+            self.forget_selection();
+        }
     }
 
     /// Feedback still held by the land tool, including pending join refusals.
@@ -792,6 +819,30 @@ mod tests {
     fn set_region(world: &mut World, handle: RegionHandle, edit: impl FnOnce(&mut aurora_net::RegionInfo)) {
         let region = world.regions.get_mut(&handle).expect("demo region");
         edit(std::sync::Arc::make_mut(region.info.as_mut().expect("demo handshake")));
+    }
+
+    /// The land selected stays that land when the main region changes, and
+    /// goes with its region.
+    #[test]
+    fn a_land_selection_never_names_the_same_place_of_another_region() {
+        let (mut world, handle) = demo_world();
+        let corner = world.region_offset(handle).expect("offset").truncate();
+        let selection = (corner + Vec2::new(8.0, 12.0), corner + Vec2::new(16.0, 20.0));
+        let mut tool = super::super::BuildTool::default();
+        tool.land.selection = Some(selection);
+        let origin = world.main_origin().expect("origin");
+        tool.follow_frame(Some(origin));
+        tool.land.drop_unreachable(&world);
+        assert_eq!(tool.land.selection, Some(selection), "the same region");
+        // the region to the east becomes the main one: ours is 256 m west
+        tool.follow_frame(Some((origin.0 + 256, origin.1)));
+        let west = Vec2::new(-256.0, 0.0);
+        assert_eq!(tool.land.selection, Some((selection.0 + west, selection.1 + west)));
+        // that land is in no region known here
+        world.regions.clear();
+        tool.land.drop_unreachable(&world);
+        assert_eq!(tool.land.selection, None);
+        assert!(tool.land.parcel.is_none());
     }
 
     #[test]
