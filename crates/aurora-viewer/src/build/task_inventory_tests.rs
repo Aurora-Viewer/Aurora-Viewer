@@ -84,8 +84,14 @@ fn no_copy_attachments_and_anonymous_or_mismatched_sources_are_rejected() {
     o.parent_id = 1;
     o.state = 0x10;
     item.owner_mask = 0;
+    // The item rule (LLTaskInvFVBridge::startDrag): no reference path takes a no-copy
+    // item out of an attachment, owned or not.
     assert_eq!(
         kind(&world, object, &item, true),
+        Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"))
+    );
+    assert_eq!(
+        kind(&world, object, &item, false),
         Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"))
     );
     item.owner_mask = perm::COPY;
@@ -96,6 +102,63 @@ fn no_copy_attachments_and_anonymous_or_mismatched_sources_are_rejected() {
     item.parent_id = object;
     item.is_folder = true;
     assert!(kind(&world, object, &item, true).is_err());
+}
+
+#[test]
+fn rlva_locked_attachment_refuses_a_no_copy_move() {
+    use aurora_net::{ChatMessage, ChatSourceType, ChatType};
+    let (mut world, _, _) = fixture();
+    let worn = Uuid::from_u128(99050);
+    world.inventory.items.insert(
+        worn,
+        aurora_net::inventory::InvItem {
+            id: worn,
+            asset_type: 6,
+            flags: 1,
+            ..Default::default()
+        },
+    );
+    let region = world.main_region.expect("demo region");
+    world.objects.upsert(
+        region,
+        crate::demo::outfit_attachment(&aurora_net::AttachRequest {
+            item_id: worn,
+            owner_id: Uuid::nil(),
+            point: 1,
+            add: true,
+            flags: 1,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0,
+            name: String::new(),
+            desc: String::new(),
+        }),
+    );
+    world.rlva.configure(true);
+    assert!(world.rlva.receive(&ChatMessage {
+        from_name: "RLVa test object".into(),
+        source_id: Uuid::from_u128(1),
+        owner_id: world.agent_id,
+        source_type: ChatSourceType::Object,
+        chat_type: ChatType::OwnerSay,
+        region: None,
+        position: glam::Vec3::ZERO,
+        message: "@remattach:chest=n".into(),
+    }));
+    let idx = world.objects.index_of_uuid(&worn).expect("worn attachment");
+    assert!(world.rlva_contents_locked(idx));
+    let item = TaskItem {
+        item_id: Uuid::from_u128(99051),
+        parent_id: worn,
+        owner_id: world.agent_id,
+        owner_mask: 0,
+        name: "Cube".into(),
+        ..Default::default()
+    };
+    // decided before either rule: a locked attachment keeps all its contents
+    for rule in [Rule::Item, Rule::Contents] {
+        assert_eq!(kind_under(&world, worn, &item, true, rule), Err(aurora_i18n::tr!("rlva-blocked")));
+    }
 }
 
 #[test]
@@ -286,21 +349,171 @@ fn contents_copy_copies_moves_or_refuses_the_whole_object() {
         inv_type: 10,
         ..item.clone()
     };
-    let all = contents_transfer(&world, object, &[card.clone(), script.clone()], false).expect("copyable");
+    let all = contents_transfer(&world, object, &[card.clone(), script.clone()], false, Rule::Contents).expect("copyable");
     assert!(all.moved.is_empty());
     assert!(all.scripted);
     // move_inv_category_world_to_agent: a no-copy item moves out of our own object
-    let ours = contents_transfer(&world, object, &[card.clone(), cube.clone()], true).expect("ours");
+    let ours = contents_transfer(&world, object, &[card.clone(), cube.clone()], true, Rule::Contents).expect("ours");
     assert_eq!(ours.moved, vec![cube.item_id]);
     assert!(!ours.scripted);
     // ...and refuses the whole copy from someone else's
-    let refused = contents_transfer(&world, object, &[card.clone(), cube], false).expect_err("refused");
+    let refused = contents_transfer(&world, object, &[card.clone(), cube], false, Rule::Contents).expect_err("refused");
     assert!(refused.contains("Cube"), "{refused}");
     let folder = TaskItem { is_folder: true, ..card };
     assert_eq!(
-        contents_transfer(&world, object, &[folder], true),
+        contents_transfer(&world, object, &[folder], true, Rule::Contents),
         Err(aurora_i18n::tr!("contents-copy-nothing").to_owned())
     );
+}
+
+#[test]
+fn an_owned_worn_object_gives_up_its_no_copy_contents_but_not_one_item_at_a_time() {
+    // move_inv_category_world_to_agent (whole contents) has no attachment test and asks
+    // permYouOwner(); LLTaskInvFVBridge::startDrag (one item, a selection) refuses a no-copy
+    // item of any attachment. A Library item cannot be in an object's contents.
+    let (mut world, object, item) = fixture();
+    let agent = world.agent_id;
+    let group = Uuid::from_u128(99103);
+    world.groups.active = group;
+    let idx = world.objects.index_of_uuid(&object).unwrap();
+    let o = world.objects.get_mut(idx).unwrap();
+    o.parent_id = 1;
+    o.state = 0x10;
+    let scripted = o.update_flags & (1 << 6) != 0;
+    let refused = Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"));
+    let moves = Ok(TransferKind::Move { scripted });
+    let someone = Uuid::from_u128(99104);
+    let cases = [
+        (
+            "the owner's no-copy item",
+            TaskItem {
+                owner_mask: perm::TRANSFER | perm::MODIFY,
+                ..item.clone()
+            },
+            moves,
+            refused,
+        ),
+        (
+            "a group-owned no-copy item",
+            TaskItem {
+                owner_id: group,
+                group_id: group,
+                group_owned: true,
+                owner_mask: perm::TRANSFER,
+                group_mask: perm::MODIFY,
+                ..item.clone()
+            },
+            moves,
+            refused,
+        ),
+        (
+            "someone else's no-copy item inside our attachment",
+            TaskItem {
+                owner_id: someone,
+                owner_mask: perm::TRANSFER,
+                ..item.clone()
+            },
+            moves,
+            refused,
+        ),
+        (
+            "no copy, no transfer, no modify",
+            TaskItem {
+                owner_mask: 0,
+                ..item.clone()
+            },
+            moves,
+            refused,
+        ),
+        (
+            "someone else's copy without transfer (the object is ours, so it moves under both rules)",
+            TaskItem {
+                owner_id: someone,
+                owner_mask: 0,
+                everyone_mask: perm::COPY,
+                ..item.clone()
+            },
+            moves,
+            moves,
+        ),
+        (
+            "the owner's copy without transfer",
+            TaskItem {
+                owner_mask: perm::COPY | perm::MODIFY,
+                ..item.clone()
+            },
+            Ok(TransferKind::Copy),
+            Ok(TransferKind::Copy),
+        ),
+        (
+            "copy and transfer, no modify",
+            TaskItem {
+                owner_mask: perm::COPY | perm::TRANSFER,
+                ..item.clone()
+            },
+            Ok(TransferKind::Copy),
+            Ok(TransferKind::Copy),
+        ),
+        (
+            "full permissions",
+            TaskItem {
+                owner_mask: perm::COPY | perm::TRANSFER | perm::MODIFY,
+                ..item.clone()
+            },
+            Ok(TransferKind::Copy),
+            Ok(TransferKind::Copy),
+        ),
+    ];
+    for (label, task, contents, single) in cases {
+        assert_eq!(
+            kind_under(&world, object, &task, true, Rule::Contents),
+            contents,
+            "{label}: whole contents"
+        );
+        assert_eq!(kind_under(&world, object, &task, true, Rule::Item), single, "{label}: one item");
+        assert_eq!(kind(&world, object, &task, true), single, "{label}: kind() is the item rule");
+    }
+    // someone else's attachment: neither rule gives up a no-copy item
+    let no_copy = TaskItem {
+        owner_mask: 0,
+        owner_id: agent,
+        ..item
+    };
+    for rule in [Rule::Item, Rule::Contents] {
+        assert_eq!(
+            kind_under(&world, object, &no_copy, false, rule),
+            refused,
+            "not our attachment, {rule:?}"
+        );
+    }
+}
+
+#[test]
+fn a_drop_checks_the_item_under_the_rule_its_drag_started_with() {
+    let (mut world, object, item) = fixture();
+    let idx = world.objects.index_of_uuid(&object).unwrap();
+    let o = world.objects.get_mut(idx).unwrap();
+    o.parent_id = 1;
+    o.state = 0x10;
+    let scripted = o.update_flags & (1 << 6) != 0;
+    let item = TaskItem { owner_mask: 0, ..item };
+    let mut tool = BuildTool::default();
+    tool.props.insert(
+        object,
+        ObjectProps {
+            owner_id: world.agent_id,
+            ..Default::default()
+        },
+    );
+    // the drag of the root Contents folder: its drop moves the item
+    assert_eq!(
+        tool.task_transfer_kind_under(&world, object, &item, Rule::Contents),
+        Ok(TransferKind::Move { scripted })
+    );
+    // a row or a selection: its drop refuses it, as does the plain item check
+    let refused = Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"));
+    assert_eq!(tool.task_transfer_kind_under(&world, object, &item, Rule::Item), refused);
+    assert_eq!(tool.task_transfer_kind(&world, object, &item), refused);
 }
 
 #[test]

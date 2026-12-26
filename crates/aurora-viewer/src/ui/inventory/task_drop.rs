@@ -16,7 +16,7 @@
 //! Shared drag source for both object inventories, destination folders and
 //! MoveInventoryFromObject / MoveInventoryFromScriptedObject confirmations.
 use super::*;
-use crate::build::task_inventory::{self, TransferKind, TransferRequest};
+use crate::build::task_inventory::{self, Rule, TransferKind, TransferRequest};
 use aurora_net::build::TaskItem;
 
 /// The dragged rows, one request each in list order
@@ -108,7 +108,7 @@ pub fn source(ui: &mut egui::Ui, r: &egui::Response, world: &World, object: Uuid
                     .unwrap_or(TransferKind::Copy)
             })
         });
-    begin(ui, r, object, items, access);
+    begin(ui, r, object, items, Rule::Item, access);
 }
 
 /// What a drag of the object's root "Contents" folder carries, in contents
@@ -116,17 +116,22 @@ pub fn source(ui: &mut egui::Ui, r: &egui::Response, world: &World, object: Uuid
 /// indra/newview/llpanelobjectinventory.cpp, then
 /// move_inv_category_world_to_agent, indra/newview/llinventorybridge.cpp).
 /// The Legacy Viewer sends every item and the simulator leaves the refused
-/// ones (someone else's no-copy item, a no-copy item of a worn object) in the
-/// object, silently; its check never resets its `accept` flag, so whether the
-/// drag starts depends on the item order. Here each item is decided on its
-/// own: the refused ones are left out (same outcome, silent too), and the
-/// drag is refused only when nothing can be taken, an empty object included.
-/// A no-copy item of an object you own makes it a move.
+/// ones (someone else's no-copy item, a no-copy item of someone else's worn
+/// object) in the object, silently; its check never resets its `accept`
+/// flag, so whether the drag starts depends on the item order. Here each item
+/// is decided on its own, under the whole-contents rule (`Rule::Contents`):
+/// the refused ones are left out (same outcome, silent too), and the drag is
+/// refused only when nothing can be taken, an empty object included. The
+/// requests carry that rule, so the drop checks each item again the same way.
+/// A single row, or a selection, dragged out of a worn object stays under the
+/// item rule: LLTaskInvFVBridge::startDrag refuses a no-copy item of any
+/// attachment.
+/// A no-copy item of an object you own, worn or not, makes it a move.
 pub fn root_drag(world: &World, object: Uuid, items: &[TaskItem], owned: bool) -> Result<(Vec<TaskItem>, TransferKind), String> {
     let mut kind = TransferKind::Copy;
     let mut taken = Vec::new();
     for item in items.iter().filter(|item| !item.is_folder) {
-        match task_inventory::kind(world, object, item, owned) {
+        match task_inventory::kind_under(world, object, item, owned, Rule::Contents) {
             Ok(TransferKind::Copy) => {}
             Ok(TransferKind::Move { scripted }) => {
                 kind = TransferKind::Move { scripted };
@@ -156,14 +161,21 @@ pub fn root_source(ui: &mut egui::Ui, r: &egui::Response, world: &World, object:
         return;
     }
     match root_drag(world, object, items, owned) {
-        Ok((taken, kind)) => begin(ui, r, object, &taken, Ok::<_, String>(Some(kind))),
-        Err(error) => begin(ui, r, object, &[], Err(error)),
+        Ok((taken, kind)) => begin(ui, r, object, &taken, Rule::Contents, Ok::<_, String>(Some(kind))),
+        Err(error) => begin(ui, r, object, &[], Rule::Contents, Err(error)),
     }
 }
 
 /// The payload of a drag that `access` allows, one request per item in
 /// order; `Ok(None)` carries nothing.
-fn begin<E: AsRef<str>>(ui: &mut egui::Ui, r: &egui::Response, object: Uuid, items: &[TaskItem], access: Result<Option<TransferKind>, E>) {
+fn begin<E: AsRef<str>>(
+    ui: &mut egui::Ui,
+    r: &egui::Response,
+    object: Uuid,
+    items: &[TaskItem],
+    rule: Rule,
+    access: Result<Option<TransferKind>, E>,
+) {
     if let Err(error) = &access {
         r.clone().on_hover_text(error.as_ref());
     }
@@ -175,6 +187,7 @@ fn begin<E: AsRef<str>>(ui: &mut egui::Ui, r: &egui::Response, object: Uuid, ite
                     object,
                     item: item.clone(),
                     folder: Uuid::nil(),
+                    rule,
                     approved: None,
                     ignore_warning: false,
                 })
@@ -344,6 +357,7 @@ mod tests {
                 ..Default::default()
             },
             folder: world.inventory.root,
+            rule: Rule::Item,
             approved: None,
             ignore_warning: false,
         };
@@ -459,7 +473,9 @@ mod tests {
                 let taken: Vec<_> = actions
                     .iter()
                     .map(|action| match action {
-                        InvAction::TakeTask(req) if req.folder == folder && req.approved.is_none() => req.item.item_id,
+                        InvAction::TakeTask(req) if req.folder == folder && req.approved.is_none() && req.rule == Rule::Item => {
+                            req.item.item_id
+                        }
                         _ => panic!("one TakeTask into the folder per dragged item"),
                     })
                     .collect();
@@ -528,6 +544,29 @@ mod tests {
     }
 
     #[test]
+    fn the_root_folder_of_a_worn_object_takes_no_copy_items_only_when_it_is_ours() {
+        // move_inv_category_world_to_agent has no attachment test and asks permYouOwner();
+        // the same no-copy item dragged on its own is refused (task_inventory::kind).
+        let (mut world, request) = fixture();
+        let object = request.object;
+        let items = contents(&request);
+        let idx = world.objects.index_of_uuid(&object).unwrap();
+        let o = world.objects.get_mut(idx).unwrap();
+        o.parent_id = 1;
+        o.state = 0x10;
+        let ids = |drag: &(Vec<TaskItem>, TransferKind)| drag.0.iter().map(|item| item.item_id.as_u128()).collect::<Vec<_>>();
+        let ours = root_drag(&world, object, &items, true).expect("our worn object");
+        assert_eq!(ids(&ours), [99101, 99102, 99103], "the no-copy item comes along and moves");
+        assert!(matches!(ours.1, TransferKind::Move { .. }));
+        let theirs = root_drag(&world, object, &items, false).expect("someone else's worn object");
+        assert_eq!(ids(&theirs), [99101, 99103], "the no-copy item stays in someone else's attachment");
+        assert!(
+            task_inventory::kind(&world, object, &items[2], true).is_err(),
+            "the same row dragged out alone stays refused"
+        );
+    }
+
+    #[test]
     fn a_real_drag_of_the_root_row_drops_every_takeable_item_into_the_folder() {
         for owned in [true, false] {
             let (world, request) = fixture();
@@ -575,7 +614,9 @@ mod tests {
             let taken: Vec<_> = actions
                 .iter()
                 .map(|action| match action {
-                    InvAction::TakeTask(req) if req.folder == folder && req.object == request.object => req.item.item_id.as_u128(),
+                    InvAction::TakeTask(req) if req.folder == folder && req.object == request.object && req.rule == Rule::Contents => {
+                        req.item.item_id.as_u128()
+                    }
                     _ => panic!("one TakeTask into the folder itself per item"),
                 })
                 .collect();
