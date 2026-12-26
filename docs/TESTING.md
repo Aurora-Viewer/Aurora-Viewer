@@ -221,7 +221,7 @@ Actual grid login and teleporting are performed by the human.
 
 | Variable | Effect |
 |---|---|
-| `AURORA_DEMO=1` | Offline demo mode |
+| `AURORA_DEMO=1` | Offline demo mode. It never opens the user's entries of the system's credential store (logins, proxy, GitHub): nothing there is read, saved or removed |
 | `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1\|empty` | Open the avatar display-exceptions editor |
 | `AURORA_DEMO_POS="x,y"` | Start position |
 | `AURORA_DEMO_PORTALS=1\|near\|no-build\|return` | Open the portal creator with our portal ahead, on us, refused on land without building, or a return behind us |
@@ -10962,7 +10962,8 @@ Viewer's upload window.
     traffic (a choice whose proxy is off is greyed), and the two "without
     the proxy" switches (voice, media) with their warning; turning one on
     asks for a confirmation first. The demo is on loopback, which always
-    stays direct: nothing here goes through a proxy.
+    stays direct: nothing here goes through a proxy. Its user name and
+    password read as missing, and Save says that they were not kept.
   - `alerts` on `confirmations`: reveals its last two groups, the one list
     of every "don't ask / don't show again" answer: the questions of other
     pages (their own rows, still counted on their page) and the warnings
