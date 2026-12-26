@@ -39,7 +39,11 @@ struct Dof {
     tiles: vec4<f32>,
     // focus peaking: colour, w 1 when on
     peak: vec4<f32>,
-    // x: the far end of the sharp zone (m), lens.y its near end
+    // x: the far end of the sharp zone (m), lens.y its near end;
+    // y: the image's pixels for each of the window's (1 in the window, 3
+    // in a photo drawn at three times its rows). The circles too small to
+    // be drawn are told in the window's pixels: told in the image's, a
+    // photo blurred what its viewfinder had shown sharp
     band: vec4<f32>,
 };
 @group(0) @binding(5) var<uniform> dof: Dof;
@@ -180,11 +184,12 @@ fn fs_blur(in: Out) -> Fields {
     let c0 = center.a * 0.5;
     let tile = textureSampleLevel(t_b, samp, in.uv, 0.0).r * 0.5;
     let radius = min(max(max(-c0, 0.0), tile), dof.lens.z * 0.5);
+    let px = dof.band.y;
     var o: Fields;
     // alpha of the far field: how blurred it is here (the composite leaves
     // out what is sharp, so no sharp edge spreads with the upsampling)
-    let far_a = smoothstep(0.5, 1.5, max(-c0, 0.0));
-    if (radius < 0.5) {
+    let far_a = smoothstep(0.5, 1.5, max(-c0, 0.0) / px);
+    if (radius < 0.5 * px) {
         o.far = vec4<f32>(center.rgb, far_a);
         o.near = vec4<f32>(0.0);
         return o;
@@ -214,7 +219,7 @@ fn fs_blur(in: Out) -> Fields {
         let wn = clamp(sn - r + 1.0, 0.0, 1.0);
         // its light spread over its disk: the share that falls here (only
         // what is really out of focus covers what is behind it)
-        let e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn);
+        let e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px);
         near += s.rgb * e;
         near_w += e;
         cover += e * area;
@@ -225,7 +230,7 @@ fn fs_blur(in: Out) -> Fields {
     // behind it is not known), decided here at half resolution so that the
     // upsampling smooths the (not antialiased) depth's staircase.
     // The covering follows the gathered coverage, not the silhouette.
-    let alpha = max(clamp(cover, 0.0, 1.0), smoothstep(1.0, 2.0, c0 * 2.0) * smoothstep(0.25, 0.6, cover));
+    let alpha = max(clamp(cover, 0.0, 1.0), smoothstep(1.0, 2.0, c0 * 2.0 / px) * smoothstep(0.25, 0.6, cover));
     o.near = vec4<f32>(select(vec3<f32>(0.0), near / near_w, near_w > 0.0) * alpha, alpha);
     return o;
 }
@@ -282,7 +287,7 @@ fn fs_composite(in: Out) -> @location(0) vec4<f32> {
     }
     var col = sharp.rgb;
     if (far_w > 1e-4) {
-        col = mix(sharp.rgb, far / far_w, smoothstep(1.0, 3.0, -c));
+        col = mix(sharp.rgb, far / far_w, smoothstep(1.0, 3.0, -c / dof.band.y));
     }
     // the near field over both, spread over its surroundings
     let near_rgb = near.rgb / max(near.a, 1e-4);

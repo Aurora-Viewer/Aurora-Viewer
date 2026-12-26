@@ -815,6 +815,13 @@ impl World {
         self.social.avatar_names.shows(scope, &id)
     }
 
+    /// A light or a spark in the world may single `id` out: it would tell
+    /// who among those around is the one who gave, asked or was invited.
+    /// Asked as it is drawn, `@shownames` can come in between.
+    pub fn rlva_may_point_at(&self, id: Uuid) -> bool {
+        id == self.agent_id || self.rlva_shows_name(NameScope::World, id)
+    }
+
     /// `rlva_shows_name` where the Legacy Viewer names oneself alone, an
     /// `@shownames:<uuid>` exception hidden as anyone
     /// (LLSidepanelTaskInfo::refreshAll, llsidepaneltaskinfo.cpp).
@@ -1300,6 +1307,17 @@ mod tests {
             assert_eq!(creator(other).shows(&id, false, || nearby), !nearby);
             assert_eq!(creator(Uuid::nil()).shows(&id, false, || nearby), !nearby);
         }
+    }
+
+    /// What singles a resident out in the world follows `@shownames` as it
+    /// comes, on oneself never.
+    #[test]
+    fn no_light_points_at_a_resident_shownames_hides() {
+        let (mut world, near) = shownames_world();
+        assert!(!world.rlva_may_point_at(near) && world.rlva_may_point_at(world.agent_id));
+        restrict(&mut world, &format!("shownames:{near}=add"));
+        world.refresh_rlva_privacy();
+        assert!(world.rlva_may_point_at(near));
     }
 
     #[test]

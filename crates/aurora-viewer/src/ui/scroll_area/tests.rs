@@ -919,3 +919,86 @@ fn a_reveal_during_a_glide_wins() {
     // (the reveal lands with egui's own scroll animation)
     assert!((b.offset - 100.0 * ROWS_TALL).abs() < 10.0, "row 100 at the top: {}", b.offset);
 }
+
+/// Content that fills the room it is given never widens the area, whatever
+/// the scale and the margins around it (#7113). The three ways to show one,
+/// with Aurora's bars as in the viewer.
+#[test]
+fn content_as_wide_as_its_room_stays_in_the_area_at_every_scale() {
+    for percent in 75..=200 {
+        let ctx = Bench::build(ScrollBars::default(), 0, |_| {}).ctx;
+        ctx.set_zoom_factor(percent as f32 / 100.0);
+        for _ in 0..4 {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                for way in 0..3 {
+                    let fill = |ui: &mut egui::Ui| {
+                        let size = egui::vec2(ui.available_width(), 500.0);
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    };
+                    let room = egui::Rect::from_min_size(egui::pos2(15.0, 15.0), egui::vec2(333.0, 200.0));
+                    let taken = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                            let area = ScrollArea::vertical().id_salt(way).auto_shrink(false);
+                            match way {
+                                0 => _ = area.show(ui, fill),
+                                1 => _ = area.show_viewport(ui, |ui, _| fill(ui)),
+                                _ => _ = area.show_rows(ui, 20.0, 50, |ui, _| fill(ui)),
+                            }
+                            ui.min_rect().width()
+                        })
+                        .inner;
+                    assert!(taken <= room.width() + 0.01, "{percent} %, way {way}: {taken} in {}", room.width());
+                }
+            }));
+        }
+    }
+}
+
+/// A room narrower than the bar's strip leaves the view less than nothing:
+/// egui is never asked for a negative width, which it asserts against in the
+/// builds with debug assertions (the merge queue's).
+#[test]
+fn a_room_narrower_than_its_bar_is_drawn() {
+    let ctx = Bench::build(ScrollBars::default(), 0, |_| {}).ctx;
+    for _ in 0..4 {
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            for width in [0.0, 1.0, 4.0, 12.0] {
+                let room = egui::Rect::from_min_size(egui::pos2(15.0, 15.0), egui::vec2(width, 100.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                    ScrollArea::vertical().id_salt(width as u32).auto_shrink(false).show(ui, |ui| {
+                        assert!(ui.max_rect().width() >= 0.0, "{width}: {:?}", ui.max_rect());
+                        ui.allocate_exact_size(egui::vec2(1.0, 500.0), egui::Sense::hover());
+                    });
+                });
+            }
+        }));
+    }
+}
+
+/// `show_rows` draws the rows in view, one more under a cut one, and the
+/// last ones when the list got shorter than where it was scrolled to.
+#[test]
+fn show_rows_draws_the_rows_in_view() {
+    let ctx = egui::Context::default();
+    let frame = |total: usize, offset: f32| {
+        let mut shown = 0..0;
+        let mut height = 0.0;
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let out = ScrollArea::vertical()
+                .max_height(100.0)
+                .vertical_scroll_offset(offset)
+                .show_rows(ui, 20.0, total, |ui, rows| {
+                    shown = rows.clone();
+                    for _ in rows {
+                        ui.allocate_space(egui::vec2(50.0, 20.0));
+                    }
+                });
+            height = out.content_size.y;
+        }));
+        (shown, height)
+    };
+    assert_eq!(frame(40, 0.0), (0..5, 995.0));
+    assert_eq!(frame(40, 260.0), (10..16, 995.0));
+    assert_eq!(frame(8, 260.0), (2..8, 195.0));
+}

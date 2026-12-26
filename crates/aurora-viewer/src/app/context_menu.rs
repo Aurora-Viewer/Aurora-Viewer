@@ -49,6 +49,8 @@ pub(super) struct UrlConfirm {
     /// (`link_trust::LinkGate::AskSystemBrowser`): asked every time, so it
     /// has no "Do not warn me again" box.
     pub(super) launch: bool,
+    /// The other site the link's text names (`CtxAction::OpenNamedLink`).
+    pub(super) says: Option<String>,
 }
 
 impl App {
@@ -79,7 +81,12 @@ impl App {
     /// checked (the link warning) and routed (`route_web_link`). `entry`
     /// None reads it from the URL: a Marketplace page or an ordinary link.
     pub(super) fn open_web_link(&mut self, url: String, requested_entry: Option<crate::link_trust::BrowserEntryPoint>) {
-        self.gate_web_link(url, requested_entry, false);
+        self.gate_web_link(url, requested_entry, false, None);
+    }
+
+    /// A web link whose text names another site, `says`.
+    fn open_named_link(&mut self, url: String, says: String) {
+        self.gate_web_link(url, None, false, Some(says));
     }
 
     /// A link a built-in browser's page opened in a new window after a press
@@ -93,12 +100,19 @@ impl App {
             return;
         }
         let entry = external.then_some(crate::link_trust::BrowserEntryPoint::ExplicitExternal);
-        self.gate_web_link(url, entry, true);
+        self.gate_web_link(url, entry, true, None);
     }
 
     /// `open_web_link`, and for a page's new window (`new_window`) the
     /// question before the system browser (`link_trust::link_gate`).
-    fn gate_web_link(&mut self, url: String, requested_entry: Option<crate::link_trust::BrowserEntryPoint>, new_window: bool) {
+    /// `says`: the other site the link's text names, asked first then.
+    fn gate_web_link(
+        &mut self,
+        url: String,
+        requested_entry: Option<crate::link_trust::BrowserEntryPoint>,
+        new_window: bool,
+        says: Option<String>,
+    ) {
         use crate::link_trust::LinkGate;
 
         if let Some(scheme) = crate::link_trust::refused_scheme(&url) {
@@ -113,9 +127,13 @@ impl App {
             crate::link_trust::BrowserEntryPoint::Link
         });
         let system = new_window && crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
-        let gate = crate::link_trust::link_gate(crate::link_trust::classify(&url), self.settings.warn_external_links, system);
+        // a script's page asks with the warning off too, unless the user
+        // trusts its site
+        let warn = self.settings.warn_external_links || crate::link_preview::leads_to_script(&url);
+        let gate = crate::link_trust::link_gate(crate::link_trust::classify(&url), warn, system);
         let (danger, launch) = match gate {
-            LinkGate::Open => return self.route_web_link(url, entry),
+            LinkGate::Open if says.is_none() => return self.route_web_link(url, entry),
+            LinkGate::Open => (None, false),
             LinkGate::Warn(danger) => (danger, false),
             LinkGate::AskSystemBrowser(danger) => (danger, true),
         };
@@ -125,6 +143,7 @@ impl App {
             danger,
             entry,
             launch,
+            says,
         });
     }
 
@@ -444,8 +463,9 @@ impl App {
                 f.blocked = w.is_avatar_blocked(id);
                 f.voice_muted = w.voice_blocked(id);
                 f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
-                f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
-                f.sound_blocks = w.derender.owner_sound_flags(*id);
+                // by the block list or by a local block (`world::partial_blocks`)
+                f.particles_blocked = w.part_blocked(id, crate::world::partial_blocks::Part::Particles);
+                f.sound_blocks = w.sounds_blocked_mask(id);
                 f.contact_sets = w.contact_sets.set_names();
                 f.im_blocked = !w.rlva_can_start_im(*id);
                 f.name_hidden = !w.rlva_can_name(*id);
@@ -999,12 +1019,7 @@ impl App {
             CtxAction::RosterProfile(id) => {
                 self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id);
             }
-            CtxAction::ToggleBlock(id) => {
-                let name = self.world.legacy_name(&id).unwrap_or_else(|| self.world.social.name_of(&id));
-                if let Err(e) = self.world.toggle_block_avatar(id, &name) {
-                    self.world.system_message(e);
-                }
-            }
+            CtxAction::ToggleBlock(id) => self.toggle_block_resident(id),
             CtxAction::ModerateGroupText { session, agent, allow } => {
                 self.send(aurora_net::NetCommand::ModerateText { session, agent, allow });
             }
@@ -1038,13 +1053,17 @@ impl App {
                 let target = target.map_or(Target::Everyone, Target::Resident);
                 self.send(NetCommand::ModerateVoice { target, mute });
             }
+            // ticked when the block list or a local block covers the part
+            // (`world::partial_blocks`), and always switched
             CtxAction::ToggleOwnerParticleFilter(id) => {
-                let blocked = !self.settings.particle_filters.blocked(id, true);
-                if self.settings.particle_filters.set(id, true, blocked) {
-                    self.settings.save();
-                }
+                use crate::world::partial_blocks::Part;
+                self.world.follow_local_blocks(&self.settings.particle_filters);
+                let on = !self.world.part_blocked(&id, Part::Particles);
+                self.set_partial_block(id, Part::Particles, on);
             }
-            CtxAction::SetOwnerSoundBlock { owner, flag, blocked } => self.set_owner_sound_block(owner, flag, blocked),
+            CtxAction::SetOwnerSoundBlock { owner, flag, blocked } => {
+                self.set_partial_block(owner, crate::world::partial_blocks::Part::Sound(flag), blocked)
+            }
             CtxAction::InviteToGroup(id) => self.group_profile_ui.invite.choose_group(vec![id]),
             CtxAction::GiveCallingCard(id) => self.world.offer_calling_card(id),
             CtxAction::ToggleBlockObject { id, name } => {
@@ -1251,7 +1270,9 @@ impl App {
                 self.teleport_to_location(region, pos);
             }
             CtxAction::AppLink(link) => self.run_app_link(link),
+            CtxAction::PageChat { channel, text } => self.ask_page_chat(channel, &text),
             CtxAction::OpenUrl(url) => self.open_web_link(url, None),
+            CtxAction::OpenNamedLink { url, says } => self.open_named_link(url, says),
             CtxAction::OpenUrlExternal(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::ExplicitExternal)),
             CtxAction::OpenNewWindowUrl { url, external } => self.open_new_window_link(url, external),
             CtxAction::TeleportToPlaceConfirmed(region, pos) => {
