@@ -64,6 +64,11 @@ impl Graphics {
     pub fn binding(&self) -> (xr::Instance, xr::SystemId) {
         (self.xr.clone(), self.system)
     }
+    /// Virtual Desktop's runtime (VDXR) is for Windows: never this one, so a
+    /// lost device here is destroyed as before (main_thread.rs `RuntimeDevice`).
+    pub(crate) fn virtual_desktop(&self) -> bool {
+        false
+    }
     /// (`_fault`: Metal has no driver fault report, gpu_diagnostics)
     pub fn open(
         &self,
