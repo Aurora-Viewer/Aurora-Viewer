@@ -48,14 +48,14 @@
 // lamp, 5 cm over one 4000 m up and 10 m away, 8 cm over one 2040 m up and 14 m
 // away.
 // And some grain is left. A pixel whose reads miss a thin caster is lit whole,
-// a white dot in its shadow. Around an arm, a stand or a pole alone, up to two
-// thirds of the way to the light, fewer than 1 pixel in a thousand is more than
-// 0.05 from the mean. Where the reads are too few there are more; examples, in a
-// thousand, with a softbox of 1 m and of 2 m: 10 and 36 around an arm 2 m up
-// over a torso, 8 and none around one four fifths of the way to the light, 17
-// and 128 under eight slats 4 cm wide. From pixel to pixel the light deviates
-// by 0.05 at most at the foot of a post and around an arm over a torso, and by
-// 0.03 at most in the other tests that measure it.
+// a white dot in its shadow. Around one alone (an arm 8 cm wide from 0.4 to 2 m
+// up, a stand 4 cm wide 1 m up, a pole 5 cm wide 1.8 m up), fewer than 1 pixel
+// in a thousand is more than 0.05 from the mean. Where the reads are too few
+// there are more; examples, in a thousand, with a softbox of 1 m and of 2 m: 10
+// and 36 around an arm 2 m up over a torso, 8 and none around one four fifths of
+// the way to the light, 17 and 128 under eight slats 4 cm wide. From pixel to
+// pixel the light deviates by 0.05 at most at the foot of a post and around an
+// arm over a torso, and by 0.03 at most in the other tests that measure it.
 
 // The reads of the search for casters, for a light of 1 m or less. The larger
 // the light, the farther they spread, and the more of them it takes to meet a

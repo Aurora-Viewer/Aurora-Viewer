@@ -800,7 +800,7 @@ fn a_softbox_shadow_has_no_bands_and_little_grain_gpu() {
         let lit = gpu.mean_over_turns(&pole(0.05, 1.0), 0.0);
         assert!((lit - 0.81).abs() < 0.06, "under the pole: {lit}");
         let grain = gpu.deviation_over_turns(&pole(0.05, 1.0), 0.15);
-        assert!(grain < 0.05, "grain beside the pole: {grain}");
+        assert!(grain < 0.03, "grain beside the pole: {grain}");
     });
 }
 
@@ -849,8 +849,8 @@ const FLOORS: [Floor; 3] = [
 ];
 
 /// The eight that go dark, whole or in part, where the map's corners are placed with
-/// each product and sum rounded, as the processor and a software adapter do. A card
-/// fuses them, and lights these whole.
+/// each product and sum rounded, as the processor and a software adapter do. NVIDIA's
+/// cards fuse them, and light these whole; no other has been tried.
 const FUSED: [Floor; 8] = [
     (Vec3::new(212.77753, 185.85278, 2603.525), 13.615559, 0.016131219, 17.534739),
     (Vec3::new(110.645645, 145.75269, 2763.996), 13.869761, 0.6731209, 3.169889),
@@ -1003,7 +1003,7 @@ fn a_caster_far_above_does_not_blur_a_shadow_that_touches_gpu() {
     on_gpu(|gpu| {
         let mut casters = plate(0.1);
         // a roof 1 m up, open over x and y within 0.25: the lamp sees its rim
-        // at 0.375 on the floor, within the 0.5 m searched but past, from the
+        // at 0.375 on the floor, where the search meets it, but past, from the
         // points read, the 0.25 m its shadow spreads. All round, so that
         // enough of the samples find it to show in the width if it counted.
         casters.extend(quad(Vec3::new(0.25, -10.0, 1.0), Vec3::X * 9.75, Vec3::Y * 20.0));

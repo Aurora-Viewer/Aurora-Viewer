@@ -1112,8 +1112,8 @@ most lights there can be (eight shadow maps, and eight rows with
 `:folded`; on a card whose textures stop at 8,192 pixels, four maps at the
 highest shadow quality and eight at the others); the log gives `studio lights
 demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
-`AURORA_PROJECTOR_SIZE=1` gives eight softboxes, to measure the most they can
-cost.
+`AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
+eight softboxes cost: their beams, 90° and not 40°, light more of the view.)
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`

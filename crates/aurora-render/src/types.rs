@@ -1287,7 +1287,9 @@ pub struct Projector {
     /// draws the shadow of a projector.
     pub shadow_matrix: Mat4,
     /// Radius of the light (m): its shadows soften with the distance from
-    /// what casts them (softbox_shadow.wgsl). 0: a lamp without a size.
+    /// what casts them, those of its map (softbox_shadow.wgsl) and those of
+    /// its traced rays, which go to a disc of this radius (rt_lights.wgsl
+    /// `light_size`). 0: a lamp without a size.
     pub light_radius: f32,
 }
 

@@ -510,8 +510,8 @@ pub(crate) fn water_spectrum_wgsl() -> &'static str {
 
 /// common.wgsl + shadow_plane.wgsl + softbox_shadow.wgsl +
 /// water_spectrum.wgsl together, as the scene module takes them: built once
-/// from the copies above, so the binary holds each file once and only this text (280 KB) exists twice, in
-/// memory.
+/// from the copies above, so the binary holds each file once and only this
+/// text (280 KB) exists twice, in memory.
 static COMMON_SHADER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     [
         crate::common_wgsl(),

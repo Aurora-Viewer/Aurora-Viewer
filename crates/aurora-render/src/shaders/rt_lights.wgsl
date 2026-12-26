@@ -255,7 +255,8 @@ const SUN_ASK_SLOTS: u32 = 64u;
 const SUN_ASK_WORDS: u32 = 128u;
 // No ray around met anything: how sharp the shadow is, is not known.
 const PENUMBRA_UNKNOWN: f32 = 1e9;
-// A light's radius (m): its prim's, within these. The Legacy Viewer's point
+// A light's radius (m): its prim's, within these, but for a light with a size
+// of its own, a softbox (`light_size`). The Legacy Viewer's point
 // lights cast no shadow: the size is this pass's own, a lamp's bulb at
 // least, and no wider than a large lamp however large the prim.
 const LIGHT_SIZE_MIN: f32 = 0.04;

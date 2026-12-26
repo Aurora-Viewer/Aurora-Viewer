@@ -31,8 +31,8 @@ pub fn fragment_inv_w(fragment: &str, adapter: &wgpu::Adapter) -> String {
 }
 
 /// Whether the default adapter is a software one, as Windows' is on the merge
-/// queue's runner (WARP). It rounds what a card does not: each product and sum of
-/// a matrix, where a card fuses them, and its sine is good to a few hundred
+/// queue's runner (WARP). It rounds what a card may not: each product and sum of a
+/// matrix, where NVIDIA's fuse them, and its sine is good to a few hundred
 /// thousandths. A test that holds a card to the last digits asks first. (Takes
 /// [`lock`]: not for a test that holds it.)
 pub fn software() -> bool {

@@ -111,8 +111,8 @@ struct ProjectorLight {
     matrix: mat4x4<f32>,     // world to the projected texture
     origin: vec4<f32>,       // apex of the frustum, w focus
     dir: vec4<f32>,          // direction, w depth of the frustum
-    params: vec4<f32>,       // x near distance, y ambiance
-    tex: vec4<u32>,          // x texture slot
+    params: vec4<f32>,       // x near distance, y ambiance, z the light's radius (0: no size)
+    tex: vec4<u32>,          // x texture slot, y its shadow map plus one (0: none)
 };
 
 struct Frame {
@@ -3864,7 +3864,7 @@ fn softbox_face(n: vec3<f32>) -> vec3<f32> {
 // rounded mesh, that normal's: its neighbours have the same one there, and what
 // stands over it still casts. (With the face's plane turned over, nothing
 // would.) Zero where neither does: no plane, and the whole disc counts. The
-// traced shadows go by the same rule (rt_lights.wgsl `light_ray`).
+// traced shadows go by the same rule (rt_lights.wgsl `disc_rise`).
 //
 // But the filter lifts the point off the surface, by this vector times
 // SOFTBOX_LIFT, and must not lift it past the middle of the disc. Where that is
