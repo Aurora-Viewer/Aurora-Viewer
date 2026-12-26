@@ -1,7 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   [Firestorm] newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
 //   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerobject.cpp, newview/llvoavatar.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -87,9 +90,41 @@ pub struct Parked {
     coarse: Option<Vec<(Uuid, Vec3)>>,
     /// How many lists it sent while parked.
     coarse_lists: usize,
+    /// When it was parked: of two parked copies of an object (parked, then
+    /// live in another region, parked again there), the later one is the
+    /// object (`World::dying_with`).
+    parked_at: Option<std::time::Instant>,
+}
+
+impl Parked {
+    /// The ids of its objects: they die with the region
+    /// (`World::stop_region_animation_sources`).
+    pub(super) fn ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.objects.iter().map(|o| o.full_id)
+    }
 }
 
 impl World {
+    /// Whether `id` is an object of a parked region: still known, as the
+    /// Second Life viewer keeps a region's objects until it closes.
+    pub(super) fn is_parked(&self, id: &Uuid) -> bool {
+        self.parked.values().any(|p| p.objects.iter().any(|o| o.full_id == *id))
+    }
+
+    /// The objects of a parked region taken out of `parked` that die with
+    /// it: not those another region parked later as well (the object went
+    /// there and was parked again: that copy is the object now).
+    pub(super) fn dying_with(&self, region: &Parked) -> Vec<Uuid> {
+        // indexed once: two parked regions can hold tens of thousands each
+        let later: HashSet<Uuid> = self
+            .parked
+            .values()
+            .filter(|p| p.parked_at > region.parked_at)
+            .flat_map(Parked::ids)
+            .collect();
+        region.ids().filter(|id| !later.contains(id)).collect()
+    }
+
     /// An object event of a parked region waits for its objects: None when
     /// the event was put aside.
     pub(super) fn hold_for_parked(&mut self, ev: NetEvent) -> Option<NetEvent> {
@@ -165,6 +200,13 @@ impl World {
         if self.parked.contains_key(&handle) {
             return;
         }
+        // the arrival in a region this far always takes us off a seat left
+        // here (the Second Life viewer gets off when the arrival's update
+        // of our avatar has no parent: LLViewerObject::processUpdateMessage
+        // → LLVOAvatar::setParent(NULL) → getOffObject, Second Life viewer,
+        // indra/newview/llvoavatar.cpp): parking would detach the avatar
+        // without the seat's stops otherwise (#6796)
+        self.get_off_seat_in_region(handle);
         // LLViewerObjectList::killObject never destroys gAgentAvatarp: our
         // avatar moves to the agent's region with what it wears
         let kept = match (self.objects.index_of_uuid(&self.agent_id), self.main_region) {
@@ -200,6 +242,7 @@ impl World {
                 events: Vec::new(),
                 coarse,
                 coarse_lists: 0,
+                parked_at: Some(started),
             },
         );
     }
