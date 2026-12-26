@@ -635,11 +635,12 @@ impl Writer {
     /// their next look.
     fn clear(&mut self, pack: &Inner) -> io::Result<()> {
         self.current = None;
-        let mut left = 0;
+        // (with what an earlier one had to leave, which has no index any more)
+        let mut left = segment::remove_orphans(&pack.folder);
         for name in segment::names(&pack.folder)? {
             self.leave(pack, name);
-            // (data that some program holds leave at the next start: they have no
-            // index then)
+            // (data that some program holds leave the next time that all is cleared, or at
+            // the next start: they have no index then)
             for kind in ["data", "index"] {
                 let removed = std::fs::remove_file(segment::file(&pack.folder, name, kind));
                 left += usize::from(removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound));

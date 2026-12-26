@@ -565,6 +565,10 @@ fn what_is_held_when_all_is_cleared_leaves_later() {
     b.look();
     assert!(b.pack.stats().textures == 0 && data.exists());
     assert_eq!(b.pack.stats().left, 1);
+    // (cleared again: it is still there, and still counted)
+    b.shared().clear();
+    b.look();
+    assert_eq!(b.pack.stats().left, 1);
     drop((b, held));
     let b = Bench::open(folder.path(), &options());
     assert!(b.pack.stats().textures == 0 && !data.exists());
