@@ -418,6 +418,14 @@ fn additional_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     st.dual_clicked |= dual.clicked();
 }
 
+/// Auto-sort, on the folder shown or selected (Objects otherwise).
+fn sorter_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
+    if tool_button(ui, p, "wand", aurora_i18n::tr!("inventory-sorter-open"), st.sorter_open()).clicked() {
+        // (the explorer's folder, else the window's own)
+        st.request_sorter(if st.browse.is_nil() { st.scope } else { st.browse });
+    }
+}
+
 /// Direct counterparts of LLPanelMainInventory's collapse_btn / expand_btn.
 fn tree_buttons(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     for (open, icon, tip) in [
@@ -468,6 +476,7 @@ pub(super) fn search_row(
         }
         details_button(ui, p, prefs, layout);
         rights::button(ui, p, &mut prefs.rights, BAR);
+        sorter_button(ui, p, st);
         additional_button(ui, p, st);
         let sort = tool_button(ui, p, "arrows-sort", aurora_i18n::tr!("inventory-sort-menu"), false);
         menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
@@ -566,6 +575,7 @@ pub(super) fn explorer_row(
             menu::dropdown(&columns, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 super::columns::options(ui, p, &mut prefs.explorer, &mut prefs.rights, &st.column_fit, layout);
             });
+            sorter_button(ui, p, st);
             additional_button(ui, p, st);
             let new = widgets::action_button(ui, p, "plus", new_label, widgets::ActionKind::Primary, Vec2::new(new_w, BAR));
             menu::dropdown(&new, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
@@ -594,6 +604,7 @@ pub(super) fn explorer_row(
             menu::dropdown(&columns, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 super::columns::options(ui, p, &mut prefs.explorer, &mut prefs.rights, &st.column_fit, layout);
             });
+            sorter_button(ui, p, st);
             additional_button(ui, p, st);
             let sort = tool_button(ui, p, "arrows-sort", aurora_i18n::tr!("inventory-sort-menu"), false);
             menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {

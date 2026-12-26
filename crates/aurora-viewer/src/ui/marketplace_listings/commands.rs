@@ -238,7 +238,7 @@ impl ListingsUi {
             Some(prompt) => {
                 self.bring_up();
                 self.confirm = Some(Confirm::Inventory {
-                    change,
+                    change: Box::new(change),
                     cut,
                     prompt,
                     editor,
