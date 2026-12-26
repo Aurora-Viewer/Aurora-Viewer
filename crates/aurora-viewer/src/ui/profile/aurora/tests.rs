@@ -9,6 +9,7 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
+use super::super::close_or_confirm;
 use super::*;
 use aurora_net::profile::flags;
 
@@ -974,14 +975,15 @@ fn frame_buttons(output: &egui::FullOutput) -> Vec<(Option<String>, Rect)> {
 
 /// Where `target` is written in a frame, its popups included.
 fn text_at(output: &egui::FullOutput, target: &str) -> Option<Rect> {
-    fn visit(shape: &egui::Shape, target: &str) -> Option<Rect> {
-        match shape {
-            egui::Shape::Text(t) if t.galley.text() == target => Some(t.galley.rect.translate(t.pos.to_vec2())),
-            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| visit(s, target)),
-            _ => None,
-        }
+    output.shapes.iter().find_map(|s| shape_text_at(&s.shape, target))
+}
+
+fn shape_text_at(shape: &egui::Shape, target: &str) -> Option<Rect> {
+    match shape {
+        egui::Shape::Text(t) if t.galley.text() == target => Some(t.galley.rect.translate(t.pos.to_vec2())),
+        egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| shape_text_at(s, target)),
+        _ => None,
     }
-    output.shapes.iter().find_map(|s| visit(&s.shape, target))
 }
 
 /// The texts of a frame, its popups included.
@@ -1242,4 +1244,142 @@ fn birth_and_status_share_a_line_only_while_both_fit() {
     // one of them missing: the other has the line to itself
     assert!(meta_fits_one_line(0.0, 900.0, 200.0));
     assert!(meta_fits_one_line(900.0, 0.0, 200.0));
+}
+
+/// Our Aurora profile on its Classifieds tab, a new classified started and
+/// not published.
+fn unpublished_classified(compact: bool) -> PhotoFixture {
+    let mut f = PhotoFixture::new(false, compact);
+    f.world.agent_id = f.id;
+    f.world.balance = Some(1000);
+    let w = &mut f.profiles.windows[0];
+    w.tab = TAB_CLASSIFIEDS;
+    w.classifieds_asked = true;
+    let e = super::super::ClassifiedEdit {
+        name: "Open studio".into(),
+        price: 50,
+        ..Default::default()
+    };
+    w.classified_edit = Some((e, Default::default()));
+    w.classified_sel = Some(Uuid::nil());
+    f
+}
+
+/// Clicks a button of the bar at the bottom of the window, drawn after the
+/// form's own (Cancel); gives what the profile asks to send.
+fn click_bar(f: &mut PhotoFixture, text: &str) -> Vec<ProfileAction> {
+    let mut sent = Vec::new();
+    for _ in 0..7 {
+        sent.extend(f.frame_actions(Vec::new()).1);
+    }
+    let (out, actions) = f.frame_actions(Vec::new());
+    sent.extend(actions);
+    let at = out.shapes.iter().rev().find_map(|s| shape_text_at(&s.shape, text));
+    let at = at.unwrap_or_else(|| panic!("no {text:?} in {:?}", frame_texts(&out)));
+    for events in click_at(at.center()) {
+        sent.extend(f.frame_actions(events).1);
+    }
+    sent
+}
+
+/// Whether the window's last frame shows `text`.
+fn shows(f: &mut PhotoFixture, text: &str) -> bool {
+    (0..7).for_each(|_| drop(f.frame_actions(Vec::new())));
+    text_at(&f.frame_actions(Vec::new()).0, text).is_some()
+}
+
+#[test]
+fn closing_over_an_unpublished_classified_says_it_will_be_lost() {
+    let question = aurora_i18n::tr!("ui-profile-classified-unpublished");
+    for compact in [false, true] {
+        let mut f = unpublished_classified(compact);
+        // the bar of the edits, then the question of the closing window
+        assert!(shows(&mut f, aurora_i18n::tr!("common-save")) && !shows(&mut f, question));
+        close_or_confirm(&mut f.profiles.windows[0], false);
+        // (Save can't publish it: its price is asked first)
+        assert!(shows(&mut f, question) && !shows(&mut f, aurora_i18n::tr!("common-save")));
+        // Cancel keeps the window and the classified
+        assert!(click_bar(&mut f, aurora_i18n::tr!("common-cancel")).is_empty());
+        let w = &f.profiles.windows[0];
+        assert!(!w.confirm_close && w.publish.is_none());
+        assert_eq!(w.classified_edit.as_ref().unwrap().0.name, "Open studio");
+        // OK drops it and closes, nothing published
+        close_or_confirm(&mut f.profiles.windows[0], false);
+        assert!(click_bar(&mut f, aurora_i18n::tr!("common-ok")).is_empty());
+        assert!(f.profiles.windows.is_empty());
+    }
+}
+
+/// The window of `unpublished_classified` closed with the biography edited
+/// too, and OK clicked: the usual bar follows.
+fn closing_over_both() -> PhotoFixture {
+    let mut f = unpublished_classified(false);
+    let w = &mut f.profiles.windows[0];
+    w.about = Edit::with("Before");
+    w.about.text = "After".into();
+    close_or_confirm(w, false);
+    assert!(click_bar(&mut f, aurora_i18n::tr!("common-ok")).is_empty());
+    f
+}
+
+#[test]
+fn losing_an_unpublished_classified_asks_about_the_other_edits() {
+    let question = aurora_i18n::tr!("ui-profile-classified-unpublished");
+    // Cancel on the usual bar keeps everything, the classified included
+    let mut f = closing_over_both();
+    assert_eq!(unsaved_parts(&f.profiles.windows[0]).len(), 1);
+    assert!(!shows(&mut f, question));
+    assert!(click_bar(&mut f, aurora_i18n::tr!("common-cancel")).is_empty());
+    assert!(!shows(&mut f, question));
+    let w = &f.profiles.windows[0];
+    assert!(!w.confirm_close && w.about.text == "After");
+    assert_eq!(w.classified_edit.as_ref().unwrap().0.name, "Open studio");
+    // closing again asks again
+    close_or_confirm(&mut f.profiles.windows[0], false);
+    assert!(shows(&mut f, question));
+    // Save sends the biography alone, then closes
+    let mut f = closing_over_both();
+    f.time += 1.0;
+    let sent = click_bar(&mut f, aurora_i18n::tr!("common-save"));
+    assert!(matches!(&sent[..], [ProfileAction::Save { .. }]));
+    assert!(f.profiles.windows.is_empty());
+    // Ignore sends nothing
+    let mut f = closing_over_both();
+    assert!(click_bar(&mut f, aurora_i18n::tr!("common-ignore")).is_empty());
+    assert!(f.profiles.windows.is_empty());
+}
+
+#[test]
+fn a_double_click_on_ok_does_not_save_the_other_edits() {
+    let mut f = unpublished_classified(false);
+    let w = &mut f.profiles.windows[0];
+    w.about = Edit::with("Before");
+    w.about.text = "After".into();
+    close_or_confirm(w, false);
+    f.settle();
+    let out = f.settle();
+    let label = aurora_i18n::tr!("common-ok");
+    let at = out.shapes.iter().rev().find_map(|s| shape_text_at(&s.shape, label));
+    let at = at.expect("OK in the question").center();
+    // the usual bar takes the question's place between the two clicks
+    for events in click_at(at).into_iter().chain([Vec::new(), Vec::new()]).chain(click_at(at)) {
+        assert!(f.frame_actions(events).1.is_empty(), "the second click saved");
+    }
+    assert_eq!(f.profiles.windows.len(), 1);
+    // a click of its own, later, does save: Save is in OK's place
+    f.time += 1.0;
+    let sent: Vec<_> = click_at(at).into_iter().flat_map(|e| f.frame_actions(e).1).collect();
+    assert!(matches!(&sent[..], [ProfileAction::Save { .. }]));
+}
+
+#[test]
+fn publishing_the_classified_ends_the_question_of_the_closing_window() {
+    let mut f = unpublished_classified(false);
+    close_or_confirm(&mut f.profiles.windows[0], false);
+    let question = aurora_i18n::tr!("ui-profile-classified-unpublished");
+    assert!(shows(&mut f, question));
+    // (what the price strip leaves once its fee is confirmed)
+    f.profiles.windows[0].classified_edit = None;
+    assert!(!shows(&mut f, question) && !shows(&mut f, aurora_i18n::tr!("common-ignore")));
+    assert!(!f.profiles.windows[0].confirm_close);
 }
