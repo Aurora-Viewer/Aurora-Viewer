@@ -66,9 +66,10 @@ impl App {
 
     /// The photo mode is over the windows: the importer goes on without its
     /// own, for the local images of a studio light's texture picker to be
-    /// added, taken off and read again when their file changes. A file that
-    /// cannot be read says why at once; the importer, which it opens, comes
-    /// with the other windows.
+    /// added, taken off and read again when their file changes. A file just
+    /// added that cannot be read says why at once; the importer, which it
+    /// opens, comes with the other windows. One that fails to be read again
+    /// keeps its last image without a word, as with the importer closed.
     pub(super) fn imports_over_photo(&mut self, ctx: &egui::Context, palette: &Palette) {
         let before = self.imports.active.filter(|_| self.imports.open);
         self.imports_frame(ctx, palette, false);

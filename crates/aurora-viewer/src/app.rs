@@ -10095,8 +10095,9 @@ impl App {
             return true;
         }
         // before the poser, which keeps the other clicks: a studio light's
-        // colour is picked with it open too
-        if self.color_pipette() {
+        // colour is picked with it open too (Report Abuse's object picker,
+        // below, still comes first)
+        if self.color_pipette() && !self.report_abuse.picking {
             self.left_down = true;
             self.sample_build_color();
             return true;
