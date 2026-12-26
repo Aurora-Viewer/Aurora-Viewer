@@ -48,7 +48,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 /// Property of the stream that says which plugin it belongs to.
@@ -59,8 +59,8 @@ const STREAM_NAME: &str = "Aurora Viewer media";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// Volumes this close (of 65,536 at full volume) are the same one.
 const SAME_VOLUME: u32 = 4;
-/// A server that refused us is asked again after this long, at the next
-/// request.
+/// A server that refused us, or that went away, is asked again after this
+/// long, for as long as a page has a volume to set.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -143,14 +143,28 @@ fn sender() -> &'static Sender<Request> {
     })
 }
 
+/// How long to wait for a request before asking the server again: `None`, as
+/// long as it takes, with nothing to ask it. A volume is sent once, when it
+/// changes, so nothing else would set it on a server that comes back.
+fn retry_wait(retry_at: Option<Instant>, now: Instant, wanted: &HashMap<String, f32>) -> Option<Duration> {
+    retry_at.filter(|_| !wanted.is_empty()).map(|at| at.saturating_duration_since(now))
+}
+
 fn run(requests: Receiver<Request>, events: Sender<Request>) {
     let mut wanted: HashMap<String, f32> = HashMap::new();
     let mut server: Option<Server> = None;
     let mut retry_at: Option<Instant> = None;
-    while let Ok(first) = requests.recv() {
+    loop {
+        let first = match retry_wait(retry_at, Instant::now(), &wanted) {
+            Some(wait) => requests.recv_timeout(wait),
+            None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        if matches!(first, Err(RecvTimeoutError::Disconnected)) {
+            return;
+        }
         // everything waiting at once: a slider dragged asks many times
         let mut stale = false;
-        for request in std::iter::once(first).chain(requests.try_iter()) {
+        for request in first.into_iter().chain(requests.try_iter()) {
             match request {
                 Request::Set { tag, volume } => {
                     wanted.insert(tag, volume);
@@ -343,6 +357,19 @@ mod tests {
             value,
             format!("application.name='Aurora Viewer media' aurora.media='{}'", volume.tag)
         );
+    }
+
+    #[test]
+    fn a_lost_server_is_asked_again_only_while_a_page_waits() {
+        let now = Instant::now();
+        let page = HashMap::from([("1-1".to_string(), 0.4)]);
+        // nothing went wrong: the next request is awaited
+        assert_eq!(retry_wait(None, now, &page), None);
+        assert_eq!(retry_wait(Some(now + RETRY_AFTER), now, &page), Some(RETRY_AFTER));
+        // the time has passed: at once
+        assert_eq!(retry_wait(Some(now), now + RETRY_AFTER, &page), Some(Duration::ZERO));
+        // no page left: the server is left alone
+        assert_eq!(retry_wait(Some(now), now, &HashMap::new()), None);
     }
 
     #[test]
