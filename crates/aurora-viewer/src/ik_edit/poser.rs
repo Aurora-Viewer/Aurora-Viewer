@@ -51,14 +51,21 @@ mod tests;
 /// skeleton's T, as the poser's T-pose sets it
 /// (FSPoserAnimator::setAllAvatarStartingRotationsToZero), with both
 /// shoulders lowered by `lowered` radians; the shape's own joint positions
-/// and scales are kept. A poser layer like the others: drawn on our screen
-/// only, nothing is sent.
+/// and scales are kept. The face (mFaceRoot and every joint under it) and
+/// the eyes keep what plays now: a head that needs its face pose to look
+/// right (lids, mouth) keeps its expression (#3857). A poser layer like
+/// the others: drawn on our screen only, nothing is sent.
 pub(crate) fn standing_pose(world: &World, subject: Uuid, lowered: f32) -> Option<Arc<SubjectPose>> {
     let rig = &world.avatar_lib.rig;
     let frame = Frame::subject(world, subject)?;
     let mut pose = SubjectPose::capture(rig, &frame)?;
-    pose.rotations.clone_from(&rig.local_rot);
-    pose.origin.clone_from(&rig.local_rot);
+    let face = face_joints(rig);
+    for joint in 0..rig.len() {
+        if !face[joint] {
+            pose.rotations[joint] = rig.local_rot[joint];
+        }
+    }
+    pose.origin.clone_from(&pose.rotations);
     // the arms reach along ±Y in the T, the avatar facing +X: a turn about
     // X brings them down on both sides
     for (name, sign) in [("mShoulderLeft", -1.0), ("mShoulderRight", 1.0)] {
@@ -67,6 +74,28 @@ pub(crate) fn standing_pose(world: &World, subject: Uuid, lowered: f32) -> Optio
         }
     }
     pose.valid(rig).then(|| Arc::new(pose))
+}
+
+/// The joints the outfit portrait leaves as they play: mFaceRoot and its
+/// descendants, and the two eyes (children of mHead, beside the face).
+fn face_joints(rig: &Rig) -> Vec<bool> {
+    let face_root = rig.names.get("mFaceRoot").copied();
+    let eyes = ["mEyeLeft", "mEyeRight"].map(|name| rig.names.get(name).copied());
+    (0..rig.len())
+        .map(|joint| {
+            if eyes.contains(&Some(joint)) {
+                return true;
+            }
+            let mut at = Some(joint);
+            while let Some(j) = at {
+                if Some(j) == face_root {
+                    return true;
+                }
+                at = rig.parent[j];
+            }
+            false
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
