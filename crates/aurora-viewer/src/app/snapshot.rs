@@ -2125,12 +2125,9 @@ impl App {
 
     fn photo_save(&mut self, size: (u32, u32), rgba: Vec<u8>, chosen: Option<PathBuf>, cutout: bool) {
         let s = &self.settings.snapshot;
-        // a cut-out photo is a PNG whatever the format chosen: the only
-        // one of them with an alpha
-        let wanted = if cutout { snapshot::FileFormat::Png } else { s.format };
+        let wanted = s.format_for(cutout);
         let (format, path) = match chosen {
-            Some(path) if cutout => (wanted, path.with_extension(wanted.extension())),
-            Some(path) => (snapshot::FileFormat::of_path(&path).unwrap_or(wanted), path),
+            Some(path) => snapshot::chosen_path(path, wanted, cutout),
             None => {
                 let stamp = s.timestamp_names.then(snapshot::local_stamp);
                 (wanted, snapshot::free_path(&s.folder(), &s.base_name, stamp.as_deref(), wanted))
@@ -2734,11 +2731,6 @@ impl App {
                     if let Some(folder) = path.parent() {
                         self.settings.snapshot.folder = Some(folder.to_path_buf());
                     }
-                    let path = if snapshot::FileFormat::of_path(&path).is_some() {
-                        path
-                    } else {
-                        path.with_extension(self.settings.snapshot.format.extension())
-                    };
                     self.settings.save();
                     self.photo_take(renderer, Some(path));
                 } else {
@@ -2892,16 +2884,32 @@ impl App {
                 let folder = s.folder();
                 let _ = std::fs::create_dir_all(&folder);
                 let stamp = s.timestamp_names.then(snapshot::local_stamp);
-                let name = snapshot::free_path(&folder, &s.base_name, stamp.as_deref(), s.format);
+                // (the photo held, or the one the isolation will make, the
+                // choosing in the scene stopped as `photo_job` does: a change
+                // behind the dialog is `chosen_path`'s to settle)
+                let isolation = &mut self.world.photo_isolation;
+                if save_as {
+                    isolation.set_picking(false);
+                }
+                let cutout = self.snapshots.held.as_ref().map_or(isolation.empty_background(), |h| h.cutout);
+                let extensions = snapshot::FileFormat::save_as_extensions(cutout);
+                let name = snapshot::free_path(&folder, &s.base_name, stamp.as_deref(), s.format_for(cutout));
                 let name = name.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let title = self.snapshots.dialog_title;
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 std::thread::spawn(move || {
                     let dialog = rfd::FileDialog::new().set_directory(&folder).set_title(title);
                     let path = if save_as {
+                        // (the one format of a cut-out photo by its name: "Images"
+                        // would hide that the others are not offered)
+                        let kind = if cutout {
+                            snapshot::FileFormat::Png.label()
+                        } else {
+                            aurora_i18n::tr!("photo-images")
+                        };
                         dialog
                             .set_file_name(name)
-                            .add_filter(aurora_i18n::tr!("photo-images"), &["png", "jpg", "jpeg", "bmp"])
+                            .add_filter(kind, extensions)
                             .save_file()
                     } else {
                         dialog.pick_folder()
