@@ -1,7 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   [Firestorm] newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
 //   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerobject.cpp, newview/llvoavatar.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
