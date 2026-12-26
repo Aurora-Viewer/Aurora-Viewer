@@ -937,8 +937,9 @@ mod tests {
         }
         // a single one: twenty pictures a second, whatever the film's rate
         assert_eq!(ten_seconds(24, 60, 1).0, 200);
-        // two: forty at most, enough up to 30 a second
-        assert_eq!(ten_seconds(60, 60, 2).0, 400);
+        // two: forty a second, enough up to 30 (the last one of the ten
+        // seconds comes back after their end)
+        assert_eq!(ten_seconds(60, 60, 2).0, 399);
         // a faster window needs no more, and asks for no more than the film has
         let (pictures, frames) = ten_seconds(24, 300, at_once);
         assert_eq!(u64::from(pictures), frames);
