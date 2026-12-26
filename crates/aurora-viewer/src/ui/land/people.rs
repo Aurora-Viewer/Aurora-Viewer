@@ -156,7 +156,7 @@ fn friend_rows(world: &mut World, query: &str) -> Vec<(Uuid, String, String)> {
 }
 
 /// The parcel selected now (region, local id).
-fn parcel_here(world: &World) -> Option<(aurora_net::RegionHandle, i32)> {
+pub(super) fn parcel_here(world: &World) -> Option<(aurora_net::RegionHandle, i32)> {
     world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)))
 }
 

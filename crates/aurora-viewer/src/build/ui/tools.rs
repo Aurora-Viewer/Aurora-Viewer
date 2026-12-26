@@ -531,8 +531,46 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
     });
 }
 
-/// REGION_FLAGS_ALLOW_PARCEL_CHANGES.
-const REGION_FLAGS_ALLOW_PARCEL_CHANGES: u32 = 1 << 26;
+/// "Subdivide" and "Abandon land", asked again when the confirmation is
+/// answered: on the parcel selected, or without a selection on the one the
+/// avatar stands on. While a selection waits for its parcel, neither: the
+/// parcel sent would be the avatar's (LLViewerParcelMgr::startReleaseLand
+/// refuses PARCEL_RESULT_NO_DATA, and a selection over several parcels).
+/// Only a whole parcel is abandoned: the server takes all of it, whatever
+/// part is selected (CannotReleaseLandPartialSelection).
+pub(super) fn parcel_rights(tool: &BuildTool, world: &World) -> (bool, bool) {
+    let Some((handle, parcel)) = parcel_shown(tool, world) else {
+        return (false, false);
+    };
+    let region = world.regions.get(&handle).and_then(|r| r.info.as_deref());
+    let (divide, release) = crate::world::land::panel_rights(parcel, &world.agent_rights(), region);
+    let several = parcel.request_result == aurora_net::land::PARCEL_RESULT_MULTIPLE;
+    (divide, release && !several && whole_parcel(tool, parcel))
+}
+
+/// Whether the land selected is all of `parcel`; nothing selected stands for
+/// the parcel under the avatar.
+fn whole_parcel(tool: &BuildTool, parcel: &aurora_net::ParcelInfo) -> bool {
+    tool.land.selection.is_none() || (tool.land.selection_area() - parcel.area as f32).abs() < 1.0
+}
+
+fn parcel_shown<'a>(tool: &'a BuildTool, world: &'a World) -> Option<(u64, &'a std::sync::Arc<aurora_net::ParcelInfo>)> {
+    match (&tool.land.parcel, tool.land.selection) {
+        (Some((handle, parcel)), Some(_)) => Some((*handle, parcel)),
+        (None, Some(_)) => None,
+        // (a parcel left from an earlier selection is not taken for one)
+        (_, None) => world.main_region.zip(world.parcel.as_ref()),
+    }
+}
+
+/// The parcel "Abandon land" is for, when the agent may abandon it: its
+/// region and local id. The question names no parcel, so it holds for this
+/// one alone, and goes away when another takes its place (the avatar walks
+/// on, with nothing selected).
+pub(super) fn release_target(tool: &BuildTool, world: &World) -> Option<(u64, i32)> {
+    let (handle, parcel) = parcel_shown(tool, world)?;
+    parcel_rights(tool, world).1.then_some((handle, parcel.local_id))
+}
 
 /// The land info panel (LLPanelLandInfo::refresh).
 pub fn parcel_panel(
@@ -548,7 +586,7 @@ pub fn parcel_panel(
     super::common::section(ui, p, aurora_i18n::tr!("build-ui-tools-parcel-information"));
     match parcel.as_ref() {
         Some(pi) => {
-            let whole = tool.land.selection.is_none() || (sel_area - pi.area as f32).abs() < 1.0;
+            let whole = whole_parcel(tool, pi);
             let public = pi.owner_id.is_nil();
             let for_sale = pi.flags & aurora_net::parcel_flags::FOR_SALE != 0;
             if !public && for_sale && whole {
@@ -607,40 +645,28 @@ pub fn parcel_panel(
             }
         });
     }
-    // who may do what (LLPanelLandInfo::refresh)
-    let (mine, owner_divide, owner_release, can_buy) = match parcel.as_ref() {
+    // who may do what (LLPanelLandInfo::refresh): the owner or the owning
+    // group's powers, and the estate's managers
+    let (may_divide, may_release) = parcel_rights(tool, world);
+    let (mine, can_buy) = match parcel.as_ref() {
         Some(pi) => {
             let mine = pi.owner_id == world.agent_id;
-            // LLPanelLandInfo::refresh: LLViewerParcelMgr::isParcelOwnedByAgent
-            // with GP_LAND_DIVIDE_JOIN for Subdivide and GP_LAND_RELEASE for
-            // Abandon land, the rule About Land uses too (`owned_by_agent`:
-            // our land, a god, or the owning group's power)
-            use crate::world::land::{owned_by_agent, powers};
-            let rights = world.agent_rights();
-            let owner_divide = owned_by_agent(pi, &rights, powers::LAND_DIVIDE_JOIN);
-            let owner_release = owned_by_agent(pi, &rights, powers::LAND_RELEASE);
             let for_sale = pi.flags & aurora_net::parcel_flags::FOR_SALE != 0;
             let can_buy = for_sale
                 && !mine
                 && (pi.sale_price > 0 || !pi.auth_buyer.is_nil())
                 && (pi.auth_buyer.is_nil() || pi.auth_buyer == world.agent_id);
-            (mine, owner_divide, owner_release, can_buy || pi.owner_id.is_nil())
+            (mine, can_buy || pi.owner_id.is_nil())
         }
-        None => (false, false, false, false),
+        None => (false, false),
     };
-    let region_allows = tool
-        .land
-        .selection_local(world)
-        .and_then(|(h, ..)| world.regions.get(&h))
-        .and_then(|r| r.info.as_ref())
-        .is_none_or(|i| i.region_flags & REGION_FLAGS_ALLOW_PARCEL_CHANGES != 0);
     let whole = parcel.as_ref().is_some_and(|pi| (sel_area - pi.area as f32).abs() < 1.0);
     if let Some(message) = tool.land.message() {
         small(ui, p, message);
     }
     super::common::section(ui, p, aurora_i18n::tr!("build-ui-tools-edit-parcel"));
     ui.horizontal(|ui| {
-        let divide = owner_divide && region_allows && tool.land.selection.is_some() && !whole;
+        let divide = may_divide && tool.land.selection.is_some() && !whole;
         if ui
             .add_enabled(
                 divide,
@@ -648,7 +674,7 @@ pub fn parcel_panel(
             )
             .clicked()
         {
-            tool.ui.confirm = Some(Confirm::Divide);
+            tool.ui.confirm = tool.land.selection_local(world).map(Confirm::Divide);
         }
         let join = tool.land.can_join(world);
         if ui
@@ -656,7 +682,7 @@ pub fn parcel_panel(
             .clicked()
             && tool.land.join_command(world).is_some()
         {
-            tool.ui.confirm = Some(Confirm::Join);
+            tool.ui.confirm = tool.land.selection_local(world).map(Confirm::Join);
         }
     });
     super::common::section(ui, p, aurora_i18n::tr!("build-ui-tools-transactions"));
@@ -672,12 +698,13 @@ pub fn parcel_panel(
         }
         if ui
             .add_enabled(
-                owner_release && parcel.is_some(),
+                may_release,
                 egui::Button::new(RichText::new(aurora_i18n::tr!("common-abandon-land")).size(12.0)),
             )
+            .on_disabled_hover_text(aurora_i18n::tr!("build-ui-tools-abandon-whole-parcel"))
             .clicked()
         {
-            tool.ui.confirm = Some(Confirm::Release);
+            tool.ui.confirm = release_target(tool, world).map(|(handle, local_id)| Confirm::Release(handle, local_id));
         }
     });
 }
@@ -864,9 +891,59 @@ mod tests {
             parcel.area = area;
             tool.ui.confirm = None;
             assert!(!click_join(&mut world, &mut tool, &mut settings));
-            assert!(matches!(tool.ui.confirm, Some(Confirm::Join)));
+            assert!(matches!(tool.ui.confirm, Some(Confirm::Join(_))));
             assert!(tool.out.is_empty(), "joining still requires confirmation");
         }
+        // other land selected while the question is asked: it closes
+        let question = tool.ui.confirm.take().unwrap();
+        let ended = |tool: &BuildTool| super::super::floaters::land_question_ended(tool, &world, &question);
+        assert!(!ended(&tool));
+        tool.land.selection = tool.land.selection.map(|(a, b)| (a, b + glam::Vec2::splat(4.0)));
+        assert!(ended(&tool));
+    }
+
+    /// Abandoning takes the parcel selected: not the avatar's while the
+    /// selection's is on its way, nor one of several (startReleaseLand).
+    #[test]
+    fn abandoning_waits_for_the_selected_parcel() {
+        let (mut world, mut tool, _) = fixture(PARCEL_RESULT_SUCCESS);
+        // the fixture's parcel, all of it, then a part of a larger one
+        let area = tool.land.selection_area() as i32;
+        Arc::make_mut(&mut tool.land.parcel.as_mut().unwrap().1).area = area;
+        assert!(parcel_rights(&tool, &world).1);
+        Arc::make_mut(&mut tool.land.parcel.as_mut().unwrap().1).area = area + 16;
+        assert!(!parcel_rights(&tool, &world).1, "a part of the parcel");
+        assert_eq!(release_target(&tool, &world), None);
+        let mine = tool.land.parcel.as_ref().unwrap().1.clone();
+        world.parcel = Some(mine);
+        // the part of a parcel no longer selected is not its whole
+        let kept = tool.land.selection.take();
+        Arc::make_mut(world.parcel.as_mut().unwrap()).local_id = 77;
+        assert_eq!(release_target(&tool, &world).map(|t| t.1), Some(77), "the avatar's parcel");
+        tool.land.selection = kept;
+        tool.land.parcel = None;
+        assert_eq!(parcel_rights(&tool, &world), (false, false), "the reply is on its way");
+        tool.land.selection = None;
+        assert!(parcel_rights(&tool, &world).1, "nothing selected: the avatar's parcel");
+        let (_, tool, _) = fixture(PARCEL_RESULT_MULTIPLE);
+        assert!(!parcel_rights(&tool, &world).1, "several parcels");
+    }
+
+    /// Nothing selected: the avatar walks onto another of their parcels
+    /// while the question is asked.
+    #[test]
+    fn abandoning_is_for_the_parcel_asked_about() {
+        let (mut world, mut tool, _) = fixture(PARCEL_RESULT_SUCCESS);
+        let mut mine = (*tool.land.parcel.take().unwrap().1).clone();
+        tool.land.selection = None;
+        mine.local_id = 3;
+        world.parcel = Some(Arc::new(mine.clone()));
+        let asked = release_target(&tool, &world).expect("their parcel");
+        assert_eq!(asked.1, 3);
+        mine.local_id = 4;
+        world.parcel = Some(Arc::new(mine));
+        assert!(parcel_rights(&tool, &world).1, "theirs too");
+        assert_ne!(release_target(&tool, &world), Some(asked));
     }
 
     #[test]

@@ -198,10 +198,12 @@ pub struct FeaturesClip {
 pub enum Confirm {
     /// DeedObjectToGroup.
     Deed(Uuid),
-    /// LandDivideWarning / JoinLandWarning / ReleaseLandWarning.
-    Divide,
-    Join,
-    Release,
+    /// LandDivideWarning / JoinLandWarning, for the land selected then: its
+    /// region, west, south, east and north (`LandTool::selection_local`).
+    Divide((u64, f32, f32, f32, f32)),
+    Join((u64, f32, f32, f32, f32)),
+    /// ReleaseLandWarning, the parcel asked about: its region and local id.
+    Release(u64, i32),
     /// DeleteMedia.
     DeleteMedia,
     /// WaterExclusionSurfacesWarning.

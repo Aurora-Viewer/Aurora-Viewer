@@ -52,6 +52,8 @@ mod objects;
 mod options;
 mod overview;
 mod people;
+#[cfg(test)]
+mod rights_tests;
 mod scripts;
 mod sections;
 mod settings;
@@ -256,10 +258,92 @@ impl View {
         self.parcel.as_ref().is_some_and(|p| owned_by_agent(p, &self.rights(), power))
     }
 
+    fn region_owner(&self) -> bool {
+        self.region.as_ref().is_some_and(|r| r.owner == self.agent)
+    }
+
+    /// Whether the region's owner has someone's parcel to take back
+    /// (LLPanelLandGeneral::refresh, mBtnReclaimLand).
+    fn can_reclaim(&self) -> bool {
+        let theirs = |p: &ParcelInfo| !p.owner_id.is_nil() && p.owner_id != self.agent;
+        self.region_owner() && self.parcel.as_deref().is_some_and(theirs)
+    }
+
+    /// Who may set the parcel for sale, change its sale or cancel it
+    /// (LLPanelLandGeneral::refresh, can_be_sold): who may modify it with
+    /// GP_LAND_SET_SALE_INFO where the region allows the resale, and the
+    /// estate's managers for the land of the estate's owner. Not during an
+    /// auction.
+    fn can_sell(&self) -> bool {
+        let (Some(p), Some(r)) = (self.parcel.as_ref(), self.region.as_ref()) else {
+            return false;
+        };
+        let owner = r.flags & aurora_net::region_flags::BLOCK_LAND_RESELL == 0 && self.can(crate::world::land::powers::LAND_SET_SALE_INFO);
+        p.auction_id == 0 && (owner || (r.estate_manager && p.owner_id == r.owner))
+    }
+
+    /// Who may abandon the parcel (LLPanelLandGeneral::refresh,
+    /// can_release): its owner, the owning group's power, and the estate's
+    /// managers for land the estate's owner does not hold. The region's
+    /// owner has "Reclaim land" in its place.
+    fn can_release(&self) -> bool {
+        let estate = self
+            .parcel
+            .as_ref()
+            .zip(self.region.as_ref())
+            .is_some_and(|(p, r)| r.estate_manager && p.owner_id != r.owner);
+        !self.region_owner() && (self.owns(crate::world::land::powers::LAND_RELEASE) || estate)
+    }
+
+    /// The agent's own purchase waits for approval: nothing of the parcel is
+    /// changed before that, whatever the right (Manage, `lock_banner`).
+    fn purchase_pending(&self) -> bool {
+        self.parcel
+            .as_ref()
+            .is_some_and(|p| p.owner_id == self.agent && p.status != aurora_net::land::OS_LEASED)
+    }
+
+    /// The parcel a question is about, as it is now.
+    fn asked(&self) -> Option<Asked> {
+        self.parcel.as_ref().map(|p| Asked {
+            handle: self.handle,
+            local_id: p.local_id,
+            owner: p.owner_id,
+            group: p.group_id,
+        })
+    }
+
+    /// Who may allow the deed (LLPanelLandGeneral::refresh, enable_deed):
+    /// the owner, in the parcel's group.
+    fn can_allow_deed(&self) -> bool {
+        self.parcel
+            .as_ref()
+            .is_some_and(|p| p.owner_id == self.agent && !p.group_id.is_nil() && self.rights().in_group(&p.group_id))
+    }
+
+    /// Who may deed `p` (mBtnDeedToGroup): an officer of its group with
+    /// GP_LAND_DEED once the owner allowed it, the owner or not.
+    fn can_deed(&self, p: &ParcelInfo) -> bool {
+        p.flags & aurora_net::parcel_flags::ALLOW_DEED_TO_GROUP != 0
+            && !p.group_id.is_nil()
+            && self.rights().has_power(&p.group_id, crate::world::land::powers::LAND_DEED)
+            && !p.is_group_owned
+    }
+
     /// Region flag of the selection region.
     fn region_flag(&self, flag: u32) -> bool {
         self.region.as_ref().is_some_and(|r| r.flags & flag != 0)
     }
+}
+
+/// The parcel a dialog was opened for, and who held it: its answer goes to
+/// no other one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    handle: RegionHandle,
+    local_id: i32,
+    owner: Uuid,
+    group: Uuid,
 }
 
 /// Modal questions of the floater (LLNotificationsUtil confirmations and
@@ -353,6 +437,10 @@ pub struct LandUi {
     discard_now: bool,
     /// The last save's undo and when it was saved; "Undo" was clicked.
     undo: Option<(crate::world::land_stage::Stage, f64)>,
+    /// That undo was sent. It is kept a while: should the region refuse it,
+    /// the parcel's next answer shows the save still there, and it is
+    /// offered again.
+    undo_sent: bool,
     undo_now: bool,
     /// Auto return typed in hours rather than minutes.
     clean_hours: bool,
@@ -384,8 +472,12 @@ pub struct LandUi {
     media_desc: Draft,
     music_url: Draft,
     dialog: Option<Dialog>,
+    /// The parcel the open dialog is about.
+    dialog_for: Option<Asked>,
     picker: AvatarPicker,
     pick_for: Option<PickFor>,
+    /// The parcel the open resident picker is choosing for.
+    picker_parcel: Option<(RegionHandle, i32)>,
     /// Demo captures: the resident picker of People's allowed list, once
     /// the parcel is known.
     pick_once: bool,
@@ -522,6 +614,7 @@ impl LandUi {
     /// preview sends nothing).
     fn drop_dialogs(&mut self) {
         self.dialog = None;
+        self.dialog_for = None;
         self.picker.open = false;
         self.pick_for = None;
         self.texture.open = false;
@@ -694,6 +787,14 @@ impl LandUi {
             self.manage_sec = manage::Section::General;
             return;
         }
+        // the sale, the deed and what cannot be undone: a part of General in
+        // the classic window
+        if key == "ownership" {
+            self.page = Page::Manage;
+            self.manage_sec = manage::Section::Ownership;
+            self.tab = Tab::General;
+            return;
+        }
         // People's allowed list, shown first in a compact window: as it is,
         // with its resident picker open, or with the start of a friend's
         // name typed
@@ -799,6 +900,7 @@ impl LandUi {
                 world.land.unhighlight();
                 if !self.asks_pass() {
                     self.dialog = None;
+                    self.dialog_for = None;
                 }
                 if !self.keeps_selection() {
                     world.land.deselect();
@@ -960,11 +1062,24 @@ impl LandUi {
         }
         dialogs::show(ctx, p, self, &view, world);
         scripts::show(ctx, p, &mut self.scripts, &view, world);
+        // residents are chosen for the parcel the picker was opened on: it
+        // closes when another one is selected, before its properties come
+        let here = people::parcel_here(world);
+        if !self.picker.open {
+            self.picker_parcel = None;
+        } else if self.picker_parcel.is_none() {
+            self.picker_parcel = here;
+        } else if self.picker_parcel != here {
+            self.picker.open = false;
+            self.pick_for = None;
+            self.picker_parcel = None;
+        }
         if let Some(ids) = self.picker.show(ctx, p, world) {
             match self.pick_for.take() {
                 Some(PickFor::Access) => access::add_allowed(world, &ids),
                 Some(PickFor::Ban) => {
-                    // LLFloaterBanDuration comes next
+                    // LLFloaterBanDuration comes next, for this parcel
+                    self.dialog_for = view.asked();
                     self.dialog = Some(Dialog::BanDuration {
                         ids,
                         temporary: false,
@@ -1118,6 +1233,7 @@ impl LandUi {
             } else if let Some(undo) = saved {
                 self.day_wait = stage.target.zip(stage.day);
                 self.undo = (!undo.is_empty()).then_some((undo, time));
+                self.undo_sent = false;
                 // FIRE-29157: a stream the region answers with another URL
                 // leaves the saved streams; only once it was really sent
                 if let (Some(url), Some((_, local_id))) = (stage.music_url(), stage.target) {
@@ -1127,13 +1243,19 @@ impl LandUi {
             }
         }
         if std::mem::take(&mut self.undo_now)
-            && let Some((undo, at)) = self.undo.take()
+            && let Some((mut undo, at)) = self.undo.take()
         {
             // refused (a day change for a parcel outside the agent's
             // region): kept, with the reason, until it expires
-            if world.land.save_stage(&undo, world.main_region, None).is_none() {
+            let parcel = world.land.sel.as_ref().and_then(|s| s.parcel.clone());
+            let now = parcel.map_or_else(|| undo.clone(), |p| undo.still_current(&p));
+            if world.land.save_stage(&now, world.main_region, None).is_none() {
                 self.undo = Some((undo, at));
                 self.save_refused = true;
+            } else {
+                undo.keep_update_only();
+                self.undo = (!undo.is_empty()).then_some((undo, time));
+                self.undo_sent = true;
             }
         }
     }
@@ -1145,8 +1267,7 @@ impl LandUi {
             r.info.as_ref().map(|i| RegionView {
                 name: i.name.clone(),
                 owner: i.owner,
-                // LLViewerRegion::canManageEstate counts a god
-                estate_manager: i.is_estate_manager || world.god_level > 0,
+                estate_manager: crate::world::land::manages_estate(i, &world.agent_rights()),
                 product: i.product_name.clone(),
                 sim_access: i.sim_access,
                 flags: i.region_flags,
