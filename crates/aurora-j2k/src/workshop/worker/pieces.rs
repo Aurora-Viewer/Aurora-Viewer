@@ -120,13 +120,13 @@ impl Worker<'_> {
 
     /// Somebody has nothing to do any more: there may be enough for him on the board.
     pub(super) fn call_more(&self) {
-        let idle = self.crowd.idle();
+        let idle = self.idle();
         if idle == 0 {
             return;
         }
         // Blocks take most of the time; and a piece that is ready is worth it, unless somebody inside looks for one.
         let ready = self.shop.board.signals.ready() + usize::from(self.shop.behind.has_more());
         let pieces = ready.saturating_sub(self.shop.looking.load(Relaxed));
-        self.crowd.invite(idle.min(self.look().share.bytes * BYTE / WORTH + pieces));
+        self.invite(idle.min(self.look().share.bytes * BYTE / WORTH + pieces));
     }
 }

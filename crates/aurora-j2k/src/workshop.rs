@@ -113,6 +113,9 @@ pub struct Workshop {
     /// Blocks leave the lanes whenever they may.
     #[cfg(test)]
     is_restless: bool,
+    /// A machine panics with that one of its blocks in hand, the next one being number 1.
+    #[cfg(test)]
+    panics_at: AtomicUsize,
 }
 
 impl Default for Workshop {
@@ -145,11 +148,13 @@ impl Workshop {
             late_bounds,
             #[cfg(test)]
             is_restless: false,
+            #[cfg(test)]
+            panics_at: AtomicUsize::new(0),
         }
     }
 
     /// What a worker does: takes textures from `source` and makes them, with whoever is there, until there is nothing to take, or until it
-    /// is asked for elsewhere. `crowd` is asked for more hands when a large texture comes. A panic of the source stops there.
+    /// is asked for elsewhere. `crowd` is asked for more hands when a large texture comes. A panic of either stops there.
     pub fn work(&self, source: &dyn Source, crowd: &dyn Crowd) {
         let (_inside, mut stay) = (Counted::new(&self.workers), Stay::new(&self.staying));
         self.stock.with_hand(|hand| {

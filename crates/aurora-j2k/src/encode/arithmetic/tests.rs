@@ -163,6 +163,7 @@ fn a_block_may_stop_after_any_pass_and_go_on_later() {
             for (block, (passes, &cut)) in blocks.iter().zip(&cuts).enumerate() {
                 let last = if cut < passes.len() { &rest.finished } else { &first.finished };
                 assert_eq!(last[block], whole.finished[block], "{instructions:?}, cut after {cut} passes");
+                assert_eq!(last[block].1.len(), passes.len(), "{instructions:?}, cut after {cut} passes");
             }
         }
     }
@@ -206,6 +207,7 @@ fn a_surprise_after_a_long_calm_is_coded_too() {
         let mut source = Given::all(&blocks);
         Coder::default().run(instructions, few, &mut source);
         for ((bytes, lengths), passes) in source.finished.iter().zip(&blocks) {
+            assert_eq!(lengths.len(), passes.len(), "{instructions:?}, few: {few}");
             for (pass, &length) in lengths.iter().enumerate() {
                 assert!(
                     reads(&bytes[..length as usize], &passes[..=pass]),
@@ -233,6 +235,7 @@ fn no_string_ends_with_a_byte_that_would_look_like_a_marker() {
         Coder::default().run(instructions, few, &mut source);
         for ((bytes, lengths), passes) in source.finished.iter().zip(&blocks) {
             assert!(bytes.contains(&0xFF), "nothing to see here");
+            assert_eq!(lengths.len(), passes.len(), "{instructions:?}, few: {few}");
             for (pass, &length) in lengths.iter().enumerate() {
                 let own = &bytes[..length as usize];
                 assert_ne!(own.last(), Some(&0xFF), "{instructions:?}, few: {few}, pass {pass}");

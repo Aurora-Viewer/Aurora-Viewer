@@ -31,7 +31,7 @@ pub trait Source: Sync {
     }
 }
 
-/// Those who may come and work.
+/// Those who may come and work. A panic there counts as nobody.
 pub trait Crowd: Sync {
     /// How many of them have nothing to do right now, about; those that are invited already do not count.
     fn idle(&self) -> usize;

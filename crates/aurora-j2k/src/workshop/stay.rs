@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(all.into_inner(), 0);
     }
 
-    /// Whoever leaves in the middle of something, a panic of the source for one, is not counted any more.
+    /// Whoever leaves in the middle of something, because of a panic for one, is not counted any more.
     #[test]
     fn whoever_is_gone_does_not_count() {
         let all = AtomicUsize::new(0);

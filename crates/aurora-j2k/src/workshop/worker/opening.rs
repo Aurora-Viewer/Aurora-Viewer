@@ -122,17 +122,13 @@ impl Worker<'_> {
     pub(super) fn open(&mut self, asked: Asked) -> Option<Held> {
         let is_soon = asked.is_soon();
         let work = estimate(&asked);
-        let idle = if work >= 2 * WORTH && !asked.is_late {
-            self.crowd.idle()
-        } else {
-            0
-        };
+        let idle = if work >= 2 * WORTH && !asked.is_late { self.idle() } else { 0 };
         let shop = self.shop;
         let coming = (idle > 0).then(|| Counted::new(&shop.opening));
         // whoever is called now is awake when the headers are read
         let called = idle.min(work / WORTH);
         if called > 0 {
-            self.crowd.invite(called);
+            self.invite(called);
         }
 
         let mut site = Held::new(shop.stock);
@@ -205,7 +201,7 @@ impl Worker<'_> {
 
     /// Somebody has nothing to do: there may be something for him here.
     pub(super) fn hand_out(&mut self) {
-        if self.has_own() && (self.shop.looking.load(Relaxed) > 0 || self.crowd.idle() > 0) {
+        if self.has_own() && (self.shop.looking.load(Relaxed) > 0 || self.idle() > 0) {
             self.share_own();
         }
     }

@@ -149,6 +149,8 @@ impl Worker<'_> {
             self.in_machine.run -= 1;
             let site = &self.in_machine.at(number).site;
             let block = site.take()?;
+            #[cfg(test)]
+            assert!(self.shop.panics_at.fetch_sub(1, Relaxed) != 1, "on purpose, with a block in hand");
             self.has_begun = true;
             // SAFETY: the texture is held here for as long as it has blocks in the machine.
             let job = unsafe { site.job(block) };

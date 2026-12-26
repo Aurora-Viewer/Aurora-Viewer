@@ -105,6 +105,17 @@ impl<'w> Worker<'w> {
         catch_unwind(AssertUnwindSafe(|| question(self.source))).ok()
     }
 
+    /// How many of those who may come have nothing to do. A panic there counts as nobody: this worker may have a texture in hand, which goes
+    /// on.
+    fn idle(&self) -> usize {
+        catch_unwind(AssertUnwindSafe(|| self.crowd.idle())).unwrap_or(0)
+    }
+
+    /// Calls so many of them. (After a panic they do not come, which they never have to.)
+    fn invite(&self, count: usize) {
+        _ = catch_unwind(AssertUnwindSafe(|| self.crowd.invite(count)));
+    }
+
     /// There are textures that only this worker knows.
     pub fn has_own(&self) -> bool {
         !self.own.is_empty()

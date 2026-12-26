@@ -333,29 +333,17 @@ fn one_that_fails_is_made_again() {
 /// So is one that has lost a block on its way into the machine, because of a panic: nobody else would end that block.
 #[test]
 fn one_that_has_lost_a_block_is_made_again() {
-    /// Once a texture is on the board, takes a block of it, and panics.
-    struct Thief<'a>(&'a Workshop, AtomicBool);
-    impl Crowd for Thief<'_> {
-        fn idle(&self) -> usize {
-            if let Some(site) = self.0.board.find(Site::has_blocks).filter(|_| !self.1.swap(true, Relaxed)) {
-                let _lost = site.take();
-                panic!("on purpose, with a block in hand");
-            }
-            0
-        }
-        fn invite(&self, _count: usize) {}
-    }
     let (mut source, shop, mut tools) = (FileFirst::new([320, 320], 0), Workshop::new(), Tools::new(&STOCK));
     // (whose blocks are all known: none stays in the machine)
     let length = source.file().from.bytes().len();
     source.file = source.file.after_part(source.record.clone(), length);
-    let thief = Thief(&shop, AtomicBool::new(false));
-    let mut worker = Worker::new(&shop, &source, &thief, &mut tools);
+    let mut worker = Worker::new(&shop, &source, &Nobody, &mut tools);
     assert!(worker.open_next(None, 0) == Next::Blocks && shop.board.len() == 1);
+    shop.panics_at.store(2, Relaxed);
     let mut machines = Machines::new();
     worker.run(&mut machines, true);
     while worker.decode(&mut machines) || worker.help() {}
-    assert!(thief.1.load(Relaxed) && source.counts().1 == 1);
+    assert_eq!((shop.panics_at.load(Relaxed), source.counts().1), (0, 1));
     drop(worker);
     shop.check_at_rest();
 }

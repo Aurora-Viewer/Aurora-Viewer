@@ -75,40 +75,56 @@ fn a_source_that_panics() {
     assert!(kept.into_iter().all(|made| Some(Shown::of(made)) == usual));
 }
 
-/// A machine panics with blocks in it, here because of who might come and help: the textures that they are of are made again, by the
-/// general decoder.
+/// A machine panics with blocks in it: the textures that they are of are made again, by the general decoder.
 #[test]
 fn a_machine_that_panics() {
-    struct Odd<'a> {
-        shop: &'a Workshop,
-        questions: AtomicUsize,
-    }
-    impl Crowd for Odd<'_> {
-        fn idle(&self) -> usize {
-            let is_in_machine = self.shop.in_lanes.load(Relaxed) > 0;
-            assert!(!is_in_machine || self.questions.fetch_add(1, Relaxed) != 9, "on purpose, in `idle`");
-            0
-        }
-        fn invite(&self, _count: usize) {}
-    }
     let orders: Vec<Order> = (0..3).map(|seed| wanted(&file(seed, [512, 400], 3, true), 0)).collect();
-    let shop = Workshop::new();
-    let crowd = Odd {
-        shop: &shop,
-        questions: AtomicUsize::new(0),
-    };
-    let arrival = Arrival::new(&orders);
-    shop.work(&arrival, &crowd);
-    shop.check_at_rest();
-    assert_eq!(arrival.given.load(Relaxed), 3, "each of them once");
-    let mut made_again = 0;
-    for (made, order) in arrival.made.into_iter().zip(&orders) {
-        let (made, usual) = (made.into_inner().unwrap().flatten(), alone(order));
-        // (whatever is made that way leaves no record)
-        made_again += usize::from(made != usual);
-        assert_eq!(made.map(|made| made.picture()), usual.map(|usual| usual.picture()));
+    let usual: Vec<Option<Shown>> = orders.iter().map(alone).collect();
+    for number in [1, 2, 50, 300] {
+        let shop = Workshop::new();
+        shop.panics_at.store(number, Relaxed);
+        let arrival = Arrival::new(&orders);
+        shop.work(&arrival, &Nobody);
+        shop.check_at_rest();
+        assert_eq!(arrival.given.load(Relaxed), 3, "each of them once");
+        let mut made_again = 0;
+        for (made, usual) in arrival.made.into_iter().zip(&usual) {
+            let made = made.into_inner().unwrap().flatten();
+            // (whatever is made that way leaves no record)
+            made_again += usize::from(made != *usual);
+            assert_eq!(made.map(|made| made.picture()), usual.as_ref().map(Shown::picture));
+        }
+        assert!(made_again > 0, "block {number}");
     }
-    assert!(crowd.questions.into_inner() < 10 || made_again > 0);
+}
+
+/// Those who may come and help panic when they are asked for, and when they are called: nobody comes, and each texture is over all the same.
+#[test]
+fn a_crowd_that_panics() {
+    #[derive(Default)]
+    struct Odd {
+        questions: AtomicUsize,
+        calls: AtomicUsize,
+    }
+    impl Crowd for Odd {
+        fn idle(&self) -> usize {
+            assert!(self.questions.fetch_add(1, Relaxed) % 2 == 1, "on purpose, in `idle`");
+            3
+        }
+        fn invite(&self, _count: usize) {
+            self.calls.fetch_add(1, Relaxed);
+            panic!("on purpose, in `invite`")
+        }
+    }
+    let orders: Vec<Order> = (0..4).map(|seed| wanted(&file(seed, [512, 400], 3, seed % 2 == 0), 0)).collect();
+    let expected: Vec<Option<Shown>> = orders.iter().map(alone).collect();
+    let (shop, arrival, crowd) = (Workshop::new(), Arrival::new(&orders), Odd::default());
+    shop.work(&arrival, &crowd);
+    arrival.brought_all(&shop, &expected, "without a crowd");
+    // one more, for a caller that waits
+    let made = shop.one(orders[0].clone(), &crowd);
+    assert_eq!(made.ok().map(Shown::of), expected[0]);
+    assert!(crowd.questions.into_inner() > 1 && crowd.calls.into_inner() > 0);
 }
 
 /// The bytes of a file and of a record are free again once the picture is dropped, or once the texture is refused.
