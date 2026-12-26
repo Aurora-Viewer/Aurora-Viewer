@@ -165,6 +165,10 @@ pub struct FaceClip {
     /// and the paste keeps the target's own (NormMapNoCopy, SpecMapNoCopy).
     pub normal_kept: bool,
     pub specular_kept: bool,
+    /// The face's media, None inside when it has none
+    /// (TEXTURE_MEDIA_DATA_KEY). None while it is not known: the paste
+    /// keeps the target's own.
+    pub media: Option<Option<crate::media::entry::MediaEntry>>,
 }
 
 /// Object parameters copied with "Copy" of the Object tab (LLPanelObject::onCopyParams).
@@ -358,7 +362,12 @@ pub struct FloaterState {
     texture_edit: Option<texture_preview::Session>,
     /// ObjectMedia data fetched for the selection, and the objects asked.
     pub media_data: HashMap<Uuid, ObjectMediaData>,
-    pub media_asked: HashSet<Uuid>,
+    /// When the media of these objects were last asked for, or first seen
+    /// out of date (`BuildTool::ask_media`).
+    pub media_asked: HashMap<Uuid, std::time::Instant>,
+    /// Our media changes the simulator refused, with their version, for the
+    /// media manager (`MediaManager::change_refused`).
+    pub media_refused: Vec<(Uuid, u32)>,
     /// Blinn-Phong material just sent per (object, face), shown until the
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
