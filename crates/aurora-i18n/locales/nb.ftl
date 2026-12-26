@@ -6288,7 +6288,6 @@ ui-inventory-context-replace-current-outfit = Erstatt nåværende antrekk
 ui-land-media-replace-texture = Erstatt tekstur:
 ui-appearance-gallery-replace-contents-with-what-you-are-currently-wearing = Erstatte innholdet i «{ $name }» med det du har på deg nå?
 common-replace-links = Erstatt lenker
-ui-inventory-dialogs-replace-links-to-with = Erstatt lenker til «{ $value0 }» med:
 ui-inventory-dialogs-replace-links-drop = Dra en gjenstand hit fra et beholdningsvindu, eller velg den nedenfor.
 ui-inventory-dialogs-replace-links-filter = Filtrer gjenstander etter navn…
 ui-inventory-dialogs-replace-links-none = Ingen gjenstand av denne typen samsvarer med filteret.

@@ -6276,7 +6276,6 @@ ui-inventory-context-replace-current-outfit = 替換目前裝扮
 ui-land-media-replace-texture = 替換紋理：
 ui-appearance-gallery-replace-contents-with-what-you-are-currently-wearing = 用您目前穿戴的內容替換“{ $name }”的內容？
 common-replace-links = 替換聯結
-ui-inventory-dialogs-replace-links-to-with = 將指向“{ $value0 }”的聯結替換為：
 ui-inventory-dialogs-replace-links-drop = 從庫存視窗將項目拖到此處，或在下方選擇。
 ui-inventory-dialogs-replace-links-filter = 按名稱過濾項目…
 ui-inventory-dialogs-replace-links-none = 沒有此類項目符合過濾條件。

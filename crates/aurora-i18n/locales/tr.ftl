@@ -6295,7 +6295,6 @@ ui-inventory-context-replace-current-outfit = Geçerli Dış Görünümü Deği�
 ui-land-media-replace-texture = Değiştirilecek doku:
 ui-appearance-gallery-replace-contents-with-what-you-are-currently-wearing = “{ $name }” içeriği şu anda giydiklerinizle değiştirilsin mi?
 common-replace-links = Bağlantıları değiştir
-ui-inventory-dialogs-replace-links-to-with = “{ $value0 }” öğesine giden bağlantıları şununla değiştir:
 ui-inventory-dialogs-replace-links-drop = Bir envanter penceresinden buraya bir öğe sürükleyin veya aşağıdan seçin.
 ui-inventory-dialogs-replace-links-filter = Öğeleri ada göre filtrele…
 ui-inventory-dialogs-replace-links-none = Bu türde filtreyle eşleşen öğe yok.

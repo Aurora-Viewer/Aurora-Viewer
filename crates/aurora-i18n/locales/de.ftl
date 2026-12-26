@@ -6342,7 +6342,6 @@ ui-inventory-context-replace-current-outfit = Aktuelles Outfit ersetzen
 ui-land-media-replace-texture = Textur ersetzen:
 ui-appearance-gallery-replace-contents-with-what-you-are-currently-wearing = „{ $name }“-Inhalt durch das ersetzen, was Sie gerade tragen?
 common-replace-links = Links ersetzen
-ui-inventory-dialogs-replace-links-to-with = Links zu „{ $value0 }“ ersetzen durch:
 ui-inventory-dialogs-replace-links-drop = Ziehen Sie ein Objekt aus einem Inventarfenster hierher oder wählen Sie es unten aus.
 ui-inventory-dialogs-replace-links-filter = Objekte nach Namen filtern…
 ui-inventory-dialogs-replace-links-none = Kein Objekt dieser Art entspricht dem Filter.

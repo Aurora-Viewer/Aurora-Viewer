@@ -6272,7 +6272,6 @@ ui-inventory-context-replace-current-outfit = 替换当前装扮
 ui-land-media-replace-texture = 替换纹理：
 ui-appearance-gallery-replace-contents-with-what-you-are-currently-wearing = 用您当前穿戴的内容替换“{ $name }”的内容？
 common-replace-links = 替换联结
-ui-inventory-dialogs-replace-links-to-with = 将指向“{ $value0 }”的联结替换为：
 ui-inventory-dialogs-replace-links-drop = 从库存窗口将项目拖到此处，或在下方选择。
 ui-inventory-dialogs-replace-links-filter = 按名称过滤项目…
 ui-inventory-dialogs-replace-links-none = 没有此类项目符合过滤条件。
