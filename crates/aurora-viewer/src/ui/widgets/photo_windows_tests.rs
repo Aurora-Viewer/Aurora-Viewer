@@ -12,7 +12,16 @@ struct Shown {
     open: bool,
     bodies: usize,
     frame: usize,
+    /// Where the windows may be (the whole screen by default).
+    room: Rect,
+    /// Where it opens.
+    at: Pos2,
 }
+
+const SCREEN: Rect = Rect {
+    min: Pos2::ZERO,
+    max: Pos2::new(1280.0, 720.0),
+};
 
 impl Shown {
     fn new(order: Option<Order>) -> Self {
@@ -22,6 +31,8 @@ impl Shown {
             open: true,
             bodies: 0,
             frame: 0,
+            room: SCREEN,
+            at: Pos2::new(200.0, 120.0),
         }
     }
 
@@ -33,17 +44,19 @@ impl Shown {
         for _ in 0..3 {
             self.frame += 1;
             let (open, bodies) = (&mut self.open, &mut self.bodies);
-            let order = self.order;
+            let (order, room, at) = (self.order, self.room, self.at);
             let output = self.ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0))),
+                    screen_rect: Some(SCREEN),
                     time: Some(self.frame as f64 / 60.0),
                     ..Default::default()
                 },
                 |ui| {
                     let ctx = ui.ctx().clone();
+                    crate::ui::layout::set_work_area(&ctx, room);
+                    crate::ui::layout::set_move_area(&ctx, room);
                     set_photo_windows(&ctx, how);
-                    let mut floater = Floater::new(WINDOW, "Test", Pos2::new(200.0, 120.0), egui::vec2(300.0, 200.0));
+                    let mut floater = Floater::new(WINDOW, "Test", at, egui::vec2(300.0, 200.0));
                     if let Some(order) = order {
                         floater.order = order;
                     }
@@ -97,6 +110,29 @@ fn a_window_inside_stays_open_but_undrawn_with_outside_only() {
     w.frames(PhotoWindows::Ordinary);
     assert!(w.drawn(Order::Middle));
     assert_eq!(w.place(), place, "back where it was");
+}
+
+/// The photo mode's dock takes a strip on the right (`windows_room`): a window
+/// against that edge moves clear of it, and is back where it was afterwards.
+#[test]
+fn a_window_over_the_dock_moves_clear_and_comes_back() {
+    let mut w = Shown::new(None);
+    w.at = Pos2::new(SCREEN.right() - 310.0, 120.0);
+    w.frames(PhotoWindows::Ordinary);
+    let place = w.place().expect("shown");
+    let right = |w: &Shown| {
+        let state = egui::AreaState::load(&w.ctx, Id::unique(WINDOW)).expect("shown");
+        state.left_top_pos().x + state.size.expect("measured").x
+    };
+    assert!(right(&w) > SCREEN.right() - 84.0, "it starts over the dock");
+
+    w.room = Rect::from_min_max(SCREEN.min, Pos2::new(SCREEN.right() - 84.0, SCREEN.bottom()));
+    w.frames(PhotoWindows::Raised);
+    assert!(right(&w) <= SCREEN.right() - 84.0 + 0.5, "clear of it: {}", right(&w));
+
+    w.room = SCREEN;
+    w.frames(PhotoWindows::Ordinary);
+    assert_eq!(w.place(), Some(place), "back where it was");
 }
 
 #[test]

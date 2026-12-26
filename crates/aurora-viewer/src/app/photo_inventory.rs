@@ -151,10 +151,7 @@ impl App {
             Shown::OutsideOnly => PhotoWindows::OutsideOnly,
             Shown::Over => PhotoWindows::Raised,
         };
-        // no bars here: its room is the whole window (as the poser's)
-        let screen = ctx.content_rect();
-        ui::layout::set_work_area(ctx, screen);
-        ui::layout::set_move_area(ctx, screen);
+        self.photo_windows_room(ctx);
         let inventory = self.settings.inventory.clone();
         let imports = self.settings.imports.clone();
         ui::widgets::set_photo_windows(ctx, how);

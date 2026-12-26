@@ -1079,6 +1079,22 @@ impl App {
         ("N".to_owned(), menu, first)
     }
 
+    /// The room of the windows drawn over the picture (the poser's,
+    /// Phototools', Personal Lighting's, the inventory's), one for all: no
+    /// bars here, so the whole window as large as it is now (the bars' room of
+    /// the last frame with them would keep an older window size), but the
+    /// viewfinder's dock (`windows_room`).
+    pub(super) fn photo_windows_room(&self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let room = if self.viewfinder_on() {
+            crate::ui::viewfinder::windows_room(screen, self.photo_inventory_facts().button())
+        } else {
+            screen
+        };
+        crate::ui::layout::set_work_area(ctx, room);
+        crate::ui::layout::set_move_area(ctx, room);
+    }
+
     /// The viewfinder over the world (the interface hidden): the overlay,
     /// the AF point on the face it holds, and what it asks.
     pub(super) fn viewfinder_ui(
