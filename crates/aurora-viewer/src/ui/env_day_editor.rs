@@ -194,6 +194,10 @@ pub fn track_label(t: usize, altitudes: Option<&[f32; 4]>) -> String {
 }
 
 impl DayEditorUi {
+    fn renamed_since(&self, sent: &DayDoc) -> bool {
+        self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name())
+    }
+
     /// The day is on its way to the inventory as it is now.
     pub fn save_sent(&mut self, request: Uuid, over: Option<Uuid>) {
         self.saving = Some(request);
@@ -228,8 +232,12 @@ impl DayEditorUi {
     }
 
     /// As `EnvEditorUi::away_answered`.
-    pub fn away_answered(&mut self, request: Uuid) -> Option<String> {
-        self.away.answered(request).map(|doc| doc.name().to_owned())
+    pub fn away_answered(&mut self, request: Uuid, saved: bool) -> Option<String> {
+        let sent = self.away.answered(request)?;
+        if self.item == sent.over {
+            self.dirty = !saved || self.renamed_since(&sent.doc) || self.doc.as_ref() != Some(&sent.doc);
+        }
+        Some(sent.doc.name().to_owned())
     }
 
     /// As `EnvEditorUi::forget_saves`.
@@ -360,9 +368,7 @@ impl DayEditorUi {
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
         // what was changed since is still to be saved, the name included
         let sent = self.sent.take().map(|sent| sent.doc);
-        let renamed = sent
-            .as_ref()
-            .is_some_and(|sent| self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
+        let renamed = sent.as_ref().is_some_and(|sent| self.renamed_since(sent));
         self.dirty = renamed || sent.is_some() && sent != self.doc;
         if !renamed {
             if let Some(doc) = &mut self.doc {
@@ -1300,7 +1306,10 @@ mod save_tests {
         ui.load_failed();
         assert_eq!((ui.saving, ui.sent_name()), (Some(request), Some("Dawn")));
         ui.start_loading(b);
-        assert_eq!(ui.away_answered(request).as_deref(), Some("Dawn"));
+        // answered meanwhile: shown again if that load fails, and saved
+        assert_eq!(ui.away_answered(request, true).as_deref(), Some("Dawn"));
+        ui.load_failed();
+        assert!(ui.item == Some(a) && !ui.dirty && ui.saving.is_none());
         assert!(!ui.resume(a));
         // refused: opened again, it is the inventory's
         ui.start(day("Dawn"), Some(a), Rights::FREE);

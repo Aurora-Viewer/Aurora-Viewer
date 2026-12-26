@@ -116,7 +116,7 @@ pub struct Sent<D> {
     request: Uuid,
     pub doc: D,
     /// The item they are written over; none for a new item.
-    over: Option<Uuid>,
+    pub over: Option<Uuid>,
     rights: Rights,
 }
 
@@ -142,10 +142,10 @@ impl<D> Away<D> {
         Some(self.0.swap_remove(i))
     }
 
-    /// The answer of `request` came: the settings it saved.
-    pub fn answered(&mut self, request: Uuid) -> Option<D> {
+    /// The answer of `request` came: what it was sent with.
+    pub fn answered(&mut self, request: Uuid) -> Option<Sent<D>> {
         let i = self.0.iter().position(|s| s.request == request)?;
-        Some(self.0.swap_remove(i).doc)
+        Some(self.0.swap_remove(i))
     }
 }
 
@@ -208,9 +208,7 @@ impl EnvEditorUi {
         // what was changed since is still to be saved, the name included
         // (one still being typed too: the box gives it to the settings when left)
         let sent = self.sent.take().map(|sent| sent.doc);
-        let renamed = sent
-            .as_ref()
-            .is_some_and(|sent| self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
+        let renamed = sent.as_ref().is_some_and(|sent| self.renamed_since(sent));
         self.dirty = renamed || sent.is_some() && sent != self.doc;
         if !renamed {
             if let Some(doc) = &mut self.doc {
@@ -225,6 +223,10 @@ impl EnvEditorUi {
         let transfer = rights.transfer && self.rights.transfer;
         self.rights = Rights { transfer, ..rights };
         self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
+    }
+
+    fn renamed_since(&self, sent: &SettingsDoc) -> bool {
+        self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name())
     }
 
     /// The settings are on their way to the inventory as they are now, `over`
@@ -267,9 +269,15 @@ impl EnvEditorUi {
     }
 
     /// The answer of a save whose settings left the window: the name they
-    /// were saved with.
-    pub fn away_answered(&mut self, request: Uuid) -> Option<String> {
-        self.away.answered(request).map(|doc| doc.name().to_owned())
+    /// were saved with. They are still behind another item that loads, and
+    /// shown again if it fails: then to be saved only if this save was refused
+    /// or they changed since.
+    pub fn away_answered(&mut self, request: Uuid, saved: bool) -> Option<String> {
+        let sent = self.away.answered(request)?;
+        if self.item == sent.over {
+            self.dirty = !saved || self.renamed_since(&sent.doc) || self.doc.as_ref() != Some(&sent.doc);
+        }
+        Some(sent.doc.name().to_owned())
     }
 
     /// The session ends: no answer comes any more.
@@ -1343,8 +1351,29 @@ mod tests {
             // answered while others are shown: the inventory's
             ui.save_sent(first, Some(a));
             ui.start(sky("Dusk"), Some(b), Rights::FREE);
-            assert_eq!(ui.away_answered(first).as_deref(), Some("Dawn"));
-            assert!(ui.away_answered(first).is_none() && !ui.resume(a));
+            assert_eq!(ui.away_answered(first, true).as_deref(), Some("Dawn"));
+            assert!(ui.away_answered(first, true).is_none() && !ui.resume(a));
+            assert!(!ui.dirty, "it says nothing of the settings shown");
+        }
+    }
+
+    /// The answer comes while another item loads, which then fails: the
+    /// settings shown again are saved, unless they changed or were refused.
+    #[test]
+    fn settings_saved_behind_a_load_that_fails_are_not_to_be_saved_again() {
+        let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
+        for (saved, renamed, dirty) in [(true, false, false), (true, true, true), (false, false, true)] {
+            let mut ui = EnvEditorUi::default();
+            ui.start(sky("Dawn"), Some(a), Rights::FREE);
+            ui.dirty = true;
+            ui.save_sent(request, Some(a));
+            if renamed {
+                ui.name = "Noon".into();
+            }
+            ui.start_loading(SettingsKind::Sky, b);
+            assert_eq!(ui.away_answered(request, saved).as_deref(), Some("Dawn"));
+            ui.load_failed();
+            assert_eq!((ui.item, ui.saving, ui.dirty), (Some(a), None, dirty));
         }
     }
 
