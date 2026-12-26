@@ -514,7 +514,7 @@ impl BuildTool {
             }
             let Some(o) = world.objects.get(idx) else { continue };
             let is_root = super::root_of(world, idx) == idx;
-            let p = self.physics.entry(o.key.local_id).or_default();
+            let p = self.physics.entry(o.full_id).or_default();
             let shape = p.shape_type;
             change(p);
             p.shape_type = physics_shape_for(is_root, shape, p.shape_type);

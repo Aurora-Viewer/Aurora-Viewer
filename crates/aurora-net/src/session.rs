@@ -5231,7 +5231,7 @@ impl Session<'_> {
             || self.on_land_eq(&e.message, b)
             || self.on_search_eq(&e.message, b)
             || self.on_groups_eq(&e.message, b)
-            || self.on_build_eq(&e.message, b)
+            || self.on_build_eq(&e.message, self.handle_of(e.sim), b)
         {
             return;
         }
