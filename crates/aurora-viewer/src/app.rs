@@ -8942,6 +8942,13 @@ impl App {
         // a rule changed just before closing is kept, as at a logout
         self.world.omnifilter.save_before_exit();
         self.record_inventory_logout();
+        // a friendship offers save that failed (at an earlier logout) is tried
+        // once more, the disk may answer now; waited for below
+        for (path, last) in &mut self.friend_offers_saved {
+            if last.written.get() == Some(&false) {
+                last.written = crate::world::friend_offers::save(path, last.kept.clone());
+            }
+        }
         // revertBeaconsState when the editors close with the viewer
         self.env_beacons_release();
         self.drop_clicks();

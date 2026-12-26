@@ -6158,7 +6158,7 @@ impl World {
         if self.im_blocked(&im) {
             return;
         }
-        if self.anti_spam_im(&im) {
+        if !self.restoring_friend_offer() && self.anti_spam_im(&im) {
             return;
         }
         // processNewMessage: every dialog, before it is handled. The body as

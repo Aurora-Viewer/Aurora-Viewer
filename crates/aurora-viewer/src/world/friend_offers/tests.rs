@@ -425,12 +425,27 @@ fn an_offer_made_offline_after_a_kept_one_is_not_lost() {
     }
 }
 
+/// Anti-spam counts live messages only: one from the resident just before
+/// does not make the kept offer, shown again, the blocked one.
+#[test]
+fn a_kept_offer_is_not_dropped_by_anti_spam() {
+    let mut w = world();
+    w.anti_spam.settings.enabled = true;
+    w.anti_spam.settings.amount = 1;
+    w.friend_offers.carried = vec![kept(0x10, now() - 3600)];
+    friend_im(&mut w, 0, 0, false, 0);
+    w.record_notification_history();
+    assert_eq!(cards(&w).len(), 1);
+    assert_eq!(w.kept_friend_offers()[0].tx, Uuid::from_u128(0x10));
+}
+
 /// A kept offer first received offline has no receipt time: an offline copy
 /// is compared with its send time (the grid's clock).
 #[test]
 fn a_kept_offline_offer_is_compared_with_its_send_time() {
     let now = now();
-    for (timestamp, shown) in [(now - 3600 + 60, 1), (now - 60, 2)] {
+    // its own date again, then another offer a minute later
+    for (timestamp, shown) in [(now - 3600, 1), (now - 3600 + 60, 2), (now - 60, 2)] {
         let mut w = world();
         w.friend_offers.carried = vec![kept(0x10, now - 3600)];
         w.record_notification_history();

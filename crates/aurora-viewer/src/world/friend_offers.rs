@@ -63,9 +63,9 @@ pub fn file_name(grid: &str) -> String {
 /// withdrawn or forgotten it (30 days, like the notification history).
 const MAX_KEPT_AGE_SECS: u64 = 30 * 24 * 3600;
 
-/// How much later than a kept offer an offline copy without a transaction
-/// may be dated and still be that offer (the clocks of the server's offline
-/// store and of the live IM).
+/// How much later than a kept offer received online an offline copy without
+/// a transaction may be dated and still be that offer (the clocks of the
+/// server's offline store and of the live IM).
 const SAME_OFFER_MARGIN_SECS: u32 = 120;
 
 /// What an offer's invitation remembers to keep it for the next login.
@@ -123,14 +123,21 @@ pub struct KeptOffers {
 
 /// `im` is `k` delivered again: its transaction, or, for an offline message
 /// that has none (`ReadOfflineMsgs` may give none, aurora-net
-/// `offline_im.rs`), not dated clearly after it.
+/// `offline_im.rs`), not dated after it. A kept offer first received offline
+/// has the offline store's own date, so no margin then: an offer made a
+/// minute later is another one. Received online, the two clocks may differ
+/// ([`SAME_OFFER_MARGIN_SECS`]).
 fn same_offer(tx: Uuid, sent: u32, received: u32, im: &InstantMessage) -> bool {
     if !im.session_id.is_nil() {
         return tx == im.session_id;
     }
     // the grid's clock, as the offline copy's date
-    let at = made_at(sent, received);
-    im.offline && (im.timestamp == 0 || im.timestamp <= at.saturating_add(SAME_OFFER_MARGIN_SECS))
+    let latest = if received != 0 {
+        received.saturating_add(SAME_OFFER_MARGIN_SECS)
+    } else {
+        sent
+    };
+    im.offline && (im.timestamp == 0 || im.timestamp <= latest)
 }
 
 fn unix_now() -> u64 {
@@ -464,6 +471,12 @@ impl World {
             });
             self.friend_offers.carrying = None;
         }
+    }
+
+    /// A kept offer is being shown again: not live traffic, so the anti-spam
+    /// counters leave it alone (one blocked there would be lost).
+    pub(super) fn restoring_friend_offer(&self) -> bool {
+        self.friend_offers.carrying.is_some()
     }
 
     /// `im` offers friendship while the offer kept from the last session
