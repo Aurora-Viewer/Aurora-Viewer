@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/llreflectionmapmanager.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Real-time diffuse global illumination by ray-traced irradiance probes:
 //! the "Traced" indirect light, an Aurora choice beside the Legacy Viewer's
 //! reflection-probe ambiance (`probes.rs`) and GTAO's screen-space indirect
@@ -614,6 +628,64 @@ pub struct CascadeGpu {
     pub old_origin: [i32; 4],
     pub spacing: [f32; 4],
     pub plan: [u32; 4],
+}
+
+/// How much of its ambient a face takes from the traced global illumination
+/// (the sky's ambient by the share of the sky the probes see, and the light
+/// the faces around bounce), the rest being the sky's ambient as it is,
+/// whatever stands over the face: the sky's reflection probe ambiance, 1 at
+/// most. The Second Life viewer mixes a probe's irradiance with the sky's
+/// ambient by it (reflectionProbeF.glsl `tapIrradianceMap`: `mix(amblit,
+/// col, min(refParams.x, 1.0))`, `refParams.x` the sky's ambiance where the
+/// probe has none of its own, LLReflectionMapManager::updateUniforms), and a
+/// place is lit for that: under a sky with no sun, a strong ambient and an
+/// ambiance of 0.15, a shop takes 85 % of that ambient indoors, and with the
+/// probes' sight of the sky alone it was left a third as bright. A sky
+/// without an ambiance takes no probe in that viewer (classic and linear
+/// lighting, `classic_mode`, RenderSkyAutoAdjustLegacy off as it ships): its
+/// ambient reaches every place whole, so none of it is the traced light's
+/// here either, and a shop built under such a sky keeps the light it was
+/// built with.
+pub fn ambient_share(sky: &crate::types::SkyParams) -> f32 {
+    if sky.classic || sky.no_post {
+        return 0.0;
+    }
+    if !sky.probe_ambiance.is_finite() {
+        return 1.0;
+    }
+    sky.probe_ambiance.clamp(0.0, 1.0)
+}
+
+/// Added to [`ambient_share`] in what the shaders take of it (common.wgsl
+/// `traced_ambient`, rt_light.wgsl `traced_share`): the bounced light is of
+/// the light that arrives alone ([`traced_shares`]).
+pub const ARRIVING: f32 = 2.0;
+
+/// What the shaders take of the traced light's shares: [`ambient_share`],
+/// and [`ARRIVING`] more with `arriving`, where the bounced light is of the
+/// light that arrives alone and is taken whole.
+///
+/// The ambient a face keeps whatever stands over it (the rest of
+/// `ambient_share`) is no light that arrives there: it is the Second Life
+/// viewer's own even fill. Bounced as light, it lit a closed room under a
+/// sky without an ambiance 3.6 times as bright as that viewer does with the
+/// probes, 2.6 times without them, the fill of each wall lighting the
+/// others bounce after bounce. So a hit of the indirect light sends back
+/// the light that arrives alone: the sun's, the lamps', a glow, the light
+/// bounced there, and of the sky's ambient what the probes see of the sky
+/// (without the probes, which know nothing of what stands over a face, the
+/// share `ambient_share` gives the traced light). A face then takes that
+/// bounced light whole under every sky, over the ambient `ambient_share`
+/// leaves it: Aurora's own, as the screen-space indirect light is over the
+/// Second Life viewer's lighting, and the same rule with and without the
+/// probes.
+///
+/// Without `arriving` (the diagnosis `AURORA_RT_AB=bounce` taken out): the
+/// kept ambient bounces as light and a face takes the bounced light by
+/// `ambient_share`, the Second Life viewer's weight of a probe's
+/// irradiance, so none under a sky without an ambiance.
+pub fn traced_shares(sky: &crate::types::SkyParams, arriving: bool) -> f32 {
+    ambient_share(sky) + if arriving { ARRIVING } else { 0.0 }
 }
 
 /// `GiUniforms` of gi_common.wgsl (its size is checked against naga's).

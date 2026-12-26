@@ -1050,6 +1050,22 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var one = vec3<f32>(0.0);
         var facing = vec3<f32>(0.0);
         var before = seen_before(hit, dir);
+        // Under a sky that leaves a face part of its ambient whatever
+        // stands over it, the screen's colour holds that part, which is no
+        // light that arrives (gi_hit.wgsl `hit_reach`): copied, the fill
+        // of each wall lit the others, frame after frame. Every hit is
+        // lit here then, the ones the view shows as the others. But a
+        // fullbright face: its colour on the screen is its own, with no
+        // fill in it, and lit here it sent a lit face's light, nearly none
+        // in a room its signs alone light.
+        // (The face lit is the hit's, or its twin where the ray met a
+        // one-sided face from behind, which the screen then shows: known
+        // below. So is a photo's, whose copy takes any hit.)
+        let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;
+        let twinned = behind && !two_sided(record) && part(PART_TWIN);
+        if (kept && !twinned && params.scene.w < 0.5 && !is_fullbright(record)) {
+            before.seen = false;
+        }
         // a hit the lying snow covers is lit here, on the screen or not
         // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
         // after the copy) and holds deep snow, and brightening it by the
@@ -1057,7 +1073,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
         if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
             before.seen = false;
         }
-        if (before.seen && params.scene.w < 0.5) {
+        if (before.seen && params.scene.w < 0.5 && !(kept && twinned)) {
             one = before.light;
             facing = before.normal;
         } else {
@@ -1088,6 +1104,10 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 bary = other.barycentrics;
             }
             let s = surface_at(record, primitive, bary, dir);
+            // (a photo, or a twin: the face that is lit)
+            if (kept && !is_fullbright(record)) {
+                before.seen = false;
+            }
             if (before.seen) {
                 one = before.light;
             } else {
@@ -1186,7 +1206,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                     direct = d;
                 }
                 let open = gi_sky_share(gathered);
-                let ambient = hemisphere(params.lit, s.normal) * open;
+                let ambient = hemisphere(params.lit, s.normal) * hit_reach(params.lit, open);
                 one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
             }
             facing = s.normal;

@@ -2080,6 +2080,10 @@ pub struct SkyParams {
     pub classic: bool,
     /// Reflection probe ambiance is 0: no tone mapping (Firestorm no_post).
     pub no_post: bool,
+    /// The sky's reflection probe ambiance, the least every probe has: how
+    /// much of a face's ambient the Second Life viewer takes from the probes
+    /// around it, the rest staying the sky's own (gi.rs `ambient_share`).
+    pub probe_ambiance: f32,
     /// The sky ambient keeps its colour at full strength, as the first PBR
     /// release lit it (an experimental setting): the classic and linear
     /// shading paths read it (common.wgsl
@@ -2141,6 +2145,7 @@ impl Default for SkyParams {
             hdr_scale: 1.0,
             classic: true,
             no_post: true,
+            probe_ambiance: 0.0,
             colored_ambient: false,
             sun_dir: sun,
             moon_dir: -sun,

@@ -4,7 +4,8 @@
 // base colour, plus its emission. Its sky ambient is the lighting model's
 // (the sky's hemisphere on a sky with a probe ambiance, a classic sky's
 // own), by the share of the sky the probes see there, so a hit in a closed
-// room does not take the open sky's; the light the faces around bounce is
+// room does not take the open sky's, and without the ambient a face keeps
+// whatever stands over it (`hit_reach`); the light the faces around bounce is
 // the volume's (`gi_bounced`), so the indirect light that reads it has more
 // than one bounce. `energy`: what the hit takes of the volume's light: the
 // probes' own hits less than all of it, so that their bounces converge
@@ -28,10 +29,28 @@
 // snow covers (rt_snow.wgsl `snow_on_hit`; `base` has its colour already):
 // no mirror, no metal and no glow under it, as the view draws the snow over
 // them.
+// The share of the sky's ambient a hit of the indirect light, or of the
+// probes, sends back, where the probes see `open` of the sky from it: the
+// light that arrives there alone, so `open` of the ambient and none of what
+// the face keeps whatever stands over it (rt_light.wgsl `sky_reach`), which
+// the Second Life viewer adds as an even fill and no sky lights (gi.rs
+// `traced_shares`). Without the probes nothing tells what stands over the
+// face: the share of the ambient that is the traced light's
+// (`traced_share`: all of it under a sky whose ambiance is 1, as it was;
+// none under a sky without an ambiance, whose rooms were lit 2.6 times as
+// bright as that viewer's by their own fill). `sky_reach` where the kept
+// ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
+fn hit_reach(lit: HitLight, open: f32) -> f32 {
+    if (!bounce_of_arriving(lit)) {
+        return sky_reach(lit, open);
+    }
+    return select(traced_share(lit), open, gi.frame.y != 0u);
+}
+
 fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, snow: f32, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
     let open = gi_sky_share(r);
-    let ambient = hemisphere(lit, s.normal) * open;
+    let ambient = hemisphere(lit, s.normal) * hit_reach(lit, open);
     let direct = hit_direct(lit, s, hit, offset, reach, posed, lamps);
     return gi_shade_hit(lit, s, ray, base, snow, energy, r, open, ambient, direct);
 }
@@ -40,6 +59,8 @@ fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, ba
 fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow: f32,
                 energy: f32, r: GiRead, open: f32, ambient: vec3<f32>, direct: Direct) -> vec3<f32> {
     let around = gi_bounced(r) * energy;
+    // (the classic models' ambient)
+    let reach = hit_reach(lit, open);
     let lod = 2.0 + log2(1.0 + length(ray));
     let glow = emissive_color(s.record, s.uv, lod, lit.ground_color.w > 0.5) * (1.0 - snow);
     let flags = record_vec(s.record, RECORD_FLAGS).x;
@@ -52,10 +73,10 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
         let mirrored = sky_mirrored(lit, along, packed.y) * open + around;
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
-        return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, open, around)
+        return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, reach, around)
             + fresnel * mirrored + glow;
     }
-    var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, open, around);
+    var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, reach, around);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, diffuse);
         diffuse = diffuse * mix(m.w, 1.0, snow) + m.xyz * (1.0 - snow) * (sky_along(lit, along) * open + around);
