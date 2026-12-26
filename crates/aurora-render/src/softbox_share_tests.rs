@@ -150,15 +150,9 @@ fn rule(v: vec4<f32>) -> f32 {{
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// What the filter leaves out changes no light: every lighting function gives
-/// what it gives with the shadow worked out everywhere, on a face turned from the
-/// lamp and just past where the light ends too. The light is multiplied by zero
-/// there, but for the ambiance, which is not shadowed, and for the two things that
-/// object.wgsl asks the shadow for: the image of the lamp in a shiny face, as wide
-/// as the lamp's face, and the drops and the water line of a wet avatar, whose
-/// normals are their own. The film too, once snow has turned the face under it.
-#[test]
-fn a_face_turned_from_a_softbox_loses_no_light_without_its_shadow_gpu() {
+/// The production functions that give a surface the light of the lamp of
+/// [`around`], as `softbox_taken` leaves it.
+fn lighting() -> String {
     let (common, object) = (common(), object());
     let mut source = String::from(
         "const SHADOW_PATH: bool = true;
@@ -212,6 +206,19 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     ] {
         source += &shader_function(&object, name, &[]);
     }
+    source
+}
+
+/// What the filter leaves out changes no light: every lighting function gives
+/// what it gives with the shadow worked out everywhere, on a face turned from the
+/// lamp and just past where the light ends too. The light is multiplied by zero
+/// there, but for the ambiance, which is not shadowed, and for the two things that
+/// object.wgsl asks the shadow for: the image of the lamp in a shiny face, as wide
+/// as the lamp's face, and the drops and the water line of a wet avatar, whose
+/// normals are their own. The film too, once snow has turned the face under it.
+#[test]
+fn a_face_turned_from_a_softbox_loses_no_light_without_its_shadow_gpu() {
+    let mut source = lighting();
     let names = [
         "a PBR face",
         "a classic face",
@@ -313,6 +320,84 @@ fn rule(v: vec4<f32>) -> f32 {
         "the water's line",
     ];
     assert_eq!(lit, expected);
+}
+
+/// The filter is left out for the faces whose light it would not change, and for
+/// no other: a fullbright face, which no lamp lights, and a black one under a
+/// classic sky, where the lamp's light is multiplied by the face's colour. Under
+/// any other sky a black face takes the lamp's highlight, shadowed as on any
+/// other; and the wet look's highlights are over all of them.
+#[test]
+fn a_softbox_counts_where_its_shadow_changes_the_light_gpu() {
+    let (common, object) = (common(), object());
+    assert!(
+        object.contains(
+            "    if (SOFTBOX_PATH && softbox_counts(black, (rec.flags.x & FLAG_FULLBRIGHT) != 0u)) {\n        material_softboxes("
+        ),
+        "shade_material asks the function run here"
+    );
+    let mut source = lighting();
+    source += "var<private> classic: bool;
+fn frame_sky_ll() -> vec4<f32> { return vec4<f32>(f32(classic), 0.0, 0.0, 0.0); }
+";
+    source += &shader_function(&common, "is_classic_sky", &[]);
+    for name in ["wet_lit", "softbox_counts"] {
+        source += &shader_function(&object, name, &[]);
+    }
+    source += "
+// what a face without shine takes of the lamp's light (shade_material)
+fn light(black: bool, fullbright: bool, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+    let frag = vec2<f32>(0.0);
+    let here = vec3<f32>(0.0);
+    let wet = avatar_wet_local(here, eye, frag, wet_lobes);
+    if (fullbright) { return wet; }
+    let base = select(vec3<f32>(0.6, 0.5, 0.4), vec3<f32>(0.0), black);
+    let at = projector_at(0, here, n, frag);
+    if (classic) { return wet + ll_diffuse_light(at, n, base); }
+    return wet + pbr_local_light(at, n, eye, vec3<f32>(0.04), 0.3, max(dot(n, eye), 1e-4), base);
+}
+// v.x: the face, 1 black, 2 fullbright; v.y: 1 under a classic sky; v.z: what is
+// wet on it, 1 a film, 2 a drop, 3 the water's line
+fn rule(v: vec4<f32>) -> f32 {
+    set_frame();
+    let black = v.x == 1.0;
+    let fullbright = v.x == 2.0;
+    classic = v.y == 1.0;
+    let n = normalize(LAMP + vec3<f32>(0.0, 0.3, 0.0));
+    let eye = reflect(-LAMP, n);
+    wet_lobes.sheen_n = n;
+    wet_lobes.sheen_amount = 0.5;
+    wet_lobes.sheen = f32(v.z == 1.0);
+    wet_lobes.dome = n;
+    wet_lobes.bead = f32(v.z == 2.0);
+    wet_lobes.curve = n;
+    wet_lobes.meniscus = f32(v.z == 3.0);
+    let whole = light(black, fullbright, n, eye);
+    softbox_taken[0] = 0.3;
+    let changes = any(light(black, fullbright, n, eye) != whole);
+    return f32(changes) + 2.0 * f32(softbox_counts(black, fullbright));
+}
+";
+    let (faces, skies) = (["a coloured", "a black", "a fullbright"], ["another", "a classic"]);
+    let wets = ["dry", "under a wet film", "under a drop", "at the water's line"];
+    let inputs: Vec<[f32; 4]> = (0..faces.len())
+        .flat_map(|face| (0..skies.len()).map(move |sky| (face, sky)))
+        .flat_map(|(face, sky)| (0..wets.len()).map(move |wet| [face as f32, sky as f32, wet as f32, 0.0]))
+        .collect();
+    let Some(got) = evaluate(&source, &inputs) else { return };
+    let mut wrong = Vec::new();
+    for (input, got) in inputs.iter().zip(&got) {
+        let [face, sky, wet] = [0, 1, 2].map(|k| input[k] as usize);
+        let (changes, counts) = (*got as u32 & 1 != 0, *got as u32 & 2 != 0);
+        let wanted = wet > 0 || face == 0 || (face == 1 && sky == 0);
+        if (changes, counts) != (wanted, wanted) {
+            wrong.push(format!(
+                "{} face under {} sky, {}: its light changes: {changes}, the filter runs: {counts}, wanted: {wanted}",
+                faces[face], skies[sky], wets[wet]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Every surface that takes the projectors' shadows works out the softboxes'

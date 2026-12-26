@@ -3030,6 +3030,15 @@ fn material_softboxes(m: Material, world_pos: vec3<f32>, frag: vec2<f32>) {
     softbox_prepare(world_pos, m.n, frag, mirrored, wet);
 }
 
+// Whether a softbox's shadow changes the light of a face. No lamp lights a
+// `fullbright` one. Under a classic sky the lamps' light is multiplied by the
+// face's colour, zero for a `black` one (`shade_material`); under any other, their
+// highlights do not take that colour (`shade_pbr`). The wet look's highlights are
+// over all of these faces.
+fn softbox_counts(black: bool, fullbright: bool) -> bool {
+    return wet_lit() || !(fullbright || (black && is_classic_sky()));
+}
+
 struct Shaded {
     color: vec4<f32>,
     n: vec3<f32>,
@@ -3410,11 +3419,13 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // colour alone, and the sun's shadow on its sunlight alone (legacy_light
     // and legacy_local_spec return before anything else for it). `black`:
     // such a face of no colour, where each of those terms is a product by
-    // zero whatever its emissive mask (it mixes black with black).
+    // zero whatever its emissive mask (it mixes black with black). Under a
+    // sky that is not classic the local lights also give both a highlight,
+    // which does not take the colour (`shade_pbr`).
     let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
     let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
-    if (SOFTBOX_PATH && (wet_lit() || !(black || (rec.flags.x & FLAG_FULLBRIGHT) != 0u))) {
+    if (SOFTBOX_PATH && softbox_counts(black, (rec.flags.x & FLAG_FULLBRIGHT) != 0u)) {
         material_softboxes(m, in.world_pos, in.clip.xy);
     }
     // the wet look's highlights from the local lights, kept by avatar_wet_on:
