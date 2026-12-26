@@ -945,6 +945,11 @@ pub struct Controller {
     /// Default motion joint states of the last frame, held during a pause
     /// (LLMotionController::updateIdleActiveMotions does not run them).
     held_procedural: Vec<ProceduralState>,
+    /// Which legs foot placement may correct, as of the last frame that ran
+    /// the motions. A held pose has no joint states to ask: reading "none
+    /// protect the legs" from that would hand the legs a priority animation
+    /// owns to foot placement and move the frozen avatar (#6213).
+    feet_allowed: [bool; 2],
     /// Sitting on an object: no body noise (LLVOAvatar::sitOnObject).
     pub sitting: bool,
     /// An aiming animation is signalled: no body noise either.
@@ -2361,15 +2366,18 @@ impl Controller {
         let source_rotations = source_rotations.as_deref().unwrap_or(&self.rot);
         // Include additive source motions in placement, while keeping both
         // additive and placement deltas out of self.rot's held blend state.
-        let protected = |joint: Option<usize>| {
-            joint.and_then(|j| states.get(j)).is_some_and(|states| {
-                states
-                    .iter()
-                    .any(|&(priority, weight, _, _, _, _, _)| priority >= 5 && weight > 0.01)
-            })
-        };
-        let pelvis_free = !protected(rig.pose_joints.pelvis);
-        let allowed = rig.pose_joints.legs.map(|leg| pelvis_free && !leg.into_iter().any(protected));
+        if !hold_pose {
+            let protected = |joint: Option<usize>| {
+                joint.and_then(|j| states.get(j)).is_some_and(|states| {
+                    states
+                        .iter()
+                        .any(|&(priority, weight, _, _, _, _, _)| priority >= 5 && weight > 0.01)
+                })
+            };
+            let pelvis_free = !protected(rig.pose_joints.pelvis);
+            self.feet_allowed = rig.pose_joints.legs.map(|leg| pelvis_free && !leg.into_iter().any(protected));
+        }
+        let allowed = self.feet_allowed;
         for joint in &mut states {
             joint.clear();
         }
