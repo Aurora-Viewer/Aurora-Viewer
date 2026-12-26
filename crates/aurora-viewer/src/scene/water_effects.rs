@@ -572,14 +572,21 @@ impl Effects {
     /// waves and its grid stay where they are in the world (they started
     /// again, the waves in another place, the grid at once and without its
     /// shore map, the human, 2026-12-03), and the grid is looked at again.
-    /// Farther away (a teleport), the grid is dropped.
+    /// After a teleport, even to the region next door, the grid is dropped:
+    /// it knows nothing of the place, whose land may still be coming. Twice:
+    /// the region changes first, then the arrival places us in it.
     fn follow_region(&mut self, world: &World, focus: Vec2, time: f32) {
-        if self.region == world.main_region {
-            return;
+        let placed = world.agent_placed();
+        let mut arrived = std::mem::replace(&mut self.land.unplaced, !placed) && placed;
+        if self.region != world.main_region {
+            self.place_in_region(world, focus);
+            arrived |= !world.crossed_a_border() || self.sea_grid.is_none();
         }
-        self.place_in_region(world, focus);
-        // (arrived from elsewhere: no sea here to go on from)
-        if self.sea_grid.is_none() {
+        if arrived {
+            self.sea_grid = None;
+            self.sea_waiting = None;
+            self.sea_baking = None;
+            self.bed = Default::default();
             self.land.arrive(time);
         }
     }
@@ -772,7 +779,8 @@ impl Effects {
         if self.ground.extent != extent || self.ground.origin != origin.to_array() || time - self.ground_at > 0.5 {
             self.ground_at = time;
             // (taken out while its land is read: put back below)
-            let land = std::mem::take(&mut self.land);
+            let mut land = std::mem::take(&mut self.land);
+            let mut looked = false;
             let known = land.known(world, time);
             let heights = ground_grid(origin, extent, |xy| known.at(xy));
             self.bed.sampled(origin, extent, heights, time);
@@ -810,8 +818,9 @@ impl Effects {
                 let pending = self.sea_baking.as_ref().is_some_and(|b| b.origin == sea_origin)
                     || self.sea_waiting.as_ref().is_some_and(|w| w.origin == sea_origin);
                 // (nor in the calm of an arrival: one grid without waves,
-                // then the real one once our region's land is there)
-                let calm = land.calm() && self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin);
+                // then the real one once our region's land is there; but for
+                // the heights Far Terrain kept, as they are read)
+                let calm = land.settled() && self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin);
                 let due = !pending
                     && !calm
                     && self
@@ -946,6 +955,9 @@ impl Effects {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         parts.hash(&mut h);
+                        // (the calm one was made without its shore map: the
+                        // land kept being the real one, it is made again)
+                        land.calm().hash(&mut h);
                         h.finish()
                     };
                     let same = self
@@ -956,6 +968,7 @@ impl Effects {
                     // first; what changed meanwhile comes all at once in
                     // the next)
                     let still = fading && self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin);
+                    looked = !still;
                     if same || still {
                         if let Some(g) = &mut self.sea_grid {
                             g.checked_at = time;
@@ -964,7 +977,12 @@ impl Effects {
                         if self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin) {
                             let names = ["what stands in the water", "the lee", "the swell", "the ground"];
                             let changed: Vec<&str> = (0..4).filter(|&i| parts[i] != self.sea_parts[i]).map(|i| names[i]).collect();
-                            log::info!("water sea grid: baking again, changed: {}", changed.join(", "));
+                            let changed = if changed.is_empty() {
+                                "the calm of an arrival".into()
+                            } else {
+                                changed.join(", ")
+                            };
+                            log::info!("water sea grid: baking again, changed: {changed}");
                         }
                         self.sea_parts = parts;
                         // the largest of what shelters it, to find a prim
@@ -1077,6 +1095,9 @@ impl Effects {
             } else {
                 (std::sync::Arc::from(Vec::new()), std::sync::Arc::from(Vec::new()), Vec2::ZERO)
             };
+            if looked {
+                land.looked = land.saved.len();
+            }
             self.land = land;
             self.ground = WaterGround {
                 region: world.main_region.unwrap_or(0),
@@ -1519,6 +1540,64 @@ fn spray_room(settings: WaterEffects) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A teleport, even to the region next door whose place the grid is
+    /// still near, starts from a calm sea there, and again once we are
+    /// placed; walking over the same border changes nothing.
+    #[test]
+    fn a_teleport_next_door_calms_the_sea_and_a_crossing_does_not() {
+        use aurora_net::NetEvent;
+        let handle = |x: u64| (x << 32) | 256_000;
+        let (here, east) = (handle(256_000), handle(256_256));
+        let arrival = |handle, x| NetEvent::AgentMovementComplete {
+            handle,
+            position: Vec3::new(x, 50.0, 30.0),
+            look_at: Vec3::Y,
+        };
+        let start = || {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.apply(NetEvent::MainRegionChanged { handle: here });
+            world.apply(arrival(here, 250.0));
+            let mut effects = Effects {
+                region: Some(here),
+                ..Default::default()
+            };
+            effects.install_sea_grid(Vec2::ZERO, 1, cells(|_| [10.0; 8]), Vec2::splat(200.0), 1.0);
+            (world, effects)
+        };
+        let focus = Vec2::new(10.0, 50.0);
+
+        let (mut world, mut effects) = start();
+        world.apply(NetEvent::MainRegionChanged { handle: east });
+        effects.follow_region(&world, focus, 2.0);
+        assert!(
+            effects.sea_grid.is_some() && !effects.land.calm(),
+            "over the border, not arrived yet"
+        );
+        effects.region = Some(east);
+        world.apply(arrival(east, -5.0));
+        effects.follow_region(&world, focus, 3.0);
+        assert!(effects.sea_grid.is_some() && !effects.land.calm(), "and arrived");
+
+        let (mut world, mut effects) = start();
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        effects.follow_region(&world, focus, 2.0);
+        assert!(effects.sea_grid.is_some(), "not gone yet");
+        world.apply(NetEvent::MainRegionChanged { handle: east });
+        effects.follow_region(&world, focus, 3.0);
+        assert!(effects.sea_grid.is_none() && effects.land.calm(), "next door, by a teleport");
+        // (a grid made where the camera still was, before the arrival)
+        effects.region = Some(east);
+        effects.install_sea_grid(Vec2::ZERO, 2, cells(|_| [10.0; 8]), Vec2::splat(200.0), 4.0);
+        effects.follow_region(&world, focus, 4.0);
+        assert!(effects.sea_grid.is_some(), "kept until we are placed");
+        world.apply(arrival(east, 100.0));
+        effects.follow_region(&world, focus, 5.0);
+        assert!(effects.sea_grid.is_none() && effects.land.calm(), "placed");
+        effects.install_sea_grid(Vec2::ZERO, 3, cells(|_| [10.0; 8]), Vec2::splat(200.0), 6.0);
+        effects.follow_region(&world, focus, 6.0);
+        assert!(effects.sea_grid.is_some(), "once");
+    }
 
     /// A prim entering the shelter calms its patch of sea over the fade,
     /// never at once (the depth and the shelter faded with the rest).

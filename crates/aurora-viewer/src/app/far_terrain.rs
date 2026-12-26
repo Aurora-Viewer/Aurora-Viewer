@@ -69,7 +69,7 @@ impl App {
         let Some((x, y)) = self
             .world
             .main_origin()
-            .filter(|_| crate::ui::minimap::header_image_shown(&self.world))
+            .filter(|_| self.settings.water_effects.render().enabled && crate::ui::minimap::header_image_shown(&self.world))
         else {
             return Vec::new();
         };

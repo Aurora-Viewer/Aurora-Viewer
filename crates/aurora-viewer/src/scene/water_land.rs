@@ -37,6 +37,11 @@ pub(super) struct Land {
     coming: HashMap<u64, f32>,
     /// When we arrived in a region whose land has not all come.
     arrived: Option<f32>,
+    /// A teleport changed our region and has not placed us in it yet.
+    pub unplaced: bool,
+    /// How many of `saved` the calm sea was made with: they are read from
+    /// the disk in the background, after the arrival.
+    pub looked: usize,
 }
 
 /// Whether what happened at `since` is less than `wait` s old at `time`.
@@ -49,6 +54,13 @@ impl Land {
     /// our region's land has come.
     pub fn arrive(&mut self, time: f32) {
         self.arrived = Some(time);
+        self.looked = 0;
+    }
+
+    /// Whether the calm sea has nothing more to take in until our region's
+    /// land has come.
+    pub fn settled(&self) -> bool {
+        self.calm() && self.saved.len() <= self.looked
     }
 
     /// Whether the sea is calm for want of our region's land.
@@ -234,6 +246,59 @@ mod tests {
         };
         assert!((away.at(Vec2::new(250.0, 3.0))[0] - 31.0).abs() < 0.01);
         assert_eq!(away.at(Vec2::new(260.0, 3.0)), [WATER - OPEN_DEPTH, WATER], "a region never seen");
+    }
+
+    /// The calm ends with our region's land, patches in; and a region's land
+    /// counts from its last patch, or once waited for long enough.
+    #[test]
+    fn the_calm_ends_as_the_last_of_our_land_comes() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let here = (256_000u64 << 32) | 256_000;
+        world.apply(aurora_net::NetEvent::MainRegionChanged { handle: here });
+        let mut land = Land::default();
+        land.arrive(10.0);
+        let at = Vec2::new(40.0, 40.0);
+        let patch = |world: &mut World, i: u32| {
+            let map = &mut world.regions.get_mut(&here).expect("our region").heightmap;
+            map.apply_patch(i % 16, i / 16, 16, &[27.0; 256]);
+        };
+        for i in 0..255 {
+            patch(&mut world, i);
+        }
+        assert!(!land.follow(&world, 11.0) && land.calm(), "one patch missing");
+        // (flown to instead: open sea there until the wait is over)
+        land.arrived = None;
+        assert!(land.known(&world, 11.0).at(at)[0] < 27.0);
+        assert_eq!(land.known(&world, 11.0 + WHOLE_WAIT).at(at)[0], 27.0);
+        land.arrive(10.0);
+        patch(&mut world, 255);
+        assert!(land.follow(&world, 12.0) && !land.calm(), "all there");
+        assert_eq!(land.known(&world, 12.0).at(at)[0], 27.0);
+    }
+
+    /// The heights kept are read after the arrival: the calm sea takes them
+    /// in, once.
+    #[test]
+    fn a_calm_sea_looks_again_at_the_heights_kept() {
+        let mut land = Land::default();
+        assert!(!land.settled(), "no calm");
+        land.arrive(1.0);
+        assert!(land.settled(), "none kept");
+        land.saved = hill();
+        assert!(!land.settled(), "read since");
+        land.looked = land.saved.len();
+        assert!(land.settled());
+    }
+
+    /// A region to the west (its places below zero) finds its own heights.
+    #[test]
+    fn heights_kept_west_of_us_are_found() {
+        let map = Heightmap::new(256, 256);
+        let mut saved = hill();
+        saved[0].0 = (999, 1000);
+        let known = known(&map, true, &saved, true);
+        assert!((known.at(Vec2::new(-90.0, 40.0))[0] - 31.0).abs() < 0.01);
+        assert_eq!(known.at(Vec2::new(90.0, 40.0))[0], WATER, "not ours");
     }
 
     #[test]

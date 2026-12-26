@@ -666,7 +666,6 @@ impl FarTerrain {
         self.epoch += 1;
     }
 
-    /// Once a frame while on. None: nothing to draw yet.
     /// The heights kept of the regions within two of `at` (m, on the grid),
     /// as they are read, for the sea around (scene/water_land.rs).
     pub fn heights_around(&mut self, at: (f64, f64)) -> Vec<(Cell, Arc<heights::RegionHeights>)> {
@@ -688,6 +687,7 @@ impl FarTerrain {
         self.seen.remove(&cell);
     }
 
+    /// Once a frame while on. None: nothing to draw yet.
     pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {
         let origin = world.main_origin()?;
         let now = Instant::now();

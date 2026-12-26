@@ -2040,6 +2040,13 @@ impl World {
         self.movement_complete || !self.teleporting
     }
 
+    /// Whether we came into the main region across its border, on foot or in
+    /// a vehicle, and not by a teleport or a login: known from the change of
+    /// region on, before the arrival says so.
+    pub fn crossed_a_border(&self) -> bool {
+        self.crossing || (self.arrived_by_crossing && !self.teleporting)
+    }
+
     /// How far what is kept in main-region coordinates outside the world
     /// (the camera) must move since last asked, after a border crossing.
     pub fn take_origin_shift(&mut self) -> Vec3 {
