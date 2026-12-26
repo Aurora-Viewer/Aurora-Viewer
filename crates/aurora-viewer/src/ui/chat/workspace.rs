@@ -47,6 +47,9 @@ pub(super) const RAIL_BELOW: f32 = 600.0;
 pub(super) const OPEN_FROM: f32 = 560.0;
 /// The members' panel shows when the messages keep at least this width.
 const MESSAGES_MIN: f32 = 360.0;
+/// The messages' least width beside a panel asked for in a window that
+/// cannot be wide enough for it.
+const MESSAGES_LEAST: f32 = 160.0;
 /// How far past a threshold a window must go back before the layout
 /// switches back (the human's report of 2026-10-16: resized around 600
 /// points the column and the rail swapped at every point).
@@ -143,6 +146,95 @@ fn members_room_now(was: Option<bool>, width: f32) -> bool {
     }
 }
 
+/// Before a window of conversations draws: what its members' button asked
+/// at the last frame, so that the panel and the window's width change
+/// together. The window `id` widens by what the panel lacks, from the size
+/// it has, and takes its own width back once the panel is closed, or gone
+/// with the style (`workspace` false).
+pub(super) fn members_asked(ctx: &egui::Context, id: &str, workspace: bool, st: &mut ChatUi) {
+    use crate::ui::widgets::panel_room;
+    st.layout_jump = false;
+    if std::mem::take(&mut st.members_ask) && workspace {
+        let room = st.layout_members_room == Some(true);
+        st.members_open = !(st.members_open && (room || st.members_forced));
+        if st.members_open && !room {
+            panel_room::take(ctx, id, members_lack(st));
+            st.members_forced = true;
+            st.layout_jump = true;
+        }
+    }
+    if !(workspace && st.members_open) {
+        st.members_forced = false;
+        st.layout_jump |= panel_room::give_back(ctx, id);
+    }
+}
+
+/// `AURORA_DEMO_CONV_MEMBERS=1`: scripted clicks on the members' button.
+pub(crate) fn members_demo() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("AURORA_DEMO_CONV_MEMBERS").is_ok_and(|v| v == "1"));
+    *ENABLED
+}
+
+/// Where that button is, and in which window of the system.
+pub(super) fn members_demo_mark(button: &egui::Response) {
+    if members_demo() {
+        let mark = (button.ctx.viewport_id(), button.rect.center());
+        button.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("chat_members_demo"), mark));
+    }
+}
+
+/// The step of the clicks at `frame` (at 700, then again at 800): the
+/// window they go to, the button's middle, and over it (0), down or up.
+pub(crate) fn members_demo_step(ctx: &egui::Context, frame: u64) -> Option<(egui::ViewportId, egui::Pos2, u64)> {
+    let step = match frame {
+        700..=702 => frame - 700,
+        800..=802 => frame - 800,
+        _ => return None,
+    };
+    let (window, at) = ctx.data(|d| d.get_temp::<(egui::ViewportId, egui::Pos2)>(egui::Id::unique("chat_members_demo")))?;
+    Some((window, at, step))
+}
+
+/// Those clicks in the viewer's own window; `App::outside_frame_start`
+/// sends them to a window outside.
+pub(super) fn members_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
+    let Some((egui::ViewportId::ROOT, pos, step)) = members_demo_step(ctx, frame) else {
+        return Vec::new();
+    };
+    if step == 0 {
+        return vec![egui::Event::PointerMoved(pos)];
+    }
+    vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: step == 1,
+        modifiers: Default::default(),
+    }]
+}
+
+/// How much wider the window must be for the members' panel, as it was laid
+/// out last frame.
+fn members_lack(st: &ChatUi) -> f32 {
+    let pane = members::WIDTH + MESSAGES_MIN;
+    let (needs, has) = match st.layout_width {
+        // the Conversations window: the column takes its place too, whole
+        // once the window is no longer narrow, unless it is collapsed
+        Some(width) => {
+            let column = if st.column.collapsed { sidebar::RAIL } else { sidebar::WIDTH };
+            let wide = if st.layout_narrow == Some(true) {
+                RAIL_BELOW + HYSTERESIS
+            } else {
+                0.0
+            };
+            ((pane + column).max(wide), width)
+        }
+        None => (pane, st.layout_pane.unwrap_or(pane)),
+    };
+    // (a point more: the sizes are rounded)
+    (needs - has).max(0.0) + 1.0
+}
+
 /// What the workspace draws with.
 pub(super) struct Env<'a> {
     pub p: &'a Palette,
@@ -188,7 +280,7 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
         ui.ctx(),
         ui.scope_id().with("column_width"),
         if st.column.rail(narrow) { sidebar::RAIL } else { sidebar::WIDTH },
-        st.layout_dragged,
+        st.layout_dragged || st.layout_jump,
     );
     // the entries take the rail's look once the column is closer to it
     let rail = column < (sidebar::RAIL + sidebar::WIDTH) / 2.0;
@@ -313,13 +405,16 @@ pub(super) fn pane(
     drops(ui, p, pane, st, kind, actions);
     let members_room = !narrow && members_room_now(st.layout_members_room, width);
     st.layout_members_room = Some(members_room);
+    st.layout_pane = Some(width);
+    st.members_forced &= !members_room;
+    let members_room = members_room || (st.members_forced && width - members::WIDTH >= MESSAGES_LEAST);
     // the panel's width eases to its new one when the room comes or goes
     // with the window's size; the head's button shows or hides it at once
     let room_w = ease(
         ui.ctx(),
         ui.scope_id().with("members_width"),
         if members_room { members::WIDTH } else { 0.0 },
-        st.layout_dragged,
+        st.layout_dragged || st.layout_jump,
     );
     {
         let w: &World = world;

@@ -78,6 +78,10 @@ pub(super) struct View {
     layout_members_room: Option<bool>,
     layout_width: Option<f32>,
     layout_dragged: bool,
+    layout_jump: bool,
+    layout_pane: Option<f32>,
+    members_ask: bool,
+    members_forced: bool,
     typing_field: Option<typing::Field>,
 }
 
@@ -97,6 +101,10 @@ impl View {
         std::mem::swap(&mut self.layout_members_room, &mut st.layout_members_room);
         std::mem::swap(&mut self.layout_width, &mut st.layout_width);
         std::mem::swap(&mut self.layout_dragged, &mut st.layout_dragged);
+        std::mem::swap(&mut self.layout_jump, &mut st.layout_jump);
+        std::mem::swap(&mut self.layout_pane, &mut st.layout_pane);
+        std::mem::swap(&mut self.members_ask, &mut st.members_ask);
+        std::mem::swap(&mut self.members_forced, &mut st.members_forced);
         std::mem::swap(&mut self.typing_field, &mut st.typing_field);
     }
 }
@@ -284,6 +292,15 @@ pub(super) type WindowKey = Option<Option<Uuid>>;
 /// conversation pane drawn in two windows in a frame never uses an id twice.
 pub(super) fn window() -> WindowKey {
     WINDOW.with(std::cell::Cell::get)
+}
+
+/// The id of the control `name` in the window of its own of `conversation`.
+#[cfg(test)]
+pub(super) fn control_id(conversation: Option<Uuid>, name: &str) -> egui::Id {
+    WINDOW.with(|cell| cell.set(Some(conversation)));
+    let id = super::sidebar::control_id(name);
+    WINDOW.with(|cell| cell.set(None));
+    id
 }
 
 /// One picker open at a time, emoji or GIF: the windows share the
@@ -585,6 +602,7 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
         }
         floater.min_size = floater.min_size.max(MIN_SIZE);
         w.view.swap(st);
+        workspace::members_asked(ctx, &w.floater, style.workspace(), st);
         WINDOW.with(|cell| cell.set(Some(w.conversation)));
         let (conversation, minimized) = (w.conversation, crate::ui::widgets::floater_minimized(ctx, &w.floater));
         floater.show(ctx, p, &mut open, |ui| {

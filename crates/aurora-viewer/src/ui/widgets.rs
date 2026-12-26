@@ -66,7 +66,9 @@ pub(crate) mod hero;
 pub(crate) mod keycap;
 pub(crate) mod local_texture;
 mod modal_keys;
+pub(crate) mod panel_room;
 pub(crate) mod pills;
+pub(crate) mod pointer_follow;
 #[cfg(test)]
 mod pointer_over_ui_tests;
 pub(crate) mod reorder;
@@ -1375,6 +1377,7 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 if !placed {
                     d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                    panel_room::forget(d, window_id);
                 }
             });
             if self.cascade.is_some() {
@@ -1644,11 +1647,16 @@ impl<'a> Floater<'a> {
                 None => rect,
             }
         });
-        // A reset window is kept in reach with the size it takes this frame,
-        // not the one it had: egui constrains with the last frame's size, and
-        // a window left larger than its default was pushed off its default
-        // place by that excess, a second reset needed to bring it there.
-        let reset_size = reset.then(|| {
+        // A window reset, or given a place and a size (`place_floater`), is
+        // kept in reach with the size it takes this frame, not the one it
+        // had: egui constrains with the last frame's size, and a window left
+        // larger than its default was pushed off its default place by that
+        // excess, a second reset needed to bring it there; a window brought
+        // back narrower at the right edge (`panel_room::give_back`), off the
+        // place it had.
+        let placed = ctx.data(|d| d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS))).is_some();
+        let sized = placed && restore && !minimized && !self.auto_height;
+        let reset_size = (reset || sized).then(|| {
             if let Some(size) = group_size {
                 size
             } else if restore && !self.auto_height {

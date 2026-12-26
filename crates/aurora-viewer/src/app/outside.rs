@@ -134,6 +134,14 @@ impl App {
                 }
             },
         );
+        if let Some((id, at, step)) = crate::ui::chat::members_demo_step(&self.egui_ctx, self.frame_count) {
+            let step = match step {
+                0 => demo::Pointer::Move(at),
+                1 => demo::Pointer::Press,
+                _ => demo::Pointer::Release,
+            };
+            self.outside_scripted(id, step);
+        }
         let Some(scenario) = self.outside_demo.as_ref().map(|demo| demo.scenario) else {
             return release;
         };
@@ -156,19 +164,20 @@ impl App {
         }
         let step = self.outside_demo.as_ref().and_then(|demo| demo.scripted(self.frame_count));
         if let Some(step) = step {
-            self.outside_scripted(step);
+            self.outside_scripted(demo::id(), step);
         }
         release
     }
 
-    /// A step of the scenario's pointer, by the way the system's events
-    /// take (`outside_window_event`).
-    fn outside_scripted(&mut self, step: demo::Pointer) {
+    /// A step of a scenario's pointer in the window outside `id` (nothing
+    /// for the viewer's own), by the way the system's events take
+    /// (`outside_window_event`).
+    fn outside_scripted(&mut self, id: egui::ViewportId, step: demo::Pointer) {
         let at = match step {
             demo::Pointer::Move(at) => at,
             demo::Pointer::Press | demo::Pointer::Release => egui::Pos2::ZERO,
         };
-        let Some((window, position)) = self.outside.pixel(demo::id(), at, self.egui_ctx.zoom_factor()) else {
+        let Some((window, position)) = self.outside.pixel(id, at, self.egui_ctx.zoom_factor()) else {
             return;
         };
         let device_id = winit::event::DeviceId::dummy();

@@ -3879,3 +3879,293 @@ fn a_conversation_that_loses_room_as_a_line_comes_keeps_its_place() {
         }
     }
 }
+
+/// A group chat in the Conversations window, its members' panel closed.
+fn group_chat(style: ChatStyle, group: Uuid) -> Harness {
+    let mut h = Harness::new(style);
+    let mut info = crate::world::groups::SessionInfo::default();
+    info.group = true;
+    info.name = "Builders".into();
+    info.participants = [JANE, BOB].into_iter().collect();
+    h.world.groups.sessions.insert(group, info);
+    h.world.conversation_line(group, line("Bob", BOB, ChatKind::Im, "hi all"));
+    h.st.selected = Some(group);
+    h.settle();
+    h
+}
+
+fn window_rect(h: &Harness, floater: &str) -> egui::Rect {
+    h.frames
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique(floater)))
+        .expect("the window was drawn")
+}
+
+/// A press of the members' button, then the frames of the layout's easing.
+fn toggle_members(h: &mut Harness) {
+    press_members(h, super::super::sidebar::control_id("head-users"));
+}
+
+fn press_members(h: &mut Harness, button: egui::Id) {
+    let button = h.rect(button);
+    h.click(button.center());
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+}
+
+fn members_listed(h: &mut Harness) -> bool {
+    let title = format!("{} — ", aurora_i18n::tr!("ui-chat-members-participants").to_uppercase());
+    h.settle().iter().any(|t| t.source.starts_with(&title))
+}
+
+const GROUP_CHAT: Uuid = Uuid::from_u128(0xC0);
+
+fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
+    (a.min - b.min).abs().max_elem() <= 1.0 && (a.max - b.max).abs().max_elem() <= 1.0
+}
+
+/// "Show the members" in a window with no room for the panel widens it by
+/// what is missing, from the size it has, and closing the panel gives back
+/// that very size and place, whether it is the default one or the user's
+/// (#7354). A window with room keeps its size.
+#[test]
+fn the_members_button_widens_the_window_and_gives_the_width_back() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        // (None: the default window, at the bottom right)
+        for size in [
+            None,
+            Some((655.0, 500.0)),
+            Some((790.0, 380.0)),
+            Some((480.0, 610.0)),
+            Some((960.0, 560.0)),
+        ] {
+            for collapsed in [false, true] {
+                let what = format!("{style:?} {size:?} collapsed={collapsed}");
+                let mut h = group_chat(style, GROUP_CHAT);
+                h.column_setting = collapsed;
+                if let Some((w, tall)) = size {
+                    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(60.0, 40.0), egui::vec2(w, tall));
+                }
+                for _ in 0..30 {
+                    h.frame(Vec::new());
+                }
+                let before = window_rect(&h, "conversations");
+                let room = h.st.layout_members_room == Some(true);
+                assert!(!members_listed(&mut h), "{what}: closed at first");
+                toggle_members(&mut h);
+                assert!(members_listed(&mut h), "{what}: the members");
+                assert!(!h.st.members_forced, "{what}: with all the room they need");
+                let wide = window_rect(&h, "conversations");
+                assert_eq!(wide.width() > before.width() + 1.0, !room, "{what}: {before:?} → {wide:?}");
+                assert!((wide.height() - before.height()).abs() <= 1.0, "{what}: the height stays");
+                assert!((wide.top() - before.top()).abs() <= 1.0, "{what}: the top stays");
+                let work = crate::ui::layout::work_area(&h.frames.ctx);
+                assert!(wide.right() <= work.right() + 1.0, "{what}: on screen");
+                if size.is_some() {
+                    assert!((wide.left() - before.left()).abs() <= 1.0, "{what}: room at its right");
+                }
+                if !room {
+                    // no more than what was missing
+                    let pane = h.st.layout_pane.expect("drawn");
+                    let needs = super::super::members::WIDTH + super::MESSAGES_MIN;
+                    let narrow_ends = (h.st.layout_width.expect("drawn") - super::RAIL_BELOW - super::HYSTERESIS).abs() <= 2.0;
+                    assert!(pane >= needs && (pane <= needs + 2.0 || narrow_ends), "{what}: {pane}");
+                }
+                toggle_members(&mut h);
+                assert!(!members_listed(&mut h), "{what}: closed");
+                let after = window_rect(&h, "conversations");
+                assert!(same_rect(before, after), "{what}: {before:?} came back as {after:?}");
+                assert!(!crate::ui::widgets::panel_room::taken(&h.frames.ctx, "conversations"));
+            }
+        }
+    }
+}
+
+/// The panel and the window's width change in the same frame: the messages
+/// never wrap for a width in between.
+#[test]
+fn the_members_panel_comes_with_the_width() {
+    let mut h = group_chat(ChatStyle::Aurora, GROUP_CHAT);
+    resize(&mut h, 700.0);
+    let messages = |h: &Harness, open: bool| h.st.layout_pane.expect("drawn") - if open { super::super::members::WIDTH } else { 0.0 };
+    let before = messages(&h, false);
+    let button = h.rect(super::super::sidebar::control_id("head-users"));
+    h.click(button.center());
+    assert!(!h.st.members_open && messages(&h, false) == before, "nothing before the next frame");
+    h.frame(Vec::new());
+    assert!(h.st.members_open);
+    assert_eq!(h.st.layout_members_room, Some(true));
+    assert!(
+        (messages(&h, true) - super::MESSAGES_MIN).abs() <= 2.0,
+        "at once: {}",
+        messages(&h, true)
+    );
+}
+
+/// A window resized with the panel open keeps what the user did: closing
+/// takes away only what the panel added, and a window made too narrow for
+/// the panel has a width of its own.
+#[test]
+fn closing_the_members_keeps_a_resize_made_meanwhile() {
+    let mut h = group_chat(ChatStyle::Aurora, GROUP_CHAT);
+    resize(&mut h, 655.0);
+    let own = window_rect(&h, "conversations").width();
+    toggle_members(&mut h);
+    let wide = window_rect(&h, "conversations").width();
+    resize(&mut h, wide + 100.0);
+    toggle_members(&mut h);
+    let after = window_rect(&h, "conversations").width();
+    assert!((after - own - 100.0).abs() <= 1.0, "{own}, then 100 more: {after}");
+
+    toggle_members(&mut h);
+    resize(&mut h, 620.0);
+    assert!(!members_listed(&mut h), "too narrow for the panel");
+    h.st.members_open = false;
+    h.settle();
+    assert!((window_rect(&h, "conversations").width() - 620.0).abs() <= 1.0, "the user's");
+}
+
+/// A window left wide gives the width back when nothing shows the panel any
+/// more: the next session, another style, the last group closed. A private
+/// conversation in between leaves it.
+#[test]
+fn a_window_left_wide_for_the_members_comes_back() {
+    type Leave = fn(&mut Harness);
+    let ways: [(&str, Leave); 3] = [
+        ("the next session", |h| h.st.members_open = false),
+        ("the Legacy style", |h| h.st.style = ChatStyle::Legacy),
+        ("no group left", |h| {
+            h.world.groups.sessions.remove(&GROUP_CHAT);
+            h.world.social.ims.retain(|s| s.other != GROUP_CHAT);
+        }),
+    ];
+    for (what, leave) in ways {
+        let mut h = group_chat(ChatStyle::Aurora, GROUP_CHAT);
+        resize(&mut h, 655.0);
+        let own = window_rect(&h, "conversations");
+        toggle_members(&mut h);
+        let wide = window_rect(&h, "conversations");
+        h.st.selected = Some(JANE);
+        h.settle();
+        assert!(same_rect(window_rect(&h, "conversations"), wide), "{what}: another tab keeps it");
+        leave(&mut h);
+        h.settle();
+        let after = window_rect(&h, "conversations");
+        assert!(same_rect(after, own), "{what}: {own:?}, {after:?}");
+    }
+}
+
+/// Minimized, a window owing its width waits: giving it back would expand it.
+#[test]
+fn a_minimized_window_gives_the_width_back_once_expanded() {
+    let mut h = group_chat(ChatStyle::Aurora, GROUP_CHAT);
+    resize(&mut h, 655.0);
+    let own = window_rect(&h, "conversations").width();
+    toggle_members(&mut h);
+    crate::ui::widgets::minimize_floater(&h.frames.ctx, "conversations");
+    h.st.members_open = false;
+    h.settle();
+    assert!(
+        crate::ui::widgets::floater_minimized(&h.frames.ctx, "conversations"),
+        "still minimized"
+    );
+    crate::ui::widgets::expand_floater(&h.frames.ctx, "conversations");
+    h.settle();
+    h.settle();
+    let after = window_rect(&h, "conversations").width();
+    assert!((after - own).abs() <= 1.0, "{own}, {after}");
+}
+
+/// A screen that cannot hold the messages and the panel shows the panel all
+/// the same, beside narrower messages: the button is never without effect.
+#[test]
+fn the_members_panel_opens_on_a_small_screen() {
+    let mut h = group_chat(ChatStyle::Aurora, GROUP_CHAT);
+    h.frames.screen_size = egui::vec2(660.0, 600.0);
+    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(610.0, 440.0));
+    h.settle();
+    let before = window_rect(&h, "conversations");
+    toggle_members(&mut h);
+    assert!(members_listed(&mut h));
+    let work = crate::ui::layout::work_area(&h.frames.ctx);
+    assert!(window_rect(&h, "conversations").width() <= work.width() + 1.0);
+    toggle_members(&mut h);
+    assert!(!members_listed(&mut h));
+    assert!(same_rect(window_rect(&h, "conversations"), before));
+}
+
+/// A group chat in its own window does the same, and the size its group of
+/// windows remembers stays the user's: the next one opens at it.
+#[test]
+fn a_detached_group_chat_widens_for_its_members() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = group_chat(style, GROUP_CHAT);
+        h.st.popped.pop_out(Some(GROUP_CHAT), false, false, false);
+        h.open = false;
+        let floater = super::super::popout::floater_id(Some(GROUP_CHAT));
+        let button = super::super::popout::control_id(Some(GROUP_CHAT), "head-users");
+        h.settle();
+        crate::ui::widgets::place_floater(&h.frames.ctx, &floater, egui::pos2(900.0, 100.0), egui::vec2(350.0, 300.0));
+        h.settle();
+        let before = window_rect(&h, &floater);
+        press_members(&mut h, button);
+        assert!(members_listed(&mut h), "{style:?}");
+        let wide = window_rect(&h, &floater);
+        let needs = super::super::members::WIDTH + super::MESSAGES_MIN;
+        assert!(wide.width() >= needs && wide.width() <= needs + 4.0, "{style:?}: {wide:?}");
+        assert!(wide.left() < before.left(), "{style:?}: moved left to stay on screen");
+        let saved = |h: &Harness| {
+            h.frames
+                .ctx
+                .data_mut(|d| d.get_persisted::<egui::Rect>(crate::ui::widgets::CascadeGroup::Conversation.test_saved_id()))
+                .expect("a remembered place")
+        };
+        assert!(same_rect(saved(&h), before), "{style:?}: {:?}, not {before:?}", saved(&h));
+        press_members(&mut h, button);
+        assert!(same_rect(window_rect(&h, &floater), before), "{style:?}");
+        assert!(same_rect(saved(&h), before), "{style:?}");
+    }
+}
+
+/// The members' button goes with the window's edge: the pointer goes with
+/// it, both ways, in the Conversations window and in one of its own; a
+/// button that stays leaves the pointer alone.
+#[test]
+fn the_pointer_goes_with_the_members_button() {
+    use crate::ui::widgets::{place_floater, pointer_follow};
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for detached in [false, true] {
+            for (at, width, moves) in [(60.0, 655.0, true), (900.0, 370.0, true), (60.0, 960.0, false)] {
+                let what = format!("{style:?} detached={detached} {width} wide at {at}");
+                let mut h = group_chat(style, GROUP_CHAT);
+                let mut floater = "conversations".to_string();
+                let mut button = super::super::sidebar::control_id("head-users");
+                if detached {
+                    h.st.popped.pop_out(Some(GROUP_CHAT), false, false, false);
+                    h.open = false;
+                    floater = super::super::popout::floater_id(Some(GROUP_CHAT));
+                    button = super::super::popout::control_id(Some(GROUP_CHAT), "head-users");
+                }
+                h.settle();
+                place_floater(&h.frames.ctx, &floater, egui::pos2(at, 40.0), egui::vec2(width, 500.0));
+                for _ in 0..30 {
+                    h.frame(Vec::new());
+                }
+                for step in ["open", "close"] {
+                    let before = h.rect(button);
+                    press_members(&mut h, button);
+                    let after = h.rect(button);
+                    let jump = pointer_follow::take(&h.frames.ctx);
+                    if moves && (after.min - before.min).length() >= 1.0 {
+                        let jump = jump.unwrap_or_else(|| panic!("{what}, {step}: {before:?} → {after:?}"));
+                        assert!(jump.to.distance(after.center()) <= 1.0, "{what}, {step}: {jump:?}, not {after:?}");
+                    } else {
+                        assert_eq!(jump, None, "{what}, {step}");
+                    }
+                    assert!(moves || before == after, "{what}, {step}");
+                }
+            }
+        }
+    }
+}

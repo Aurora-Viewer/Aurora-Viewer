@@ -1632,6 +1632,19 @@ impl Outside {
         ))
     }
 
+    /// Moves the system's pointer to the point `at` of the pass of `id`
+    /// (`pointer_follow::go`), while its window has the focus.
+    pub fn move_pointer(&self, id: egui::ViewportId, at: egui::Pos2, zoom: f32) -> bool {
+        let Some((_, at)) = self.pixel(id, at, zoom) else {
+            return false;
+        };
+        let shared = self.shared.borrow();
+        shared
+            .windows
+            .get(&id)
+            .is_some_and(|native| native.focused && crate::ui::widgets::pointer_follow::go(&native.window, at))
+    }
+
     /// What the last frame's passes outside read that the viewer follows in
     /// every window: an Escape, a paste.
     pub fn begin_frame(&mut self, palette: Palette, mut clipboard: impl FnMut() -> Option<String>) -> Vec<egui::Event> {
