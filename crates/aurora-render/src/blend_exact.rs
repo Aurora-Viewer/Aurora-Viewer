@@ -291,6 +291,13 @@ pub(crate) fn most_pixels(max_binding: u64) -> u64 {
     bytes.saturating_sub(2 * u64::from(PAGE_WORDS) * 4) / four * 4
 }
 
+/// The fronts of a window of `size`, `made` or not, were refused for want of
+/// memory. A window too large for them (27 million pixels where one binding
+/// is 2 GB) was refused nothing: a smaller photo has them.
+pub(crate) fn out_of_memory(made: bool, size: (u32, u32), max_binding: u64) -> bool {
+    !made && fits(u64::from(size.0) * u64::from(size.1), max_binding)
+}
+
 /// Times the cut of the pixels goes into the depth of the pass of the
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
@@ -421,13 +428,11 @@ impl Lists {
     /// that large or no depth test before the shader (the blended faces are
     /// then drawn sorted, as without the exact order).
     pub fn new(device: &wgpu::Device, size: (u32, u32), depth_format: wgpu::TextureFormat) -> Option<Lists> {
-        let pixels = u64::from(size.0) * u64::from(size.1);
-        let max = device.limits().max_storage_buffer_binding_size;
         // (a pixel of more layers than its own slots needs a page: no pool,
         // no fronts)
+        let pixels = u64::from(size.0) * u64::from(size.1);
         let pages = pool_start(pixels);
-        fronts_size(pixels, pages, max)?;
-        Lists::with_pool(device, size, depth_format, pages)
+        fits(pixels, device.limits().max_storage_buffer_binding_size).then(|| Lists::with_pool(device, size, depth_format, pages))?
     }
 
     /// The view these fronts are of.
@@ -638,6 +643,18 @@ impl Lists {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #7166: a window too large for the fronts counted as a full memory, and
+    /// a photo they fit came in the Standard order, with a notice of it.
+    #[test]
+    fn a_window_too_large_for_the_fronts_is_no_full_memory() {
+        let max = 1 << 31;
+        let (window, photo) = ((7680, 4320), (3840, 2160));
+        assert!(!out_of_memory(false, window, max), "nothing was refused");
+        assert!(fits(3840 * 2160, max), "a photo keeps the exact order");
+        assert!(out_of_memory(false, photo, max), "a window of that size was refused them");
+        assert!(!out_of_memory(true, photo, max));
+    }
 
     #[test]
     fn the_early_test_leaves_the_shader_where_the_device_lacks_it() {

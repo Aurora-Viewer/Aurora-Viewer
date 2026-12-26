@@ -1278,6 +1278,7 @@ impl App {
                 photo: (width, height),
                 cube: None,
                 id: job.timed(),
+                preview: job.purpose.quiet(),
             };
             if !job.asked {
                 job.note_step(crash_photo::Step::Depth, (width, height), per_pixel, &s.gpu_cost);
@@ -1309,6 +1310,7 @@ impl App {
             photo: job.size,
             cube: None,
             id: job.timed(),
+            preview: job.purpose.quiet(),
         };
         if !job.asked {
             let part = crash_photo::Step::Part(job.next as u32 + 1);
@@ -1471,6 +1473,7 @@ impl App {
             return;
         };
         crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
+        self.picture_order_drawn(job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(

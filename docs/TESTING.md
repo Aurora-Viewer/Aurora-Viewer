@@ -7756,12 +7756,34 @@ both open states and the selection count. Capture at frame 620.
   video memory, drawn without it for now`. One the frame cannot go without
   shows the interface alone, as `AURORA_GPU_OOM_TARGETS` does: RLVa's
   vision spheres and reduced scene (`AURORA_DEMO_RLVA`), the TAA history
-  remade by an anti-aliasing, shadow, probe or water effects change, the
-  rigged blend depth; the log says `<what>: out of video memory, the
-  interface alone until it can be made`, then `render targets: made again`
-  once the time is over. A refused RLVa target never shows the world it
-  hides: the frame that found it fails as a whole. Without the check, the
-  world stayed frozen or black until the window size changed.
+  remade by an anti-aliasing, shadow, probe or water effects change; the
+  log says `<what>: out of video memory, the interface alone until it can
+  be made`, then `render targets: made again` once the time is over. What
+  the order of transparent surfaces draws into (`AURORA_BLEND_ORDER=4`,
+  the exact order's fronts, or `0`, the copy of the depth) is neither: the
+  world is drawn (#7166: it was a required one, and the window stayed
+  black for as long as the memory was full). Without the fronts the
+  transparent surfaces come in the Standard order until the first try
+  after that time (up to 30 s later); without the copy they look the same,
+  and a soft edge of hair or of sheer clothing may hide the glass, water
+  and particles behind it. The log says `blend order fronts: out of video
+  memory, the transparent surfaces in another order for now`, or `rigged
+  blend layers depth: out of video memory, the transparent surfaces drawn
+  without it for now`. Both also wait until 60 s after the last refusal of
+  a target the frames need (not of a photo's own: after it the window has
+  them back at once), and for the fronts the log then says `blend order
+  fronts: a target the frames need was refused`. With
+  `AURORA_DEMO_SHEER=1` the sheer dress looks as with
+  `AURORA_BLEND_ORDER=0`, without red speckles. A photo, a 360° picture or
+  a film begun meanwhile is in the Standard order to its end, and a notice
+  (in the viewfinder the line at the top) says so once; a live recording
+  says it at its first frame in that order. The Photo window's preview is
+  drawn in a simpler order too, instead of being lost, and says nothing; a
+  photo with worn transparent surfaces in view, taken while they are
+  refused, is not drawn, in smaller parts neither. A refused RLVa target
+  never shows the world it hides: the frame that found it fails as a
+  whole. Without the check, the world stayed frozen or black until the
+  window size changed.
 - **`AURORA_GPU_OOM_STILL=1`** (demo or grid): the small buffer that
   carries a traced pass's constants into a photo's later rounds
   (`rt_shadows::put`) counts as refused, as on a card full while a photo

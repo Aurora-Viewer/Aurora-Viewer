@@ -648,6 +648,18 @@ impl Viewfinder {
         }
     }
 
+    /// What the photo just taken lacks, for `seconds`: read before the
+    /// progress of its saving comes (unlike `note`). A refusal still on the
+    /// line stays, as with `say_outcome`.
+    pub fn say_lacking(&mut self, text: &str, now: f64, seconds: f64) {
+        let covered = self.under_refusal().is_some();
+        self.say_outcome(text, false, now);
+        if !covered && let Some((_, _, until)) = &mut self.message {
+            *until = now + seconds;
+            self.said_until = *until;
+        }
+    }
+
     /// What waits under the refusal the line says, if it says one.
     fn under_refusal(&mut self) -> Option<&mut Option<(String, bool)>> {
         let said = self.message.as_ref().map(|(text, _, _)| text);

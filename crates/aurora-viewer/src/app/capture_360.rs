@@ -461,6 +461,7 @@ impl App {
             photo: (size, size),
             cube: Some(next as u8),
             id: self.capture_360.noted.as_ref().map_or(0, |n| n.id),
+            preview: false,
         });
         self.capture_360.face_frame = Some(size);
     }
@@ -516,6 +517,7 @@ impl App {
             started: Instant::now(),
             faces_ms,
         });
+        self.picture_order_drawn(false, false);
     }
 
     /// The panorama the renderer made, if it came back.
