@@ -6043,6 +6043,7 @@ busy-pause-forced-notice = Render en pause depuis la Dev Toolbox (R13). Appuyez 
 toolbar-command-gaming-mode = Mode jeu
 gaming-mode-notice = Mode jeu : Aurora se met en retrait pendant que vous jouez. Revenez sur la fenêtre pour reprendre.
 gaming-mode-notice-button = Mode jeu : Aurora se met en retrait pendant que vous jouez. Appuyez de nouveau sur Mode jeu pour reprendre.
+gaming-mode-after-recording = Le mode jeu commencera à la fin de l’enregistrement.
 gaming-mode-window-title = { $title } — Mode jeu
 ui-options-gaming-mode-leave-on-focus = Quitter le mode jeu quand Aurora revient au premier plan
 ui-options-gaming-mode-leave-on-focus-tip = Le mode jeu (un bouton de la barre d'outils) arrête de dessiner le monde et ralentit Aurora pour laisser la carte graphique à un jeu, sans vous déconnecter. Activé, il prend fin dès que vous revenez sur la fenêtre ; désactivé, seul son bouton y met fin. Activé par défaut

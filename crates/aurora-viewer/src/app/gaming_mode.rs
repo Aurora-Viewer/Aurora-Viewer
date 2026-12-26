@@ -20,7 +20,8 @@
 //! presents ends it too: the OpenXR frame waiter paces VR, and a world that
 //! stops drawing in front of the eyes is not a pause (busy_pause.rs leaves
 //! VR alone the same way). A live recording of the Director is let finish:
-//! gaming mode waits for its end, its button lit, and starts then.
+//! gaming mode waits for its end, its button lit, and starts then; a message
+//! says so.
 //!
 //! Memory goes back too, so that the game gets it: the textures' video
 //! memory a second in, at the next computation of the textures' wants
@@ -113,6 +114,12 @@ fn rests(on: bool, recording: bool) -> bool {
     on && !recording
 }
 
+/// Whether gaming mode, just turned `on` or off, says that it waits: only
+/// what a live `recording` holds back does.
+fn says_it_waits(on: bool, recording: bool) -> bool {
+    on && !rests(on, recording)
+}
+
 /// Whether the memory goes back now, due at `at`.
 fn due(at: Option<Instant>, now: Instant) -> bool {
     at.is_some_and(|at| now >= at)
@@ -174,6 +181,9 @@ impl App {
         self.gaming_mode.on = on;
         self.gaming_mode.release_at = on.then(|| Instant::now() + RELEASE_AFTER);
         log::info!("gaming mode {}", if on { "on" } else { "off" });
+        if says_it_waits(on, self.director_film() == Film::Live) {
+            self.world.system_message(aurora_i18n::tr!("gaming-mode-after-recording"));
+        }
     }
 
     /// The memory the viewer can do without while gaming mode lasts goes
@@ -266,6 +276,14 @@ mod tests {
         let now = start + Duration::from_secs(60);
         assert!(!(due(at, now) && rests(true, true)));
         assert!(due(at, now) && rests(true, false));
+    }
+
+    #[test]
+    fn gaming_mode_says_that_it_waits_only_when_turned_on_during_a_recording() {
+        assert!(says_it_waits(true, true));
+        assert!(!says_it_waits(true, false), "it starts at once");
+        assert!(!says_it_waits(false, true), "turned off again");
+        assert!(!says_it_waits(false, false));
     }
 
     #[test]

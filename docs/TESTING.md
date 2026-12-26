@@ -1713,7 +1713,7 @@ when unfocused") is ignored during a screenshot.
   behind for 10 seconds, it stops with a note over its film (`the video
   memory stays past the driver's budget behind, the recording ends`), and the
   textures go then. Gaming mode (`AURORA_DEMO_GAMING_MODE=<frame>`) waits for
-  the end of a live recording.
+  the end of a live recording, and a chat line says so.
 - **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:

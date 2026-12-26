@@ -5934,6 +5934,7 @@ busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中で
 toolbar-command-gaming-mode = ゲームモード
 gaming-mode-notice = ゲームモード：プレイ中はAuroraが控えめに動作します。ウィンドウに戻ると再開します。
 gaming-mode-notice-button = ゲームモード：プレイ中はAuroraが控えめに動作します。もう一度「ゲームモード」を押すと再開します。
+gaming-mode-after-recording = ゲームモードは録画の終了後に始まります。
 gaming-mode-window-title = { $title } — ゲームモード
 ui-options-gaming-mode-leave-on-focus = Auroraが前面に戻ったらゲームモードを終了
 ui-options-gaming-mode-leave-on-focus-tip = ゲームモード（ツールバーのボタン）は、ログインしたままワールドの描画を止めてAuroraの動作を抑え、グラフィックカードをゲームに譲ります。有効にすると、ウィンドウに戻った時点で終了します。無効にすると、ボタンでのみ終了します。デフォルトで有効

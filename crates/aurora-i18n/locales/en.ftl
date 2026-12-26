@@ -6034,6 +6034,7 @@ busy-pause-forced-notice = Render paused from the Dev Toolbox (R13). Press R13 a
 toolbar-command-gaming-mode = Gaming mode
 gaming-mode-notice = Gaming mode: Aurora is resting while you play. Come back to the window to resume.
 gaming-mode-notice-button = Gaming mode: Aurora is resting while you play. Press Gaming mode again to resume.
+gaming-mode-after-recording = Gaming mode starts when the recording ends.
 gaming-mode-window-title = { $title } — Gaming mode
 ui-options-gaming-mode-leave-on-focus = Leave gaming mode when Aurora comes back in front
 ui-options-gaming-mode-leave-on-focus-tip = Gaming mode (a toolbar button) stops drawing the world and slows Aurora down so a game gets the graphics card, while you stay logged in. With this on, it ends as soon as you come back to the window; off, only its button ends it. On by default.
