@@ -1096,6 +1096,14 @@ impl App {
         } else {
             self.finish_inventory_image(request, result.as_ref().err().cloned());
         }
+        // the objects of the outfit before this change: one that just arrived
+        // and is not linked yet is not taken off by it
+        let to_link = self.world.attachments_to_link(
+            &crate::world::appearance::cof(&self.world.inventory)
+                .into_iter()
+                .flat_map(|cof| crate::world::outfit::cof_objects(&self.world.inventory, cof))
+                .collect(),
+        );
         if let Ok(reply) = &mut result {
             self.world.inventory.remove(&reply.removed);
             self.world.inventory.apply(std::mem::take(&mut reply.contents));
@@ -1108,11 +1116,14 @@ impl App {
         match &result {
             Ok(_) => {
                 if crate::world::appearance::cof(&self.world.inventory).is_some_and(|id| self.inventory_ui.pending_refresh.contains(&id)) {
-                    let sync = crate::world::appearance::sync_plan_keeping(
+                    let worn = self.world.outfit_attachment_items();
+                    let sync = crate::world::appearance::sync_with_attachments(
                         &self.world.inventory,
                         self.world.agent_id,
-                        &self.world.outfit_attachment_items(),
+                        &worn,
+                        &worn.difference(&to_link).copied().collect(),
                         self.bridge_runtime.item(),
+                        Vec::new(),
                     );
                     for cmd in sync.commands {
                         self.send(cmd);
