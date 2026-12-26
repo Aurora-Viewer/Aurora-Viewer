@@ -48,6 +48,8 @@ mod movement_tests;
 #[cfg(test)]
 mod outside_tests;
 #[cfg(test)]
+mod photo_windows_tests;
+#[cfg(test)]
 mod title_buttons_tests;
 pub(crate) use cascade::Group as CascadeGroup;
 #[cfg(test)]
@@ -906,7 +908,8 @@ pub struct Floater<'a> {
     /// window adding the second value around it (see `keep_aspect`).
     pub aspect: Option<(f32, Vec2)>,
     /// Its layer: the windows' own (`Middle`), or `Foreground` over an
-    /// overlay whose controls sit there (the photo viewfinder's poser).
+    /// overlay whose controls sit there (the photo viewfinder's poser). A
+    /// `Middle` one follows the photo mode (`PhotoWindows`).
     pub order: egui::Order,
     /// No title bar: its close cross in a small box against its right edge
     /// (see `headless`).
@@ -1283,7 +1286,12 @@ impl<'a> Floater<'a> {
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
         // (stepped aside for this frame, unless minimised: `hide_this_frame`)
         let stepped_aside = hidden_this_frame(ctx, window_id) && !(!self.headless && floater_minimized(ctx, self.id));
-        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside;
+        // (or the photo mode draws only the windows outside: `PhotoWindows`)
+        let photo_hides = photo_windows(ctx) == PhotoWindows::OutsideOnly;
+        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside || photo_hides;
+        if self.order == egui::Order::Middle {
+            self.order = window_order(ctx);
+        }
         // A window outside the viewer's stays up while the interface is
         // hidden (mouselook, immersive mode, "Hide the interface"): it
         // covers nothing of the world. It is still counted with the hidden
@@ -3131,6 +3139,43 @@ pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
     });
 }
 
+/// Where the windows drawn from now on go, the photo mode being open: its
+/// viewfinder covers the picture, and its controls sit in the `Foreground`
+/// layer. The frame that draws windows there sets it before them and puts
+/// `Ordinary` back after (app/photo_inventory.rs).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum PhotoWindows {
+    /// As outside the photo mode.
+    #[default]
+    Ordinary,
+    /// Above the viewfinder's controls.
+    Raised,
+    /// Only the windows outside the viewer's, which cover nothing of the
+    /// picture: the others stay open, not drawn.
+    OutsideOnly,
+}
+
+fn photo_windows_id() -> egui::Id {
+    egui::Id::unique("aurora_photo_windows")
+}
+
+pub(crate) fn set_photo_windows(ctx: &egui::Context, how: PhotoWindows) {
+    ctx.data_mut(|d| d.insert_temp(photo_windows_id(), how));
+}
+
+fn photo_windows(ctx: &egui::Context) -> PhotoWindows {
+    ctx.data(|d| d.get_temp(photo_windows_id())).unwrap_or_default()
+}
+
+/// The layer of a window that chose none of its own (`Floater::order`).
+pub(crate) fn window_order(ctx: &egui::Context) -> egui::Order {
+    if photo_windows(ctx) == PhotoWindows::Raised {
+        egui::Order::Foreground
+    } else {
+        egui::Order::Middle
+    }
+}
+
 /// Where `hide_this_frame` keeps the frame the window `id` was last asked
 /// off screen for: one number per window, nothing allocated per frame.
 fn stepped_aside_id(id: egui::Id) -> egui::Id {
@@ -3450,7 +3495,7 @@ pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
 /// drawn. A button in a window outside the viewer's runs in that window's
 /// pass, where `move_to_top` orders that window's layers, not the viewer's.
 fn to_front(ctx: &egui::Context, id: &str) {
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+    ctx.move_to_top(egui::LayerId::new(window_order(ctx), egui::Id::unique(id)));
     queue_floater_front(ctx, id);
 }
 
