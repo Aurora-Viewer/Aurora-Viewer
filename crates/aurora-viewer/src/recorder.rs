@@ -204,9 +204,9 @@ pub fn picture(size: (u32, u32), aspect: Option<f32>, format: Format) -> [u32; 4
     [w, h, (width - w) / 2, (height - h) / 2]
 }
 
-/// The arguments ffmpeg is run with: raw RGBA frames of `size` on its
-/// standard input at `fps`, cut to `crop` (`picture`), encoded by `encoder`
-/// into `out`, no sound.
+/// The arguments ffmpeg is run with: raw frames of `size` on its standard
+/// input at `fps`, RGBA (read without their alpha for the lossless file), cut
+/// to `crop` (`picture`), encoded by `encoder` into `out`, no sound.
 pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u32), crop: [u32; 4], fps: u32, out: &Path) -> Vec<OsString> {
     // (the lossless file is written with an alpha it must hold full: a frame's
     // own is left out, whatever it holds)
