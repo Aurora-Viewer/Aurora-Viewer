@@ -1,12 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llgroupmgr.cpp, newview/llgroupmgr.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llgroupmgr.cpp, newview/llgroupmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llpanelgrouproles.cpp
+//   [Firestorm] newview/llpanelgrouproles.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (FS:CR, member list export)
+//   [Firestorm] newview/skins/default/xui/en/panel_group_roles.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -17,9 +20,12 @@
 //! status, and for those who manage members their roles and donation), its
 //! filter, the selected member's roles beside it, and their profile or a
 //! conversation; with a management ability, the ticks, Eject, Ban and the
-//! roles of the chosen. In a narrow window (the classic group profile, as
-//! the Legacy Viewer's 333-pixel panel) the cards go under the list and the
-//! list keeps the Legacy columns: name, status, donation.
+//! roles of the chosen. In a narrow window (the classic group profile) the
+//! cards go under the list, which has room for three columns: name, status,
+//! donation for those who manage members, name, title, status for the others
+//! in the classic window. The three viewers show all four columns to every
+//! member (panel_group_roles.xml); here the donation is the managers', as in
+//! the Aurora window.
 
 use super::GroupAction;
 use super::admin_members::{self, Me};
@@ -107,11 +113,10 @@ const COMPACT: f32 = 520.0;
 /// The list's share of the height when the cards are under it.
 const STACKED_LIST: f32 = 0.55;
 
-/// Whether we may manage the group's members: the management of the list
-/// (ticks, Eject, Ban, the roles of the chosen), shown in the classic look.
-pub fn manages(v: &View) -> bool {
-    v.member.is_some() && v.can(MANAGE)
-}
+/// The gap between the list and the cards under it, and the height of those
+/// cards where the classic window gives the list the window's height.
+const CARDS_GAP: f32 = 10.0;
+const CLASSIC_CARDS: f32 = 230.0;
 
 /// Abilities that manage members: with one of them, the list also shows
 /// the roles and the donations (as the management columns of the mockup).
@@ -181,6 +186,28 @@ fn today() -> (i64, u32, u32) {
     (y, m, d)
 }
 
+/// The width the status column needs: its heading with the sort's caret, a
+/// date or "Online" in the language shown (a Japanese date is wider than an
+/// English one).
+fn status_width(ui: &egui::Ui, sort: Sort) -> f32 {
+    let wide = |text: String, font: FontId| ui.painter().layout_no_wrap(text, font, egui::Color32::PLACEHOLDER).size().x;
+    let cell = |seen: LastSeen| wide(status_text(&seen, (0, 0, 0)), FontId::proportional(12.5));
+    let mut heading = crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 10.5, egui::Color32::PLACEHOLDER);
+    heading.extra_letter_spacing = 0.4;
+    let label = aurora_i18n::tr!("ui-group-profile-col-status").ui_upper();
+    let heading = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(label, heading))
+        .size()
+        .x
+        + if sort == Sort::Status { widgets::caret_room(CARET) } else { 0.0 };
+    // the widest digits; "today" and "yesterday" are shorter words
+    (cell(LastSeen::Date(2000, 10, 20)).max(cell(LastSeen::Online)).max(heading) + 18.0).ceil()
+}
+
+/// The size of the caret beside the heading the list is sorted on.
+const CARET: f32 = 9.0;
+
 /// The rows of the list: filtered on the name or the title, on the online
 /// members or a role, sorted on a column (then by name).
 pub fn rows(v: &View, names: &dyn Fn(&Uuid) -> String, filter: &str, show: Show, sort: Sort, reversed: bool) -> Vec<(Uuid, String)> {
@@ -236,18 +263,42 @@ fn avatar(owner: &mut GroupWindow, ui: &egui::Ui, c: &Ctx, env: &Env, rect: Rect
 
 const ROW_H: f32 = 30.0;
 
+/// The cards come after a list of the window's height, as the classic window
+/// scrolls: for those who only read the list. The managers keep the cards in
+/// view with it, to change the roles of the member they choose.
+fn cards_after(v: &View, classic: bool, width: f32) -> bool {
+    classic && !v.can(MANAGE) && width < STACKED
+}
+
+/// The height of the section in the classic window, `fit` being what shows
+/// of the window under the section's header.
+pub(super) fn classic_height(v: &View, width: f32, fit: f32) -> f32 {
+    if cards_after(v, true, width - 2.0 * SIDE_MARGIN) {
+        fit + CARDS_GAP + CLASSIC_CARDS
+    } else {
+        fit
+    }
+}
+
+/// The room left on each side of the section.
+const SIDE_MARGIN: f32 = 4.0;
+
 pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &View, actions: &mut Vec<GroupAction>) {
     let p = c.p;
     let manage = v.can(MANAGE);
     let body = Rect::from_min_max(
-        ui.cursor().min + Vec2::new(4.0, 0.0),
-        ui.max_rect().right_bottom() - Vec2::new(4.0, 0.0),
+        ui.cursor().min + Vec2::new(SIDE_MARGIN, 0.0),
+        ui.max_rect().right_bottom() - Vec2::new(SIDE_MARGIN, 0.0),
     );
     let (main, side) = if body.width() < STACKED {
-        let split = body.top() + (body.height() * STACKED_LIST).max(220.0);
+        let split = if cards_after(v, env.classic, body.width()) {
+            body.bottom() - CLASSIC_CARDS - CARDS_GAP
+        } else {
+            body.top() + (body.height() * STACKED_LIST).max(220.0)
+        };
         (
             Rect::from_min_max(body.min, Pos2::new(body.right(), split)),
-            Rect::from_min_max(Pos2::new(body.left(), split + 10.0), body.max),
+            Rect::from_min_max(Pos2::new(body.left(), split + CARDS_GAP), body.max),
         )
     } else {
         let side_w = 290.0_f32.min(body.width() * 0.4);
@@ -520,9 +571,16 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
     }
 
     // the columns: name, title, (roles), status, (donation), left of the
-    // list's scroll bar; compact: the Legacy panel's name, status, donation
+    // list's scroll bar; compact: name, status, (donation), and in the
+    // classic window the title for those who have no donation column
     let width = widgets::scrolled_width(ui);
-    let show_title = !compact;
+    let show_title = !compact || (env.classic && !manage);
+    // beside the title of a narrow list, what a date takes in our language
+    let status_w = if compact && show_title {
+        status_width(ui, st.members.sort)
+    } else {
+        110.0
+    };
     let show_roles = manage && !compact;
     // (label, sort, fixed width, or share of the rest when the width is 0)
     let mut cols: Vec<(&str, Option<Sort>, f32, f32)> = vec![(aurora_i18n::tr!("ui-group-profile-col-member"), Some(Sort::Name), 0.0, 1.5)];
@@ -532,7 +590,7 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
     if show_roles {
         cols.push((aurora_i18n::tr!("ui-group-profile-col-roles"), None, 0.0, 1.3));
     }
-    cols.push((aurora_i18n::tr!("ui-group-profile-col-status"), Some(Sort::Status), 110.0, 0.0));
+    cols.push((aurora_i18n::tr!("ui-group-profile-col-status"), Some(Sort::Status), status_w, 0.0));
     if manage {
         cols.push((aurora_i18n::tr!("ui-group-profile-col-donation"), Some(Sort::Donation), 80.0, 0.0));
     }
@@ -566,7 +624,6 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
         format.extra_letter_spacing = 0.4;
         job.append(&label.ui_upper(), 0.0, format);
         let galley = ui.painter().layout_job(job);
-        const CARET: f32 = 9.0;
         let caret_w = if on { widgets::caret_room(CARET) } else { 0.0 };
         let right = i == last && manage;
         let pos = if right {
@@ -1075,93 +1132,4 @@ fn abilities_card(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View
                 .color(p.muted_dim),
         );
     });
-}
-
-/// The classic list's least height: what it always had.
-const CLASSIC_LIST_MIN_H: f32 = 260.0;
-
-/// The members in the classic look: name, title, status, as the members
-/// list of Firestorm's "Members and roles", in `fit` of height at the most.
-pub fn classic_list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, fit: f32) {
-    let p = c.p;
-    let top = ui.cursor().top();
-    widgets::search_field(
-        ui,
-        p,
-        &mut st.members.filter,
-        aurora_i18n::tr!("ui-group-profile-filter-members"),
-        ui.available_width(),
-    );
-    ui.add_space(4.0);
-    let Some(d) = v.data else {
-        ui.label(egui::RichText::new(aurora_i18n::tr!("common-loading-2")).size(12.0).color(p.muted));
-        return;
-    };
-    let world = c.world;
-    let rows = rows(
-        v,
-        &|id| world.social.display_name_in(NameScope::Roster, id),
-        &st.members.filter,
-        Show::All,
-        Sort::Status,
-        false,
-    );
-    for id in rows
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…")
-    {
-        c.want_names.insert(*id);
-    }
-    let today = today();
-    let width = widgets::scrolled_width(ui);
-    // what the filter and the headings above it took
-    let fit = (fit - (ui.cursor().top() - top)).max(CLASSIC_LIST_MIN_H);
-    crate::ui::scroll_area::ScrollArea::vertical()
-        .id_salt("group_members_classic")
-        // the window's height, as the managed list has (`part(ui, fit)`) and
-        // as panel_group_roles.xml's member_list follows its panel; it stopped
-        // at 260 px for a group one does not manage
-        .max_height(fit)
-        .auto_shrink([false, true])
-        .show_rows(ui, 22.0, rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (id, name) in &rows[range] {
-                let Some(m) = d.members.get(id) else { continue };
-                let (row, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(row, 0.0, p.raised.gamma_multiply(0.35));
-                }
-                if resp.double_clicked() {
-                    context::request(ui.ctx(), CtxAction::RosterProfile(*id));
-                }
-                let third = row.width() / 3.0;
-                widgets::paint_elided(
-                    ui,
-                    name,
-                    Pos2::new(row.left() + 4.0, row.center().y),
-                    third - 8.0,
-                    FontId::proportional(12.0),
-                    p.ink,
-                );
-                widgets::paint_elided(
-                    ui,
-                    &m.title,
-                    Pos2::new(row.left() + third, row.center().y),
-                    third - 8.0,
-                    FontId::proportional(12.0),
-                    p.muted,
-                );
-                let online = m.last_seen == LastSeen::Online;
-                let color = if online { p.success } else { p.muted };
-                widgets::paint_elided(
-                    ui,
-                    &status_text(&m.last_seen, today),
-                    Pos2::new(row.left() + 2.0 * third, row.center().y),
-                    third - 8.0,
-                    FontId::proportional(12.0),
-                    color,
-                );
-            }
-        });
 }
