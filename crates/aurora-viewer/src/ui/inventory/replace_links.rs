@@ -444,13 +444,25 @@ pub(super) fn show(
         });
         let (path_top, height) = shown.as_ref().map_or((PATH_TOP, ROW), |(.., texts)| item_fit(texts));
         let (current, old_row) = labelled_row(ui, p, old_label, column, height);
+        let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old");
         if let Some((icon, tint, path, texts)) = shown {
             paint_item(ui, p, icons, current, icon, tint, texts, path_top);
             // painted, so named for screen readers, and whole on hover when the
             // row cuts it short
-            let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old");
             old_row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {old}")));
             old_row.on_hover_text(format!("{old}\n{path}"));
+        } else {
+            // the original was removed while the window is open: its links
+            // can still be replaced, so say that it is gone
+            let missing = aurora_i18n::tr!("common-item-not-found");
+            ui.painter().text(
+                current.left_center() + egui::vec2(28.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                missing,
+                egui::FontId::proportional(13.0),
+                p.muted,
+            );
+            old_row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {missing}")));
         }
         #[cfg(test)]
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_old", st.ui_id)), current));
@@ -1090,6 +1102,13 @@ mod tests {
         let row = ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("inventory_replace_links_old", st.ui_id))));
         assert!(name + 3.0 > PATH_TOP, "the text is large enough to need it");
         assert!(row.expect("the Old row is drawn").height() > 3.0 + name * 1.5);
+
+        // the original is gone: the row says so instead of staying blank
+        st.begin_replace_links(Uuid::from_u128(u128::MAX));
+        st.fetch_all = false;
+        let texts = drawn(&mut st);
+        let missing = aurora_i18n::tr!("common-item-not-found");
+        assert!(texts.iter().any(|(text, _)| text == missing), "{texts:?}");
     }
 
     #[test]
