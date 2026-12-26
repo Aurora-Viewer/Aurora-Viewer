@@ -17,12 +17,15 @@ impl App {
             sendim: self.world.rlva.has("sendim"),
             restricted: !self.world.rlva.restrictions().is_empty(),
         };
-        let changed = self.debug_settings_ui.show(ctx, p, &mut open, &mut self.settings, locks);
+        let out = self.debug_settings_ui.show(ctx, p, &mut open, &mut self.settings, locks);
         self.panels.debug_settings = open;
-        // applied and saved like a change of Preferences by the frame's
-        // settings pass
-        if changed {
+        // applied like a change of Preferences by the frame's settings
+        // pass, which saves nothing
+        if out.changed {
             self.folders.settings_changed = true;
+        }
+        if out.save {
+            self.settings.save();
         }
     }
 

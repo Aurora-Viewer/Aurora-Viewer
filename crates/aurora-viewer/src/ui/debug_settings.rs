@@ -1,9 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloatersettingsdebug.cpp, newview/llfloatersettingsdebug.h
+//   [Firestorm] newview/llfloatersettingsdebug.cpp,
+//   newview/llfloatersettingsdebug.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Beq Janus (FS:Beq, changed-setting marker and filter)
+//   [Second Life viewer] llui/llspinctrl.cpp, llui/lllineeditor.cpp,
+//   llui/llfloater.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -26,15 +31,20 @@
 //! language, and a setting Preferences does not show has only its name; a
 //! setting's bounds are those of a settings file, and a value its type refuses
 //! is refused with the reason. No sanity warning (SanityCheck): the bounds
-//! already apply.
+//! already apply. A change is saved at once, as Quick preferences and
+//! Phototools do: Firestorm, Alchemy and the Second Life viewer leave it to
+//! the next save of the settings file, and a crash before that loses it
+//! (#7273).
 
 use super::widgets::{self, ActionKind, Floater};
+use crate::build::ui::escape_pressed;
 use crate::settings::Settings;
 use crate::settings::registry::{self, Entry, Kind, Locks};
 use crate::theme::Palette;
 use aurora_i18n::tr;
 use egui::{RichText, Vec2};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -55,6 +65,24 @@ const COPIED_FOR: Duration = Duration::from_secs(2);
 /// What Preferences says of a setting: its row's label and hint.
 type Words = (String, String);
 
+/// A number being typed.
+#[derive(Clone, Copy)]
+struct Typed {
+    /// The last one the text read as.
+    value: f64,
+    /// The text reads as a number now.
+    valid: bool,
+}
+
+/// What the window asks of the app.
+#[derive(Default)]
+pub struct Out {
+    /// A setting changed: applied by the frame's settings pass.
+    pub changed: bool,
+    /// Changes to save, once the button is released.
+    pub save: bool,
+}
+
 #[derive(Default)]
 pub struct DebugSettingsUi {
     filter: String,
@@ -70,11 +98,16 @@ pub struct DebugSettingsUi {
     /// The warning was answered since the window opened.
     warned: bool,
     was_open: bool,
-    /// The text being typed in the selected setting's field.
+    /// The text being typed in the selected setting's field, not given yet.
     typing: Option<String>,
+    /// The numbers being typed in its fields, not given yet, by their place
+    /// in the value (0 but for a vector).
+    typed: HashMap<usize, Typed>,
     /// Why the last value was refused.
     refused: Option<String>,
     copied: Option<Instant>,
+    /// Changed since the last save, waiting for the button's release.
+    unsaved: bool,
 }
 
 /// The words of `key`: its own row's, or those of the nearest row that edits
@@ -137,19 +170,38 @@ impl DebugSettingsUi {
         }
     }
 
-    /// The window; true when a setting changed.
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> bool {
+    /// The session ended: what was being typed goes with it. Given later, it
+    /// would land in the next account's own settings (its automatic replies).
+    pub fn session_ended(&mut self) {
+        self.typing = None;
+        self.typed.clear();
+    }
+
+    /// The window. A drag still waiting for its save when the window closes
+    /// is saved too.
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> Out {
+        let changed = self.window(ctx, p, open, settings, locks);
+        self.unsaved |= changed;
+        // not at every frame of a drag
+        let save = self.unsaved && !ctx.input(|i| i.pointer.any_down());
+        self.unsaved &= !save;
+        Out { changed, save }
+    }
+
+    /// The window drawn; true when a setting changed.
+    fn window(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> bool {
         if !*open {
+            let mut changed = false;
             // the list and the words are not worth keeping while closed
             if self.was_open {
+                changed = self.give_typed(settings, locks);
                 self.was_open = false;
                 self.warned = false;
                 self.entries = Vec::new();
                 self.read_at = None;
-                self.typing = None;
                 self.refused = None;
             }
-            return false;
+            return changed;
         }
         self.was_open = true;
         self.refresh(settings);
@@ -172,14 +224,17 @@ impl DebugSettingsUi {
             let shown = self.shown(settings.debug_settings_changed_only);
             // `onUpdateFilter` selects the first match of a search
             if !self.filter.is_empty() && !shown.iter().any(|i| Some(&self.entries[*i].key) == self.selected.as_ref()) {
-                self.select(shown.first().map(|i| self.entries[*i].key.clone()));
+                let first = shown.first().map(|i| self.entries[*i].key.clone());
+                changed |= self.select(first, settings, locks);
             }
             let (room, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             let list = egui::Rect::from_min_size(room.min, Vec2::new(LIST_W.min(room.width() * 0.5), room.height()));
             let details = egui::Rect::from_min_max(egui::Pos2::new(list.right() + GAP, room.top()), room.max);
             let list_layout = egui::Layout::top_down_justified(egui::Align::LEFT);
             ui.scope_builder(egui::UiBuilder::new().max_rect(list).layout(list_layout), |ui| {
-                self.list(ui, p, &shown);
+                if let Some(chosen) = self.list(ui, p, &shown) {
+                    changed |= self.select(Some(chosen), settings, locks);
+                }
             });
             let details_layout = egui::Layout::top_down(egui::Align::LEFT);
             ui.scope_builder(egui::UiBuilder::new().max_rect(details).layout(details_layout), |ui| {
@@ -225,16 +280,54 @@ impl DebugSettingsUi {
             .collect()
     }
 
-    fn select(&mut self, key: Option<String>) {
-        if self.selected != key {
-            self.selected = key;
-            self.typing = None;
-            self.refused = None;
-            self.copied = None;
+    /// Shows `key`; true when the setting shown until now took what was typed
+    /// for it.
+    fn select(&mut self, key: Option<String>, settings: &mut Settings, locks: Locks) -> bool {
+        if self.selected == key {
+            return false;
         }
+        let changed = self.give_typed(settings, locks);
+        self.selected = key;
+        self.refused = None;
+        self.copied = None;
+        changed
     }
 
-    fn list(&mut self, ui: &mut egui::Ui, p: &Palette, shown: &[usize]) {
+    /// Gives the selected setting what is still being typed for it, when its
+    /// field goes away with the focus: another setting chosen, the window
+    /// closed. `LLFloater::closeFloater` releases the focus first, and a line
+    /// editor that loses it commits its text (`LLLineEditor::onFocusLost`).
+    fn give_typed(&mut self, settings: &mut Settings, locks: Locks) -> bool {
+        let (text, typed) = (self.typing.take(), std::mem::take(&mut self.typed));
+        let Some(entry) = self.selected_entry().filter(|e| !locks.locked(&e.key)) else {
+            return false;
+        };
+        let value = match entry.kind {
+            Kind::Text => text.map(|text| json!(text)),
+            Kind::Int | Kind::Float => typed.get(&0).and_then(|t| t.given(&entry.value, entry.kind == Kind::Int)),
+            Kind::Vector { whole, .. } => {
+                let mut items = entry.value.as_array().cloned().unwrap_or_default();
+                let mut edited = false;
+                for (place, item) in items.iter_mut().enumerate() {
+                    if let Some(new) = typed.get(&place).and_then(|t| t.given(item, whole)) {
+                        *item = new;
+                        edited = true;
+                    }
+                }
+                edited.then_some(Value::Array(items))
+            }
+            Kind::Bool => None,
+        };
+        value.is_some_and(|value| self.apply(settings, &entry.key, value))
+    }
+
+    fn selected_entry(&self) -> Option<Entry> {
+        let key = self.selected.as_ref()?;
+        self.entries.iter().find(|e| &e.key == key).cloned()
+    }
+
+    /// The list; the setting clicked.
+    fn list(&self, ui: &mut egui::Ui, p: &Palette, shown: &[usize]) -> Option<String> {
         let mut chosen = None;
         // what a selectable row takes, for the scroll bar to be true
         let row_h = ui.spacing().interact_size.y;
@@ -256,19 +349,12 @@ impl DebugSettingsUi {
                     }
                 }
             });
-        if chosen.is_some() {
-            self.select(chosen);
-        }
+        chosen
     }
 
     /// The selected setting; true when it changed.
     fn details(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut Settings, locks: Locks) -> bool {
-        let Some(entry) = self
-            .selected
-            .as_ref()
-            .and_then(|key| self.entries.iter().find(|e| &e.key == key))
-            .cloned()
-        else {
+        let Some(entry) = self.selected_entry() else {
             ui.label(RichText::new(tr!("debug-settings-none-selected")).color(p.muted));
             return false;
         };
@@ -289,12 +375,19 @@ impl DebugSettingsUi {
         ui.add_space(8.0);
 
         let locked = locks.locked(&entry.key);
-        let edited = ui.add_enabled_ui(!locked, |ui| self.editor(ui, p, &entry)).inner;
+        // the field is the setting's own: what is typed for one never goes to
+        // the next one shown at the same place
+        let edited = ui
+            .push_id(&entry.key, |ui| ui.add_enabled_ui(!locked, |ui| self.editor(ui, p, &entry)).inner)
+            .inner;
         let mut changed = false;
-        if let Some(value) = edited {
+        if let Some(value) = edited.filter(|_| !locked) {
             changed |= self.apply(settings, &entry.key, value);
         }
         if locked {
+            // a lock that comes while typing ends it: nothing is given
+            self.typing = None;
+            self.typed.clear();
             ui.add_space(4.0);
             ui.label(RichText::new(tr!("debug-settings-rlva-locked")).size(11.5).color(p.muted));
         }
@@ -326,6 +419,7 @@ impl DebugSettingsUi {
             let can_reset = !locked && entry.changed();
             if widgets::action_button_if(ui, p, "restore", tr!("debug-settings-reset"), ActionKind::Flat, BUTTON, can_reset).clicked() {
                 self.typing = None;
+                self.typed.clear();
                 changed |= self.apply(settings, &entry.key, entry.default.clone());
             }
         });
@@ -339,22 +433,22 @@ impl DebugSettingsUi {
                 let mut on = entry.value.as_bool().unwrap_or(false);
                 widgets::switch(ui, p, &mut on).changed().then(|| json!(on))
             }
-            Kind::Int => number(ui, &entry.value, true).map(|n| json!(n as i64)),
-            Kind::Float => number(ui, &entry.value, false).map(|n| json!(n as f32)),
+            Kind::Int => self.number(ui, 0, &entry.value, true),
+            Kind::Float => self.number(ui, 0, &entry.value, false),
             Kind::Text => {
                 let current = entry.value.as_str().unwrap_or_default();
-                let text = self.typing.get_or_insert_with(|| current.to_owned());
-                let response = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                let mut text = self.typing.take().unwrap_or_else(|| current.to_owned());
+                let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
+                if text == current {
+                    return None;
+                }
                 // given when typed in full, not at each letter: a half-typed
                 // word is rarely a value of its type
-                if response.lost_focus() && text.as_str() != current {
-                    Some(json!(text.clone()))
-                } else {
-                    if !response.has_focus() {
-                        current.clone_into(text);
-                    }
-                    None
+                if response.has_focus() {
+                    self.typing = Some(text);
+                    return None;
                 }
+                (!escape_pressed(ui)).then(|| json!(text))
             }
             _ if is_color(entry) => {
                 let mut color: crate::settings::Rgba = serde_json::from_value(entry.value.clone()).ok()?;
@@ -366,9 +460,9 @@ impl DebugSettingsUi {
                 let mut items = entry.value.as_array().cloned().unwrap_or_default();
                 let mut edited = false;
                 ui.horizontal_wrapped(|ui| {
-                    for item in &mut items {
-                        if let Some(n) = number(ui, item, whole) {
-                            *item = if whole { json!(n as i64) } else { json!(n as f32) };
+                    for (place, item) in items.iter_mut().enumerate() {
+                        if let Some(new) = self.number(ui, place, item, whole) {
+                            *item = new;
                             edited = true;
                         }
                     }
@@ -378,12 +472,49 @@ impl DebugSettingsUi {
         }
     }
 
+    /// A number's field (0.1 per step, 1 for a whole number); the new value
+    /// when one was given. A drag and the arrow keys give theirs at once; a
+    /// typed one is given in full, by Enter or by leaving the field, and
+    /// dropped by Escape, as `LLSpinCtrl::onEditorCommit` and `handleKeyHere`
+    /// do (indra/llui/llspinctrl.cpp), the spinner of this window in Firestorm
+    /// and the Second Life viewer (Alchemy's window has a property grid):
+    /// `registry::set` brings a value within its bounds, and the first digit
+    /// of 2500 would already become a minimum of 1000.
+    fn number(&mut self, ui: &mut egui::Ui, place: usize, value: &Value, whole: bool) -> Option<Value> {
+        let typed = self.typed.remove(&place);
+        let mut n = typed.map_or_else(|| value.as_f64().unwrap_or(0.0), |t| t.value);
+        // whether the text was read at this pass, and as a number
+        let read = Cell::new(None);
+        let editing = ui.memory(|m| m.has_focus(ui.next_auto_id()));
+        let field = egui::DragValue::new(&mut n)
+            .speed(if whole { 1.0 } else { 0.1 })
+            .custom_parser(|text| {
+                let number = parse(text);
+                read.set(Some(number.is_some()));
+                number
+            });
+        let field = if whole { field.fixed_decimals(0) } else { field.max_decimals(6) };
+        let response = ui.add(field);
+        if response.changed() && read.get().is_none() {
+            return Some(number_value(n, whole));
+        }
+        // (egui reads the text again once the field is left, typed in or not)
+        let typed = match read.get().filter(|_| editing) {
+            Some(valid) => Typed { value: n, valid },
+            None => typed?,
+        };
+        if response.has_focus() {
+            self.typed.insert(place, typed);
+            return None;
+        }
+        typed.given(value, whole).filter(|_| !escape_pressed(ui))
+    }
+
     /// Gives the value; a refusal stays on screen with its reason.
     fn apply(&mut self, settings: &mut Settings, key: &str, value: Value) -> bool {
         match registry::set(settings, key, value) {
             Ok(()) => {
                 self.refused = None;
-                self.typing = None;
                 self.read_entries(settings);
                 true
             }
@@ -420,13 +551,30 @@ impl DebugSettingsUi {
     }
 }
 
-/// A number's field (Legacy spinner: 0.1 per step, 1 for a whole number); the
-/// new value when it moved.
-fn number(ui: &mut egui::Ui, value: &Value, whole: bool) -> Option<f64> {
-    let mut n = value.as_f64().unwrap_or(0.0);
-    let field = egui::DragValue::new(&mut n).speed(if whole { 1.0 } else { 0.1 });
-    let field = if whole { field.fixed_decimals(0) } else { field.max_decimals(6) };
-    ui.add(field).changed().then_some(n)
+impl Typed {
+    /// The value to give in place of `current`, when it is another one.
+    fn given(self, current: &Value, whole: bool) -> Option<Value> {
+        let same = current
+            .as_f64()
+            .is_some_and(|c| number_value(c, whole) == number_value(self.value, whole));
+        (self.valid && !same).then(|| number_value(self.value, whole))
+    }
+}
+
+/// A number as the settings hold it.
+fn number_value(n: f64, whole: bool) -> Value {
+    if whole { json!(n as i64) } else { json!(n as f32) }
+}
+
+/// Reads a typed number as egui does (spaces ignored, U+2212 as a minus), in
+/// the interface's decimal separator too.
+fn parse(text: &str) -> Option<f64> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '\u{2212}' { '-' } else { c })
+        .collect();
+    aurora_i18n::parse_number(&text)
 }
 
 #[cfg(test)]
@@ -530,6 +678,312 @@ mod tests {
             }
         }
         assert!(grew.is_empty(), "{} settings: {}", grew.len(), grew.join("\n"));
+    }
+
+    /// The window as the viewer draws it, its focus rule included
+    /// (click_away_focus.rs).
+    struct Bench {
+        ctx: egui::Context,
+        st: DebugSettingsUi,
+        s: Settings,
+        locks: Locks,
+        open: bool,
+        saves: usize,
+        texts: Vec<(String, egui::Pos2)>,
+    }
+
+    impl Bench {
+        fn new(filter: &str, selected: &str) -> Self {
+            let ctx = egui::Context::default();
+            crate::ui::click_away_focus::install(&ctx);
+            let mut bench = Bench {
+                ctx,
+                st: DebugSettingsUi {
+                    filter: filter.to_owned(),
+                    selected: Some(selected.to_owned()),
+                    ..Default::default()
+                },
+                s: Settings {
+                    debug_settings_warning_ignored: true,
+                    ..Settings::default()
+                },
+                locks: Locks::default(),
+                open: true,
+                saves: 0,
+                texts: Vec::new(),
+            };
+            for _ in 0..4 {
+                let out = bench.frame(Vec::new());
+                assert!(!out.changed && !out.save, "nothing to save before a change");
+            }
+            bench
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Out {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                events,
+                ..Default::default()
+            };
+            let p = crate::theme::Theme::default().palette();
+            let mut out = Out::default();
+            let (st, s, open, locks) = (&mut self.st, &mut self.s, &mut self.open, self.locks);
+            let mut output = self.ctx.run_ui(raw, |ui| out = st.show(ui.ctx(), &p, open, s, locks));
+            output.textures_delta.clear();
+            self.texts = output
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let center = egui::Rect::from_min_size(t.pos, t.galley.size()).center();
+                        Some((t.galley.text().trim().to_owned(), center))
+                    }
+                    _ => None,
+                })
+                .collect();
+            self.saves += usize::from(out.save);
+            out
+        }
+
+        fn at(&self, text: &str) -> Option<egui::Pos2> {
+            self.texts.iter().find(|(t, _)| t == text).map(|(_, pos)| *pos)
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) -> Out {
+            self.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+
+        fn click(&mut self, pos: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.button(pos, true);
+            self.button(pos, false);
+            self.frame(Vec::new());
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.frame(vec![egui::Event::Text(text.to_owned())]);
+            self.frame(Vec::new());
+        }
+
+        fn rest(&mut self) {
+            for _ in 0..4 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.rest();
+        }
+    }
+
+    /// `new` typed in the field of the setting `key`, which shows `shown`
+    /// once `set` has given it its value.
+    fn typing(key: &str, shown: &str, new: &str, set: impl FnOnce(&mut Settings)) -> Bench {
+        let mut b = Bench::new(key, key);
+        set(&mut b.s);
+        b.st.read_at = None;
+        b.rest();
+        b.click(b.at(shown).expect("the setting's field"));
+        b.frame(vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        b.type_text(new);
+        assert!(b.at(new).is_some(), "{new} is in the field");
+        assert_eq!(b.saves, 0);
+        b
+    }
+
+    fn typing_fov() -> Bench {
+        typing("camera.fov", "1.25", "1.5", |s| s.camera.fov = 1.25)
+    }
+
+    /// A change is saved by the window itself (#7273: only the next save
+    /// made for another reason kept it, and a crash before that lost it):
+    /// once at the end of a drag, not at each of its frames, and also when
+    /// the window closes during the drag.
+    #[test]
+    fn a_drag_is_saved_once_when_the_button_is_released() {
+        for closed_during_the_drag in [false, true] {
+            let mut b = Bench::new("", "mute_list_limit");
+            let before = b.s.mute_list_limit;
+            let mut at = b.at(&before.to_string()).expect("the value's field");
+            b.frame(vec![egui::Event::PointerMoved(at)]);
+            b.button(at, true);
+            let mut changes = 0;
+            for _ in 0..5 {
+                at.x += 20.0;
+                changes += usize::from(b.frame(vec![egui::Event::PointerMoved(at)]).changed);
+                assert_eq!(b.saves, 0, "saved during the drag");
+            }
+            assert!(changes > 1 && b.s.mute_list_limit > before, "the drag changes the value");
+            b.open = !closed_during_the_drag;
+            b.button(at, false);
+            b.rest();
+            assert_eq!(b.saves, 1, "closed during the drag: {closed_during_the_drag}");
+        }
+    }
+
+    /// `mute_list_limit`'s field with 2500 typed in, its minimum being 1000:
+    /// each digit stays there and nothing is given yet.
+    fn typed_2500() -> Bench {
+        let mut b = Bench::new("_limit", "mute_list_limit");
+        let before = b.s.mute_list_limit;
+        b.click(b.at(&before.to_string()).expect("the value's field"));
+        let mut typed = String::new();
+        for digit in ["2", "5", "0", "0"] {
+            typed.push_str(digit);
+            b.type_text(digit);
+            assert!(b.at(&typed).is_some(), "{typed} stays in the field");
+            assert_eq!(b.s.mute_list_limit, before, "given at {typed}");
+        }
+        assert_eq!(b.saves, 0);
+        b
+    }
+
+    /// #7285: the bounds apply to the number typed in full, given by Enter.
+    #[test]
+    fn a_number_is_typed_in_full_before_its_bounds_apply() {
+        let mut b = typed_2500();
+        b.key(egui::Key::Enter);
+        assert_eq!((b.s.mute_list_limit, b.saves), (2500, 1));
+    }
+
+    /// A click on another setting gives the number to the one it was typed
+    /// for, then shows the other, whose value stays.
+    #[test]
+    fn a_number_typed_goes_to_its_setting_when_another_is_chosen() {
+        let mut b = typed_2500();
+        let other = b.s.background_fps_limit;
+        b.click(b.at("background_fps_limit").expect("another setting's row"));
+        b.rest();
+        assert_eq!((b.s.mute_list_limit, b.saves), (2500, 1));
+        assert_eq!(b.st.selected.as_deref(), Some("background_fps_limit"));
+        assert_eq!(b.s.background_fps_limit, other);
+    }
+
+    /// Closing the window gives what is typed, unless RLVa holds the setting.
+    #[test]
+    fn closing_the_window_gives_what_is_typed() {
+        let mut b = typed_2500();
+        widgets::close_floater(&b.ctx, WINDOW);
+        b.rest();
+        assert!(!b.open);
+        assert_eq!((b.s.mute_list_limit, b.saves), (2500, 1));
+
+        let mut b = typing("browser_home_page", "Before", "After", |s| {
+            s.browser_home_page = "Before".to_owned()
+        });
+        b.open = false;
+        b.rest();
+        assert_eq!((b.s.browser_home_page.as_str(), b.saves), ("After", 1));
+
+        let mut b = typing_fov();
+        let before = b.s.camera.fov;
+        b.locks.camera_fov = true;
+        b.open = false;
+        b.rest();
+        assert_eq!((b.s.camera.fov, b.saves), (before, 0));
+    }
+
+    #[test]
+    fn escape_drops_what_was_typed() {
+        let mut b = typed_2500();
+        let before = b.s.mute_list_limit;
+        b.key(egui::Key::Escape);
+        assert_eq!((b.s.mute_list_limit, b.saves), (before, 0));
+        assert!(b.at(&before.to_string()).is_some(), "the field shows its value again");
+
+        let mut b = typing("browser_home_page", "Before", "After", |s| {
+            s.browser_home_page = "Before".to_owned()
+        });
+        b.key(egui::Key::Escape);
+        assert_eq!((b.s.browser_home_page.as_str(), b.saves), ("Before", 0));
+        assert!(b.at("Before").is_some(), "the field shows its value again");
+    }
+
+    /// A session that ends while something is typed (a lost connection) gives
+    /// nothing to the next one, whose settings may be another account's.
+    #[test]
+    fn what_was_typed_ends_with_the_session() {
+        let text = typing("browser_home_page", "Before", "After", |s| {
+            s.browser_home_page = "Before".to_owned()
+        });
+        for mut b in [text, typed_2500()] {
+            let before = (b.s.browser_home_page.clone(), b.s.mute_list_limit);
+            b.st.session_ended();
+            // the login screen: the window is not drawn, its field loses the focus
+            for _ in 0..2 {
+                b.ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            }
+            b.rest();
+            assert_eq!(
+                (b.s.browser_home_page.clone(), b.s.mute_list_limit, b.saves),
+                (before.0, before.1, 0)
+            );
+        }
+    }
+
+    /// `LLSpinCtrl::onUpBtn` steps from the number typed.
+    #[test]
+    fn the_arrow_keys_step_from_the_number_typed() {
+        let mut b = typed_2500();
+        b.key(egui::Key::ArrowUp);
+        assert_eq!((b.s.mute_list_limit, b.saves), (2501, 1));
+    }
+
+    /// A field emptied gives nothing, and one only clicked neither: its text
+    /// is rounded, 0.1 in place of the `f32`'s 0.10000000149.
+    #[test]
+    fn a_field_without_a_new_number_gives_nothing() {
+        let mut b = typed_2500();
+        let before = b.s.mute_list_limit;
+        for _ in 0..4 {
+            b.key(egui::Key::Backspace);
+        }
+        b.key(egui::Key::Enter);
+        assert_eq!((b.s.mute_list_limit, b.saves), (before, 0));
+
+        let mut b = Bench::new("camera.fov", "camera.fov");
+        b.s.camera.fov = 1.123_456_8;
+        b.st.read_at = None;
+        b.rest();
+        b.click(b.at("1.123457").expect("the value's field"));
+        b.key(egui::Key::Enter);
+        b.click(b.at("1.123457").expect("the value's field"));
+        b.click(egui::Pos2::new(1500.0, 950.0));
+        b.rest();
+        assert_eq!((b.s.camera.fov, b.saves), (1.123_456_8, 0));
+    }
+
+    /// RLVa: a lock that comes while a number is typed gives nothing.
+    #[test]
+    fn a_lock_while_typing_gives_nothing() {
+        let mut b = typing_fov();
+        let before = b.s.camera.fov;
+        b.locks.camera_fov = true;
+        b.rest();
+        b.locks.camera_fov = false;
+        b.rest();
+        assert_eq!((b.s.camera.fov, b.saves), (before, 0));
+        assert!(b.at("1.25").is_some(), "the field shows its value again");
     }
 
     #[test]
