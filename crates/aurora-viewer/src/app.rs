@@ -3290,6 +3290,10 @@ impl App {
         ) {
             let show_progress = self.world.tp_show_progress;
             self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
+            // LLAgent::teleportCore, for a teleport no `begin_teleport` came
+            // before (RLVa's @tpto): off the seat, its motions stopped first
+            self.world.leave_seat_for_request(&cmd);
+            self.send_animation_stops();
         }
         // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
         if self.demo
