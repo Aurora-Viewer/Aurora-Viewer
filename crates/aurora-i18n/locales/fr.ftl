@@ -17277,6 +17277,7 @@ toolbar-shortcut-refused-window = Ce raccourci ferme ou change de fenêtre.
 toolbar-shortcut-refused-zoom = Ce raccourci zoome l'interface.
 toolbar-spacer = Espacement entre blocs
 toolbar-window-tray = Plateau des fenêtres
+toolbar-window-tray-help = Placez-le sur une barre pour déplacer le plateau des fenêtres à côté. S'il n'y a pas de place, le plateau reste au-dessus du dock.
 toolbar-add-spacer = Ajouter un espacement entre blocs
 toolbar-button-settings = Réglages du bouton
 toolbar-button-edit = Modifier le bouton…

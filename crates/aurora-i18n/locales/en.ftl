@@ -17259,6 +17259,7 @@ toolbar-shortcut-refused-window = This shortcut closes or switches windows.
 toolbar-shortcut-refused-zoom = This shortcut zooms the interface.
 toolbar-spacer = Block spacing
 toolbar-window-tray = Window tray
+toolbar-window-tray-help = Place it on a bar to move the Window tray beside it. When there is no room there, the tray stays above the dock.
 toolbar-add-spacer = Add block spacing
 toolbar-button-settings = Button settings
 toolbar-button-edit = Edit button…

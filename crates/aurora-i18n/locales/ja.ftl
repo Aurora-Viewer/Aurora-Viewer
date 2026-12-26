@@ -17003,6 +17003,7 @@ toolbar-shortcut-refused-window = ウィンドウを閉じたり切り替えた�
 toolbar-shortcut-refused-zoom = インターフェースを拡大縮小するショートカットです。
 toolbar-spacer = ブロック間の余白
 toolbar-window-tray = ウィンドウトレイ
+toolbar-window-tray-help = バーに置くと、ウィンドウトレイがその横に移動します。十分な場所がない場合は、トレイはドックの上に残ります。
 toolbar-add-spacer = ブロック間に余白を追加
 toolbar-button-settings = ボタンの設定
 toolbar-button-edit = ボタンを編集…
