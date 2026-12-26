@@ -249,8 +249,9 @@ struct Sim {
     size: (u32, u32),
     seed: Option<String>,
     caps_requested: bool,
-    /// The seed was asked and its answer, whatever it grants, not read yet.
-    seed_asked: bool,
+    /// The requests of the seed whose answer, whatever it grants, is not
+    /// read yet: the first one, and the same seed asked again beside it.
+    seed_asks: u32,
     caps: Arc<HashMap<String, String>>,
     eq_task: Option<JoinHandle<()>>,
     /// The number of that event queue (`caps::next_queue`), 0 before the first.
@@ -338,7 +339,7 @@ impl Sim {
             size: (256, 256),
             seed: None,
             caps_requested: false,
-            seed_asked: false,
+            seed_asks: 0,
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_queue: 0,
@@ -407,7 +408,7 @@ impl Sim {
     /// Its seed capability is asked, or about to be, and not answered: an
     /// answer that grants nothing is one.
     fn seed_awaited(&self) -> bool {
-        self.caps.is_empty() && (self.seed_asked || self.seed_after_cam)
+        self.caps.is_empty() && (self.seed_asks > 0 || self.seed_after_cam)
     }
 
     fn start_event_queue(&mut self, addr: SocketAddr, url: String, sh: &Shared, tx: &mpsc::UnboundedSender<EqMessage>) {
@@ -1379,7 +1380,7 @@ impl Session<'_> {
             }
             sim.seed = Some(seed);
             sim.caps_requested = false;
-            sim.seed_asked = false;
+            sim.seed_asks = 0;
             sim.caps = Arc::default();
             if let Some(old) = sim.caps_again_task.take() {
                 old.abort();
@@ -1513,7 +1514,7 @@ impl Session<'_> {
             return;
         }
         sim.caps_requested = true;
-        sim.seed_asked = true;
+        sim.seed_asks += 1;
         sim.caps_asked_at = Some(Instant::now());
         transition::step(|| format!("seed capability asked of region {}", transition::grid(sim.handle)));
         let http = self.sh.caps_http.clone();
@@ -1538,10 +1539,11 @@ impl Session<'_> {
         transition::step(|| format!("seed capability asked again of region {} (same seed)", transition::grid(sim.handle)));
         let http = self.sh.caps_http.clone();
         let tx = self.caps_tx.clone();
-        if let Some(old) = sim.caps_again_task.take() {
+        if let Some(old) = sim.caps_again_task.take().filter(|old| !old.is_finished()) {
             old.abort();
+            sim.seed_asks = sim.seed_asks.saturating_sub(1);
         }
-        sim.seed_asked = true;
+        sim.seed_asks += 1;
         sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
@@ -1560,7 +1562,7 @@ impl Session<'_> {
             return;
         }
         if let Some(sim) = self.sims.get_mut(&addr) {
-            sim.seed_asked = false;
+            sim.seed_asks = sim.seed_asks.saturating_sub(1);
         }
         // a second answer to the seed: it replaces the capabilities only
         // when it grants more (requestBaseCapabilitiesCompleteCoro); the
@@ -1674,14 +1676,15 @@ impl Session<'_> {
         });
         if let Some(eq) = caps.get("EventQueueGet").cloned() {
             sim.start_event_queue(addr, eq, self.sh, &self.eq_tx);
-        } else {
+        }
+        let caps = Arc::new(caps);
+        sim.caps = caps.clone();
+        if !caps.contains_key("EventQueueGet") {
             self.old_event_queue_lost(addr);
         }
         let Some(sim) = self.sims.get_mut(&addr) else {
             return;
         };
-        let caps = Arc::new(caps);
-        sim.caps = caps.clone();
         let handle = sim.handle;
         let features = caps.get("SimulatorFeatures").cloned().map(|u| (handle, u));
         let terrain_handle = sim.handshake_seen.then_some(handle);
@@ -5236,7 +5239,8 @@ impl Session<'_> {
     /// The answer to a new seed starts no event queue: the old one, if it
     /// gave up while the answer was awaited, is lost after all.
     fn old_event_queue_lost(&mut self, addr: SocketAddr) {
-        if self.main == Some(addr) && self.sims.get(&addr).is_some_and(|sim| sim.eq_lost.load(Ordering::Acquire)) {
+        let lost = |sim: &Sim| sim.eq_lost.load(Ordering::Acquire) && !sim.seed_awaited();
+        if self.main == Some(addr) && self.sims.get(&addr).is_some_and(lost) {
             self.disconnect_without_events(addr);
         }
     }
@@ -9260,6 +9264,20 @@ mod event_queue_tests {
         session.on_caps(neighbour_addr, empty, Ok(HashMap::new()));
         assert!(!session.finished, "the old queue still runs");
         session.on_eq_lost(neighbour_addr, current);
+        assert!(session.finished);
+
+        // the same seed asked twice, the first answered with nothing: the
+        // other answer may still start a queue
+        session.finished = false;
+        session.set_main(main_addr, "https://sim.example/main".into());
+        let twice = "https://sim.example/twice";
+        session.set_main(neighbour_addr, twice.into());
+        session.request_caps_again(neighbour_addr);
+        session.sims[&neighbour_addr].eq_lost.store(true, Ordering::Release);
+        session.on_caps(neighbour_addr, twice, Ok(HashMap::new()));
+        session.on_eq_lost(neighbour_addr, current);
+        assert!(!session.finished, "asked again, not answered");
+        session.on_caps(neighbour_addr, twice, Err("no answer".into()));
         assert!(session.finished);
     }
 
