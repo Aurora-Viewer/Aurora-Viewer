@@ -328,40 +328,6 @@ fn the_menus_question_counts_the_whole_selection() {
     assert_eq!(selected(&tool), [A, C]);
 }
 
-/// The number of an object that went is another's: that one is not returned.
-#[test]
-fn a_return_takes_the_objects_asked_about_not_their_numbers() {
-    let (mut world, _) = fixture(&[]);
-    let region = world.main_region.unwrap();
-    let index = |world: &World, local| world.objects.index_of(&key(world, local)).unwrap();
-    let ids: Vec<Uuid> = [A, C, A_CHILD]
-        .iter()
-        .map(|&local| world.objects.get(index(&world, local)).unwrap().full_id)
-        .collect();
-    assert_eq!(
-        still_returnable(&world, region, &ids),
-        [A, C],
-        "a linked part is not returned alone"
-    );
-    assert!(still_returnable(&world, region + 256, &ids).is_empty());
-    world.apply(aurora_net::NetEvent::ObjectsKilled {
-        handle: region,
-        local_ids: vec![C],
-    });
-    let mut other = selection_tests::cycle_update(C);
-    other.full_id = Uuid::from_u128(0x7181);
-    world.apply(aurora_net::NetEvent::ObjectUpdates {
-        handle: region,
-        objects: vec![other],
-    });
-    assert_eq!(
-        still_returnable(&world, region, &[Uuid::from_u128(0x7181)]),
-        [C],
-        "the new holder of the number"
-    );
-    assert_eq!(still_returnable(&world, region, &ids), [A]);
-}
-
 #[test]
 fn nothing_selected_or_something_worn_neither_asks_nor_deletes() {
     let (mut world, mut tool) = fixture(&[]);

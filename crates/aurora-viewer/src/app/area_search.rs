@@ -109,6 +109,11 @@ impl Feed {
         self.recent.get(id).is_some_and(|until| Instant::now() < *until)
     }
 
+    /// The touches of these objects still waiting are not sent.
+    pub(super) fn drop_touches(&mut self, ids: &[Uuid]) {
+        self.touches.retain(|(_, id)| !ids.contains(id));
+    }
+
     fn reset(&mut self) {
         // Replies and reliable duplicates can arrive after closing or crossing.
         // Preserve their provenance and outstanding counts through the timeout.

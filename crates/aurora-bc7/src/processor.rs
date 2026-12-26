@@ -1,7 +1,9 @@
 //! The same code compiled for each set of instructions, and the choice of one
 //! when the program runs.
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(any(target_arch = "aarch64", test))]
+use crate::wide::Neon;
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 use crate::wide::Portable;
 #[cfg(target_arch = "x86_64")]
 use crate::wide::{Avx2, Sse2, Sse41};
@@ -69,7 +71,10 @@ macro_rules! kernels {
         kernels!(@compiled Sse41, target_feature(enable = "sse4.1"); $($kernels)*);
         #[cfg(target_arch = "x86_64")]
         kernels!(@compiled Sse2, target_feature(enable = "sse2"); $($kernels)*);
-        #[cfg(not(target_arch = "x86_64"))]
+        // (all the code for ARM is compiled with its instructions)
+        #[cfg(any(target_arch = "aarch64", test))]
+        kernels!(@compiled Neon, doc = "ARM of 64 bits."; $($kernels)*);
+        #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
         kernels!(@compiled Portable, doc = "Any processor."; $($kernels)*);
     };
 }
@@ -121,7 +126,10 @@ enum Instructions {
     Sse41,
     #[cfg(target_arch = "x86_64")]
     Sse2,
-    #[cfg(not(target_arch = "x86_64"))]
+    /// (In a test, on any processor: `neon`.)
+    #[cfg(any(target_arch = "aarch64", test))]
+    Neon,
+    #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
     Portable,
 }
 
@@ -135,7 +143,9 @@ macro_rules! with {
             Instructions::Sse41 => Sse41::$function$(::<$flag>)?($($argument),*),
             #[cfg(target_arch = "x86_64")]
             Instructions::Sse2 => Sse2::$function$(::<$flag>)?($($argument),*),
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(any(target_arch = "aarch64", test))]
+            Instructions::Neon => Neon::$function$(::<$flag>)?($($argument),*),
+            #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
             Instructions::Portable => Portable::$function$(::<$flag>)?($($argument),*),
         }
     };
@@ -143,14 +153,18 @@ macro_rules! with {
 impl Processor {
     /// Those of this processor, the fastest first.
     pub(crate) fn all() -> impl Iterator<Item = Self> {
-        #[cfg(target_arch = "x86_64")]
         let sets = [
+            #[cfg(target_arch = "x86_64")]
             is_x86_feature_detected!("avx2").then_some(Instructions::Avx2),
+            #[cfg(target_arch = "x86_64")]
             is_x86_feature_detected!("sse4.1").then_some(Instructions::Sse41),
+            #[cfg(target_arch = "x86_64")]
             Some(Instructions::Sse2),
+            #[cfg(any(target_arch = "aarch64", test))]
+            Some(Instructions::Neon),
+            #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+            Some(Instructions::Portable),
         ];
-        #[cfg(not(target_arch = "x86_64"))]
-        let sets = [Some(Instructions::Portable)];
         sets.into_iter().flatten().map(Processor)
     }
 
