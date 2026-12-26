@@ -19,7 +19,7 @@ use crate::scene::Scene;
 use crate::scene::anim::SkeletonBase;
 use crate::scene::avatar::{AvatarLibrary, IMG_INVISIBLE};
 use crate::scene::jobs::SculptMap;
-use crate::scene::meshes::MeshView;
+use crate::scene::meshes::FinestLevel;
 use crate::scene::textures::{PreviewRevision, PreviewSource, is_builtin_transparent};
 use crate::shape_editor::material::Face;
 use crate::world::World;
@@ -49,7 +49,7 @@ const MAX_FACES: usize = 9;
 enum Shape {
     Mesh {
         asset: Uuid,
-        data: Option<Box<MeshView>>,
+        level: Option<FinestLevel>,
         skin: Option<Arc<SkinInfo>>,
     },
     Prim(Box<VolumeParams>),
@@ -189,10 +189,10 @@ impl Input {
 fn hash_prim(prim: &RawPrim, hasher: &mut impl Hasher) {
     prim.id.hash(hasher);
     match &prim.shape {
-        Shape::Mesh { asset, data, skin } => {
+        Shape::Mesh { asset, level, skin } => {
             asset.hash(hasher);
             // a finer level that arrives makes another model
-            data.as_ref().and_then(|d| d.lod_section(3)).map(<[u8]>::len).hash(hasher);
+            level.as_ref().map(FinestLevel::size).hash(hasher);
             skin.as_ref().map(|s| s.joint_names.len()).hash(hasher);
         }
         Shape::Prim(params) => format!("{params:?}").hash(hasher),
@@ -234,14 +234,14 @@ fn raw_prim(
     let params = object.visual_volume();
     let shape = match params.sculpt {
         Some(sculpt) if params.is_mesh() => {
-            let data = scene.meshes.view(&sculpt.texture).map(Box::new);
-            let skin = data
-                .as_ref()
-                .and_then(|m| m.skin.clone())
+            let skin = scene
+                .meshes
+                .meta(&sculpt.texture)
+                .and_then(|m| m.skin)
                 .filter(|skin| (worn || own.is_some()) && !skin.joint_names.is_empty());
             Shape::Mesh {
                 asset: sculpt.texture,
-                data,
+                level: scene.meshes.finest_level(&sculpt.texture),
                 skin,
             }
         }
@@ -436,14 +436,14 @@ impl Input {
             .prims
             .par_iter()
             .map(|prim| {
-                let Shape::Mesh { asset, data, .. } = &prim.shape else {
+                let Shape::Mesh { asset, level, .. } = &prim.shape else {
                     return None;
                 };
-                let section = data.as_ref()?.lod_section(3)?;
-                let key = (*asset, section.len());
+                let level = level.as_ref()?;
+                let key = (*asset, level.size());
                 let faces = match previous.and_then(|p| p.meshes.get(&key)) {
                     Some(faces) => faces.clone(),
-                    None => Arc::new(aurora_assets::decode_mesh_lod(section).ok()?),
+                    None => Arc::new(level.decode()?),
                 };
                 Some((key.0, key.1, faces))
             })

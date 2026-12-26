@@ -1014,14 +1014,11 @@ impl SoundManager {
         match r.data {
             Ok(d) => {
                 let path = cache_file(&self.cache_dir, &id);
-                let tx = self.tx.clone();
+                let (tx, disk) = (self.tx.clone(), jobs.raw_writer());
                 jobs.kept().spawn(move || {
                     // (a failed decode counts as a failure: retried later)
                     let clip = super::jobs::caught(|| match SoundClip::decode_asset(&d) {
-                        Ok(c) => {
-                            let _ = crate::cache::write(path, &d);
-                            Some(Arc::new(c))
-                        }
+                        Ok(c) => Some(Arc::new(c)),
                         Err(e) => {
                             // A warning, as the Legacy Viewer's "Bad asset" in
                             // LLVorbisDecodeState::initDecode: the sound stays silent.
@@ -1030,7 +1027,11 @@ impl SoundManager {
                         }
                     })
                     .flatten();
+                    let good = clip.is_some();
                     let _ = tx.send((id, clip, false));
+                    if good {
+                        disk.keep(path, d);
+                    }
                     JobResult::Done
                 });
             }

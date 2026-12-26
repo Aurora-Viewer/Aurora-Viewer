@@ -8153,7 +8153,9 @@ both open states and the selection count. Capture at frame 620.
   `debugging`) also reads files of the cache's format, such as the cache
   store (`cache/store`, through `crate::cache`; an earlier build cannot
   serve it), while a `--release` build leaves them out and takes plain
-  folders only (`demo_source.rs`; the log says so once). Every asset is
+  folders only (`demo_source.rs`; the log says so once). A store has fewer
+  and fewer meshes: those that a viewer keeps are in its pack, not in these
+  files. Every asset is
   downloaded from the local asset server (`demo_asset_server.rs`, bound to
   this machine only), which answers each request after `net` milliseconds
   (200 by default; about 70 for the asset hosts on a good link); with
@@ -16656,6 +16658,8 @@ What the inventory must show with these scenarios:
 | `AURORA_TEXTURE_BC7_CACHE=0` | BC7 without its disk cache |
 | `AURORA_TEXTURE_BC7_ORDER=arrival` or `initial` | Compare cached texture read order |
 | `AURORA_TEXTURE_FETCH_RANK=cycle` | Reprioritize downloads only on completed usage passes |
+| `AURORA_DEMO_STORE=<folder>` | Demo mode: the disk cache of the assets in this folder, empty or left by an earlier run |
+| `AURORA_DEMO_PEER=1` | Demo mode: the disk cache does as if another viewer were open, which writes in the same store |
 | `AURORA_RENDER_THREAD=0` | Frames drawn on the main thread |
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
@@ -16821,6 +16825,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MESH_CPU=portable\|sse41\|avx\|avx2` | Limit the instruction set used by Quasar mesh kernels |
 | `AURORA_VERTEX_BATCHES=0\|p18\|four\|1` | Select mesh vertex preparation for comparison |
 | `AURORA_MESH_ORDER=adaptive\|baseline\|asset` | Choose the Quasar sorter, Meshoptimizer, or the asset order |
+| `AURORA_MESH_IDLE_MB=<n>` | How many MB of the mesh files that nothing uses any more stay in memory |
 | `AURORA_TANGENT_CACHE=off\|memory\|disk` | Compare mesh tangent generation with memory or disk reuse separately |
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
@@ -19445,6 +19450,12 @@ What the inventory must show with these scenarios:
   Use meshes with adjacent and scattered triangles to exercise both
   decisions. Compare transparency in `AURORA_DEMO_HAIR_CARDS=160,layered,outer`.
   Run `cargo test --workspace --locked mesh::` for exact index comparisons.
+- **`AURORA_MESH_IDLE_MB=<n>`**: the files of the meshes that nothing uses any
+  more stay in memory for a return, up to a sixteenth of the PC's memory,
+  between 128 MB and 1 GB; past that, those unused for the longest leave, and
+  are read from the disk cache if something wants them again
+  (`scene/meshes/idle.rs`). This variable sets that limit; `0` keeps none. A
+  `mesh files:` line tells what has left, and what stays.
 - **Mesh tangent generation** runs in the viewer on all CPUs. The log
   reports `quasar-avx2`, `quasar-avx`, `quasar-sse41` or
   `quasar-portable` as selected above.
@@ -19458,24 +19469,28 @@ What the inventory must show with these scenarios:
   and summed worker milliseconds. Cache hits bypass these counters.
   Worker time can overlap across threads. Compare like numbers of corners.
 - **`AURORA_TANGENT_CACHE`** controls reuse of packed MikkTSpace tangents.
-  When seam splitting would exceed the 16-bit index range, the cache
-  contains a packed direction for each original vertex. Check this case
-  with `original_vertex_frames_are_shared_and_replayed_from_disk`.
-  The default shares faces from 128 triangles in memory and uses the
-  sealed mesh cache from 4,096 triangles when a disk cache is available.
-  `memory` keeps eligible faces in the bounded session cache only.
-  `disk` uses only the large-face disk path. `off` computes every face.
+  A level of 256 triangles or more has one record for all its faces, with
+  the vertices that seams split and the draw order of the triangles.
+  The default keeps it in the pack of the meshes, or in 2 MiB of memory for
+  the session when there is no pack. `memory` keeps it in this memory only,
+  `disk` in the pack only. `off` computes every face.
+  `cargo test --workspace --locked scene::tangent_cache` compares the
+  levels that come back with those that are made, to the bit: seams, small
+  and empty faces, a face without tangents, those that keep the vertices of
+  the asset (too many for 16-bit indices, or too many corners to compare),
+  one that the sort refuses, records that are cut or changed.
+  Each `AURORA_MESH_ORDER` has records of its own.
+  At the quit, `mesh pack:` gives what the pack of the meshes holds
+  (`<store>\pack-mesh-demo` in the demo, `pack-mesh` on the grid), and how many
+  records were refused, and why (`refused (slow disk …`).
   Run `AURORA_DEMO_LOD_REPAIR=field` twice in the same initially empty
-  test installation. The second launch can reuse large faces from both
-  uploaded and generated levels because the level cache restores the
-  exact normals used to compute their tangent frames.
-  In the default mode, large faces can also count as memory replays
-  when workers share a calculation or when the session cache has spare
-  room for their seam splits and triangle order. To test disk reads
-  alone, use `disk` or restart the viewer between visits.
-  Check the cumulative `mesh tangents` lines for computations and actual
-  replays from each cache. Compare triangle counts and the shading of
-  seams at the same camera position. No entry stores vertices or weights.
+  test installation. The second launch can reuse both uploaded and
+  generated levels because the level cache restores the exact normals
+  used to compute their tangent frames.
+  Check the cumulative `mesh tangents` lines for faces computed and
+  actual replays from memory and from the pack ("from disk"). Compare
+  triangle counts and the shading of seams at the same camera position. No
+  record stores vertices or weights.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,
@@ -19908,6 +19923,12 @@ What the inventory must show with these scenarios:
   each texture is decoded from its JPEG2000 as on a first visit, to measure
   what the cache saves (`read as BC7 without a decode` and the CPU time in
   the `texture load:` line).
+- **`AURORA_DEMO_STORE=<folder>`** (demo mode only): the folder of the
+  sealed asset store for this launch, instead of the demo's. An empty one
+  gives a first visit, one kept from an earlier run a return visit; two runs
+  compared each have theirs. The store of a grid session has nothing to give
+  it: the packs of a demo are in folders of their own
+  (`pack-mesh-demo`), sealed with another key.
 - **`AURORA_TEXTURE_BC7=0`**: all the textures stay in RGBA8 in video
   memory, as before BC7 compression, to compare the image, the memory
   (`texture_mb`, `pages_mb` of `perf summary`) and the loading time (`bc7`
