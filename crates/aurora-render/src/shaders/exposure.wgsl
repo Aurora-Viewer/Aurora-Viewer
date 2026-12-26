@@ -50,7 +50,9 @@ struct Params {
 // exposure, without the dark scene's part and eased as [0] is: what the
 // local exposure may give back (local_exposure.wgsl)
 @group(0) @binding(4) var<storage, read_write> state: array<f32, 6>;
-// the surfaces' base colour (alpha 0 where none was drawn: the sky, water)
+// the surfaces' base colour (alpha 0 where none was drawn: the sky, the open
+// sea). Water and glass draw none: what is seen through them is counted by
+// the base colour of what lies behind
 @group(0) @binding(5) var albedo: texture_2d<f32>;
 
 const SIDE: u32 = 16u;

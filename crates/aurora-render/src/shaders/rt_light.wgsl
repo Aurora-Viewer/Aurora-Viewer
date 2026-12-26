@@ -105,7 +105,8 @@ struct Light {
     apex: vec4<f32>,
     // A projector's direction (xyz) and the depth of its frustum (w), then
     // its image's texture slot (x), its ambiance (y) and the distance past
-    // which the image blurs (z): what a hit is lit by (`projector_light`).
+    // which the image blurs (z): what a hit is lit by (`projector_light`),
+    // and how far its direction turned since last frame (w, radians).
     aim: vec4<f32>,
     image: vec4<f32>,
 };
@@ -388,26 +389,6 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, cl <= vec3<f32>(0.0031308));
 }
 
-// The diffuse colour a hit's surface sends back, lit as the view's pixels
-// are by the frame's sky (object.wgsl `fs_main`), so that a face shaded
-// here and the same face copied from the screen agree: a reflection or the
-// indirect light must not change as what they show leaves the screen.
-// `base` and `metallic`: the face's; `v`: towards where it is seen from;
-// `ambient`: the sky's ambient there in the tone-mapped model, what hides
-// the sky from the face taken out of it; `open`: the share of the sky's
-// ambient that reaches the face (`sky_reach`), for the classic models, whose
-// ambient is the sky's own; `around`: the light the faces around bounce
-// onto it, over
-// pi (common.wgsl `screen_indirect`).
-//
-// A sky with a reflection probe ambiance (`lit.sunlit.w` 0), common.wgsl
-// `shade_pbr`: the sunlight over pi on a PBR face, a third of it on a
-// legacy one. A classic sky (1) and a linear one (2), the Legacy Viewer's
-// lighting as common.wgsl has it: `ll_classic_sun_ambient` for a legacy
-// face, `ll_classic_pbr`'s diffuse for a PBR one, with softenLightF's
-// final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
-// Not here: the ambient occlusion and the sun through a tinted pane, which
-// are the view's.
 // The traced light's share of a face's ambient, as the view's pixels take
 // it (common.wgsl `traced_ambient`; gi.rs `ambient_share`):
 // `lit.sky_zenith.w`, which holds 2 more for `bounce_of_arriving`.
@@ -433,6 +414,26 @@ fn sky_reach(lit: HitLight, open: f32) -> f32 {
     return mix(1.0, open, traced_share(lit));
 }
 
+// The diffuse colour a hit's surface sends back, lit as the view's pixels
+// are by the frame's sky (object.wgsl `fs_main`), so that a face shaded
+// here and the same face copied from the screen agree: a reflection or the
+// indirect light must not change as what they show leaves the screen.
+// `base` and `metallic`: the face's; `v`: towards where it is seen from;
+// `ambient`: the sky's ambient there in the tone-mapped model, what hides
+// the sky from the face taken out of it; `open`: the share of the sky's
+// ambient that reaches the face (`sky_reach`), for the classic models, whose
+// ambient is the sky's own; `around`: the light the faces around bounce
+// onto it, over
+// pi (common.wgsl `screen_indirect`).
+//
+// A sky with a reflection probe ambiance (`lit.sunlit.w` 0), common.wgsl
+// `shade_pbr`: the sunlight over pi on a PBR face, a third of it on a
+// legacy one. A classic sky (1) and a linear one (2), the Legacy Viewer's
+// lighting as common.wgsl has it: `ll_classic_sun_ambient` for a legacy
+// face, `ll_classic_pbr`'s diffuse for a PBR one, with softenLightF's
+// final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
+// Not here: the ambient occlusion and the sun through a tinted pane, which
+// are the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
                ambient: vec3<f32>, open: f32, around: vec3<f32>) -> vec3<f32> {
     let model = lit.sunlit.w;

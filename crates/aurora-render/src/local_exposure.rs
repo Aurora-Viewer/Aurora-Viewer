@@ -443,6 +443,8 @@ mod tests {
         assert!(near(then[0], -3.0 * (-1.0f32).exp()) && near(then[1], 0.0), "{then:?}");
         let held = run(&bright, LocalFrame::Live, eased(1.0, true, 0.0), false);
         assert!(near(held[0], then[0]) && held[3] == 0.0, "{held:?}");
+        let held = run(&dim, LocalFrame::Live, eased(1.0, true, 0.0), true);
+        assert!(near(held[0], then[0]), "a hold outlasts a cut: {held:?}");
         let photo = run(&dim, LocalFrame::Photo, eased(1.0, true, 2.0), false);
         assert_eq!(photo, held, "the photo has its own");
         let cut = run(&bright, LocalFrame::Live, eased(0.0, false, 2.0), true);

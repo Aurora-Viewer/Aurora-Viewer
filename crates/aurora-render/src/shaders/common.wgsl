@@ -3153,9 +3153,9 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 // under a sky with no sun was left a third as bright, lit by little more
 // than the bounced light's grain. None under a sky without an ambiance,
 // whose ambient that viewer gives every place whole (`classic_mode`), and
-// none under any sky unless the sky's light is kept out of closed places
-// (`RtTuning::sky_shut`): a face then keeps the ambient it has without ray
-// tracing.
+// none under any sky while the sky's light is kept whole in closed places
+// (`RtTuning::sky_kept` 1, the default): a face then keeps the ambient it
+// has without ray tracing.
 // `frame.sky_optics.w` holds it, and 2 more for `traced_bounced` (gi.rs
 // `traced_shares`); 1 without the traced indirect light.
 fn traced_ambient() -> f32 {
@@ -3176,8 +3176,9 @@ fn traced_bounced() -> f32 {
 }
 
 // The larger of two lights by their luminance, `p` where they are close,
-// without a step as one passes the other: never under `p`, never over the
-// larger, at most a twentieth of `p` under it (gi/tests.rs mirrors it).
+// without a step as one passes the other: by luminance never under `p`,
+// never over the larger, at most a twentieth of `p` under it (gi/tests.rs
+// mirrors it). Its hue goes to the larger's, so a channel of `p` may drop.
 fn larger_of(p: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
     let lp = grey_of(p);
     let d = grey_of(t) - lp;
@@ -3505,7 +3506,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
     // the sky's reflection, where no reflection probe gives the place's,
-    // takes the traced probes' sight of the sky as the ambient does
+    // takes the traced probes' sight of the sky as far as the ambient does
+    // (`traced_ambient`): with the sky's light kept, a closed place is never
+    // darker than without ray tracing
     var env_of_sky = true;
     var lit = vec3<f32>(0.0);
     if (probes_on()) {
@@ -3534,11 +3537,11 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
-    let sky = screen_sky(frag);
+    let sky = mix(1.0, screen_sky(frag), traced_ambient());
     if (env_of_sky) {
         occl *= sky;
     }
-    let kept = ao * mix(1.0, sky, traced_ambient());
+    let kept = ao * sky;
     capture_sky = grey_of(diffuse_color * amb) * kept * mat_ao;
     let bounced = screen_indirect(frag) * traced_bounced();
     col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced);

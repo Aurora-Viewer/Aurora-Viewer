@@ -8012,6 +8012,7 @@ impl Backend {
                 gbuf_pipelines,
                 &settings,
                 rr,
+                guides,
                 external,
                 refuse,
             )
@@ -10733,6 +10734,7 @@ impl Backend {
         gbuf: Option<wgpu::TextureFormat>,
         s: &RenderSettings,
         rr: bool,
+        guides: bool,
         external: bool,
         refuse: bool,
     ) -> (Targets, bool) {
@@ -10820,7 +10822,8 @@ impl Backend {
                     gbuf.is_none().then(|| gbuffer(GBUF_STANDARD)),
                     (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, att).1),
                     Some(make_view(device, "albedo", w, h, ALBEDO_FORMAT, 1, sampled).1),
-                    Some(RrInputs {
+                    // (the exposure alone reads the base colour, `base_metered`)
+                    guides.then(|| RrInputs {
                         depth: make_view(device, "dlss rr depth", w, h, DEPTH_FORMAT, 1, copied),
                         motion: make_view(device, "dlss rr motion", w, h, crate::gtao::NORMAL_FORMAT, 1, copied),
                     }),
@@ -11851,9 +11854,11 @@ impl Backend {
 
     /// The exposure measures the light on the surfaces with `s`
     /// (exposure.rs `meter_light`), for which the scene's passes draw their
-    /// base colour even without Ray Reconstruction. Not the second camera's.
+    /// base colour even without Ray Reconstruction. Not the second camera's,
+    /// nor through a run of captures drawn without what the memory refused
+    /// them (`snapshot_rr_off`): the window's own measure is left as it was.
     fn meters_light(&self, s: &RenderSettings) -> bool {
-        !self.external && !self.meter_refused && crate::exposure::meter_light(s.exposure_meter_light)
+        !self.external && !self.meter_refused && self.snapshot_rr_off.is_none() && crate::exposure::meter_light(s.exposure_meter_light)
     }
 
     /// The scene's passes draw the surfaces' base colour with `s`: for Ray
@@ -11897,9 +11902,15 @@ impl Backend {
     fn snapshot_without_rr(&mut self) {
         self.snapshot_rr_off = Some(None);
         let (samples, gbuf, paths) = (self.msaa_samples, self.gbuf_pipelines, self.shader_paths);
-        log::warn!("snapshot: Ray Reconstruction refused for the captures: compiling super resolution's pipelines for them");
+        log::warn!(
+            "snapshot: {} refused for the captures: compiling the pipelines without it for them",
+            if self.guides_drawn() {
+                "Ray Reconstruction"
+            } else {
+                "the base colour"
+            }
+        );
         self.pipeline_build = None;
-        let metered = self.meters_light(&self.settings);
         let (scene, impostors) = Self::make_pipelines(
             &self.device,
             &self.frame_layout,
@@ -11912,13 +11923,13 @@ impl Backend {
             self.water_gate.layout(),
             samples,
             self.config.format,
-            gbuf_drawn(gbuf, metered),
-            metered,
+            gbuf_drawn(gbuf, false),
+            false,
             paths,
             pipeline_batch::Schedule::Immediate,
         )
         .expect("immediate pipelines cannot be cancelled");
-        self.rr_compiled = metered;
+        self.rr_compiled = false;
         // (makes the targets again, `rebuild_targets`)
         self.apply_settings_with(self.settings, Some((samples, gbuf, scene, impostors)));
     }
@@ -12040,7 +12051,7 @@ impl Backend {
         }
         let (rr_refused, refused) = crate::gpu_alloc::scoped(&device, || self.make_targets_now(refuse, None));
         // (first of what they serve to go: the exposure's own measure)
-        if self.memory_refused(rr_refused) && self.meters_light(&self.settings) {
+        if self.memory_refused(rr_refused) && self.snapshot_window.is_none() && self.meters_light(&self.settings) {
             log::warn!("render targets: no video memory for the base colour, the exposure measures the picture");
             self.meter_refused = true;
         }
@@ -12196,6 +12207,7 @@ impl Backend {
             self.gbuf_pipelines,
             &self.settings,
             self.rr_compiled,
+            self.guides_drawn(),
             self.external,
             refuse,
         )
@@ -12377,7 +12389,7 @@ impl Backend {
     pub fn apply_settings(&mut self, s: RenderSettings) {
         let samples = scene_samples(&self.msaa_supported, s.aa);
         let paths = self.paths_wanted(&s);
-        if !s.exposure_meter_light {
+        if !crate::exposure::meter_light(s.exposure_meter_light) {
             self.meter_refused = false;
         }
         let albedo = self.base_colour_here(&s);
@@ -19882,6 +19894,7 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                larger_bounce: self.settings.rt_tuning.larger_bounce,
                 traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
@@ -21260,6 +21273,7 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                        larger_bounce: self.settings.rt_tuning.larger_bounce,
                         traced_ambient: crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
@@ -22526,7 +22540,7 @@ impl Backend {
             self.exposure.state(),
             local_frame,
             &eased,
-            self.motion_cut || f.exposure_cut,
+            f.exposure_cut,
             f.photo_job.is_some(),
         );
         mark(&mut encoder, MARK_LOCAL_EXPOSURE_END);

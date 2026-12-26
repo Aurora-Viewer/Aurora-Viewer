@@ -757,4 +757,20 @@ fn the_larger_bounce_is_never_under_the_probes_nor_over_the_larger() {
             last = out;
         }
     }
+    // colours: by their luminance, and to the traced light's hue as it wins
+    let grey = |c: glam::Vec3| c.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722));
+    let mixed = |p: glam::Vec3, t: glam::Vec3| {
+        let d = grey(t) - grey(p);
+        if d <= 0.0 {
+            p
+        } else {
+            p + (t - p) * ((larger_of(grey(p), grey(t)) - grey(p)) / d)
+        }
+    };
+    let (blue, red) = (glam::Vec3::new(0.0, 0.01, 0.2), glam::Vec3::new(0.4, 0.05, 0.0));
+    for t in [red * 0.1, red, red * 4.0] {
+        let out = mixed(blue, t);
+        assert!(grey(out) >= grey(blue) && grey(out) <= grey(blue).max(grey(t)) + 1e-6, "{t}: {out}");
+        assert!(out.min_element() >= 0.0, "{t}: {out}");
+    }
 }

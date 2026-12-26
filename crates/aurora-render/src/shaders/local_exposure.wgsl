@@ -8,7 +8,7 @@
 
 struct Params {
     // x the seconds since the last frame, y the easing's speed (1/s), z 1:
-    // start from the target, w 1: hold the last level
+    // start from the target, w 1: hold the last level, whatever z says
     a: vec4<f32>,
     // x the most exposureF.glsl's curve gives under this sky, 0 where the
     // exposure takes nothing that could be given back
@@ -119,7 +119,7 @@ fn cs_level(@builtin(local_invocation_index) li: u32) {
         mean += column[i];
     }
     let goal = clamp(log2(max(mean / f32(TILES.x * TILES.y), 1e-9)), LE_LOW, LE_HIGH);
-    if (p.a.z > 0.5 || level[2] < 0.5) {
+    if (level[2] < 0.5 || p.a.z > 0.5 && p.a.w < 0.5) {
         level[0] = goal;
     } else if (p.a.w < 0.5) {
         level[0] = mix(level[0], goal, 1.0 - exp(-p.a.y * p.a.x));

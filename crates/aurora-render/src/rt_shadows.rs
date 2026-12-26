@@ -3700,7 +3700,8 @@ struct TracedLightU {
     /// A projector's direction and the depth of its frustum, then its
     /// image's texture slot, its ambiance and its focus: what a hit of the
     /// indirect light or of a reflection is lit by (rt_light.wgsl
-    /// `projector_light`); zero for a point light.
+    /// `projector_light`), and how far its direction turned since last frame
+    /// (rt_gi.wgsl `lamp_step`); zero for a point light.
     aim: [f32; 4],
     image: [f32; 4],
 }
@@ -3750,7 +3751,7 @@ struct Lights {
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
     /// history.
-    places: HashMap<u32, glam::Vec3>,
+    places: HashMap<u32, (glam::Vec3, glam::Vec3)>,
     /// The lamps that came, went or changed: the history lets go there.
     changes: crate::rt_light_changes::LightChanges,
     timer: Option<Timer>,
@@ -4379,6 +4380,9 @@ pub(crate) struct TraceLight<'a> {
     /// reflected face the view does not show takes the volume's light
     /// times it too.
     pub indirect_strength: f32,
+    /// `RtTuning::larger_bounce`: those reflected faces take the larger of
+    /// that light and the reflection probes', as the view's pixels do.
+    pub larger_bounce: bool,
     /// How much of a face's ambient the traced global illumination gives
     /// ([`traced_ambient`]).
     pub traced_ambient: f32,
@@ -8194,19 +8198,26 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
 
 /// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
 /// order, as many as cast traced shadows ([`traced_count`]); `places` is
-/// where each was last frame, then where it is. A projector whose shadows
+/// where each was last frame and where it was turned, then where it is. A projector whose shadows
 /// are off is listed (the lights keep their place) but never drawn
 /// (`source.y` 2, rt_lights.wgsl `light_target`).
-fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, glam::Vec3>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
+fn traced_lights(
+    lights: &[crate::types::PointLight],
+    places: &mut HashMap<u32, (glam::Vec3, glam::Vec3)>,
+    tuning: crate::RtTuning,
+) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
     lights
         .iter()
         .take(traced_count(tuning))
         .map(|l| {
-            let mut moved = 0.0;
+            let aim = l.projector.map_or(glam::Vec3::ZERO, |p| p.direction);
+            let (mut moved, mut turned) = (0.0, 0.0);
             if l.source_id != 0 {
-                moved = before.get(&l.source_id).map_or(0.0, |was| was.distance(l.position));
-                places.insert(l.source_id, l.position);
+                if let Some((at, was)) = before.get(&l.source_id) {
+                    (moved, turned) = (at.distance(l.position), was.distance(aim));
+                }
+                places.insert(l.source_id, (l.position, aim));
             }
             TracedLightU {
                 pos_radius: l.position.extend(l.radius).to_array(),
@@ -8224,7 +8235,9 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
                 apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
                 aim: l.projector.map_or([0.0; 4], |p| p.direction.extend(p.range).to_array()),
-                image: l.projector.map_or([0.0; 4], |p| [p.texture as f32, p.ambiance, p.focus, 0.0]),
+                image: l.projector.map_or([0.0; 4], |p| {
+                    [p.texture as f32, p.ambiance, p.focus, if turned.is_finite() { turned } else { 0.0 }]
+                }),
             }
         })
         .collect()
@@ -8340,7 +8353,7 @@ impl RtShadows {
                 queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&lamps));
             }
             self.lamps_count = lamps.len() as u32;
-            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0);
+            self.lamps_moved = lamps.iter().any(|l| l.source[2] > 0.0 || l.image[3] > 0.0);
             if round.still() {
                 self.lamps_still = lamps.clone();
             }
@@ -9375,7 +9388,7 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, 0.0, 0.0, 0.0],
+            indirect: [light.indirect_strength, if light.larger_bounce { 1.0 } else { 0.0 }, 0.0, 0.0],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -11060,10 +11073,14 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(crate::gi::ARRIVING, 2.0);
         let shade = crate::blend_tests::shader_function(&common, "shade_pbr", &[]);
         assert!(
-            shade.contains("let kept = ao * mix(1.0, sky, traced_ambient());")
+            shade.contains("let sky = mix(1.0, screen_sky(frag), traced_ambient());")
+                && shade.contains("let kept = ao * sky;")
                 && shade.contains("mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced);"),
             "{shade}"
         );
+        // the sky's reflection by the same share as its ambient
+        assert!(shade.contains("    if (env_of_sky) {\n        occl *= sky;\n    }\n"), "{shade}");
+        assert_eq!(shade.matches("screen_sky(frag)").count(), 1, "{shade}");
         assert!(crate::blend_tests::shader_function(&common, "ambient_with_bounce", &[]).contains("return kept + bounced;"));
         let ssao = crate::blend_tests::shader_function(&common, "ll_ssao", &[]);
         assert!(ssao.contains("* mix(1.0, screen_sky(frag), traced_ambient());"), "{ssao}");
@@ -11132,7 +11149,19 @@ fn rule(v: vec4<f32>) -> f32 {{
         // a reflection's hit: as the view shows the face
         let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
         assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
-        assert!(reflect.contains("ambient_at(params.lit, hit, s.normal) * open, open,"));
+        assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
+        assert!(reflect.contains("ambient.rgb * open, open, around);"));
+        // the lamps' light once: the larger of the probes' and the traced,
+        // by the view's own rule and switch
+        assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
+        assert!(reflect.contains("around = larger_of(lit, around) - lit;"));
+        let probes = norm(RT_PROBES)
+            .replace("dot(p, LUMA)", "grey_of(p)")
+            .replace("dot(t, LUMA)", "grey_of(t)");
+        assert_eq!(
+            crate::blend_tests::shader_function(&probes, "larger_of", &[]),
+            crate::blend_tests::shader_function(&common, "larger_of", &[])
+        );
         assert!(!reflect.contains("hit_reach"));
     }
 
@@ -13792,6 +13821,31 @@ fn rule(v: vec4<f32>) -> f32 {{
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), off);
         assert_eq!([listed[0].source[1], listed[1].source[1]], [2.0, 0.0]);
+        // how far it turned since last frame: its light sweeps that much a
+        // metre from it, though it stays where it is
+        let turned = Projector::new(
+            at,
+            glam::Quat::from_rotation_x(0.1),
+            glam::Vec3::splat(0.5),
+            10.0,
+            glam::Vec3::new(1.0, 0.0, 0.0),
+            0,
+        );
+        let mut places = HashMap::new();
+        traced_lights(&[light(Some(beam))], &mut places, crate::RtTuning::default());
+        let next = traced_lights(&[light(Some(turned))], &mut places, crate::RtTuning::default());
+        assert_eq!(next[0].source[2], 0.0);
+        assert!((next[0].image[3] - 0.1).abs() < 1e-3, "{:?}", next[0].image);
+        // where a ray landed counts a projector inside its beam alone, where
+        // the bounce arrives wherever the beam lands (rt_gi.wgsl)
+        let gi_src = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi_src.contains("lamps_fresh(was.hit, true, ") && gi_src.contains("lamps_fresh(world, false, "));
+        let step = crate::blend_tests::shader_function(&gi_src, "lamp_step", &[]);
+        assert!(step.contains("if (hit && (tc.z < 0.0 ||"), "{step}");
+        assert!(
+            step.contains("return lt.source.z + lt.image.w * distance(lt.apex.xyz, p);"),
+            "{step}"
+        );
         // as many lights as cast traced shadows, one at least, 64 at most
         let few = crate::RtTuning {
             lamps: 1,
