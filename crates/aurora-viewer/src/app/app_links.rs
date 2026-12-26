@@ -46,6 +46,38 @@ pub(super) struct UnblockAsk {
     object: Option<String>,
 }
 
+/// A line a web page wants said on a channel in the user's name, waiting for
+/// the answer.
+#[derive(Debug, Clone)]
+pub(super) struct PageChatAsk {
+    channel: i32,
+    text: String,
+    /// The last press of the pointer, or the question's start.
+    pressed: std::time::Instant,
+    /// Where the "yes" stood at the last frame, and whether the pointer was
+    /// seen away from it since the question came up.
+    yes: Option<egui::Rect>,
+    came_to_it: bool,
+}
+
+/// How long after the last press the "yes" takes a click, so that a press meant
+/// for the page is not the answer.
+const PAGE_CHAT_PAUSE: std::time::Duration = std::time::Duration::from_millis(800);
+/// How long a page's lines are dropped after a "no", which stands for the next
+/// ones too.
+const PAGE_CHAT_QUIET: std::time::Duration = std::time::Duration::from_secs(60);
+/// The longest line asked about: the question shows it whole.
+const PAGE_CHAT_LONGEST: usize = 200;
+
+/// The line as the question shows it and a "yes" says it, on one line. None
+/// when it is too long to be shown whole.
+fn page_line(text: &str) -> Option<String> {
+    // without the characters the question would not draw (egui's `invisible_char`)
+    let unseen = |c: &char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    let text: String = crate::world::dialog_names::shown(text).chars().filter(|c| !unseen(c)).collect();
+    (text.chars().count() <= PAGE_CHAT_LONGEST).then_some(text)
+}
+
 impl App {
     /// Reuse the real command dispatch for offline minimize/reopen captures.
     pub(super) fn prepare_uri_restore_demo(&mut self, action: &CtxAction) {
@@ -257,6 +289,103 @@ impl App {
         });
     }
 
+    /// Asks about a page's line, one at a time: the question on screen stays
+    /// until it is answered.
+    pub(super) fn ask_page_chat(&mut self, channel: i32, text: &str) {
+        let now = std::time::Instant::now();
+        if self.page_chat_ask.is_some() || self.page_chat_quiet.is_some_and(|until| now < until) {
+            return;
+        }
+        let Some(text) = page_line(text) else {
+            log::info!("app link: a web page's line is too long to ask about, dropped");
+            return self.run_app_link(AppLink::Blocked(crate::slapp::Blocked::FromPage));
+        };
+        log::info!("app link: asking before a web page's line on a channel");
+        self.page_chat_ask = Some(PageChatAsk {
+            channel,
+            text,
+            pressed: now,
+            yes: None,
+            came_to_it: false,
+        });
+    }
+
+    /// Each frame: whether a web page's line is said. Only the pointer says
+    /// yes: the keys were typed for the page.
+    pub(super) fn page_chat_question(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        use crate::ui::widgets::{self, ActionKind};
+        let Some(ask) = self.page_chat_ask.as_mut() else {
+            return;
+        };
+        let (pressed, at) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.latest_pos()));
+        let ready = ask.came_to_it && ask.pressed.elapsed() >= PAGE_CHAT_PAUSE;
+        if pressed && !ready {
+            ask.pressed = std::time::Instant::now();
+        }
+        if !ready {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let mut answer = None;
+        let mut yes = None;
+        let modal = widgets::Modal::new(egui::Id::unique("page_chat_confirm")).show(ctx, |ui| {
+            // before the buttons and the dialog's own Enter: a no is Escape
+            ui.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::Enter | egui::Key::Space,
+                            ..
+                        }
+                    )
+                });
+            });
+            ui.set_width(380.0);
+            let sentence = aurora_i18n::tr!("ui-page-chat-question", channel = ask.channel.to_string());
+            ui.label(egui::RichText::new(sentence).size(12.5).color(p.ink));
+            ui.add_space(6.0);
+            // apart from the viewer's own words, in another type
+            ui.add(egui::Label::new(egui::RichText::new(&ask.text).size(12.0).monospace().color(p.ink)).wrap());
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let size = egui::Vec2::new(0.0, 26.0);
+                let label = aurora_i18n::tr!("ui-page-chat-say");
+                let say = widgets::action_button_if(ui, p, "circle-check-filled", label, ActionKind::Flat, size, ready);
+                yes = Some(say.rect);
+                if say.clicked() {
+                    answer = Some(true);
+                }
+                if widgets::action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        // the dialog is only measured at its first pass: its "yes" counts once
+        // it stands still, and only while no other dialog covers the question
+        let away = yes.zip(at).is_some_and(|(yes, at)| !yes.contains(at));
+        ask.came_to_it = modal.is_top_modal && yes == ask.yes && (ask.came_to_it || away);
+        ask.yes = yes;
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        let Some(said) = answer else {
+            return;
+        };
+        let Some(ask) = self.page_chat_ask.take() else {
+            return;
+        };
+        if said {
+            let line = ui::chat::OutgoingChat {
+                message: ask.text,
+                channel: ask.channel,
+                chat_type: aurora_net::ChatType::Normal,
+            };
+            self.send_chat_line(line, false);
+        } else {
+            self.page_chat_quiet = Some(std::time::Instant::now() + PAGE_CHAT_QUIET);
+        }
+    }
+
     /// A classified or an event in Search, alone in its tab.
     fn show_search_one(&mut self, tab: Tab, key: Key) {
         self.search_ui.open_tab(tab);
@@ -315,5 +444,21 @@ impl App {
                 self.send(NetCommand::ParcelInfoRequest(id));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pages_line_is_said_as_it_was_shown_or_not_at_all() {
+        assert_eq!(page_line("unlock").as_deref(), Some("unlock"));
+        assert_eq!(page_line("unlock\n\u{202E}the door").as_deref(), Some("unlock the door"));
+        assert!(page_line(&"a".repeat(PAGE_CHAT_LONGEST)).is_some());
+        assert!(page_line(&"a".repeat(PAGE_CHAT_LONGEST + 1)).is_none());
+        // what the question does not draw is not said either
+        let unseen = "\u{200B}\u{200D}\u{2060}\u{FEFF}".repeat(40);
+        assert_eq!(page_line(&format!("ok{unseen}")).as_deref(), Some("ok"));
     }
 }

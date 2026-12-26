@@ -14,7 +14,7 @@
 //     with changes by Armin Weatherwax (AW, private look-at, from the Kokua
 //     viewer) imported by Tankmaster Finesmith, Arrehn Oberlander (FS:AO,
 //     private local look-at), Ansariel Hiller (FS:Ansariel, 1 m self stare;
-//     look-at lines from Ayamo Nozaki, Exodus Viewer), Kadah Coba (FS:KC,
+//     look-at lines from nya, Exodus Viewer), Kadah Coba (FS:KC,
 //     look-at options, static eyes), Liny Odell (FS:LO, look-at target
 //     limit) after a patch by Chaser Zaks, and Zi Ree (FS:Zi, Bento idle
 //     pose on arrival)

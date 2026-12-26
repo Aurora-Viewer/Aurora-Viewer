@@ -397,3 +397,70 @@ fn a_detached_field_applies_its_spelling_suggestion() {
     frame(vec![]);
     assert_eq!(text, "Hello world");
 }
+
+/// The chat bar's field has the menu too when the bars have a scale of their
+/// own, where the field is shown.
+#[test]
+fn a_field_of_the_bars_opens_its_menu_at_every_bar_scale() {
+    use crate::ui::bar_scale;
+    for ratio in [0.8, 1.0, 1.01, 1.25] {
+        for island in [false, true] {
+            let ctx = Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            bar_scale::set_ratio(&ctx, ratio);
+            let p = crate::theme::Theme::default().palette();
+            let mut menu = TextMenu::default();
+            let mut text = "hello world".to_owned();
+            let id = Id::unique(FIELD);
+            let mut frame = |menu: &mut TextMenu, events: Vec<Event>| {
+                let mut raw = RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                menu.prepare_clipboard(|| None);
+                menu.before(&ctx, &mut raw.events, None);
+                let _ = crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+                    let mut field = |ui: &mut egui::Ui| {
+                        ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(80.0));
+                    };
+                    if island {
+                        bar_scale::scope(ui.ctx(), || {
+                            egui::Area::new(Id::unique("test_island"))
+                                .order(egui::Order::Middle)
+                                .fixed_pos(Pos2::new(600.0, 500.0))
+                                .show(ui.ctx(), |ui| field(ui));
+                        });
+                    } else {
+                        bar_scale::show(ui, Id::unique("test_bars"), |ui| {
+                            egui::Panel::bottom("test_bottom").exact_size(30.0).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(600.0);
+                                    field(ui);
+                                });
+                            });
+                        });
+                    }
+                    bar_scale::end_frame(ui.ctx());
+                    menu.after(ui.ctx(), &p);
+                }));
+            };
+            for _ in 0..3 {
+                frame(&mut menu, Vec::new());
+            }
+            ctx.memory_mut(|m| m.request_focus(id));
+            frame(&mut menu, Vec::new());
+            let shown = ctx.read_response(id).expect("the field");
+            let pos = bar_scale::layer_rect_on_screen(&ctx, shown.layer_id, shown.rect).center();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut menu, vec![Event::PointerMoved(pos), button(true)]);
+            frame(&mut menu, vec![button(false)]);
+            assert!(menu.open.is_some(), "at {ratio}, in an island: {island}");
+        }
+    }
+}

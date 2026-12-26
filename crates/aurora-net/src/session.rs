@@ -143,7 +143,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
@@ -241,6 +241,7 @@ impl ParcelVoice {
 struct Sim {
     circuit: Circuit,
     handle: RegionHandle,
+    bake_destination: crate::local_bakes::Destination,
     region_id: Uuid,
     /// Voice permission arriving before the initial agent-parcel properties.
     pending_voice: Option<ParcelVoice>,
@@ -256,6 +257,30 @@ struct Sim {
     caps_again_task: Option<JoinHandle<()>>,
     /// Region features belong to this circuit, never to the next account.
     features_task: Option<JoinHandle<()>>,
+    /// Whether the running features request may still publish: cleared,
+    /// under its lock, before its region identity is retired. An abort
+    /// alone cannot stop an answer already on its way to the viewer.
+    features_live: Arc<Mutex<bool>>,
+    /// World may hold another circuit's SimulatorFeatures for this handle:
+    /// this circuit's own were deferred (it shared the agent's region's
+    /// handle), cancelled, or replaced by another circuit's on the same
+    /// handle. Asked when it becomes the agent's region.
+    features_owed: bool,
+    /// Set by this circuit's features request once its answer is published:
+    /// until then the circuit still owes them (a request that fails leaves
+    /// them owed). A new Arc for each request and each debt.
+    features_answered: Arc<AtomicBool>,
+    /// This circuit's last RegionHandshake, published for the handle it
+    /// holds; dropped when its host answers for another region.
+    handshake: Option<Arc<crate::types::RegionInfo>>,
+    /// The object capacity of this circuit's last SimStats, published again
+    /// with its region info; dropped with it.
+    max_tasks: Option<u32>,
+    /// World may hold another circuit's region info for this handle: this
+    /// circuit's handshake was held back (it shared the agent's region's
+    /// handle) or another circuit's was published after it. Published
+    /// again when it becomes the agent's region or the last holder.
+    handshake_owed: bool,
     last_ping: Instant,
     time_dilation: f32,
     /// UseCircuitCode sequence; CompleteAgentMovement waits for its ack.
@@ -299,6 +324,7 @@ impl Sim {
         Sim {
             circuit: Circuit::new(addr),
             handle,
+            bake_destination: crate::local_bakes::Destination::new(handle),
             region_id: Uuid::nil(),
             pending_voice: None,
             name: String::new(),
@@ -310,6 +336,12 @@ impl Sim {
             caps_task: None,
             caps_again_task: None,
             features_task: None,
+            features_live: Arc::new(Mutex::new(false)),
+            features_owed: false,
+            features_answered: Arc::new(AtomicBool::new(false)),
+            handshake: None,
+            max_tasks: None,
+            handshake_owed: false,
             last_ping: Instant::now(),
             time_dilation: 1.0,
             ucc_seq: None,
@@ -330,6 +362,44 @@ impl Sim {
             interest_tx: None,
         }
     }
+
+    fn tick_circuit(&mut self, sock: &CircuitSocket, stats: &NetStats, is_main: bool) {
+        self.circuit.tick_with_bakes(sock, stats, |destination| {
+            is_main && self.bake_destination == destination && crate::local_bakes::supported(&self.caps)
+        });
+    }
+
+    /// Stop the features request, and keep an answer already on its way
+    /// from being published.
+    fn cancel_features(&mut self) {
+        if let Some(old) = self.features_task.take() {
+            old.abort();
+        }
+        *self.features_live.lock() = false;
+    }
+
+    /// World may hold another circuit's features for this handle.
+    fn owe_features(&mut self) {
+        self.features_owed = true;
+        self.features_answered = Arc::new(AtomicBool::new(false));
+    }
+
+    /// Owed, and no answer of its own published since.
+    fn owes_features(&self) -> bool {
+        self.features_owed && !self.features_answered.load(Ordering::Acquire)
+    }
+
+    /// Owed, with no request of its own running to make them good.
+    fn features_to_ask(&self) -> bool {
+        self.owes_features() && !*self.features_live.lock()
+    }
+
+    fn bake_event(&self) -> NetEvent {
+        NetEvent::BakeDestination {
+            destination: self.bake_destination,
+            caps: self.caps.clone(),
+        }
+    }
 }
 
 impl Drop for Sim {
@@ -343,9 +413,7 @@ impl Drop for Sim {
         if let Some(t) = self.caps_again_task.take() {
             t.abort();
         }
-        if let Some(t) = self.features_task.take() {
-            t.abort();
-        }
+        self.cancel_features();
     }
 }
 
@@ -573,6 +641,37 @@ fn emit(sh: &Shared, ev: NetEvent) {
 /// A folder made without AIS, known to the viewer before anything goes in
 /// it (createNewCategoryCoro's updateCategory): the server's own updates
 /// for the items then find their folder instead of Lost And Found.
+/// The end of a SimulatorFeatures request: its answer is published, or on
+/// failure World's features for the handle are reset when they may be
+/// another circuit's (`replaces`), the circuit staying owed. Under the
+/// gate's lock, held through the send: the region is retired after this
+/// reaches the viewer, or nothing is sent.
+fn finish_features(
+    events: &crate::EventSender,
+    live: &Mutex<bool>,
+    answered: &AtomicBool,
+    replaces: bool,
+    handle: RegionHandle,
+    answer: Option<NetEvent>,
+) {
+    let mut live = live.lock();
+    if !*live {
+        log::info!("SimulatorFeatures for region {handle:x} dropped: the region identity was retired");
+        return;
+    }
+    *live = false;
+    match answer {
+        Some(answer) => {
+            let _ = events.send(answer);
+            answered.store(true, Ordering::Release);
+        }
+        None if replaces => {
+            let _ = events.send(NetEvent::SimulatorFeaturesUnknown { handle });
+        }
+        None => {}
+    }
+}
+
 fn announce_folder(events: &crate::EventSender, folder: crate::inventory::InvFolder) {
     let _ = events.send(NetEvent::InventoryUpdated {
         bulk: false,
@@ -897,6 +996,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
                     EqMessage::Lost(sim) => s.on_eq_lost(sim),
+                    EqMessage::Answer(answer) => emit(s.sh, *answer),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {
@@ -1044,26 +1144,32 @@ impl Session<'_> {
 
     /// `login`: the first region of the session, whose UseCircuitCode has
     /// llstartup.cpp's own resend policy.
+    /// Close the circuit of another entry holding `handle`, as
+    /// LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp)
+    /// removes the old region before creating the new one: a neighbour
+    /// restarted on another host keeps one circuit per handle, and
+    /// `sim_for_handle` has one answer. The agent's own region is left
+    /// alone (there removeRegion disconnects). `addr` is the entry the
+    /// announcement is for: it is the one taking the handle.
+    fn close_handle_holder(&mut self, handle: RegionHandle, addr: SocketAddr) {
+        // (every one: two retained neighbours can hold the same handle)
+        let replaced: Vec<SocketAddr> = self
+            .sims
+            .iter()
+            .filter(|(old, sim)| **old != addr && sim.handle == handle && self.main != Some(**old))
+            .map(|(old, _)| *old)
+            .collect();
+        for old in replaced {
+            log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
+            self.remove_sim(old);
+        }
+    }
+
     fn add_sim(&mut self, addr: SocketAddr, handle: RegionHandle, size: (u32, u32), login: bool) {
         if self.sims.contains_key(&addr) {
             return;
         }
-
-        // LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp):
-        // a region known on another host is removed before the new one is
-        // created, e.g. a neighbour restarted on another simulator. Its old
-        // circuit and event queue would otherwise stay until they time out,
-        // and `sim_for_handle` could answer with the dead one. The agent's
-        // own region is left alone (there removeRegion disconnects).
-        let replaced = self
-            .sims
-            .iter()
-            .find(|(old, sim)| sim.handle == handle && self.main != Some(**old))
-            .map(|(old, _)| *old);
-        if let Some(old) = replaced {
-            log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
-            self.remove_sim(old);
-        }
+        self.close_handle_holder(handle, addr);
 
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
@@ -1110,13 +1216,69 @@ impl Session<'_> {
         });
     }
 
+    /// The agent's region moves to `addr`: every other circuit on its handle
+    /// (a retained neighbour, whichever main came before) loses its
+    /// SimulatorFeatures request, whose answer would replace the new main's
+    /// in World, and owes its features and region info if it becomes main
+    /// again.
+    ///
+    /// The new main owes its own too when another circuit shares its
+    /// handle: World may hold that one's, even when the new main never had
+    /// its own deferred (a circuit added after them, before its
+    /// capabilities and its handshake came).
+    fn region_to_new_main(&mut self, addr: SocketAddr) {
+        let Some(handle) = self.sims.get(&addr).map(|sim| sim.handle) else {
+            return;
+        };
+        let mut shared = false;
+        for (_, sim) in self.sims.iter_mut().filter(|(other, sim)| **other != addr && sim.handle == handle) {
+            sim.cancel_features();
+            sim.owe_features();
+            sim.handshake_owed = true;
+            shared = true;
+        }
+        if shared && let Some(sim) = self.sims.get_mut(&addr) {
+            // (a request of its own still running makes them good)
+            if !*sim.features_live.lock() {
+                sim.owe_features();
+            }
+            sim.handshake_owed = true;
+        }
+    }
+
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
         let changed = self.main != Some(addr);
         if changed {
+            self.region_to_new_main(addr);
+        }
+        if changed {
             self.inventory_folder_scope = Arc::default();
+            // A retained neighbour can become main again with the same
+            // seed before the viewer has processed either handoff.
+            if let Some(previous) = self.main.and_then(|old| self.sims.get_mut(&old)) {
+                previous.bake_destination = crate::local_bakes::Destination::new(previous.handle);
+            }
         }
         self.main = Some(addr);
-        self.set_seed(addr, seed);
+        let reset = self.set_seed(addr, seed);
+        // features owed (deferred, cancelled or replaced by another circuit
+        // on its handle): asked with the capabilities it kept; without them
+        // (a new seed clears them) World's, another circuit's, are reset
+        // until its seed's answer asks them (on_caps)
+        if let Some(sim) = self.sims.get(&addr)
+            && sim.features_to_ask()
+        {
+            let handle = sim.handle;
+            match sim.caps.get("SimulatorFeatures").cloned() {
+                Some(url) => self.request_features(addr, handle, url),
+                None if reset => {}
+                None => emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle }),
+            }
+        }
+        // its region info, held back or replaced by another circuit's
+        if self.sims.get(&addr).is_some_and(|sim| sim.handshake_owed) {
+            self.publish_handshake(addr);
+        }
         if changed {
             self.sync_inventory_reader(false);
             self.agent_parcel = None;
@@ -1142,26 +1304,52 @@ impl Session<'_> {
     /// region repeats its seed (#750). Every seed (login,
     /// EstablishAgentCommunication, TeleportFinish, CrossedRegion) gets the
     /// scheme libcurl would guess here, so one seed has one spelling.
-    fn set_seed(&mut self, addr: SocketAddr, seed: String) {
+    ///
+    /// A features request still running used the old seed's capability: a
+    /// new seed cancels it at once, though its own request may wait
+    /// (`ask_seed`). World's features of the handle, another circuit's or
+    /// those the old seed gave, are reset: nothing else would replace them
+    /// if the new seed lacks the capability. True when it reset them.
+    fn set_seed(&mut self, addr: SocketAddr, seed: String) -> bool {
         let Some(sim) = self.sims.get_mut(&addr) else {
-            return;
+            return false;
         };
         let seed = crate::curl_url::ensure_scheme_owned(seed);
-        if sim.seed.as_deref() == Some(seed.as_str()) {
-            self.ask_seed(addr);
-            return;
+        // set_main also comes through here for an already connected
+        // neighbour. Publish its identity before any requests from it.
+        if sim.bake_destination.handle != sim.handle || sim.seed.as_ref().is_some_and(|old| old != &seed) {
+            sim.bake_destination = crate::local_bakes::Destination::new(sim.handle);
         }
-        sim.seed = Some(seed);
-        sim.caps_requested = false;
-        sim.caps = Arc::default();
-        if let Some(old) = sim.caps_again_task.take() {
-            old.abort();
+        let changed = sim.seed.as_ref() != Some(&seed);
+        let handle = sim.handle;
+        let mut stale = false;
+        if changed {
+            // (asked, or published and not replaced by another circuit's)
+            stale = *sim.features_live.lock() || sim.features_answered.load(Ordering::Acquire);
+            sim.cancel_features();
+            if stale {
+                sim.owe_features();
+            }
+            sim.seed = Some(seed);
+            sim.caps_requested = false;
+            sim.caps = Arc::default();
+            if let Some(old) = sim.caps_again_task.take() {
+                old.abort();
+            }
         }
         if self.main == Some(addr) {
-            self.inventory_folder_scope = Arc::default();
-            self.sync_inventory_reader(false);
+            emit(self.sh, sim.bake_event());
+            if changed {
+                self.inventory_folder_scope = Arc::default();
+                self.sync_inventory_reader(false);
+            }
+        }
+        let reset = stale && !self.shadows_main(addr, handle);
+        if reset {
+            emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
         }
         self.ask_seed(addr);
+        reset
     }
 
     /// The request of the seed `set_seed` just took: the first one, or the
@@ -1285,9 +1473,7 @@ impl Session<'_> {
         if let Some(old) = sim.caps_task.take() {
             old.abort();
         }
-        if let Some(old) = sim.features_task.take() {
-            old.abort();
-        }
+        sim.cancel_features();
         sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
@@ -1307,6 +1493,13 @@ impl Session<'_> {
             old.abort();
         }
         sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
+    }
+
+    // The viewer keys regions by handle. A previous simulator retained
+    // as a neighbour must not replace or remove the current region's map.
+    fn shadows_main(&self, addr: SocketAddr, handle: RegionHandle) -> bool {
+        self.main
+            .is_some_and(|main| main != addr && self.sims.get(&main).is_some_and(|sim| sim.handle == handle))
     }
 
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
@@ -1351,6 +1544,12 @@ impl Session<'_> {
                     ]
                     .iter()
                     .any(|name| sim.caps.get(*name) != caps.get(*name));
+                    // the features, owed or never asked (the first answer
+                    // lacked their capability), are asked with this one
+                    let features = caps
+                        .get("SimulatorFeatures")
+                        .filter(|_| sim.features_to_ask() || !sim.caps.contains_key("SimulatorFeatures"))
+                        .cloned();
                     sim.caps = caps.clone();
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
@@ -1360,9 +1559,20 @@ impl Session<'_> {
                         }
                         self.sync_inventory_reader(true);
                     }
-                    emit(self.sh, NetEvent::Capabilities { handle, caps });
+                    if !self.shadows_main(addr, handle) {
+                        emit(self.sh, NetEvent::Capabilities { handle, caps });
+                    }
                     if let Some(handle) = terrain_handle {
                         self.request_terrain_transforms(handle);
+                    }
+                    if let Some(url) = features {
+                        if self.shadows_main(addr, handle) {
+                            if let Some(sim) = self.sims.get_mut(&addr) {
+                                sim.owe_features();
+                            }
+                        } else {
+                            self.request_features(addr, handle, url);
+                        }
                     }
                 }
                 Ok(caps) => log::info!("{} capabilities for {addr} asked again, {} kept", caps.len(), sim.caps.len()),
@@ -1429,14 +1639,25 @@ impl Session<'_> {
         if self.main == Some(addr) {
             self.sync_inventory_reader(true);
         }
-        emit(self.sh, NetEvent::Capabilities { handle, caps });
+        if !self.shadows_main(addr, handle) {
+            emit(self.sh, NetEvent::Capabilities { handle, caps });
+        }
         // LLAvatarRenderInfoAccountant::scanNewRegion (setCapabilitiesReceived)
         self.render_info.new_region(handle, Instant::now());
         if let Some(handle) = terrain_handle {
             self.request_terrain_transforms(handle);
         }
+        // (not for a neighbour holding the agent's region's handle: its
+        // answer would replace that region's features in World; owed until
+        // it becomes main)
         if let Some((handle, url)) = features {
-            self.request_features(addr, handle, url);
+            if self.shadows_main(addr, handle) {
+                if let Some(sim) = self.sims.get_mut(&addr) {
+                    sim.owe_features();
+                }
+            } else {
+                self.request_features(addr, handle, url);
+            }
         }
         if self.sims.get(&addr).is_some_and(|s| self.interest_regions.contains(&s.handle)) {
             self.post_interest_list(addr);
@@ -1528,14 +1749,31 @@ impl Session<'_> {
     /// SimulatorFeatures (LLViewerRegion::requestSimulatorFeatures): the voice
     /// server type, hover support and RenderMaterials limits.
     fn request_features(&mut self, addr: SocketAddr, handle: RegionHandle, url: String) {
-        let Some(sim) = self.sims.get_mut(&addr) else { return };
-        if let Some(old) = sim.features_task.take() {
-            old.abort();
+        if !self.sims.contains_key(&addr) {
+            return;
         }
+        // this answer replaces what World has for the handle: every other
+        // circuit on it owes its own again, and its request still running
+        // is cancelled, so that it cannot answer after this one
+        for (other, sim) in self.sims.iter_mut() {
+            if *other != addr && sim.handle == handle {
+                sim.cancel_features();
+                sim.owe_features();
+            }
+        }
+        let Some(sim) = self.sims.get_mut(&addr) else { return };
+        // World may hold another circuit's: reset if this request fails
+        let replaces = sim.owes_features();
+        sim.cancel_features();
+        // owed until the answer is published
+        sim.owe_features();
+        let answered = sim.features_answered.clone();
+        let live = Arc::new(Mutex::new(true));
+        sim.features_live = live.clone();
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         sim.features_task = Some(tokio::spawn(async move {
-            match caps::simulator_features(&http, &url, caps::SeedRetry::SIMULATOR_FEATURES).await {
+            let answer = match caps::simulator_features(&http, &url, caps::SeedRetry::SIMULATOR_FEATURES).await {
                 Ok(v) => {
                     let voice_server_type = v["VoiceServerType"].to_string_value();
                     let rate = &v["RenderMaterialsCapability"];
@@ -1557,7 +1795,7 @@ impl Session<'_> {
                     let currency_symbol = extras["currency"].to_string_value();
                     let export_supported = extras["ExportSupported"].as_bool();
                     log::info!("SimulatorFeatures received: avatar hover height {avatar_hover_height}");
-                    let _ = events.send(NetEvent::SimulatorFeatures {
+                    Some(NetEvent::SimulatorFeatures {
                         handle,
                         animated_object_max_tris: v["AnimatedObjects"]["AnimatedObjectMaxTris"].as_i32().max(0) as u32,
                         voice_server_type,
@@ -1574,10 +1812,14 @@ impl Session<'_> {
                         export_supported,
                         group_chat_post_links,
                         game_control,
-                    });
+                    })
                 }
-                Err(_) => log::warn!("SimulatorFeatures unavailable after retries"),
-            }
+                Err(_) => {
+                    log::warn!("SimulatorFeatures unavailable after retries");
+                    None
+                }
+            };
+            finish_features(&events, &live, &answered, replaces, handle, answer);
         }));
     }
 
@@ -1827,9 +2069,94 @@ impl Session<'_> {
         }
     }
 
+    /// Retire a region identity after its circuit or handle is gone.
+    /// World keys a region by handle, where the Second Life viewer has one
+    /// LLViewerRegion per circuit: while another circuit still holds the
+    /// handle (the agent's region, or a neighbour retained after two
+    /// handoffs on the same handle), the region stays in World, and only
+    /// the last holder removes it. A remaining neighbour's capabilities are
+    /// published again, even when it has none yet, and its SimulatorFeatures
+    /// asked again (without capabilities, its seed's answer asks them),
+    /// since the retired circuit's may be the ones World has; the agent's
+    /// region never had a neighbour's (`shadows_main`).
+    fn retire_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
+        let mut holders = self.sims.iter().filter(|(other, sim)| **other != addr && sim.handle == handle);
+        let Some((&holder, _)) = holders.next() else {
+            emit(self.sh, NetEvent::RegionRemoved { handle });
+            if crate::worn_trace::enabled() {
+                self.sh.stats.worn.lock().region_gone(handle);
+            }
+            return;
+        };
+        if self.shadows_main(addr, handle) {
+            return;
+        }
+        // (even none yet: World must not keep the retired circuit's)
+        let caps = self.sims.get(&holder).map(|sim| sim.caps.clone()).unwrap_or_default();
+        log::info!("region {handle:x}: circuit {addr} retired, {holder} still holds it");
+        let features = caps.get("SimulatorFeatures").cloned();
+        emit(self.sh, NetEvent::Capabilities { handle, caps });
+        if let Some(url) = features {
+            self.request_features(holder, handle, url);
+        } else {
+            // no capability to ask them with: World must not keep the
+            // retired circuit's (its seed's answer asks them, on_caps)
+            emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
+            if let Some(sim) = self.sims.get_mut(&holder) {
+                sim.owe_features();
+            }
+        }
+        // the retired circuit's region info may be the one World has
+        if self.sims.get(&holder).is_some_and(|sim| sim.handshake_owed) {
+            self.publish_handshake(holder);
+        }
+    }
+
+    /// A neighbour's known host now answers for region `handle`: what was
+    /// published for its old handle (retired by the caller) is published
+    /// again for the new one, as a new LLViewerRegion gets its region
+    /// state once it has capabilities (setCapabilitiesReceived ->
+    /// requestSimulatorFeatures). The seed may stay the same, so nothing
+    /// else would do it. The caller has cancelled the features request of
+    /// the old handle before retiring it.
+    fn move_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
+        // the object cache of the region the host was is written and let go:
+        // the next handshake reads the file of the region it is now
+        self.let_object_cache_go(addr);
+        let shadows = self.shadows_main(addr, handle);
+        let Some(sim) = self.sims.get_mut(&addr) else { return };
+        sim.handle = handle;
+        sim.bake_destination = crate::local_bakes::Destination::new(handle);
+        // its handshake described the region it was; the region it is now
+        // has its own
+        sim.handshake = None;
+        sim.max_tasks = None;
+        let caps = sim.caps.clone();
+        if shadows {
+            sim.owe_features();
+            sim.handshake_owed = true;
+        } else {
+            if !caps.is_empty() {
+                emit(
+                    self.sh,
+                    NetEvent::Capabilities {
+                        handle,
+                        caps: caps.clone(),
+                    },
+                );
+            }
+            if let Some(url) = caps.get("SimulatorFeatures").cloned() {
+                self.request_features(addr, handle, url);
+            }
+        }
+        // the 360° snapshot's mode is chosen by handle
+        self.post_interest_list(addr);
+    }
+
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
-        if let Some(sim) = self.sims.remove(&addr) {
+        if let Some(mut sim) = self.sims.remove(&addr) {
+            sim.cancel_features();
             transition::link(|| {
                 format!(
                     "circuit to region {} ({addr}) closed after {:.0} s",
@@ -1837,10 +2164,7 @@ impl Session<'_> {
                     sim.ucc_sent_at.elapsed().as_secs_f32()
                 )
             });
-            emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
-            if crate::worn_trace::enabled() {
-                self.sh.stats.worn.lock().region_gone(sim.handle);
-            }
+            self.retire_region(addr, sim.handle);
         }
         if self.main == Some(addr) {
             self.main = None;
@@ -2037,7 +2361,7 @@ impl Session<'_> {
         let mut ping_targets = Vec::new();
         let mut dead = Vec::new();
         for (addr, sim) in self.sims.iter_mut() {
-            sim.circuit.tick(&self.sock, &stats);
+            sim.tick_circuit(&self.sock, &stats, self.main == Some(*addr));
             unacked += sim.circuit.unacked_count();
             if now.duration_since(sim.last_ping) > PING_INTERVAL {
                 sim.last_ping = now;
@@ -3654,8 +3978,11 @@ impl Session<'_> {
                     let _ = events.send(NetEvent::OutfitUpdated { request, result });
                 });
             }
-            NetCommand::UploadBake { request, j2c } => {
-                let Some(cap) = self.main_cap("UploadBakedTexture") else {
+            NetCommand::UploadBake { permit, request, j2c } => {
+                let Some(cap) = self
+                    .bake_region(&permit)
+                    .and_then(|addr| self.sims.get(&addr)?.caps.get("UploadBakedTexture").cloned())
+                else {
                     emit(
                         self.sh,
                         NetEvent::BakeUploaded {
@@ -3668,22 +3995,37 @@ impl Session<'_> {
                 let http = self.sh.caps_http.clone();
                 let events = self.sh.events.clone();
                 tokio::spawn(async move {
-                    let result = crate::local_bakes::upload(&http, &cap, j2c).await;
+                    let result = crate::local_bakes::upload(&http, &cap, j2c, &permit).await;
                     if let Err(e) = &result {
                         log::warn!("local bake: {e}");
                     }
                     let _ = events.send(NetEvent::BakeUploaded { request, result });
                 });
             }
-            NetCommand::SetAppearance(appearance) => {
+            NetCommand::SetAppearance {
+                permit,
+                appearance,
+                dispatched,
+            } => {
+                let agent = self.agent_id();
+                let session = self.session_id();
+                let Some(sim) = self.bake_region(&permit).and_then(|addr| self.sims.get_mut(&addr)) else {
+                    let _ = dispatched.try_send(crate::local_bakes::Dispatch::Stale);
+                    return;
+                };
                 // pre-incremented: the first is 1 (LLAgent::sendAgentSetAppearance)
                 self.appearance_serial = self.appearance_serial.wrapping_add(1);
-                let m = crate::local_bakes::agent_set_appearance(self.agent_id(), self.session_id(), self.appearance_serial, &appearance);
-                self.send_main(&m, true);
+                let m = crate::local_bakes::agent_set_appearance(agent, session, self.appearance_serial, &appearance);
+                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, permit, Some(dispatched));
             }
-            NetCommand::QueryCachedBakes { serial, keys } => {
-                let m = crate::local_bakes::agent_cached_texture(self.agent_id(), self.session_id(), serial, &keys);
-                self.send_main(&m, true);
+            NetCommand::QueryCachedBakes { permit, serial, keys } => {
+                let agent = self.agent_id();
+                let session = self.session_id();
+                let Some(sim) = self.bake_region(&permit).and_then(|addr| self.sims.get_mut(&addr)) else {
+                    return;
+                };
+                let m = crate::local_bakes::agent_cached_texture(agent, session, serial, &keys);
+                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, permit, None);
             }
             NetCommand::RequestServerAppearance { cof_version } => self.request_server_appearance(cof_version),
             NetCommand::IncrementCofVersion => self.increment_cof_version(),
@@ -4286,6 +4628,14 @@ impl Session<'_> {
         let _ = tx.send((url, mode));
     }
 
+    /// Only the current simulator may receive this round's bakes. The
+    /// viewer revokes the permit when it cancels the round.
+    fn bake_region(&self, permit: &crate::local_bakes::Permit) -> Option<SocketAddr> {
+        let addr = self.main?;
+        let sim = self.sims.get(&addr)?;
+        (permit.destination()? == sim.bake_destination && crate::local_bakes::supported(&sim.caps)).then_some(addr)
+    }
+
     /// The capability of the agent's region (cloned for a request task).
     fn main_cap(&self, name: &str) -> Option<String> {
         self.main.and_then(|a| self.sims.get(&a)).and_then(|s| s.caps.get(name).cloned())
@@ -4816,7 +5166,13 @@ impl Session<'_> {
 
     // --------------------------------------------------------- event queue
 
+    /// The simulator of a region. A previous simulator retained as a
+    /// neighbour can share the agent's region handle (`shadows_main`): the
+    /// agent's own circuit answers then, never the first one the map yields.
     fn sim_for_handle(&self, handle: RegionHandle) -> Option<SocketAddr> {
+        if let Some(main) = self.main.filter(|main| self.sims.get(main).is_some_and(|sim| sim.handle == handle)) {
+            return Some(main);
+        }
         self.sims.iter().find(|(_, s)| s.handle == handle).map(|(a, _)| *a)
     }
 
@@ -4876,7 +5232,7 @@ impl Session<'_> {
             || self.on_land_eq(&e.message, b)
             || self.on_search_eq(&e.message, b)
             || self.on_groups_eq(&e.message, b)
-            || self.on_build_eq(&e.message, b)
+            || self.on_build_eq(&e.message, self.handle_of(e.sim), b)
         {
             return;
         }
@@ -4906,6 +5262,14 @@ impl Session<'_> {
             }
             "EnableSimulator" => {
                 for info in b["SimulatorInfo"].as_array() {
+                    // queued by the poller of a circuit closed since: the
+                    // Second Life viewer's poller (LLEventPoll) stops with
+                    // its region; this check is Aurora's own guard on what
+                    // was already queued
+                    if !self.sims.contains_key(&e.sim) {
+                        log::info!("EnableSimulator from {}, whose circuit is closed: ignored", e.sim);
+                        break;
+                    }
                     let handle = info["Handle"].as_u64();
                     let Some(ip) = ip_from_llsd(&info["IP"]) else {
                         continue;
@@ -4933,6 +5297,41 @@ impl Session<'_> {
                         format!("EnableSimulator region {} ({addr}){known}", transition::grid(handle))
                     });
                     if self.sims.contains_key(&addr) {
+                        let previous = self.sims.get(&addr).map(|sim| sim.handle);
+                        if self.main == Some(addr) && previous != Some(handle) {
+                            // The agent's own region keeps its identity:
+                            // in the Second Life viewer addRegion only adds
+                            // a second region for the host, and the host's
+                            // messages still reach the agent's region (the
+                            // first one getRegion finds). Only an arrival
+                            // (switch_region) changes the agent's region.
+                            log::warn!(
+                                "EnableSimulator announces region {handle:x} on {addr}, the agent's region {:x}: kept",
+                                previous.unwrap_or_default()
+                            );
+                        } else {
+                            // Known host, possibly a new handle: the circuit
+                            // and its event queue stay, only what the host
+                            // is now is rewritten, and UseCircuitCode is
+                            // resent below. Another entry holding the new
+                            // handle is closed first, as in add_sim.
+                            self.close_handle_holder(handle, addr);
+                            if let Some(previous) = previous.filter(|previous| *previous != handle) {
+                                // World keys its objects and region state
+                                // by handle. Retire the old identity before
+                                // the entry changes, or those objects
+                                // outlive it; a features answer for it is
+                                // stopped first, or it brings it back.
+                                if let Some(sim) = self.sims.get_mut(&addr) {
+                                    sim.cancel_features();
+                                }
+                                self.retire_region(addr, previous);
+                                self.move_region(addr, handle);
+                            }
+                            if let Some(sim) = self.sims.get_mut(&addr) {
+                                sim.size = size;
+                            }
+                        }
                         self.use_circuit_again(addr, "EnableSimulator");
                     } else {
                         self.add_sim(addr, handle, size, false);
@@ -5102,6 +5501,13 @@ impl Session<'_> {
             });
         }
         let previous = self.main.filter(|m| *m != addr);
+        // a known host now answering for another region: LLWorld::addRegion
+        // gives the new handle a new LLViewerRegion, with no handshake or
+        // features yet. Here one circuit per host: the region it was has no
+        // circuit left and is retired (kept while another circuit holds its
+        // handle), and what described it (its handshake, its features
+        // request, its object cache) goes with it, as on EnableSimulator
+        let moved_from = self.sims.get(&addr).map(|sim| sim.handle).filter(|old| *old != handle);
         if teleport && self.sims.contains_key(&addr) {
             self.use_circuit_again(addr, "TeleportFinish");
         } else {
@@ -5111,12 +5517,33 @@ impl Session<'_> {
             sim.handle = handle;
             sim.inventory_api_retries = 0;
             sim.inventory_api_retry_at = None;
+            if moved_from.is_some() {
+                sim.cancel_features();
+                sim.owe_features();
+                sim.handshake = None;
+                sim.max_tasks = None;
+                sim.handshake_owed = false;
+            }
+        }
+        // (while the agent's region is on the old handle, World has its own)
+        let retired = moved_from.filter(|old| !self.shadows_main(addr, *old));
+        if moved_from.is_some() {
+            self.let_object_cache_go(addr);
+            // (set_main compares hosts: the agent's own host on a new
+            // handle takes that handle over from the circuits on it)
+            self.region_to_new_main(addr);
         }
         self.agent_moved = false;
         // CompleteAgentMovement is queued first: the seed `set_main` takes
         // is asked once it has gone (`ask_seed`)
         self.complete_agent_movement(addr);
         self.set_main(addr, seed);
+        // after MainRegionChanged: a neighbour left on the old handle
+        // publishes its region info again, and its no-fly flag must not
+        // land the agent, which has left that handle
+        if let Some(old) = retired {
+            self.retire_region(addr, old);
+        }
         if let Some(previous) = previous.filter(|p| self.sims.contains_key(p)) {
             transition::step(|| format!("previous region {} kept as a neighbour", transition::grid(self.handle_of(previous))));
         }
@@ -5270,7 +5697,7 @@ impl Session<'_> {
             }
             self.attach_queue
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
-            self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
+            self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
             self.trace_read(from, crate::worn_trace::Form::Full, &objects);
             if !objects.is_empty() {
@@ -5308,7 +5735,7 @@ impl Session<'_> {
                 .collect();
             self.attach_queue
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
-            self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
+            self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Compressed, objects.len());
             for b in unread {
                 self.note_rejected_compressed(from, &b.data, b.update_flags);
@@ -5715,6 +6142,9 @@ impl Session<'_> {
                 },
             );
         } else if id == AgentCachedTextureResponse::ID {
+            if self.main != Some(from) {
+                return Ok(());
+            }
             let m: AgentCachedTextureResponse = pkt.decode()?;
             emit(
                 self.sh,
@@ -5724,8 +6154,18 @@ impl Session<'_> {
                 },
             );
         } else if id == RebakeAvatarTextures::ID {
+            let Some(sim) = self.sims.get(&from).filter(|_| self.main == Some(from)) else {
+                return Ok(());
+            };
             let m: RebakeAvatarTextures = pkt.decode()?;
-            emit(self.sh, NetEvent::RebakeRequested(m.texture_data.texture_id));
+            let source = sim.bake_destination;
+            emit(
+                self.sh,
+                NetEvent::RebakeRequested {
+                    source,
+                    texture: m.texture_data.texture_id,
+                },
+            );
         } else if id == AvatarPropertiesReply::ID {
             let m: AvatarPropertiesReply = pkt.decode()?;
             let pd = &m.properties_data;
@@ -5763,20 +6203,32 @@ impl Session<'_> {
             let m: msgs::RegionInfo = pkt.decode()?;
             if let Some(handle) = self.sims.get(&from).map(|s| s.handle) {
                 let height = m.region_info.water_height;
+                // the circuit's region info stays current, for when it is
+                // published again (`publish_handshake`); not published while
+                // it holds the agent's region's handle, which it would replace
+                let shadows = self.shadows_main(from, handle);
                 if height.is_finite() {
-                    emit(self.sh, NetEvent::WaterHeight { handle, height });
+                    if let Some(info) = self.sims.get_mut(&from).and_then(|sim| sim.handshake.as_mut()) {
+                        Arc::make_mut(info).water_height = height;
+                    }
+                    if !shadows {
+                        self.owe_region_info(from, handle);
+                        emit(self.sh, NetEvent::WaterHeight { handle, height });
+                    }
                 }
                 if self.main == Some(from) {
                     self.request_environment(None);
                 }
-                let info = crate::estate::region_details(&m);
-                emit(
-                    self.sh,
-                    NetEvent::Estate(crate::estate::EstateEvent::RegionInfo {
-                        handle,
-                        info: Arc::new(info),
-                    }),
-                );
+                if !shadows {
+                    let info = crate::estate::region_details(&m);
+                    emit(
+                        self.sh,
+                        NetEvent::Estate(crate::estate::EstateEvent::RegionInfo {
+                            handle,
+                            info: Arc::new(info),
+                        }),
+                    );
+                }
             }
         } else if id == SimStats::ID {
             // process_sim_stats: the region flags ride along (an estate manager
@@ -5794,7 +6246,19 @@ impl Session<'_> {
                     .first()
                     .map_or(m.region.region_flags, |r| r.region_flags_extended as u32);
                 let max_tasks = m.region.object_capacity;
-                emit(self.sh, NetEvent::RegionFlags { handle, flags, max_tasks });
+                // kept in the circuit's region info, published only when it
+                // does not hold the agent's region's handle (a neighbour's
+                // no-fly flag would land the agent)
+                if let Some(sim) = self.sims.get_mut(&from) {
+                    sim.max_tasks = Some(max_tasks);
+                    if let Some(info) = sim.handshake.as_mut() {
+                        Arc::make_mut(info).region_flags = flags;
+                    }
+                }
+                if !self.shadows_main(from, handle) {
+                    self.owe_region_info(from, handle);
+                    emit(self.sh, NetEvent::RegionFlags { handle, flags, max_tasks });
+                }
                 // the Region / Estate window reads the agent's region's
                 if self.main == Some(from) {
                     let stats = crate::estate::SimStats {
@@ -5824,6 +6288,11 @@ impl Session<'_> {
                 transition::step(|| format!("RegionHandshake from region {}, reply sent", transition::grid(self.handle_of(from))));
             }
         } else if id == AgentMovementComplete::ID {
+            // A late arrival from the region left would switch the viewer
+            // back while its bakes still belong to the current circuit.
+            if self.main != Some(from) {
+                return Ok(());
+            }
             let m: AgentMovementComplete = pkt.decode()?;
             transition::step(|| format!("AgentMovementComplete from region {}", transition::grid(m.data.region_handle)));
             // (a crossing settles in a few seconds; a teleport ends when the
@@ -5848,7 +6317,11 @@ impl Session<'_> {
                 }),
             );
             if let Some(sim) = self.sims.get_mut(&from) {
-                sim.handle = m.data.region_handle;
+                if sim.handle != m.data.region_handle {
+                    sim.handle = m.data.region_handle;
+                    sim.bake_destination = crate::local_bakes::Destination::new(sim.handle);
+                    emit(self.sh, sim.bake_event());
+                }
                 sim.arrived_at.get_or_insert_with(Instant::now);
             }
             emit(
@@ -6267,6 +6740,10 @@ impl Session<'_> {
                     emit(self.sh, NetEvent::InventoryCreated(item));
                 }
             }
+        } else if let Some(events) = inventory_updates::removals_and_moves(pkt, self.agent_id())? {
+            for event in events {
+                emit(self.sh, event);
+            }
         } else if id == BulkUpdateInventory::ID {
             let m: BulkUpdateInventory = pkt.decode()?;
             if m.agent_data.agent_id == self.agent_id() {
@@ -6595,6 +7072,10 @@ impl Session<'_> {
                 ),
             );
         } else if id == TeleportLocal::ID {
+            // This emits AgentMovementComplete too.
+            if self.main != Some(from) {
+                return Ok(());
+            }
             let m: TeleportLocal = pkt.decode()?;
             transition::step(|| "TeleportLocal (inside the region)".to_string());
             transition::arrived(Duration::from_secs(2));
@@ -6632,6 +7113,45 @@ impl Session<'_> {
             );
         }
         Ok(())
+    }
+
+    /// `addr` publishes region info for `handle` (its handshake, or a later
+    /// water height, flags or capacity): World no longer has that of the
+    /// other circuits on it, which owe theirs again.
+    fn owe_region_info(&mut self, addr: SocketAddr, handle: RegionHandle) {
+        for (other, sim) in self.sims.iter_mut() {
+            if *other != addr && sim.handle == handle {
+                sim.handshake_owed = true;
+            }
+        }
+    }
+
+    /// Publishes `addr`'s last RegionHandshake for the handle it holds now.
+    /// World keys region info by handle: every other circuit on it owes its
+    /// own again. The object capacity, which only SimStats carries, goes
+    /// with it once known.
+    fn publish_handshake(&mut self, addr: SocketAddr) {
+        let Some(sim) = self.sims.get(&addr) else { return };
+        let Some(stored) = sim.handshake.clone() else { return };
+        let (handle, size, is_main, max_tasks) = (sim.handle, sim.size, self.main == Some(addr), sim.max_tasks);
+        self.owe_region_info(addr, handle);
+        if let Some(sim) = self.sims.get_mut(&addr) {
+            sim.handshake_owed = false;
+        }
+        let info = if stored.handle == handle && (stored.size_x, stored.size_y) == size && stored.is_main == is_main {
+            stored
+        } else {
+            let mut info = (*stored).clone();
+            info.handle = handle;
+            (info.size_x, info.size_y) = size;
+            info.is_main = is_main;
+            Arc::new(info)
+        };
+        let flags = info.region_flags;
+        emit(self.sh, NetEvent::RegionHandshake(info));
+        if let Some(max_tasks) = max_tasks {
+            emit(self.sh, NetEvent::RegionFlags { handle, flags, max_tasks });
+        }
     }
 
     fn on_region_handshake(&mut self, from: SocketAddr, m: RegionHandshake) {
@@ -6685,7 +7205,16 @@ impl Session<'_> {
             product_name: field_str(&m.region_info3.product_name),
             billable_factor: r.billable_factor,
         };
-        emit(self.sh, NetEvent::RegionHandshake(Arc::new(info)));
+        // (not for a neighbour holding the agent's region's handle: World
+        // keys region info by handle; owed until it becomes main)
+        let shadows = self.shadows_main(from, handle);
+        if let Some(sim) = self.sims.get_mut(&from) {
+            sim.handshake = Some(Arc::new(info));
+            sim.handshake_owed = shadows;
+        }
+        if !shadows {
+            self.publish_handshake(from);
+        }
         if is_main {
             emit(
                 self.sh,
@@ -7897,6 +8426,270 @@ mod event_queue_tests {
     }
 
     #[tokio::test]
+    async fn only_the_main_circuit_can_request_a_rebake_or_answer_the_cache_query() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let neighbour = "127.0.0.1:13002".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, neighbour);
+        let mut rebake = RebakeAvatarTextures::default();
+        rebake.texture_data.texture_id = Uuid::from_u128(42);
+        let mut cache = AgentCachedTextureResponse::default();
+        cache.agent_data.agent_id = session.agent_id();
+        cache.agent_data.session_id = session.session_id();
+        cache.agent_data.serial_num = 7;
+        let mut request = Vec::new();
+        let mut answer = Vec::new();
+        aurora_msg::build_packet(&rebake, 1, true, false, &[], &mut request);
+        aurora_msg::build_packet(&cache, 2, true, false, &[], &mut answer);
+        for (current, other) in [(main, neighbour), (neighbour, main)] {
+            session.main = Some(current);
+            for from in [other, current] {
+                session.dispatch(from, &parse_packet(&request).unwrap()).unwrap();
+                session.dispatch(from, &parse_packet(&answer).unwrap()).unwrap();
+                if from == other {
+                    assert!(received.is_empty(), "neighbour or former main circuit");
+                    continue;
+                }
+                let sim = &session.sims[&current];
+                assert!(matches!(
+                    received.try_recv(),
+                    Ok((_, NetEvent::RebakeRequested { source, texture }))
+                        if source == sim.bake_destination && texture == rebake.texture_data.texture_id
+                ));
+                assert!(matches!(received.try_recv(), Ok((_, NetEvent::CachedBakes { serial: 7, .. }))));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_corrected_arrival_handle_updates_the_bake_destination_once() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let here = main.local_addr().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let old = "127.0.0.1:13002".parse().unwrap();
+        let mut session = two_regions(&sh, sock, here, old);
+        let mut arrival = AgentMovementComplete::default();
+        arrival.data.region_handle = 33;
+        for sequence in 1..=2 {
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&arrival, sequence, true, false, &[], &mut bytes);
+            session.dispatch(here, &parse_packet(&bytes).unwrap()).unwrap();
+        }
+        let destination = session.sims[&here].bake_destination;
+        assert_eq!(destination.handle, 33);
+        let mut updates = received.try_iter().filter_map(|(_, event)| match event {
+            NetEvent::BakeDestination { destination: d, .. } => Some(d),
+            _ => None,
+        });
+        assert_eq!(updates.next(), Some(destination));
+        assert_eq!(updates.next(), None);
+        arrival.data.region_handle = session.sims[&old].handle;
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&arrival, 3, true, false, &[], &mut bytes);
+        session.dispatch(old, &parse_packet(&bytes).unwrap()).unwrap();
+        bytes.clear();
+        aurora_msg::build_packet(&TeleportLocal::default(), 4, true, false, &[], &mut bytes);
+        session.dispatch(old, &parse_packet(&bytes).unwrap()).unwrap();
+        assert!(received.is_empty(), "a late arrival cannot change the viewer's bake region");
+    }
+
+    fn enable_local_bakes(sim: &mut Sim) {
+        sim.caps = Arc::new(HashMap::from([
+            ("UploadBakedTexture".to_owned(), "https://cap.invalid/".to_owned()),
+            ("FetchInventoryDescendents2".to_owned(), "https://cap.invalid/".to_owned()),
+        ]));
+    }
+
+    fn bake_query(round: &crate::local_bakes::Round, serial: i32) -> NetCommand {
+        NetCommand::QueryCachedBakes {
+            permit: round.permit(),
+            serial,
+            keys: vec![(Uuid::from_u128(42), 11)],
+        }
+    }
+
+    fn retry_bake_queries(session: &mut Session<'_>, addr: SocketAddr) {
+        let sim = session.sims.get_mut(&addr).unwrap();
+        crate::circuit::rewind(&mut sim.circuit, Duration::from_secs(6));
+        sim.tick_circuit(&session.sock, &session.sh.stats, session.main == Some(addr));
+    }
+
+    #[tokio::test]
+    async fn a_bake_destination_publishes_only_its_own_seed_capabilities() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (here, old) = ("127.0.0.1:9001".parse().unwrap(), "127.0.0.1:9002".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, old);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let sim = session.sims.get_mut(&here).unwrap();
+        sim.pending_cam = true;
+        sim.seed = Some(seed.clone());
+        enable_local_bakes(sim);
+        let previous = sim.bake_destination;
+        session.set_seed(here, seed.clone());
+        assert!(received.try_iter().any(|(_, ev)| matches!(ev,
+            NetEvent::BakeDestination { destination, caps } if destination == previous && crate::local_bakes::supported(&caps))));
+        session.set_seed(here, "http://127.0.0.1:9/replacement".to_owned());
+        assert!(received.try_iter().any(|(_, ev)| matches!(ev,
+            NetEvent::BakeDestination { destination, caps } if destination != previous && caps.is_empty())));
+
+        // The previous simulator still answers its seed on the same handle.
+        let mut neighbour = Sim::new(old, previous.handle);
+        neighbour.seed = Some(seed.clone());
+        session.sims.insert(old, neighbour);
+        let mut caps = HashMap::from([("UpdateAvatarAppearance".to_owned(), "https://cap.invalid/".to_owned())]);
+        session.on_caps(old, &seed, Ok(caps.clone()));
+        caps.insert("ViewerAsset".to_owned(), "https://cap.invalid/".to_owned());
+        session.on_caps(old, &seed, Ok(caps));
+        assert_eq!(session.sims[&old].caps.len(), 2);
+        session.remove_sim(old);
+        assert!(
+            !received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::Capabilities { .. } | NetEvent::RegionRemoved { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn bake_query_waiting_for_its_first_write_expires_with_the_round() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        sock.writable().await.unwrap();
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let here = main.local_addr().unwrap();
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, "127.0.0.1:9".parse().unwrap());
+        let sim = session.sims.get_mut(&here).unwrap();
+        enable_local_bakes(sim);
+        // The IPv4 socket cannot write to an IPv6 peer. Queue two rounds
+        // before restoring the socket, then cancel just the first one.
+        sim.circuit.addr = "[::1]:9".parse().unwrap();
+        let old = crate::local_bakes::Round::new(sim.bake_destination);
+        let current = crate::local_bakes::Round::new(sim.bake_destination);
+        session.on_command(bake_query(&old, 1));
+        session.on_command(bake_query(&current, 2));
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 0);
+        let circuit = &mut session.sims.get_mut(&here).unwrap().circuit;
+        assert_eq!(circuit.unacked_count(), 2);
+        circuit.addr = here;
+        drop(old);
+        retry_bake_queries(&mut session, here);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 1);
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 1);
+
+        // After the first write the reliable packet survives round release.
+        drop(current);
+        retry_bake_queries(&mut session, here);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn bake_query_cannot_reuse_an_earlier_activation_of_the_same_main_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        sock.writable().await.unwrap();
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (here, there) = (main.local_addr().unwrap(), "127.0.0.1:9".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, there);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        for sim in session.sims.values_mut() {
+            sim.pending_cam = true; // defer seed requests
+            sim.seed = Some(seed.clone());
+        }
+        let sim = session.sims.get_mut(&here).unwrap();
+        enable_local_bakes(sim);
+        sim.circuit.addr = "[::1]:9".parse().unwrap();
+        let old = crate::local_bakes::Round::new(sim.bake_destination);
+        session.set_main(here, seed.clone());
+        session.on_command(bake_query(&old, 1));
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 1, "duplicate seed");
+        session.sims.get_mut(&here).unwrap().circuit.addr = here;
+        session.set_main(there, seed.clone());
+        session.set_main(here, seed);
+        // The viewer still owns the old round until it drains the events.
+        let current = crate::local_bakes::Round::new(session.sims[&here].bake_destination);
+        assert_ne!(old.destination(), current.destination());
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination { destination: d, .. } if d == current.destination()))
+        );
+        retry_bake_queries(&mut session, here);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 0, "queued before handoff");
+        session.on_command(bake_query(&old, 2));
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 0, "late command from the old round");
+        session.on_command(bake_query(&current, 3));
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 1);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn local_bakes_require_the_original_circuit_and_a_live_round_at_dispatch() {
+        use crate::local_bakes::{Appearance, Dispatch};
+
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        sock.writable().await.unwrap();
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (here, there) = (main.local_addr().unwrap(), other.local_addr().unwrap());
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, there);
+        // A Hypergrid handoff can reuse the handle while changing the circuit.
+        session.sims.insert(there, Sim::new(there, 10));
+        for sim in session.sims.values_mut() {
+            enable_local_bakes(sim);
+        }
+        let round = crate::local_bakes::Round::new(session.sims[&here].bake_destination);
+        let target = round.permit();
+        let queue = |session: &mut Session<'_>| {
+            let (dispatched, receipt) = crossbeam_channel::bounded(1);
+            session.on_command(NetCommand::SetAppearance {
+                permit: target.clone(),
+                appearance: Box::new(Appearance {
+                    size: Vec3::ONE,
+                    cache: vec![],
+                    texture_entry: vec![],
+                    params: vec![1],
+                }),
+                dispatched,
+            });
+            receipt
+        };
+        let dispatch = |session: &mut Session<'_>| queue(session).try_recv().unwrap();
+        let query = bake_query(&round, 7);
+        session.on_command(query.clone());
+        assert_eq!(dispatch(&mut session), Dispatch::Sent);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
+        session.main = Some(there);
+        assert_eq!(dispatch(&mut session), Dispatch::Stale);
+        session.on_command(query);
+        session.main = Some(here);
+        let caps = session.sims[&here].caps.clone();
+        Arc::make_mut(&mut session.sims.get_mut(&here).unwrap().caps)
+            .insert("UpdateAvatarAppearance".to_owned(), "https://cap.invalid/".to_owned());
+        assert_eq!(dispatch(&mut session), Dispatch::Stale, "the region now provides central baking");
+        session.sims.get_mut(&here).unwrap().caps = caps;
+        // The IPv4 socket cannot write to this IPv6 peer. Enqueuing the
+        // reliable packet alone cannot make the viewer mark the outfit sent.
+        session.sims.get_mut(&here).unwrap().circuit.addr = "[::1]:9".parse().unwrap();
+        let pending = queue(&mut session);
+        assert_eq!(pending.try_recv(), Err(crossbeam_channel::TryRecvError::Empty));
+        drop(round);
+        assert_eq!(dispatch(&mut session), Dispatch::Stale, "the outfit changed before dispatch");
+        session.remove_sim(here);
+        assert_eq!(pending.try_recv(), Ok(Dispatch::Unsent));
+        assert_eq!(session.appearance_serial, 2);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
     async fn remote_teleport_flags_reach_the_viewer_and_old_circuits_cannot_replace_own_animations() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
         let main: SocketAddr = "127.0.0.1:13001".parse().unwrap();
@@ -8329,6 +9122,12 @@ mod event_queue_tests {
         );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(previous_read.strong_count(), 0, "the old region's folder read expired");
+        let destination = session.sims[&neighbour_addr].bake_destination;
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination { destination: d, .. } if d == destination))
+        );
         // asked again once CompleteAgentMovement has gone to the region
         assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
         session.tick();
@@ -8341,6 +9140,10 @@ mod event_queue_tests {
         // the second answer grants more: it takes the place of the first;
         // a smaller or failed one afterwards changes nothing
         session.on_caps(neighbour_addr, &seed, Ok(agent.clone()));
+        assert_eq!(
+            session.sims[&neighbour_addr].bake_destination, destination,
+            "same seed with more capabilities"
+        );
         assert!(session.main_cap("InventoryAPIv3").is_some());
         assert_eq!(session.fetch_without_ais(), None);
         session.on_caps(neighbour_addr, &seed, Ok(child));
@@ -8353,6 +9156,7 @@ mod event_queue_tests {
         let active_read = Arc::downgrade(&session.inventory_folder_scope);
         let new_seed = "http://127.0.0.1:9/new-seed".to_owned();
         session.set_seed(neighbour_addr, new_seed.clone());
+        assert_ne!(session.sims[&neighbour_addr].bake_destination, destination);
         assert_eq!(
             active_read.strong_count(),
             0,
@@ -9045,6 +9849,1138 @@ mod event_queue_tests {
         let got = messages_at(&main).await;
         assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
         assert!(!got.contains(&"UseCircuitCode"), "{got:?}");
+    }
+
+    fn enable_simulator(sim: SocketAddr, to: SocketAddr, handle: u64, size: (u32, u32)) -> EqEvent {
+        let SocketAddr::V4(to) = to else {
+            panic!("an IPv4 simulator");
+        };
+        EqEvent {
+            sim,
+            message: "EnableSimulator".into(),
+            body: aurora_llsd::llsd_map! {
+                "SimulatorInfo" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "Handle" => Llsd::Binary(handle.to_be_bytes().to_vec()),
+                    "IP" => Llsd::Binary(to.ip().octets().to_vec()),
+                    "Port" => i32::from(to.port()),
+                    "RegionSizeX" => size.0,
+                    "RegionSizeY" => size.1,
+                }]),
+            },
+        }
+    }
+
+    /// EnableSimulator for a known address with another handle rewrites
+    /// the entry's handle and size in place: the circuit stays, and
+    /// UseCircuitCode is still resent.
+    #[tokio::test]
+    async fn enable_simulator_for_a_known_address_updates_its_handle_and_size() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        // the neighbour's retained capabilities, a SimulatorFeatures request
+        // still running for its old handle, and a 360° snapshot that covers
+        // the new handle
+        let caps: HashMap<String, String> = [("InterestList".to_string(), "http://127.0.0.1:9/interest".to_string())].into();
+        let pending = tokio::spawn(std::future::pending::<()>());
+        let old_features = pending.abort_handle();
+        let old_gate = Arc::new(Mutex::new(true));
+        {
+            let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
+            sim.caps = Arc::new(caps);
+            sim.features_task = Some(pending);
+            sim.features_live = old_gate.clone();
+        }
+        session.interest_regions = vec![30];
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 30, (512, 256)));
+
+        let sim = &session.sims[&neighbour_addr];
+        assert_eq!(sim.handle, 30, "the announced handle replaces the stale one");
+        assert_eq!(sim.size, (512, 256));
+        assert_eq!(sim.bake_destination.handle, 30, "bakes follow the new region identity");
+        assert!(sim.features_task.is_none(), "no SimulatorFeatures capability to ask again");
+        assert_eq!(sim.interest_list, InterestListMode::Capture360, "the new handle's mode is posted");
+        assert_eq!(session.sim_for_handle(30), Some(neighbour_addr));
+        assert_eq!(session.sim_for_handle(20), None);
+        assert_eq!(session.sims.len(), 2, "no second circuit for the same host");
+        assert_eq!(session.sims[&main_addr].handle, 10);
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        let retired = events
+            .iter()
+            .position(|event| matches!(event, NetEvent::RegionRemoved { handle: 20 }))
+            .expect("the old region identity is retired");
+        let republished = events
+            .iter()
+            .position(|event| matches!(event, NetEvent::Capabilities { handle: 30, caps } if caps.contains_key("InterestList")))
+            .expect("the retained capabilities are published for the new handle");
+        assert!(retired < republished, "{events:?}");
+        tokio::task::yield_now().await;
+        assert!(old_features.is_finished(), "the request for the old handle is cancelled");
+        assert!(
+            !*old_gate.lock(),
+            "an answer already on its way for the old handle is not published"
+        );
+        assert_eq!(messages_at(&neighbour).await, ["UseCircuitCode"]);
+    }
+
+    /// EnableSimulator announcing another handle on the agent's own host
+    /// leaves the agent's region as it is, as the Second Life viewer keeps
+    /// gAgent's region: World keeps its main region (inventory writes need
+    /// it), the bakes keep their destination, and UseCircuitCode is resent.
+    #[tokio::test]
+    async fn enable_simulator_for_the_main_region_keeps_the_agents_region() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+        let old_destination = session.sims[&main_addr].bake_destination;
+
+        session.on_eq_event(enable_simulator(neighbour_addr, main_addr, 11, (512, 512)));
+
+        let sim = &session.sims[&main_addr];
+        assert_eq!(sim.handle, 10);
+        assert_eq!(sim.size, (256, 256));
+        assert_eq!(sim.bake_destination, old_destination);
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(session.sim_for_handle(10), Some(main_addr));
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, NetEvent::RegionRemoved { .. } | NetEvent::BakeDestination { .. })),
+            "the agent's region stays in World: {events:?}"
+        );
+        assert_eq!(messages_at(&main).await, ["UseCircuitCode"]);
+    }
+
+    /// The new handle of a known address closes another entry holding
+    /// it, as add_sim does -- except the agent's own region, which is
+    /// never closed this way.
+    #[tokio::test]
+    async fn enable_simulator_for_a_known_address_closes_the_old_holder_of_its_new_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let other = UdpSocket::bind("127.0.0.1:0").await.expect("another simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let other_addr = other.local_addr().expect("another address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        session.sims.insert(other_addr, Sim::new(other_addr, 30));
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 30, (256, 256)));
+
+        assert!(!session.sims.contains_key(&other_addr), "the old holder's circuit is closed");
+        assert_eq!(session.sim_for_handle(30), Some(neighbour_addr));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 30 })),
+            "the old holder is announced as removed"
+        );
+
+        // announcing the agent's own handle on the neighbour keeps the
+        // main region, as add_sim keeps it
+        // (with capabilities of its own, which must not replace the agent's
+        // region's in World)
+        session.sims.get_mut(&neighbour_addr).expect("neighbour").caps =
+            Arc::new([("SimulatorFeatures".to_string(), "http://127.0.0.1:9/features".to_string())].into());
+        received.try_iter().for_each(drop);
+        session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 10, (256, 256)));
+        assert!(session.sims.contains_key(&main_addr));
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(session.sims[&neighbour_addr].handle, 10);
+        assert_eq!(
+            session.sim_for_handle(10),
+            Some(main_addr),
+            "the agent's circuit answers for its handle"
+        );
+        assert!(
+            session.sims[&neighbour_addr].features_task.is_none(),
+            "no features asked for the agent's handle"
+        );
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::Capabilities { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// The agent's circuit answers for its handle whatever the map's order,
+    /// when a retained neighbour shares it.
+    /// After two handoffs on the same handle (A/10, then B/10, then the
+    /// agent leaves for C/30), A and B are both neighbours holding handle
+    /// 10. Closing A keeps the region in World, with B's capabilities; the
+    /// region goes only with its last holder.
+    #[tokio::test]
+    async fn a_region_stays_while_another_circuit_holds_its_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let c = UdpSocket::bind("127.0.0.1:0").await.expect("simulator C");
+        let b = UdpSocket::bind("127.0.0.1:0").await.expect("simulator B");
+        let a = UdpSocket::bind("127.0.0.1:0").await.expect("simulator A");
+        let c_addr = c.local_addr().expect("address C");
+        let b_addr = b.local_addr().expect("address B");
+        let a_addr = a.local_addr().expect("address A");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), c_addr, b_addr);
+        session.sims.get_mut(&c_addr).expect("C").handle = 30;
+        let b_caps: Arc<HashMap<String, String>> = Arc::new(
+            [
+                ("EventQueueGet".to_string(), "http://127.0.0.1:9/b".to_string()),
+                ("SimulatorFeatures".to_string(), "http://127.0.0.1:9/b-features".to_string()),
+            ]
+            .into(),
+        );
+        {
+            let sim = session.sims.get_mut(&b_addr).expect("B");
+            sim.handle = 10;
+            sim.caps = b_caps.clone();
+        }
+        session.sims.insert(a_addr, Sim::new(a_addr, 10));
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(c_addr, b_addr, 10, (256, 256)));
+
+        assert!(!session.sims.contains_key(&a_addr), "A's circuit is closed");
+        assert_eq!(session.sim_for_handle(10), Some(b_addr));
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { .. })),
+            "B still holds region 10: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::Capabilities { handle: 10, caps } if Arc::ptr_eq(caps, &b_caps))),
+            "World gets B's capabilities for the region: {events:?}"
+        );
+        assert!(
+            session.sims[&b_addr].features_task.is_some(),
+            "B's region features are asked again: World may have A's"
+        );
+
+        // B has no capabilities yet (its seed is still asked) and another
+        // retained circuit published its own: closing that one leaves World
+        // with B's, none, rather than the closed circuit's
+        let d = UdpSocket::bind("127.0.0.1:0").await.expect("simulator D");
+        let d_addr = d.local_addr().expect("address D");
+        let mut d_sim = Sim::new(d_addr, 10);
+        d_sim.caps = Arc::new([("EventQueueGet".to_string(), "http://127.0.0.1:9/d".to_string())].into());
+        session.sims.insert(d_addr, d_sim);
+        session.sims.get_mut(&b_addr).expect("B").caps = Arc::default();
+        session.on_eq_event(enable_simulator(c_addr, b_addr, 10, (256, 256)));
+        assert!(!session.sims.contains_key(&d_addr), "D's circuit is closed");
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { .. })),
+            "B still holds region 10: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::Capabilities { handle: 10, caps } if caps.is_empty())),
+            "the closed circuit's capabilities are cleared: {events:?}"
+        );
+
+        session.remove_sim(b_addr);
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
+            "the last holder removes the region"
+        );
+    }
+
+    /// A region announced on a new host closes every other retained circuit
+    /// holding its handle, not only the first the map yields; the agent's
+    /// region is still never closed this way.
+    #[tokio::test]
+    async fn a_new_host_closes_every_retained_holder_of_its_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let c = UdpSocket::bind("127.0.0.1:0").await.expect("simulator C");
+        let b = UdpSocket::bind("127.0.0.1:0").await.expect("simulator B");
+        let a = UdpSocket::bind("127.0.0.1:0").await.expect("simulator A");
+        let e = UdpSocket::bind("127.0.0.1:0").await.expect("simulator E");
+        let (c_addr, b_addr) = (c.local_addr().expect("address C"), b.local_addr().expect("address B"));
+        let (a_addr, e_addr) = (a.local_addr().expect("address A"), e.local_addr().expect("address E"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), c_addr, b_addr);
+        session.sims.get_mut(&c_addr).expect("C").handle = 30;
+        session.sims.get_mut(&b_addr).expect("B").handle = 10;
+        session.sims.insert(a_addr, Sim::new(a_addr, 10));
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(c_addr, e_addr, 10, (256, 256)));
+
+        assert!(!session.sims.contains_key(&a_addr), "A's circuit is closed");
+        assert!(!session.sims.contains_key(&b_addr), "B's circuit is closed");
+        assert_eq!(session.sim_for_handle(10), Some(e_addr));
+        assert_eq!(session.sims.len(), 2, "the agent's region and E");
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
+            "the old identity is retired with its last old holder"
+        );
+
+        // the agent's region keeps its circuit when another host announces
+        // its handle
+        session.on_eq_event(enable_simulator(c_addr, e_addr, 30, (256, 256)));
+        assert!(session.sims.contains_key(&c_addr));
+        assert_eq!(session.sim_for_handle(30), Some(c_addr));
+    }
+
+    /// An EnableSimulator its poller queued before the circuit closed is not
+    /// applied: it can neither open a circuit nor move a neighbour.
+    #[tokio::test]
+    async fn enable_simulator_from_a_closed_circuit_is_ignored() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let gone = UdpSocket::bind("127.0.0.1:0").await.expect("closed simulator");
+        let other = UdpSocket::bind("127.0.0.1:0").await.expect("announced simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let gone_addr = gone.local_addr().expect("closed address");
+        let other_addr = other.local_addr().expect("announced address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(gone_addr, neighbour_addr, 30, (256, 256)));
+        session.on_eq_event(enable_simulator(gone_addr, other_addr, 40, (256, 256)));
+
+        assert_eq!(session.sims[&neighbour_addr].handle, 20, "the neighbour keeps its region");
+        assert!(!session.sims.contains_key(&other_addr), "no circuit opened");
+        assert!(received.try_iter().next().is_none());
+        assert!(messages_at(&neighbour).await.is_empty());
+    }
+
+    /// A retained neighbour holding the agent's region's handle does not ask
+    /// SimulatorFeatures when its capabilities come: its answer would
+    /// replace the agent's region's features in World.
+    #[tokio::test]
+    async fn a_neighbour_sharing_the_agents_handle_asks_no_features() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13020".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13021".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        {
+            let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
+            sim.handle = 10;
+            sim.seed = Some(seed.clone());
+        }
+        let caps = HashMap::from([("SimulatorFeatures".to_owned(), "http://127.0.0.1:9/features".to_owned())]);
+        session.on_caps(neighbour_addr, &seed, Ok(caps.clone()));
+        assert!(session.sims[&neighbour_addr].features_task.is_none());
+        assert!(session.sims[&neighbour_addr].features_owed, "asked when it becomes main");
+
+        // its own handle again: asked as usual
+        let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
+        sim.handle = 20;
+        sim.caps = Arc::default();
+        session.on_caps(neighbour_addr, &seed, Ok(caps));
+        assert!(session.sims[&neighbour_addr].features_task.is_some());
+    }
+
+    /// A retained neighbour taking over the agent's region on the same
+    /// handle: the former main's SimulatorFeatures answer still on its way is
+    /// dropped, and the new main's features, not asked while it shared the
+    /// handle, are asked with its capabilities as they are (same seed).
+    #[tokio::test]
+    async fn a_same_handle_takeover_moves_the_features_to_the_new_main() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let a_addr: SocketAddr = "127.0.0.1:13030".parse().expect("address");
+        let b_addr: SocketAddr = "127.0.0.1:13031".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, a_addr, b_addr);
+        let seed = "http://127.0.0.1:9/seed-b".to_owned();
+        let pending = tokio::spawn(std::future::pending::<()>());
+        let a_request = pending.abort_handle();
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let a = session.sims.get_mut(&a_addr).expect("A");
+            a.features_task = Some(pending);
+            a.features_live = a_gate.clone();
+        }
+        {
+            let b = session.sims.get_mut(&b_addr).expect("B");
+            b.handle = 10;
+            b.seed = Some(seed.clone());
+            b.caps_requested = true;
+            // deferred while it shared the agent's handle (on_caps)
+            b.features_owed = true;
+            b.caps = Arc::new(HashMap::from([(
+                "SimulatorFeatures".to_owned(),
+                "http://127.0.0.1:9/features-b".to_owned(),
+            )]));
+        }
+
+        session.set_main(b_addr, seed);
+
+        assert!(!*a_gate.lock(), "A's late answer is not published");
+        tokio::task::yield_now().await;
+        assert!(a_request.is_finished(), "A's request is cancelled");
+        assert!(session.sims[&b_addr].features_task.is_some(), "B's features are asked");
+        assert!(!session.sims[&b_addr].caps.is_empty(), "B keeps its capabilities");
+    }
+
+    /// The agent's region moving to a circuit on another handle leaves the
+    /// former main's features request alone: it is that region's.
+    #[tokio::test]
+    async fn a_takeover_on_another_handle_keeps_the_former_mains_features() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let a_addr: SocketAddr = "127.0.0.1:13032".parse().expect("address");
+        let b_addr: SocketAddr = "127.0.0.1:13033".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, a_addr, b_addr);
+        let seed = "http://127.0.0.1:9/seed-b".to_owned();
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let a = session.sims.get_mut(&a_addr).expect("A");
+            a.features_task = Some(tokio::spawn(std::future::pending::<()>()));
+            a.features_live = a_gate.clone();
+        }
+        {
+            let b = session.sims.get_mut(&b_addr).expect("B");
+            b.seed = Some(seed.clone());
+            b.caps_requested = true;
+            b.caps = Arc::new(HashMap::from([(
+                "SimulatorFeatures".to_owned(),
+                "http://127.0.0.1:9/features-b".to_owned(),
+            )]));
+        }
+
+        session.set_main(b_addr, seed);
+
+        assert!(*a_gate.lock(), "A's region still gets its features");
+        assert!(session.sims[&a_addr].features_task.is_some());
+        assert!(session.sims[&b_addr].features_task.is_none(), "asked when its capabilities came");
+    }
+
+    /// A, B on handle 10 and C on 30, each with its seed and capabilities.
+    fn three_circuits(sh: &Shared, sock: Arc<UdpSocket>, a: SocketAddr, b: SocketAddr, c: SocketAddr) -> Session<'_> {
+        let mut session = two_regions(sh, sock, a, b);
+        session.sims.insert(c, Sim::new(c, 30));
+        for (addr, handle) in [(a, 10), (b, 10), (c, 30)] {
+            let sim = session.sims.get_mut(&addr).expect("circuit");
+            sim.handle = handle;
+            sim.seed = Some(format!("http://127.0.0.1:9/seed-{}", addr.port()));
+            sim.caps_requested = true;
+            sim.caps = Arc::new(HashMap::from([(
+                "SimulatorFeatures".to_owned(),
+                format!("http://127.0.0.1:9/features-{}", addr.port()),
+            )]));
+        }
+        session
+    }
+
+    fn promote(session: &mut Session<'_>, addr: SocketAddr) {
+        let seed = session.sims[&addr].seed.clone().expect("seed");
+        session.set_main(addr, seed);
+    }
+
+    /// A/10, then B/10, then C/30, then A/10 again: B's features request,
+    /// started when it became main, is cancelled when A comes back, though
+    /// the main just before A was C on another handle.
+    #[tokio::test]
+    async fn a_return_to_a_handle_cancels_every_other_circuits_features() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13040".parse().expect("A"),
+            "127.0.0.1:13041".parse().expect("B"),
+            "127.0.0.1:13042".parse().expect("C"),
+        );
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.sims.get_mut(&b).expect("B").features_owed = true;
+
+        promote(&mut session, b);
+        let b_gate = session.sims[&b].features_live.clone();
+        assert!(*b_gate.lock(), "B asks its features as main");
+        promote(&mut session, c);
+        assert!(*b_gate.lock(), "C is on another handle");
+        promote(&mut session, a);
+
+        assert!(!*b_gate.lock(), "B's answer cannot replace A's");
+        assert!(session.sims[&b].features_owed);
+    }
+
+    /// A/10, then B/10, then C/30, then A/10 again, with unchanged seeds:
+    /// A's request cancelled when B took over, and B's features published
+    /// since, are made good when A is main again.
+    #[tokio::test]
+    async fn a_circuit_main_again_asks_the_features_it_owes() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13043".parse().expect("A"),
+            "127.0.0.1:13044".parse().expect("B"),
+            "127.0.0.1:13045".parse().expect("C"),
+        );
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let sim = session.sims.get_mut(&a).expect("A");
+            sim.features_task = Some(tokio::spawn(std::future::pending::<()>()));
+            sim.features_live = a_gate.clone();
+        }
+        session.sims.get_mut(&b).expect("B").features_owed = true;
+
+        promote(&mut session, b);
+        assert!(!*a_gate.lock(), "A's request is cancelled");
+        assert!(session.sims[&a].features_owed);
+        promote(&mut session, c);
+        assert!(session.sims[&c].features_task.is_none(), "C owes nothing");
+        promote(&mut session, a);
+
+        let sim = &session.sims[&a];
+        assert!(sim.features_task.is_some(), "A asks its features again");
+        assert!(*sim.features_live.lock());
+        assert!(!sim.features_to_ask(), "its request is running");
+        assert!(session.sims[&b].features_owed, "World now has A's for handle 10");
+    }
+
+    /// With the agent on C/30, neighbours A and B both on handle 10: A's
+    /// features were answered and never cancelled, then B's answer replaced
+    /// them in World. A owes its own when it becomes main.
+    #[tokio::test]
+    async fn features_replaced_by_another_circuit_are_owed() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13046".parse().expect("A"),
+            "127.0.0.1:13047".parse().expect("B"),
+            "127.0.0.1:13048".parse().expect("C"),
+        );
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        assert!(!session.sims[&a].features_owed);
+
+        let url = session.sims[&b].caps["SimulatorFeatures"].clone();
+        session.request_features(b, 10, url);
+        assert!(session.sims[&a].features_owed, "B's answer replaces A's");
+        promote(&mut session, a);
+
+        assert!(session.sims[&a].features_task.is_some(), "A's features replace B's");
+        assert!(!*session.sims[&b].features_live.lock(), "B's answer cannot follow");
+    }
+
+    /// A circuit closing leaves B on its handle without a SimulatorFeatures
+    /// capability: World's features of the handle, A's, are reset rather
+    /// than lent to B, and B owes its own.
+    #[tokio::test]
+    async fn a_survivor_without_the_features_capability_resets_them() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13049".parse().expect("A"),
+            "127.0.0.1:13050".parse().expect("B"),
+            "127.0.0.1:13051".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        session.sims.get_mut(&b).expect("B").caps = Arc::default();
+
+        session.remove_sim(a);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 })),
+            "{events:?}"
+        );
+        assert!(!events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { .. })));
+        assert!(session.sims[&b].features_owed);
+    }
+
+    /// With the agent on C/30, A's features request on handle 10 still
+    /// running: B's request on 10 cancels it, so A cannot answer after B
+    /// and leave World with A's while B is not owed.
+    #[tokio::test]
+    async fn a_later_features_request_on_a_handle_cancels_the_earlier_one() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13052".parse().expect("A"),
+            "127.0.0.1:13053".parse().expect("B"),
+            "127.0.0.1:13054".parse().expect("C"),
+        );
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let sim = session.sims.get_mut(&a).expect("A");
+            sim.features_task = Some(tokio::spawn(std::future::pending::<()>()));
+            sim.features_live = a_gate.clone();
+        }
+
+        let url = session.sims[&b].caps["SimulatorFeatures"].clone();
+        session.request_features(b, 10, url);
+
+        assert!(!*a_gate.lock(), "A's answer cannot follow B's");
+        assert!(session.sims[&a].features_task.is_none());
+        assert!(session.sims[&a].features_owed);
+        assert!(*session.sims[&b].features_live.lock());
+    }
+
+    /// B, on the agent's handle, becomes main without its SimulatorFeatures
+    /// capability nor its handshake: World's features, A's, are reset
+    /// rather than kept for B, and B's handshake is published when it
+    /// comes.
+    #[tokio::test]
+    async fn a_main_without_the_features_capability_resets_them() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13055".parse().expect("A"),
+            "127.0.0.1:13056".parse().expect("B"),
+            "127.0.0.1:13057".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.on_region_handshake(a, handshake_of(0xA));
+        // B was added after A, before its capabilities and its handshake
+        session.sims.get_mut(&b).expect("B").caps = Arc::default();
+        assert!(!session.sims[&b].features_owed);
+        received.try_iter().for_each(drop);
+
+        promote(&mut session, b);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 })),
+            "{events:?}"
+        );
+        assert!(session.sims[&b].features_owed, "asked once its capabilities come");
+        assert!(session.sims[&a].features_owed);
+        assert!(session.sims[&b].handshake_owed, "World has A's region info");
+        session.on_region_handshake(b, handshake_of(0xB));
+        let published = handshakes(&received);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
+        assert!(published[0].is_main);
+    }
+
+    /// A second, larger answer to a neighbour's seed brings the
+    /// SimulatorFeatures capability its first answer lacked: the features
+    /// are asked with it.
+    #[tokio::test]
+    async fn a_larger_seed_answer_asks_the_features_it_brings() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13064".parse().expect("A"),
+            "127.0.0.1:13065".parse().expect("B"),
+            "127.0.0.1:13066".parse().expect("C"),
+        );
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        let features = session.sims[&b].caps["SimulatorFeatures"].clone();
+        let seed = session.sims[&b].seed.clone().expect("seed");
+        session.sims.get_mut(&b).expect("B").caps = Arc::new(HashMap::from([("Foo".to_owned(), "http://127.0.0.1:9/foo".to_owned())]));
+
+        session.on_caps(
+            b,
+            &seed,
+            Ok(HashMap::from([
+                ("Foo".to_owned(), "http://127.0.0.1:9/foo".to_owned()),
+                ("SimulatorFeatures".to_owned(), features),
+            ])),
+        );
+
+        let sim = &session.sims[&b];
+        assert!(sim.features_task.is_some());
+        assert!(!sim.features_to_ask(), "its request is running");
+        assert!(session.sims[&a].features_owed, "B's answer replaces A's");
+    }
+
+    fn handshake_of(region: u128) -> RegionHandshake {
+        let mut handshake = RegionHandshake::default();
+        handshake.region_info2.region_id = Uuid::from_u128(region);
+        handshake
+    }
+
+    fn handshakes(received: &crossbeam_channel::Receiver<(Instant, NetEvent)>) -> Vec<Arc<crate::types::RegionInfo>> {
+        received
+            .try_iter()
+            .filter_map(|(_, event)| match event {
+                NetEvent::RegionHandshake(info) => Some(info),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A neighbour on the agent's region's handle: its handshake would
+    /// replace that region's name, water and terrain in World. Held back,
+    /// and published when it becomes main.
+    #[tokio::test]
+    async fn a_neighbour_on_the_agents_handle_holds_its_handshake_back() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13058".parse().expect("A"),
+            "127.0.0.1:13059".parse().expect("B"),
+            "127.0.0.1:13060".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.on_region_handshake(a, handshake_of(0xA));
+        assert_eq!(handshakes(&received).len(), 1, "the agent's region's");
+
+        session.on_region_handshake(b, handshake_of(0xB));
+        assert!(handshakes(&received).is_empty(), "B's is held back");
+        assert!(session.sims[&b].handshake_owed);
+
+        promote(&mut session, b);
+        let published = handshakes(&received);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
+        assert_eq!(published[0].handle, 10);
+        assert!(published[0].is_main);
+        assert!(session.sims[&a].handshake_owed, "World now has B's");
+
+        promote(&mut session, c);
+        promote(&mut session, a);
+        let published = handshakes(&received);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].region_id, Uuid::from_u128(0xA));
+    }
+
+    /// With the agent on C/30, A's then B's handshakes on handle 10: when B
+    /// closes, A's is published again, World having B's.
+    #[tokio::test]
+    async fn a_survivor_publishes_its_handshake_again() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13061".parse().expect("A"),
+            "127.0.0.1:13062".parse().expect("B"),
+            "127.0.0.1:13063".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        session.on_region_handshake(a, handshake_of(0xA));
+        session.on_region_handshake(b, handshake_of(0xB));
+        assert_eq!(handshakes(&received).len(), 2);
+        assert!(session.sims[&a].handshake_owed);
+
+        session.remove_sim(b);
+
+        let published = handshakes(&received);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].region_id, Uuid::from_u128(0xA));
+        assert!(!published[0].is_main);
+    }
+
+    /// A features request that fails leaves its circuit owing them, and
+    /// resets World's features of the handle when they may be another
+    /// circuit's: the next promotion asks again.
+    #[tokio::test]
+    async fn a_failed_features_request_stays_owed() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13067".parse().expect("A"),
+            "127.0.0.1:13068".parse().expect("B"),
+            "127.0.0.1:13069".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        session.sims.get_mut(&a).expect("A").owe_features();
+        let url = session.sims[&a].caps["SimulatorFeatures"].clone();
+        session.request_features(a, 10, url);
+        let (gate, answered) = {
+            let sim = session.sims.get_mut(&a).expect("A");
+            sim.features_task.take().expect("request").abort();
+            (sim.features_live.clone(), sim.features_answered.clone())
+        };
+        assert!(session.sims[&a].owes_features(), "owed until the answer is published");
+        received.try_iter().for_each(drop);
+
+        // its retries are exhausted
+        finish_features(&sh.events, &gate, &answered, true, 10, None);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            matches!(events.as_slice(), [NetEvent::SimulatorFeaturesUnknown { handle: 10 }]),
+            "{events:?}"
+        );
+        assert!(session.sims[&a].features_to_ask());
+        promote(&mut session, a);
+        assert!(session.sims[&a].features_task.is_some(), "asked again");
+
+        // a published answer pays the debt; a late one after a cancel does not
+        let (gate, answered) = (session.sims[&a].features_live.clone(), session.sims[&a].features_answered.clone());
+        finish_features(
+            &sh.events,
+            &gate,
+            &answered,
+            true,
+            10,
+            Some(NetEvent::SimulatorFeaturesUnknown { handle: 10 }),
+        );
+        assert!(!session.sims[&a].owes_features());
+        received.try_iter().for_each(drop);
+        let late_gate = Arc::new(Mutex::new(false));
+        let late = Arc::new(AtomicBool::new(false));
+        finish_features(&sh.events, &late_gate, &late, true, 10, None);
+        assert!(received.try_iter().next().is_none(), "a cancelled request sends nothing");
+    }
+
+    /// B, holding the agent's region's handle, keeps its handshake back;
+    /// a later RegionInfo and SimStats from it are not published either,
+    /// but kept in its region info: promoted, B publishes the latest.
+    #[tokio::test]
+    async fn a_held_back_handshake_keeps_the_latest_region_info() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13070".parse().expect("A"),
+            "127.0.0.1:13071".parse().expect("B"),
+            "127.0.0.1:13072".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        let mut handshake = handshake_of(0xB);
+        handshake.region_info.water_height = 20.0;
+        session.on_region_handshake(b, handshake);
+        received.try_iter().for_each(drop);
+
+        let mut bytes = Vec::new();
+        let mut region_info = msgs::RegionInfo::default();
+        region_info.region_info.water_height = 25.0;
+        aurora_msg::build_packet(&region_info, 1, false, false, &[], &mut bytes);
+        session.on_datagram(&bytes, b);
+        let mut stats = SimStats::default();
+        stats.region.region_flags = region_flags::BLOCK_FLY;
+        stats.region.object_capacity = 30_000;
+        bytes.clear();
+        aurora_msg::build_packet(&stats, 2, false, false, &[], &mut bytes);
+        session.on_datagram(&bytes, b);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                NetEvent::WaterHeight { .. } | NetEvent::RegionFlags { .. } | NetEvent::Estate(_)
+            )),
+            "B would replace the agent's region's: {events:?}"
+        );
+        promote(&mut session, b);
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        let published = events
+            .iter()
+            .position(|event| {
+                matches!(event, NetEvent::RegionHandshake(info)
+                    if info.water_height == 25.0 && info.region_flags == region_flags::BLOCK_FLY)
+            })
+            .expect("B's latest region info");
+        assert!(
+            events[published..].iter().any(|event| matches!(
+                event,
+                NetEvent::RegionFlags {
+                    handle: 10,
+                    flags: region_flags::BLOCK_FLY,
+                    max_tasks: 30_000,
+                }
+            )),
+            "its object capacity too: {events:?}"
+        );
+    }
+
+    /// B/10 is promoted again with its features request still running. The
+    /// same seed keeps the request; a new seed cancels it at once and
+    /// resets World's features, A's, though the new seed's own request
+    /// waits for CompleteAgentMovement. A new seed for a circuit that is
+    /// not promoted (EstablishAgentCommunication) does the same.
+    #[tokio::test]
+    async fn a_new_seed_cancels_the_features_asked_with_the_old_one() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13079".parse().expect("A"),
+            "127.0.0.1:13080".parse().expect("B"),
+            "127.0.0.1:13081".parse().expect("C"),
+        );
+        for (new_seed, promoted) in [(false, true), (true, true), (true, false)] {
+            let (events, received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = three_circuits(&sh, sock.clone(), a, b, c);
+            promote(&mut session, b);
+            let gate = session.sims[&b].features_live.clone();
+            assert!(*gate.lock(), "B asks its features");
+            promote(&mut session, c);
+            received.try_iter().for_each(drop);
+
+            let seed = if new_seed {
+                "http://127.0.0.1:9/seed-new".to_owned()
+            } else {
+                session.sims[&b].seed.clone().expect("seed")
+            };
+            if promoted {
+                session.switch_region(10, Some(Ipv4Addr::LOCALHOST), b.port(), seed, (256, 256), true);
+                assert!(session.sims[&b].seed_after_cam, "the seed's request waits");
+            } else {
+                session.set_seed(b, seed);
+            }
+
+            assert_eq!(*gate.lock(), !new_seed);
+            assert!(session.sims[&b].owes_features());
+            let resets = received
+                .try_iter()
+                .filter(|(_, event)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count();
+            assert_eq!(resets, usize::from(new_seed), "new seed {new_seed}, promoted {promoted}");
+        }
+    }
+
+    /// B's features were published, then its seed changes: they are reset
+    /// and owed, as the new seed may lack the capability. The same seed
+    /// keeps them.
+    #[tokio::test]
+    async fn a_new_seed_resets_the_features_published_with_the_old_one() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13085".parse().expect("A"),
+            "127.0.0.1:13086".parse().expect("B"),
+            "127.0.0.1:13087".parse().expect("C"),
+        );
+        for new_seed in [false, true] {
+            let (events, received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = three_circuits(&sh, sock.clone(), a, b, c);
+            session.main = Some(c);
+            // (alone on its handle: nothing else makes B owe its features)
+            session.sims.remove(&a);
+            let sim = session.sims.get_mut(&b).expect("B");
+            sim.owe_features();
+            sim.features_answered.store(true, Ordering::Release);
+            let seed = if new_seed {
+                "http://127.0.0.1:9/seed-new".to_owned()
+            } else {
+                sim.seed.clone().expect("seed")
+            };
+
+            session.set_main(b, seed);
+
+            assert_eq!(session.sims[&b].owes_features(), new_seed);
+            let resets = received
+                .try_iter()
+                .filter(|(_, event)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count();
+            assert_eq!(resets, usize::from(new_seed));
+        }
+    }
+
+    /// A teleport on the agent's own host leaves handle 10 to B, whose
+    /// region blocks flying: B's region info is published only once World
+    /// knows that the agent has left the handle.
+    #[tokio::test]
+    async fn a_survivor_publishes_after_the_agent_has_left_its_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13088".parse().expect("A"),
+            "127.0.0.1:13089".parse().expect("B"),
+            "127.0.0.1:13090".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        let mut handshake = handshake_of(0xB);
+        handshake.region_info.region_flags = region_flags::BLOCK_FLY;
+        session.on_region_handshake(b, handshake);
+        session.sims.get_mut(&b).expect("B").max_tasks = Some(30_000);
+        received.try_iter().for_each(drop);
+        let seed = session.sims[&a].seed.clone().expect("seed");
+
+        session.switch_region(50, Some(Ipv4Addr::LOCALHOST), a.port(), seed, (256, 256), true);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        let at = |wanted: fn(&NetEvent) -> bool| events.iter().position(wanted).expect("published");
+        let left = at(|event| matches!(event, NetEvent::MainRegionChanged { handle: 50 }));
+        assert!(left < at(|event| matches!(event, NetEvent::RegionHandshake(info) if info.handle == 10)));
+        assert!(
+            left < at(|event| matches!(
+                event,
+                NetEvent::RegionFlags {
+                    handle: 10,
+                    max_tasks: 30_000,
+                    ..
+                }
+            ))
+        );
+    }
+
+    /// With the agent on C/30, B's handshake on handle 10, then A's
+    /// SimStats or RegionInfo on it: World has A's values, so B publishes
+    /// its own again when A closes.
+    #[tokio::test]
+    async fn a_later_update_from_another_circuit_is_undone_when_it_closes() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13082".parse().expect("A"),
+            "127.0.0.1:13083".parse().expect("B"),
+            "127.0.0.1:13084".parse().expect("C"),
+        );
+        let mut stats = SimStats::default();
+        stats.region.region_flags = region_flags::BLOCK_FLY;
+        let mut region_info = msgs::RegionInfo::default();
+        region_info.region_info.water_height = 25.0;
+        let (mut stats_bytes, mut region_info_bytes) = (Vec::new(), Vec::new());
+        aurora_msg::build_packet(&stats, 1, false, false, &[], &mut stats_bytes);
+        aurora_msg::build_packet(&region_info, 1, false, false, &[], &mut region_info_bytes);
+        for bytes in [stats_bytes, region_info_bytes] {
+            let (events, received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = three_circuits(&sh, sock.clone(), a, b, c);
+            session.main = Some(c);
+            session.on_region_handshake(b, handshake_of(0xB));
+            assert!(!session.sims[&b].handshake_owed);
+            session.on_datagram(&bytes, a);
+            assert!(session.sims[&b].handshake_owed, "World has A's values");
+            received.try_iter().for_each(drop);
+
+            session.remove_sim(a);
+
+            let published = handshakes(&received);
+            assert_eq!(published.len(), 1);
+            assert_eq!(published[0].region_id, Uuid::from_u128(0xB));
+            assert_eq!(published[0].region_flags, 0);
+            assert_eq!(published[0].water_height, 0.0);
+        }
+    }
+
+    /// A teleport to a known host that now answers for another region:
+    /// the region it was is retired, and its handshake, which described
+    /// that region, is not replayed under the new handle.
+    #[tokio::test]
+    async fn a_teleport_to_a_moved_host_drops_its_handshake() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13073".parse().expect("A"),
+            "127.0.0.1:13074".parse().expect("B"),
+            "127.0.0.1:13075".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        session.sims.get_mut(&a).expect("A").handle = 20;
+        session.on_region_handshake(b, handshake_of(0xB));
+        session.sims.get_mut(&b).expect("B").handshake_owed = true;
+        received.try_iter().for_each(drop);
+        let seed = session.sims[&b].seed.clone().expect("seed");
+
+        session.switch_region(50, Some(Ipv4Addr::LOCALHOST), b.port(), seed, (256, 256), true);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::RegionHandshake(_))),
+            "{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { handle: 10 })));
+        let sim = &session.sims[&b];
+        assert_eq!(sim.handle, 50);
+        assert!(sim.handshake.is_none());
+        assert!(sim.features_task.is_some(), "its features asked for the new handle");
+    }
+
+    /// A teleport to another region on the agent's own host, a neighbour
+    /// on the destination handle still asking its features: the
+    /// neighbour's request is cancelled, so its answer cannot replace the
+    /// agent's region's, and the agent's region owes its own.
+    #[tokio::test]
+    async fn a_teleport_on_the_agents_host_takes_the_new_handle_over() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13076".parse().expect("A"),
+            "127.0.0.1:13077".parse().expect("B"),
+            "127.0.0.1:13078".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        session.main = Some(c);
+        session.sims.remove(&b);
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let sim = session.sims.get_mut(&a).expect("A");
+            sim.features_task = Some(tokio::spawn(std::future::pending::<()>()));
+            sim.features_live = a_gate.clone();
+        }
+        received.try_iter().for_each(drop);
+
+        session.switch_region(
+            10,
+            Some(Ipv4Addr::LOCALHOST),
+            c.port(),
+            "http://127.0.0.1:9/seed-new".to_owned(),
+            (256, 256),
+            true,
+        );
+
+        assert!(!*a_gate.lock(), "A's answer cannot replace the agent's region's");
+        assert!(session.sims[&a].features_owed);
+        assert!(session.sims[&c].owes_features());
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 })),
+            "the new seed's answer asks them: {events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { handle: 30 })));
+    }
+
+    #[tokio::test]
+    async fn sim_for_handle_prefers_the_agents_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13010".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        // each map has its own hash order: several of them cover both orders
+        for n in 0..16u16 {
+            let neighbour_addr: SocketAddr = format!("127.0.0.1:{}", 13100 + n).parse().expect("address");
+            let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+            session.sims.get_mut(&neighbour_addr).expect("neighbour").handle = 10;
+            assert_eq!(session.sim_for_handle(10), Some(main_addr));
+            session.main = None;
+            assert!(session.sim_for_handle(10).is_some());
+        }
     }
 }
 

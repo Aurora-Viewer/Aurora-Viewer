@@ -143,7 +143,7 @@ impl Harness {
         }
         if let Some(event) = self.world.apply(event) {
             match event {
-                NetEvent::ObjectProperties(props) => self.tool.on_properties(&self.world, props),
+                NetEvent::ObjectProperties(props) => self.tool.on_properties(&self.world, props, std::iter::empty()),
                 NetEvent::TaskInventory {
                     object,
                     serial,
@@ -547,7 +547,7 @@ fn child_with_no_physics_shape_regains_its_shape_after_relinking() {
         },
     );
     assert_eq!(h.run(), Stage::Done);
-    assert_eq!(h.tool.physics[&local_id].shape_type, 1);
+    assert_eq!(h.tool.physics[&demo::id(local_id)].shape_type, 1);
 }
 
 #[test]
@@ -562,7 +562,7 @@ fn shape_only_physics_replies_keep_materials_and_do_not_send_unchanged_shapes() 
         ..Default::default()
     };
     for local in (demo::ROOT..demo::ROOT + 15).chain(std::iter::once(demo::SOURCE)) {
-        h.tool.physics.insert(local, params);
+        h.tool.physics.insert(demo::id(local), params);
     }
     assert_eq!(h.run(), Stage::Done);
     assert!(h.physics_writes.is_empty());
@@ -581,8 +581,8 @@ fn temporarily_enabled_collision_shape_preserves_custom_materials_with_shape_onl
         restitution: 0.2,
         gravity_multiplier: 0.5,
     };
-    h.tool.physics.insert(local_id, params);
-    h.tool.physics_materials_known.insert(local_id);
+    h.tool.physics.insert(demo::id(local_id), params);
+    h.tool.physics_materials_known.insert(demo::id(local_id));
     h.sim.reply(
         &h.server,
         &BuildCmd::SetPhysicsParams {
@@ -598,7 +598,7 @@ fn temporarily_enabled_collision_shape_preserves_custom_materials_with_shape_onl
     let mut standalone = params;
     standalone.shape_type = 2;
     assert_eq!(h.physics_writes, vec![(local_id, standalone), (local_id, params)]);
-    assert_eq!(h.tool.physics[&local_id], params);
+    assert_eq!(h.tool.physics[&demo::id(local_id)], params);
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn cached_physics_does_not_confirm_a_missing_fresh_reply() {
     let mut h = Harness::new(demo::TARGET);
     h.missing_physics = true;
     for local in (demo::ROOT..demo::ROOT + 15).chain(std::iter::once(demo::SOURCE)) {
-        h.tool.physics.insert(local, Default::default());
+        h.tool.physics.insert(demo::id(local), Default::default());
     }
     let original = h.ids(demo::ROOT);
     assert_eq!(h.run(), Stage::Failed);
@@ -739,6 +739,7 @@ fn full_candidate_permissions_override_missing_update_ownership_and_keep_real_re
                 owner_mask: if modifiable { u32::MAX } else { !perm::MODIFY },
                 ..Default::default()
             }],
+            std::iter::empty(),
         );
         let draft = h.tool.replacement.draft.as_mut().unwrap();
         draft.source = None;

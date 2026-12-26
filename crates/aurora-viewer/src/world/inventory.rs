@@ -75,6 +75,19 @@ pub struct Inventory {
     /// Background reads cooling down. Automatic UI requests cannot bypass
     /// their retry owner; that owner releases them when the retry is due.
     pub(crate) retrying_folders: HashSet<Uuid>,
+    /// Folders the simulator changed while a read of them was on its way:
+    /// that read may predate the change, so they are read again (`read_again`).
+    pub(crate) changed_while_read: HashSet<Uuid>,
+    /// By folder whose read is on its way, what the simulator removed or
+    /// moved elsewhere meanwhile: that read may still list it, and does not
+    /// put it back.
+    pub(crate) removed_while_read: HashMap<Uuid, HashSet<Uuid>>,
+    /// The items the simulator removed, and until when an answer about one of
+    /// them alone may be older than that (`drop_removed`).
+    pub(crate) removed_items: HashMap<Uuid, std::time::Instant>,
+    /// The simulator's moves to a folder not known yet, by entry: done once
+    /// that folder is there (`settle_moves`).
+    pub(crate) waiting_moves: HashMap<Uuid, WaitingMove>,
     /// Folders asked for while the cache file is being read (`hold_requests`).
     pub held: Option<Vec<Uuid>>,
     /// The common system folders were looked for this login (`take_common_folders`).
@@ -127,6 +140,20 @@ pub struct Inventory {
     /// The folder each entry of the Trash came from (`trash_origins`),
     /// loaded for the account at login.
     pub trash_origins: trash_origins::TrashOrigins,
+    /// The user names of the residents keyed calling cards name, once known
+    /// (`name_calling_cards`): a card read again takes its name at once.
+    pub(crate) card_names: HashMap<Uuid, String>,
+    /// Keyed calling cards waiting for their resident's name.
+    pub(crate) cards_to_name: HashSet<Uuid>,
+}
+
+/// A move of the simulator's to a folder not known yet.
+#[derive(Debug, Clone)]
+pub(crate) struct WaitingMove {
+    from: Uuid,
+    to: Uuid,
+    folder: bool,
+    name: Option<String>,
 }
 
 /// Failed read results before the automatic producer's retry budget ends.
@@ -280,7 +307,7 @@ impl Inventory {
         // FetchInventoryDescendents2 may include linked originals from other
         // folders. LLInventoryModel::updateItem indexes each by its parent.
         items.retain(|item| self.items.get(item).is_some_and(|it| it.parent == id) && seen.insert(*item));
-        items.sort_by_cached_key(|i| self.items.get(i).map(|it| crate::natural_order::key(&it.name)).unwrap_or_default());
+        items.sort_by_cached_key(|i| self.items.get(i).map(item_order_key).unwrap_or_default());
         if let Some(f) = self.folders.get_mut(&id) {
             f.children = kids;
             f.items = items;
@@ -412,6 +439,14 @@ impl Inventory {
         let mut refreshed: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
         let mut stale = Vec::new();
         for mut c in contents {
+            let gone = self.removed_while_read.remove(&c.folder_id).unwrap_or_default();
+            if gone.contains(&c.folder_id) && !self.folders.contains_key(&c.folder_id) {
+                // removed while it was read: its contents went with it
+                self.retrying_folders.remove(&c.folder_id);
+                continue;
+            }
+            c.folders.retain(|folder| !gone.contains(&folder.id));
+            c.items.retain(|item| !gone.contains(&item.id));
             // Inventory versions advance as copies arrive (Firestorm's
             // LLInventoryModel::accountForUpdate). A delayed pre-copy HTTP
             // snapshot must not replace the newer, populated folder. The
@@ -419,10 +454,11 @@ impl Inventory {
             // is canonical: AISUpdate::parseCategory resets the version to
             // unknown before it refetches), or a folder whose local version
             // ran ahead of the server's would be read again forever.
-            if self
-                .folders
-                .get(&c.folder_id)
-                .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
+            if self.changed_while_read.remove(&c.folder_id)
+                || self
+                    .folders
+                    .get(&c.folder_id)
+                    .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
             {
                 stale.push(c.folder_id);
                 continue;
@@ -462,6 +498,15 @@ impl Inventory {
             item_ids.extend(self.repaired_parents.iter().filter_map(|(item, parent)| {
                 (*parent == c.folder_id && self.items.get(item).is_some_and(|it| it.parent == *parent)).then_some(*item)
             }));
+            // What waits to leave for a folder not known yet stays listed here
+            // until then, though the server lists it there already.
+            for (id, _) in self.waiting_moves.iter().filter(|(_, waiting)| waiting.from == c.folder_id) {
+                if self.items.get(id).is_some_and(|item| item.parent == c.folder_id) && !item_ids.contains(id) {
+                    item_ids.push(*id);
+                } else if self.folders.get(id).is_some_and(|f| f.info.parent == c.folder_id) && !child_ids.contains(id) {
+                    child_ids.push(*id);
+                }
+            }
             if c.version >= 0 {
                 refreshed.insert(c.folder_id, item_ids.iter().copied().collect());
             }
@@ -520,6 +565,7 @@ impl Inventory {
             }
             self.request(*id);
         }
+        self.settle_moves();
         stale
     }
 
@@ -550,13 +596,16 @@ impl Inventory {
     fn add_items_inner(&mut self, items: Vec<InvItem>) {
         self.generation += 1;
         for mut it in items {
+            self.removed_items.remove(&it.id);
             self.item_failures.remove(&it.id);
             self.item_retries.remove(&it.id);
             self.missing_items.remove(&it.id);
             self.gave_up_at.remove(&it.id);
             self.give_up_rounds.remove(&it.id);
+            self.listed_again(it.id, it.parent);
             self.preserve_favorite(&mut it);
-            calling_card_target(&mut it);
+            self.preserve_thumbnail(&mut it);
+            calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
             if !it.parent.is_nil() && self.repaired_parents.get(&it.id).is_some_and(|parent| *parent != it.parent) {
                 self.repaired_parents.remove(&it.id);
                 self.pending_parent_repairs.remove(&it.id);
@@ -572,14 +621,60 @@ impl Inventory {
                 && (f.state == FetchState::Fetched || self.repaired_parents.get(&it.id) == Some(&it.parent))
                 && !f.items.contains(&it.id)
             {
-                let key = it.name.to_lowercase();
+                let key = item_order_key(&it);
                 let at = f
                     .items
-                    .partition_point(|other| items.get(other).is_some_and(|o| o.name.to_lowercase() <= key));
+                    .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
                 f.items.insert(at, it.id);
             }
             self.items.insert(it.id, it);
         }
+    }
+
+    /// The calling cards waiting for their resident's name get it once
+    /// `user_name` knows it (LLAvatarNameCache::get, then
+    /// LLViewerInventoryItem::onCallingCardNameLookup,
+    /// indra/newview/llviewerinventory.cpp: `rename(getUserName())`), in our
+    /// copy only, and take their sorted place again. `user_name` may queue
+    /// the lookup of a name it does not know yet. Returns whether a card
+    /// was renamed.
+    pub fn name_calling_cards(&mut self, user_name: impl Fn(Uuid) -> Option<String>) -> bool {
+        if self.cards_to_name.is_empty() {
+            return false;
+        }
+        let mut renamed = false;
+        for id in std::mem::take(&mut self.cards_to_name) {
+            let Some(target) = self.items.get(&id).and_then(calling_card_key) else {
+                continue;
+            };
+            let Some(name) = user_name(target).filter(|n| !n.is_empty()) else {
+                self.cards_to_name.insert(id);
+                continue;
+            };
+            self.card_names.insert(target, name.clone());
+            let Some(item) = self.items.get_mut(&id) else { continue };
+            if item.name == name {
+                continue;
+            }
+            item.name = name;
+            // `sort_children`'s order
+            let (parent, key) = (item.parent, item_order_key(item));
+            let items = &self.items;
+            if let Some(f) = self.folders.get_mut(&parent)
+                && let Some(at) = f.items.iter().position(|other| *other == id)
+            {
+                f.items.remove(at);
+                let at = f
+                    .items
+                    .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
+                f.items.insert(at, id);
+            }
+            renamed = true;
+        }
+        if renamed {
+            self.generation += 1;
+        }
+        renamed
     }
 
     /// A BulkUpdateInventory (a delivery, a gift, an unpack): applied like
@@ -608,11 +703,20 @@ impl Inventory {
     /// version once per update. Repeated records do not advance it again.
     pub fn server_updated(&mut self, folders: Vec<InvFolder>, mut items: Vec<InvItem>) {
         items.retain(|item| !item.id.is_nil());
+        for id in folders.iter().map(|f| f.id).chain(items.iter().map(|item| item.id)) {
+            // where the simulator says
+            self.waiting_moves.remove(&id);
+        }
+        for folder in &folders {
+            self.listed_again(folder.id, folder.parent);
+            self.listed_again(folder.id, folder.id);
+        }
         for item in &mut items {
             self.preserve_favorite(item);
+            self.preserve_thumbnail(item);
             // before the comparison below: a card's record is otherwise
             // always "changed"
-            calling_card_target(item);
+            calling_card_target(item, &self.card_names, &mut self.cards_to_name);
         }
         let mut changed = HashSet::new();
         // Folders whose subfolders changed, sorted again below; moved items
@@ -670,6 +774,7 @@ impl Inventory {
             self.sort_children(id);
         }
         self.generation += 1;
+        self.settle_moves();
     }
 
     /// Partial/UDP records lack favorite metadata. Preserve what AIS already
@@ -681,6 +786,23 @@ impl Inventory {
         {
             item.favorite = old.favorite;
             item.favorite_known = old.favorite_known;
+        }
+    }
+
+    /// Nor can a UDP record say an item's thumbnail is gone: the message
+    /// system does not carry it. The Second Life viewer lets the
+    /// BulkUpdateInventory record clear it, then fetches the item again over
+    /// AIS for the missing fields (LLInventoryModel::processBulkUpdateInventory,
+    /// indra/newview/llinventorymodel.cpp); Aurora keeps the picture it
+    /// knows, as it does for folders, so a moved item keeps showing its
+    /// picture (#5775).
+    fn preserve_thumbnail(&self, item: &mut InvItem) {
+        if !item.thumbnail_known
+            && item.thumbnail.is_nil()
+            && let Some(old) = self.items.get(&item.id)
+        {
+            item.thumbnail = old.thumbnail;
+            item.thumbnail_known = old.thumbnail_known;
         }
     }
 
@@ -702,10 +824,14 @@ impl Inventory {
                 continue;
             }
             let id = folder.id;
+            // (what waits to move into it is listed once it counts as read)
+            let waiting = std::mem::take(&mut self.waiting_moves);
             self.server_updated(vec![folder], Vec::new());
             if let Some(folder) = self.folders.get_mut(&id) {
                 folder.state = FetchState::Fetched;
             }
+            self.waiting_moves = waiting;
+            self.settle_moves();
         }
     }
 
@@ -765,6 +891,8 @@ impl Inventory {
         items.retain(|id| seen.insert(*id) && (self.items.contains_key(id) || !self.item_reading(*id, attachment, now)));
         let chunk = aurora_net::inventory::ais::ITEM_CHUNK;
         for (index, id) in items.iter().enumerate() {
+            // (asked after its removal: the answer is to be believed)
+            self.removed_items.remove(id);
             if !self.items.contains_key(id) {
                 let chunks = u32::try_from(index / chunk + 1).unwrap_or(u32::MAX);
                 self.items_reading
@@ -784,6 +912,13 @@ impl Inventory {
         for id in ids {
             self.items_reading.remove(&(*id, attachment));
         }
+    }
+
+    /// Leaves out of the answer to a read of items by id those the simulator
+    /// removed since that read was asked: nothing would take them out again.
+    pub fn drop_removed(&mut self, items: &mut Vec<InvItem>, now: std::time::Instant) {
+        self.removed_items.retain(|_, until| now < *until);
+        items.retain(|item| !self.removed_items.contains_key(&item.id));
     }
 
     /// Links' originals unreadable after their attempts, not answered gone
@@ -969,8 +1104,10 @@ impl Inventory {
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));
         self.pending_folder_repairs
             .retain(|id| self.repaired_folder_parents.contains_key(id));
+        self.waiting_moves.retain(|id, _| !removed.contains(id));
         if folders_removed {
             self.folders.retain(|id, _| !removed.contains(id));
+            self.changed_while_read.retain(|id| !removed.contains(id));
         }
         for id in &touched {
             if let Some(folder) = self.folders.get_mut(id) {
@@ -979,6 +1116,243 @@ impl Inventory {
             }
         }
         self.generation += 1;
+    }
+
+    /// LLInventoryModel::removeInventoryItem and removeInventoryFolder: what
+    /// the simulator took out, a no-copy object dropped from an OpenSim
+    /// avatar for one, each parent's version following (accountForUpdate).
+    /// Stricter than the reference, which takes out whatever it is told:
+    /// never a root, a system folder, a folder holding one, nor anything of
+    /// the Library, whose loss would last until the next login.
+    /// What waits to move into a folder removed before it was known goes with
+    /// it.
+    pub fn server_removed(&mut self, folders: &[Uuid], items: &[Uuid]) {
+        let (mut folders, mut items) = (folders.to_vec(), items.to_vec());
+        let ended: Vec<(Uuid, WaitingMove)> = self.waiting_moves.extract_if(|_, waiting| folders.contains(&waiting.to)).collect();
+        for (id, waiting) in ended {
+            // (unless moved elsewhere since, as in `settle_moves`)
+            if waiting.folder && self.folders.get(&id).is_some_and(|f| f.info.parent == waiting.from) {
+                folders.push(id);
+            } else if self.items.get(&id).is_some_and(|item| item.parent == waiting.from) {
+                items.push(id);
+            }
+        }
+        // the system folders and every folder above them
+        let mut held: HashSet<Uuid> = HashSet::new();
+        if !folders.is_empty() {
+            for (id, folder) in &self.folders {
+                if matches!(folder.info.type_default, -1 | 47 | 54) && *id != self.root && *id != self.lib_root {
+                    continue;
+                }
+                let mut above = Some(*id);
+                while let Some(id) = above.filter(|id| held.insert(*id)) {
+                    above = self.folders.get(&id).map(|folder| folder.info.parent);
+                }
+            }
+        }
+        let in_library = |id: &Uuid| self.folders.get(id).is_some_and(|folder| folder.library);
+        // a read on its way may still list them, also those not known here yet
+        let told: Vec<Uuid> = folders
+            .iter()
+            .filter(|id| !held.contains(id) && !in_library(id))
+            .chain(
+                items
+                    .iter()
+                    .filter(|id| !self.items.get(id).is_some_and(|item| in_library(&item.parent))),
+            )
+            .filter(|id| !id.is_nil())
+            .copied()
+            .collect();
+        let gone: Vec<Uuid> = folders
+            .iter()
+            .filter(|id| self.folders.contains_key(id) && !held.contains(id) && !in_library(id))
+            .chain(
+                items
+                    .iter()
+                    .filter(|id| self.items.get(id).is_some_and(|item| !in_library(&item.parent))),
+            )
+            .copied()
+            .collect();
+        let reading = self.drop_from_reads(&told, None);
+        let until = std::time::Instant::now() + ITEM_READ_DEADLINE;
+        self.removed_items
+            .extend(told.iter().filter(|id| items.contains(id)).map(|id| (*id, until)));
+        if gone.is_empty() {
+            return;
+        }
+        log::info!("inventory: {} entries removed by the simulator", gone.len());
+        let parents: HashSet<Uuid> = gone
+            .iter()
+            .filter_map(|id| {
+                self.items
+                    .get(id)
+                    .map(|item| item.parent)
+                    .or_else(|| self.folders.get(id).map(|folder| folder.info.parent))
+            })
+            .collect();
+        for id in parents {
+            let Some(folder) = self.folders.get_mut(&id) else { continue };
+            match folder.state {
+                _ if reading.contains(&id) => {
+                    self.changed_while_read.insert(id);
+                }
+                FetchState::Fetched if folder.info.version >= 0 => {
+                    folder.info.version = folder.info.version.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        let answered = if folders.is_empty() {
+            HashSet::new()
+        } else {
+            self.being_read(true)
+        };
+        self.remove(&gone);
+        // the reads of the folders gone with them are not to be filed
+        for id in answered.into_iter().filter(|id| !self.folders.contains_key(id)) {
+            self.removed_while_read.entry(id).or_default().insert(id);
+        }
+    }
+
+    /// The folders a read on its way may answer for: those asked for, and
+    /// those under them not read yet, whose contents a recursive read brings
+    /// along (`FetchInventoryTree`); with `read_too`, the others under them as
+    /// well.
+    fn being_read(&self, read_too: bool) -> HashSet<Uuid> {
+        let asked = |folder: &Folder| folder.state == FetchState::Fetching;
+        let mut below: Vec<Uuid> = self.folders.iter().filter(|(_, f)| asked(f)).map(|(id, _)| *id).collect();
+        let mut reading: HashSet<Uuid> = below.iter().copied().collect();
+        let mut seen = reading.clone();
+        while let Some(folder) = below.pop().and_then(|id| self.folders.get(&id)) {
+            for id in folder.children.iter().filter(|id| seen.insert(**id)) {
+                if read_too || self.folders.get(id).is_some_and(|f| f.state != FetchState::Fetched) {
+                    reading.insert(*id);
+                }
+                below.push(*id);
+            }
+        }
+        reading
+    }
+
+    /// The reads on their way, but that of `except`, no longer file `ids`.
+    /// Returns the folders being read.
+    fn drop_from_reads(&mut self, ids: &[Uuid], except: Option<Uuid>) -> HashSet<Uuid> {
+        if ids.is_empty() {
+            return HashSet::new();
+        }
+        // (a recursive read lists the contents of those read before as well)
+        for folder in self.being_read(true).into_iter().filter(|id| Some(*id) != except) {
+            self.removed_while_read.entry(folder).or_default().extend(ids);
+        }
+        self.being_read(false)
+    }
+
+    /// `id` is in `parent` (again): a read of that folder from before does not
+    /// know it and is asked again, while those of the others still leave it
+    /// out.
+    fn listed_again(&mut self, id: Uuid, parent: Uuid) {
+        if self.removed_while_read.get_mut(&parent).is_some_and(|gone| gone.remove(&id)) {
+            self.changed_while_read.insert(parent);
+        }
+    }
+
+    /// LLInventoryModel::processMoveInventoryItem: the simulator moved an
+    /// item, renamed when `name` says so, or a folder. The reference ignores
+    /// an item it does not know and files one under a folder it does not
+    /// know, where no list shows it; here the folder of the first is read
+    /// again, and the second stays where it was until its new folder is
+    /// known (`settle_moves`). Moves are applied as they come, like there:
+    /// the messages carry no order of their own.
+    pub fn server_moved(&mut self, id: Uuid, parent: Uuid, folder: bool, name: Option<String>) {
+        let from = if folder {
+            self.folders.get(&id).map(|f| f.info.parent)
+        } else {
+            self.items.get(&id).map(|item| item.parent)
+        };
+        let in_library = |id: &Uuid| self.folders.get(id).is_some_and(|folder| folder.library);
+        if in_library(&parent) || from.as_ref().is_some_and(in_library) {
+            return;
+        }
+        self.waiting_moves.remove(&id);
+        let Some(from) = from else {
+            if !folder {
+                // a read of its old folder, whichever that is, may still list it
+                self.drop_from_reads(&[id], Some(parent));
+                self.listed_again(id, parent);
+                self.read_again(parent);
+            }
+            return;
+        };
+        if !self.folders.contains_key(&parent) {
+            log::warn!("inventory: a move to a folder not known waits for that folder");
+            let waiting = WaitingMove {
+                from,
+                to: parent,
+                folder,
+                name,
+            };
+            self.waiting_moves.insert(id, waiting);
+            return;
+        }
+        let reading = self.being_read(false);
+        self.changed_while_read
+            .extend([from, parent].into_iter().filter(|id| reading.contains(id)));
+        if folder {
+            if let Some(f) = self.folders.get(&id) {
+                let mut moved = f.info.clone();
+                moved.parent = parent;
+                self.server_updated(vec![moved], Vec::new());
+            }
+        } else if let Some(item) = self.items.get(&id) {
+            let mut moved = item.clone();
+            moved.parent = parent;
+            if let Some(name) = name {
+                moved.name = name;
+            }
+            self.server_updated(Vec::new(), vec![moved]);
+        }
+    }
+
+    /// The moves whose folder is known by now, unless the entry has been
+    /// moved elsewhere since.
+    fn settle_moves(&mut self) {
+        if self.waiting_moves.is_empty() {
+            return;
+        }
+        let (folders, items) = (&self.folders, &self.items);
+        let ready: Vec<(Uuid, WaitingMove)> = self
+            .waiting_moves
+            .extract_if(|_, waiting| folders.contains_key(&waiting.to))
+            .collect();
+        let ready: Vec<_> = ready
+            .into_iter()
+            .filter(|(id, waiting)| {
+                let parent = if waiting.folder {
+                    folders.get(id).map(|f| f.info.parent)
+                } else {
+                    items.get(id).map(|item| item.parent)
+                };
+                parent == Some(waiting.from)
+            })
+            .collect();
+        for (id, waiting) in ready {
+            self.server_moved(id, waiting.to, waiting.folder, waiting.name);
+        }
+    }
+
+    /// Read a folder's contents again after a change of the simulator's the
+    /// model could not apply; one not read yet waits for its first read.
+    fn read_again(&mut self, id: Uuid) {
+        match self.folders.get(&id).map(|folder| folder.state) {
+            Some(FetchState::Fetching | FetchState::Unknown) if self.being_read(false).contains(&id) => {
+                self.changed_while_read.insert(id);
+            }
+            Some(FetchState::Fetched) if !self.too_big.contains(&id) => {
+                self.mark_unread([id]);
+                self.request(id);
+            }
+            _ => {}
+        }
     }
 
     /// Write fetched folders and their items (LLInventoryModel::saveToFile).
@@ -1071,13 +1445,27 @@ impl Inventory {
             cur.info.thumbnail = c.thumbnail;
             cur.state = FetchState::Fetched;
             let mut listed = Vec::with_capacity(c.items.len());
+            let mut renamed = false;
             for mut it in c.items {
+                // removed by the simulator while the file was being read
+                if self.removed_items.contains_key(&it.id) {
+                    continue;
+                }
                 // caches written before the cards' target was read
-                calling_card_target(&mut it);
+                let name_before = (it.asset_type == 2).then(|| it.name.clone());
+                calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
+                renamed |= name_before.is_some_and(|name| name != it.name);
                 if !self.items.contains_key(&it.id) {
                     listed.push(it.id);
                     self.items.insert(it.id, it);
                 }
+            }
+            // a card renamed from a name another card of that resident has
+            // already taken moves to its sorted place, as the file's order is
+            // the old name's (`item_order_key`)
+            if renamed {
+                let items = &self.items;
+                listed.sort_by_cached_key(|id| items.get(id).map(item_order_key).unwrap_or_default());
             }
             if let Some(cur) = self.folders.get_mut(&c.id) {
                 cur.items = listed;
@@ -1109,14 +1497,27 @@ impl Inventory {
 /// by key in its description. That key becomes the card's creator, which
 /// every calling card action reads: without it, opening the card showed our
 /// own profile. The friendship cards made by the server have no key there.
-fn calling_card_target(item: &mut InvItem) {
-    // LLUUID::set accepts the 36-character hyphenated form
-    if item.asset_type == 2
-        && item.desc.len() == 36
-        && let Ok(id) = Uuid::try_parse(&item.desc)
-    {
-        item.creator = id;
+/// The card is also renamed to the resident's user name, here and only
+/// here (never sent): at once with the name last given to a card of theirs
+/// (`names`), and by `Inventory::name_calling_cards` from the name cache
+/// (`pending`), as LLViewerInventoryItem::onCallingCardNameLookup does. Such a card can
+/// arrive with no name at all (#3473).
+fn calling_card_target(item: &mut InvItem, names: &HashMap<Uuid, String>, pending: &mut HashSet<Uuid>) {
+    let Some(id) = calling_card_key(item) else { return };
+    item.creator = id;
+    if let Some(name) = names.get(&id) {
+        item.name = name.clone();
     }
+    // asked again of the name cache, which may know a newer name
+    pending.insert(item.id);
+}
+
+/// The resident a calling card names by key in its description.
+fn calling_card_key(item: &InvItem) -> Option<Uuid> {
+    // LLUUID::set accepts the 36-character hyphenated form
+    (item.asset_type == 2 && item.desc.len() == 36)
+        .then(|| Uuid::try_parse(&item.desc).ok())
+        .flatten()
 }
 
 /// One folder of the cache file: the version it was saved at and its items,
@@ -1262,6 +1663,7 @@ fn read_cache_with_timeout(path: &std::path::Path, timeout: std::time::Duration)
             everyone_mask: v["everyone_mask"].as_i32() as u32,
             next_owner_mask: v["next_owner_mask"].as_i32() as u32,
             thumbnail: v["thumbnail"].as_uuid(),
+            thumbnail_known: true,
             base_mask: v["base_mask"].as_u32(),
             owner_mask: v["owner_mask"].as_u32(),
             last_owner: v["last_owner"].as_uuid(),
@@ -1281,7 +1683,7 @@ fn read_cache_with_timeout(path: &std::path::Path, timeout: std::time::Duration)
         .map(|f| {
             let id = f["id"].as_uuid();
             let mut items = by_parent.remove(&id).unwrap_or_default();
-            items.sort_by_cached_key(|it| crate::natural_order::key(&it.name));
+            items.sort_by_cached_key(item_order_key);
             CachedFolder {
                 id,
                 version: f["version"].as_i32(),
@@ -1305,6 +1707,13 @@ pub fn read_cache_in_background(path: std::path::PathBuf) -> crossbeam_channel::
         log::warn!("cannot start the inventory cache reader: {e}");
     }
     rx
+}
+
+/// The order of a folder's items: `sort_children`, a new or renamed item
+/// (`add_items_inner`) and a renamed calling card (`name_calling_cards`)
+/// place them by it, so all agree.
+fn item_order_key(item: &InvItem) -> crate::natural_order::Key {
+    crate::natural_order::key(&item.name)
 }
 
 #[cfg(test)]
@@ -1939,6 +2348,19 @@ mod tests {
         // the folder that received it is fetched, not restored without it
         assert_eq!(restored.folders[&outfit].state, FetchState::Unknown);
         assert!(restored.folders[&fetched].items.is_empty());
+    }
+
+    #[test]
+    fn what_the_simulator_removed_during_the_read_is_not_restored() {
+        let cache = saved(&fixture());
+        let mut restored = skeleton();
+        let item = Uuid::from_u128(723);
+        restored.server_removed(&[], &[item]);
+        restored.apply_cache(cache);
+        assert!(!restored.items.contains_key(&item));
+        let root = &restored.folders[&restored.root];
+        assert_eq!(root.state, FetchState::Fetched);
+        assert!(!root.items.contains(&item) && !root.items.is_empty());
     }
 
     #[test]

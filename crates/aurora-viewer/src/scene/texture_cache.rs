@@ -252,6 +252,37 @@ pub(super) fn retire_rejected(path: &Path, rejected: &[[u8; 32]], writer: Option
     }
 }
 
+/// A texture's first disk read may be scheduled before we know its size.
+/// Select the start of the BC7 mip chain from its header, before staging.
+pub(super) fn read_streamed(path: &Path, want: u8, limit: Option<u32>, rejected: &[[u8; 32]], resident: Option<u8>) -> Option<Transcoded> {
+    let Some(side) = limit else {
+        return read_guarded(path, want, rejected, resident);
+    };
+    read_for(
+        path,
+        |head| {
+            limited_discard(
+                want,
+                u32_at(head, 12).unwrap_or(0),
+                u32_at(head, 16).unwrap_or(0),
+                head.get(10).copied().unwrap_or(0),
+                side,
+            )
+        },
+        rejected,
+        resident,
+    )
+}
+
+/// The same reduction for cached blocks and the JPEG 2000 they came from.
+pub fn limited_discard(want: u8, width: u32, height: u32, levels: u8, side: u32) -> u8 {
+    want.max(
+        discard_for_side(width, height, side)
+            .min(levels)
+            .min(aurora_assets::j2k::MAX_DISCARD_LEVEL),
+    )
+}
+
 /// Coarse preview reads stay bounded even before the streamer knows the
 /// texture's dimensions. Select from the cache header before loading blocks.
 pub fn read_preview(path: &Path, side: u32) -> Option<Transcoded> {
@@ -634,6 +665,26 @@ mod tests {
         // a chain written now was sealed by the encoder, and an alpha stays
         assert_eq!(at(&opaque, VERSION, "sealed-now.bc7"), [0x40; 16]);
         assert_eq!(at(&meta(0), 5, "sealed-mask.bc7"), [0x40; 16]);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_reads_only_the_requested_bc7_levels() {
+        let path = file("adaptive.bc7", &encode(&meta(2), None, &chain()).expect("file"));
+        for (want, side, expected) in [(0, Some(8), 3), (4, Some(8), 4), (0, None, 2)] {
+            let Some(Transcoded::Bc7(c)) = read_streamed(&path, want, side, &[], None) else {
+                panic!("a BC7 chain");
+            };
+            assert_eq!(c.discard, expected);
+            assert_eq!(c.levels, chain()[usize::from(expected - 2)..]);
+        }
+        use sha2::{Digest, Sha256};
+        let rejected = Sha256::digest(b"source").into();
+        let other = Sha256::digest(b"other!").into();
+        assert!(read_streamed(&path, 0, Some(8), &[rejected], None).is_none());
+        assert_eq!(read_streamed(&path, 0, Some(8), &[other], Some(3)), Some(Transcoded::Resident(3)));
+        assert_eq!(limited_discard(0, 2048, 1024, 5, 256), 3);
+        assert_eq!(limited_discard(0, 1300, 410, 5, 512), 2);
+        assert_eq!(limited_discard(0, 2048, 1024, 1, 256), 1);
     }
 
     #[test]

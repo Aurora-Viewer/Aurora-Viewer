@@ -1,12 +1,12 @@
-//! Bounded reads of the XML, LLSD and XML-RPC replies of grids.
+//! Bounded reads of XML, LLSD and XML-RPC replies and Object Export originals.
 //!
 //! `reqwest::Response::bytes` keeps whatever the server sends, for as long as
 //! it sends it: a grid that is hostile (or a plain-http one with someone in
 //! the middle) can answer a capability, the event queue or the login with an
 //! endless body and the viewer would grow until the system gave up. Every
 //! reply that is parsed as XML goes through [`read`] instead, which stops at
-//! a limit chosen for what the reply is. The binary asset paths (textures,
-//! meshes, sounds) have their own budgets and do not use it.
+//! a limit chosen for what the reply is. Of the binary asset paths only
+//! direct downloads for Object Export use this reader.
 //!
 //! The limits below are generous: a real reply stays far under them, and a
 //! reply over one is refused with a clear error. The decoded size is counted,
@@ -94,10 +94,71 @@ pub async fn read(mut response: reqwest::Response, limit: usize) -> Result<Vec<u
     Ok(bytes)
 }
 
+/// How a gzip file starts: its two magic bytes, then the deflate method
+/// (RFC 1952). No XML, LLSD or XML-RPC document starts with them.
+const GZIP: &[u8] = &[0x1f, 0x8b, 8];
+
+/// The document inside a body that is itself a gzip file, refused past
+/// `limit` bytes; any other body as it came.
+///
+/// The HTTP client decodes `Content-Encoding: gzip`, but not its old name
+/// `x-gzip`, which the grid gives a region's script keywords
+/// (ScriptDefinitions); the Second Life viewer's curl knows both.
+pub fn gunzip(bytes: Vec<u8>, limit: usize) -> Result<Vec<u8>, BodyError> {
+    use std::io::Read;
+    if !bytes.starts_with(GZIP) {
+        return Ok(bytes);
+    }
+    let mut document = Vec::new();
+    flate2::read::MultiGzDecoder::new(bytes.as_slice())
+        .take(limit as u64 + 1)
+        .read_to_end(&mut document)
+        .map_err(|_| BodyError::Transport("damaged gzip reply".to_owned()))?;
+    if document.len() > limit {
+        return Err(BodyError::TooLarge);
+    }
+    Ok(document)
+}
+
+#[cfg(test)]
+pub(crate) fn gzip(document: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut file = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    file.write_all(document).expect("gzip");
+    file.finish().expect("gzip")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_gzip_body_is_decompressed_and_any_other_is_kept() {
+        assert_eq!(gunzip(gzip(b"<llsd/>"), 100).expect("document"), b"<llsd/>");
+        for plain in [b"<llsd/>".as_slice(), b"", b"\x1f", b"\x1f\x8b"] {
+            assert_eq!(gunzip(plain.to_vec(), 100).expect("body"), plain);
+        }
+    }
+
+    #[test]
+    fn a_gzip_body_is_held_to_the_limit_once_decompressed() {
+        // 1 MB of zeros packs in about a kilobyte
+        let packed = gzip(&vec![0; 1_000_000]);
+        assert!(packed.len() < 5_000);
+        assert!(matches!(gunzip(packed.clone(), 999_999), Err(BodyError::TooLarge)));
+        assert_eq!(gunzip(packed, 1_000_000).expect("document").len(), 1_000_000);
+    }
+
+    #[test]
+    fn a_damaged_gzip_body_is_refused() {
+        let packed = gzip(b"<llsd><string>keywords</string></llsd>");
+        assert!(matches!(
+            gunzip(packed[..packed.len() - 9].to_vec(), 100),
+            Err(BodyError::Transport(_))
+        ));
+        assert!(matches!(gunzip(b"\x1f\x8b\x08garbage".to_vec(), 100), Err(BodyError::Transport(_))));
+    }
 
     /// Answers one request with `head` then `body`, split in pieces.
     async fn server(head: String, body: Vec<u8>) -> String {

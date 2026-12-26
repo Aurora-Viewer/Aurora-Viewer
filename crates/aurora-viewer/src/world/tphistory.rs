@@ -488,10 +488,12 @@ impl HistoryStorage {
         }
     }
 
-    /// Automatic import is only for a fresh local history on Agni. Manual
+    /// Automatic import is only for a fresh local history on Agni, or on
+    /// another grid whose Firestorm folder is known (`grid_known`). Manual
     /// imports use the common lists dialog, including its other-grid warning.
     pub fn start_initial_import(&mut self, account: crate::legacy_profile::Account, apps: Vec<PathBuf>) {
-        if account.grid != "agni" || !self.check_initial_import() {
+        let grid = account.grid == "agni" || (account.is_custom() && account.grid_known());
+        if !grid || !self.check_initial_import() {
             return;
         }
         let (sender, receiver) = crossbeam_channel::bounded(1);
@@ -1624,6 +1626,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         let apps = vec![root.join("legacy")];
         let mut storage = HistoryStorage::load(path.clone());
@@ -1650,6 +1653,52 @@ mod tests {
         assert!(storage.initial_import.is_none());
         assert_eq!(storage.merge(places(row)).unwrap(), 0);
         assert_eq!(std::fs::read(source.join(TELEPORT_HISTORY_FILE)).unwrap(), row);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// On another grid, only once Firestorm's folder of that grid is known,
+    /// and only from that folder.
+    #[test]
+    fn first_login_on_another_grid_imports_its_own_folder_only() {
+        use crate::legacy_profile::Account;
+        let root = std::env::temp_dir().join(format!("aurora-tphist-other-grid-{}", uuid::Uuid::new_v4()));
+        let legacy = root.join("legacy");
+        let row = b"{'title':'Plaza','global_pos':[r1,r2,r3],'date':d\"2024-03-01T10:00:00.123456Z\"}\n";
+        let elsewhere = b"{'title':'Elsewhere','global_pos':[r1,r2,r3],'date':d\"2024-03-02T10:00:00.123456Z\"}\n";
+        for (folder, rows) in [
+            ("jane_doe.osgrid", &row[..]),
+            ("jane_doe.metropolis", &elsewhere[..]),
+            ("jane_doe", &elsewhere[..]),
+        ] {
+            std::fs::create_dir_all(legacy.join(folder)).unwrap();
+            std::fs::write(legacy.join(folder).join(TELEPORT_HISTORY_FILE), rows).unwrap();
+        }
+        let mut account = Account {
+            first: "Jane".into(),
+            last: "Doe".into(),
+            grid: "custom_http___login_osgrid_org".into(),
+            labels: Vec::new(),
+        };
+        let apps = vec![legacy];
+        let mut storage = HistoryStorage::load(root.join("unknown").join(TELEPORT_HISTORY_FILE));
+        storage.start_initial_import(account.clone(), apps.clone());
+        assert!(storage.initial_import.is_none());
+        account.labels = vec!["osgrid".into()];
+        let mut storage = HistoryStorage::load(root.join("account").join(TELEPORT_HISTORY_FILE));
+        storage.start_initial_import(account, apps);
+        let rows = storage
+            .initial_import
+            .take()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(rows).unwrap();
+        storage.initial_import = Some(rx);
+        assert_eq!(storage.poll_initial_import().unwrap().unwrap(), 1);
+        assert_eq!(storage.items, places(row));
+        // the merge's save runs on the writer: done before the folder goes
+        storage.flush();
         std::fs::remove_dir_all(root).unwrap();
     }
 

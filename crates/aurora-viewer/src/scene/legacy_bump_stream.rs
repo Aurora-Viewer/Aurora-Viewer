@@ -387,7 +387,7 @@ mod tests {
         s.pressure.hold_max(now);
         s.to_lower = u64::MAX;
         s.recompute_wants();
-        assert!(s.reductions.iter().any(|&(id, keep, _)| id == normal && keep > 0));
+        assert!(s.reductions.iter().any(|r| r.id == normal && r.keep > 0));
         assert!(s.entries[&normal].want > 0);
         assert!(s.bytes_below < 2048 * 2048 * 4);
         s.release(&normal);

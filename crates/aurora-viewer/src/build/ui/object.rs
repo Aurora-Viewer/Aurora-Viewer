@@ -739,7 +739,7 @@ pub fn show_transform_arranged(
         if local {
             [-reach..=reach, -reach..=reach, -reach..=reach]
         } else {
-            [0.0..=region.0, 0.0..=region.1, 0.0..=4096.0]
+            [0.0..=region.0, 0.0..=region.1, 0.0..=world.max_object_height()]
         },
         decimals,
         can_move,

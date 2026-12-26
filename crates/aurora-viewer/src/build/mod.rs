@@ -1,15 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   llmath/llbbox.cpp
+//   [Firestorm] llmath/llbbox.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.cpp
+//   [Firestorm] newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.h
+//   [Firestorm] newview/fsfloaterimport.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   [Firestorm] newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
@@ -45,25 +45,35 @@
 //     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
 //     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
 //     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
-//     shape in edit) and Alexie Birman (patch, rez under land group)
-//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//     shape in edit), Alexie Birman (patch, rez under land group), Armin
+//     Weatherwax (AW, OpenSim limits) and Kitty Barnett (RLVa:KB, what RLVa
+//     keeps from Delete)
+//   [Firestorm] newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
 //     Firestorm port)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/app_settings/settings.xml,
+//   [Firestorm] newview/app_settings/settings.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//   [Second Life viewer] newview/llselectmgr.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//   newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners) and
+//     Kitty Barnett (RLVa:KB, what RLVa keeps from Delete)
+//   [Alchemy] newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -93,6 +103,8 @@ pub mod contents_drop;
 pub mod costs;
 mod cycle;
 pub mod deep_perms;
+#[cfg(test)]
+mod delete_tests;
 pub mod demo;
 pub mod demo_sim;
 pub mod draw;
@@ -159,6 +171,13 @@ const UNLIMITED_PLACEMENT_RAY: f32 = 129.0;
 /// SL prim size limits (llmath/xform.h: DEFAULT_MIN_PRIM_SCALE / MAX).
 pub const MIN_PRIM_SCALE: f32 = 0.01;
 pub const MAX_PRIM_SCALE: f32 = 64.0;
+/// The highest place of an object, LLWorld::getRegionMaxHeight (llmath/xform.h
+/// SL_MAX_OBJECT_Z, and OS_MAX_OBJECT_Z on an OpenSim grid). The Second Life
+/// viewer and Alchemy keep 4096 m everywhere; Firestorm's limit follows the
+/// grid, since OpenSim takes objects up to 10,000 m (#6079).
+/// `World::max_object_height` gives the one that applies.
+pub const MAX_OBJECT_Z: f32 = 4096.0;
+pub const OPENSIM_MAX_OBJECT_Z: f32 = 10_000.0;
 
 /// The sizes a prim may take on the agent's region: OpenSim regions may set
 /// their own in OpenSimExtras (MinPrimScale, MaxPrimScale, which
@@ -816,6 +835,89 @@ pub(crate) fn take_folder(inv: &crate::world::inventory::Inventory, folders: imp
     (known && !trashed).then_some(folder)
 }
 
+/// The clicked surface that made a temporary menu selection reachable.
+#[derive(Clone, Copy)]
+pub struct TakeNearSurface {
+    root: (ObjKey, Uuid),
+    prim: (ObjKey, Uuid),
+    local_point: Vec3,
+    scale: Vec3,
+    volume: aurora_prim::VolumeParams,
+}
+
+impl TakeNearSurface {
+    pub fn capture(world: &World, index: usize, point: Vec3, now: Instant) -> Option<Self> {
+        if !point.is_finite() || point.distance(world.agent.position) > 1.5 || select_type(world, index) != SelectType::World {
+            return None;
+        }
+        let prim = world.objects.get(index)?;
+        let root = world.objects.get(root_of(world, index))?;
+        if prim.is_avatar() || root.is_avatar() {
+            return None;
+        }
+        let (position, rotation, hud) = Scene::object_transform_unshifted(world, index, now)?;
+        let local_point = rotation.inverse() * (point - position);
+        (!hud && local_point.is_finite()).then_some(Self {
+            root: (root.key, root.full_id),
+            prim: (prim.key, prim.full_id),
+            local_point,
+            scale: prim.visual_scale_at(now),
+            volume: prim.visual_volume(),
+        })
+    }
+
+    /// Re-evaluate the same surface against the current agent position.
+    /// A replaced, relinked or reshaped prim loses its captured exception.
+    fn reachable_root(self, world: &World, now: Instant) -> Option<ObjKey> {
+        let index = world.objects.index_of(&self.prim.0)?;
+        let prim = world.objects.get(index)?;
+        let root = world.objects.get(root_of(world, index))?;
+        if prim.full_id != self.prim.1
+            || prim.visual_scale_at(now) != self.scale
+            || prim.visual_volume() != self.volume
+            || (root.key, root.full_id) != self.root
+            || select_type(world, index) != SelectType::World
+        {
+            return None;
+        }
+        let (position, rotation, hud) = Scene::object_transform_unshifted(world, index, now)?;
+        let point = position + rotation * self.local_point;
+        (!hud && point.is_finite() && point.distance(world.agent.position) <= 1.5).then_some(root.key)
+    }
+}
+
+/// A Take that is waiting for the user's answer. Keep the original roots
+/// rather than the temporary menu selection (handle_take, MAINT-290).
+pub struct PendingTake {
+    roots: Vec<(ObjKey, Uuid)>,
+    original_roots: Vec<(ObjKey, Uuid)>,
+    region: Option<RegionHandle>,
+    destination: Uuid,
+    separate: bool,
+    waiting_since: Option<Instant>,
+    near: Option<Box<TakeNearSurface>>,
+    pub warning: crate::ui::context::TakeWarning,
+}
+
+/// A Delete that is waiting for the user's answer: the roots the question
+/// was asked about, by the id they keep when they cross into another region,
+/// and what it warned of (LLSelectMgr::selectDelete).
+#[derive(Debug, Clone)]
+pub struct PendingDelete {
+    roots: Vec<Uuid>,
+    pub warning: crate::ui::context::DeleteWarning,
+}
+
+impl PendingTake {
+    pub fn waiting_for_properties(&self) -> bool {
+        self.waiting_since.is_some()
+    }
+
+    pub fn property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.original_roots.iter().map(|(_, id)| *id)
+    }
+}
+
 #[cfg(test)]
 mod prim_limit_tests {
     use super::PrimLimits;
@@ -1188,25 +1290,6 @@ pub(crate) fn rekeyed(key: ObjKey, pairs: &[(ObjKey, ObjKey)]) -> ObjKey {
     pairs.iter().fold(key, |k, &(old, new)| if k == old { new } else { k })
 }
 
-/// The local ids a map kept by local id moves from and to after the key
-/// changes `pairs`, for the objects now in `selected`: each chain is taken
-/// whole from its first key, as [`rekeyed`] does, so two crossings in one
-/// frame (A to B, then B to C) move A's entry to C, where pair by pair the
-/// first would be skipped (B is not selected) and the second find nothing
-/// under B.
-pub(crate) fn local_id_moves(pairs: &[(ObjKey, ObjKey)], selected: &HashSet<ObjKey>) -> Vec<(u32, u32)> {
-    pairs
-        .iter()
-        .enumerate()
-        // a chain starts at a key no earlier change led to
-        .filter(|&(i, &(old, _))| !pairs[..i].iter().any(|&(_, new)| new == old))
-        .filter_map(|(_, &(old, _))| {
-            let now = rekeyed(old, pairs);
-            (now.local_id != old.local_id && selected.contains(&now)).then_some((old.local_id, now.local_id))
-        })
-        .collect()
-}
-
 /// [`rekeyed`] on every key of a list.
 pub(crate) fn rekey_all(keys: &mut [ObjKey], pairs: &[(ObjKey, ObjKey)]) {
     for k in keys {
@@ -1280,11 +1363,12 @@ pub struct BuildTool {
     /// Objects used as the reference grid (LLSelectMgr::mGridObjects).
     pub grid_objects: Vec<ObjKey>,
     /// Physics shape and material values of selected prims
-    /// (ObjectPhysicsProperties / GetObjectPhysicsData).
-    pub physics: HashMap<u32, aurora_net::build::PhysicsParams>,
+    /// (ObjectPhysicsProperties / GetObjectPhysicsData), by object: a local
+    /// id names another prim in each region, and changes at a crossing.
+    pub physics: HashMap<Uuid, aurora_net::build::PhysicsParams>,
     /// Materials actually received from the server, rather than defaults
     /// accompanying a GetObjectPhysicsData reply containing only shape type.
-    pub physics_materials_known: HashSet<u32>,
+    pub physics_materials_known: HashSet<Uuid>,
     /// Whether a mesh has a physics shape of its own (the Features tab's
     /// Prim entry), and the collision blocks asked for to find out.
     pub mesh_physics: mesh_physics::MeshPhysics,
@@ -1300,6 +1384,10 @@ pub struct BuildTool {
     /// Everything the floater keeps between frames (tabs, clipboards,
     /// fields being typed, secondary floaters).
     pub ui: ui::FloaterState,
+    /// Ask before items leave an object's contents: the inventory's
+    /// `inventory.confirm_delete` (the DeleteItems ignore box), given by the
+    /// app each frame.
+    pub confirm_contents_delete: bool,
     /// Capability requests in flight (tag -> what for).
     pub caps: HashMap<u64, edits::CapPurpose>,
     next_tag: u64,
@@ -1446,6 +1534,7 @@ impl Default for BuildTool {
             align: align::Align::default(),
             place: place::Place::default(),
             ui: ui::FloaterState::default(),
+            confirm_contents_delete: true,
             caps: HashMap::new(),
             next_tag: 1,
             menu_selection: false,
@@ -1486,6 +1575,50 @@ impl Default for BuildTool {
             status: String::new(),
             last_frame: None,
         }
+    }
+}
+
+impl BuildTool {
+    /// The session is over: nothing selected, typed, asked, copied or
+    /// awaited in it reaches the next one, which may be another account's,
+    /// in the same region with the same objects. A colour being tried is
+    /// dropped as it is: putting the old one back would send it to the next
+    /// session. The windows close, as `close` leaves them; a field added to
+    /// the struct is not carried over unless it is named below.
+    pub fn session_ended(&mut self) {
+        // what these already sent stays done: nobody is left to finish it
+        for (job, busy) in [
+            ("object replacement", self.replacement_busy()),
+            ("contents permissions", self.ui.bulk.job.is_some()),
+            ("deep permissions", self.ui.bulk.deep.is_some()),
+        ] {
+            if busy {
+                log::warn!("{job}: interrupted by the end of the session, the objects may be partly changed");
+            }
+        }
+        let mut old = std::mem::take(self);
+        old.ui.session_ended();
+        *self = BuildTool {
+            wireframe_supported: old.wireframe_supported,
+            tool: old.tool,
+            edit_mode: old.edit_mode,
+            // (the view's zoom on a HUD is put back once it is not selected)
+            hud_editing: old.hud_editing,
+            confirm_contents_delete: old.confirm_contents_delete,
+            // the choices, not the replacement prepared or under way
+            replacement: replace::Replacement {
+                options: old.replacement.options,
+                ..Default::default()
+            },
+            // an answer to the old session's requests finds none here
+            next_tag: old.next_tag,
+            // this viewer's own local textures, nothing sent
+            local_appearance_changes: old.local_appearance_changes,
+            cam: old.cam,
+            ui: old.ui,
+            tab: old.tab,
+            ..BuildTool::default()
+        };
     }
 }
 
@@ -2045,6 +2178,12 @@ impl BuildTool {
         {
             self.link_properties.remove(&id);
         }
+        // each comes in with all its faces, as in `add`
+        for (idx, _) in highlighted_of(world, &units, self.selection_linked) {
+            if let Some(o) = world.objects.get(idx) {
+                self.faces.remove(&o.key);
+            }
+        }
         // one ObjectSelect per region and 254 prims (sendListToRegions)
         for (handle, ids) in self.wire_ids(world, &units, self.selection_linked) {
             self.send(BuildCmd::Select { handle, local_ids: ids });
@@ -2364,27 +2503,6 @@ impl BuildTool {
             rekey_all(&mut pending.prims, pairs);
             rekey_all(&mut pending.waiting, pairs);
         }
-        // the physics panel's values of the selected prims, by local id
-        // (ObjectPhysicsProperties)
-        let selected: HashSet<ObjKey> = highlighted_of(world, &self.selection, self.selection_linked)
-            .into_iter()
-            .filter_map(|(i, _)| world.objects.get(i).map(|o| o.key))
-            .collect();
-        // every entry is taken out before any goes back in, so one move
-        // never lands on the local id another is about to leave
-        let moved: Vec<_> = local_id_moves(pairs, &selected)
-            .into_iter()
-            .filter_map(|(from, to)| {
-                let params = self.physics.remove(&from)?;
-                Some((to, params, self.physics_materials_known.remove(&from)))
-            })
-            .collect();
-        for (to, params, known) in moved {
-            self.physics.insert(to, params);
-            if known {
-                self.physics_materials_known.insert(to);
-            }
-        }
         self.manip.follow_rekeyed(world, pairs);
         if let Some(g) = &mut self.grab.state {
             g.follow_rekeyed(pairs);
@@ -2551,21 +2669,98 @@ impl BuildTool {
         self.contents_changed(from);
     }
 
-    /// Whether `delete` sends anything: objects selected, none of them worn
-    /// (the Second Life viewer's, Firestorm's and Alchemy's
-    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise).
+    /// Whether the Delete key does anything: objects selected, none of them
+    /// worn, and at least one that is ours, modifiable or no one's (the
+    /// Second Life viewer's, Firestorm's and Alchemy's
+    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise). None may
+    /// be one that RLVa keeps from it (rlvCanDeleteOrReturn,
+    /// indra/newview/rlvcommon.cpp, there too in Firestorm and Alchemy).
+    /// Unlike canDoDelete, it does not ask for every face to be selected, nor
+    /// leave out the navmesh objects of other regions (isPermanentEnforced).
     pub fn can_delete(&self, world: &World) -> bool {
-        !self.attachment_selected(world) && !self.roots(world).is_empty()
+        let roots = self.roots(world);
+        !self.attachment_selected(world)
+            && roots
+                .iter()
+                .filter_map(|&r| world.objects.get(r))
+                .any(|o| crate::ui::context::deletable(o.update_flags))
+            && roots.iter().all(|&r| world.rlva_can_delete_or_return(r))
     }
 
-    /// Delete (to the trash): roots only (LLSelectMgr::selectDelete).
+    /// The Delete key: LLSelectMgr::selectDelete (indra/newview/
+    /// llselectmgr.cpp) asks the same question in the Second Life viewer,
+    /// Firestorm and Alchemy when a selected object is locked, not copyable
+    /// or not ours, else deletes at once. The rights are each root's: a
+    /// child prim answers with its root's (LLViewerObject::permMove,
+    /// permCopy and permYouOwner, indra/newview/llviewerobject.cpp).
+    /// Returns the question; the selection stays while it is open.
+    pub fn request_delete(&mut self, world: &mut World) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let roots = self.roots(world);
+        let pending = Self::pending_delete(world, &roots);
+        if pending.is_none() {
+            self.delete(world);
+        }
+        pending
+    }
+
+    fn pending_delete(world: &World, roots: &[usize]) -> Option<PendingDelete> {
+        let objects = || roots.iter().filter_map(|&r| world.objects.get(r));
+        let warning = crate::ui::context::DeleteWarning::from_flags(objects().map(|o| o.update_flags))?;
+        Some(PendingDelete {
+            roots: objects().map(|o| o.full_id).collect(),
+            warning,
+        })
+    }
+
+    /// LLSelectMgr::confirmDelete (indra/newview/llselectmgr.cpp), once the
+    /// user said yes. Like there, what left the selection meanwhile is not
+    /// deleted; unlike there, neither is what the question was not about:
+    /// what joined the selection, or objects that now need a warning it did
+    /// not give, which are asked about again (the returned question).
+    pub fn confirm_delete(&mut self, world: &mut World, pending: &PendingDelete) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let asked: HashSet<Uuid> = pending.roots.iter().copied().collect();
+        let mut roots = self.roots(world);
+        roots.retain(|&r| world.objects.get(r).is_some_and(|o| asked.contains(&o.full_id)));
+        if roots.is_empty() {
+            return None;
+        }
+        if let Some(now) = Self::pending_delete(world, &roots)
+            && !pending.warning.covers(now.warning)
+        {
+            return Some(now);
+        }
+        let deleted: HashSet<usize> = roots.iter().copied().collect();
+        let units: Vec<ObjKey> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|key| world.objects.index_of(key).is_some_and(|i| deleted.contains(&root_of(world, i))))
+            .collect();
+        self.send_delete(world, &roots);
+        self.drop_selected(world, &units);
+        None
+    }
+
+    /// Delete (to the trash), already confirmed when it has to be: roots
+    /// only (LLSelectMgr::confirmDelete).
     /// The active group goes in DeRezObject, like LLSelectMgr::packDeRezHeader
     /// (indra/newview/llselectmgr.cpp), regardless of the parcel group.
     pub fn delete(&mut self, world: &mut World) {
-        if !self.can_delete(world) {
+        let roots = self.roots(world);
+        if self.attachment_selected(world) || roots.is_empty() {
             return;
         }
-        let roots = self.roots(world);
+        self.send_delete(world, &roots);
+        self.deselect_all(world);
+    }
+
+    fn send_delete(&mut self, world: &mut World, roots: &[usize]) {
         let trash = Self::folder_of_type(world, 14);
         let own = world.agent_id;
         let not_owned = roots
@@ -2577,7 +2772,7 @@ impl BuildTool {
                 })
             })
             .count();
-        for (handle, ids) in self.group_by_region(world, &roots) {
+        for (handle, ids) in self.group_by_region(world, roots) {
             self.send(BuildCmd::DeRez {
                 handle,
                 local_ids: ids,
@@ -2596,13 +2791,232 @@ impl BuildTool {
         } else {
             String::new()
         };
-        self.deselect_all(world);
+    }
+
+    fn take_seat(world: &World) -> Option<usize> {
+        world
+            .objects
+            .index_of_uuid(&world.agent_id)
+            .and_then(|a| world.objects.get(a))
+            .and_then(|a| world.objects.parent_of(a))
+            .map(|i| root_of(world, i))
+    }
+
+    // None is a candidate whose owner permissions have not arrived yet.
+    fn take_root_permission(&self, world: &World, i: usize, seat: Option<usize>) -> Option<bool> {
+        let Some(o) = world.objects.get(i) else {
+            return Some(false);
+        };
+        let f = o.update_flags;
+        if o.is_avatar()
+            || o.is_attachment()
+            || root_of(world, i) != i
+            || select_type(world, i) != SelectType::World
+            || linking::permanent(world, i)
+            || !crate::ui::context::ObjectFacts::from_flags(f, 0, f, &[], seat == Some(i), false).take
+            || !world.rlva_can_delete_or_return(i)
+        {
+            return Some(false);
+        }
+        crate::world::inventory::actions::object_take_transfer(
+            f & crate::ui::context::flags::OBJECT_YOU_OWNER != 0,
+            self.props.get(&o.full_id),
+        )
+    }
+
+    fn take_saved_indices(world: &World, saved: &[(ObjKey, Uuid)]) -> Option<Vec<usize>> {
+        saved
+            .iter()
+            .map(|(key, id)| {
+                let i = world.objects.index_of(key)?;
+                let o = world.objects.get(i)?;
+                (o.full_id == *id && root_of(world, i) == i).then_some(i)
+            })
+            .collect()
+    }
+
+    fn take_saved_policy(world: &World, pending: &PendingTake, now: Instant) -> bool {
+        !world.rlva.enabled()
+            || Self::take_saved_indices(world, &pending.original_roots).is_some_and(|roots| {
+                let near = pending.near.as_deref().and_then(|surface| surface.reachable_root(world, now));
+                roots.into_iter().all(|r| {
+                    let clicked_near = near.is_some() && world.objects.get(r).is_some_and(|o| Some(o.key) == near);
+                    menu_selectable(world, r, clicked_near) && world.rlva_can_delete_or_return(r)
+                })
+            })
+    }
+
+    /// Resolve the saved selection before displaying the confirmation. A
+    /// missing property reply is a wait, not a negative permission result.
+    /// Once ready the eligible roots are immutable until the user's answer.
+    pub fn advance_take(&mut self, world: &World, pending: &mut PendingTake, now: Instant) -> bool {
+        let Some(started) = pending.waiting_since else {
+            return true;
+        };
+        if world.main_region != pending.region {
+            self.status = aurora_i18n::tr!("build-take-region-changed").into();
+            return false;
+        }
+        let Some(roots) = Self::take_saved_indices(world, &pending.original_roots) else {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return false;
+        };
+        if !Self::take_saved_policy(world, pending, now) {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return false;
+        }
+        let seat = Self::take_seat(world);
+        let mut eligible = Vec::new();
+        let mut eligible_indices = Vec::new();
+        let mut waiting = false;
+        for (&r, saved) in roots.iter().zip(&pending.original_roots) {
+            match self.take_root_permission(world, r, seat) {
+                Some(true) => {
+                    if !world.objects.get(r).is_some_and(|o| pending.warning.covers(o.update_flags)) {
+                        self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+                        return false;
+                    }
+                    eligible.push(*saved);
+                    eligible_indices.push(r);
+                }
+                Some(false) => {}
+                None => waiting = true,
+            }
+        }
+        if waiting {
+            if now.saturating_duration_since(started) >= Duration::from_secs(30) {
+                self.status = aurora_i18n::tr!("build-take-properties-unavailable").into();
+                return false;
+            }
+            self.status = aurora_i18n::tr!("build-ui-general-waiting-for-simulator-properties").into();
+            return true;
+        }
+        if eligible.is_empty() {
+            self.status = aurora_i18n::tr!("build-take-no-permitted-objects").into();
+            return false;
+        }
+        // The properties have arrived. Only roots that will actually be
+        // taken determine the destination; freeze it with those roots.
+        pending.destination = self.take_destination(world, &eligible_indices, false);
+        pending.roots = eligible;
+        pending.waiting_since = None;
+        self.status.clear();
+        true
+    }
+
+    /// handle_take: Take (including separate items) asks about locked or
+    /// non-owned roots. Take Copy never asks. No DeRez is queued until OK.
+    pub fn request_take(&mut self, world: &mut World, copy: bool, separate: bool, near: Option<TakeNearSurface>) -> Option<PendingTake> {
+        if !copy && !self.attachment_selected(world) {
+            let roots = self.roots(world);
+            if !roots.is_empty() && self.group_by_region(world, &roots).len() == 1 {
+                let objects: Vec<_> = roots.iter().filter_map(|&r| world.objects.get(r)).collect();
+                if let Some(warning) = crate::ui::context::TakeWarning::from_flags(objects.iter().map(|o| o.update_flags)) {
+                    let now = Instant::now();
+                    let mut pending = PendingTake {
+                        roots: Vec::new(),
+                        original_roots: objects.iter().map(|o| (o.key, o.full_id)).collect(),
+                        region: world.main_region,
+                        destination: self.take_destination(world, &roots, false),
+                        separate,
+                        waiting_since: Some(now),
+                        near: near.map(Box::new),
+                        warning,
+                    };
+                    if !self.advance_take(world, &mut pending, now) {
+                        return None;
+                    }
+                    if pending.waiting_for_properties() {
+                        let seat = Self::take_seat(world);
+                        for &r in &roots {
+                            if self.take_root_permission(world, r, seat).is_none()
+                                && let Some(o) = world.objects.get(r)
+                            {
+                                let commands = self.prim_properties_query(world, o.key);
+                                self.out.extend(commands);
+                            }
+                        }
+                    }
+                    return Some(pending);
+                }
+            }
+        }
+        if separate {
+            self.take_separate(world, copy);
+        } else {
+            self.take(world, copy);
+        }
+        None
+    }
+
+    /// confirm_take / confirm_take_separate. Do not redirect a delayed
+    /// answer to a new selection, a reused local ID or a changed region.
+    /// Revalidate all initially eligible roots; none of the excluded roots
+    /// can be added, even if its permissions change while the question is open.
+    pub fn confirm_take(&mut self, world: &mut World, pending: PendingTake) {
+        if world.main_region != pending.region {
+            self.status = aurora_i18n::tr!("build-take-region-changed").into();
+            return;
+        }
+        if pending.waiting_for_properties() {
+            self.status = aurora_i18n::tr!("build-take-properties-unavailable").into();
+            return;
+        }
+        if !Self::take_saved_policy(world, &pending, Instant::now()) {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return;
+        }
+        let seat = Self::take_seat(world);
+        let Some(roots) = pending
+            .roots
+            .iter()
+            .map(|(key, id)| {
+                let i = world.objects.index_of(key)?;
+                let o = world.objects.get(i)?;
+                (o.full_id == *id && self.take_root_permission(world, i, seat) == Some(true) && pending.warning.covers(o.update_flags))
+                    .then_some(i)
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return;
+        };
+        // The destination was frozen with the eligible roots before the
+        // question. Do not send into a folder that became unavailable,
+        // trashed or a library folder.
+        if !pending.destination.is_nil()
+            && take_folder(&world.inventory, [pending.destination], Self::folder_of_type(world, 14)) != Some(pending.destination)
+        {
+            self.status = aurora_i18n::tr!("build-take-folder-changed").into();
+            return;
+        }
+        // Compare with the original whole selection, not the allowed subset.
+        // Clearing the unchanged selection must not clear a different one.
+        let deselect = self
+            .roots(world)
+            .into_iter()
+            .filter_map(|r| world.objects.get(r).map(|o| (o.key, o.full_id)))
+            .eq(pending.original_roots.iter().copied());
+        self.send_take(world, &roots, false, pending.separate, pending.destination);
+        self.status.clear();
+        if deselect {
+            self.deselect_all(world);
+        }
     }
 
     /// Take into the folder the objects were rezzed from (handle_take), take
     /// a copy into the Objects folder (handle_take_copy; derez_objects).
     /// DeRezObject uses the active group (indra/newview/llviewermenu.cpp).
     pub fn take(&mut self, world: &mut World, copy: bool) {
+        self.take_selection(world, copy, false);
+    }
+
+    /// One DeRezObject per root (derez_objects_separate).
+    pub fn take_separate(&mut self, world: &mut World, copy: bool) {
+        self.take_selection(world, copy, true);
+    }
+
+    fn take_selection(&mut self, world: &mut World, copy: bool, separate: bool) {
         if self.attachment_selected(world) {
             return;
         }
@@ -2610,68 +3024,47 @@ impl BuildTool {
         if roots.is_empty() {
             return;
         }
-        let objects = self.take_destination(world, &roots, copy);
-        let dest = if copy {
-            derez::ACQUIRE_TO_AGENT_INVENTORY
-        } else {
-            derez::TAKE_INTO_AGENT_INVENTORY
-        };
-        // all in one region (AcquireErrorObjectSpan otherwise): the first one's
-        let by_region = self.group_by_region(world, &roots);
-        if by_region.len() > 1 {
-            self.status = aurora_i18n::tr!("build-mod-cannot-take-objects-from-multiple-regions-at-once").into();
-            return;
-        }
-        for (handle, ids) in by_region {
-            self.send(BuildCmd::DeRez {
-                handle,
-                local_ids: ids,
-                destination: dest,
-                destination_id: objects,
-                group_id: world.groups.active,
-            });
-        }
-        // derez_objects
-        world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
-        if !copy {
-            self.deselect_all(world);
-        }
-    }
-
-    /// "Take as separate items" / "Take copies as separate items"
-    /// (derez_objects_separate): one DeRezObject per root, each its own
-    /// transaction and inventory item, with the active group
-    /// (derez_objects, indra/newview/llviewermenu.cpp).
-    pub fn take_separate(&mut self, world: &mut World, copy: bool) {
-        if self.attachment_selected(world) {
-            return;
-        }
-        let roots = self.roots(world);
         if self.group_by_region(world, &roots).len() > 1 {
             self.status = aurora_i18n::tr!("build-mod-cannot-take-objects-from-multiple-regions-at-once").into();
             return;
         }
         let objects = self.take_destination(world, &roots, copy);
+        self.send_take(world, &roots, copy, separate, objects);
+        if !copy {
+            self.deselect_all(world);
+        }
+    }
+
+    fn send_take(&mut self, world: &mut World, roots: &[usize], copy: bool, separate: bool, objects: Uuid) {
         let destination = if copy {
             derez::ACQUIRE_TO_AGENT_INVENTORY
         } else {
             derez::TAKE_INTO_AGENT_INVENTORY
         };
-        for r in &roots {
-            if let Some(o) = world.objects.get(*r) {
-                let (handle, local_id) = (o.key.region, o.key.local_id);
+        if separate {
+            for &r in roots {
+                if let Some(o) = world.objects.get(r) {
+                    self.send(BuildCmd::DeRez {
+                        handle: o.key.region,
+                        local_ids: vec![o.key.local_id],
+                        destination,
+                        destination_id: objects,
+                        group_id: world.groups.active,
+                    });
+                    world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
+                }
+            }
+        } else {
+            for (handle, local_ids) in self.group_by_region(world, roots) {
                 self.send(BuildCmd::DeRez {
                     handle,
-                    local_ids: vec![local_id],
+                    local_ids,
                     destination,
                     destination_id: objects,
                     group_id: world.groups.active,
                 });
-                world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
             }
-        }
-        if !copy {
-            self.deselect_all(world);
+            world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
         }
     }
 
@@ -2978,8 +3371,21 @@ impl BuildTool {
         }
     }
 
-    pub fn on_properties(&mut self, world: &World, props: Vec<ObjectProps>) {
-        // Retain the active selection and this reply when trimming the cache.
+    /// LLSelectMgr::processObjectPhysicsProperties
+    /// (indra/newview/llselectmgr.cpp): the values of the prims of the region
+    /// that answers; those of a prim gone meanwhile are dropped.
+    pub fn on_physics_properties(&mut self, world: &World, region: RegionHandle, prims: Vec<(u32, aurora_net::build::PhysicsParams)>) {
+        for (local_id, params) in prims {
+            let key = ObjKey { region, local_id };
+            if let Some(o) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) {
+                self.physics.insert(o.full_id, params);
+                self.physics_materials_known.insert(o.full_id);
+            }
+        }
+    }
+
+    pub fn on_properties(&mut self, world: &World, props: Vec<ObjectProps>, take_ids: impl IntoIterator<Item = Uuid>) {
+        // Retain the active selection, pending Take and this reply when trimming the cache.
         // Clearing everything used to lose the first property replies of a
         // large OpenSim selection before the remaining replies could arrive.
         let trim = self.props.len().saturating_add(props.len()) > 4096;
@@ -2989,6 +3395,7 @@ impl BuildTool {
                 .flat_map(|root| linking::members(world, root))
                 .filter_map(|i| world.objects.get(i).map(|o| o.full_id))
                 .chain(props.iter().map(|p| p.object_id))
+                .chain(take_ids)
                 .collect()
         } else {
             HashSet::new()
@@ -2997,6 +3404,12 @@ impl BuildTool {
         if trim {
             self.props.retain(|id, _| keep.contains(id));
             self.link_properties.retain(|id| self.props.contains_key(id));
+            // (the physics of an object still there stay: a replacement under
+            // way reads those of objects out of the selection, and a shape
+            // chosen before a new answer would go with default materials)
+            let held = |id: &Uuid| keep.contains(id) || world.objects.index_of_uuid(id).is_some();
+            self.physics.retain(|id, _| held(id));
+            self.physics_materials_known.retain(held);
         }
     }
 
@@ -3012,6 +3425,7 @@ impl BuildTool {
             .clamp(0.001, 0.25);
         self.last_frame = Some(now);
         self.follow_frame(world.main_origin());
+        self.land.drop_unreachable(world);
         let rekeys = world.take_rekeyed();
         self.follow_rekeyed(world, &rekeys);
         self.update_replacement(world, now);
@@ -3698,6 +4112,48 @@ impl BuildTool {
             }
         }
         highlights
+    }
+
+    /// The outlines that are no selection of the build tools: the prims a menu
+    /// or Inspect marks (true = root colour) first, then the object of a Pay,
+    /// Buy or Open window. A prim of both keeps its mark, so that Inspect's
+    /// highlighted row stays the one in the root's colour.
+    pub fn add_outlines(
+        &self,
+        highlights: &mut ObjectHighlights,
+        s: &BuildSettings,
+        marked: impl IntoIterator<Item = (usize, bool)>,
+        window: impl FnOnce() -> Vec<(usize, bool)>,
+    ) {
+        for (idx, current) in marked {
+            if !highlights.contours.contains_key(&idx) {
+                highlights.wire.entry(idx).or_insert(current);
+            }
+        }
+        self.add_window_outline(highlights, s, window);
+    }
+
+    /// Add the objects a Pay, Buy or Open window is about
+    /// (`Interactions::outline`), drawn as the selection a right click makes:
+    /// the style chosen for selections, "Show highlight" asked, and never
+    /// through walls (LLSelectMgr::renderSilhouettes, a transient node;
+    /// Firestorm, indra/newview/llselectmgr.cpp). It keeps the root and child
+    /// colours of that right-click outline, where Firestorm gives a transient
+    /// selection the single ContextSilhouetteColor. There is one selection in
+    /// Firestorm: a real one takes its place, and here the outline comes back
+    /// once it is gone if the window is still up. `outline` gathers the
+    /// object's prims: it runs only when they are drawn.
+    fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: impl FnOnce() -> Vec<(usize, bool)>) {
+        if !s.show_highlight || !self.selection.is_empty() {
+            return;
+        }
+        for (idx, root) in outline() {
+            if self.wireframe_supported && s.show_detailed_selection {
+                highlights.wire.entry(idx).or_insert(root);
+            } else if !highlights.wire.contains_key(&idx) {
+                highlights.contours.insert(idx, root);
+            }
+        }
     }
 
     /// LLToolCompCreate uses Shift / Ctrl to select instead of placing.

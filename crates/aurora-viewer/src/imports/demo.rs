@@ -187,6 +187,7 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
         | "mesh-colors"
         | "mesh-avatar"
         | "mesh-avatar-rigged"
+        | "mesh-avatar-joints"
         | "mesh-journal"
         | "mesh-multiple"
         | "mesh-priced"
@@ -294,7 +295,9 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                         ("animation-demo.bvh", Choice::Bulk),
                         ("material-demo.gltf", Choice::Bulk),
                     ],
-                    Choice::Bulk if mode == "bulk-mesh-denied" => &[("mesh-demo.dae", Choice::Bulk), ("texture-demo.png", Choice::Bulk)],
+                    Choice::Bulk if matches!(mode.as_str(), "bulk-mesh-denied" | "bulk-mesh-refused") => {
+                        &[("mesh-demo.dae", Choice::Bulk), ("texture-demo.png", Choice::Bulk)]
+                    }
                     Choice::Local if local_mesh => &[("mesh-demo.dae", Choice::Local)],
                     Choice::Local if mode.starts_with("local-material") => &[("material-demo.gltf", Choice::Local)],
                     Choice::Local if mode.starts_with("local-texture") => &[("texture-demo.png", Choice::Local)],
@@ -437,10 +440,10 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                             }
                             if matches!(
                                 mode.as_str(),
-                                "mesh-options" | "mesh-avatar" | "mesh-avatar-rigged" | "mesh-journal"
+                                "mesh-options" | "mesh-avatar" | "mesh-avatar-rigged" | "mesh-avatar-joints" | "mesh-journal"
                             ) {
                                 for entry in &mut loaded {
-                                    if mode == "mesh-avatar-rigged"
+                                    if matches!(mode.as_str(), "mesh-avatar-rigged" | "mesh-avatar-joints")
                                         && let Some(Source::Mesh(draft)) = &mut entry.source
                                     {
                                         let scene = Arc::make_mut(&mut draft.scene);
@@ -462,6 +465,8 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                                         draft.options.joints = true;
                                         draft.show_overrides = true;
                                         draft.preview_weights = true;
+                                        // Rig preview, on by default, off in the plain rigged mode
+                                        draft.show_joints = mode == "mesh-avatar-joints";
                                     }
                                     let section = match mode.as_str() {
                                         "mesh-options" => 2usize,

@@ -123,7 +123,7 @@ impl App {
 
     /// The window, drawn with the interface; its actions run at once.
     pub(super) fn dev_toolbox_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette, renderer: &Renderer) {
-        if !self.panels.dev_toolbox {
+        if !self.panels.dev_toolbox || self.toolbox_aside(ctx.input(|i| i.time)) {
             return;
         }
         if self.demo
@@ -245,6 +245,9 @@ impl App {
     }
 
     fn run_tool_action(&mut self, id: &'static str) {
+        if id.starts_with('V') {
+            return self.preview_moment(id);
+        }
         if id == "T2" && aurora_render::shader_reload::request() {
             self.world.system_message(tr!("dev-toolbox-shader-reload-started"));
         }

@@ -279,6 +279,15 @@ pub(crate) struct FrameGen {
     /// interface) drawn into an image of the window's format
     mix_pipeline: wgpu::RenderPipeline,
     mix_group: wgpu::BindGroup,
+    mix_layout: wgpu::BindGroupLayout,
+    /// The world labels moved onto the generated frame (fg_labels.rs): its
+    /// images, made at the first frame with labels
+    labelled: Option<Labelled>,
+    /// a refusal of the video memory is tried again later, the frames
+    /// shown as before meanwhile
+    labelled_backoff: crate::gpu_alloc::Backoff,
+    /// this frame's window image after its labels is in `labelled`
+    labelled_now: bool,
     /// `AURORA_DLSS_FG_DUMP`: the frame as shown drawn aside in [`FORMAT`]
     /// instead, for the dump, then copied into the window's image
     dump_mix: Option<(wgpu::TextureView, wgpu::RenderPipeline)>,
@@ -298,6 +307,18 @@ pub(crate) struct FrameGen {
     /// frames the presenter did not take (paused, or still busy)
     pub not_taken: u64,
     dump: Option<Dump>,
+}
+
+/// [`FrameGen`]'s images for the world labels moved onto the generated
+/// frame (fg_labels.rs): the window's image right after its labels
+/// (`labelled`, [`FORMAT`], blitted as `hudless` and `back` are, so that
+/// the three compare as they are), and NGX's frame with its labels moved
+/// (`moved`, the window's format, the labels drawn on it as on the window);
+/// the mix reads them in the place of `hudless` and `out`.
+struct Labelled {
+    labelled: wgpu::TextureView,
+    moved: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 struct Dump {
@@ -384,7 +405,7 @@ impl FrameGen {
         let back = make("DLSS FG shown", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let hudless = make("DLSS FG hudless", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let formats = [format, FORMAT];
-        let (mut pipelines, mix_group) = mix(device, [&back, &hudless, &out], &formats[..1 + usize::from(dump.is_some())]);
+        let (mut pipelines, mix_group, mix_layout) = mix(device, [&back, &hudless, &out], &formats[..1 + usize::from(dump.is_some())]);
         let dump_mix = (pipelines.len() > 1).then(|| {
             let pipeline = pipelines.remove(1);
             (make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT), pipeline)
@@ -407,6 +428,10 @@ impl FrameGen {
             out,
             mix_pipeline,
             mix_group,
+            mix_layout,
+            labelled: None,
+            labelled_backoff: Default::default(),
+            labelled_now: false,
             dump_mix,
             blit: wgpu::util::TextureBlitter::new(device, FORMAT),
             last: None,
@@ -500,8 +525,17 @@ impl FrameGen {
 
     /// The generated frame (`generated`), under the real frame's
     /// interface, or the real one into a window image. After generation's
-    /// commands.
-    pub fn present_into(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, window: &wgpu::Texture, generated: bool) {
+    /// commands; `moved`: after the labels were drawn on it
+    /// ([`Self::moved_target`]), they are the generated frame's and the
+    /// rest of the interface the real frame's.
+    pub fn present_into(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        window: &wgpu::Texture,
+        generated: bool,
+        moved: bool,
+    ) {
         let target = window.create_view(&wgpu::TextureViewDescriptor::default());
         if !generated {
             self.present_blit.copy(device, encoder, &self.slots[self.slot].real_view, &target);
@@ -530,7 +564,11 @@ impl FrameGen {
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.mix_group, &[]);
+        let group = match &self.labelled {
+            Some(labelled) if moved && self.labelled_now => &labelled.group,
+            _ => &self.mix_group,
+        };
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         if let Some((mixed, _)) = &self.dump_mix {
@@ -539,8 +577,90 @@ impl FrameGen {
     }
 
     /// The window's image before the interface.
-    pub fn copy_hudless(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView) {
+    pub fn copy_hudless(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView) {
+        self.labelled_now = false;
         self.blit.copy(device, encoder, scene, &self.hudless);
+    }
+
+    /// The window's image right after its world labels, before the HUD
+    /// attachments and the windows, after [`Self::copy_hudless`] in the same
+    /// frame: its labels are moved onto the generated frame
+    /// ([`Self::moved_target`]). Nothing while the video memory refuses its
+    /// images (`lost`: the device is lost, not the memory full), or with
+    /// `AURORA_DLSS_FG_DUMP` (its frame as shown is the old mix's).
+    pub fn copy_labelled(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, window: &wgpu::TextureView, lost: bool) {
+        // (an sRGB window, which the renderer takes only when the surface
+        // offers no other 8-bit format, would have the labels drawn in
+        // another encoding than NGX's frame they are drawn on: as before)
+        if self.dump_mix.is_some() || self.format.is_srgb() {
+            return;
+        }
+        if self.labelled.is_none() {
+            let now = std::time::Instant::now();
+            if !self.labelled_backoff.ready(now) {
+                return;
+            }
+            let (made, refused) = crate::gpu_alloc::scoped(device, || self.make_labelled(device));
+            if refused {
+                if !lost {
+                    log::warn!(
+                        "DLSS frame generation: the video memory refused the copies that move the name tags: they show as before for now"
+                    );
+                    self.labelled_backoff.failed_try(now);
+                }
+                return;
+            }
+            self.labelled_backoff.succeeded();
+            self.labelled = Some(made);
+        }
+        if let Some(labelled) = &self.labelled {
+            self.blit.copy(device, encoder, window, &labelled.labelled);
+            self.labelled_now = true;
+        }
+    }
+
+    fn make_labelled(&self, device: &wgpu::Device) -> Labelled {
+        let image = |label, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: self.size.0,
+                        height: self.size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let labelled = image("DLSS FG labelled", FORMAT);
+        let moved = image("DLSS FG labels moved", self.format);
+        let entry = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("DLSS FG interface, labels moved"),
+            layout: &self.mix_layout,
+            entries: &[entry(0, &self.back), entry(1, &labelled), entry(2, &moved)],
+        });
+        Labelled { labelled, moved, group }
+    }
+
+    /// With this frame's window image after its labels kept
+    /// ([`Self::copy_labelled`]): NGX's frame copied into the image the
+    /// labels are drawn on, moved (label_depth.rs `render_moved`), after
+    /// generation's commands; that image, in the window's format. None
+    /// otherwise: the frame is shown as before.
+    pub fn moved_target(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Option<&wgpu::TextureView> {
+        let labelled = self.labelled.as_ref().filter(|_| self.labelled_now)?;
+        self.present_blit.copy(device, encoder, &self.out, &labelled.moved);
+        Some(&labelled.moved)
     }
 
     /// The window's image as shown.
@@ -660,13 +780,13 @@ impl FrameGen {
 }
 
 /// The pass that lays the real frame's interface over the generated frame:
-/// its pipeline for each of `formats`, and its images bound (shown,
-/// hudless, generated), which live as long as the `FrameGen`.
+/// its pipeline for each of `formats`, its images bound (shown, hudless,
+/// generated), which live as long as the `FrameGen`, and their layout.
 fn mix(
     device: &wgpu::Device,
     views: [&wgpu::TextureView; 3],
     formats: &[wgpu::TextureFormat],
-) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup) {
+) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup, wgpu::BindGroupLayout) {
     let entry = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -735,7 +855,7 @@ fn mix(
             cache: None,
         })
     };
-    (formats.iter().map(|&f| pipeline(f)).collect(), group)
+    (formats.iter().map(|&f| pipeline(f)).collect(), group, layout)
 }
 
 /// `AURORA_DLSS_FG_UI=0` (or `off`) for a test: Windows' frame generation
@@ -1331,10 +1451,30 @@ impl Backlog {
 #[cfg(test)]
 mod tests {
     use super::{
-        BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, RING,
+        BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, Meter, RING,
         STALLED_AFTER, Turn, WARY_WAIT, next_slot, runs_on_frame,
     };
     use std::time::{Duration, Instant};
+
+    /// The Meter's `per_drawn` is the ratio of the shown and real
+    /// totals over its second: 120 shown for 60 real is 2, the value
+    /// `publish_fg_status` publishes and `fg_shown_per_drawn` reads
+    /// back for the frame cap. Without totals it stays unknown.
+    #[test]
+    fn the_meter_counts_frames_shown_per_frame_drawn() {
+        let start = Instant::now();
+        let mut meter = Meter::new(start, Some((0, 0)));
+        assert!(meter.frame(start + Duration::from_secs(1)));
+        let measured = meter.take(start + Duration::from_secs(1), Some((120, 60)));
+        assert_eq!(measured.per_drawn, 2.0);
+        assert_eq!(measured.shown_fps, 120.0);
+
+        let mut meter = Meter::new(start, None);
+        assert!(meter.frame(start + Duration::from_secs(1)));
+        let measured = meter.take(start + Duration::from_secs(1), None);
+        assert_eq!(measured.per_drawn, 0.0);
+        assert_eq!(measured.shown_fps, 0.0);
+    }
 
     /// A frame the presenter did not take is drawn again in its slot; one
     /// it took leaves it for the next.

@@ -101,7 +101,7 @@ impl BulkPerms {
     }
 }
 
-struct Job {
+pub(crate) struct Job {
     options: BulkPerms,
     targets: VecDeque<Uuid>,
     failed: HashSet<Uuid>,
@@ -113,7 +113,7 @@ struct Job {
 #[derive(Default)]
 pub struct BulkState {
     pub options: BulkPerms,
-    job: Option<Job>,
+    pub(crate) job: Option<Job>,
     pub(crate) deep: Option<crate::build::deep_perms::Job>,
     pub(crate) status: String,
     /// `AURORA_DEMO_DEEP_PERMS=run`: started once.
@@ -211,6 +211,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
         tool.start_bulk_permissions(world);
     }
     tool.ui.bulk_perms_open = open && !close;
+    if close {
+        widgets::closed_by_user(ctx, "bulk_perms");
+    }
 }
 
 /// Shared bulk-permission controls for object contents and agent inventory.

@@ -249,7 +249,7 @@ fn construction_hides_forbidden_geometry_and_feature_parameters() {
             ..PROBE_DEFAULT
         });
         inspector.tool.physics.insert(
-            object.key.local_id,
+            object.full_id,
             aurora_net::build::PhysicsParams {
                 density: 1234.0,
                 ..Default::default()
@@ -1604,6 +1604,10 @@ struct Inspector {
     text_fonts: Vec<(String, f32)>,
     /// A window drawn before the build tools that takes Escape for itself.
     escape_taken_first: bool,
+    /// Draws the DeleteItems question of an object's contents after the
+    /// build tools, as the app does (`App::contents_delete_dialog`), and
+    /// deletes once it is confirmed.
+    contents_delete_dialog: bool,
     /// The keys the build tools are given as held.
     mods: Mods,
     /// Object > Profile, drawn after the build tools when open: its General
@@ -1641,6 +1645,7 @@ impl Inspector {
             inventory_surface: None,
             numeric_drag: None,
             escape_taken_first: false,
+            contents_delete_dialog: false,
             mods: Mods::default(),
             zoom_fraction: 0.0,
             native_pixels_per_point: 1.0,
@@ -1694,6 +1699,14 @@ impl Inspector {
                 self.mods,
                 &mut env,
             );
+            if self.contents_delete_dialog {
+                use super::super::contents_delete;
+                contents_delete::drop_if_window_gone(&mut self.tool, &self.world, None);
+                let palette = crate::theme::Theme::default().palette();
+                if let Some(delete) = contents_delete::show(ui.ctx(), &palette, &mut self.tool) {
+                    let _ = contents_delete::delete_now(&mut self.tool, &self.world, delete.object, &delete.items);
+                }
+            }
             if let Some(profile) = &mut self.profile {
                 let facts = Default::default();
                 profile.show(ui.ctx(), &crate::theme::Theme::default().palette(), &mut self.world, &facts);
@@ -5106,12 +5119,12 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
 }
 
 /// The build tools' Delete key closes the menus in the frame it sends the
-/// delete, the world's pie menu included, which leaves the key to them while
-/// it shows over the build window (the Second Life viewer's, Firestorm's and
-/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
-/// nothing (a worn object, an empty selection) closes nothing.
+/// delete or asks about it, the world's pie menu included, which leaves the
+/// key to them while it shows over the build window (the Second Life viewer's,
+/// Firestorm's and Alchemy's handle_object_delete, llviewermenu.cpp). A Delete
+/// with nothing to delete (a worn object, an empty selection) closes nothing.
 #[test]
-fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent_or_asked_about() {
     let delete = |inspector: &mut Inspector| -> bool {
         inspector.tool.out.clear();
         let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -5133,10 +5146,30 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
             .iter()
             .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
         let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
-        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        let asked = inspector.tool.ui.object_delete.is_some();
+        assert_eq!(
+            sent || asked,
+            hidden,
+            "the menus close exactly when a delete is sent or asked about"
+        );
+        assert!(!(sent && asked), "nothing is sent while the question is open");
         sent
     };
+    // a locked object: the menus make way for the question
     let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MOVE;
+    assert!(!delete(&mut inspector));
+    assert!(inspector.tool.ui.object_delete.is_some());
+    assert_eq!(inspector.tool.selection.len(), 1);
+
+    let mut inspector = Inspector::new();
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags |=
+        crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_COPY | crate::ui::context::flags::OBJECT_YOU_OWNER;
     for _ in 0..4 {
         inspector.show(vec![]);
     }

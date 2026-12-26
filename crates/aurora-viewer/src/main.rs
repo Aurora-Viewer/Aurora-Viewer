@@ -48,6 +48,8 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod destination_guide;
 mod dev_toolbox;
 mod director;
@@ -67,6 +69,7 @@ mod editor_sync;
 mod external_url;
 mod far_terrain;
 mod fast_hash;
+mod file_watch;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
@@ -123,6 +126,7 @@ mod physics_editor;
 mod pose_stand;
 mod power_saving;
 mod power_state;
+mod present_gate;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -189,6 +193,7 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    allocator::refused::this_is_the_main_thread();
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet
     let allow_overlays = settings::Settings::allow_overlays_at_start();
@@ -213,9 +218,6 @@ fn main() -> anyhow::Result<()> {
     // the stochastic transparency's measurement switches that weaken it
     // (AURORA_ST_GUARDS) are read by development builds alone
     aurora_render::oit_stochastic::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
-    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
-    // source checkout: development builds alone
-    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // the network's measurement variables that ask the grid for more than
     // a Second Life viewer does (AURORA_THROTTLE_MAX_KBPS,
     // AURORA_FETCH_SLOTS): development builds alone
@@ -244,11 +246,19 @@ fn main() -> anyhow::Result<()> {
     {
         return Ok(());
     }
+    // Linux: the menu entry and the icon the window's app_id points to,
+    // before the first window (the splash) maps; logged once the log is up
+    #[cfg(target_os = "linux")]
+    let desktop_entry = desktop_entry::install();
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
+    // source checkout: development builds alone. After the log starts, so
+    // that the folder it found reaches the log
+    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // #2970: a desktop's 1024 open files run out in a busy region
     open_files::raise();
     // Preferences › Network › Proxy: before the first connection of the
@@ -257,6 +267,8 @@ fn main() -> anyhow::Result<()> {
     // the interface language file, read with the settings before the log
     language_file::report();
     splash::settings();
+    #[cfg(target_os = "linux")]
+    desktop_entry::report(desktop_entry);
     // started by an update: its helper waits while the start moves on
     splash::report_to_update();
     splash::test_slow_start();
@@ -374,6 +386,8 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // and the voice's, which are to be on time while the workers fill the PC
+    aurora_voice::set_thread_start(aurora_render::frame_priority::apply);
     // the main and render threads on the cores kept for them on a hybrid
     // processor (sys_probe/cores.rs)
     aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);

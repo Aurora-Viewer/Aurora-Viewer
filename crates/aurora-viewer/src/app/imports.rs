@@ -61,6 +61,28 @@ impl App {
     }
 
     pub(super) fn show_imports(&mut self, ctx: &egui::Context, palette: &Palette) {
+        self.imports_frame(ctx, palette, true);
+    }
+
+    /// The photo mode is over the windows: the importer goes on without its
+    /// own, for the local images of a studio light's texture picker to be
+    /// added, taken off and read again when their file changes. A file just
+    /// added that cannot be read says why at once; the importer, which it
+    /// opens, comes with the other windows. One that fails to be read again
+    /// keeps its last image without a word, as with the importer closed.
+    pub(super) fn imports_over_photo(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let before = self.imports.active.filter(|_| self.imports.open);
+        self.imports_frame(ctx, palette, false);
+        let opened = self.imports.active.filter(|id| self.imports.open && before != Some(*id));
+        let failed = opened.and_then(|id| self.imports.entries.iter().find(|e| e.id == id));
+        if let Some(crate::imports::Status::Error(why)) = failed.map(|e| &e.status) {
+            let now = ctx.input(|i| i.time);
+            self.snapshots.vf.say(why.clone(), true, now);
+        }
+    }
+
+    /// One frame of the importer, with its `windows` or without.
+    fn imports_frame(&mut self, ctx: &egui::Context, palette: &Palette, windows: bool) {
         if self.demo && !self.imports.demo_started {
             // keep a scenario's own balance (AURORA_DEMO_ACTIONS sets one)
             self.world.balance.get_or_insert(1000);
@@ -127,17 +149,7 @@ impl App {
         } else {
             30
         };
-        for entry in &mut self.imports.entries {
-            if let Some(Source::Mesh(draft)) = &mut entry.source {
-                if !self.imports.confirm
-                    && !matches!(entry.status, crate::imports::Status::Uploading)
-                    && draft.quoted_at.is_some_and(|at| at.elapsed().as_secs() >= 300)
-                {
-                    draft.invalidate_quote();
-                }
-                self.imports.discarded_quotes.append(&mut draft.discarded_quotes);
-            }
-        }
+        self.imports.expire_quotes();
         let discarded: Vec<_> = std::mem::take(&mut self.imports.discarded_quotes);
         for token in discarded {
             self.send(NetCommand::DiscardMeshQuote(token));
@@ -171,7 +183,7 @@ impl App {
                 .quote_mesh(id, ctx, &self.scene.jobs, &self.world, &self.settings.inventory, rights);
         }
         if self.demo
-            && matches!(self.imports.demo_mode.as_str(), "bulk-upload" | "folders-upload")
+            && matches!(self.imports.demo_mode.as_str(), "bulk-upload" | "bulk-slow" | "folders-upload")
             && !self.imports.demo_upload_started
             && self.imports.pending_files.is_none()
             && !self.imports.entries.is_empty()
@@ -209,6 +221,16 @@ impl App {
                 self.imports
                     .start_confirmed(&self.world, &self.settings.inventory, &self.settings.imports, &prices);
             }
+        }
+        // `bulk-slow`: each upload is answered after a while, the last file
+        // never, so that the footer stays as it is during an upload
+        if let Some((sent, ..)) = &self.imports.demo_slow_upload
+            && sent.elapsed() >= std::time::Duration::from_secs(4)
+            && let (done, all) = self.imports.upload_progress()
+            && done + 1 < all
+            && let Some((_, request, upload)) = self.imports.demo_slow_upload.take()
+        {
+            self.demo_upload_answer(request, upload);
         }
         let local_demo = self.demo
             && self.imports.demo_mode.starts_with("local-")
@@ -439,6 +461,10 @@ impl App {
                 .filter(|a| self.ao_runtime.plays(&a.id))
                 .map(|a| a.id)
                 .collect();
+            // the mesh preview's pose menu: its still poses, and our AO's
+            // moves
+            crate::imports::mesh::preview::keep_still_poses(&mut self.scene.anims, &self.scene.avatar_lib.rig);
+            self.imports.ao_moves = self.import_ao_moves();
             for entry in &mut self.imports.entries {
                 if active_before.contains(&entry.id)
                     && let Some(Source::Mesh(draft)) = &entry.source
@@ -485,14 +511,18 @@ impl App {
         // a close by the window's button or Ctrl+U comes outside this frame
         let was_open = self.imports.shown_last_frame;
         self.import_own_stage(ctx);
-        let mut actions = crate::imports::ui::show(
-            ctx,
-            palette,
-            &mut self.imports,
-            &mut self.settings.imports,
-            &self.world,
-            &self.settings.inventory,
-        );
+        let mut actions = if windows {
+            crate::imports::ui::show(
+                ctx,
+                palette,
+                &mut self.imports,
+                &mut self.settings.imports,
+                &self.world,
+                &self.settings.inventory,
+            )
+        } else {
+            Vec::new()
+        };
         // The texture picker's Local tab manages the importer's local previews.
         for request in std::mem::take(&mut self.world.local_asset_requests) {
             match request {
@@ -624,6 +654,7 @@ impl App {
                         }
                     }
                 }
+                Action::OpenAo => crate::ui::widgets::open_floater(&self.egui_ctx, "ao", &mut self.panels.ao),
                 Action::AnimationModel(id) => {
                     let own = self.settings.imports.animation_own_avatar;
                     if self
@@ -737,6 +768,7 @@ impl App {
                 Action::StageLocal(id) => {
                     self.imports
                         .stage_local_entry(id, &self.world, &self.settings.inventory, &self.settings.imports);
+                    self.imports.release_pixels(&self.scene.jobs);
                 }
                 Action::AskLive(source) => self.imports.want_live(source),
                 Action::MapFile(id, slot) => self.imports.map_file(id, slot, &self.scene.jobs, ctx),
@@ -777,7 +809,9 @@ impl App {
         }
         self.save_import_animation_models();
         self.update_import_avatar_preview();
-        self.imports.show_map_picker(ctx, palette, &mut self.world, &self.ui_images);
+        if windows {
+            self.imports.show_map_picker(ctx, palette, &mut self.world, &self.ui_images);
+        }
         let mut maps: Vec<_> = self.imports.map_picker.wanted_images.drain().collect();
         for entry in self.imports.entries.iter().filter(|entry| self.imports.entry_visible(entry.id)) {
             if let Some(Source::Material { value, images }) = &entry.source {
@@ -811,7 +845,7 @@ impl App {
                     && (!e.preview_pending || e.preview_job_generation != e.preview_generation)
                     && e.preview_error.is_none()
                     && (e.texture_target == 0 || e.local)
-                    && matches!(e.source, Some(Source::Texture(_)))
+                    && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..)))
             })
             .map(|e| e.id)
             .collect();
@@ -828,30 +862,14 @@ impl App {
                     && (!e.preview_pending || e.preview_job_generation != e.preview_generation)
                     && e.preview_error.is_none()
                     && (matches!(e.source, Some(Source::Material { .. } | Source::Mesh(_) | Source::Animation { .. }))
-                        || (e.texture_target != 0 && matches!(e.source, Some(Source::Texture(_)))))
+                        || (e.texture_target != 0 && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..)))))
             })
             .map(|e| e.id)
             .collect();
         for id in models {
             self.imports.request_model(id, &self.scene.jobs, ctx, self.scene.avatar_lib.clone());
         }
-        let locals: Vec<_> = self
-            .imports
-            .entries
-            .iter()
-            .filter(|e| {
-                // Local images/materials must be selectable before their
-                // first application. Mesh resources still load on demand.
-                (e.local_published
-                    || e.local_restore_active
-                    || (e.local && matches!(e.source, Some(Source::Texture(_) | Source::Material { .. }))))
-                    && e.source.is_some()
-                    && !e.local_pending
-                    && (!e.local_published || e.local_generation != e.preview_generation)
-                    && e.local_failed_generation != Some(e.preview_generation)
-            })
-            .map(|e| e.id)
-            .collect();
+        let locals: Vec<_> = self.imports.entries.iter().filter(|e| e.wants_local()).map(|e| e.id).collect();
         for id in locals {
             self.publish_local_import(id, ctx);
         }
@@ -869,7 +887,9 @@ impl App {
             self.imports.sound_playing = None;
         }
         self.imports.save_local_registry(false);
-        self.show_local_appearance_status(ctx, palette);
+        if windows {
+            self.show_local_appearance_status(ctx, palette);
+        }
         if self.avatar_studio.active && self.avatar_studio.animation_editor && !self.imports.open {
             self.ik_editor.resume_after_upload(&self.world);
         }
@@ -1295,6 +1315,7 @@ impl App {
         }
         self.take_local_off(id);
         self.build.forget_local_picker_asset(id);
+        self.snapshots.ui.placed_texture.forget_local(id);
         self.texture_library.forget_local_asset(id);
         if let Some(index) = self.imports.entries.iter().position(|e| e.id == id) {
             let mut entry = self.imports.entries.remove(index);
@@ -1379,7 +1400,7 @@ impl App {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 self.scene.jobs.discard(prepared);
                 continue;
             }
@@ -1551,6 +1572,14 @@ impl App {
     }
 
     pub(super) fn demo_asset_upload(&mut self, request: uuid::Uuid, upload: aurora_net::inventory::upload::Request) {
+        if self.imports.demo_mode == "bulk-slow" {
+            self.imports.demo_slow_upload = Some((std::time::Instant::now(), request, upload));
+        } else {
+            self.demo_upload_answer(request, upload);
+        }
+    }
+
+    fn demo_upload_answer(&mut self, request: uuid::Uuid, upload: aurora_net::inventory::upload::Request) {
         // `bulk-failed`: the first upload gets no usable answer, as after an HTTP 500
         let fails = self.imports.demo_mode == "bulk-failed" && !std::mem::replace(&mut self.imports.demo_upload_failed, true);
         let body = if fails {

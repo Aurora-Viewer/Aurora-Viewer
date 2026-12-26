@@ -288,9 +288,7 @@ pub(crate) fn garment(rig: &Rig, triangles: u32, mode: Mode) -> (SkinInfo, Vec<F
                 indices.extend([a, a + 1, b, a + 1, b + 1, b]);
             }
         }
-        if jobs::legacy_triangle_order() {
-            aurora_assets::legacy_triangle_order(&mut indices, verts.len());
-        }
+        jobs::order_mesh(&mut indices, verts.len());
         faces.push(Some(FaceGeom {
             vertices: verts,
             indices,

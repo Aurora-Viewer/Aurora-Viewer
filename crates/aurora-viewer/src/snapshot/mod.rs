@@ -36,6 +36,7 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
+pub mod placed_lights;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
@@ -673,6 +674,12 @@ impl GpuCost {
         let ceiling = (pixels / 4).max(MIN_REFUSED_PIXELS);
         self.refused = Some(self.refused.map_or(ceiling, |c| c.min(ceiling)));
         true
+    }
+
+    /// The GPU time a pass of `pixels` is estimated to take (ms), None
+    /// while unmeasured: what a crash report says of a photo.
+    pub fn pass_ms(&self, pixels: u64) -> Option<f32> {
+        self.ns.map(|ns| (f64::from(ns) * pixels as f64 / 1e6) as f32)
     }
 
     /// The most pixels one pass may draw within `ms` ([`PASS_GPU_MS`] or

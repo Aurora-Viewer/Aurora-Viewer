@@ -128,7 +128,14 @@ pub struct DecodedImage {
 
 /// Locate the raw J2K codestream: either the data itself (SL textures) or the
 /// contents of the `jp2c` box of a JP2 file.
-fn locate_codestream(data: &[u8]) -> Option<&[u8]> {
+pub fn locate_codestream(data: &[u8]) -> Option<&[u8]> {
+    codestream_bytes::<false>(data)
+}
+
+/// A progressive download may end inside the JP2 codestream box. A saved
+/// original must contain every byte the box declares, even if an EOC marker
+/// is already present in the available prefix.
+fn codestream_bytes<const COMPLETE: bool>(data: &[u8]) -> Option<&[u8]> {
     if data.starts_with(&[0xFF, 0x4F]) {
         return Some(data);
     }
@@ -136,6 +143,7 @@ fn locate_codestream(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let mut pos = 0usize;
+    let mut stream = None;
     loop {
         let hdr = data.get(pos..pos.checked_add(8)?)?;
         let lbox = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
@@ -154,13 +162,21 @@ fn locate_codestream(data: &[u8]) -> Option<&[u8]> {
             return None;
         }
         let content_start = pos.checked_add(header_len as usize)?;
-        if tbox == b"jp2c" {
+        if !COMPLETE && tbox == b"jp2c" {
             let end = pos.saturating_add(usize::try_from(box_len).unwrap_or(usize::MAX)).min(data.len());
             return data.get(content_start..end);
         }
         pos = pos.checked_add(usize::try_from(box_len).ok()?)?;
+        if COMPLETE && tbox == b"jp2c" {
+            // The uploader and pixels must belong to a single, unambiguous
+            // codestream. Keep walking to check any trailing boxes too.
+            if stream.is_some() {
+                return None;
+            }
+            stream = Some(data.get(content_start..pos)?);
+        }
         if pos >= data.len() {
-            return None;
+            return if pos == data.len() { stream } else { None };
         }
     }
 }
@@ -791,6 +807,13 @@ pub fn decode_j2k(data: &[u8], discard: u8) -> Result<DecodedImage, AssetError> 
     decode_j2k_timed(data, discard).map(|(img, _)| img)
 }
 
+/// Object Export needs a whole original, including when saving J2C verbatim.
+/// Check the file and decode all packets at full resolution on the export
+/// worker. Never reuse the streamer's lenient parse of a previous prefix.
+pub fn decode_export_original(data: &[u8]) -> Result<DecodedImage, AssetError> {
+    decode_j2k_inner::<true>(data, 0, false, false).map(|(image, _)| image)
+}
+
 /// Where the time of one decode went ([`decode_j2k_timed`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeTimings {
@@ -962,7 +985,7 @@ fn decode_parsed(
 /// [`decode_j2k`], with the time spent in each of its two stages
 /// (measurements: `examples/j2k_bench.rs`).
 pub fn decode_j2k_timed(data: &[u8], discard: u8) -> Result<(DecodedImage, DecodeTimings), AssetError> {
-    decode_j2k_inner(data, discard, false, false)
+    decode_j2k_inner::<false>(data, discard, false, false)
 }
 
 /// [`decode_j2k`] by OpenJPEG alone, as it decodes what pnj2k refuses and
@@ -971,7 +994,7 @@ pub fn decode_j2k_timed(data: &[u8], discard: u8) -> Result<(DecodedImage, Decod
 /// the `openjpeg` fuzz target (`fuzz/`), whose inputs would otherwise
 /// reach OpenJPEG only when pnj2k refuses them.
 pub fn decode_j2k_openjpeg(data: &[u8], discard: u8) -> Result<DecodedImage, AssetError> {
-    decode_j2k_inner(data, discard, false, true).map(|(img, _)| img)
+    decode_j2k_inner::<false>(data, discard, false, true).map(|(img, _)| img)
 }
 
 /// Local import sources may be larger than network textures. Decode only
@@ -980,7 +1003,7 @@ pub fn decode_j2k_openjpeg(data: &[u8], discard: u8) -> Result<DecodedImage, Ass
 /// upload. The same tile, coding-layout and memory checks still apply.
 pub(crate) fn decode_j2k_for_import(data: &[u8]) -> Result<DecodedImage, AssetError> {
     let info = j2k_info(data).ok_or(AssetError::J2k("JPEG2000 main header"))?;
-    decode_j2k_inner(data, import_discard(info), true, false).map(|(image, _)| image)
+    decode_j2k_inner::<false>(data, import_discard(info), true, false).map(|(image, _)| image)
 }
 
 fn import_discard(info: J2kInfo) -> u8 {
@@ -989,9 +1012,17 @@ fn import_discard(info: J2kInfo) -> u8 {
 
 /// `openjpeg`: OpenJPEG decodes, never pnj2k first
 /// ([`decode_j2k_openjpeg`]).
-fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool) -> Result<(DecodedImage, DecodeTimings), AssetError> {
+fn decode_j2k_inner<const EXPORT: bool>(
+    data: &[u8],
+    discard: u8,
+    local_import: bool,
+    openjpeg: bool,
+) -> Result<(DecodedImage, DecodeTimings), AssetError> {
     let start = Instant::now();
-    let cs = locate_codestream(data).ok_or(AssetError::J2k("not a JPEG2000 codestream"))?;
+    let cs = codestream_bytes::<EXPORT>(data).ok_or(AssetError::J2k("not a JPEG2000 codestream"))?;
+    if EXPORT && !cs.ends_with(&[0xFF, 0xD9]) {
+        return Err(AssetError::Truncated("JPEG2000 codestream"));
+    }
     let info = parse_main_header(cs).ok_or(AssetError::Truncated("JPEG2000 main header"))?;
     if !local_import && (info.width > MAX_DIMENSION || info.height > MAX_DIMENSION || info.width as u64 * info.height as u64 > MAX_PIXELS) {
         return Err(AssetError::TooLarge("JPEG2000 image dimensions"));
@@ -1001,9 +1032,19 @@ fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool
     }
     let reduce = discard.min(info.levels);
     let siz = check_decode_memory(cs, reduce)?;
-    let rust = match (openjpeg, backend()) {
-        (true, _) | (_, Backend::OpenJpeg) => None,
-        (false, Backend::Pnj2k) => Some(decode_pnj2k(cs, reduce, local_import).map_err(|e| format!("pnj2k: {e}"))),
+    let rust = if EXPORT {
+        // Check the exact stream whose comment granted permission. Strict
+        // parsing checks tile-part boundaries, so an unrelated FF D9 cannot
+        // stand in for the end of a truncated tile.
+        Some(
+            pnj2k::Codestream::parse_with_limits(cs, pnj2k::Mode::Strict, pnj2k_limits(false))
+                .and_then(|parsed| PNJ2K.with_borrow_mut(|warm| decode_parsed(&mut warm.decoder, &parsed, cs, 0, false))),
+        )
+    } else {
+        match (openjpeg, backend()) {
+            (true, _) | (_, Backend::OpenJpeg) => None,
+            (false, Backend::Pnj2k) => Some(decode_pnj2k(cs, reduce, local_import)),
+        }
     };
     match rust {
         Some(Ok(out)) => {
@@ -1015,8 +1056,12 @@ fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool
                 },
             ));
         }
-        // what the Rust decoder does not take is OpenJPEG's, as everything was before it
-        Some(Err(e)) => log::debug!(target: "aurora_assets::j2k", "{e}; decoding with OpenJPEG"),
+        // For export, fall back only on an unsupported encoding. Never
+        // retry a truncated or damaged stream with a more lenient reader.
+        Some(Err(e)) if EXPORT && !matches!(e, pnj2k::Error::Unsupported(_)) => {
+            return Err(AssetError::invalid(format!("JPEG2000 export: {e}")));
+        }
+        Some(Err(e)) => log::debug!(target: "aurora_assets::j2k", "pnj2k: {e}; decoding with OpenJPEG"),
         None => {}
     }
     // (a tile-part can never need more than about twice the raw pixels)
@@ -1070,8 +1115,11 @@ fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool
         opj::opj_set_warning_handler(codec.0, Some(opj_warning_cb), ptr::null_mut());
         opj::opj_set_info_handler(codec.0, Some(opj_info_cb), ptr::null_mut());
         let ok = opj::opj_setup_decoder(codec.0, &mut params);
-        // Enable decoding of partially loaded images, as LLImageJ2COJ does.
-        opj::opj_decoder_set_strict_mode(codec.0, 0);
+        // LLImageJ2COJ accepts partially loaded images for display.
+        let mode = opj::opj_decoder_set_strict_mode(codec.0, i32::from(EXPORT));
+        if EXPORT && mode == 0 {
+            return Err(AssetError::J2k("opj_decoder_set_strict_mode failed"));
+        }
         ok
     };
     if setup_ok == 0 {
@@ -1088,10 +1136,10 @@ fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool
 
     // SAFETY: stream, codec and image are valid and belong to this call.
     let decoded = unsafe { opj::opj_decode(codec.0, stream.0, image.0) };
-    // SAFETY: as above. The result is ignored like in LL: it fails for truncated
-    // streams even though the decoded data is usable.
-    unsafe { opj::opj_end_decompress(codec.0, stream.0) };
-    if decoded == 0 {
+    // SAFETY: as above. Streaming ignores end-of-stream failures for a
+    // partial image, as in LLImageJ2COJ.
+    let finished = unsafe { opj::opj_end_decompress(codec.0, stream.0) };
+    if decoded == 0 || (EXPORT && finished == 0) {
         return Err(AssetError::J2k("opj_decode failed"));
     }
 
@@ -1511,6 +1559,66 @@ mod tests {
         // A cut that keeps the header must still decode (non-strict mode).
         let img = decode_j2k(&enc[..enc.len() / 2], 0).expect("partial decode");
         assert_eq!((img.width, img.height), (128, 128));
+    }
+
+    #[test]
+    fn export_requires_the_whole_codestream_even_after_a_successful_preview() {
+        let mut bytes = encode(128, 128, 3, pattern);
+        let sot = bytes.windows(2).position(|w| w == [0xFF, 0x90]).unwrap();
+        let comment = segment(0xFF64, b"\x00\x01a=00000000-0000-0000-0000-000000000001");
+        let header = sot + comment.len();
+        bytes.splice(sot..sot, comment);
+        let prefix = &bytes[..bytes.len() / 2];
+        assert!(prefix.len() > header);
+        assert!(decode_j2k(prefix, 0).is_ok());
+        assert!(decode_export_original(prefix).is_err());
+        assert!(decode_export_original(&bytes[..bytes.len() - 2]).is_err());
+
+        // A marker pair after the header, or halfway through a declared
+        // tile-part, is not the end of the image.
+        for cut in [header, prefix.len()] {
+            let mut short = bytes[..cut].to_vec();
+            short.extend_from_slice(&[0xFF, 0xD9]);
+            assert!(decode_export_original(&short).is_err());
+        }
+        assert_eq!(decode_export_original(&bytes).unwrap(), decode_j2k(&bytes, 0).unwrap());
+        assert!(decode_j2k(prefix, 0).is_ok());
+    }
+
+    #[test]
+    fn export_observes_the_same_full_resolution_decode_budget() {
+        let mut layout = Layout::texture(8192, 8192, 16);
+        layout.levels = 0;
+        assert!(matches!(
+            decode_export_original(&codestream(&layout, &[])),
+            Err(AssetError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn export_checks_the_codestream_inside_its_jp2_box() {
+        let raw = encode_texture_j2k(16, 16, 3, &[42; 16 * 16 * 3], true).unwrap();
+        let mut file = JP2_SIGNATURE.to_vec();
+        file.extend_from_slice(b"\0\0\0\x14ftypjp2 \0\0\0\0jp2 ");
+        file.extend_from_slice(b"\0\0\0\x2Djp2h\0\0\0\x16ihdr\0\0\0\x10\0\0\0\x10\0\x03\x07\x07\0\0");
+        file.extend_from_slice(b"\0\0\0\x0Fcolr\x01\0\0\0\0\0\x10");
+        let pos = file.len();
+        file.extend_from_slice(&((raw.len() + 8) as u32).to_be_bytes());
+        file.extend_from_slice(b"jp2c");
+        file.extend_from_slice(&raw);
+        let expected = decode_export_original(&raw).unwrap();
+        assert_eq!(decode_export_original(&file).unwrap(), expected);
+        let mut ambiguous = file.clone();
+        ambiguous.extend_from_slice(&file[pos..]);
+        assert!(decode_export_original(&ambiguous).is_err());
+        assert_eq!(locate_codestream(&ambiguous).unwrap(), raw);
+        file[pos..pos + 4].copy_from_slice(&((raw.len() + 9) as u32).to_be_bytes());
+        assert!(decode_export_original(&file).is_err(), "box extends past EOF");
+        file[pos..pos + 4].copy_from_slice(&((raw.len() + 8) as u32).to_be_bytes());
+        file.extend_from_slice(b"\0\0\0\x0Afree\xFF\xD9");
+        assert_eq!(decode_export_original(&file).unwrap(), expected);
+        file[pos + 8 + raw.len() - 1] = 0;
+        assert!(decode_export_original(&file).is_err(), "EOC belongs to a different box");
     }
 
     #[test]

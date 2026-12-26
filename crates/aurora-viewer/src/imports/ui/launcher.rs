@@ -30,17 +30,15 @@ pub(super) fn show(ctx: &egui::Context, imports: &mut Imports) {
 }
 
 pub(super) fn keep_accessible(ctx: &egui::Context, imports: &Imports) {
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(WINDOW));
+    let shown = |id| ctx.memory(|memory| memory.area_rect(egui::Id::unique(id)));
     if imports.launcher_open
-        && ctx.memory(|memory| {
-            memory.area_rect(egui::Id::unique(WINDOW)).is_some_and(|bar| {
-                imports.open
-                    && memory
-                        .area_rect(egui::Id::unique(super::WINDOW))
-                        .is_some_and(|window| bar.intersects(window))
-            })
-        })
+        && imports.open
+        && let (Some(bar), Some(window)) = (shown(WINDOW), shown(super::WINDOW))
+        // (the bar is at the bars' scale)
+        && crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, bar).intersects(window)
     {
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(WINDOW)));
+        ctx.move_to_top(layer);
     }
 }
 
