@@ -2931,7 +2931,7 @@ mod request_tests {
         assert!(run(&mut map, asked, 0..10, 1.0, |_| false).is_empty(), "the answer has its time");
         let all = run(&mut map, asked, 10..70, 32.0, |_| false);
         assert_eq!(all[..4], at(10, &OURS), "before the blocks around");
-        assert_eq!(all.iter().filter(|(_, r)| *r == OURS[0]).count(), 2, "and retried");
+        assert_eq!(all.iter().filter(|(_, r)| *r == OURS[0]).count(), 3, "and retried twice");
         assert_eq!(map.blocks[&(62, 62)], asked);
     }
 }
