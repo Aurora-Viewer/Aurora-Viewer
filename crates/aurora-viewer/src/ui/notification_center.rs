@@ -257,7 +257,11 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     c.presence.retain(|t| list.list.iter().any(|n| n.id == t.id));
     let kept: Vec<u64> = c.presence.iter().map(|t| t.id).collect();
     c.presence_sizes.retain(|id, _| kept.contains(id));
-    let count = bell_count(list, c);
+    // Quiet notices still count on the bell, without making it bounce or ring.
+    let count = list
+        .listed()
+        .filter(|n| !n.read && !n.quiet && !c.peek.iter().any(|p| p.id == n.id))
+        .count();
     if count > c.shown_count || (folded && count > 0) {
         c.bump_at = Some(m.now);
         if !m.dnd {
@@ -381,8 +385,10 @@ pub fn bell(
 /// What a click in the center asks the app for, besides answering a card.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
-    /// Turn do not disturb off (the paused bell's banner).
-    EndDnd,
+    /// Change the shared online Do Not Disturb status.
+    SetDnd(bool),
+    /// Pause group notice alerts or resume them early.
+    SetGroupNoticePause(bool),
     /// An entry of the history: put back in "To do", open what it was about.
     Follow(Entry),
 }
@@ -672,8 +678,40 @@ fn rolled_out(
     }
 }
 
-/// The full list: "To do" and "History" tabs, "Mark all read", the paused
-/// bell's banner.
+/// The same notification controls in either style, including an empty list.
+pub(crate) fn notification_controls(ui: &mut egui::Ui, p: &Palette, list: &Notifications, dnd: bool, asks: &mut Vec<Ask>) {
+    use aurora_i18n::tr;
+    use std::time::{Duration, Instant};
+
+    ui.add_space(4.0);
+    let mut on = dnd;
+    if super::widgets::switch_labeled_wrapped(ui, p, &mut on, tr!("common-do-not-disturb")).changed() {
+        asks.push(Ask::SetDnd(on));
+    }
+    ui.label(RichText::new(tr!("ui-notifications-dnd-description")).size(11.5).color(p.muted));
+
+    let remaining = list.group_notice_pause_remaining(Instant::now());
+    let button = if let Some(remaining) = remaining {
+        let minutes = (remaining.as_secs_f64() / 60.0).ceil() as i64;
+        ui.label(
+            RichText::new(tr!("ui-notifications-group-notices-paused", minutes = minutes))
+                .size(11.5)
+                .color(p.muted),
+        );
+        // Wake at the next change in the displayed minutes, including expiry.
+        let next_change = remaining - Duration::from_secs((minutes - 1) as u64 * 60);
+        ui.ctx().request_repaint_after(next_change);
+        tr!("ui-notifications-resume-group-notices").to_owned()
+    } else {
+        let minutes = (Notifications::GROUP_NOTICE_PAUSE.as_secs() / 60) as i64;
+        tr!("ui-notifications-pause-group-notices", minutes = minutes)
+    };
+    if ui.add(egui::Button::new(button).wrap()).clicked() {
+        asks.push(Ask::SetGroupNoticePause(remaining.is_none()));
+    }
+}
+
+/// The full list, with notification controls and the "To do" and "History" tabs.
 #[allow(clippy::too_many_arguments)]
 fn full_list(
     ui: &mut egui::Ui,
@@ -717,62 +755,7 @@ fn full_list(
             }
         });
     });
-    if dnd {
-        ui.add_space(2.0);
-        egui::Frame::new()
-            .fill(p.danger.gamma_multiply(0.12))
-            .corner_radius(ui.visuals().widgets.inactive.corner_radius)
-            .inner_margin(egui::Margin::symmetric(8, 5))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                const MOON: f32 = 12.0;
-                // the text wraps before "Turn off"
-                let off_w = ui
-                    .painter()
-                    .layout_no_wrap(
-                        aurora_i18n::tr!("ui-notifications-dnd-off").to_owned(),
-                        egui::FontId::proportional(11.5),
-                        p.ink,
-                    )
-                    .size()
-                    .x;
-                let text_w = (ui.available_width() - MOON - ui.spacing().item_spacing.x - off_w - 12.0).max(40.0);
-                let text = egui::WidgetText::from(
-                    RichText::new(aurora_i18n::tr!("ui-notifications-dnd-banner"))
-                        .size(11.5)
-                        .strong()
-                        .color(p.danger),
-                )
-                .into_galley(ui, Some(egui::TextWrapMode::Wrap), text_w, egui::TextStyle::Body);
-                // one row as tall as the text, the moon, the text and "Turn off"
-                // centred on it: in a zero-height `allocate_ui` egui started the
-                // text on the row's middle line, half a row below the others
-                let row_h = text.size().y.max(ui.spacing().interact_size.y);
-                let row = Vec2::new(ui.available_width(), row_h);
-                ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if let Some(t) = icons.get("moon-filled") {
-                        ui.add(egui::Image::new(t).tint(p.danger).fit_to_exact_size(Vec2::splat(MOON)));
-                    }
-                    ui.add(egui::Label::new(text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let off = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(aurora_i18n::tr!("ui-notifications-dnd-off"))
-                                        .size(11.5)
-                                        .strong()
-                                        .color(p.ink),
-                                )
-                                .sense(egui::Sense::click()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if off.clicked() {
-                            asks.push(Ask::EndDnd);
-                        }
-                    });
-                });
-            });
-    }
+    notification_controls(ui, p, list, dnd, asks);
     ui.add_space(4.0);
     tabs(ui, p, &mut nui.center.tab);
     ui.add_space(4.0);
