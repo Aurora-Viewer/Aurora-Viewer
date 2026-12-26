@@ -288,6 +288,8 @@ pub struct Settings {
     pub quality_warned: bool,
     /// "Photo quality" turned off at the next start when the viewer crashed
     /// or was stopped while it was on (`crash::take_photo_quality_crash`).
+    /// Two GPU losses within minutes turn it off at once, whatever this says
+    /// (app/safe_graphics.rs `end_photo_quality`).
     pub quality_off_after_crash: bool,
     /// The viewfinder's display, AF area, peaking and beep.
     pub viewfinder: viewfinder::Prefs,
