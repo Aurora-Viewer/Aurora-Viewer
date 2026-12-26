@@ -44,6 +44,8 @@ struct Aside {
     /// The last time it was refused: only a reading of the memory begun after
     /// it counts, the ones before were taken with its targets in place.
     refused: Instant,
+    /// When the world's targets were last made again ([`RtAside::remade`]).
+    remade: Option<Instant>,
 }
 
 impl RtAside {
@@ -58,7 +60,8 @@ impl RtAside {
     /// frames go on allocating.
     const MARGIN: u64 = 256 << 20;
     /// The wait once the user made room: longer than the steps of a window or
-    /// a slider being dragged, so that one try follows the last of them.
+    /// a slider being dragged, so that one try follows the last of them. And
+    /// the pause after the world's targets were made again ([`Self::remade`]).
     const SOONER: Duration = Duration::from_secs(1);
 
     pub fn on(&self) -> bool {
@@ -77,8 +80,19 @@ impl RtAside {
             pixels,
             seen: pixels,
             refused: now,
+            remade: None,
         });
         again
+    }
+
+    /// The world's targets were made again. Those before them may hold their
+    /// room a moment longer: a try beside both would be refused for that alone
+    /// and lengthen the wait. No try for [`Self::SOONER`], nor on a reading of
+    /// the memory begun before.
+    pub fn remade(&mut self, now: Instant) {
+        if let Some(aside) = &mut self.aside {
+            aside.remade = Some(now);
+        }
     }
 
     /// The user asks for `asked`: another choice than the one put aside is
@@ -122,9 +136,10 @@ impl RtAside {
     /// for it. Where the memory cannot be read, the wait alone decides.
     pub fn due(&self, pixels: u64, free: Option<(i64, Instant)>, now: Instant) -> bool {
         self.aside.is_some_and(|a| {
+            let since = a.remade.map_or(a.refused, |remade| remade.max(a.refused));
             now.duration_since(a.refused) >= self.wait
-                && free
-                    .is_none_or(|(free, began)| began > a.refused && u64::try_from(free).is_ok_and(|free| free >= Self::need(&a, pixels)))
+                && a.remade.is_none_or(|remade| now.duration_since(remade) >= Self::SOONER)
+                && free.is_none_or(|(free, began)| began > since && u64::try_from(free).is_ok_and(|free| free >= Self::need(&a, pixels)))
         })
     }
 
@@ -250,6 +265,24 @@ mod tests {
         assert!(!rt.due(VIEW, None, tried + seconds(19)));
         assert!(rt.due(VIEW, None, tried + seconds(20)));
         assert!(!rt.due(VIEW, room(8 * GB, tried), tried + seconds(20)));
+    }
+
+    #[test]
+    fn it_is_not_tried_beside_targets_that_still_go() {
+        let t = Instant::now();
+        let mut rt = RtAside::default();
+        rt.put(ALL, GB, VIEW, t);
+        // the window resized just as the wait ends: not in that frame, whose
+        // world's old targets are still held
+        let end = t + RtAside::FIRST;
+        let before = room(4 * GB, t + seconds(5));
+        rt.remade(end);
+        assert!(!rt.due(VIEW, before, end) && !rt.due(VIEW, None, end));
+        // a moment later, on a reading of what is left
+        let later = end + RtAside::SOONER;
+        assert!(!rt.due(VIEW, before, later));
+        assert!(rt.due(VIEW, room(4 * GB, end + RtAside::SOONER / 2), later));
+        assert!(rt.due(VIEW, None, later));
     }
 
     #[test]

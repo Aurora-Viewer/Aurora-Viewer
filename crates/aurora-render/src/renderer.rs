@@ -6134,12 +6134,13 @@ pub(crate) fn shadow_bind_group(
 }
 
 /// The outcome of a target made on first use (`refused`: the memory refused
-/// it, or `AURORA_GPU_OOM_FIRST_USE`), said in the log the first time: a
+/// it, `AURORA_GPU_OOM_FIRST_USE` or, for a required one,
+/// `AURORA_GPU_OOM_NEEDED`), said in the log the first time: a
 /// required one stops the world as the render targets do, an extra is left
 /// out for a while (`gpu_alloc::Refusals`). Returns whether it was refused.
 /// A free function: the frame's encoding holds borrows of other fields.
 fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, refused: bool) -> bool {
-    let refused = refused || crate::gpu_alloc::first_use_refused();
+    let refused = refused || crate::gpu_alloc::first_use_refused() || (required && crate::gpu_alloc::needed_refused());
     let now = Instant::now();
     if required {
         if oom.first_use(refused, now) {
@@ -12462,15 +12463,18 @@ impl Backend {
         // the frames of a film: they would not match. The window is seen to
         // once they are drawn)
         let window = self.snapshot_window.is_none() && !self.external && !self.capturing;
-        // a target the frame cannot go without found no room beside this set:
-        // made again as it was, it would leave it none at every try
+        // a target the frame cannot go without found no room beside this set.
+        // With ray tracing's targets in it, the same set first, as the one
+        // before it may still have held the room; refused once more, ray
+        // tracing gives way: it would leave it none at every try
         let beside = std::mem::take(&mut self.oom.first_use_refused) && window && !refuse;
-        if beside {
+        if self.oom.remake(beside && self.targets.rt.is_some()) {
             self.put_rt_aside();
         }
         if self.oom.targets && beside {
-            // (tried at once with ray tracing gone, `rt_leaves_room`: the
-            // frames sent have to give the set's room back first)
+            // (tried at once where ray tracing can give way,
+            // `rt_leaves_room`: the frames sent have to give the room of what
+            // they draw back first)
             self.let_targets_go();
         } else if self.oom.targets {
             // what a first use left refused (installed for the frame that
@@ -12531,10 +12535,9 @@ impl Backend {
     /// was short of room for Ray Reconstruction's own. Returns whether Ray
     /// Reconstruction is to be given up, and whether the set is still refused.
     fn make_room(&mut self, mut rr_refused: bool) -> (bool, bool) {
-        self.dlss_aside = None;
         // (not when the set before was refused too: it was let go before this
         // one was asked for, `rebuild_targets`, and the same one again would
-        // find no more room)
+        // hardly find more room)
         if !self.oom.targets {
             self.let_targets_go();
             let refused;
@@ -12559,8 +12562,10 @@ impl Backend {
     /// and the GPU done with the few frames sent, which hold it until then.
     /// Waited for here, for [`ROOM_WAIT`] at most: without it the next set
     /// finds no room, and the world is gone until the next try, 2 s later.
+    /// A DLSS set aside goes with them: it holds the targets it read.
     fn let_targets_go(&mut self) {
         let device = self.device.clone();
+        self.dlss_aside = None;
         self.drop_first_use_targets();
         let _ = crate::gpu_alloc::scoped(&device, || self.make_targets_now(false, Some((1, 1))));
         let wait = wgpu::PollType::Wait {
@@ -12568,6 +12573,7 @@ impl Backend {
             timeout: Some(ROOM_WAIT),
         };
         let _ = self.lost.poll_with(&device, wait);
+        self.oom.alone = true;
     }
 
     /// The window's set, once those before it are gone
@@ -12601,9 +12607,9 @@ impl Backend {
     }
 
     /// A target a frame cannot go without found no room beside a set with ray
-    /// tracing's targets: the set is made again at once without them
-    /// (`rebuild_targets`), not after the wait of a refused set, for which
-    /// only the interface shows.
+    /// tracing's targets: the set is made again at once, once as it was, then
+    /// without them (`rebuild_targets`), not after the wait of a refused set,
+    /// for which only the interface shows.
     fn rt_leaves_room(&self) -> bool {
         self.oom.first_use_refused && self.targets.rt.is_some() && self.snapshot_window.is_none() && !self.external && !self.capturing
     }
@@ -12846,6 +12852,7 @@ impl Backend {
         let made = self.live_bytes().saturating_sub(before);
         self.target_bytes = Some((made, u64::from(size.0) * u64::from(size.1)));
         self.targets = targets;
+        self.rt_aside.remade(Instant::now());
         self.smaa_targets = smaa;
         self.targets_shrunk = forced;
         self.rebuild_bind_groups();
@@ -15524,6 +15531,7 @@ impl Backend {
         // (what found no room beside the photo's targets says nothing of the
         // window's)
         self.oom.first_use_refused = false;
+        self.oom.alone = false;
         if !self.install_window_targets(drawn) {
             self.rebuild_targets();
         }
@@ -16489,7 +16497,9 @@ impl Backend {
         // the Director's render is over (finished, stopped or refused): its
         // targets go
         if params.film_job.is_none() && self.snapshot_window.is_none() {
-            self.aside = None;
+            if self.aside.take().is_some() {
+                self.rt_aside.remade(Instant::now());
+            }
             self.film_dlss_retried = false;
         }
         // the window and the settings as the main thread had them for this frame

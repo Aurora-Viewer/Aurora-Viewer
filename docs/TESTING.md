@@ -7119,6 +7119,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_START=<seconds>` | Video memory full while the renderer is made, that long after the start |
 | `AURORA_GPU_OOM_UI=1` | Video memory too full even for the interface's buffers at the start |
 | `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
+| `AURORA_GPU_OOM_NEEDED=<times>[,<after>]` | Video memory full for that many of the targets made on first use that a frame cannot go without, from the first one or `after` seconds later |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
 | `AURORA_GPU_OOM_RT=<seconds>[,<after>]` | Video memory full for the ray tracing's render targets, that long, from the first ones or `after` seconds |
@@ -7946,6 +7947,22 @@ both open states and the selection count. Capture at frame 620.
   never shows the world it hides: the frame that found it fails as a
   whole. Without the check, the world stayed frozen or black until the
   window size changed.
+- **`AURORA_GPU_OOM_NEEDED=<times>[,<after>]`** (demo or grid): of the
+  targets made on first use that a frame cannot go without (RLVa's, the TAA
+  history, and a photo's own for its transparent surfaces), the first
+  `<times>` count as refused, or the first ones asked for from `after`
+  seconds after the first of all; the next ones are made. Without a delay the
+  start's own (the TAA history, made again for the water) take the count. The
+  target counts as refused but is there, so no frame is lost as on a full
+  card: read the log. With ray tracing on and RLVa's vision spheres
+  (`AURORA_RT_SHADOWS=1 AURORA_DEMO_RLVA=sphere-blur`, which come at frame
+  700): `1,5`: at that frame `RLVa vision spheres: out of video memory, the
+  interface alone until it can be made`, then `render targets: made again,
+  the world is back` and no `ray tracing: out of video memory`: the same
+  targets were made once more with those before them let go, and ray tracing
+  stays on. `2,5`: refused then too, ray tracing is put aside, and comes back
+  after 10 s (#7166). (Frame 700 is to come more than 5 s after the start:
+  `AURORA_FPS_LIMIT=60`.)
 - **`AURORA_GPU_OOM_STILL=1`** (demo or grid): the small buffer that
   carries a traced pass's constants into a photo's later rounds
   (`rt_shadows::put`) counts as refused, as on a card full while a photo
