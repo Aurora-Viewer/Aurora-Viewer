@@ -1712,8 +1712,6 @@ fn overlay_hooks(text: &str) -> Option<String> {
     })
 }
 
-/// The start of the session log (the GPU line) and its end (the last
-/// warnings); a long session's log is never read whole.
 /// What follows `marker` on the first line of the log that has it.
 fn logged<'a>(log: &'a str, marker: &str) -> Option<&'a str> {
     log.lines().find_map(|line| line.split_once(marker)).map(|(_, value)| value)
@@ -1726,11 +1724,7 @@ fn logged<'a>(log: &'a str, marker: &str) -> Option<&'a str> {
 /// before that line: then the card that would have been chosen, in the order
 /// of adapter_choice.rs, from the list of adapters.
 fn gpu_in(log: &str) -> Option<&str> {
-    let opened = log
-        .lines()
-        .filter(|line| !line.contains(" WARN "))
-        .find_map(|line| line.split_once("] GPU: "));
-    if let Some((_, gpu)) = opened {
+    if let Some(gpu) = log.lines().find_map(opened_card) {
         return Some(gpu);
     }
     let adapters: Vec<&str> = log
@@ -1749,11 +1743,45 @@ fn gpu_in(log: &str) -> Option<&str> {
         .copied()
 }
 
+/// The card a line of the log says was opened.
+fn opened_card(line: &str) -> Option<&str> {
+    let (_, card) = line.split_once("] GPU: ").filter(|_| !line.contains(" WARN "))?;
+    Some(card)
+}
+
+/// Whether the session of this log opened more than one card: a recovery can
+/// open another than the one lost. The whole log is read, a line at a time,
+/// and only the renderer's own lines count: a line of any other module can
+/// quote anything. The memory is left out, which the same card may give anew
+/// each time.
+fn several_cards(log: &Path) -> bool {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(log) else {
+        return false;
+    };
+    let mut first: Option<String> = None;
+    std::io::BufReader::new(file).split(b'\n').map_while(Result::ok).any(|line| {
+        let line = String::from_utf8_lossy(&line);
+        let own = line
+            .split_once("] ")
+            .is_some_and(|(head, _)| head.ends_with(" INFO  aurora_render::main_thread"));
+        opened_card(&line).filter(|_| own).is_some_and(|card| {
+            let card = card.split(", memory ").next().unwrap_or(card);
+            first.get_or_insert_with(|| card.to_owned()) != card
+        })
+    })
+}
+
 /// The viewer and the card of the session `dir`, as the Version and GPU
-/// rows of a report of its own would name them.
+/// rows of a report of its own would name them, but for a session that
+/// opened several cards: which of them was lost is not known here.
 pub(super) fn viewer_and_card(dir: &Path) -> Option<String> {
     let version = token(&super::load(dir).ok()?.version, 40);
-    let (head, _) = log(&dir.join("session.log"));
+    let path = dir.join("session.log");
+    if several_cards(&path) {
+        return Some(format!("Aurora {version}, more than one card or driver"));
+    }
+    let (head, _) = log(&path);
     let card = gpu_in(&head).map(|gpu| format!(", {}", label(gpu, 160))).unwrap_or_default();
     Some(format!("Aurora {version}{card}"))
 }
@@ -1950,6 +1978,8 @@ pub(super) fn device_lost(dir: &Path) -> bool {
     device_lost_in(&log(&dir.join("session.log")).1)
 }
 
+/// The start of the session log (the GPU line) and its end (the last
+/// warnings): a long session's log is not read whole for a report.
 fn log(path: &Path) -> (String, String) {
     let read = |from_end: bool, limit: u64| -> std::io::Result<String> {
         let mut file = std::fs::File::open(path)?;
@@ -2134,6 +2164,31 @@ mod tests {
             aurora_render::adapter_choice::Software::NoGpu { asked: None }.log_line()
         );
         assert_eq!(gpu_notice_in(&later), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+    }
+
+    /// The pass kept for other sessions' reports: a recovery can open another
+    /// card than the one lost, and nobody knows then whose pass it is.
+    #[test]
+    fn a_session_that_opened_two_cards_names_none_for_its_pass() {
+        let (dir, record) = session();
+        super::super::save(&dir, &record).unwrap();
+        let opened = |card: &str| format!("[t INFO  aurora_render::main_thread] GPU: {card}\n");
+        let nvidia = "NVIDIA One (Vulkan, driver 1, memory 8192 MB)";
+        let again = "NVIDIA One (Vulkan, driver 1, memory 8190 MB)";
+        let intel = "Intel Two (Vulkan, driver 2, memory 8192 MB)";
+        // past the head of the log, and before its tail
+        let quiet = "[t INFO  viewer] nothing about the card\n".repeat(10_000);
+        // another's words in the log are no card
+        let quiet = format!("{quiet}[t INFO  aurora_viewer::app] alert: [x] GPU: anything\n");
+        let on = |log: String| {
+            std::fs::write(dir.join("session.log"), log).unwrap();
+            viewer_and_card(&dir).unwrap()
+        };
+        let one = on([opened(nvidia), quiet.clone(), opened(again), quiet.clone()].concat());
+        assert!(one.ends_with(", NVIDIA One (Vulkan, driver 1, memory 8192 MB)"), "{one}");
+        let two = on([opened(nvidia), quiet.clone(), opened(intel), quiet].concat());
+        assert!(two.ends_with(", more than one card or driver"), "{two}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

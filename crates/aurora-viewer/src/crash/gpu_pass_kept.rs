@@ -4,16 +4,17 @@
 //! gpu_diagnostics/after_loss.rs). The pass is kept in the crash root, and
 //! every report of the next days names it in a row of its own, as another
 //! session's. Not taken by the first of them: nobody knows whether that one
-//! is sent. The file holds a time, the viewer and the card of that session
+//! is sent. The file holds times, the viewer and the card of that session
 //! (the report around the row can be of others), and the numbers of the
 //! session's own files.
 use super::{GPU_FAULT, GPU_FAULT_LATER};
 use aurora_render::gpu_diagnostics::{LaterLoss, Report};
 use std::path::Path;
 
-/// `k1` and the time of the loss in Unix seconds; `on` with the viewer and
-/// the card; then the session's files, a line each: the first loss's, a later
-/// one's, or both.
+/// `k1`, the time of the loss in Unix seconds (with both passes the later
+/// loss's) and how many seconds earlier the first of both was, else 0; `on`
+/// with the viewer and the card; then the session's files, a line each: the first loss's, a
+/// later one's, or both.
 const FILE: &str = "gpu-pass-kept";
 
 /// The losses of a session whose markers said where the GPU stopped.
@@ -29,14 +30,29 @@ impl Passes {
         (first.is_some() || later.is_some()).then_some(Self { first, later })
     }
 
-    fn text(&self) -> String {
+    /// The first loss was `earlier` seconds before the later one.
+    fn text(&self, earlier: u64) -> String {
         let first = self.first.as_ref().and_then(Report::pass_text);
+        let earlier = if earlier < 3600 {
+            String::new()
+        } else {
+            format!(" ({} earlier)", span(earlier))
+        };
         first
-            .map(|pass| format!("loss 1: {pass}"))
+            .map(|pass| format!("loss 1{earlier}: {pass}"))
             .into_iter()
             .chain(self.later.as_ref().map(LaterLoss::text))
             .collect::<Vec<_>>()
             .join("; ")
+    }
+}
+
+/// A time span in words.
+fn span(seconds: u64) -> String {
+    match seconds / 3600 {
+        0 => "less than an hour".to_owned(),
+        hours @ 1..48 => format!("{hours} h"),
+        hours => format!("{} days", hours / 24),
     }
 }
 
@@ -78,7 +94,10 @@ fn keep(dir: &Path, now: u64) {
     if held(root).is_some_and(|held| (at..=now).contains(&held.at)) {
         return;
     }
-    let mut text = format!("k1 {at}\n");
+    let earlier = written(GPU_FAULT)
+        .filter(|_| passes.first.is_some())
+        .map_or(0, |first| at.saturating_sub(first));
+    let mut text = format!("k1 {at} {earlier}\n");
     if let Some(on) = super::summary::viewer_and_card(dir) {
         text.push_str(&format!("on {on}\n"));
     }
@@ -94,6 +113,7 @@ fn keep(dir: &Path, now: u64) {
 /// What the file holds.
 struct Held {
     at: u64,
+    earlier: u64,
     on: Option<String>,
     passes: Passes,
 }
@@ -101,11 +121,14 @@ struct Held {
 fn held(root: &Path) -> Option<Held> {
     let text = super::read_limited(&root.join(FILE), 512).ok()?;
     let mut lines = text.lines();
-    let at = lines.next()?.strip_prefix("k1 ")?.parse().ok()?;
+    let times = lines.next()?.strip_prefix("k1 ")?;
+    let (at, earlier) = times.split_once(' ').unwrap_or((times, "0"));
+    let (at, earlier) = (at.parse().ok()?, earlier.parse().ok()?);
     let lines: Vec<&str> = lines.collect();
     let line = |tag: char| lines.iter().copied().find(|line| line.starts_with(tag));
     Some(Held {
         at,
+        earlier,
         on: line('o').and_then(|line| Some(super::summary::label(line.strip_prefix("on ")?, 220))),
         passes: Passes::of(line('f'), line('l'))?,
     })
@@ -114,16 +137,10 @@ fn held(root: &Path) -> Option<Held> {
 /// The "GPU pass in another session" row of the report of the session
 /// `dir`, for as long after that loss as a loss is remembered.
 pub(super) fn row(dir: &Path, now: u64) -> Option<String> {
-    let Held { at, on, passes } = held(dir.parent()?)?;
+    let Held { at, earlier, on, passes } = held(dir.parent()?)?;
     let age = now.checked_sub(at).filter(|age| *age <= super::gpu_lost_lately::KEPT_S)?;
-    let hours = age / 3600;
-    let age = match hours {
-        0 => "less than an hour".to_owned(),
-        1..48 => format!("{hours} h"),
-        _ => format!("{} days", hours / 24),
-    };
     let on = on.map(|on| format!("{on}, ")).unwrap_or_default();
-    Some(format!("{age} before this report, {on}{}", passes.text()))
+    Some(format!("{} before this report, {on}{}", span(age), passes.text(earlier)))
 }
 
 #[cfg(test)]
@@ -211,6 +228,35 @@ mod tests {
             keep(&dir, now);
             let text = row(&dir, now).unwrap();
             assert!(text.starts_with("9 h before this report, loss "), "{text}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// The row's age is the later loss's: the first one's own is told by how
+    /// much earlier it was.
+    #[test]
+    fn two_passes_of_one_session_have_each_their_own_age() {
+        let now = super::super::unix_now();
+        for (first_hours, expected) in [
+            (
+                30,
+                "2 h before this report, loss 1 (28 h earlier): the shadow maps [shadows]; loss 3: ",
+            ),
+            (2, "2 h before this report, loss 1: the shadow maps [shadows]; loss 3: "),
+        ] {
+            let (root, dir) = session();
+            for (name, text, hours) in [
+                (GPU_FAULT, "f2 1 1 3 0 0 0 1 8 1\n", first_hours),
+                (GPU_FAULT_LATER, "l1 3 8 6\n", 2),
+            ] {
+                std::fs::write(dir.join(name), text).unwrap();
+                let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - hours * 3600))
+                    .unwrap();
+            }
+            keep(&dir, now);
+            let text = row(&dir, now).unwrap();
+            assert!(text.starts_with(expected), "{text}");
             std::fs::remove_dir_all(root).unwrap();
         }
     }
