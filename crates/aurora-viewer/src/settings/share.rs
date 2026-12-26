@@ -30,7 +30,7 @@
 //!   RLVa, network and proxy, language and updates, confirmations, chat
 //!   commands and game controls; and selected settings on the other pages
 //!   ([`PROTECTIVE`]: voice, incoming calls, typing notifications, gaze aim, auto-accepting inventory, media
-//!   and music that play by itself or skip the site filter, media on other
+//!   activation, media and music autoplay, the site filter, media on other
 //!   avatars, link previews fetched by themselves, announces and script
 //!   errors on a chat channel, the warnings before items move into an
 //!   object, the hold before an Aurora Pay payment, the scripted bridge). A
@@ -149,6 +149,9 @@ const PROTECTIVE: &[&str] = &[
     "auto_accept_inventory",
     "auto_accept_inventory_chat",
     "auto_accept_inventory_notify",
+    // Both switches default to on. A page reset must respect a local opt-out.
+    "media.enabled",
+    "media.prim_media",
     // media that plays by itself or a site not asked about reveals the
     // user's IP address to whoever hosts it
     "audio.media_autoplay",

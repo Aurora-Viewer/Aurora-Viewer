@@ -409,28 +409,37 @@ fn importing_a_draw_distance_during_stepping_changes_the_user_value_only_on_appl
 }
 
 #[test]
-fn the_media_filter_explanation_stays_local_even_when_the_page_is_reset() {
+fn media_activation_and_the_filter_explanation_stay_local_even_when_the_page_is_reset() {
     let rows = crate::ui::options::setting_pages();
     let catalog = Catalog::new(rows.into_iter().map(|(page, path, _)| (page, path)));
     let mut s = Settings::default();
+    s.media.enabled = false;
+    s.media.prim_media = false;
     s.media.filter_explained = true;
     let exported = Code::parse(&export(&s, &catalog, &["media"], "")).unwrap();
     assert_eq!(exported.pages, ["media"]);
     assert!(exported.values.is_empty());
 
-    // Reset another setting on the same page without showing the explanation again.
+    // An ordinary preference on the same page still resets.
     let first_click = s.media.first_click_interact;
     s.media.first_click_interact = !first_click;
     let reset = Plan::new(&exported, &s, &catalog, &Locks::default(), true);
     assert_eq!(apply(&reset, &mut s, &["media"]), 1);
     assert_eq!(s.media.first_click_interact, first_click);
+    assert!(!s.media.enabled);
+    assert!(!s.media.prim_media);
     assert!(s.media.filter_explained);
 
-    for seen in [false, true] {
-        s.media.filter_explained = seen;
-        let code = Code::parse(&format!("{HEADER}\npages: media\nmedia.filter_explained = {}", !seen)).unwrap();
+    for incoming in [true, false] {
+        s.media.enabled = !incoming;
+        s.media.prim_media = !incoming;
+        s.media.filter_explained = !incoming;
+        let code = Code::parse(&format!(
+            "{HEADER}\npages: media\nmedia.enabled = {incoming}\nmedia.prim_media = {incoming}\nmedia.filter_explained = {incoming}"
+        ))
+        .unwrap();
         let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
-        assert_eq!(plan.refused, 1);
+        assert_eq!(plan.refused, 3);
         assert!(plan.changes.is_empty());
     }
 }

@@ -263,8 +263,9 @@ appearance settings first and check that only those pages and settings are
 in the code, never a Privacy, Protections, RLVa, Network, Language and
 updates, Confirmations, Commands or Game Controls setting (nor a row another
 page borrows from them), night sky coordinates or a protective setting of
-a shared page (voice and call controls, typing notifications, gaze direction, media or
-music auto-play, the media filter and its first-use explanation, media on
+a shared page (voice and call controls, typing notifications, gaze direction,
+the switches for media and prim media, media or music auto-play,
+the media filter and its first-use explanation, media on
 other avatars, automatic link previews in any chat and group image blurring,
 script errors on a chat channel, the warnings before items move into an
 object…); Looks only, Everything changed and None tick the pages;
