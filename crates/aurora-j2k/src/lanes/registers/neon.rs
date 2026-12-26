@@ -270,9 +270,8 @@ unsafe impl Register for N16 {
     fn places(words: [Self; 4], _own: &()) -> Self {
         // SAFETY: the same.
         unsafe {
-            // (without a bit there are 32 zeros above it: 255)
-            let above = low_bytes(words.map(|word| vclzq_u32(cast(word.0))));
-            N16(vsubq_u8(vdupq_n_u8(31), above))
+            // (without a bit there are 32 of them: 255)
+            N16(vsubq_u8(vdupq_n_u8(31), zeros_above(words)))
         }
     }
     #[inline(always)]
@@ -350,6 +349,12 @@ unsafe fn pack_unsigned_32(a: int32x4_t, b: int32x4_t) -> uint16x8_t {
 unsafe fn pack_unsigned_16(a: int16x8_t, b: int16x8_t) -> uint8x16_t {
     // SAFETY: asked of the caller.
     unsafe { vqmovun_high_s16(vqmovun_s16(a), b) }
+}
+/// How many zeros each word has above its highest one, a byte each.
+#[inline(always)]
+unsafe fn zeros_above(words: [N16; 4]) -> uint8x16_t {
+    // SAFETY: asked of the caller.
+    unsafe { low_bytes(words.map(|word| vclzq_u32(cast(word.0)))) }
 }
 /// The lowest byte of each word.
 #[inline(always)]

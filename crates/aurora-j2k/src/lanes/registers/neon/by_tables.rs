@@ -1,6 +1,6 @@
 //! By shifts whose count differs from lane to lane, and by tables of up to four registers.
 
-use super::{N16, Neon};
+use super::{N16, Neon, zeros_above};
 use crate::lanes::look::Look;
 use crate::lanes::registers::{Register, inlined};
 use crate::lanes::step::nibbles;
@@ -13,10 +13,10 @@ pub struct ByTables;
 
 #[derive(Clone, Copy)]
 pub struct Place {
-    /// The place of a sample in the word of its tile, a byte a lane, 255 without one.
-    bytes: N16,
-    /// How far up its string is to be shifted for it to come at bit 7: less than nothing. Without a sample, so far down that nothing is
-    /// left.
+    /// The zeros above the sample in the word of its tile, a byte a lane: 32 without one.
+    above: N16,
+    /// How far up its string is to be shifted for it to come at bit 7: less than nothing. Without a sample, -128: so far down that nothing
+    /// is left.
     up: N16,
 }
 
@@ -31,8 +31,10 @@ pub struct Windows {
 /// Several registers beside one another are a table, that is looked up by whole bytes: it gives zero past its end.
 #[derive(Clone, Copy)]
 pub struct Tables<R> {
-    /// To be looked up in, not with: the bytes of the two lanes of each register of strings, all over their eight.
-    of_pair: [R; 8],
+    /// By those zeros, how far up a string is to be shifted, with bit 7 changed.
+    up: [R; 2],
+    /// To be looked up in, not with: the lanes of the first halves of the registers of strings, then those of the second ones ([`counts`]).
+    halves: R,
     /// The bits of a byte of neighbours that come from the low byte of a window.
     of_low: R,
     /// The context of a sample is in one table for the three kinds of band, at the sum of two numbers: those of the two halves of the byte
@@ -77,7 +79,8 @@ const TABLES: Tables<Table> = {
     const FIRST: u8 = 20;
 
     let mut out = Tables {
-        of_pair: [[0; 16]; 8],
+        up: [[0; 16]; 2],
+        halves: [0; 16],
         of_low: [(2 * AROUND) as u8; 16],
         count: [[[0; 16]; 3]; 2],
         context: [[0; 16]; 4],
@@ -89,9 +92,16 @@ const TABLES: Tables<Table> = {
     };
     // (those bits come twice as high, and the high byte of the window has the others)
     assert!(out.of_low[0] ^ (AROUND >> 8) as u8 == 0xFF);
+    let mut above = 0;
+    while above < 32 {
+        // a column is four bits in the word of a tile, and six in its string
+        let place = 31 - above;
+        out.up[above / 16][above % 16] = (0u8.wrapping_sub((place + 2 * (place / 4)) as u8)) ^ 0x80;
+        above += 1;
+    }
     let mut i = 0;
-    while i < 128 {
-        out.of_pair[i / 16][i % 16] = (i / 8) as u8;
+    while i < 16 {
+        out.halves[i] = (2 * (i % 8) + i / 8) as u8;
         i += 1;
     }
     let mut band = 0;
@@ -147,6 +157,22 @@ const TABLES: Tables<Table> = {
     out
 };
 
+/// The byte of each lane at the bottom of its half of the registers of strings, for [`up_64`]. (Anything may be above it: a table for each
+/// register would be as many more to read.)
+#[inline(always)]
+fn counts(bytes: N16, look: &Look<Neon>) -> [N16; 8] {
+    let all = bytes.pick(look.way.halves);
+    [
+        all,
+        all.down_64::<8>(),
+        all.down_64::<16>(),
+        all.down_64::<24>(),
+        all.down_64::<32>(),
+        all.down_64::<40>(),
+        all.down_64::<48>(),
+        all.down_64::<56>(),
+    ]
+}
 /// Each pair of words up by the signed count in the low byte of the other register's: down when it is less than nothing.
 #[inline(always)]
 fn up_64(pairs: N16, counts: N16) -> N16 {
@@ -196,7 +222,8 @@ impl Way<Neon> for ByTables {
         // SAFETY: asked of the caller.
         let all = |table: Table| unsafe { N16::sides(&table) };
         Tables {
-            of_pair: TABLES.of_pair.map(all),
+            up: TABLES.up.map(all),
+            halves: all(TABLES.halves),
             of_low: all(TABLES.of_low),
             count: TABLES.count.map(|tables| tables.map(all)),
             context: TABLES.context.map(all),
@@ -210,7 +237,7 @@ impl Way<Neon> for ByTables {
 
     type Place = Place;
     fn nowhere(zero: N16) -> Place {
-        Place { bytes: zero, up: zero }
+        Place { above: zero, up: zero }
     }
     type Windows = Windows;
     fn no_windows(zero: N16) -> Windows {
@@ -223,13 +250,12 @@ impl Way<Neon> for ByTables {
 
     #[inline(always)]
     fn look_around<const CLEANUP: bool, const SIGNS: bool>(unit: &Unit<Neon>, look: &Look<Neon>, around: &mut Around<Neon>) {
-        let bytes = N16::places(around.sample, &());
-        // A column is four bits in the word of a tile, and six in its string. (255 without a sample makes 125)
         // SAFETY: the same.
-        let column = unsafe { N16(vshrq_n_u8::<2>(bytes.0)) };
-        let up = less(bytes.add_8(column).add_8(column));
-        around.place = Place { bytes, up };
-        let up = look.way.of_pair.map(|of_pair| up.pick(of_pair));
+        let above = unsafe { N16(zeros_above(around.sample)) };
+        // (the table has nothing for 32)
+        let up = look_up_2(&look.way.up, above) ^ look.byte::<128>();
+        around.place = Place { above, up };
+        let up = counts(up, look);
         let windows = inlined(
             #[inline(always)]
             |tile: &[N16; 10]| {
@@ -275,7 +301,8 @@ impl Way<Neon> for ByTables {
 
     #[inline(always)]
     fn places(place: &Place) -> N16 {
-        place.bytes
+        // SAFETY: the same.
+        unsafe { N16(vsubq_u8(vdupq_n_u8(31), place.above.0)) }
     }
     #[inline(always)]
     fn without_sample(places: N16, look: &Look<Neon>) -> N16 {
@@ -291,13 +318,12 @@ impl Way<Neon> for ByTables {
     fn add(unit: &mut Unit<Neon>, look: &Look<Neon>, place: &Place, signs: N16, minus: N16) {
         // (128 is -128: nothing is left)
         let (down, away) = (less(place.up), look.byte::<128>());
-        let (new, negative) = (chosen(signs, down, away), chosen(signs & minus, down, away));
+        let [new, negative] = [signs, signs & minus].map(|some| counts(chosen(some, down, away), look));
         // SAFETY: the same. The sample is at bit 7 of its window.
         let bit = unsafe { N16::all_64(1 << 7) };
         for i in 0..8 {
-            let of_pair = look.way.of_pair[i];
-            unit.significant[i] = unit.significant[i] | up_64(bit, new.pick(of_pair));
-            unit.negative[i] = unit.negative[i] | up_64(bit, negative.pick(of_pair));
+            unit.significant[i] = unit.significant[i] | up_64(bit, new[i]);
+            unit.negative[i] = unit.negative[i] | up_64(bit, negative[i]);
         }
     }
 
@@ -307,9 +333,10 @@ impl Way<Neon> for ByTables {
         let (one, top) = unsafe { (N16::all_32(1), N16::all_32(1 << 31)) };
         // (31, less the bits that are gone, and the other way)
         let up = words_of(look, unit.used.sub_8(look.byte::<32>()));
+        let taken = counts(unit.taken, look);
         let next = inlined(
             #[inline(always)]
-            |i: usize| up_64(unit.ahead[i], unit.taken.pick(look.way.of_pair[i])),
+            |i: usize| up_64(unit.ahead[i], taken[i]),
         );
         let more = inlined(
             #[inline(always)]
