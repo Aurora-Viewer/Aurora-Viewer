@@ -403,7 +403,7 @@ impl App {
 
     /// The video memory free, as last read: no driver call.
     fn director_memory_free(&self, renderer: &Renderer) -> Option<u64> {
-        let budget = renderer.video_memory.free().map(|(free, _)| free);
+        let budget = renderer.video_memory.free_lasting();
         film_memory::free(self.scene.textures.card_memory(), budget)
     }
 
