@@ -75,7 +75,12 @@ pub(super) fn key(id: &Uuid, what: u32) -> Id {
 /// The id under which the pack has the mesh `id`, whose file would be `file`: its
 /// own for Second Life's, another for each other grid's.
 fn in_pack(file: &Path, id: &Uuid) -> Uuid {
-    let Some(grid) = crate::cache::other_grid_of(file) else {
+    id_on(crate::cache::other_grid_of(file), id)
+}
+
+/// The id under which a pack has the asset `id` of a grid (`cache::other_grid`).
+pub(super) fn id_on(grid: Option<&std::ffi::OsStr>, id: &Uuid) -> Uuid {
+    let Some(grid) = grid else {
         return *id;
     };
     let name = Sha256::new().chain_update(grid.as_encoded_bytes()).chain_update(id.as_bytes());

@@ -96,9 +96,10 @@ impl MissingMapDemo {
             self.sent = true;
             let tex = textures.cache_dir().join("tex");
             // (left by a previous `late` run)
-            for ext in ["j2c", "part", "bc7"] {
+            for ext in ["j2c", "part"] {
                 let _ = std::fs::remove_file(tex.join(format!("{MISSING_MAP}.{ext}")));
             }
+            crate::cache::forget_texture(&MISSING_MAP);
             let mut volume = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE, 175, 0, 0);
             volume.sculpt = Some(SculptParams {
                 texture: MISSING_MAP,

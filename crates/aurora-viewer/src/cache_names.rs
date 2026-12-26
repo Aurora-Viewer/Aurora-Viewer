@@ -223,6 +223,15 @@ impl Names {
         };
         hash_of(path).is_some_and(|(at, hash)| self.knows(root, now) && self.held.read().lacks(at, std::iter::once(hash)))
     }
+
+    /// None of the files `<stem>.<ext>` of `folder` is in the store `root`.
+    pub fn lacks(&self, root: &Path, folder: &str, stem: &str, exts: &[&str]) -> bool {
+        let Some(at) = FOLDERS.iter().position(|f| *f == folder) else {
+            return false;
+        };
+        let files = exts.iter().map(|ext| hash(folder, stem.as_bytes(), ext.as_bytes()));
+        self.knows(root, now()) && self.held.read().lacks(at, files)
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +258,12 @@ mod tests {
         // folders whose files come by another way, and other places
         assert!(!absent("inventory/x.inv") && !absent("tex/sub/x.bc7"));
         assert!(!names.absent(Path::new("elsewhere/tex/cc.part")));
+        // the same by the parts of the name
+        assert!(names.lacks(root, "tex", "cc", &["bc7", "j2c", "part"]));
+        assert!(!names.lacks(root, "tex", "bb", &["bc7", "j2c", "part"]));
+        assert!(names.lacks(root, "tex", "bb", &["bc7", "part"]));
+        assert!(!names.lacks(root, "inventory", "cc", &["inv"]));
+        assert!(!names.lacks(Path::new("elsewhere"), "tex", "cc", &["bc7"]));
     }
 
     #[test]
@@ -368,6 +383,7 @@ mod tests {
             names.follow(root);
             names.list(root, std::iter::empty(), unread);
             assert_eq!(names.absent(&root.join("mesh").join("1.mesh")), is_known);
+            assert_eq!(names.lacks(root, "mesh", "1", &["mesh"]), is_known);
             assert!(names.absent(&root.join("tex").join("1.j2c")));
         }
     }

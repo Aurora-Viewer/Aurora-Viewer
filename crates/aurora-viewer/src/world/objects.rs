@@ -149,6 +149,10 @@ struct Seat {
 pub struct Object {
     pub key: ObjKey,
     pub full_id: Uuid,
+    /// Read from the object cache, and not sent by the region since
+    /// (`NetEvent::SavedObjects`): the region has named its local id and CRC
+    /// and no more.
+    pub saved: bool,
     pub parent_id: u32,
     /// Region of the parent's key: this object's own, except after its
     /// parent moved to another region and until its own update comes from
@@ -345,6 +349,7 @@ impl Object {
                 local_id: u.local_id,
             },
             full_id: u.full_id,
+            saved: false,
             parent_id: u.parent_id,
             parent_region: region,
             pcode: u.pcode,
@@ -441,6 +446,7 @@ impl Object {
             self.foot_plane = None;
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
+        self.saved = false;
         match &u.particles {
             ParticleUpdate::Keep => {}
             p => {
@@ -2089,6 +2095,43 @@ impl ObjectStore {
                 self.displaced
             );
         }
+    }
+
+    /// Whether an object of the object cache can come into the scene
+    /// (`NetEvent::SavedObjects`): not under an avatar or what it wears, nor
+    /// in the place of one that a region has sent.
+    pub fn has_room_for_saved(&self, region: RegionHandle, u: &ObjectUpdate) -> bool {
+        let at = |local_id: u32| ObjKey { region, local_id };
+        let parent = self.index_of(&at(u.parent_id)).and_then(|idx| self.get(idx));
+        let same = self.index_of_uuid(&u.full_id).and_then(|idx| self.get(idx));
+        !(u.parent_id != 0 && parent.is_some_and(|p| p.is_avatar() || p.is_attachment()))
+            && same.is_none_or(|o| o.saved || o.key == at(u.local_id))
+    }
+
+    /// Whether the object, or what it is a part of, is known from the object
+    /// cache alone.
+    pub fn is_saved(&self, mut idx: usize) -> bool {
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(o) = self.get(idx) else { return false };
+            if o.saved {
+                return true;
+            }
+            let Some(parent) = self.parent_of(o) else { return false };
+            idx = parent;
+        }
+        false
+    }
+
+    pub fn mark_saved(&mut self, key: &ObjKey) {
+        if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
+            o.saved = true;
+        }
+    }
+
+    /// Whether another object took the local id of this one (`displace`):
+    /// its region has not said since where it is, if it is there at all.
+    pub fn is_displaced(&self, key: &ObjKey) -> bool {
+        (1..=self.displaced).contains(&CARRIED_LOCAL_ID.wrapping_sub(key.local_id))
     }
 
     /// Objects whose local id another one took (`displace`).

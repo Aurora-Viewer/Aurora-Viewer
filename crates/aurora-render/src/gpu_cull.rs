@@ -1134,6 +1134,11 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         self.mirror.get(i)
     }
 
+    /// Every entry, in order.
+    pub fn entries(&self) -> &[T] {
+        &self.mirror
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
