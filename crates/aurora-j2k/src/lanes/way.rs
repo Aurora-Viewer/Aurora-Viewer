@@ -48,6 +48,12 @@ pub trait Way<K: Kind>: 'static {
     fn places(place: &Self::Place) -> K::Lanes;
     /// Bit 6, for the lanes that have no sample, from what `places` gives.
     fn without_sample(places: K::Lanes, look: &Look<K>) -> K::Lanes;
+    /// Clean-up: bits that no number of a context has, 4 or 6, for the lanes whose decision is not about a sample or a column. (Not bit 7:
+    /// it tells something of a sign.)
+    #[inline(always)]
+    fn without_context<const SIGNS: bool>(places: K::Lanes, phase: K::Lanes, look: &Look<K>) -> K::Lanes {
+        Self::without_sample(places, look) | look.away[usize::from(SIGNS)].pick(phase)
+    }
     /// In each lane, some bits moved up from the lowest place of a word to that of the sample. (Nothing is left without a sample.)
     fn from_sample(bits: [K::Lanes; 4], around: &Around<K>) -> [K::Lanes; 4];
 
@@ -57,6 +63,11 @@ pub trait Way<K: Kind>: 'static {
     /// What takes the fractions of the codes for whole ones again: the bits of `Unit::ahead` that come next, `Unit::used` less one of them,
     /// where the fractions end, then a 1; less the 1 that is in the place of the first of them.
     fn next_bits(unit: &Unit<K>, look: &Look<K>) -> [K::Lanes; 4];
+
+    /// Whether a register is chosen out of two by a mask in an operation. The state of a lane is then found by the bits of the number of its
+    /// context. Elsewhere this number is compared with all of them: the masks pick the state, and serve again to put it back. With this,
+    /// the lanes without a context have the number 15 (`without_context`).
+    const BY_BITS: bool = false;
 
     /// By kind of band, the two bytes of [`Unit::class`].
     const CLASSES: &'static [[u8; 3]; 2] = &tables::CLASSES;

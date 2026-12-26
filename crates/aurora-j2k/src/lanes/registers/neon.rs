@@ -212,6 +212,7 @@ unsafe impl Register for N16 {
         is_16 vceqq_u16
         is_32 vceqq_u32
         is_above_8 vcgtq_s8
+        has_8 vtstq_u8
         where_some_8 where_some
         weigh weigh
         look_up look_up
@@ -235,12 +236,6 @@ unsafe impl Register for N16 {
     fn or_where(self, mask: Self, other: Self) -> Self {
         // SAFETY: the same.
         unsafe { N16(vbslq_u8(mask.0, other.0, self.0)) }
-    }
-    #[inline(always)]
-    fn add_8_where(self, mask: Self, other: Self) -> Self {
-        // (less -1 times that)
-        // SAFETY: the same.
-        unsafe { N16(vmlsq_u8(self.0, mask.0, other.0)) }
     }
     #[inline(always)]
     fn tops_of_words([a, b, c, d]: [Self; 4]) -> Self {

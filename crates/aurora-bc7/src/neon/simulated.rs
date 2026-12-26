@@ -163,6 +163,7 @@ instructions! {
     vqaddq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| a[i].saturating_add(b[i])) }
     vqaddq_s8(a: int8x16_t, b: int8x16_t) -> int8x16_t { each(|i| a[i].saturating_add(b[i])) }
     vqaddq_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t { each(|i| a[i].saturating_add(b[i])) }
+    vqsubq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| a[i].saturating_sub(b[i])) }
     vqsubq_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t { each(|i| a[i].saturating_sub(b[i])) }
     vqsubq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t { each(|i| a[i].saturating_sub(b[i])) }
     vrhaddq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| (u16::from(a[i]) + u16::from(b[i])).div_ceil(2) as u8) }

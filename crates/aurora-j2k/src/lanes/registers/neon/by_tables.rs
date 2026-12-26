@@ -41,6 +41,8 @@ pub struct Tables<R> {
     /// of its neighbours, with the band above them, from 16 on.
     count: [[R; 3]; 2],
     context: [R; 4],
+    /// Like `tables::AWAY`, with all four bits of the number of a context.
+    away: [R; 2],
     /// Like [`CROSSED`], with sums from 0 on: the weights of the low neighbours, then the contexts by the whole sum.
     crossed: R,
     of_sign: [R; 2],
@@ -84,6 +86,7 @@ const TABLES: Tables<Table> = {
         of_low: [(2 * AROUND) as u8; 16],
         count: [[[0; 16]; 3]; 2],
         context: [[0; 16]; 4],
+        away: [[0; 16]; 2],
         crossed: [0; 16],
         of_sign: [CROSSED[4], [0; 16]],
         qe: [[[0; 16]; 3]; 2],
@@ -133,6 +136,8 @@ const TABLES: Tables<Table> = {
     }
     let mut i = 0;
     while i < 16 {
+        out.away[0][i] = if tables::AWAY[0][i] != 0 { 15 } else { 0 };
+        out.away[1][i] = if tables::AWAY[1][i] != 0 { 15 } else { 0 };
         out.crossed[i] = CROSSED[0][i] - START;
         out.of_sign[1][i] = CROSSED[4][i] ^ CROSSED[5][i];
         i += 1;
@@ -227,6 +232,7 @@ impl Way<Neon> for ByTables {
             of_low: all(TABLES.of_low),
             count: TABLES.count.map(|tables| tables.map(all)),
             context: TABLES.context.map(all),
+            away: TABLES.away.map(all),
             crossed: all(TABLES.crossed),
             of_sign: TABLES.of_sign.map(all),
             qe: TABLES.qe.map(|tables| tables.map(all)),
@@ -308,6 +314,14 @@ impl Way<Neon> for ByTables {
     fn without_sample(places: N16, look: &Look<Neon>) -> N16 {
         places & look.byte::<64>()
     }
+    #[inline(always)]
+    fn without_context<const SIGNS: bool>(places: N16, phase: N16, look: &Look<Neon>) -> N16 {
+        // (15 too for a place that is 255. Bit 7 would be taken for that of a sign)
+        // SAFETY: the same.
+        let no_sample = unsafe { N16(vqsubq_u8(places.0, look.byte::<240>().0)) };
+        no_sample | look.way.away[usize::from(SIGNS)].pick(phase)
+    }
+    const BY_BITS: bool = true;
     #[inline(always)]
     fn from_sample([a, b, c, d]: [N16; 4], around: &Around<Neon>) -> [N16; 4] {
         let sample = &around.sample;

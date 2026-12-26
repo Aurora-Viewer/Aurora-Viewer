@@ -121,10 +121,10 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
 
     /// The bits that `others` does not have.
     fn without(self, others: Self) -> Self;
-    /// What `other` has where `mask` is all ones, bytes that are zero in `self`, and `self` elsewhere, where `mask` is zero.
+    /// The bits of `other` where `mask` has ones, and those of `self` elsewhere.
     #[inline(always)]
     fn or_where(self, mask: Self, other: Self) -> Self {
-        self | mask & other
+        self.without(mask) | mask & other
     }
     fn is_zero(self) -> bool;
     /// Whether a bit is in both.
@@ -161,11 +161,6 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     fn add_signed_capped_8(self, other: Self) -> Self;
     /// Half of the sum and one more, in full.
     fn mean_8(self, other: Self) -> Self;
-    /// The sum where `mask` is all ones, and `self` where it is zero.
-    #[inline(always)]
-    fn add_8_where(self, mask: Self, other: Self) -> Self {
-        self.add_8(mask & other)
-    }
     /// The low half of the product, then the high one.
     fn mul_16(self, other: Self) -> Self;
     fn mul_top_16(self, other: Self) -> Self;
@@ -183,6 +178,11 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     fn is_32(self, other: Self) -> Self;
     /// Of signed bytes.
     fn is_above_8(self, other: Self) -> Self;
+    /// All ones where it has the bit that is alone in each byte of `bit`.
+    #[inline(always)]
+    fn has_8(self, bit: Self) -> Self {
+        (self & bit).is_8(bit)
+    }
     /// What it has where `other` is not zero, and zero elsewhere. No byte of `other` has its top bit set.
     fn where_some_8(self, other: Self) -> Self;
     /// In each half, twice its low byte and its high one. `weights` is 0102, in hexadecimal, all over.
