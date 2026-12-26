@@ -24,6 +24,7 @@ const CRITICAL: &[&str] = &[
     // the disk caches' writers
     "aurora-cache",
     "aurora-texcache",
+    "aurora-meshpack",
     // the chat history's writers: without them, conversations are lost
     "aurora-chatlog",
     "aurora-transcript",
@@ -65,6 +66,10 @@ mod tests {
         for name in CRITICAL {
             assert!(is_critical(name));
             assert_eq!(published_name(&format!(" {name}\n")), Some(*name));
+        }
+        // the disk caches' writers
+        for name in ["aurora-cache", "aurora-texcache", "aurora-meshpack"] {
+            assert!(is_critical(name), "{name}");
         }
         // handled elsewhere, or disposable
         for name in ["main", "aurora-render", "aurora-jobs-3", "aurora-worker-0", "aurora-photo-save", ""] {

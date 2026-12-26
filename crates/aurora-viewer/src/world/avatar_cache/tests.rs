@@ -721,3 +721,57 @@ fn a_kept_animation_stops_with_its_copy_and_a_blocked_one_never_plays() {
     assert_eq!(copies_of(&world, &ME).len(), 1);
     assert!(playing(&world, WAG).is_none());
 }
+
+#[test]
+fn a_set_waits_for_the_disk_and_an_older_file_does_not_replace_it() {
+    let (mut world, _, _) = setup();
+    let dir = std::env::temp_dir().join(format!("aurora-avatar-cache-writes-{}", Uuid::new_v4()));
+    world.avatar_cache.set_store(Some(dir.clone()));
+    let set = |saved_at| KeptAvatar {
+        saved_at,
+        objects: Vec::new(),
+        look: None,
+        motions: Vec::new(),
+    };
+    let (now, today) = (Instant::now(), unix_now());
+    // someone gone while their set is written: kept until it is on the disk
+    let gone = Uuid::from_u128(0xF00);
+    world.avatar_cache.insert_set(gone, set(today));
+    world.avatar_cache.saved.insert(gone, (Some(1), now));
+    world.avatar_cache.writing.insert(gone, 2);
+    world.read_worn_sets(now);
+    assert!(world.avatar_cache.sets.contains_key(&gone));
+    let (jobs, _todo) = std::sync::mpsc::channel();
+    let (done, results) = std::sync::mpsc::channel();
+    world.avatar_cache.io = Some(Io {
+        dir,
+        jobs,
+        done: std::sync::Mutex::new(results),
+    });
+    // an earlier write of theirs, over: the last one is still under way
+    done.send(Done::Written((gone, 1), true)).unwrap();
+    world.read_worn_sets(now);
+    assert!(world.avatar_cache.sets.contains_key(&gone));
+    // refused: the only copy stays, to be written again when they are back
+    done.send(Done::Written((gone, 2), false)).unwrap();
+    // an avatar here whose set was captured while its file was read, and
+    // one whose file is still awaited
+    world.avatar_cache.insert_set(OTHER, set(today));
+    world.avatar_cache.reading.insert(OTHER, 3);
+    done.send(Done::Read((OTHER, 3), Some(set(today - 60)))).unwrap();
+    world.avatar_cache.sets.insert(ME, None);
+    world.avatar_cache.reading.insert(ME, 5);
+    // (an earlier read of the same file counts no more)
+    done.send(Done::Read((ME, 4), Some(set(today - 90)))).unwrap();
+    done.send(Done::Read((ME, 5), Some(set(today - 60)))).unwrap();
+    world.read_worn_sets(now);
+    let cache = &world.avatar_cache;
+    assert_eq!(cache.saved[&gone].0, None);
+    assert!(cache.sets.contains_key(&gone));
+    assert_eq!(cache.sets[&OTHER].as_ref().unwrap().saved_at, today);
+    assert_eq!(cache.sets[&ME].as_ref().unwrap().saved_at, today - 60);
+    // on the disk at last: let go
+    done.send(Done::Written((gone, 2), true)).unwrap();
+    world.read_worn_sets(now);
+    assert!(!world.avatar_cache.sets.contains_key(&gone));
+}

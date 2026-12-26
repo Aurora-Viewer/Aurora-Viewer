@@ -129,6 +129,8 @@ pub enum PlacesAction {
     Notice(String),
     /// Legacy Places shares the Inventory clipboard and mutation pipeline.
     Inventory(InventoryRequest),
+    /// Delete landmarks or a folder of theirs, asked in Aurora's look.
+    Delete(Vec<Uuid>),
     /// A favourite was starred: its row is marked as just added.
     ExpectFavorite,
     /// A favourite dropped before the one at that rank of the bar.
@@ -153,12 +155,10 @@ pub struct Row {
     pub folder: Option<bool>,
 }
 
-/// The Favorites or Landmarks folder of our inventory.
+/// The Favorites or Landmarks folder of our inventory, the one the rail lists
+/// (`model::folders`) when an account has two.
 pub(crate) fn system_folder(inv: &Inventory, kind: i32) -> Option<Uuid> {
-    inv.folders
-        .values()
-        .find(|f| !f.library && f.info.type_default == kind)
-        .map(|f| f.info.id)
+    inv.system_folder(kind)
 }
 
 fn matches(name: &str, filter: &str) -> bool {
@@ -373,8 +373,6 @@ pub struct PlacesUi {
     pub want_snapshots: Vec<(crate::world::place_snapshots::Spot, glam::DVec3, Uuid)>,
     /// Aurora's look.
     pub aurora: aurora::AuroraState,
-    /// Inventory changes asked from a menu, sent with the window's actions.
-    pending_edits: Vec<aurora_net::inventory::operations::Mutation>,
     raise: bool,
     /// The Legacy tabs' Teleport / Map / Profile bar: the width it needs to
     /// show its three equal buttons whole, as measured last frame (0 before
@@ -391,6 +389,8 @@ pub struct PlacesUi {
     pub demo_classic: bool,
     /// In the offline demo, show the import menu without looking for real histories.
     pub demo_import_menu: bool,
+    /// `HistoryStorage::moved` when this window last looked.
+    history_moved: u64,
 }
 
 impl PlacesUi {
@@ -467,6 +467,11 @@ impl PlacesUi {
         legacy: Option<&InventoryEnv>,
     ) -> Vec<PlacesAction> {
         let mut actions = Vec::new();
+        // an arrival at a place already visited: the notes shown would be
+        // written to the visit that took its index
+        if std::mem::replace(&mut self.history_moved, c.world.tp_storage.moved) != c.world.tp_storage.moved {
+            self.history_reordered();
+        }
         self.show_confirm(ctx, c.p, confirm_teleports, &mut actions);
         if !*open {
             self.legacy_new_folder = None;
@@ -1965,6 +1970,7 @@ mod tests {
         let env = aurora::Env {
             sort: model::PlacesSort::default(),
             favorites: &[],
+            can_delete: &|_| true,
         };
         let mut frame = |places: &mut PlacesUi, aurora: Option<&aurora::Env>| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -3000,6 +3006,36 @@ mod tests {
             && matches!(request.change.operations.as_slice(), [Operation::Patch { id: entry, body, .. }]
                 if *entry == id(300) && body["parent_id"].as_uuid() == id(40)))
         );
+    }
+
+    /// Aurora's look deletes by the same rules: a protected folder stays,
+    /// another one is asked about first.
+    #[test]
+    fn a_landmark_folder_is_deleted_by_the_inventorys_rules() {
+        use crate::ui::inventory::{EditDialog, Facts, InvAction, InventoryPreferences, InventoryUi};
+        let inv = legacy_inventory_fixture();
+        let folder = Uuid::from_u128(20);
+        let facts = Facts::default();
+        let mut state = InventoryUi::default();
+        let mut prefs = InventoryPreferences {
+            confirm_delete: true,
+            ..Default::default()
+        };
+        prefs.protected.insert(folder);
+        assert!(!legacy_inventory::can_delete(&inv, &state, &prefs, &facts, &[folder]));
+        let actions = legacy_inventory::delete(&inv, &mut state, &prefs, &facts, vec![folder]);
+        assert!(matches!(actions.as_slice(), [InvAction::Notice(_)]) && state.dialog.is_none());
+        prefs.protected.clear();
+        assert!(legacy_inventory::can_delete(&inv, &state, &prefs, &facts, &[folder]));
+        assert!(legacy_inventory::delete(&inv, &mut state, &prefs, &facts, vec![folder]).is_empty());
+        assert!(matches!(&state.dialog, Some(EditDialog::Delete { ids, purge: false, .. }) if ids == &[folder]));
+        // with that question open, another waits
+        assert!(!legacy_inventory::can_delete(&inv, &state, &prefs, &facts, &[folder]));
+        // "Do not show again"
+        state.dialog = None;
+        prefs.confirm_delete = false;
+        let actions = legacy_inventory::delete(&inv, &mut state, &prefs, &facts, vec![folder]);
+        assert!(matches!(actions.as_slice(), [InvAction::Delete(_)]));
     }
 
     fn names(rows: &[Row]) -> Vec<&str> {
