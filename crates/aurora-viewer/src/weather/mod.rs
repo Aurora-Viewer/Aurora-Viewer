@@ -120,6 +120,23 @@ pub struct WeatherSettings {
     /// Where the wind comes from when it does not follow the region's:
     /// degrees clockwise from north, as on a compass (270: a west wind).
     pub wind_from: f32,
+    /// The "Clouds" card's switch: my own cloud kinds instead
+    /// of the region's (`world::env::cloud_layers`). Off by default.
+    pub clouds_own: bool,
+    /// The low clouds' own cover (0..1), shape (0 sheets .. 1 heaps) and
+    /// thickness (1: the sky's).
+    pub clouds_cover: f32,
+    pub clouds_shape: f32,
+    pub clouds_thickness: f32,
+    /// How much the low clouds' type varies, how many heaps grow into
+    /// towers, and the cover of the mid layer and of the cirrus (0..1).
+    pub clouds_variety: f32,
+    pub clouds_towers: f32,
+    pub clouds_mid: f32,
+    pub clouds_high: f32,
+    /// How much weather fronts lay the clouds out (0..1): at 1 they alone
+    /// decide where each kind gathers, over the sliders above.
+    pub clouds_fronts: f32,
     /// Puddles gather on level ground (rain only).
     pub puddles: bool,
     /// How far the wet ground and its puddles are drawn (m).
@@ -248,6 +265,15 @@ impl Default for WeatherSettings {
             wind_max: WIND_MAX_DEFAULT,
             wind_follow_region: true,
             wind_from: 270.0,
+            clouds_own: false,
+            clouds_cover: 0.4,
+            clouds_shape: 0.85,
+            clouds_thickness: 1.0,
+            clouds_variety: 0.5,
+            clouds_towers: 0.25,
+            clouds_mid: 0.3,
+            clouds_high: 0.4,
+            clouds_fronts: 0.0,
             puddles: true,
             puddle_distance: PUDDLE_DISTANCE_DEFAULT,
             thunder: false,
