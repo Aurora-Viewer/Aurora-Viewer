@@ -999,6 +999,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
                     EqMessage::Lost(sim, queue) => s.on_eq_lost(sim, queue),
+                    EqMessage::Answer(answer) => emit(s.sh, *answer),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {
@@ -5232,7 +5233,7 @@ impl Session<'_> {
             || self.on_land_eq(&e.message, b)
             || self.on_search_eq(&e.message, b)
             || self.on_groups_eq(&e.message, b)
-            || self.on_build_eq(&e.message, b)
+            || self.on_build_eq(&e.message, self.handle_of(e.sim), b)
         {
             return;
         }
@@ -6742,6 +6743,10 @@ impl Session<'_> {
                 for item in created {
                     emit(self.sh, NetEvent::InventoryCreated(item));
                 }
+            }
+        } else if let Some(events) = inventory_updates::removals_and_moves(pkt, self.agent_id())? {
+            for event in events {
+                emit(self.sh, event);
             }
         } else if id == BulkUpdateInventory::ID {
             let m: BulkUpdateInventory = pkt.decode()?;

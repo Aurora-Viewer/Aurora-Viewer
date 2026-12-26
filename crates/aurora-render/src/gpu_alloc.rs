@@ -492,7 +492,7 @@ fn reason(text: &str) -> String {
 /// for the whole run or, with a duration, that long after the first
 /// allocation checked: the memory then comes back, as when another program
 /// that held it closes.
-fn injected_failure(bytes: u64) -> Option<String> {
+pub(crate) fn injected_failure(bytes: u64) -> Option<String> {
     static LIMIT: OnceLock<Option<InjectedOom>> = OnceLock::new();
     let limit = *LIMIT.get_or_init(|| std::env::var("AURORA_GPU_OOM").ok().and_then(|v| parse_oom(&v, Instant::now())));
     let refused = limit

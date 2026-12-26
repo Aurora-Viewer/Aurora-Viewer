@@ -855,10 +855,13 @@ pub struct EqEvent {
     pub body: Llsd,
 }
 
-/// What an event queue hands to the session.
+/// What an event queue, or a task working for the session, hands to it.
 #[derive(Debug, Clone)]
 pub enum EqMessage {
     Event(EqEvent),
+    /// An answer for the viewer, told only while the session that asked for it
+    /// lasts (session/currency.rs).
+    Answer(Box<crate::types::NetEvent>),
     /// The poll of this simulator stopped after too many errors in a row:
     /// nothing it sends through the queue will arrive any more. With the
     /// number of that queue (`next_queue`): the simulator may have another

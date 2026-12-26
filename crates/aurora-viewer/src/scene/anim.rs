@@ -2819,21 +2819,23 @@ impl AnimStreamer {
         match r.data {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "anim", &id, "anim");
-                let tx = self.tx.clone();
+                let (tx, disk) = (self.tx.clone(), jobs.raw_writer());
                 let rig = rig.clone();
                 jobs.kept().spawn(move || {
                     // (a failed parse counts as a failure: retried later)
                     let a = super::jobs::caught(|| {
                         let a = aurora_assets::anim::parse_animation_with_constraints(&d).ok();
-                        if a.is_some() {
-                            let _ = crate::cache::write(path, &d);
-                        } else {
+                        if a.is_none() {
                             log::debug!("animation {id} failed to parse");
                         }
                         a.map(|(a, constraints)| Arc::new(BoundAnim::bind(a, &rig).with_constraints(&constraints, &rig)))
                     })
                     .flatten();
+                    let good = a.is_some();
                     let _ = tx.send((id, a, false));
+                    if good {
+                        disk.keep(path, d);
+                    }
                     super::jobs::JobResult::Done
                 });
             }
