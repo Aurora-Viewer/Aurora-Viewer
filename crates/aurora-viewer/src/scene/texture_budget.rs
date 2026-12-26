@@ -177,6 +177,41 @@ pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>) -> u
     }
 }
 
+/// What the viewer takes besides the textures, without what it takes for a
+/// moment only: a buffer that grows by copies is there twice for a few frames.
+/// Seen by one reading out of four a second, that was enough to lower the
+/// textures by 60 MB on a card of 2 GB, and to load them again for 8 s.
+#[derive(Debug)]
+pub struct Passing {
+    /// Of the two readings before, by the driver's count and by ours.
+    last: [[u64; 2]; 2],
+}
+
+impl Default for Passing {
+    fn default() -> Self {
+        Passing { last: [[u64::MAX; 2]; 2] }
+    }
+}
+
+impl Passing {
+    /// The reading `v`, taken while the textures hold `pages` and the meshes
+    /// `twice` more than they will in a moment, without that and with the least
+    /// that the last three found besides the textures. (The driver was asked a
+    /// moment ago: its figure has what they held twice then.)
+    pub fn left_out(&mut self, mut v: VideoMemory, pages: u64, twice: u64) -> VideoMemory {
+        v.usage = v.usage.saturating_sub(std::mem::take(&mut v.passing));
+        v.allocated = v.allocated.saturating_sub(twice);
+        let rest = [v.usage, v.allocated].map(|taken| taken.saturating_sub(pages));
+        let least = [0, 1].map(|n| self.last.iter().fold(rest[n], |least, before| least.min(before[n])));
+        self.last = [rest, self.last[0]];
+        VideoMemory {
+            usage: v.usage - (rest[0] - least[0]),
+            allocated: v.allocated - (rest[1] - least[1]),
+            ..v
+        }
+    }
+}
+
 /// The target with the card oversubscribed by `over` bytes (gpu_load.rs):
 /// the pages hold that much less, no less than the minimum. Nothing while
 /// the programs fit.
@@ -206,6 +241,78 @@ impl Relief {
             self.cap = (over > 0).then(|| pages.saturating_sub(over).max(MIN_TEXTURE_BYTES));
         }
         self.cap
+    }
+}
+
+/// The ordinary bias follows the texture budget in the reference viewers.
+/// Aurora can also run out of room for a single array page, even below
+/// that budget. React to those failures without pausing a visible window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Recovery {
+    #[default]
+    Normal,
+    Guard,
+    Reclaim,
+}
+
+#[derive(Default)]
+pub struct Foreground {
+    pub stage: Recovery,
+    failures: u64,
+    since: Option<Instant>,
+}
+
+pub struct Demand {
+    pub pages: u64,
+    pub target: u64,
+    /// What the visible textures would cost without the temporary caps.
+    pub below: u64,
+    pub budget: u64,
+    pub usage: u64,
+    pub failures: u64,
+    pub uploads: usize,
+}
+
+impl Foreground {
+    /// Leave room for the first scenery layers while their requests are
+    /// outstanding. One large page at most. A reserve is headroom, never
+    /// a dummy allocation on an already crowded device.
+    pub fn reserve(target: u64, pending: bool) -> u64 {
+        if pending { (target / 8).min(32 * MB) } else { 0 }
+    }
+
+    /// Sampled with the ordinary budget. A refused page counts immediately,
+    /// including when the driver reports no budget. Mere queue length can
+    /// be a normal cache hit burst, so it only counts under pressure.
+    pub fn update(&mut self, now: Instant, enabled: bool, d: Demand) -> Recovery {
+        let failed = d.failures > self.failures;
+        self.failures = d.failures;
+        let near = d.budget > 0 && d.usage >= d.budget - d.budget / 10;
+        let over = d.budget > 0 && d.usage >= d.budget;
+        let wanted = if failed || (over && (d.pages >= d.target || d.uploads >= 64 || self.stage == Recovery::Reclaim)) {
+            Recovery::Reclaim
+        } else if near || d.pages >= d.target || (self.stage == Recovery::Guard && d.below > d.target) {
+            Recovery::Guard
+        } else {
+            Recovery::Normal
+        };
+        if !enabled {
+            self.stage = Recovery::Normal;
+            self.since = None;
+        } else if wanted >= self.stage {
+            self.stage = wanted;
+            self.since = None;
+        } else if now.saturating_duration_since(*self.since.get_or_insert(now)) >= LOWER_AFTER {
+            // Return one level at a time. The ordinary pressure controller
+            // still decides how much detail can return after that.
+            self.stage = if self.stage == Recovery::Reclaim {
+                Recovery::Guard
+            } else {
+                Recovery::Normal
+            };
+            self.since = None;
+        }
+        self.stage
     }
 }
 
@@ -380,6 +487,12 @@ impl Pressure {
         self.step
     }
 
+    /// The step that the memory calls for: held at the highest behind, the one
+    /// it was at before.
+    pub fn called_for(&self) -> u8 {
+        self.held.unwrap_or(self.step)
+    }
+
     /// Held at the highest step for a window in the background.
     pub fn held(&self) -> bool {
         self.held.is_some()
@@ -443,6 +556,73 @@ mod tests {
 
     const GB: u64 = 1 << 30;
 
+    #[test]
+    fn recovery_anticipates_pressure_and_waits_for_stable_readings() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let sample = |usage: u64, uploads| Demand {
+            pages: 210 * MB,
+            target: 256 * MB,
+            below: 220 * MB,
+            budget: 1600 * MB,
+            usage: usage * MB,
+            failures: 0,
+            uploads,
+        };
+        assert_eq!(f.update(t, true, sample(900, 2000)), Recovery::Normal);
+        assert_eq!(f.update(t, true, sample(1500, 3)), Recovery::Guard);
+        assert_eq!(f.update(t, true, sample(1630, 90)), Recovery::Reclaim);
+        assert_eq!(f.update(t, true, sample(1350, 0)), Recovery::Reclaim);
+        assert_eq!(f.update(t + LOWER_AFTER, true, sample(1350, 0)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 2, true, sample(1350, 0)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 3, true, sample(1350, 0)), Recovery::Normal);
+    }
+
+    #[test]
+    fn a_reserve_does_not_trigger_reclaim_or_refill_the_same_pages_in_a_loop() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let sample = |pages: u64, below: u64| Demand {
+            pages: pages * MB,
+            target: GB - Foreground::reserve(GB, true),
+            below: below * MB,
+            budget: 8 * GB,
+            usage: 2 * GB,
+            failures: 0,
+            uploads: 512,
+        };
+        assert_eq!(f.update(t, true, sample(1010, 0)), Recovery::Guard);
+        for i in 1..=4 {
+            assert_eq!(f.update(t + LOWER_AFTER * i, true, sample(600, 1010)), Recovery::Guard);
+        }
+        assert_eq!(f.update(t + LOWER_AFTER * 5, true, sample(600, 800)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 6, true, sample(600, 800)), Recovery::Normal);
+    }
+
+    #[test]
+    fn a_page_failure_without_driver_counters_counts_once_and_obeys_the_switch() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let reading = |failures| Demand {
+            pages: MB,
+            target: GB,
+            below: MB,
+            budget: 0,
+            usage: 0,
+            failures,
+            uploads: 500,
+        };
+        assert_eq!(f.update(t, false, reading(1)), Recovery::Normal);
+        assert_eq!(f.update(t, true, reading(1)), Recovery::Normal);
+        assert_eq!(f.update(t, true, reading(2)), Recovery::Reclaim);
+        assert_eq!(f.update(t, true, reading(2)), Recovery::Reclaim);
+        assert_eq!(f.update(t + LOWER_AFTER, true, reading(2)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER, false, reading(3)), Recovery::Normal);
+        assert_eq!(Foreground::reserve(GB, false), 0);
+        assert_eq!(Foreground::reserve(GB, true), 32 * MB);
+        assert_eq!(Foreground::reserve(64 * MB, true), 8 * MB);
+    }
+
     /// The driver's budget and the live resources of the process, which the
     /// driver counts as they are.
     fn video(budget: u64, allocated: u64) -> Option<VideoMemory> {
@@ -451,6 +631,7 @@ mod tests {
             usage: allocated,
             allocated,
             shared_budget: 0,
+            passing: 0,
         })
     }
 
@@ -489,12 +670,57 @@ mod tests {
     }
 
     #[test]
+    fn what_is_there_twice_for_a_moment_lowers_no_texture() {
+        let read = |usage: u64, allocated: u64| VideoMemory {
+            budget: 1640 * MB,
+            usage: usage * MB,
+            allocated: allocated * MB,
+            shared_budget: 0,
+            passing: 0,
+        };
+        let mut passing = Passing::default();
+        let mut taken = |usage, allocated, pages: u64| {
+            let v = passing.left_out(read(usage, allocated), pages * MB, 0);
+            assert_eq!(v.budget, 1640 * MB);
+            (v.usage / MB, v.allocated / MB)
+        };
+        assert_eq!(taken(1295, 1200, 242), (1295, 1200));
+        // the old buffer and the new one, in one reading or two
+        assert_eq!(taken(1887, 1790, 242), (1295, 1200));
+        assert_eq!(taken(1887, 1790, 242), (1295, 1200));
+        assert_eq!(taken(1373, 1280, 242), (1373, 1280));
+        // what lasts counts at the third, and what goes at once
+        assert_eq!(taken(1500, 1400, 242), (1373, 1280));
+        assert_eq!(taken(1500, 1400, 242), (1373, 1280));
+        assert_eq!(taken(1500, 1400, 242), (1500, 1400));
+        assert_eq!(taken(1100, 1000, 242), (1100, 1000));
+        // the textures' own part counts at once, whatever the rest does
+        assert_eq!(taken(1200, 1100, 342), (1200, 1100));
+        assert_eq!(taken(1400, 1300, 342), (1200, 1100));
+        // (pages that the driver has not counted yet)
+        assert_eq!(taken(300, 200, 342), (300, 200));
+        // meshes on their way to memory of their size never count twice,
+        // however long that takes, nor for nothing: the driver's figure is of a
+        // moment ago, when others were
+        let mut passing = Passing::default();
+        for (then, now) in [(0, 32), (32, 32), (32, 32), (32, 32), (32, 9), (9, 0), (9, 0), (0, 0)] {
+            let v = VideoMemory {
+                passing: then * MB,
+                ..read(1200 + then, 1100 + now)
+            };
+            let v = passing.left_out(v, 342 * MB, now * MB);
+            assert_eq!((v.usage, v.allocated), (1200 * MB, 1100 * MB), "{then} MB twice then, {now} now");
+        }
+    }
+
+    #[test]
     fn apu_combines_distinct_heaps_and_caps_texture_pages_to_shared_ram() {
         let apu = VideoMemory {
             budget: 8 * GB + 300 * MB,
             usage: 1800 * MB,
             allocated: 1800 * MB,
             shared_budget: 7800 * MB,
+            passing: 0,
         };
         assert_eq!(texture_target(12 * GB, GB, Some(apu)), 3124 * MB);
 
@@ -509,6 +735,7 @@ mod tests {
             usage: 0,
             allocated: 0,
             shared_budget: 100 * MB,
+            passing: 0,
         };
         // never under the minimum, however tight the shared heap
         assert_eq!(texture_target(2 * GB, 0, Some(tight_shared)), MIN_TEXTURE_BYTES);
@@ -520,6 +747,7 @@ mod tests {
             usage: 1800 * MB,
             allocated: 1800 * MB,
             shared_budget: 7800 * MB,
+            passing: 0,
         };
         let as_before = VideoMemory {
             shared_budget: 0,
@@ -552,6 +780,7 @@ mod tests {
                 usage,
                 allocated: 4 * GB + GB / 2,
                 shared_budget: 0,
+                passing: 0,
             })
         };
         assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2)), 6 * GB - GB / 2 - GB - GB);
@@ -808,7 +1037,7 @@ mod tests {
         assert_eq!(p.update(t0, reading(1007, true, 1007)), 1);
         p.hold_max(t0 + s(1));
         assert!(p.held());
-        assert_eq!(p.step(), MAX_PRESSURE);
+        assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 1));
         // readings change nothing while held, under the target or over it
         assert_eq!(p.update(t0 + s(20), reading(100, true, 100)), MAX_PRESSURE);
         assert_eq!(p.update(t0 + s(30), reading(2000, true, 2000)), MAX_PRESSURE);
@@ -823,6 +1052,9 @@ mod tests {
         // releasing what is not held changes nothing
         p.release(t0 + s(50));
         assert_eq!(p.step(), 0);
+        // behind with room for all: the memory calls for nothing
+        p.hold_max(t0 + s(51));
+        assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 0));
     }
 
     #[test]

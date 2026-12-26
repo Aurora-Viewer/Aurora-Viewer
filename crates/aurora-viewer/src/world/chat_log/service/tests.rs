@@ -2751,9 +2751,11 @@ fn live_rows_on_the_grids_clock_consume_their_service_copies() {
 /// #4233, a computer whose clock is right: a slow login read the grid's
 /// clock 8 s early, so a receipt stamped with it falls 8 s ahead of its
 /// service row, outside the 5 s the receipt window allows, and the row
-/// shows again. Once a quick reply of the grid refines the reading
-/// (`ui::bars::clock`; a held event queue poll would not), the same
-/// receipt consumes it. The window itself is LL viewer 26.5's, unchanged.
+/// shows again. Once a quick reply of the grid refines the reading,
+/// a newly captured receipt consumes it. The World test
+/// `a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement`
+/// covers an existing capture; this test covers the unchanged LL viewer
+/// 26.5 matching window.
 #[test]
 fn a_receipt_on_the_refined_grid_clock_consumes_its_service_copy() {
     use crate::ui::bars::clock::{GridClock, GridReading};

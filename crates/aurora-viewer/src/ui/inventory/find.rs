@@ -3,6 +3,7 @@
 //   newview/llfloatersearchreplace.cpp, newview/llfloatersearchreplace.h
 //     Copyright (c) 2010-2013, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Satomi Ahn (patch provided, notecard text search)
 //   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
 //   llui/lltexteditor.cpp, llui/lltexteditor.h
 //     Copyright (C) 2010, Linden Research, Inc.

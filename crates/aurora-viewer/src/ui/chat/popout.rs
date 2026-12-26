@@ -8,6 +8,10 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
+//   newview/skins/default/xui/en/floater_fs_im_session.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -29,9 +33,11 @@
 //!   (FSFloaterIM::getVisible: a torn-off floater is visible on its own):
 //!   its lines are read while it is drawn, not minimized.
 //! - Nearby chat's docking and visibility are restored at the next login;
-//!   IM sessions are not. While it lives, the window keeps its
-//!   place; a new one opens where the last one was, cascaded from the
-//!   windows already open (floater_fs_im_session.xml, save_rect).
+//!   IM sessions are not. Its place and size follow
+//!   floater_fs_nearby_chat.xml (`save_rect`), in a cascade group of its
+//!   own so an IM cannot overwrite them. A torn-off IM opens where the
+//!   last one was, cascaded from the windows already open
+//!   (floater_fs_im_session.xml, save_rect).
 //! - An entry of the list dragged out of the Conversations window pops its
 //!   conversation out where it is let go (#910, `reorder.rs`).
 //! - The nearby chat in its own window: the chat island's button shows and
@@ -115,6 +121,11 @@ struct Window {
 #[derive(Default)]
 pub(crate) struct Popped {
     windows: Vec<Window>,
+    /// The floaters of the windows put away, docked back or closed with
+    /// their conversation since the last frame: like any window the user
+    /// closes, they open inside the next time (`widgets::closed_by_user`,
+    /// in [`show`]).
+    let_go: Vec<String>,
 }
 
 impl Popped {
@@ -219,6 +230,11 @@ impl Popped {
     }
 
     #[cfg(test)]
+    pub(super) fn raise_pending(&self, conversation: Option<Uuid>) -> bool {
+        self.windows.iter().any(|w| w.conversation == conversation && w.raise)
+    }
+
+    #[cfg(test)]
     pub(super) fn focus_requested(&self, conversation: Option<Uuid>) -> bool {
         self.windows
             .iter()
@@ -233,6 +249,9 @@ impl Popped {
             Some(w) => {
                 w.hidden = hidden;
                 w.raise |= !hidden;
+                if hidden {
+                    self.let_go.push(w.floater.clone());
+                }
                 true
             }
             None => false,
@@ -242,9 +261,11 @@ impl Popped {
     /// Close the window of `conversation`, whether it was docked back or the
     /// conversation closed; false when it had none.
     pub(super) fn remove(&mut self, conversation: Option<Uuid>) -> bool {
-        let before = self.windows.len();
-        self.windows.retain(|w| w.conversation != conversation);
-        self.windows.len() != before
+        let Some(at) = self.windows.iter().position(|w| w.conversation == conversation) else {
+            return false;
+        };
+        self.let_go.push(self.windows.remove(at).floater);
+        true
     }
 }
 
@@ -512,6 +533,9 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
         gestures,
         style,
     } = env;
+    for floater in st.popped.let_go.drain(..) {
+        crate::ui::widgets::closed_by_user(ctx, &floater);
+    }
     let sessions: HashMap<Uuid, usize> = st.reorder.sessions(world).into_iter().collect();
     st.popped
         .windows
@@ -550,11 +574,12 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
             .action("login-2", aurora_i18n::tr!("ui-chat-attach-to-conversations"), &mut dock)
             .attention(unread > 0)
             .steady_size();
-        // Nearby chat has one stable instance across sessions. A new
-        // conversation's cascade would overwrite its saved position/size.
-        if w.conversation.is_some() {
-            floater = floater.cascade(crate::ui::widgets::CascadeGroup::Conversation);
-        }
+        // Nearby chat keeps its own save_rect (floater_fs_nearby_chat.xml),
+        // not Conversation's: an IM must not overwrite its place and size.
+        floater = floater.cascade(match w.conversation {
+            Some(_) => crate::ui::widgets::CascadeGroup::Conversation,
+            None => crate::ui::widgets::CascadeGroup::Nearby,
+        });
         if style.workspace() {
             floater = floater.flush_body();
         }
@@ -730,6 +755,105 @@ mod tests {
         }
     }
 
+    /// Nearby's save_rect alone restores size when egui's AreaState was lost
+    /// (the case that fell back to the default 394 × 332 without CascadeGroup::Nearby).
+    #[test]
+    fn nearby_save_rect_restores_size_without_area_state() {
+        use crate::settings::{NearbyChatWindow, Settings};
+        let p = crate::theme::Theme::default().palette();
+        let wanted = egui::vec2(460.0, 380.0);
+        let mut kit = Kit::new(ChatStyle::Aurora);
+        kit.st = ChatUi::from_settings(&Settings {
+            nearby_chat_window: NearbyChatWindow::Detached,
+            ..Settings::default()
+        });
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        for _ in 0..4 {
+            frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+        crate::ui::widgets::place_floater(&frames.ctx, &floater_id(None), egui::pos2(72.0, 110.0), wanted);
+        for _ in 0..4 {
+            frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+        let saved_id = crate::ui::widgets::CascadeGroup::Nearby.test_saved_id();
+        let rect = frames
+            .ctx
+            .data_mut(|d| d.get_persisted::<egui::Rect>(saved_id))
+            .expect("Nearby save_rect");
+        assert!((rect.size() - wanted).length() < 1.0, "{rect:?}");
+        let mut settings = Settings::default();
+        kit.st.remember_layout(&mut settings);
+        kit.st = ChatUi::from_settings(&settings);
+        // Fresh memory: only the Nearby rect, no AreaState for the floater.
+        let mut next = crate::ui::widgets::elide_tests::Frames::new();
+        next.ctx.data_mut(|d| d.insert_persisted(saved_id, rect));
+        for _ in 0..6 {
+            next.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+        let after = next
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(floater_id(None))))
+            .expect("nearby window");
+        assert!(
+            (after.size() - wanted).length() < 1.0,
+            "expected {wanted:?}, got {:?}",
+            after.size()
+        );
+        assert!((after.min - rect.min).length() < 1.0, "pos {after:?} vs {rect:?}");
+    }
+
+    /// Cold start before a Nearby save_rect exists: egui keeps pivot_pos but
+    /// drops size. Cascade must not shove the window to the work-area centre.
+    #[test]
+    fn nearby_cold_start_keeps_persisted_place_without_save_rect() {
+        use crate::settings::{NearbyChatWindow, Settings};
+        let p = crate::theme::Theme::default().palette();
+        let place = egui::pos2(120.0, 180.0);
+        let mut kit = Kit::new(ChatStyle::Aurora);
+        kit.st = ChatUi::from_settings(&Settings {
+            nearby_chat_window: NearbyChatWindow::Detached,
+            ..Settings::default()
+        });
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        for _ in 0..4 {
+            frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+        crate::ui::widgets::place_floater(&frames.ctx, &floater_id(None), place, egui::vec2(520.0, 400.0));
+        for _ in 0..4 {
+            frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+        let key = egui::Id::unique(floater_id(None));
+        let before = frames.ctx.memory(|m| m.area_rect(key)).unwrap();
+        // Like egui's disk restore: keep pivot_pos, drop size and save_rect.
+        let pivot = egui::AreaState::load(&frames.ctx, key).and_then(|s| s.pivot_pos).expect("pivot");
+        let mut settings = Settings::default();
+        kit.st.remember_layout(&mut settings);
+        kit.st = ChatUi::from_settings(&settings);
+        let mut next = crate::ui::widgets::elide_tests::Frames::new();
+        next.ctx.memory_mut(|m| {
+            m.areas_mut().set_state(
+                egui::LayerId::new(egui::Order::Middle, key),
+                egui::AreaState {
+                    pivot_pos: Some(pivot),
+                    ..Default::default()
+                },
+            );
+        });
+        for _ in 0..6 {
+            next.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+        let after = next.ctx.memory(|m| m.area_rect(key)).unwrap();
+        assert!(
+            (after.min - before.min).length() < 2.0,
+            "place must survive without save_rect: before={before:?} after={after:?}"
+        );
+        let center = crate::ui::layout::work_area(&next.ctx).center() - DEFAULT_SIZE * 0.5;
+        assert!(
+            (after.min - center).length() > 40.0,
+            "must not jump to the default centre ({center:?}), got {after:?}"
+        );
+    }
+
     const JANE: Uuid = Uuid::from_u128(0xA);
 
     /// The Conversations window closed and Jane's conversation in its own.
@@ -866,6 +990,29 @@ mod tests {
         for _ in 0..4 {
             frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
         }
+    }
+
+    /// A chat's window put away or docked back opens inside the next time;
+    /// the ones left alone stay outside.
+    #[test]
+    fn a_chat_window_outside_put_away_or_docked_opens_inside_the_next_time() {
+        let p = crate::theme::Theme::default().palette();
+        let (mut kit, mut frames) = docking_fixture(ChatStyle::Aurora, 1.0);
+        let ctx = frames.ctx.clone();
+        let window = egui::Id::unique(floater_id(Some(JANE)));
+        crate::outside::want(&ctx, window, true);
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(crate::outside::wanted(&ctx, window));
+        assert!(kit.st.popped.set_hidden(Some(JANE), true));
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(!crate::outside::wanted(&ctx, window));
+        assert!(kit.st.popped.set_hidden(Some(JANE), false));
+        crate::outside::want(&ctx, window, true);
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(crate::outside::wanted(&ctx, window));
+        assert!(kit.st.popped.remove(Some(JANE)));
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(!crate::outside::wanted(&ctx, window));
     }
 
     #[test]
@@ -1026,6 +1173,30 @@ mod tests {
             pointer_drag(&mut frames, &mut kit, from, to);
             assert!(kit.st.popped.contains(Some(JANE)), "{mode} must leave the conversation detached");
         }
+    }
+
+    #[test]
+    fn closing_a_conversation_leaves_a_torn_off_nearby_chat_alone() {
+        let mut st = ChatUi::default();
+        st.popped.pop_out(None, false, false, false);
+        // the user put the nearby chat away (the same state as minimizing it)
+        assert!(st.popped.set_hidden(None, true));
+        st.popped.windows.iter_mut().for_each(|w| w.raise = false);
+        st.selected = Some(JANE);
+        // the last conversation closes: the nearby chat is what is left
+        st.select_after_close(None);
+        assert_eq!(
+            st.selected,
+            Some(JANE),
+            "the window does not show the nearby chat, which has its own"
+        );
+        assert!(!st.popped.shown(None), "the torn-off nearby chat stays put away");
+        assert!(!st.popped.raise_pending(None), "it is not asked to come to the front");
+        // a conversation in its own window still comes forward when it is the next one
+        st.popped.pop_out(Some(JANE), false, false, false);
+        st.popped.windows.iter_mut().for_each(|w| w.raise = false);
+        st.select_after_close(Some(JANE));
+        assert!(st.popped.raise_pending(Some(JANE)));
     }
 
     #[test]

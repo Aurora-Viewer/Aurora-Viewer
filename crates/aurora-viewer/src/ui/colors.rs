@@ -1,22 +1,29 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h, newview/llnetmap.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h, newview/llnetmap.cpp,
 //   newview/llnetmap.h, newview/llviewerchat.cpp, newview/llviewerchat.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloateraddtocontactset.cpp,
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag distance colours)
+//     and Cinder Roxley (FS:CR, friend and Linden colours)
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsradarentry.cpp, newview/fsradarentry.h
+//   [Firestorm] newview/fsradarentry.cpp, newview/fsradarentry.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//   [Firestorm] newview/llavatarlistitem.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, friend colours by contact set)
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
+//     with changes by PanteraPolnocy (friend colours by contact set)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -85,6 +92,20 @@ pub fn resident_name(world: &World, id: &Uuid, fallback: Color32) -> Color32 {
         .unwrap_or(fallback)
 }
 
+/// A friend's name in a friends list: the name colour of their contact
+/// sets (Aurora's own, whatever the option says), else, with `colorize`
+/// (FSContactSetsColorizeFriends), the colour of their set (Firestorm's
+/// LLAvatarListItem::setNameInternal under setUseContactSetColors,
+/// indra/newview/llavatarlistitem.cpp), else `fallback`.
+pub fn friend_name(world: &World, id: &Uuid, colorize: bool, fallback: Color32) -> Color32 {
+    let set = (colorize && world.rlva_can_name(*id))
+        .then(|| world.contact_sets.color_to_show(id, |id| world.social.is_friend(id)))
+        .flatten()
+        .map(|c| crate::colorblind::adapt(crate::ui::contacts::color32(c), crate::colorblind::current()))
+        .map(crate::interface_colors::on_panel);
+    resident_name(world, id, set.unwrap_or(fallback))
+}
+
 pub fn contact_chat_color(line: &ChatLine, world: &World) -> Option<Color32> {
     matches!(line.kind, ChatKind::Local(_) | ChatKind::Im | ChatKind::Own(_))
         .then(|| world.rlva_line_appearance(line).chat_text.map(set_color))
@@ -105,21 +126,28 @@ pub fn contact_sender_color(line: &ChatLine, world: &World) -> Option<Color32> {
 /// Linden Lab staff ("First Linden" / "first.linden").
 pub fn is_linden(name: &str) -> bool {
     let n = name.trim();
-    n.ends_with(" Linden") || n.to_lowercase().ends_with(".linden")
+    // (".linden" in any case without a lowercase copy: no other character
+    // lowers to one of its letters, so its last 7 bytes are those)
+    n.ends_with(" Linden") || n.len() >= 7 && n.get(n.len() - 7..).is_some_and(|tail| tail.eq_ignore_ascii_case(".linden"))
 }
 
 /// Linden by the legacy name of the cached avatar name when known (a
 /// display name can say anything), else by the name given.
 fn is_linden_avatar(world: &World, id: &Uuid, name: &str) -> bool {
+    is_linden_avatar_by(world, id, || name)
+}
+
+/// `is_linden_avatar` with a name made only when the cache lacks one.
+fn is_linden_avatar_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> bool {
     let names = &world.social.avatar_names;
     match names.get(id) {
         Some(n) => is_linden(&n.user_name_for_display(&names.options)),
-        None => is_linden(name),
+        None => is_linden(name().as_ref()),
     }
 }
 
 fn is_friend(world: &World, id: &Uuid) -> bool {
-    world.social.friends.iter().any(|f| f.id == *id)
+    world.social.friends.has(id)
 }
 
 /// Who a resident is to us, as far as a colour may tell it.
@@ -378,6 +406,12 @@ pub fn tag_color(world: &World, id: &Uuid, name: &str, custom_display_name: bool
 /// name RLVa hides, whoever it is and whatever mark it has (LLNetMap::draw,
 /// llnetmap.cpp: `canShowName(…) ? color : map_avatar_color`).
 pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
+    map_color_by(world, id, || name)
+}
+
+/// `map_color` with a name made only when the cache lacks one: the
+/// mini-maps' dots, of which there are many each frame.
+pub fn map_color_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> Color32 {
     if let Some(color) = mark_color(world, id) {
         return color;
     }
@@ -385,7 +419,7 @@ pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
         return set_color(color);
     }
     let k = get();
-    let r = relation(world, id, is_linden_avatar(world, id, name), false);
+    let r = relation(world, id, is_linden_avatar_by(world, id, name), false);
     let v = if r.own {
         k.map_me
     } else if r.linden {
@@ -578,6 +612,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// The friends list of People (#4458): the set's own colour is an option
+    /// (FSContactSetsColorizeFriends), its name colour always shows, and a
+    /// name RLVa hides takes neither.
+    #[test]
+    fn a_friends_list_name_takes_the_colour_of_its_contact_set() {
+        let mut world = world();
+        let plain = Color32::PLACEHOLDER;
+        let name = set_color([0.6, 0.2, 0.8, 1.0]);
+        for colorize in [false, true] {
+            assert_eq!(friend_name(&world, &FRIEND, colorize, plain), name, "the name colour of the set");
+        }
+        world
+            .contact_sets
+            .set_visuals("Team", crate::world::contact_sets::Visuals::default());
+        assert_eq!(friend_name(&world, &FRIEND, false, plain), plain, "the option is off");
+        let set = crate::ui::contacts::color32([0.6, 0.2, 0.8, 1.0]);
+        assert_eq!(friend_name(&world, &FRIEND, true, plain), set, "the option is on");
+        assert_eq!(friend_name(&world, &Uuid::from_u128(99), true, plain), plain, "in no set");
+        rlva(&mut world, "@shownames=n");
+        assert_eq!(friend_name(&world, &FRIEND, true, plain), plain, "a hidden name");
+    }
+
     /// LLViewerChat::getChatColor applies the keyword colour after the
     /// contact set's (#3879): a keyword line of a contact set's member takes
     /// the keyword colour, in nearby chat and in an IM; the member's other
@@ -694,5 +750,36 @@ pub(crate) mod tests {
         rlva(&mut world, "@shownames=n");
         assert_eq!(bubble_text_color(&world, &FRIEND, "Teagan Linden"), text(k.chat_others));
         assert_eq!(bubble_text_color(&world, &ME, "Me"), text(k.chat_mine));
+    }
+
+    /// The Linden test without a lowercase copy says what the copy said.
+    #[test]
+    fn a_linden_is_told_as_with_a_lowercase_copy() {
+        let before = |name: &str| {
+            let n = name.trim();
+            n.ends_with(" Linden") || n.to_lowercase().ends_with(".linden")
+        };
+        for name in [
+            "Teagan Linden",
+            "teagan.linden",
+            "Teagan.LINDEN ",
+            "x.LinDen",
+            ".linden",
+            "linden",
+            "Linden",
+            " Linden",
+            "Teagan linden",
+            "Teagan Lindens",
+            "\u{e9}.linden",
+            "\u{e9}linden",
+            "\u{130}.linden",
+            ".lindEN\u{130}",
+            "\u{212a}.linden",
+            "\u{e9}\u{e9}\u{e9}\u{e9}",
+            "",
+            "   ",
+        ] {
+            assert_eq!(is_linden(name), before(name), "{name:?}");
+        }
     }
 }

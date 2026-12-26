@@ -6,6 +6,7 @@
 //   newview/llgiveinventory.cpp, newview/llgiveinventory.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (timestamp options)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.

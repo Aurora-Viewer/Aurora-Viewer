@@ -49,7 +49,6 @@ $pages = @(
 )
 # kept in the repository only: linked from the sidebar
 $repoOnly = @(
-    @{ Title = 'Task tracking'; Source = 'TASKS.md' }
     @{ Title = 'Rules for AI agents'; Source = 'AGENTS.md' }
 )
 

@@ -62,6 +62,10 @@ pub struct MoveInput {
     pub nudge_lr: bool,
     /// Seconds the turn key has been held (LLFloaterMove::getYawRate).
     pub turn_held: f32,
+    /// Movement pad turn from a Forward or Back drag (radians/second,
+    /// positive turns left). Unlike the joystick it acts like the turn
+    /// keys: grab-aware, and a strafe in mouselook.
+    pub pad_yaw: f32,
     /// Native joystick angular rates (radians/second), already filtered.
     pub joystick_yaw: f32,
     pub joystick_pitch: f32,
@@ -95,6 +99,7 @@ impl MoveInput {
             || (self.down && !crouch_latched)
             || self.joystick_yaw != 0.0
             || self.joystick_pitch != 0.0
+            || self.pad_yaw != 0.0
     }
 }
 
@@ -346,8 +351,41 @@ impl AgentState {
         self.on_server_update_at(pos, vel, acceleration, seated, in_main_region, Instant::now());
     }
 
-    /// `on_server_update` of a report the network read at `now`.
+    /// `on_server_update` of a report the network read at `now`, applied
+    /// by the frame under way.
     pub fn on_server_update_at(&mut self, pos: Vec3, vel: Vec3, acceleration: Vec3, seated: bool, in_main_region: bool, now: Instant) {
+        let applied = now.max(Instant::now());
+        self.apply_server_update(pos, vel, acceleration, seated, in_main_region, now, applied);
+    }
+
+    /// `on_server_update_at` for a test on a clock of its own: applied as it
+    /// is read. The PC's clock would run ahead of the test's when the PC is
+    /// busy, and count as a delay of the simulator.
+    #[cfg(test)]
+    pub fn on_server_update_simulated(
+        &mut self,
+        pos: Vec3,
+        vel: Vec3,
+        acceleration: Vec3,
+        seated: bool,
+        in_main_region: bool,
+        now: Instant,
+    ) {
+        self.apply_server_update(pos, vel, acceleration, seated, in_main_region, now, now);
+    }
+
+    /// A report read at `now` and applied at `applied`.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_server_update(
+        &mut self,
+        pos: Vec3,
+        vel: Vec3,
+        acceleration: Vec3,
+        seated: bool,
+        in_main_region: bool,
+        now: Instant,
+        applied: Instant,
+    ) {
         if !in_main_region || !pos.is_finite() || !vel.is_finite() || !acceleration.is_finite() {
             return;
         }
@@ -398,7 +436,7 @@ impl AgentState {
             }
             if self.predicting {
                 // (the frame that applies it: what the lead must cover)
-                self.prediction.on_report(vel, now, now.max(Instant::now()));
+                self.prediction.on_report(vel, now, applied);
                 // where the avatar was aimed and where the report puts it,
                 // compared at the later of the report and the last frame:
                 // a report that changes the velocity (a start, a stop) says
@@ -654,17 +692,28 @@ impl AgentState {
         };
         // from the heading alone: a pitch about this axis leaves it whole
         let left = Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0);
+        let strafe_left = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_right = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
+        // A key in its nudge phase next to a held one: the simulator keeps
+        // playing the held key, as Aurora's prediction expects
+        // (Intent::from_flags, #4012).
+        let (fb_full, lr_full) = (
+            (input.forward || input.back) && !input.nudge_fb,
+            (strafe_left || strafe_right) && !input.nudge_lr,
+        );
+        let any_full = fb_full || lr_full;
+        let (fb_on, lr_on) = if any_full { (fb_full, lr_full) } else { (true, true) };
         let mut dir = Vec3::ZERO;
-        if input.forward {
+        if fb_on && input.forward {
             dir += fwd;
         }
-        if input.back {
+        if fb_on && input.back {
             dir -= fwd;
         }
-        if input.strafe_left || (mouselook && input.turn_left) {
+        if lr_on && strafe_left {
             dir += left;
         }
-        if input.strafe_right || (mouselook && input.turn_right) {
+        if lr_on && strafe_right {
             dir -= left;
         }
         let speed = if self.flying {
@@ -676,7 +725,7 @@ impl AgentState {
         } else {
             3.2
         };
-        let nudge = if (input.nudge_fb || input.nudge_lr) && !(native_flight && self.flying) {
+        let nudge = if !any_full && (input.nudge_fb || input.nudge_lr) && !(native_flight && self.flying) {
             0.4
         } else {
             1.0
@@ -757,6 +806,7 @@ impl AgentState {
         self.pitch = clamp_pitch(self.pitch + input.joystick_pitch * dt.clamp(0.0, 0.2));
         if !mouselook {
             self.yaw_by(input.keyboard_yaw() * dt);
+            self.yaw_by(input.pad_yaw * dt.clamp(0.0, 0.2));
         }
         self.yaw = (self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         if !self.has_local_control() {
@@ -853,8 +903,8 @@ impl AgentState {
                 control::AT_NEG | control::FAST_AT
             };
         }
-        let strafe_l = input.strafe_left || (mouselook && input.turn_left);
-        let strafe_r = input.strafe_right || (mouselook && input.turn_right);
+        let strafe_l = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_r = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
         if strafe_l {
             f |= if input.nudge_lr {
                 control::NUDGE_LEFT_POS
@@ -870,10 +920,10 @@ impl AgentState {
             };
         }
         if !mouselook {
-            if input.turn_left {
+            if input.turn_left || input.pad_yaw > 0.0 {
                 f |= control::YAW_POS;
             }
-            if input.turn_right {
+            if input.turn_right || input.pad_yaw < 0.0 {
                 f |= control::YAW_NEG;
             }
         }
@@ -1044,7 +1094,7 @@ mod tests {
     fn moving(velocity: Vec3, acceleration: Vec3) -> (AgentState, Instant) {
         let now = Instant::now();
         let mut agent = AgentState::default();
-        agent.on_server_update_at(Vec3::ZERO, velocity, acceleration, false, true, now);
+        agent.on_server_update_simulated(Vec3::ZERO, velocity, acceleration, false, true, now);
         (agent, now)
     }
 
@@ -1290,7 +1340,7 @@ mod tests {
         let (mut agent, now) = moving(Vec3::X * 3.0, Vec3::X);
         agent.predict_at(at(now, 0.2), 1.0, 0.0);
         agent.position = Vec3::ZERO;
-        agent.on_server_update_at(Vec3::X, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 0.2));
+        agent.on_server_update_simulated(Vec3::X, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 0.2));
         near(agent.predicted_position(), Vec3::X);
         agent.predict_at(at(now, 0.5), 1.0, 0.0);
         near(agent.predicted_position(), Vec3::X);
@@ -1310,24 +1360,24 @@ mod tests {
         let (mut agent, now) = moving(Vec3::X * 3.0, Vec3::ZERO);
         // where it was expected: no correction, a small largest distance
         agent.predict_at(at(now, 0.2), 1.0, 0.0);
-        agent.on_server_update_at(Vec3::X * 0.7, Vec3::X * 3.0, Vec3::ZERO, false, true, at(now, 0.2));
+        agent.on_server_update_simulated(Vec3::X * 0.7, Vec3::X * 3.0, Vec3::ZERO, false, true, at(now, 0.2));
         let c = agent.take_corrections();
         assert_eq!(c.count, 0);
         assert!((c.largest - 0.1).abs() < 1e-4, "{c:?}");
         // pulled back 2 m by a lagging simulator: one correction
         agent.predict_at(at(now, 1.2), 1.0, 0.0);
-        agent.on_server_update_at(Vec3::X * 1.7, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.2));
+        agent.on_server_update_simulated(Vec3::X * 1.7, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.2));
         let c = agent.take_corrections();
         assert_eq!(c.count, 1);
         assert!((c.largest - 2.0).abs() < 1e-3, "{c:?}");
         // the viewer statistics' snaps: that one only, in metres
         assert!((agent.position_snaps() - 2.0).abs() < 1e-3, "{}", agent.position_snaps());
         // a move across the region is not one, and taking empties the count
-        agent.on_server_update_at(Vec3::X * 100.0, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.3));
+        agent.on_server_update_simulated(Vec3::X * 100.0, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.3));
         assert_eq!(agent.take_corrections(), Corrections::default());
         // standing up from a seat places the avatar: not a correction either
-        agent.on_server_update_at(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, true, true, at(now, 1.4));
-        agent.on_server_update_at(Vec3::Y * 3.0, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.5));
+        agent.on_server_update_simulated(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, true, true, at(now, 1.4));
+        agent.on_server_update_simulated(Vec3::Y * 3.0, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.5));
         assert_eq!(agent.take_corrections(), Corrections::default());
     }
 
@@ -1335,7 +1385,7 @@ mod tests {
     fn large_corrections_snap_and_teleport_clears_old_motion() {
         let (mut agent, now) = moving(Vec3::X, Vec3::Z);
         let destination = Vec3::new(10.0, 10.0, 1000.0);
-        agent.on_server_update_at(destination, Vec3::ZERO, Vec3::ZERO, false, true, now);
+        agent.on_server_update_simulated(destination, Vec3::ZERO, Vec3::ZERO, false, true, now);
         agent.update(&MoveInput::default(), false, 0.06, 5.0);
         near(agent.position, destination);
         agent.seated = true;
@@ -1351,15 +1401,15 @@ mod tests {
     #[test]
     fn seated_and_neighbor_reports_cannot_pollute_standing_motion() {
         let (mut agent, now) = moving(Vec3::X, Vec3::ZERO);
-        agent.on_server_update_at(Vec3::splat(100.0), Vec3::ZERO, Vec3::ZERO, true, false, now);
+        agent.on_server_update_simulated(Vec3::splat(100.0), Vec3::ZERO, Vec3::ZERO, true, false, now);
         assert!(!agent.seated);
         near(agent.predicted_position(), Vec3::ZERO);
-        agent.on_server_update_at(Vec3::splat(100.0), Vec3::ZERO, Vec3::ZERO, true, true, now);
+        agent.on_server_update_simulated(Vec3::splat(100.0), Vec3::ZERO, Vec3::ZERO, true, true, now);
         assert!(!agent.has_local_control());
         agent.predict_at(at(now, 1.0), 1.0, 0.0);
         near(agent.predicted_position(), Vec3::ZERO);
         let standing = Vec3::new(40.0, 50.0, 60.0);
-        agent.on_server_update_at(standing, Vec3::Y, Vec3::ZERO, false, true, at(now, 1.0));
+        agent.on_server_update_simulated(standing, Vec3::Y, Vec3::ZERO, false, true, at(now, 1.0));
         assert!(agent.has_local_control());
         near(agent.position, standing);
         agent.predict_at(at(now, 1.1), 1.0, 0.0);
@@ -1375,7 +1425,7 @@ mod tests {
         // seated: the flight ends, the report is seat-relative and the seat
         // gives the place
         agent.flying = true;
-        agent.on_server_update_at(Vec3::Z * 0.4, Vec3::ZERO, Vec3::ZERO, true, true, now);
+        agent.on_server_update_simulated(Vec3::Z * 0.4, Vec3::ZERO, Vec3::ZERO, true, true, now);
         assert!(!agent.flying);
         let carried = Vec3::new(200.0, 30.0, 45.0);
         agent.follow_seat(carried);
@@ -1392,7 +1442,7 @@ mod tests {
         agent.simulate_locally(&forward, false, Some(0.0), 0.1, true);
         agent.update(&forward, false, 0.1, 5.0);
         near(agent.position, carried);
-        agent.on_server_update_at(carried + Vec3::X, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.0));
+        agent.on_server_update_simulated(carried + Vec3::X, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.0));
         near(agent.position, carried + Vec3::X);
         assert_eq!(agent.take_corrections(), Corrections::default());
     }
@@ -1400,7 +1450,7 @@ mod tests {
     #[test]
     fn invalid_motion_does_not_replace_valid_server_state() {
         let (mut agent, now) = moving(Vec3::X, Vec3::ZERO);
-        agent.on_server_update_at(Vec3::splat(f32::NAN), Vec3::ZERO, Vec3::ZERO, true, true, now);
+        agent.on_server_update_simulated(Vec3::splat(f32::NAN), Vec3::ZERO, Vec3::ZERO, true, true, now);
         assert!(agent.has_local_control());
         agent.predict_at(at(now, 0.1), 1.0, 0.0);
         near(agent.predicted_position(), Vec3::X * 0.1);
@@ -1448,7 +1498,7 @@ mod tests {
         agent.step_prediction(walk(), 0.2, 0.1, at(now, 0.1));
         assert!(agent.wanted_lead().x > 0.0);
         // sitting down: the lead and the prediction's motion are dropped
-        agent.on_server_update_at(Vec3::Z * 0.9, Vec3::ZERO, Vec3::ZERO, true, true, at(now, 0.2));
+        agent.on_server_update_simulated(Vec3::Z * 0.9, Vec3::ZERO, Vec3::ZERO, true, true, at(now, 0.2));
         assert_eq!(agent.wanted_lead(), Vec3::ZERO);
         for (n, seat) in [Vec3::new(10.0, 0.0, 1.0), Vec3::new(11.0, 0.0, 1.0), Vec3::new(12.0, 0.0, 1.0)]
             .into_iter()
@@ -1497,10 +1547,10 @@ mod tests {
     fn standing_up_starts_from_the_simulators_position() {
         let (mut agent, now) = moving(Vec3::ZERO, Vec3::ZERO);
         agent.set_predicting(true);
-        agent.on_server_update_at(Vec3::Z, Vec3::ZERO, Vec3::ZERO, true, true, now);
+        agent.on_server_update_simulated(Vec3::Z, Vec3::ZERO, Vec3::ZERO, true, true, now);
         agent.follow_seat(Vec3::new(50.0, 50.0, 20.0));
         let stood = Vec3::new(51.5, 50.0, 20.0);
-        agent.on_server_update_at(stood, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.0));
+        agent.on_server_update_simulated(stood, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 1.0));
         near(agent.position, stood);
         agent.step_prediction(walk(), 0.2, 0.01, at(now, 1.01));
         agent.update(&MoveInput::default(), false, 0.01, 5.0);
@@ -1518,7 +1568,7 @@ mod tests {
         let at = |t: f32| start + Duration::from_secs_f32(t);
         let keys = |t: f32| t >= 0.0 && t.rem_euclid(3.0) < hold;
         let mut agent = AgentState::default();
-        agent.on_server_update_at(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, false, true, start);
+        agent.on_server_update_simulated(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, false, true, start);
         agent.set_predicting(true);
         let (mut server, mut velocity) = (0.0_f32, 0.0_f32);
         let mut sent: Option<(f32, f32)> = None;
@@ -1539,7 +1589,7 @@ mod tests {
             }
             while on_the_way.front().is_some_and(|(arrives, _, _)| *arrives <= t) {
                 let (arrives, x, v) = on_the_way.pop_front().expect("report");
-                agent.on_server_update_at(Vec3::X * x, Vec3::X * v, Vec3::ZERO, false, true, at(arrives));
+                agent.on_server_update_simulated(Vec3::X * x, Vec3::X * v, Vec3::ZERO, false, true, at(arrives));
             }
             agent.predict_at(at(t), 1.0, 0.0);
             let flags = if keys(t) { control::AT_POS | control::FAST_AT } else { 0 };
@@ -1617,7 +1667,7 @@ mod tests {
             let at = |t: f32| start + Duration::from_secs_f32(t);
             let mut agent = AgentState::default();
             let hover = Vec3::new(78.4, 154.1, 35.3);
-            agent.on_server_update_at(hover, Vec3::ZERO, Vec3::ZERO, false, true, start);
+            agent.on_server_update_simulated(hover, Vec3::ZERO, Vec3::ZERO, false, true, start);
             agent.set_predicting(true);
             // a few centimetres left of the last correction and a glide
             // nearly at rest, as on the grid
@@ -1638,7 +1688,7 @@ mod tests {
                         (29.5, 0.0)
                     };
                     let z = z.max(29.5);
-                    agent.on_server_update_at(Vec3::new(hover.x, hover.y, z), Vec3::Z * vz, Vec3::ZERO, false, true, at(t));
+                    agent.on_server_update_simulated(Vec3::new(hover.x, hover.y, z), Vec3::Z * vz, Vec3::ZERO, false, true, at(t));
                 }
                 agent.predict_at(at(t), 1.0, 0.0);
                 agent.step_prediction(None, 0.2, dt, at(t));
@@ -1666,7 +1716,7 @@ mod tests {
         let start = Instant::now();
         let at = |t: f32| start + Duration::from_secs_f32(t);
         let mut agent = AgentState::default();
-        agent.on_server_update_at(Vec3::new(10.0, 10.0, 20.0), Vec3::ZERO, Vec3::ZERO, false, true, at(0.0));
+        agent.on_server_update_simulated(Vec3::new(10.0, 10.0, 20.0), Vec3::ZERO, Vec3::ZERO, false, true, at(0.0));
         let reports = [
             (0.2, 10.0, 3.2),
             (0.45, 10.8, 3.2),
@@ -1682,7 +1732,7 @@ mod tests {
             let t = n as f32 * dt;
             while next < reports.len() && reports[next].0 <= t + 1e-6 {
                 let (rt, x, v) = reports[next];
-                agent.on_server_update_at(Vec3::new(x, 10.0, 20.0), Vec3::X * v, Vec3::ZERO, false, true, at(rt));
+                agent.on_server_update_simulated(Vec3::new(x, 10.0, 20.0), Vec3::X * v, Vec3::ZERO, false, true, at(rt));
                 next += 1;
             }
             // what the app does each frame with the setting on Firestorm
@@ -1718,7 +1768,7 @@ mod tests {
         for (predicting, half_life) in [(true, own_motion::SLOW_CORRECTION_HALF_LIFE), (false, OBJECT_DAMPING_TIME)] {
             let (mut agent, now) = moving(Vec3::ZERO, Vec3::ZERO);
             agent.set_predicting(predicting);
-            agent.on_server_update_at(Vec3::X * 2.0, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 0.1));
+            agent.on_server_update_simulated(Vec3::X * 2.0, Vec3::ZERO, Vec3::ZERO, false, true, at(now, 0.1));
             agent.update(&MoveInput::default(), false, half_life, 5.0);
             if predicting {
                 // (the drawn avatar glides after it)

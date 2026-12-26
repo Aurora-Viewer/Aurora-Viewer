@@ -17,11 +17,15 @@ named on the issue by a team member (the "Member" badge beside their name).
 A comment that offers a file to download as a "fix" or a "diagnostic tool"
 (a zip on a file-sharing site, a chat attachment, a shortened link), above
 all from an account you do not know, is malware: do not open it, and ask on
-the issue when in doubt. If you ran it: delete it, run a full scan with
+the issue when in doubt. So is a command to paste in PowerShell, a terminal
+or the Run box (Win+R) that downloads and runs something: a team member may
+ask you to start the viewer with a setting, never to download and run
+anything. If you ran it: delete what it downloaded, run a full scan with
 your antivirus and change the passwords saved on that PC. The Issue lure
-guard workflow hides such comments when a new account writes them and warns
-the reporter ([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not
-catch everything.
+guard workflow hides such comments (a download when a new account writes
+it, a command whoever writes it) and warns the reporter
+([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not catch
+everything.
 
 ## Crash reports
 
@@ -71,7 +75,9 @@ repository's crash triage.
 What each part tells the one who fixes it:
 
 - **Crash**: `Rust panic`, `Native exception 0x…`, `Startup or event loop
-  failure`, `GPU not responding` (the graphics card still held a frame when
+  failure`, `Window refused by the graphics driver` (Linux, after DLSS frame
+  generation or Reflex: the driver refused the window for ten seconds and
+  the viewer closed), `GPU not responding` (the graphics card still held a frame when
   the session ended, the window answering: closed from the stall notice or
   by other means; the stack is the render thread's, waiting in the driver,
   and the row "GPU not responding" says for how long), `Freeze` (the window
@@ -79,7 +85,12 @@ What each part tells the one who fixes it:
   thread, then of the render thread, read while it was frozen),
   `Out of memory (N bytes)` (an allocation failed and the process failed
   fast: the size asked for and the stack of the allocation, written by the
-  allocator itself before the abort) or `Unexpected shutdown` (the process
+  allocator itself before the abort; the row "Waited for that memory" says
+  how long the viewer had asked again for it, up to 2 s, 0 when it did not
+  wait: a size no block has, a sound device's thread, or a thread that had
+  just waited. Size, wait and stack are those of the request written down:
+  when several fail at the same moment, the one that ended the viewer may be
+  another) or `Unexpected shutdown` (the process
   vanished with no word: killed, or a fast fail other than out of memory).
   A stack overflow is a `Native exception 0xC00000FD` with its stack,
   written by a vectored handler on the stack Windows keeps for it.
@@ -111,31 +122,142 @@ What each part tells the one who fixes it:
   is not reported either. Nor is a new version that an update's helper
   ended before its first frame and rolled back, the previous version
   coming back with its "did not complete" notice; a rollback that could
-  not restore the previous version is still reported.
+  not restore the previous version is still reported. On Linux, where no
+  watcher outlives the viewer, a kernel line `Killed process <pid>` of the
+  out-of-memory killer, for the session's own process and dated from its
+  start on, or from its last sign of life when a clock set back during the
+  session dates the start later (its pid may have been another's before),
+  among the kernel records read for "OS GPU reset records" (`journalctl`,
+  or `dmesg` when the journal gives no kernel line and the system has not
+  restarted since),
+  makes it read "seen in the kernel log: the out-of-memory killer ended the
+  viewer", "at its memory limit (control group)" when the kernel names one.
+  After a restart only the journal is read, up to the next boot's start,
+  and with systemd 251 or later only the session's own boot, picked from
+  the list of boots (every boot up to the next one's start when it has no
+  line in the window and its journal ended before the window, or the list
+  gives no end). Where that list cannot be read in half a second (systemd
+  before 251), or no boot in it started before the session's end, the
+  query reads every boot up to the current one's start. The kernel line
+  stays local. No such line says nothing: the journal may be unreadable
+  to the user with `dmesg` restricted, the line pushed out by 1,000 later
+  kernel lines or outside the window, the viewer in a container with its
+  own process numbers, and systemd-oomd's kills are not kernel lines.
+  On Windows, an offline demo viewer of an automated test (title tagged
+  `[AUTOMATION - DO NOT TOUCH]`) that the test harness stopped from outside
+  (exit code 0xFFFFFFFF or 1) is not reported either, when it shows no sign
+  of a problem of its own: it was healthy until then (its window answered,
+  the watchdog saw no freeze, and it never lost its GPU). A crash, a freeze
+  the watchdog saw, a GPU loss or a window that never answered in such a
+  viewer is reported.
+- **Windows restart**, **Windows error record**, **Windows hang record**
+  (Windows only, when Windows recorded them; read from its event log with
+  the OS GPU reset records, under the same two-second budget,
+  `crash/windows_end.rs`). They say what Windows recorded and when, not
+  what caused the end; the time is counted from the end of the session, or
+  from its last sign of life when the watcher did not see the end:
+  - **Windows restart**, when the watcher did not see the end and
+    Windows started again within 180 s of the session's last sign of life
+    (the End of session row's "Windows started again right after"): after
+    how long, and how the boot before had ended, from the next boot's
+    records (from its start, Kernel-General 12, to 15 minutes after it,
+    before any later start):
+    - "bugcheck 0x116 (VIDEO_TDR_FAILURE)": Kernel-Power 41's code, or the
+      BugCheck record Windows Error Reporting files once it read the dump;
+      a short list of usual bugchecks is named, others are given by code.
+      0x116, 0x117 and 0x119 point at the video driver, 0x1A and 0x50 at
+      memory, 0x124 at the hardware;
+    - "an unclean shutdown with no bugcheck code": power loss, a hard
+      hang, the reset button, or a bugcheck Windows could not write; "the
+      power button held" when Windows noted it;
+    - "Windows had recorded that it was shutting down" (Kernel-General
+      13): a shutdown or a restart asked of Windows, by the user or an
+      update, that the watcher did not hear. It says that it began, not
+      that it went to its end;
+    - "no record found of how it had stopped": Windows does not always
+      write one, so it tells nothing either way.
+
+    The report is built at the viewer's next start: a BugCheck record
+    Windows had not filed by then is not seen.
+  - **Windows error record**: Windows' "Application Error" record (1000)
+    of the session's own process (the viewer's executable, its pid and
+    its exact creation time: a pid is reused, not that), written for
+    a fault no handler of the viewer saw, a fast fail above all (exit
+    code `0xC0000409`): the exception code, the module's file name, its
+    version and the offset of the fault in it ("0xC0000409 in
+    aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, recorded 1 s before the
+    end"); an offset in `aurora-viewer.exe` can be read against that
+    version's symbols. The module is the one the fault was in, loaded in
+    the viewer: a driver or an overlay as well as the viewer itself.
+    Where Windows Error Reporting is on, its BEX record adds the fast
+    fail's code: 7 a fatal application exit (what an abort of Rust or of
+    the C runtime gives, though any module may ask for it), 2 a stack
+    buffer overrun, 5 an invalid argument, 10 Control Flow
+    Guard. That record names no process: it is taken only after the
+    session's own fast fail, at the same module and offset, within two
+    minutes, and left out when another process of the viewer failed at
+    that place in the window or two such records disagree. Windows may
+    file it after the report is built: the row then has no such code.
+  - **Windows hang record**: Windows' "Application Hang" record (1002)
+    of the session's process, closed as not responding (exit code
+    `0xCFFFFFFF`), with its kind (the top-level window idle, waiting to
+    quiesce, or waiting on another process or thread; "kind not known"
+    for a text the viewer does not know, such as one in another language).
+
+  No row is no proof that nothing happened: the log may be refused, full
+  or slower than the budget. The paths, user names, report ids and the
+  rest of each record stay in the event log, and no other program's
+  records are kept; a record of another shape is left out.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
   may still end a window it took for hung after it answers again (exit
   code `0xCFFFFFFF`), and without it the report would say it answered
-  until the end. The end is when the watcher saw the viewer stop; with no
+  until the end. Such a report also gives the stacks of that freeze (the
+  main and render threads', as last read while it lasted: they are read
+  again every 15 s, "what held it"), kept when the window answered again;
+  the crash stays an unexpected shutdown. With a freeze or a GPU stall at
+  the end, even one whose stacks could not be read, they are left out. The end is when the watcher saw the viewer stop; with no
   watcher (Linux) it is the viewer's last note, written every 5 s, so M
   can read up to 5 s low (0 for a session ended within 5 s of the window
   answering again).
+- **Startup step** (window never shown only): how far the start went
+  before the session ended: before the renderer, opening the graphics
+  card, making the render pipelines (with the count made, of about as
+  many as the last start on that card made), or renderer ready with no
+  frame shown yet. A start that showed no window for 90 s also has its
+  main and render threads' stacks saved, read again every 15 s while it
+  waits; the report gives the last ones under `### Stack`.
+- **Stack walk**: how the walk of the first stack ended. `finished`: down
+  to the thread's start, or as far as the system's own walk went (on
+  Linux, a frame in no module is not looked for there). `stopped early`: on purpose,
+  with the reason (the frame limit, a frame base or a frame outside the
+  stack, a stack that did not move, a frame in no module, which has no
+  unwind table to go on from, no return address, not unwound past the
+  caller), so frames below it may be missing. `cut short`: the crash handler stopped while
+  writing the stack (it crashed in turn, or the process was ended), so the
+  frames shown, if any, are only its first ones. No row: a viewer that did not say,
+  or a stack written without it (the Linux freeze sampler).
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
   what the report already has: the heavy effects first (contact shadows,
   GTAO, SSR…), video-memory headroom of 10 % or less, an overlay hook, a
   region change in the last 60 s, then the preset, driver and session
-  length. A list, not a diagnosis: no rating comes with it, since the order
+  length. The driver is the Vulkan driver's version, else the version
+  Windows lists for it (Intel's Vulkan driver gives none), and is left out
+  when neither is known. A list, not a diagnosis: no rating comes with it, since the order
   is a guess at weight and no crash statistics back it yet.
 - **GPU work at the loss**: the frame last submitted to the card and the
   last one it finished, each with its age at the loss, and what that says:
   a hang (the last frame not finished 0.5 s or more after its submission:
-  the driver reset the card; a real hang on an RTX 5070 Ti was declared
-  1.1 s after), a fault the driver found in a frame's work (the loss within
-  0.1 s of the submission, or after the frame ended), or undecided between
-  the two. Frame numbers and ages only. It describes the loss that began
+  the driver reset the card while it ran, and a real hang on an RTX 5070 Ti
+  was declared 1.1 s after; or the card finishing nothing for 0.5 s or
+  more while an earlier frame waited, however fresh the last submission,
+  in words of its own that name no frame), a fault the driver found in a
+  frame's work (the loss within 0.1 s of the submission and the card not
+  having gone 0.1 s without finishing anything while a frame waited, or
+  after the frame ended), or undecided between the two. Frame numbers and ages only. It describes the loss that began
   the end of the session: the first of the last losses less than five
   minutes apart, not a recovery's new device lost after it.
 - **GPU work at the later losses**: when the viewer recovered (or tried
@@ -148,10 +270,72 @@ What each part tells the one who fixes it:
   Mesa reports the descriptor it could not get as "out of memory" and the
   card is lost, so the row tells that apart from video memory that ran out
   (#2970). Counts only, never a file name.
+- **Driver fault report**: what the graphics driver itself said about the
+  first loss of the session (Vulkan's `VK_EXT_device_fault`, on drivers
+  that offer it, NVIDIA's and Mesa's RADV among them). The viewer asks for it
+  when the card is opened, which costs nothing until a loss, and reads it
+  once after the loss, on a thread of its own. The row gives how many
+  faulting addresses the driver gave and of which kinds (`read-invalid`,
+  `write-invalid`, `execute-invalid`, `instruction pointer`) and how many
+  vendor records, or why there is nothing (not offered by the driver, not
+  asked for, nothing to read it with because its fence could not be made
+  when the card was opened, the loss simulated, the driver's query failed,
+  or not saved at the loss when the viewer could not write it then). Fixed words and counts only:
+  the addresses themselves and the driver's texts go to
+  `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
+  never into the report. Shown when the card was lost, the report itself
+  keeping that the loss happened.
+- **GPU pass at the first loss**: only when the viewer ran with
+  `AURORA_GPU_MARKERS=1` (testers chasing a loss; off by default, as the
+  markers cost a little every frame). The render pass the card stopped in
+  at the first loss of the session, as for the driver's report (the GPU
+  work row's loss can be a later one, after a recovery). It is inferred
+  from the markers: the first pass of the frame not finished, though later
+  passes can overlap it on the card. It is named from a fixed list (`the
+  ray-traced passes [ray-traced]`), or reads `after the frame's last pass,
+  or at the next frame's start` when the frame had ended (work outside the
+  frame's passes, or the next frame lost before its first marker: the
+  markers cannot tell which), or says why there is none (the driver does
+  not offer the markers, the loss simulated or not confirmed by Vulkan, no
+  pass finished, values no frame sent). Shown when the card was lost.
+- **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
+  way (or waiting for the paused 3D drawing) when the card was lost or the
+  session ended, or one that ended less than 2 minutes before. What it was for (to disk, freeze frame, inventory, profile,
+  e-mail, outfit picture or portrait, 360 snapshot), the picture's size and how
+  many times that size it is drawn at, the part or face the card had in hand of
+  how many, and since when, or how it ended and how long before. Then the
+  pixels drawn at once (guard bands included), how many times taller the photo
+  is than the view's image of it (the contact shadows take as many times more
+  samples a pixel), the GPU time estimated for that part and the time the parts
+  are planned within, the time the card took for the last one measured, and
+  what costs most (contact shadows, ray tracing, anti-aliasing and its samples,
+  exact blending, the photo quality). Then the video memory free before the
+  photo and what the part was expected to take. A last part that never came
+  back has no measured time. Each part is noted before its frame is asked, so a
+  frozen render thread keeps it. When the session ended on a loss, the rows
+  are the photo's at the loss that began the last run of losses, and **Photo
+  after that loss** is the last one since; when it ended otherwise, after a
+  recovery too, they are the last photo's. **Photo preview** and **Photo preview after that loss**
+  say the same, each in one row, of the photo window's preview or the outfit
+  portrait's. Numbers and fixed words only: never a file name or a place.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came
   back with the safe graphics. Only shown when the session ended badly later.
+- **Renderer restarts that failed**: the starts of a new renderer that
+  failed, after a graphics card reset or when the viewer reopens without
+  the VR runtime: how many, how many of them gave up (the viewer then
+  closes), and for the first five when in the session, why, and how it
+  went on: the renderer was started again, the viewer gave up, or the
+  session ended in the wait before the next start
+  (`2 (1 gave up): at 310 s, the new device was lost while the renderer
+  started, started again; at 312 s, the renderer's start panicked on the
+  new device, gave up`). The reasons are fixed words: the new device was
+  lost while the renderer started, its start panicked, no new window, no
+  card opened, the card refused the device, the surface was refused, video
+  memory full, a card lacking a feature. The row is there only when a
+  start failed: a recovery whose first start worked has the "GPU
+  recoveries" row alone. The error's own text stays on your PC.
 - **Overlay hooks**: the overlay or capture programs that injected their
   hook into the viewer during the session (Discord, Steam, RivaTuner, OBS
   game capture), named from the viewer's fixed list only (Windows).
@@ -175,9 +359,12 @@ What each part tells the one who fixes it:
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
   something): what the operating system noted of a GPU reset from two
-  minutes before to five minutes after the session's end. Linux: the kernel
-  lines of a GPU driver (`journalctl`, else `dmesg`), published as fixed
-  labels (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
+  minutes before to five minutes after the session's end (on Linux, up to
+  the next boot's start when the system restarted, the current boot's when
+  the list of boots cannot be read). Linux: the kernel lines of a GPU
+  driver (`journalctl`, or `dmesg` when the journal gives no kernel line
+  and the system has not restarted since), published as fixed labels
+  (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
   LiveKernelEvent 141 / 117 / 1a8, with their times. The row also says
   whether the query worked: collected, partial (one event channel
   unavailable), incomplete (a cap reached) or not collected and why. The
@@ -190,18 +377,55 @@ What each part tells the one who fixes it:
   whether it created the Vulkan device. Only shown when one was loaded.
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
-  resident or paged out), the PC's memory (available / total, and on
-  Windows the commit charge of all programs against its limit, RAM and
-  page file: at the limit every allocation fails, so an out of memory with
-  a viewer far below it means another program filled the PC), video
-  memory used / budget, the tightest video memory
+  resident or paged out; of that, on Windows, what its own allocator has
+  committed, the blocks over 16 MB it takes from the system included: the
+  rest comes from outside that allocator, such as the
+  graphics driver, the libraries, thread stacks and mapped files, and the
+  report doesn't say how much each has),
+  the memory requests the system refused, up to that last state (how many,
+  how many of them were given after the viewer waited and asked again, and
+  the longest wait in ms; `0/0/0`: none by then, a later one can be missing.
+  A report without the row comes from a viewer from before the wait, or from
+  one that ended before its first state was written. A request given after a
+  wait would not always have ended the viewer: some callers go on without the
+  memory, an image import for example),
+  the mesh assets in memory (how many, their MB, and the MB of those nothing
+  uses any more; "not counted yet" when the session ended before the first
+  count of them was finished. They are counted in passes, 2 seconds and 2
+  more for every 2,048 meshes, and the number can be up to two passes old: 8
+  seconds with 2,000 meshes, a minute with 28,000. Just after a teleport it
+  can still be the last region's), the PC's memory (available /
+  total, and on Windows the commit charge of all programs against its limit,
+  RAM and page file: at the limit every allocation fails, so an out of
+  memory with a viewer far below it means another program filled the PC), video
+  memory used / budget (on an integrated graphics card also each memory
+  apart, with its own budget, as the driver last gave them, at the loss
+  itself when the card is lost: the memory set aside for it, the memory it
+  shares with the PC, and any memory left out of the sum. AMD's drivers have
+  one of those. Usually on Windows it is 256 MB of the card's memory that the
+  processor writes to directly, where the viewer's uploads go first. Where
+  AMD's driver gives none set aside, the shared row holds that memory too,
+  two thirds of the whole, and the one left out is the last third. The
+  memory set aside being full is no fault by itself, textures then go to the
+  shared one. The sum was noted up to 2 seconds before, with the lowest
+  budget of the last minute, so the first two can add up to another figure),
+  the tightest video memory
   headroom of the last 60 seconds (the driver's budget less what it
   counted for the viewer, in MB, negative while the viewer was past its
   budget: a card shared with another program, where the driver moves
   memory out and the frames slow down together), texture memory pressure,
   objects, avatars, regions, as noted every 2 seconds, and the swapchain
   recreations of the last 10 seconds (window resizes among them), frozen
-  when the graphics card is lost. It also tells the cause of a GPU loss
+  when the graphics card is lost. When images of the viewer's window timed
+  out, how many in the last 10 seconds and since the start (no row otherwise):
+  either the driver gave the window no image to draw to for a second, or the
+  card had not finished an earlier frame within a second. That frame was not
+  shown. A viewer stuck this way runs at a frame a second or less. The report
+  does not tell the two apart by itself: a **Last GPU frame time** near a
+  second or above points to the card, but a low one settles nothing, since it
+  is that of the last frame the card finished. After a loss, read **GPU work
+  at the loss** too. A hidden window can do it as well, so read it with the
+  window state. It also tells the cause of a GPU loss
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in
@@ -221,7 +445,9 @@ What each part tells the one who fixes it:
   reason wgpu gave, the class of its message, the first place that saw it),
   how long the GPU held the render thread past 2 seconds (no row otherwise:
   a reset that comes sooner shows in **GPU work at the loss**), the other Aurora viewers on the card (from the viewer registry, not in demo),
-  and the card's memory in use by all programs and by the others (Windows). Fixed words and numbers only.
+  and the card's memory in use by all programs and by the others (Windows), and the web page plugins running (how many,
+  and the seconds since the newest and the oldest started; 0 with none): each runs a Chromium of its own, whose GPU work
+  a loss can follow. Fixed words and numbers only.
 - **State at the GPU loss**: when the session ended on a GPU loss, the
   rows of the Last state that had another value at the loss that began the
   last run of losses (none in the 5 minutes before it, as the recovery counts
@@ -272,7 +498,13 @@ inlined functions included, to functions and source lines. It then:
   viewer at all (a thread of another program's DLL loaded in the process)
   is signed by that module's first three offsets and its debug or code ID.
   This groups the same DLL crashing at the same place across viewer builds.
-  If both IDs are missing, the report needs manual duplicate triage;
+  If both IDs are missing, the report needs manual duplicate triage. So
+  does a stack whose "Stack walk" row is not `finished` (cut short or
+  stopped early) and that leaves fewer than three frames to sign: its
+  signature would rest on part of a stack only, and a duplicate found by it
+  could be another crash. One with three frames or more is signed as
+  usual, since the frames below the first three are not read; a report
+  without the row is signed as before;
 - when an open issue already has the same signature, comments there with
   the new occurrence (version, system, GPU) and closes the new issue as its
   duplicate; otherwise renames the issue `Crash: <kind> in <function>` and
@@ -285,15 +517,24 @@ driver or the last state seen, not the cause. Its signature is the card
 family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
-(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, viewer and
-watcher stopped together, ended from outside, or the exit code) and the
-window (never shown, not answering, answering). The version, the driver
-and the model inside the family stay out, so the reports of one group
+(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row) and,
+when the "GPU pass at the first loss" row names one, the render pass the
+card stopped in (`pass ray-traced`, or `between frames`). That row needs
+`AURORA_GPU_MARKERS=1`, off by default: a report without it, or whose row
+says why there is no pass, stays in the group without a pass, and a loss at
+startup never has one. After a recovery the pass is the session's first
+loss's, while the work can be a later one's. An unexpected shutdown adds how
+it ended (system restarted, out-of-memory kill, viewer and watcher stopped
+together, ended from outside, or the exit code) and the window (never shown,
+not answering, answering). A `Freeze` or a `GPU not responding` whose "End
+of session" row names the out-of-memory killer (Linux) is grouped the same
+way, as an unexpected shutdown by an out-of-memory kill: its stack is where
+the viewer waited while the system ran out of memory. The version, the
+driver and the model inside the family stay out, so the reports of one group
 land on one issue, renamed for example
-`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of
-each duplicate on it also gives its risk factors (the settings that were
-on), so what tells the reports of a group apart stays visible.
+`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of each
+duplicate on it also gives its risk factors (the settings that were on), so
+what tells the reports of a group apart stays visible.
 
 The signature lives in a hidden comment, the last line of the triage
 section. An open issue is a reference only when it carries the
@@ -304,12 +545,17 @@ issue signed before the label existed becomes a reference again once
 "Run workflow" triages it again. A
 closed issue is not a reference: a crash that comes back after its fix
 opens a new issue. "Run workflow" with an issue number triages it again,
-for example once the symbols of its version are published. Locally, on a
+for example once the symbols of its version are published. Runs take
+turns, one at a time: a report is never closed against a reference
+that another run is triaging again. Start "Run workflow" from `main`:
+a run from a branch whose workflow has no `crash-triage` concurrency
+group does not wait its turn. Locally, on a
 crash session's `public-report.md` and an unzipped symbol file:
 `./scripts/crash-triage.ps1 -ReportFile <public-report.md> -SymbolFile <aurora_viewer.sym>`
 prints the section, title and signature without writing to GitHub.
 `scripts/test-crash-triage.ps1` holds the fixture tests; the workflow runs
-them on the pull requests that change the triage.
+them on the pull requests that change the triage or the viewer's list of GPU
+passes (`gpu_diagnostics/model.rs`).
 
 The issue templates are in `.github/ISSUE_TEMPLATE/`; they set the issue
 type (Bug or Feature); the area labels (`chat`, `ui`, `avatar`…) are added

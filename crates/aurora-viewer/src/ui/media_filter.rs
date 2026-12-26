@@ -150,7 +150,7 @@ pub fn list(ui: &mut egui::Ui, p: &Palette, rules: Option<&[Rule]>, typed: &mut 
                     .color(p.muted),
             );
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("media_filter_list")
             // a long list scrolls in its own height, the page does not grow
             .min_scrolled_height(LIST_H)

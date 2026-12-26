@@ -12,6 +12,8 @@
 //   llui/lltrans.cpp, llui/lltrans.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, place traffic and area) and
+//     Kitty Barnett (RLVa:KB, @showloc hidden region)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -314,7 +316,7 @@ impl PlaceDetailsUi {
                 window_buttons(ui, p, world, place, aurora, &mut actions);
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("place-window", place.serial))
                         .auto_shrink([false, false])
                         .show(ui, |ui| profile_body(ui, c, place));
@@ -578,7 +580,7 @@ fn description(ui: &mut egui::Ui, c: &mut Ctx, place: &Place, data: &Shown, heig
         .inner_margin(egui::Margin::symmetric(5, 3))
         .show(ui, |ui| {
             ui.set_width(width - 10.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("place-desc", place.serial))
                 .min_scrolled_height(height - 6.0)
                 .max_height(height - 6.0)

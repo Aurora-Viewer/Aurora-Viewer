@@ -5,7 +5,9 @@ name: Issue lure guard
 # accounts made minutes earlier posted a "fix.zip" to download in the
 # comments of two new crash reports. A comment on someone else's issue, from
 # an account outside the team that is a few days old at most, with a link to
-# a file host, an archive or an executable, is hidden as spam; the reporter
+# a file host, an archive or an executable, is hidden as spam, and so is one
+# from an account of any age that gives a command to paste that downloads
+# and runs something (an "iex (irm ...)" on 2026-12-13); the reporter
 # gets a warning on the issue and the team a message on Discord (the
 # LURE_GUARD_DISCORD_WEBHOOK secret). It never blocks an account: that stays
 # an admin's decision.

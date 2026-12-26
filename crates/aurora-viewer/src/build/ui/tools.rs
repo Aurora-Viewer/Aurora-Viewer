@@ -8,9 +8,14 @@
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, grass and tree selection
+//     from Cinder Roxley, Alchemy viewer, after McCabe Maxsted, InWorldz
+//     viewer)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
+//     Firestorm port)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

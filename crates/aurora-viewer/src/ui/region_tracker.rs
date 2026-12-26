@@ -306,7 +306,7 @@ impl RegionTrackerUi {
             // the list takes the room the buttons leave, measured, not guessed
             let (mut rows_ui, footer) = widgets::above_footer(ui);
             let mut open_region = None;
-            let out = egui::ScrollArea::vertical()
+            let out = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("region_tracker_rows")
                 .auto_shrink([false, false])
                 .show(&mut rows_ui, |ui| {

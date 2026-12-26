@@ -17,6 +17,8 @@
 //   newview/llviewerstats.h
 //     Copyright (C) 2010-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, access and ban list import) and
+//     Cinder Roxley (FS:CR, Aurora-Sim region settings)
 //   newview/skins/default/xui/en/panel_region_debug.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

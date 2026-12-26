@@ -4,9 +4,12 @@
 //! per-resident history.
 
 use super::manager::{Discovery, MetaState, StateSafety};
+use super::masks::rlva_reply;
 use super::*;
 use crate::world::chat_log::service::csv::ArchiveState;
-use aurora_net::chat_service::{MAX_PASS_BYTES, MAX_PASS_ROWS, TimeUuidKey, direct_conversation_id, format_time_uuid, parse_time_uuid};
+use aurora_net::chat_service::{
+    MAX_PASS_BYTES, MAX_PASS_ROWS, TimeUuidKey, created_at_seconds, direct_conversation_id, format_time_uuid, parse_time_uuid,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
@@ -87,6 +90,8 @@ struct Store {
     archives: BTreeMap<Uuid, Vec<HistoryRow>>,
     sweep_ok: bool,
     published: Vec<(Uuid, Vec<HistoryRow>, bool)>,
+    /// The `@recvim` masks' file (masks.rs): `None`, unreadable.
+    masks: Option<String>,
 }
 
 impl Store {
@@ -140,6 +145,9 @@ struct H {
     /// The fake service: each resident's message numbers.
     server: BTreeMap<Uuid, Vec<u64>>,
     big_rows: bool,
+    /// Messages of another sender, text, dialog or time:
+    /// number → (from, message, dialog, created_at).
+    custom: HashMap<u64, (Uuid, String, i32, String)>,
     listed: Vec<Uuid>,
     http: VecDeque<Req>,
     log: Vec<Action>,
@@ -160,9 +168,11 @@ impl H {
                 archives: BTreeMap::new(),
                 sweep_ok: true,
                 published: Vec::new(),
+                masks: Some(String::new()),
             },
             server: BTreeMap::new(),
             big_rows: false,
+            custom: HashMap::new(),
             listed: Vec::new(),
             http: VecDeque::new(),
             log: Vec::new(),
@@ -216,7 +226,11 @@ impl H {
                 body: body.clone(),
                 at: self.t,
             }),
-            Action::LoadState { ticket } => self.m.state_loaded(*ticket, self.store.state),
+            Action::LoadState { ticket } => {
+                self.m.masks_loaded(*ticket, self.store.masks.as_deref());
+                self.m.state_loaded(*ticket, self.store.state);
+            }
+            Action::SaveMasks(contents) => self.store.masks = Some(contents.clone()),
             Action::ListArchives { ticket } => {
                 let ids = self.store.archives.keys().copied().collect();
                 self.m.archives_listed(*ticket, ids, false);
@@ -263,6 +277,7 @@ impl H {
             Action::SweepTranscripts { ticket } => {
                 if self.store.sweep_ok {
                     self.store.archives.clear();
+                    self.store.masks = Some(String::new());
                 }
                 self.m.transcripts_swept(*ticket, self.store.sweep_ok);
             }
@@ -359,6 +374,12 @@ impl H {
             }
             m.insert("dialog", 0);
             m.insert("created_at", CREATED_AT);
+            if let Some((from, text, dialog, created_at)) = self.custom.get(&n) {
+                m.insert("from_id", from.to_string());
+                m.insert("message", text.clone());
+                m.insert("dialog", *dialog);
+                m.insert("created_at", created_at.clone());
+            }
             messages.push(m);
         }
         let mut page = Llsd::new_map();
@@ -1166,4 +1187,103 @@ fn recent_participants_cannot_bypass_the_service_gates_or_accept_a_stale_list() 
     let current = h.next_request();
     h.answer(&current, 200, Some(Llsd::Array(vec![Llsd::Integer(1)])));
     assert_eq!(h.count(|a| matches!(a, Action::ConversationsListed(_))), 0);
+}
+
+// ---- RLVa's @recvim (masks.rs, #5246) ----------------------------------
+
+const BLOCKED: &str = "*** IM blocked by your viewer";
+/// When the masked IM of these tests was recorded, 25 minutes after the
+/// other rows: no mask window reaches them.
+const MASKED_AT: &str = "2026-08-12T13:00:00Z";
+
+fn masked_received() -> u32 {
+    // received two seconds after the service recorded it
+    created_at_seconds(MASKED_AT).expect("a time") as u32 + 2
+}
+
+/// A resident with `messages`, of which `hidden` is an IM RLVa masked and
+/// `busy` our busy reply to it, as the grid keeps both.
+fn recvim_resident(h: &mut H, messages: std::ops::RangeInclusive<u64>, hidden: u64, busy: u64) -> Uuid {
+    let r = h.resident(0, messages);
+    h.custom.insert(hidden, (r, "a secret".into(), 0, MASKED_AT.into()));
+    let reply = crate::world::rlva::legacy_strings::remote_in("en", crate::world::rlva::legacy_strings::Remote::BlockedReceiveIm);
+    h.custom.insert(busy, (AGENT, reply.into(), 20, MASKED_AT.into()));
+    r
+}
+
+fn texts(rows: &[HistoryRow]) -> Vec<&str> {
+    rows.iter().map(|row| row.message.as_str()).collect()
+}
+
+#[test]
+fn under_recvim_the_masked_row_shows_and_is_kept_masked_and_the_busy_reply_never() {
+    let mut h = H::new();
+    let r = recvim_resident(&mut h, 1..=150, 149, 150);
+    h.start(true);
+    h.m.note_masked(r, masked_received(), BLOCKED);
+    let list = h.next_request();
+    h.answer_ok(&list);
+    let head = h.next_request();
+    h.answer_ok(&head);
+    // the head page shows while the next one waits its turn
+    let preview = texts(h.m.head_preview(r));
+    assert_eq!(preview.len(), 99, "the busy reply is left out");
+    assert_eq!(preview[0], BLOCKED);
+    assert_eq!(preview[1], "hello 148");
+    h.serve_all(10.0);
+    let (who, rows, _) = &h.published()[0];
+    assert_eq!(*who, r);
+    assert_eq!(rows.len(), 149, "every row but the busy reply is archived");
+    assert!(rows.iter().all(|row| row.message != "a secret" && !rlva_reply(row, AGENT)));
+    assert_eq!(rows.last().map(|row| row.message.as_str()), Some(BLOCKED));
+    // the file names the row, never what it said
+    let file = h.store.masks.clone().expect("saved");
+    assert!(file.contains(&msg(149)) && !file.contains("a secret"), "{file}");
+}
+
+#[test]
+fn a_mask_noted_just_before_a_logout_holds_at_the_next_login() {
+    let mut h = H::new();
+    let r = recvim_resident(&mut h, 1..=3, 2, 3);
+    h.start(true);
+    h.m.note_masked(r, masked_received(), BLOCKED);
+    h.pump();
+    // logged out before the service was asked
+    h.m.stop();
+    h.http.clear();
+    assert!(
+        h.store.masks.as_deref().is_some_and(|f| f.lines().count() == 2),
+        "{:?}",
+        h.store.masks
+    );
+    h.start(true);
+    let list = h.next_request();
+    h.answer_ok(&list);
+    h.serve_all(10.0);
+    let (_, rows, _) = h.published().last().expect("archived");
+    assert_eq!(texts(rows), ["hello 1", BLOCKED]);
+    assert!(h.store.masks.as_deref().is_some_and(|f| f.contains(&msg(2))));
+}
+
+#[test]
+fn an_unreadable_masks_file_is_never_written_over_and_a_delete_clears_them() {
+    let mut h = H::new();
+    let r = recvim_resident(&mut h, 1..=3, 2, 3);
+    h.store.masks = None;
+    h.start(true);
+    h.m.note_masked(r, masked_received(), BLOCKED);
+    h.serve_all(10.0);
+    assert_eq!(h.count(|a| matches!(a, Action::SaveMasks(_))), 0);
+    // still masked during this login
+    let (_, rows, _) = h.published().last().expect("archived");
+    assert_eq!(texts(rows), ["hello 1", BLOCKED]);
+
+    let mut h = H::new();
+    let r = recvim_resident(&mut h, 1..=3, 2, 3);
+    h.start(true);
+    h.m.note_masked(r, masked_received(), BLOCKED);
+    h.pump();
+    assert!(h.m.request_delete(UUID_EPOCH + 1));
+    h.serve_all(10.0);
+    assert_eq!(h.m.rt.masks.contents().lines().count(), 1, "only the header");
 }

@@ -133,7 +133,7 @@ impl Viewfinder {
             );
             return;
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("vf_isolate_list")
             .max_height(170.0)
             .auto_shrink([false, true])

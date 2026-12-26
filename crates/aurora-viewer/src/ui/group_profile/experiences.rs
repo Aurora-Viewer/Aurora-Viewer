@@ -52,7 +52,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
         actions.push(GroupAction::LoadExperiences(v.id));
     }
     let p = c.p;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_profile_experiences")
         .auto_shrink([false, false])
         .show(ui, |ui| {

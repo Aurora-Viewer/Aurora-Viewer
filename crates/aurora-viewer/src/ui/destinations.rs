@@ -8,6 +8,7 @@
 //   newview/llviewermedia.h, newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (FS:AW, OpenSim guide URL)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -153,8 +154,8 @@ impl DestinationsUi {
         open && self.web.focused && self.web.running()
     }
 
-    pub fn focused_web(&mut self, open: bool) -> Option<&mut aurora_media::MediaPlugin> {
-        self.web_has_focus(open).then(|| self.web.plugin_mut()).flatten()
+    pub fn focused_web(&mut self, open: bool) -> Option<&mut WebView> {
+        (self.web_has_focus(open) && self.web.running()).then_some(&mut self.web)
     }
 
     /// The system id of the guide's browser process, while one runs.
@@ -243,9 +244,9 @@ impl DestinationsUi {
         // the mockup's panes reach the window's edges
         floater.flush_body = true;
         floater = if wide {
-            floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), &mut reduce)
+            floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), &mut reduce)
         } else {
-            floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), &mut widen)
+            floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), &mut widen)
         };
         let mut action = None;
         floater.show(ctx, p, open, |ui| {

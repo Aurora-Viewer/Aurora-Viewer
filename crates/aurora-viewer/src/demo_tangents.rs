@@ -25,7 +25,7 @@ use aurora_assets::import_mesh::{self, Face, Model, encode};
 /// The ball's mesh asset, its baked normal map and its material.
 pub const MESH: Uuid = Uuid::from_u128(0xDE40_7A90_0000_0000_0000_0000_0000_0001);
 pub const TEX: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0015);
-pub const MAT: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0006);
+pub const MAT: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0008);
 const OBJECT: u32 = 9725;
 const SEGMENTS: usize = 12;
 const RINGS: usize = 8;
@@ -267,4 +267,16 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         handle: HANDLE,
         objects: vec![object()],
     });
+}
+
+#[test]
+fn demo_materials_keep_the_baked_normal_map_distinct_from_the_masks() {
+    let mut ids = std::collections::HashSet::new();
+    for (id, material) in super::legacy_materials() {
+        assert!(ids.insert(id), "duplicate demo material {id}");
+        if id == MAT {
+            assert_eq!(material.normal_map, TEX);
+        }
+    }
+    assert!(ids.contains(&MAT));
 }

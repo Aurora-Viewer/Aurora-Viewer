@@ -28,23 +28,109 @@ use egui::{Pos2, Rect, Vec2};
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
+impl super::snapshot::Snapshots {
+    /// Only the ordinary viewfinder owns the saved composition, never a
+    /// separate outfit portrait or a temporary camera owner.
+    fn vf_remember_framing(&mut self, blocked: bool, origin: Option<(u32, u32)>, camera: &crate::camera::Camera, avatar: glam::Vec3) {
+        if blocked {
+            return;
+        }
+        let Some(origin) = origin else {
+            return;
+        };
+        // where the camera goes, not a view on the way: the photo mode may
+        // close while it still glides to the shot taken back
+        let (eye, at) = camera.framing();
+        self.view_kept = (!camera.mouselook()).then(|| vf::KeptView {
+            eye: crate::camera::presets::to_global(origin, eye),
+            at: crate::camera::presets::to_global(origin, at),
+            avatar: crate::camera::presets::to_global(origin, avatar),
+            fov: camera.fov_y,
+            free: camera.free().is_some(),
+            seat: camera.seat(),
+        });
+        self.roll_kept = camera.roll;
+    }
+
+    /// Record a tilt input immediately: the viewfinder may close before the
+    /// next frame. Tilt from a different camera owner is not kept.
+    fn vf_set_roll(&mut self, blocked: bool, camera: &mut crate::camera::Camera, degrees: f32) {
+        camera.roll = degrees.clamp(-vf::ROLL_MAX, vf::ROLL_MAX).to_radians();
+        if !blocked {
+            self.roll_kept = camera.roll;
+        }
+    }
+
+    /// Opening an outfit's square viewfinder must not restore an ordinary shot.
+    fn vf_saved_framing(&self, outfit: bool) -> Option<vf::KeptView> {
+        if outfit { None } else { self.view_kept }
+    }
+}
+
+/// Closing levels either viewfinder without changing the saved composition.
+/// Return the ordinary preference and rebase any retained flycam lens.
+fn vf_close_framing(camera: &mut crate::camera::Camera, settings: &mut crate::settings::Settings, rlva: &crate::world::rlva::Rlva) -> bool {
+    camera.roll = 0.0;
+    let Some(fov) = settings.photo_fov_before.take() else {
+        return false;
+    };
+    let photo_fov = settings.camera.fov;
+    let changed = (photo_fov - fov).abs() > 1e-6;
+    let returned = if changed { fov } else { photo_fov };
+    // A force may have arrived since the last camera update.
+    camera.discard_flycam_lens_for_rlva_force(rlva);
+    camera.close_photo_framing_lens(photo_fov, returned);
+    settings.camera.fov = returned;
+    changed
+}
+
+/// The logout ends the photo panel as well as its temporary lens. A later
+/// login-screen frame must not start another viewfinder session.
+fn vf_finish_session(
+    camera: &mut crate::camera::Camera,
+    settings: &mut crate::settings::Settings,
+    panel: &mut bool,
+    rlva: &crate::world::rlva::Rlva,
+) {
+    *panel = false;
+    if settings.photo_fov_before.is_some() {
+        vf_close_framing(camera, settings, rlva);
+    }
+}
+
 impl App {
+    /// End the temporary lens before replacing the camera at logout.
+    pub(super) fn vf_end_session(&mut self) {
+        if self.viewfinder_on() || self.settings.photo_fov_before.is_some() {
+            // Dispose of the temporary cameras before the account's camera
+            // is replaced; a later portrait or Studio frame must not restore it.
+            self.close_outfit_portrait();
+            self.studio_photo_session = None;
+            vf_finish_session(&mut self.camera, &mut self.settings, &mut self.panels.snapshot, &self.world.rlva);
+        }
+    }
+
     /// The photo mode shows the viewfinder (Preferences › Aurora › Photo
     /// mode › Viewfinder).
     pub(super) fn viewfinder_on(&self) -> bool {
         self.panels.snapshot && self.photo_style() == PhotoWindowStyle::Aurora
     }
 
-    /// The HUDs show (and take clicks): Preferences' switch and, in
-    /// immersive mode, its button (#1190); a HUD locked by RLVa keeps them
-    /// shown; in the viewfinder the photo's own, so that the screen shows
+    /// HUDs show (and take clicks): every one of them while they are wanted
+    /// (`huds_wanted`), else those RLVa locks, alone (`World::kept_huds`);
+    /// in the viewfinder the photo's own choice, so that the screen shows
     /// what the photo will hold; none while the Director's track plays
     /// with "Hide HUDs" (a HUD locked by RLVa still shows).
     pub(super) fn huds_shown(&self) -> bool {
-        let wanted = self.settings.show_huds && (!self.interface.immersive || self.settings.immersive_huds);
-        (wanted || self.world.rlva_has_locked_hud())
+        (self.huds_wanted() || self.world.rlva_has_locked_hud())
             && (!self.viewfinder_on() || self.settings.snapshot.huds)
             && !self.director_hides_huds()
+    }
+
+    /// The user's choice: Show HUDs and, in immersive mode, its button
+    /// (#1190).
+    pub(super) fn huds_wanted(&self) -> bool {
+        self.settings.show_huds && (!self.interface.immersive || self.settings.immersive_huds)
     }
 
     fn vf_now(&self) -> f64 {
@@ -62,52 +148,78 @@ impl App {
         (at.x * w as f32, at.y * h as f32)
     }
 
+    fn vf_open_view(&self) -> vf::OpenView {
+        let temporary_owner = self.outfit_photo_mode()
+            || self.avatar_studio.active
+            || self.studio_photo_session.is_some()
+            || self.director.free
+            || self.director_playing();
+        vf::OpenView::current(
+            &self.camera,
+            self.world.scripted_camera.has_active(),
+            temporary_owner,
+            &self.world.rlva,
+        )
+    }
+
+    fn vf_framing_blocked(&self) -> bool {
+        self.vf_open_view().held()
+    }
+
     /// While the viewfinder shows: its view, for the next opening once it
     /// closes. None in mouselook: the view is the avatar's aim, which a
     /// later opening outside mouselook could not take.
-    fn vf_keep_view(&mut self) {
-        let Some(origin) = self.world.main_origin() else {
+    pub(super) fn vf_keep_view(&mut self) {
+        if !self.viewfinder_on() || self.settings.photo_fov_before.is_none() {
             return;
-        };
-        self.snapshots.view_kept = (!self.camera.mouselook()).then(|| vf::KeptView {
-            eye: crate::camera::presets::to_global(origin, self.camera.position),
-            at: crate::camera::presets::to_global(origin, self.camera.target),
-            avatar: crate::camera::presets::to_global(origin, self.world.agent.position),
-            fov: self.settings.camera.fov,
-            free: self.camera.free().is_some(),
-        });
+        }
+        let blocked = self.vf_framing_blocked();
+        self.snapshots
+            .vf_remember_framing(blocked, self.world.main_origin(), &self.camera, self.world.agent.position);
     }
 
     /// The viewfinder opens: the camera goes back to the view it had when
     /// it last closed (`vf_keep_view`), with its field of view, flown by
     /// the free camera again if it was. Not in mouselook, nor while RLVa
-    /// holds the camera (as for a preset), nor past the draw distance (as
+    /// holds the camera or forces its lens, nor past the draw distance (as
     /// for a place preset), nor once the avatar has moved away from where
-    /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when the user has
-    /// since moved the camera or a vehicle or a script locks it (#5098,
-    /// `KeptView::restore`): the view stays where it is then. Whether the
-    /// view came back (its tilt follows it: `vf::tilt_back`).
+    /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
+    /// script locks the camera (#5098), unless the shot was composed on the
+    /// seat we are still on (#6937), or while Director or Avatar Studio owns
+    /// the view. Ordinary camera movement does not discard kept framing (#6239,
+    /// #6185, #7051). The outfit's square viewfinder frames its own camera.
+    /// Returns whether the view was restored (its tilt follows it:
+    /// `vf::tilt_back`).
     fn vf_view_back(&mut self) -> bool {
-        let Some(kept) = self.snapshots.view_kept else {
+        let Some(kept) = self.snapshots.vf_saved_framing(self.outfit_photo_mode()) else {
             return false;
         };
-        if !self.in_world() || self.camera.mouselook() || self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+        if !self.in_world() || self.camera.mouselook() {
             return false;
         }
         let Some(origin) = self.world.main_origin() else {
             return false;
         };
         let reach = self.settings.draw_distance.max(64.0);
-        let open = vf::OpenView {
-            eye: self.camera.position,
-            at: self.camera.target,
-            locked: self.camera.photo_camera_locked(self.world.scripted_camera.has_active()),
-            moved: self.camera.photo_camera_moved(),
-        };
+        let open = self.vf_open_view();
         let Some((eye, at)) = kept.restore(origin, self.world.agent.position, reach, open) else {
             log::info!("viewfinder: the camera stays where it is");
             return false;
         };
+        let shown = vf::KeptView::shown(eye, at, self.camera.position, self.camera.target);
+        let was_gliding = self.camera.cancel_photo_framing_zoom();
+        if shown
+            && !was_gliding
+            && (!kept.free || self.camera.free().is_some())
+            && self
+                .camera
+                .photo_framing_lens_matches(kept.fov, &self.settings.camera, self.view_aspect(), &self.world)
+        {
+            return true;
+        }
+        // Starting the saved free camera may clear the handed-back lens.
+        // Take its value before changing either the mode or the preference.
+        let return_lens = self.camera.photo_framing_return_lens(self.settings.camera.fov);
         if kept.fov.is_finite() {
             self.settings.camera.fov = kept.fov;
         }
@@ -115,12 +227,13 @@ impl App {
             self.snapshots.ui.free.on = true;
             self.photo_free_camera();
         }
-        let shown = vf::KeptView::shown(eye, at, self.camera.position, self.camera.target);
+        let refocus = was_gliding || self.camera.photo_framing_has_object_zoom();
         match self.camera.free_mut() {
             Some(free) => *free = crate::camera::FreeCamera::from_view(eye, at),
-            None if shown => {}
+            None if shown && !refocus => {}
             None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
         }
+        self.camera.reset_photo_framing_lens(return_lens);
         log::info!(
             "viewfinder: view back at {eye:.1?}{}",
             if self.camera.free().is_some() { " (free camera)" } else { "" }
@@ -142,9 +255,9 @@ impl App {
             self.settings.save();
             log::info!("viewfinder: depth of field on (first opening)");
         }
-        match (self.viewfinder_on(), self.snapshots.fov_before) {
+        match (self.viewfinder_on(), self.settings.photo_fov_before) {
             (true, None) => {
-                self.snapshots.fov_before = Some(self.settings.camera.fov);
+                self.settings.photo_fov_before = Some(self.settings.camera.fov);
                 // "Keep the framing" off: the photo mode opens on the camera
                 // as it is (the framing is still noted, for when it is on)
                 let keep = self.settings.snapshot.viewfinder.keep_framing;
@@ -159,20 +272,16 @@ impl App {
                 // Closing the viewfinder levels the view (so does a
                 // teleport's arrival, Camera::on_teleport_arrival); ordinary
                 // camera controls also own roll while the viewfinder is
-                // closed. Its tilt is kept for the next opening.
-                self.snapshots.roll_kept = self.camera.roll;
-                self.camera.roll = 0.0;
-                self.snapshots.fov_before = None;
-                if (self.settings.camera.fov - fov).abs() > 1e-6 {
-                    self.settings.camera.fov = fov;
+                // closed. The ordinary photo's tilt is recorded while
+                // open, including tilt inputs between frames.
+                if vf_close_framing(&mut self.camera, &mut self.settings, &self.world.rlva) {
                     self.settings.save();
                     log::info!("viewfinder: field of view back to {:.1}°", fov.to_degrees());
                 }
             }
-            // (not on the opening frame: the view taken back moves the
-            // camera at its next update)
-            (true, Some(_)) => self.vf_keep_view(),
-            (false, None) => {}
+            // Framing is recorded after the final camera update, not here
+            // where the rendered lens still belongs to the preceding frame.
+            (true, Some(_)) | (false, None) => {}
         }
         if !self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
@@ -228,6 +337,9 @@ impl App {
             && let Some(answer) = renderer.take_pick(ticket)
         {
             self.snapshots.vf.pick = None;
+            // (asked in another region: a border crossed meanwhile)
+            let asked = self.snapshots.vf.pick_origin.zip(self.world.main_origin());
+            let answer = answer.map(|p| p + asked.map_or(glam::Vec3::ZERO, |(from, to)| vf::origin_shift(from, to)));
             let avatar = answer
                 .filter(|_| self.settings.snapshot.viewfinder.area == AfArea::Avatar)
                 .and_then(|hit| self.vf_avatar_at(hit));
@@ -277,7 +389,7 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.egui_ctx.is_pointer_over_egui();
+                let over_ui = self.interface_under_cursor();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
@@ -337,7 +449,7 @@ impl App {
 
     /// Where the lens takes a subject: an avatar's face (`vf_head`; None
     /// once it is gone), or the point.
-    fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
+    pub(super) fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
         match s {
             Subject::Avatar(id) => self.vf_head(id, now),
             Subject::Point(p) => Some(*p),
@@ -487,6 +599,7 @@ impl App {
             renderer.forget_pick(old);
         }
         self.snapshots.vf.pick = Some(renderer.request_pick(x, y));
+        self.snapshots.vf.pick_origin = self.world.main_origin();
         self.snapshots.vf.recheck = false;
         self.snapshots.vf.adding = false;
         self.snapshots.vf.hinted = true;
@@ -595,6 +708,11 @@ impl App {
         if !self.viewfinder_on() || self.camera.mouselook() || self.alt || self.object_view {
             return false;
         }
+        // an eyedropper (a studio light's texture or colour) samples what is
+        // clicked: the focus stays where it is
+        if self.texture_pipette() || self.color_pipette() {
+            return false;
+        }
         let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
         // passed to the world as a plain click, the press would act on the
@@ -662,7 +780,8 @@ impl App {
         let dir = if steps > 0.0 { 1 } else { -1 };
         if tilt {
             let roll = vf::step_roll(self.camera.roll.to_degrees(), dir);
-            self.camera.roll = roll.to_radians();
+            let blocked = self.vf_framing_blocked();
+            self.snapshots.vf_set_roll(blocked, &mut self.camera, roll);
             return true;
         }
         let dial = if self.shift {
@@ -685,18 +804,9 @@ impl App {
                 let next = vf::step_focal(mm, dir, crate::ui::snapshot::FOCAL_RANGE);
                 self.settings.camera.fov = crate::snapshot::fov_of_focal(next);
             }
-            // past f/22, all sharp (the photo's depth of field off), and back
+            // past the last stop, all sharp (the photo's depth of field off), and back
             Dial::Aperture => {
-                if !s.dof.enabled {
-                    if dir < 0 {
-                        s.dof.enabled = true;
-                        s.dof.f_number = vf::STOPS[vf::STOPS.len() - 1];
-                    }
-                } else if dir > 0 && s.dof.f_number >= vf::STOPS[vf::STOPS.len() - 1] {
-                    s.dof.enabled = false;
-                } else {
-                    s.dof.f_number = vf::step_aperture(s.dof.f_number, dir);
-                }
+                (s.dof.enabled, s.dof.f_number) = vf::turn_aperture(s.dof.enabled, s.dof.f_number, dir);
             }
             Dial::Exposure => {
                 let base = self.settings.exposure;
@@ -1123,6 +1233,9 @@ impl App {
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
             reel: &reel,
+            placed: self.placed_view(),
+            placed_texture: self.placed_texture_shown(),
+            images: &self.ui_images,
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1154,6 +1267,7 @@ impl App {
         drop(frame);
         self.snapshots.vf = v;
         self.snapshots.ui = panel;
+        let blocked = self.vf_framing_blocked();
         for o in outs {
             match o {
                 Out::Panel(a) => self.photo_action(a, renderer),
@@ -1171,7 +1285,7 @@ impl App {
                 Out::SetAf(focus) => self.vf_set_af(focus),
                 Out::SetArea(area) => self.vf_set_area(area),
                 Out::Camera(mode) => self.vf_camera(mode),
-                Out::Roll(deg) => self.camera.roll = deg.clamp(-vf::ROLL_MAX, vf::ROLL_MAX).to_radians(),
+                Out::Roll(deg) => self.snapshots.vf_set_roll(blocked, &mut self.camera, deg),
                 Out::Detent => {
                     if self.settings.snapshot.viewfinder.beep {
                         self.vf_play(VfSound::Click);
@@ -1180,7 +1294,7 @@ impl App {
                 Out::Isolate(o) => self.photo_isolate_out(o, ctx.pixels_per_point()),
                 Out::Preset(o) => self.vf_preset(o, ctx.pixels_per_point()),
                 Out::Poser => {
-                    if self.ik_editor.toggle_poser() {
+                    if self.ik_editor.toggle_poser(ctx) {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
@@ -1189,6 +1303,8 @@ impl App {
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        self.placed_handles(ctx, p, projector);
+        self.placed_texture_window(ctx, p);
     }
 }
 
@@ -1362,5 +1478,470 @@ mod behind_dialog_tests {
         // usual handling, only the viewfinder's own actions skipped
         assert_eq!(behind_dialog(true, true, false, true), Some(BehindDialog::Usual));
         assert_eq!(behind_dialog(true, true, false, false), Some(BehindDialog::Usual));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Camera;
+    use glam::Vec3;
+
+    #[test]
+    fn outfit_square_viewfinder_preserves_the_ordinary_shot_and_tilt() {
+        let origin = (256_000, 512_000);
+        let mut agent = crate::agent::AgentState::default();
+        let settings = crate::camera::CameraSettings::default();
+        for free in [false, true] {
+            let mut snapshots = super::super::snapshot::Snapshots::default();
+            let mut camera = Camera::default();
+            camera.roll = 20.0_f32.to_radians();
+            camera.fov_y = 0.6;
+            if free {
+                camera.start_free(&mut agent, &settings);
+            }
+            snapshots.vf_remember_framing(false, Some(origin), &camera, agent.position);
+            let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+            let (eye, at, roll) = (camera.position, camera.target, camera.roll);
+            assert_eq!(saved.free, free);
+            assert_eq!(saved.fov, 0.6);
+            assert_eq!(snapshots.roll_kept, roll);
+
+            // Close the ordinary shot, then frame an outfit with a different
+            // eye, target and lens, as the outfit portrait session does.
+            let mut photo_settings = crate::settings::Settings {
+                camera: settings.clone(),
+                photo_fov_before: Some(settings.fov),
+                ..Default::default()
+            };
+            vf_close_framing(&mut camera, &mut photo_settings, &Default::default());
+            assert_eq!(camera.roll, 0.0);
+            assert!(photo_settings.photo_fov_before.is_none());
+            camera.end_free(&settings);
+            camera.position = Vec3::new(131.0, 128.0, 26.0);
+            camera.target = Vec3::new(128.0, 128.0, 26.0);
+            camera.fov_y = 0.9;
+            assert!(snapshots.vf_saved_framing(true).is_none(), "the square keeps its own framing");
+            assert_eq!(vf::tilt_back(false, camera.roll, snapshots.roll_kept), None);
+            camera.roll = -0.25;
+            snapshots.vf_remember_framing(true, Some(origin), &camera, agent.position);
+            photo_settings.photo_fov_before = Some(settings.fov);
+            vf_close_framing(&mut camera, &mut photo_settings, &Default::default());
+            assert_eq!(camera.roll, 0.0);
+            assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+            assert_eq!(snapshots.roll_kept, roll);
+
+            // The ordinary shot is still available with its original lens,
+            // free-camera choice and orientation, even after moving the view.
+            let restored = snapshots.vf_saved_framing(false).expect("saved framing");
+            let open = vf::OpenView {
+                locked: false,
+                seat: None,
+                owned: false,
+            };
+            assert_eq!(restored.restore(origin, agent.position, 64.0, open), Some((eye, at)));
+            assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(roll));
+
+            // A new ordinary shot can replace it, including a level tilt.
+            snapshots.vf_remember_framing(false, Some(origin), &camera, agent.position);
+            let next = snapshots.vf_saved_framing(false).expect("new ordinary shot");
+            assert_ne!(next, saved);
+            assert!(!next.free);
+            assert_eq!(next.fov, 0.9);
+            assert_eq!(snapshots.roll_kept, 0.0);
+        }
+    }
+
+    #[test]
+    fn temporary_camera_owners_neither_restore_nor_replace_ordinary_framing() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        camera.position = avatar + Vec3::new(3.0, 0.0, 2.0);
+        camera.target = avatar;
+        camera.roll = 0.2;
+        camera.fov_y = 0.7;
+        snapshots.vf_remember_framing(
+            vf::OpenView::current(&camera, false, false, &Default::default()).held(),
+            Some(origin),
+            &camera,
+            avatar,
+        );
+        let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        let roll = snapshots.roll_kept;
+
+        let mut agent = crate::agent::AgentState::default();
+        let settings = crate::camera::CameraSettings::default();
+        for owner in 0..4 {
+            let (scripted, director) = (owner == 2, owner == 3);
+            if owner == 0 {
+                // A sampled track is an owner even when Director is not playing.
+                camera.set_track_view(Some(crate::camera::track::Pose::from_angles(avatar, 0.0, 0.0, 0.5, 0.9)));
+            } else if owner == 1 {
+                camera.start_flycam(&settings, false);
+            }
+            let open = vf::OpenView::current(&camera, scripted, director, &Default::default());
+            assert!(open.held());
+            assert!(saved.restore(origin, avatar, 64.0, open).is_none());
+            // The owner has published a different pose and lens.
+            camera.position = avatar + Vec3::new(10.0, 2.0, 5.0);
+            camera.target = avatar;
+            camera.fov_y = 0.9;
+            camera.roll = 0.4;
+            snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
+            snapshots.vf_set_roll(open.held(), &mut camera, -10.0);
+            assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+            assert_eq!(snapshots.roll_kept, roll);
+            camera.set_track_view(None);
+            camera.clear_flycam();
+        }
+
+        // A real ordinary free camera is still eligible after handback.
+        camera.start_free(&mut agent, &settings);
+        let open = vf::OpenView::current(&camera, false, false, &Default::default());
+        assert!(!open.held());
+        assert!(saved.restore(origin, avatar, 64.0, open).is_some());
+        snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
+        assert!(snapshots.vf_saved_framing(false).expect("new ordinary shot").free);
+    }
+
+    #[test]
+    fn viewfinder_framing_is_not_restored_or_recorded_in_avatar_studio() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        let mut agent = crate::agent::AgentState::default();
+        agent.position = avatar;
+        let settings = crate::camera::CameraSettings::default();
+        let rlva = crate::world::rlva::Rlva::default();
+        camera.position = avatar + Vec3::new(8.0, 2.0, 3.0);
+        camera.target = avatar;
+        camera.fov_y = 0.7;
+        camera.roll = 0.2;
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        let roll = snapshots.roll_kept;
+
+        let mut studio = crate::avatar_studio::Studio::default();
+        studio.enter(0.7, 1.8);
+        let view = studio.view(avatar - Vec3::Z * 0.9, 1.5);
+        let session = crate::avatar_studio::PhotoSession::enter(&mut camera, &agent, &settings, view);
+        let open = vf::OpenView::current(&camera, false, studio.active, &rlva);
+        assert!(open.held());
+        assert!(saved.restore(origin, avatar, 64.0, open).is_none());
+        snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
+        snapshots.vf_set_roll(open.held(), &mut camera, -10.0);
+        assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+        assert_eq!(snapshots.roll_kept, roll);
+        session.restore(&mut camera, &mut agent);
+        let ordinary = vf::OpenView::current(&camera, false, false, &rlva);
+        assert!(saved.restore(origin, avatar, 64.0, ordinary).is_some());
+        assert_eq!(camera.roll, roll);
+    }
+
+    #[test]
+    fn viewfinder_framing_does_not_retain_an_rlva_forced_angle() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent.position = avatar;
+        let settings = crate::camera::CameraSettings {
+            fov: 1.0,
+            ..Default::default()
+        };
+        camera.position = avatar + Vec3::new(3.0, 0.0, 2.0);
+        camera.target = avatar;
+        camera.fov_y = 0.7;
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        world.rlva.configure(true);
+        let command = crate::world::rlva::Command::parse("setcam_fov:0.8=force").expect("force command");
+        assert!(world.rlva.camera_force(uuid::Uuid::from_u128(1), &command));
+        assert!(!world.rlva.camera_preset_locked(uuid::Uuid::nil()));
+        let frame = crate::camera::FrameInput {
+            dt: 1.0 / 60.0,
+            now: std::time::Instant::now(),
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: None,
+            eye_midpoint: None,
+            follow_joint_offset: None,
+            head_offset: None,
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &frame);
+        assert!((camera.fov_y - 0.8).abs() < 1e-6);
+        let open = vf::OpenView::current(&camera, false, false, &world.rlva);
+        assert!(open.held());
+        assert!(saved.restore(origin, avatar, 64.0, open).is_none());
+        snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
+        assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+
+        world.rlva.user_chose_fov();
+        let open = vf::OpenView::current(&camera, false, false, &world.rlva);
+        assert!(!open.held());
+        let kept = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        assert_eq!(kept.fov, 0.7);
+        assert!(kept.restore(origin, avatar, 64.0, open).is_some());
+    }
+
+    #[test]
+    fn viewfinder_framing_does_not_restore_a_displaced_lens_when_a_force_arrives_before_close() {
+        let mut camera = Camera::default();
+        let mut settings = crate::settings::Settings {
+            camera: crate::camera::CameraSettings {
+                fov: 0.6,
+                ..Default::default()
+            },
+            photo_fov_before: Some(1.0),
+            ..Default::default()
+        };
+        camera.reset_photo_framing_lens(Some((1.0, 0.9)));
+        let mut rlva = crate::world::rlva::Rlva::default();
+        rlva.configure(true);
+        let command = crate::world::rlva::Command::parse("setcam_fov:0.8=force").expect("force command");
+        assert!(rlva.camera_force(uuid::Uuid::from_u128(1), &command));
+        // No camera update between the arrival of the force and closure.
+        assert!(vf_close_framing(&mut camera, &mut settings, &rlva));
+        rlva.user_chose_fov();
+        assert_eq!(settings.camera.fov, 1.0);
+        assert!(camera.photo_framing_return_lens(1.0).is_none());
+    }
+
+    #[test]
+    fn viewfinder_framing_logout_closes_panel_and_releases_lens_hold() {
+        let mut camera = Camera::default();
+        let mut settings = crate::settings::Settings {
+            camera: crate::camera::CameraSettings {
+                fov: 0.6,
+                ..Default::default()
+            },
+            photo_fov_before: Some(1.0),
+            ..Default::default()
+        };
+        let mut panel = true;
+        vf_finish_session(&mut camera, &mut settings, &mut panel, &Default::default());
+        assert!(!panel);
+        assert!(settings.photo_fov_before.is_none());
+        assert_eq!(settings.camera.fov, 1.0);
+        settings.camera.fov = 0.9;
+        assert_eq!(settings.to_saved_holding(None).camera.fov, 0.9);
+    }
+
+    #[test]
+    fn tilt_input_is_kept_even_when_the_viewfinder_closes_before_the_next_frame() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+
+        camera.roll = 20.0_f32.to_radians();
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        let degrees = vf::step_roll(camera.roll.to_degrees(), 1);
+        snapshots.vf_set_roll(false, &mut camera, degrees);
+        let last_roll = camera.roll;
+        assert_eq!(degrees, 21.0);
+        // No vf_remember_framing call between this input and closing.
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
+        assert_eq!(camera.roll, 0.0);
+        assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+        assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(last_roll));
+
+        // An outfit tilt input followed by an immediate close must not
+        // replace the saved ordinary tilt.
+        let degrees = vf::step_roll(camera.roll.to_degrees(), -1);
+        snapshots.vf_set_roll(true, &mut camera, degrees);
+        assert_eq!(camera.roll, (-1.0_f32).to_radians());
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
+        assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+        assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(last_roll));
+
+        // The pad's explicit zero must also be saved immediately.
+        camera.roll = last_roll;
+        snapshots.vf_set_roll(false, &mut camera, 0.0);
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
+        assert_eq!(snapshots.roll_kept, 0.0);
+        assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), None);
+    }
+
+    #[test]
+    fn viewfinder_framing_keeps_the_rendered_lens_of_the_last_open_frame() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent.position = Vec3::new(128.0, 128.0, 25.0);
+        let mut camera = Camera::default();
+        let normal = crate::camera::CameraSettings::default();
+        let photo = crate::camera::CameraSettings {
+            fov: normal.fov * 0.65,
+            ..normal.clone()
+        };
+        let origin = Some((256_000, 512_000));
+        let frame = crate::camera::FrameInput {
+            dt: 1.0 / 60.0,
+            now: std::time::Instant::now(),
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: None,
+            eye_midpoint: None,
+            follow_joint_offset: None,
+            head_offset: None,
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.start_free(&mut world.agent, &normal);
+        camera.update(&mut world, &normal, &frame);
+        let mut photo_settings = crate::settings::Settings {
+            camera: photo.clone(),
+            photo_fov_before: Some(normal.fov),
+            ..Default::default()
+        };
+        snapshots.vf_remember_framing(false, origin, &camera, world.agent.position);
+        let previous = snapshots.vf_saved_framing(false).expect("ordinary shot").fov;
+        // A lens shortcut changes the preference before the camera update.
+        assert_ne!(previous, photo.fov);
+        camera.update(&mut world, &photo, &frame);
+        let displayed = camera.fov_y;
+        assert!((displayed - photo.fov).abs() < 1e-6);
+        snapshots.vf_remember_framing(false, origin, &camera, world.agent.position);
+        // Close before another open frame can record the lens.
+        assert!(vf_close_framing(&mut camera, &mut photo_settings, &Default::default()));
+        assert_eq!(photo_settings.camera.fov, normal.fov);
+        assert!(photo_settings.photo_fov_before.is_none());
+        camera.update(&mut world, &normal, &frame);
+        assert_eq!(snapshots.vf_saved_framing(false).expect("ordinary shot").fov, displayed);
+        // The next square portrait may render a different lens but cannot
+        // change the ordinary composition.
+        snapshots.vf_remember_framing(true, origin, &camera, world.agent.position);
+        assert_eq!(snapshots.vf_saved_framing(false).expect("ordinary shot").fov, displayed);
+    }
+
+    #[test]
+    fn viewfinder_framing_saves_ordinary_preference_even_without_a_closing_frame() {
+        let ordinary = crate::camera::CameraSettings::default().fov;
+        let temporary = ordinary * 0.6;
+        let mut settings = crate::settings::Settings {
+            camera: crate::camera::CameraSettings {
+                fov: temporary,
+                ..Default::default()
+            },
+            photo_fov_before: Some(ordinary),
+            ..Default::default()
+        };
+
+        // Settings::save and save_then both use this projection, including
+        // the final write at shutdown without another viewfinder frame.
+        let saved = settings.to_saved_holding(None);
+        assert_eq!(saved.camera.fov, ordinary);
+        assert!(saved.photo_fov_before.is_none());
+        assert_eq!(settings.camera.fov, temporary);
+        assert_eq!(settings.photo_fov_before, Some(ordinary));
+
+        let mut camera = Camera::default();
+        assert!(vf_close_framing(&mut camera, &mut settings, &Default::default()));
+        assert_eq!(settings.camera.fov, ordinary);
+        assert!(settings.photo_fov_before.is_none());
+        // A later ordinary lens edit must persist normally.
+        settings.camera.fov = ordinary * 0.9;
+        assert_eq!(settings.to_saved_holding(None).camera.fov, settings.camera.fov);
+    }
+
+    /// AV-5096: the photo mode closed while the camera still travels to the
+    /// kept shot: the shot stays the one composed, not the view on the way.
+    #[test]
+    fn closing_during_the_glide_keeps_the_shot_the_camera_goes_to() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        world.agent.position = avatar;
+        let settings = crate::camera::CameraSettings::default();
+        assert!(settings.smoothing > 0.0, "the glide is on by default");
+        let origin = (256_000, 512_000);
+        let mut camera = Camera::default();
+        let run = |camera: &mut Camera, world: &mut crate::world::World, frames: u32| {
+            for _ in 0..frames {
+                let frame = crate::camera::FrameInput {
+                    dt: 1.0 / 60.0,
+                    now: std::time::Instant::now(),
+                    steering: false,
+                    build_mode: false,
+                    edit_tracking: None,
+                    eye_offset: None,
+                    eye_midpoint: None,
+                    follow_joint_offset: None,
+                    head_offset: None,
+                    draw_distance: 128.0,
+                    region_width: 256.0,
+                    aspect: 1.0,
+                };
+                camera.update(world, &settings, &frame);
+            }
+        };
+        let kept_at = |snapshots: &super::super::snapshot::Snapshots| {
+            let kept = snapshots.vf_saved_framing(false).expect("a kept shot");
+            kept.back(origin, avatar, 64.0).expect("the avatar stayed")
+        };
+        run(&mut camera, &mut world, 300);
+
+        // composed, the camera at rest: what is shown is what is kept
+        let (eye, at) = (avatar + Vec3::new(5.0, 4.0, 3.0), avatar + Vec3::Z);
+        camera.set_view(eye, at, &mut world.agent, &settings);
+        run(&mut camera, &mut world, 300);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let (kept_eye, kept_target) = kept_at(&snapshots);
+        assert!(kept_eye.distance(camera.position) < 1e-3 && kept_target.distance(camera.target) < 1e-3);
+        assert!(kept_eye.distance(eye) < 0.01 && kept_target.distance(at) < 0.01);
+
+        // the normal camera back behind the avatar, then the shot taken back
+        // and the photo mode closed a few frames later
+        camera.handle_reset_view(&mut world.agent, &settings);
+        run(&mut camera, &mut world, 300);
+        camera.set_view(kept_eye, kept_target, &mut world.agent, &settings);
+        for _ in 0..4 {
+            run(&mut camera, &mut world, 1);
+            snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        }
+        assert!(camera.position.distance(eye) > 0.5, "the camera is there already");
+        let (kept_eye, kept_target) = kept_at(&snapshots);
+        assert!(
+            kept_eye.distance(eye) < 0.01 && kept_target.distance(at) < 0.01,
+            "kept {kept_eye:?} looking at {kept_target:?}, not {eye:?} looking at {at:?}"
+        );
+
+        // another view chosen on the way is the one kept
+        let other = avatar + Vec3::new(-4.0, 6.0, 2.0);
+        camera.set_view(other, at, &mut world.agent, &settings);
+        run(&mut camera, &mut world, 4);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        assert!(kept_at(&snapshots).0.distance(other) < 0.01);
+
+        // the free camera has no glide: where it is
+        camera.start_free(&mut world.agent, &settings);
+        let flown = avatar + Vec3::new(1.0, -7.0, 4.0);
+        *camera.free_mut().expect("the free camera") = crate::camera::FreeCamera::from_view(flown, at);
+        run(&mut camera, &mut world, 1);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        assert!(kept_at(&snapshots).0.distance(flown) < 0.01);
+    }
+
+    #[test]
+    fn outfit_square_viewfinder_does_not_create_an_ordinary_shot() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        camera.roll = 0.25;
+        snapshots.vf_remember_framing(true, Some((256_000, 512_000)), &camera, Vec3::new(128.0, 128.0, 25.0));
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
+        assert!(snapshots.vf_saved_framing(false).is_none());
+        assert_eq!(snapshots.roll_kept, 0.0);
+        assert_eq!(camera.roll, 0.0);
     }
 }

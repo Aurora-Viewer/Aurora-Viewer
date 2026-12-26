@@ -4024,6 +4024,98 @@ fn a_hidden_balance_is_shown_again_from_the_status_block() {
     }
 }
 
+/// #5431: the status block's right click is the left click's menu (one piece
+/// of code), so both list the same rows, and a pick on the right click sends
+/// `SetStatus` with the other availability flags cleared.
+#[test]
+fn the_status_blocks_two_clicks_list_the_same_rows() {
+    let rows = [
+        aurora_i18n::tr!("ui-bars-available"),
+        aurora_i18n::tr!("common-away"),
+        aurora_i18n::tr!("common-do-not-disturb"),
+        aurora_i18n::tr!("ui-bars-invisible"),
+        aurora_i18n::tr!("ui-bars-auto-reply"),
+        aurora_i18n::tr!("ui-bars-auto-reply-to-non-friends"),
+        aurora_i18n::tr!("ui-bars-reject-teleports"),
+        aurora_i18n::tr!("ui-bars-reject-group-invitations"),
+        aurora_i18n::tr!("ui-bars-reject-friendship-requests"),
+        aurora_i18n::tr!("ui-bars-ignore-ad-hoc-conferences"),
+        aurora_i18n::tr!("ui-bars-auto-reply-messages"),
+        aurora_i18n::tr!("ui-bars-show-balance"),
+    ];
+    for classic in [false, true] {
+        let mut bench = Bench {
+            native_top: true,
+            classic,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        bench.state.pending = Some(Edit::Insert(Bar::Top, bars::top::button("bar_status", ""), 0));
+        bench.state.commit(&Layout::default(), &mut bench.settings);
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let point = bench
+            .ctx
+            .read_response(bars::tool_button_id("bar_status"))
+            .expect("status block")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            bench.frame(vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        for row in rows {
+            assert!(
+                bench.text.iter().any(|(text, _)| text == row),
+                "the right click lists {row}, classic={classic}"
+            );
+        }
+        let away = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("common-away"))
+            .expect("Away in the right click")
+            .1
+            .center();
+        bench.pointer(away, Some(true));
+        bench.pointer(away, Some(false));
+        match &bench.action {
+            bars::BarAction::SetStatus(modes) => {
+                assert!(modes.away && !modes.dnd && !modes.invisible, "Away alone, classic={classic}");
+            }
+            _ => panic!("a pick sends SetStatus, classic={classic}"),
+        }
+        // the left click lists the same rows
+        bench.action = bars::BarAction::None;
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        bench.pointer(point, Some(true));
+        bench.pointer(point, Some(false));
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        for row in rows {
+            assert!(
+                bench.text.iter().any(|(text, _)| text == row),
+                "the left click lists {row}, classic={classic}"
+            );
+        }
+    }
+}
+
 #[test]
 fn conversation_blocks_switch_between_column_and_row_on_every_edge() {
     for classic in [false, true] {
@@ -5029,10 +5121,11 @@ fn a_fixed_blocks_edit_entry_opens_its_settings_window() {
     assert!(bench.state.block_editor.is_none());
 }
 
-/// A floating block's right click has "Edit block…" and no Delete: its
-/// window keeps it (human request, 2026-11-26).
+/// Outside "Customize interface", a floating block's right click offers its
+/// type, but neither "Edit block…" nor "Remove block" (human request,
+/// 2026-11-29); its editor opens while customizing.
 #[test]
-fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
+fn a_floating_blocks_right_click_has_no_edit_nor_removal_outside_customizing() {
     let mut bench = Bench {
         native_top: true,
         screen: Vec2::new(1920.0, 1080.0),
@@ -5074,6 +5167,73 @@ fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
             .iter()
             .any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-edit-title"))
     );
+}
+
+/// A floating block made from the catalogue starts empty, so emptying it
+/// cannot remove it: while customizing, its right click removes it (issue
+/// #6886). Dropped on a bar, it has a button there, which goes with it;
+/// dropped on the screen, it has none, and only its glass can be clicked.
+#[test]
+fn a_floating_block_never_filled_is_removed_from_its_right_click() {
+    for on_bar in [true, false] {
+        let mut bench = Bench {
+            native_top: true,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        // beside the editor's window, which stands in the middle
+        let spot = egui::pos2(80.0, 200.0);
+        bench.state.pending = Some(if on_bar {
+            Edit::Insert(Bar::Top, tests::button(drawers::FLOATING), 0)
+        } else {
+            Edit::FloatingNew(spot)
+        });
+        assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
+        let id = bench
+            .settings
+            .drawers
+            .iter()
+            .find(|(_, drawer)| drawer.floating.is_some() && drawer.buttons.is_empty())
+            .map(|(id, _)| id.clone())
+            .expect("a new empty floating block");
+        assert_eq!(bench.settings.location(&id, &Layout::default()), on_bar.then_some(Bar::Top));
+        bench.state.open = true;
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let point = if on_bar {
+            bench
+                .ctx
+                .read_response(bars::tool_button_id(&id))
+                .expect("its button in the bar")
+                .rect
+                .center()
+        } else {
+            let glass = bench
+                .ctx
+                .memory(|memory| memory.area_rect(Id::unique(floating::window_id(&id))))
+                .expect("floating block drawn");
+            assert_eq!(glass.min, spot, "where it was dropped");
+            egui::pos2(glass.left() + 3.0, glass.center().y)
+        };
+        right_click_at(&mut bench, point);
+        // the floating block's own row comes first, its bar block's after
+        let remove = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove"))
+            .expect("the floating block's Remove block")
+            .1
+            .center();
+        bench.pointer(remove, Some(true));
+        bench.pointer(remove, Some(false));
+        assert!(!bench.settings.drawers.contains_key(&id), "the block goes: on_bar={on_bar}");
+        assert!(
+            bench.settings.location(&id, &Layout::default()).is_none(),
+            "its button goes with it: on_bar={on_bar}"
+        );
+    }
 }
 
 /// "Hide the button while floating" leaves a floating block's button out of

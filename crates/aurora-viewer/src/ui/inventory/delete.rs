@@ -408,7 +408,7 @@ pub(crate) fn request_from_window(
 }
 
 pub(super) fn request(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let ids: Vec<_> = st.selection.iter().copied().collect();
+    let ids = keyboard::shown_selection(st);
     confirm_or_run(inv, st, prefs, facts, actions, ids);
 }
 
@@ -1559,6 +1559,51 @@ mod selection_tests {
         st.view.prepare(&inv, view::Sort::default());
         let deletion = DeleteRequest::new(&inv, &st, &[id(10)], trash_move(&[id(10)]));
         (inv, st, deletion)
+    }
+
+    /// Review of PR #5711: a Delete that completes in the frame a copied
+    /// folder is selected in, with ArrowDown pressed in that frame too. The
+    /// deleted row was the selection the folder replaced: its next row is
+    /// selected, the arrow goes on from there, and the folder is given up,
+    /// never leaving the deleted row selected.
+    #[test]
+    fn a_delete_done_as_a_copied_folder_is_selected_goes_on_to_the_next_row() {
+        let folder = id(40);
+        for arrow in [false, true] {
+            let (inv, mut st, deletion) = fixture();
+            st.begin_delete(id(90), deletion.selection);
+            st.finish_delete(id(90), true, false);
+            st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, Some(folder));
+            st.plain.order = vec![id(20), id(30), folder];
+            let ctx = egui::Context::default();
+            let events = if arrow {
+                vec![egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                ui.memory_mut(|m| m.request_focus(clipboard::focus_id(&st)));
+                assert!(keyboard::navigate(ui, &inv, &mut st, false), "arrow {arrow}");
+            }));
+            let expected = if arrow { id(30) } else { id(20) };
+            assert_eq!(st.selected, Some(expected), "arrow {arrow}");
+            assert_eq!(st.selection, HashSet::from([expected]), "arrow {arrow}");
+            assert!(st.pending_delete.is_none(), "arrow {arrow}");
+            assert!(st.copied_pin.is_none(), "arrow {arrow}: the folder is given up");
+        }
     }
 
     #[test]

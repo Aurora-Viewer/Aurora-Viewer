@@ -74,13 +74,15 @@ pub(super) fn show(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, env
         height
     };
     if height > area.height() + 1.0 {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // the area in sight: the rows take their least height, a grown
-            // tile the area's
-            let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), area.height()));
-            let height = draw(ui, area);
-            ui.allocate_space(Vec2::new(area.width(), height));
-        });
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // the area in sight: the rows take their least height, a grown
+                // tile the area's
+                let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), area.height()));
+                let height = draw(ui, area);
+                ui.allocate_space(Vec2::new(area.width(), height));
+            });
     } else {
         draw(ui, area);
         ui.advance_cursor_after_rect(area);
@@ -538,7 +540,7 @@ fn filters(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, d: &Digest,
         Form::Grown => {
             let foot = 40.0 * crate::ui::fonts::scale(ui.ctx()).max(1.0);
             let height = (ui.available_height() - foot).max(60.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("area_search_sheet")
                 .max_height(height)
                 .auto_shrink([false, false])

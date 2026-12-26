@@ -429,6 +429,41 @@ fn area_search_sheet_saves_resets_and_copies_the_link() {
     }
 }
 
+/// Issue #6095: "Save as default" keeps the order of the list and the texts of
+/// "Search in one field", not only the switches and the ranges.
+#[test]
+fn area_search_saved_defaults_keep_the_order_and_the_field_texts() {
+    let mut ui = AreaSearchUi::default();
+    ui.table.sort_by(Column::Owner);
+    ui.table.sort_by(Column::Owner);
+    ui.table.filters = Filters {
+        query: "today only".into(),
+        owner: "Jane Doe".into(),
+        creator: "Jane Doe".into(),
+        regex: true,
+        phantom: true,
+        ..Default::default()
+    };
+    ui.visible_columns = Some([true; 10]);
+    let saved = ui.defaults();
+    let restored = AreaSearchUi::from_saved(&serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap());
+    assert_eq!((restored.table.sort, restored.table.descending), (Column::Owner, true));
+    let f = &restored.table.filters;
+    assert_eq!((&*f.owner, &*f.creator), ("Jane Doe", "Jane Doe"));
+    assert!(f.regex && f.phantom);
+    assert!(f.query.is_empty(), "the quick search is not saved");
+    assert_eq!(restored.saved_columns(), [true; 10]);
+    // a settings file from before keeps the nearest first
+    let old = AreaSearchUi::from_saved(&serde_json::from_str("{}").unwrap());
+    assert_eq!((old.table.sort, old.table.descending), (Column::Distance, false));
+    // "Reset everything" then "Save as default" saves the usual order again
+    let mut reset = restored;
+    reset.reset_section(Section::All);
+    let saved = reset.defaults();
+    assert_eq!((saved.sort, saved.descending), (0, false));
+    assert!(saved.filters.owner.is_empty() && saved.filters.creator.is_empty());
+}
+
 #[test]
 fn area_search_separate_resets_preserve_the_other_sections() {
     let filled = Filters {
@@ -482,10 +517,7 @@ fn area_search_columns_are_chosen_kept_and_the_name_stays_first() {
         h.settle();
         let columns = h.ui.saved_columns();
         assert!(columns[Column::LastOwner.index()]);
-        let saved = AreaSearch {
-            filters: h.ui.table.filters.without_search(),
-            columns,
-        };
+        let saved = h.ui.defaults();
         let restored = AreaSearchUi::from_saved(&serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap());
         assert!(restored.saved_columns()[Column::LastOwner.index()]);
         h.click(aurora_i18n::tr!("area-search-reset-columns"));

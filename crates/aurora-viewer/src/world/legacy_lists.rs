@@ -8,6 +8,7 @@
 //   llfilesystem/lldir.cpp, llfilesystem/lldir.h
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, per-grid account folders)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -361,6 +362,7 @@ mod tests {
             first: "Mira".into(),
             last: "Resident".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         let mut found = find(&[root.clone(), root.clone()], &account);
         assert_eq!(found.len(), 1);
@@ -416,6 +418,7 @@ mod tests {
             first: "Mira".into(),
             last: "Resident".into(),
             grid: "aditi".into(),
+            labels: Vec::new(),
         };
         let found: Vec<PathBuf> = find(std::slice::from_ref(&root), &account).into_iter().map(|f| f.dir).collect();
         assert_eq!(

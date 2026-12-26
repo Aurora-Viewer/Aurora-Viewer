@@ -134,7 +134,18 @@ struct GiCascadeRead {
 // Cascade `c` at `pos` with normal `n`; `eye` from `pos` to the eye (or to
 // the origin of the ray that met `pos`), as long as the distance to it;
 // `lift` the share of the bias taken along the normal (`gi_read`).
-fn gi_sample_cascade(c: u32, pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiCascadeRead {
+// Probes and screen hits use the same weights and the same blending.
+// Leave the traversal to the caller so the screen can reuse its query.
+struct GiGrid {
+    biased: vec3<f32>,
+    base: vec3<f32>,
+    alpha: vec3<f32>,
+    origin: vec3<i32>,
+    dims: vec3<i32>,
+    spacing: f32,
+}
+
+fn gi_grid(c: u32, pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiGrid {
     let k = gi.cascades[c];
     let spacing = k.spacing.x;
     gi_note(GI_NOTE_READ + c);
@@ -164,88 +175,135 @@ fn gi_sample_cascade(c: u32, pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift:
     let base = floor(g);
     let alpha = g - base;
     let d = vec3<i32>(gi.dims.xyz);
-    var sum = vec4<f32>(0.0);
-    var total = 0.0;
-    var shut = 0.0;
-    var open = 0.0;
+    return GiGrid(biased, base, alpha, k.origin.xyz, d, spacing);
+}
+
+const GI_SKIP: u32 = 0u;
+const GI_LIT: u32 = 1u;
+const GI_SHUT: u32 = 2u;
+const GI_TEST: u32 = 3u;
+
+struct GiCorner {
+    state: u32,
+    slot: vec3<u32>,
+    index: u32,
+    position: vec3<f32>,
+    delta: vec3<f32>,
+    reach: f32,
+    weight: f32,
+    facing: f32,
+    near: f32,
+}
+
+fn gi_corner(c: u32, i: u32, grid: GiGrid, pos: vec3<f32>, n: vec3<f32>) -> GiCorner {
+    let base = grid.base;
+    let d = grid.dims;
+    let spacing = grid.spacing;
+    let alpha = grid.alpha;
+    let biased = grid.biased;
+    let o = vec3<u32>(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
+    let local = vec3<i32>(base) + vec3<i32>(o);
+    if (any(local < vec3<i32>(0)) || any(local >= d)) {
+        return GiCorner();
+    }
+    let cell = grid.origin + local;
+    let s = gi_wrap(cell);
+    let global = c * gi.dims.w + gi_slot_index(s);
+    // a probe inside a wall is read by nothing (the 2021 paper's
+    // classification), until it has moved out
+    if ((gi_state[global] & (GI_VALID | GI_INSIDE)) != GI_VALID) {
+        return GiCorner();
+    }
+    let probe_pos = vec3<f32>(cell) * spacing + gi_offsets[global].xyz;
+    // how much the probe faces the normal, never quite 0 so that a
+    // point surrounded by probes behind it still takes light
+    let to_probe = normalize(probe_pos - pos);
+    var w = (dot(to_probe, n) + 1.0) * 0.5;
+    w = w * w + 0.2;
+    let tri = mix(vec3<f32>(1.0) - alpha, alpha, vec3<f32>(o));
+    let near = tri.x * tri.y * tri.z;
+    let facing = w;
+    // visibility: the distances the probe saw towards the point
+    let from_probe = biased - probe_pos;
+    let r = length(from_probe);
+    let dir = from_probe / max(r, 1e-4);
+    let m = textureSampleLevel(gi_depth_tex, gi_sampler,
+        gi_atlas_uv(c, s, dir, GI_DEPTH_TILE, GI_DEPTH_INTERIOR, gi.atlas.zw), 0.0).xy;
+    if (r > m.x) {
+        let variance = abs(m.y - m.x * m.x);
+        let dr = r - m.x;
+        let cheb = variance / (variance + dr * dr);
+        w *= max(cheb * cheb * cheb, 0.0);
+    }
+    // the moments blur at a wall's edge: a texel of the probe beyond a
+    // thin wall averages the wall and what lies past its end, and that
+    // probe passed for one that sees the point along every inner edge
+    // of a closed room (its sky and its light leaked in a band there).
+    // A ray from the probe to the point settles it (`gi_probe_seen`,
+    // the includer's: a ray query where there is a scene to trace),
+    // where the probe's depth does not and it weighs enough
+    var state = GI_LIT;
+    if (w > 1e-3) {
+        gi_note(GI_NOTE_ASKED);
+        if (gi_depth_sure(m, r)) {
+            gi_note(GI_NOTE_SURE);
+        } else if (gi_tiny(facing * near)) {
+            gi_note(GI_NOTE_TINY);
+            state = GI_SHUT;
+        } else {
+            gi_note(GI_NOTE_RAY + c);
+            gi_note_add(GI_NOTE_LENGTH + c, u32(distance(probe_pos, biased) * 100.0));
+            state = GI_TEST;
+        }
+    }
+    return GiCorner(state, s, global, probe_pos, from_probe, r, w, facing, near);
+}
+
+fn gi_add_corner(c: u32, n: vec3<f32>, p: GiCorner, blocked: bool, prior: GiCascadeRead) -> GiCascadeRead {
+    var sum = prior;
+    if (blocked) {
+        gi_note(GI_NOTE_HIDDEN);
+    }
+    if (blocked || p.state == GI_SHUT) {
+        sum.shut += p.facing * p.near;
+        return sum;
+    }
+    let near = p.near;
+    var w = p.weight;
+    let s = p.slot;
+    let global = p.index;
+    // weights under GI_CRUSH crush towards 0 so that a probe mostly
+    // hidden adds almost no light (RTXGI's threshold of 0.2: at 0.04 the
+    // probes beyond a wall still lit the room's hits)
+    w = select(w, w * w * w / (GI_CRUSH * GI_CRUSH), w < GI_CRUSH);
+    w *= near;
+    let irr = textureSampleLevel(gi_irr_tex, gi_sampler,
+        gi_atlas_uv(c, s, n, GI_IRR_TILE, GI_IRR_INTERIOR, gi.atlas.xy), 0.0);
+    sum.light += irr * w;
+    sum.weight += w;
+    sum.open += gi_offsets[global].w * w;
+    return sum;
+}
+
+fn gi_resolve_cascade(sum: GiCascadeRead) -> GiCascadeRead {
+    if (sum.weight <= 1e-6) {
+        return GiCascadeRead(vec4<f32>(0.0), 0.0, sum.shut, 0.0);
+    }
+    return GiCascadeRead(sum.light / sum.weight, sum.weight, sum.shut, sum.open / sum.weight);
+}
+
+fn gi_sample_cascade(c: u32, pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiCascadeRead {
+    let grid = gi_grid(c, pos, n, eye, lift);
+    var sum: GiCascadeRead;
     for (var i = 0u; i < 8u; i++) {
-        let o = vec3<u32>(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
-        let local = vec3<i32>(base) + vec3<i32>(o);
-        if (any(local < vec3<i32>(0)) || any(local >= d)) {
+        let p = gi_corner(c, i, grid, pos, n);
+        if (p.state == GI_SKIP) {
             continue;
         }
-        let cell = k.origin.xyz + local;
-        let s = gi_wrap(cell);
-        let global = c * gi.dims.w + gi_slot_index(s);
-        // a probe inside a wall is read by nothing (the 2021 paper's
-        // classification), until it has moved out
-        if ((gi_state[global] & (GI_VALID | GI_INSIDE)) != GI_VALID) {
-            continue;
-        }
-        let probe_pos = vec3<f32>(cell) * spacing + gi_offsets[global].xyz;
-        // how much the probe faces the normal, never quite 0 so that a
-        // point surrounded by probes behind it still takes light
-        let to_probe = normalize(probe_pos - pos);
-        var w = (dot(to_probe, n) + 1.0) * 0.5;
-        w = w * w + 0.2;
-        let tri = mix(vec3<f32>(1.0) - alpha, alpha, vec3<f32>(o));
-        let near = tri.x * tri.y * tri.z;
-        let facing = w;
-        // visibility: the distances the probe saw towards the point
-        let from_probe = biased - probe_pos;
-        let r = length(from_probe);
-        let dir = from_probe / max(r, 1e-4);
-        let m = textureSampleLevel(gi_depth_tex, gi_sampler,
-            gi_atlas_uv(c, s, dir, GI_DEPTH_TILE, GI_DEPTH_INTERIOR, gi.atlas.zw), 0.0).xy;
-        if (r > m.x) {
-            let variance = abs(m.y - m.x * m.x);
-            let dr = r - m.x;
-            let cheb = variance / (variance + dr * dr);
-            w *= max(cheb * cheb * cheb, 0.0);
-        }
-        // the moments blur at a wall's edge: a texel of the probe beyond a
-        // thin wall averages the wall and what lies past its end, and that
-        // probe passed for one that sees the point along every inner edge
-        // of a closed room (its sky and its light leaked in a band there).
-        // A ray from the probe to the point settles it (`gi_probe_seen`,
-        // the includer's: a ray query where there is a scene to trace),
-        // where the probe's depth does not and it weighs enough
-        if (w > 1e-3) {
-            gi_note(GI_NOTE_ASKED);
-            var hidden = false;
-            if (gi_depth_sure(m, r)) {
-                gi_note(GI_NOTE_SURE);
-            } else if (gi_tiny(facing * near)) {
-                gi_note(GI_NOTE_TINY);
-                hidden = true;
-            } else {
-                gi_note(GI_NOTE_RAY + c);
-                gi_note_add(GI_NOTE_LENGTH + c, u32(distance(probe_pos, biased) * 100.0));
-                hidden = !gi_probe_seen(probe_pos, biased);
-                if (hidden) {
-                    gi_note(GI_NOTE_HIDDEN);
-                }
-            }
-            if (hidden) {
-                shut += facing * near;
-                continue;
-            }
-        }
-        // weights under GI_CRUSH crush towards 0 so that a probe mostly
-        // hidden adds almost no light (RTXGI's threshold of 0.2: at 0.04 the
-        // probes beyond a wall still lit the room's hits)
-        w = select(w, w * w * w / (GI_CRUSH * GI_CRUSH), w < GI_CRUSH);
-        w *= near;
-        let irr = textureSampleLevel(gi_irr_tex, gi_sampler,
-            gi_atlas_uv(c, s, n, GI_IRR_TILE, GI_IRR_INTERIOR, gi.atlas.xy), 0.0);
-        sum += irr * w;
-        total += w;
-        open += gi_offsets[global].w * w;
+        let blocked = p.state == GI_TEST && !gi_probe_seen(p.position, grid.biased);
+        sum = gi_add_corner(c, n, p, blocked, sum);
     }
-    if (total <= 1e-6) {
-        return GiCascadeRead(vec4<f32>(0.0), 0.0, shut, 0.0);
-    }
-    return GiCascadeRead(sum / total, total, shut, open / total);
+    return gi_resolve_cascade(sum);
 }
 
 // What the last `gi_read` took its answer from, for the diagnosis that
@@ -254,6 +312,39 @@ fn gi_sample_cascade(c: u32, pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift:
 // probes shut away; what is left of 1 is the caller's own ambient.
 var<private> gi_shares: vec3<f32>;
 
+struct GiBlend {
+    light: vec4<f32>,
+    open: f32,
+    left: f32,
+}
+
+fn gi_add_cascade(c: u32, w: f32, s: GiCascadeRead, prior: GiBlend) -> GiBlend {
+    var light = prior.light;
+    var open = prior.open;
+    var left = prior.left;
+    let take = left * w * clamp(s.weight / GI_TRUSTED, 0.0, 1.0);
+    light += s.light * take;
+    open += s.open * take;
+    left -= take;
+    gi_shares += select(vec3<f32>(0.0, take, 0.0), vec3<f32>(take, 0.0, 0.0), c == 0u);
+    // what the seen probes leave untrusted, the hidden ones say is shut
+    // away: no light and no sky, in the place of the next cascade's
+    // (whose probes, further, are hidden the more) and of the caller's
+    // open ambient
+    let shut = left * w * clamp(s.shut / GI_TRUSTED, 0.0, 1.0);
+    left -= shut;
+    gi_shares.z += shut;
+    return GiBlend(light, open, left);
+}
+
+fn gi_resolve_read(b: GiBlend) -> GiRead {
+    let covered = 1.0 - b.left;
+    if (covered <= 0.0) {
+        return GiRead(vec4<f32>(0.0), 0.0, 0.0);
+    }
+    return GiRead(b.light / covered, covered, b.open / covered);
+}
+
 // The volume at `pos` (`GiRead`; weight 0 outside every cascade or before
 // its probes have light), `eye` and `lift` as `gi_sample_cascade`'s.
 fn gi_read(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiRead {
@@ -261,9 +352,7 @@ fn gi_read(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiRead {
     if (gi.frame.y == 0u) {
         return GiRead(vec4<f32>(0.0), 0.0, 0.0);
     }
-    var light = vec4<f32>(0.0);
-    var open = 0.0;
-    var left = 1.0;
+    var blend = GiBlend(vec4<f32>(0.0), 0.0, 1.0);
     for (var c = 0u; c < GI_CASCADES; c++) {
         let w = gi_cascade_weight(c, pos);
         if (w <= 0.0 || (c == 0u && (gi.frame.w & GI_COARSE) != 0u)) {
@@ -273,27 +362,12 @@ fn gi_read(pos: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, lift: f32) -> GiRead {
         if (s.weight <= 0.0 && s.shut <= 0.0) {
             continue;
         }
-        let take = left * w * clamp(s.weight / GI_TRUSTED, 0.0, 1.0);
-        light += s.light * take;
-        open += s.open * take;
-        left -= take;
-        gi_shares += select(vec3<f32>(0.0, take, 0.0), vec3<f32>(take, 0.0, 0.0), c == 0u);
-        // what the seen probes leave untrusted, the hidden ones say is shut
-        // away: no light and no sky, in the place of the next cascade's
-        // (whose probes, further, are hidden the more) and of the caller's
-        // open ambient
-        let shut = left * w * clamp(s.shut / GI_TRUSTED, 0.0, 1.0);
-        left -= shut;
-        gi_shares.z += shut;
-        if (left <= 1e-3) {
+        blend = gi_add_cascade(c, w, s, blend);
+        if (blend.left <= 1e-3) {
             break;
         }
     }
-    let covered = 1.0 - left;
-    if (covered <= 0.0) {
-        return GiRead(vec4<f32>(0.0), 0.0, 0.0);
-    }
-    return GiRead(light / covered, covered, open / covered);
+    return gi_resolve_read(blend);
 }
 
 // The share of the sky's ambient that reaches `pos` with normal `n`: what

@@ -48,6 +48,55 @@ fn menu_catalogue_collection_has_no_actions_and_contains_stable_distinct_command
     assert_eq!(ids, next_ids, "flight changes a label, never a saved command identity");
 }
 
+/// The main menu is drawn from the entries: they carry the keys of the rows
+/// that show a shortcut, and the menu writes them (it showed none from the
+/// customizable interface, #3737, until 2026-12-24).
+#[test]
+fn the_main_menu_shows_the_keys_of_its_rows() {
+    const HUDS: &str = "menu:common-world/-HUDs-";
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    let mut painted = |keys: &str| {
+        st.hud_keys = keys.to_owned();
+        st.ui_feature_keys = "Ctrl+Alt+F1".to_owned();
+        let mut toolbar = ToolbarUi::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            collect_menu(ui, &p, &mut panels, &st);
+            commands::show(ui, &p, &mut toolbar, &ToolbarSettings::default(), HUDS);
+        });
+        output.textures_delta.clear();
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        (commands::catalogue(&ctx), texts)
+    };
+    let (catalogue, texts) = painted("Alt+Shift+H");
+    let huds = catalogue.find("menu:common-world/-HUDs-/ui-bars-show-huds").expect("Show HUDs");
+    assert_eq!((huds.keys.as_str(), huds.checked), ("Alt+Shift+H", Some(true)));
+    let ui_feature = "menu:common-advanced/render-features-menu/render-features-ui";
+    assert_eq!(catalogue.find(ui_feature).expect("UI").keys, "Ctrl+Alt+F1");
+    assert!(catalogue.find(HUDS).expect("HUDs").keys.is_empty(), "a sub-menu has none");
+    assert!(texts.iter().any(|text| text == "Alt+Shift+H"), "{texts:?}");
+    // rebound, then without a key
+    assert!(painted("F7").1.iter().any(|text| text == "F7"));
+    let (catalogue, texts) = painted("");
+    assert!(
+        catalogue
+            .find("menu:common-world/-HUDs-/ui-bars-show-huds")
+            .expect("Show HUDs")
+            .keys
+            .is_empty()
+    );
+    assert!(!texts.iter().any(|text| text.contains("Alt") || text == "F7"), "{texts:?}");
+}
+
 #[test]
 fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     let ctx = egui::Context::default();
@@ -85,6 +134,83 @@ fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     assert!(matches!(invoke("menu:removed-command", &st), BarAction::None));
     assert!(matches!(invoke("menu:common-advanced/debug-settings", &st), BarAction::None));
     assert!(panels.debug_settings, "the new menu command retains its native window handler");
+}
+
+/// #5359: the Admin menu (`admin_menu`) is drawn only in god mode, a state
+/// the scan of the first test does not meet; its rows had no key and the
+/// main menu, drawn from the catalogue, left them all out. In god mode each
+/// row has its own entry and runs its own action; the Object rows stay
+/// greyed without a selection, as before.
+#[test]
+fn the_admin_menu_shows_in_god_mode_with_each_row_its_own_command() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    const ADMIN: &str = "menu:common-advanced/admin-menu";
+    const DELETE: &str = "menu:common-advanced/admin-menu/admin-object/admin-delete";
+    const PARCEL_OWNER: &str = "menu:common-advanced/admin-menu/admin-parcel/admin-force-owner";
+    const SAVE_STATE: &str = "menu:common-advanced/admin-menu/admin-region/admin-save-region-state";
+    let mut collect = |st: &StatusInfo| {
+        ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, st))
+            .textures_delta
+            .clear();
+        commands::catalogue(&ctx)
+    };
+    // not a god: no Admin menu
+    assert!(collect(&st).find(ADMIN).is_none());
+    st.god_level = 200;
+    st.admin_requests = true;
+    let catalogue = collect(&st);
+    assert!(
+        catalogue.unnamed.is_empty(),
+        "menu rows without a command key: {:?}",
+        catalogue.unnamed
+    );
+    for id in [
+        ADMIN,
+        "menu:common-advanced/admin-menu/admin-object",
+        "menu:common-advanced/admin-menu/admin-object/admin-take-copy",
+        "menu:common-advanced/admin-menu/admin-object/admin-force-owner",
+        "menu:common-advanced/admin-menu/admin-object/admin-force-permissive",
+        DELETE,
+        "menu:common-advanced/admin-menu/admin-object/admin-lock",
+        "menu:common-advanced/admin-menu/admin-object/admin-asset-ids",
+        PARCEL_OWNER,
+        "menu:common-advanced/admin-menu/admin-parcel/admin-claim-public-land",
+        SAVE_STATE,
+    ] {
+        assert!(catalogue.find(id).is_some(), "{id}");
+    }
+    assert!(catalogue.find(ADMIN).is_some_and(|entry| entry.group));
+    // nothing selected: the Object rows are greyed, the others are not
+    assert!(catalogue.find(DELETE).is_some_and(|entry| !entry.enabled));
+    assert!(catalogue.find(PARCEL_OWNER).is_some_and(|entry| entry.enabled));
+    // OpenSim answers neither request: those rows are left out there
+    st.admin_requests = false;
+    let catalogue = collect(&st);
+    assert!(catalogue.find(SAVE_STATE).is_none());
+    assert!(catalogue.find(DELETE).is_some());
+    st.admin_requests = true;
+    let mut invoke = |command: &str, st: &StatusInfo| {
+        let mut action = BarAction::None;
+        ctx.run_ui(Default::default(), |ui| {
+            collect_menu(ui, &p, &mut panels, st);
+            commands::request(ui.ctx(), command);
+            action = dispatch_menu(ui, &p, &mut panels, st);
+        })
+        .textures_delta
+        .clear();
+        action
+    };
+    assert!(matches!(invoke(DELETE, &st), BarAction::None));
+    st.admin_objects = true;
+    assert!(matches!(invoke(DELETE, &st), BarAction::Admin(AdminAction::Delete)));
+    assert!(matches!(
+        invoke(PARCEL_OWNER, &st),
+        BarAction::Admin(AdminAction::ParcelForceOwnerToMe)
+    ));
+    assert!(matches!(invoke(SAVE_STATE, &st), BarAction::Admin(AdminAction::SaveRegionState)));
 }
 
 #[test]

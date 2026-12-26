@@ -301,7 +301,7 @@ fn web_place_details(ui: &mut egui::Ui, c: &mut Ctx, key: Key, actions: &mut Vec
             actions.push(SearchAction::WebPlaceMap(key));
         }
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("web-place-details", key))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -666,10 +666,8 @@ impl SearchUi {
     }
 
     /// The web page that has the keyboard, if any.
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
-        (self.tab() == Tab::Web && self.web.focused)
-            .then(|| self.web.plugin_mut())
-            .flatten()
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
+        (self.tab() == Tab::Web && self.web.focused && self.web.running()).then_some(&mut self.web)
     }
 
     /// Demo: the text typed in the tab's field (the price field of the land
@@ -1078,6 +1076,8 @@ impl SearchUi {
         }
         ui.add_space(4.0);
         let size = Vec2::new(ui.available_width(), (ui.available_height() - 2.0).max(120.0));
+        // the links its page opens in a new window leave without the session
+        self.web.redact_session(env.session);
         self.web.show(ui, p, env.paths, env.browser, env.cookie, size);
     }
 }
@@ -1144,7 +1144,7 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
     let footer_h = 30.0;
     let rows_h = (ui.available_height() - footer_h).max(60.0);
     let rows = list.sorted();
-    let out = egui::ScrollArea::vertical()
+    let out = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("search-rows", tab.index()))
         .auto_shrink([false, false])
         .max_height(rows_h)

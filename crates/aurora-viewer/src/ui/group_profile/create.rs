@@ -527,7 +527,7 @@ impl GroupCreateUi {
         let wide = ui.available_width() >= 620.0;
         let draft = &mut self.draft;
         let mut change = false;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_create_body")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -656,7 +656,7 @@ impl GroupCreateUi {
             self.name_edit(ui, None, w);
         });
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_create_classic")
             .auto_shrink([false, false])
             .show(ui, |ui| {

@@ -22,7 +22,7 @@
 //! (an antivirus, the indexer) or a folder that refuses writes for a while
 //! does not wait for the exit.
 
-use crossbeam_channel::{RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -90,6 +90,8 @@ impl Backoff {
 pub struct Retrying {
     asks: Option<Sender<()>>,
     worker: Option<JoinHandle<()>>,
+    /// Closed when the thread ends ([`Retrying::finish_within`]).
+    ended: Receiver<()>,
 }
 
 impl Retrying {
@@ -105,7 +107,10 @@ impl Retrying {
         mut save: impl FnMut() -> std::io::Result<()> + Send + 'static,
     ) -> Option<Self> {
         let (asks, asked) = crossbeam_channel::unbounded::<()>();
+        let (running, ended) = crossbeam_channel::bounded::<()>(0);
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
+            // dropped when the thread returns (or unwinds): `ended` closes
+            let _running = running;
             let mut owed = false;
             loop {
                 let got = if owed {
@@ -135,7 +140,9 @@ impl Retrying {
                         backoff.succeeded();
                     }
                     Err(error) => {
-                        let wait = backoff.failed(now);
+                        // counted from here: a write can take longer to fail
+                        // than the wait itself
+                        let wait = backoff.failed(Instant::now());
                         log::warn!("{what} not saved ({error}); tried again in {} s", wait.as_secs());
                     }
                 }
@@ -145,6 +152,7 @@ impl Retrying {
             Ok(worker) => Some(Retrying {
                 asks: Some(asks),
                 worker: Some(worker),
+                ended,
             }),
             Err(error) => {
                 log::warn!("cannot start the writer of the {what}: {error}");
@@ -158,6 +166,28 @@ impl Retrying {
     pub fn ask(&self) {
         if let Some(asks) = &self.asks {
             let _ = asks.send(());
+        }
+    }
+
+    /// As when it is dropped (the last try of what is still owed), waiting
+    /// `timeout` at most: true when the thread ended within it. Past it, the
+    /// thread is left to end on its own, and the viewer closes without it: a
+    /// write stalled on a disk that does not answer must not hold the exit,
+    /// as `saves::wait` bounds the save threads' (#3466). A write the
+    /// process ends in the middle of leaves the file as it was
+    /// (`atomic_file`: a temporary file renamed over it).
+    pub fn finish_within(mut self, timeout: Duration) -> bool {
+        self.asks.take();
+        let Some(worker) = self.worker.take() else {
+            return true;
+        };
+        match self.ended.recv_timeout(timeout) {
+            Err(RecvTimeoutError::Timeout) => false,
+            // (nothing is ever sent: closed, the thread has returned)
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                let _ = worker.join();
+                true
+            }
         }
     }
 }
@@ -178,16 +208,26 @@ impl Drop for Retrying {
 /// channel closes (its owner dropped: a logout, the exit) the state still
 /// owed is tried once more, then the loop returns.
 pub fn write_latest<T>(what: &'static str, received: &crossbeam_channel::Receiver<T>, save: impl FnMut(&T) -> std::io::Result<()>) {
-    write_latest_with(what, received, Backoff::default(), save);
+    write_latest_with(what, received, None, Backoff::default(), save);
+}
+
+/// The same, starting with a state already `owed`, if any.
+pub fn write_owed_then_latest<T>(
+    what: &'static str,
+    owed: Option<T>,
+    received: &crossbeam_channel::Receiver<T>,
+    save: impl FnMut(&T) -> std::io::Result<()>,
+) {
+    write_latest_with(what, received, owed, Backoff::default(), save);
 }
 
 fn write_latest_with<T>(
     what: &'static str,
     received: &crossbeam_channel::Receiver<T>,
+    mut owed: Option<T>,
     mut backoff: Backoff,
     mut save: impl FnMut(&T) -> std::io::Result<()>,
 ) {
-    let mut owed: Option<T> = None;
     loop {
         let next = match &owed {
             None => match received.recv() {
@@ -221,7 +261,9 @@ fn write_latest_with<T>(
                 backoff.succeeded();
             }
             Err(error) => {
-                let wait = backoff.failed(now);
+                // counted from here: a write can take longer to fail than
+                // the wait itself
+                let wait = backoff.failed(Instant::now());
                 log::warn!("{what} not saved ({error}); tried again in {} s", wait.as_secs());
             }
         }
@@ -265,6 +307,14 @@ impl OnDemand {
         let retrying = self.retrying.lock().take();
         drop(retrying);
     }
+
+    /// [`OnDemand::finish`], waiting `timeout` at most
+    /// ([`Retrying::finish_within`]): true when the last try ended within
+    /// it, or none was needed.
+    pub fn finish_within(&self, timeout: Duration) -> bool {
+        let retrying = self.retrying.lock().take();
+        retrying.is_none_or(|retrying| retrying.finish_within(timeout))
+    }
 }
 
 /// Whole files written by the frame or a caller's thread, whose refused
@@ -306,6 +356,13 @@ impl OwedFiles {
     /// The viewer closing: what is still owed is tried once more.
     pub fn finish(&self) {
         self.retry.finish();
+    }
+
+    /// [`OwedFiles::finish`], waiting `timeout` at most
+    /// ([`Retrying::finish_within`]): true when the last try ended within
+    /// it, or none was needed.
+    pub fn finish_within(&self, timeout: Duration) -> bool {
+        self.retry.finish_within(timeout)
     }
 
     /// Each owed file written; the ones refused stay owed.
@@ -398,6 +455,7 @@ mod tests {
             write_latest_with(
                 "test state",
                 &received,
+                None,
                 Backoff::new(Duration::from_millis(5), Duration::from_millis(20)),
                 move |state| {
                     if counted.fetch_add(1, Ordering::SeqCst) < 2 {
@@ -422,6 +480,56 @@ mod tests {
         assert_eq!(*written.lock(), [2]);
     }
 
+    /// A state owed from the start, refused at first and with no change after
+    /// it, is written all the same.
+    #[test]
+    fn a_state_owed_from_the_start_is_tried_until_it_is_written() {
+        let (send, received) = crossbeam_channel::unbounded::<u32>();
+        let (written, disk) = crossbeam_channel::unbounded();
+        let worker = std::thread::spawn(move || {
+            let mut tries = 0;
+            let quick = Backoff::new(Duration::from_millis(5), Duration::from_millis(20));
+            write_latest_with("test state", &received, Some(1), quick, move |state| {
+                tries += 1;
+                if tries < 3 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                written.send((*state, tries)).map_err(std::io::Error::other)
+            })
+        });
+        assert_eq!(disk.recv_timeout(Duration::from_secs(10)), Ok((1, 3)));
+        drop(send);
+        worker.join().unwrap();
+        assert!(disk.try_recv().is_err(), "once");
+    }
+
+    /// A write that takes longer to fail than the wait is not tried again at
+    /// once: the wait starts when it fails.
+    #[test]
+    fn the_wait_starts_when_the_write_fails() {
+        const WAIT: Duration = Duration::from_millis(30);
+        let (send, received) = crossbeam_channel::unbounded::<u32>();
+        let (waited, gap) = crossbeam_channel::bounded(1);
+        let worker = std::thread::spawn(move || {
+            let mut failed: Option<Instant> = None;
+            write_latest_with("test state", &received, None, Backoff::new(WAIT, WAIT), move |_| match failed {
+                None => {
+                    std::thread::sleep(WAIT * 2);
+                    failed = Some(Instant::now());
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                }
+                Some(failed) => {
+                    let _ = waited.send(failed.elapsed());
+                    Ok(())
+                }
+            })
+        });
+        send.send(1).unwrap();
+        assert!(gap.recv_timeout(Duration::from_secs(60)).expect("tried again") >= WAIT);
+        drop(send);
+        worker.join().unwrap();
+    }
+
     /// A state still refused when the channel closes is tried once more.
     #[test]
     fn a_state_still_owed_is_tried_once_more_when_the_channel_closes() {
@@ -432,6 +540,7 @@ mod tests {
             write_latest_with(
                 "test state",
                 &received,
+                None,
                 Backoff::new(Duration::from_secs(60), Duration::from_secs(60)),
                 move |_| {
                     counted.fetch_add(1, Ordering::SeqCst);
@@ -469,6 +578,68 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         FILES.finish();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The exit's last try waited for with a bound: one that ends in time
+    /// is waited for and reported done; one stalled on a disk that does not
+    /// answer is left behind once the bound is over, and the exit goes on.
+    #[test]
+    fn the_last_try_at_exit_is_waited_for_within_a_bound() {
+        // a refused save, then a last try that goes through at once
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = runs.clone();
+        let retrying = Retrying::start_with(
+            "aurora-test-retry-bound",
+            "test file",
+            Backoff::new(Duration::from_secs(60), Duration::from_secs(60)),
+            move || match counted.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+                _ => Ok(()),
+            },
+        )
+        .expect("thread");
+        retrying.ask();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runs.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(retrying.finish_within(Duration::from_secs(10)), "ended in time");
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "the last try was made");
+
+        // a refused save, then a last try that hangs until released
+        let (release, hold) = crossbeam_channel::bounded::<()>(1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = runs.clone();
+        let retrying = Retrying::start_with(
+            "aurora-test-retry-stalled",
+            "test file",
+            Backoff::new(Duration::from_secs(60), Duration::from_secs(60)),
+            move || {
+                if counted.fetch_add(1, Ordering::SeqCst) > 0 {
+                    let _ = hold.recv_timeout(Duration::from_secs(10));
+                }
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            },
+        )
+        .expect("thread");
+        retrying.ask();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runs.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = Instant::now();
+        assert!(!retrying.finish_within(Duration::from_millis(50)), "still running");
+        assert!(asked.elapsed() < Duration::from_secs(5), "not waited for past the bound");
+        // (the thread left behind ends once its write does)
+        release.send(()).expect("release");
+        while runs.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "the last try was started");
+
+        // nothing to finish: done at once
+        static NONE: OnDemand = OnDemand::new("aurora-test-retry-none", "test file");
+        assert!(NONE.finish_within(Duration::ZERO));
     }
 
     /// A save still refused when the owner goes is tried once more then.

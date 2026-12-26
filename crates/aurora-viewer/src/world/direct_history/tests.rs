@@ -203,14 +203,175 @@ fn an_offline_message_is_captured_at_its_send_time_with_its_own_text() {
     let c = &w.chat_service.views[&JANE].captures[0];
     assert_eq!(c.context.original_text.as_deref(), Some("while you were away"));
     assert_eq!(c.context.time_source, Some(TimeSource::Sent));
-    assert_eq!(c.timestamp, BASE as u32);
+    assert_eq!(c.timing.timestamp, BASE as u32);
     // online: the receipt time, the text as shown
     w.on_im(im("now", false, 0));
     let c = w.chat_service.views[&JANE].captures.last().unwrap();
     assert_eq!(c.context.time_source, Some(TimeSource::Receipt));
     assert_eq!(c.context.original_text.as_deref(), Some("now"));
-    assert!(c.timestamp > 0);
+    assert!(c.timing.timestamp > 0);
     clean(&w, &root);
+}
+
+/// A slow login supplies -8 s; the live capture and transcript are made
+/// once, before an accepted HTTP Date. The original capture must be
+/// corrected in place and an already displayed history recomposed, even
+/// without a new archive or preview. One receipt may consume only one
+/// service occurrence of the same words (#6215).
+#[test]
+fn a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement() {
+    use crate::ui::bars::clock::{GridClock, GridReading};
+
+    let root = temp();
+    let mut w = world(&root);
+    w.chat_service_settle();
+    assert!(w.chat_service.manager.service_presentation_allowed());
+    let mut clock = GridClock::new();
+    let t0 = Instant::now();
+    clock.begin_login(t0);
+    let correction = clock.login(t0, -8);
+    let computer = UNIX_EPOCH + Duration::from_secs(BASE);
+    let (captured, provisional_receipt) = clock.capture_receipt(computer, t0, correction);
+    let now = unix_secs(captured);
+    let text = "hello again";
+    let mut timestamp = 0;
+    let context = capture_live_message(text, &mut timestamp, &incoming_context(None, true), now);
+    w.social.session_mut(JANE).lines.push_back(ChatLine {
+        time: computer,
+        from: "Jane Doe".into(),
+        text: text.into(),
+        kind: ChatKind::Im,
+        source: JANE,
+        origin: Origin::Live,
+        blocked: false,
+        beyond_range: false,
+        speaker: Default::default(),
+        private_history: false,
+    });
+    w.social.ims[0].unread = 1;
+    w.direct_capture(
+        JANE,
+        computer,
+        text,
+        context,
+        CaptureTiming {
+            timestamp,
+            logged_at: now,
+            provisional_receipt,
+        },
+    );
+    assert!(w.chat_service.provisional_receipts.contains(&JANE));
+    let plaintext = HistoryMessage {
+        from: "Jane Doe".into(),
+        message: text.into(),
+        legacy_wall_time: Some(f64::from(now / 60 * 60) - 7.0 * 3600.0),
+        is_history: true,
+        ..HistoryMessage::default()
+    };
+    let stored = stitch::service_message(&row(0, text));
+    w.chat_service
+        .views
+        .get_mut(&JANE)
+        .unwrap()
+        .history
+        .set_loaded(vec![plaintext.clone(), stored.clone()]);
+    w.direct_place(JANE);
+    assert_eq!(texts(&w).len(), 2, "the service copy is outside the original receipt window");
+    assert_eq!(w.direct_live_rows(JANE)[0].timestamp, Some(BASE as i32 - 8));
+
+    let wall_ms = BASE as i64 * 1000;
+    let quick = GridReading {
+        sent_ms: wall_ms + 12_000,
+        received_ms: wall_ms + 12_300,
+        round_trip_ms: 300,
+        date_ms: wall_ms + 12_000,
+        source: aurora_net::caps::GridReply::ChatService,
+    };
+    let (refined, _) = clock.reply(t0 + Duration::from_millis(12_300), quick).unwrap();
+    assert_eq!(refined, 0);
+    w.refine_direct_receipts(clock.first_refinement().unwrap());
+    let live = w.direct_live_rows(JANE);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].timestamp, Some(BASE as i32));
+    assert_eq!(
+        live[0].log_timestamp,
+        Some(BASE as i32 - 8),
+        "the plaintext was written in the previous minute"
+    );
+    assert_eq!(texts(&w), [(text.to_owned(), Origin::Live)]);
+    let repeat = stitch::service_message(&row(1, text));
+    w.chat_service
+        .views
+        .get_mut(&JANE)
+        .unwrap()
+        .history
+        .set_loaded(vec![plaintext, stored, repeat]);
+    w.direct_place(JANE);
+    let lines = texts(&w);
+    assert_eq!(lines.len(), 2, "one distinct repeated service occurrence must survive: {lines:?}");
+    assert_eq!(lines.iter().filter(|(_, origin)| *origin == Origin::Live).count(), 1);
+    assert_eq!(lines.iter().filter(|(_, origin)| *origin == Origin::Log).count(), 1);
+    assert_eq!(w.social.ims[0].unread, 1);
+    assert_eq!(
+        w.social.ims[0].lines.iter().find(|line| line.origin == Origin::Live).unwrap().time,
+        computer
+    );
+    assert!(w.chat_service.provisional_receipts.is_empty());
+    assert!(w.chat_service.views[&JANE].captures[0].timing.provisional_receipt.is_none());
+    clean(&w, &root);
+}
+
+#[test]
+fn a_receipt_refinement_does_not_cross_a_clock_step_or_change_a_stable_capture() {
+    use crate::ui::bars::clock::{GridClock, GridReading};
+
+    let mut clock = GridClock::new();
+    let t0 = Instant::now();
+    let computer = UNIX_EPOCH + Duration::from_secs(BASE);
+    clock.begin_login(t0);
+    let correction = clock.login(t0, -8);
+    let (captured, provisional_receipt) = clock.capture_receipt(computer, t0, correction);
+    let now = unix_secs(captured);
+    let mut timing = CaptureTiming {
+        timestamp: now,
+        logged_at: now,
+        provisional_receipt,
+    };
+    let wall_ms = BASE as i64 * 1000;
+    let quick_after_step = GridReading {
+        sent_ms: wall_ms + 32_000,
+        received_ms: wall_ms + 32_300,
+        round_trip_ms: 300,
+        date_ms: wall_ms + 12_000,
+        source: aurora_net::caps::GridReply::ChatService,
+    };
+    let (refined, _) = clock.reply(t0 + Duration::from_millis(12_300), quick_after_step).unwrap();
+    assert_eq!(refined, -20);
+    let first = clock.first_refinement().unwrap();
+    assert!(!timing.refine_receipt(first), "the computer's clock stepped by 20 seconds");
+    assert_eq!(timing.timestamp, now);
+    assert_eq!(timing.logged_at, now);
+    assert!(timing.provisional_receipt.is_none());
+
+    let (stable, pending) = clock.capture_receipt(computer + Duration::from_secs(33), t0 + Duration::from_secs(13), refined);
+    assert!(pending.is_none(), "the first refinement already arrived");
+    let stable = unix_secs(stable);
+    let mut stable_timing = CaptureTiming {
+        timestamp: stable,
+        logged_at: stable,
+        provisional_receipt: pending,
+    };
+    let mut offline = CaptureTiming {
+        timestamp: BASE as u32 - 3600,
+        logged_at: now,
+        provisional_receipt: None,
+    };
+    assert!(!stable_timing.refine_receipt(first));
+    assert!(!offline.refine_receipt(first));
+    assert_eq!(stable_timing.timestamp, stable);
+    assert_eq!(offline.timestamp, BASE as u32 - 3600);
+    clock.begin_login(t0 + Duration::from_secs(60));
+    assert!(clock.first_refinement().is_none(), "no refinement from an earlier login");
 }
 
 /// An automatic response's live line: `text` after its translated
@@ -677,7 +838,7 @@ fn recent_participants_merge_without_opening_chats_and_obey_revoked_gates() {
     w.poll_chat_service();
     w.chat_log.cfg.log_im = true;
     w.mutes.state = LoadState::Requested(Instant::now() - Duration::from_secs(31));
-    assert!(w.mutes.check_timeout(None));
+    assert!(w.mutes.check_timeout(None).is_some());
     w.poll_chat_service();
     w.on_recent_conversations(vec![pending.clone()]);
     assert_eq!(w.recent.len(), 1, "a fallback mute cache is insufficient");
@@ -998,11 +1159,10 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
-/// A friendship offer shows only in the notification centre (logging it
-/// to the conversation is #4891's part C): its row is the conversation's
-/// only trace of it, worded as an offer, live and after a restart.
+/// The card of a friendship offer and its row show once, and the row reads
+/// as an offer after a restart.
 #[test]
-fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
+fn a_received_friendship_offer_and_its_service_row_show_once() {
     let root = temp();
     let now = u64::from(grid_now());
     archive(
@@ -1011,11 +1171,12 @@ fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
     );
     let mut w = world(&root);
     w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
-    open_jane(&mut w);
     settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
     let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
     let worded = format!("{friendship}\nbe my friend");
-    assert_history_notice(&lines(&w), &worded);
     put_away(w);
     assert_history_notice(&restarted(&root), &worded);
 }
@@ -1093,6 +1254,37 @@ fn an_automatic_response_reopened_keeps_its_prefix() {
     let prefixed = aurora_i18n::tr!("world-status-auto-response", value0 = "Busy");
     // the resident's line, as it showed live
     assert_eq!(again[1], (prefixed, Origin::Log, ChatKind::Im));
+}
+
+/// #6189: the History window looked at a resident first, then their
+/// conversation opens: its read is its own, and its history shows.
+#[test]
+fn a_conversation_opened_after_the_history_window_gets_its_own_history() {
+    let root = temp();
+    archive(&root, &[row(1, "from the service")]);
+    let mut w = world(&root);
+    assert!(w.open_direct_preview(JANE, None));
+    w.chat_service_settle();
+    assert!(w.chat_service.take_preview(JANE).is_some());
+    // twice: the conversation closed and opened again reads again
+    for _ in 0..2 {
+        open_jane(&mut w);
+        settle(&mut w);
+        assert!(!w.chat_service.views[&JANE].loading);
+        assert_eq!(texts(&w).len(), 1, "the history shows");
+        assert!(w.chat_service.take_preview(JANE).is_none(), "nothing for the window");
+        w.social.ims.clear();
+        w.poll_chat_service();
+        assert!(!w.chat_service.views.contains_key(&JANE));
+    }
+    // a second look at the window while the conversation reads: each gets its answer
+    open_jane(&mut w);
+    assert!(w.open_direct_preview(JANE, None));
+    settle(&mut w);
+    assert!(!w.chat_service.views[&JANE].loading);
+    assert_eq!(texts(&w).len(), 1);
+    assert_eq!(w.chat_service.take_preview(JANE).map(|m| m.len()), Some(1));
+    clean(&w, &root);
 }
 
 #[test]

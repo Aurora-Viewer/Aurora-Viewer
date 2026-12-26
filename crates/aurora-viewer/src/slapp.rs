@@ -13,6 +13,8 @@
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, FIRE-24262, wear folder
+//     link label)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -138,6 +140,9 @@ pub enum Blocked {
     AddFolder,
     RemoveFolder,
     Balance,
+    /// A command that a web page outside Second Life's own does not have
+    /// (`web_view::page_action`).
+    FromPage,
 }
 
 #[derive(Debug, Clone, PartialEq)]

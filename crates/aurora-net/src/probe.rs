@@ -24,7 +24,18 @@ pub fn enable() {
 /// Turn the probes on or off (the resource monitor, while it is open).
 /// Requests started while they counted still leave the in-flight count.
 pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Relaxed);
+    set_enabled_with_http_baseline(&ENABLED, on, || {
+        take_http();
+    });
+}
+
+fn set_enabled_with_http_baseline(enabled: &AtomicBool, on: bool, reset_http: impl FnOnce()) {
+    // Bytes credited before reopening do not belong to the new interval.
+    // Taking a sample clears period counters and leaves live requests in flight.
+    if on && !enabled.load(Relaxed) {
+        reset_http();
+    }
+    enabled.store(on, Relaxed);
 }
 
 /// The probes count (one relaxed load: the whole cost when they are off).
@@ -439,6 +450,21 @@ impl HttpCounters {
             wait: Hist::new(),
         }
     }
+
+    fn take_period(&self) -> HttpPeriod {
+        let in_flight = self.in_flight.load(Relaxed);
+        HttpPeriod {
+            started: self.started.swap(0, Relaxed),
+            done: self.done.swap(0, Relaxed),
+            failed: std::array::from_fn(|k| self.failed[k].swap(0, Relaxed)),
+            retries: self.retries.swap(0, Relaxed),
+            bytes: self.bytes.swap(0, Relaxed),
+            in_flight,
+            in_flight_peak: self.in_flight_peak.swap(in_flight, Relaxed),
+            latency: self.latency.take(),
+            wait: self.wait.take(),
+        }
+    }
 }
 
 static HTTP: [HttpCounters; HTTP_KINDS.len()] = [const { HttpCounters::new() }; HTTP_KINDS.len()];
@@ -574,6 +600,23 @@ pub struct HttpPeriod {
     pub wait: Durations,
 }
 
+impl HttpPeriod {
+    /// Rate of response body bytes credited on request completion.
+    pub fn received_kbps(&self, secs: f32) -> f64 {
+        self.bytes as f64 * 8.0 / 1000.0 / f64::from(secs.max(1e-3))
+    }
+
+    /// Whether this sample has anything to show in the by-kind table.
+    pub fn has_activity(&self) -> bool {
+        self.started != 0
+            || self.done != 0
+            || self.bytes != 0
+            || self.in_flight != 0
+            || self.failed.iter().any(|&n| n != 0)
+            || self.latency.count() != 0
+    }
+}
+
 /// Everything HTTP over a period.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HttpTotals {
@@ -619,21 +662,7 @@ impl HttpTotals {
 /// The HTTP requests of the period; the counts start again from nothing
 /// (the in-flight peaks from what is in flight now).
 pub fn take_http() -> HttpTotals {
-    let kinds = std::array::from_fn(|i| {
-        let c = &HTTP[i];
-        let in_flight = c.in_flight.load(Relaxed);
-        HttpPeriod {
-            started: c.started.swap(0, Relaxed),
-            done: c.done.swap(0, Relaxed),
-            failed: std::array::from_fn(|k| c.failed[k].swap(0, Relaxed)),
-            retries: c.retries.swap(0, Relaxed),
-            bytes: c.bytes.swap(0, Relaxed),
-            in_flight,
-            in_flight_peak: c.in_flight_peak.swap(in_flight, Relaxed),
-            latency: c.latency.take(),
-            wait: c.wait.take(),
-        }
-    });
+    let kinds = std::array::from_fn(|i| HTTP[i].take_period());
     let mut hosts = std::mem::take(&mut *HOSTS.lock());
     hosts.sort_by_key(|h| std::cmp::Reverse(h.bytes));
     HttpTotals {
@@ -807,6 +836,56 @@ mod tests {
         // a bake: no parameter, a texture by what it accepts
         assert_eq!(HttpKind::of_asset("https://bake/texture/a/b/c", "image/x-j2c"), HttpKind::Texture);
         assert_eq!(HttpKind::of_asset("https://h/x", "*/*"), HttpKind::Asset);
+    }
+
+    #[test]
+    fn reopening_http_probes_discards_old_bytes_but_keeps_live_requests() {
+        let enabled = AtomicBool::new(true);
+        let counters = HttpCounters::new();
+        counters.bytes.store(10_000_000, Relaxed);
+        counters.done.store(1, Relaxed);
+        counters.in_flight.store(1, Relaxed);
+
+        set_enabled_with_http_baseline(&enabled, false, || panic!("closing must not reset the baseline"));
+        set_enabled_with_http_baseline(&enabled, true, || {
+            assert!(!enabled.load(Relaxed));
+            counters.take_period();
+        });
+        let first = counters.take_period();
+        assert_eq!(first.received_kbps(1.0), 0.0);
+        assert_eq!(first.done, 0);
+        assert_eq!(first.in_flight, 1);
+
+        counters.bytes.fetch_add(125_000, Relaxed);
+        counters.done.fetch_add(1, Relaxed);
+        counters.in_flight.fetch_sub(1, Relaxed);
+        set_enabled_with_http_baseline(&enabled, true, || panic!("an open monitor must not reset the baseline"));
+        let next = counters.take_period();
+        assert_eq!(next.received_kbps(1.0), 1000.0);
+        assert_eq!(next.done, 1);
+        assert_eq!(next.in_flight, 0);
+    }
+
+    #[test]
+    fn an_http_failure_without_bytes_or_a_new_start_still_has_activity() {
+        let mut period = HttpPeriod::default();
+        assert!(!period.has_activity());
+        period.failed[0] = 1;
+        assert!(period.has_activity());
+        assert_eq!(period.received_kbps(1.0), 0.0);
+    }
+
+    #[test]
+    fn an_http_latency_without_counters_still_has_activity() {
+        let latency = Hist::new();
+        latency.add(Duration::from_millis(50));
+        let period = HttpPeriod {
+            latency: latency.take(),
+            ..HttpPeriod::default()
+        };
+        assert!(period.has_activity());
+        assert!(period.latency.percentile(50.0) > 0.0);
+        assert_eq!(period.received_kbps(1.0), 0.0);
     }
 
     #[test]

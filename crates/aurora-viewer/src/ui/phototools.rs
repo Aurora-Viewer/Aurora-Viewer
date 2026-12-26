@@ -25,7 +25,8 @@
 //!
 //! The window follows the view. With the photo window closed, a row changes
 //! the saved setting. While the photo window is open, the rows it
-//! overrides (the depth of field's switch, aperture and focus, the
+//! overrides (the depth of field's switch, aperture, largest blur, quality
+//! and focus, the
 //! exposure, the sky, water, day and time of day, the paused clouds, the
 //! worn lights, the shadow quality and the ambient occlusion) change the
 //! photo's values instead, under a banner that says so, until the window
@@ -170,12 +171,11 @@ impl PhototoolsUi {
         settings: &mut Settings,
         preferences: &OptionsUi,
         mut env: Env<'_>,
-        keep_fov: Option<f32>,
     ) -> Out {
         let mut out = Out::default();
         // the pending save first: a drag that ended with the window closed
         // is still saved
-        self.save_when_released(ctx, settings, keep_fov);
+        self.save_when_released(ctx, settings);
         if !*open {
             return out;
         }
@@ -196,17 +196,15 @@ impl PhototoolsUi {
             self.body(ui, p, settings, &mut env, &mut out);
         });
         self.unsaved |= out.changed;
-        self.save_when_released(ctx, settings, keep_fov);
+        self.save_when_released(ctx, settings);
         out
     }
 
     /// Saved once the button is released, not at every frame of a drag.
-    /// `keep_fov`: the user's view angle while the viewfinder is on (it
-    /// writes its own focal length into the setting): what is written.
-    fn save_when_released(&mut self, ctx: &egui::Context, settings: &Settings, keep_fov: Option<f32>) {
+    fn save_when_released(&mut self, ctx: &egui::Context, settings: &Settings) {
         if self.unsaved && !ctx.input(|i| i.pointer.any_down()) {
             self.unsaved = false;
-            settings.save_with_fov(keep_fov);
+            settings.save();
         }
     }
 
@@ -222,7 +220,7 @@ impl PhototoolsUi {
         }
         let tab = TABS[self.tab];
         let rows_width = (widgets::scrolled_width(ui) - 6.0).max(0.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("phototools-tab", self.tab))
             .auto_shrink([false, false])
             .show(ui, |ui| {

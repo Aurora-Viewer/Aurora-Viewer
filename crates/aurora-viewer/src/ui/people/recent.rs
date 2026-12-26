@@ -111,7 +111,7 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut People
         .collect();
     let order: Vec<Uuid> = people.iter().map(|(m, _)| m.id).collect();
     st.sel.retain(|id| order.contains(id));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-recent-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

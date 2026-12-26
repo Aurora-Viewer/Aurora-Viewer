@@ -137,8 +137,8 @@ the review threads, `issues/<n>/comments` the conversation.
 - Only the sensitive rows (S, L, P, A) give ❌; the others give at most ⚠️.
 - Each ❌ and ⚠️ is a finding: its place (`path:line`, "PR description" or
   "PR labels") and the rule (AGENTS.md section, or Linden Lab's clause).
-- **Notes**, not findings: B2 "CI running", B3, R1 "to confirm", a TASKS.md
-  line without its PR number yet, labels to add, "captures not viewed". One
+- **Notes**, not findings: B2 "CI running", B3, R1 "to confirm", an AV issue
+  that does not name its PR yet, labels to add, "captures not viewed". One
   line each under the findings; they never change the result.
 - A cell may carry a few words after the mark (`✅ size checked before each
   read`), most of all on a security row.
@@ -239,7 +239,10 @@ or reuses someone's asset or its id.
   `allowOperationBy`, `get_can_copy_texture`, `canSaveAs`,
   `willObjectAcceptInventory`…). Never looser than any of the Second Life
   viewer, Firestorm and Alchemy (the strictest wins, AGENTS.md section 2);
-  stricter is said in the comment, TASKS.md and the PR.
+  stricter is said in the comment, the AV issue and the PR (on a PR that
+  has no AV issue and needs none yet, Q5: an outside contributor's, whether
+  or not it says `No AV issue`, or one written without the plan, which has
+  none until it is merged: the comment and the PR).
 - **P2 Asset ids**: never shown, copied to the clipboard, sent in chat or a
   message, or written to an exported or shared file unless the rule allows it
   (full permissions, a built-in texture, one of the user's own local
@@ -273,16 +276,20 @@ or reuses someone's asset or its id.
   Copyright" and continuation lines included, no e-mail address); each
   licence is the header's ("only" only when the header says it, "or later",
   BSD, Boost, MIT, Beer-Ware; two notices when the header holds two). Compare
-  with the headers themselves (section 2).
+  with the headers themselves (section 2). A followed change that sits inside
+  a contributor tag of the source (`<FS:Name>`, `[RLVa:KB]`, `[SL:KB]`,
+  `<AW: …>`…) or that a reference viewer's commit credits to someone names
+  that person under the entry (`with changes by …`).
 - **A3 Port comment**: a new ported module or function names its viewer and
   its source (`Port of … (Second Life viewer, indra/…, originally …)`); a
   feature that follows Firestorm or Alchemy says which and why, where the two
   differ; a change that follows a behaviour without porting code names the
   class and its file. ➖ when nothing follows those viewers.
 - **A4 NOTICE.md**: an author other than Linden Research or The Phoenix
-  Firestorm Project is in "Authors of the ported code" with the Aurora files
-  that follow them; code under another licence has its section and its notice;
-  a renamed or moved file takes its credit along.
+  Firestorm Project, and every contributor a block names (`with changes by`),
+  is in "Authors of the ported code" with the Aurora files that follow them;
+  code under another licence has its section and its notice; a renamed or
+  moved file takes its credit along.
 - **A5 Dependencies and bundled files**: a `Cargo.lock` change comes with
   `THIRD-PARTY-LICENSES.md` regenerated, and a new licence with its line in
   `packaging/licenses/about.toml`; every font, image, sound or icon added
@@ -313,8 +320,19 @@ or reuses someone's asset or its id.
   for a performance change (AGENTS.md section 5).
 - **Q4 Tests**: unit tests for new logic; a test that runs an egui frame hands
   its output on (`ui::login::test_output`).
-- **Q5 Docs**: a TASKS.md line for a feature or a fix (its own, or the line
-  of the task it belongs to) with its issue; ARCHITECTURE.md for a new module
+- **Q5 Docs**: the PR names the AV issue of its feature or fix (`AV-n`, its
+  own or the one of the task it belongs to; AGENTS.md section 6), or says
+  `No AV issue`. That is accepted only in the cases AGENTS.md section 6
+  names: a Dependabot PR, a change with nothing to remember (a typo), or an
+  author who works without the plan (an outside contributor, or a team
+  description that says so). Such an author lists what is left under
+  "Limits and follow-up", the grid checks included: a part not done or a
+  check left for the grid that the diff or the description shows and that
+  section does not list is a finding, on an outside contributor's PR too.
+  On a team PR for a feature or a fix that is none of these,
+  `No AV issue` is a finding. An outside contributor cannot name one, so a
+  missing `AV-n` on their PR is a note for the maintainer who merges it,
+  never a finding; ARCHITECTURE.md for a new module
   or folder; docs/TESTING.md or the README for an `AURORA_*` variable or an
   argument; HUMANS.md for a tool. The PR number, which only exists once the
   PR is open, is a note when missing.
@@ -332,7 +350,9 @@ or reuses someone's asset or its id.
   Default release sends it; the rendering as that release draws it, or
   better; the features, defaults and behaviour of Firestorm or Alchemy,
   whichever the PR names as the better one, or better; a visible difference
-  is justified in the code and in TASKS.md (AGENTS.md section 2). A protocol
+  is justified in the code and in the AV issue (AGENTS.md section 2; on a
+  PR that has no AV issue and needs none yet, Q5, in the code and in the
+  PR). A protocol
   that follows Firestorm or Alchemy where the Second Life viewer differs is
   a finding, except a third-party viewer protocol (RLVa, the bridge).
   A note "to confirm" when the PR follows those viewers and no difference was
@@ -393,7 +413,7 @@ Not applicable: B3, L4, L5, L6 (nothing new sent or written), A7, Q1, H1 (for th
 ### Notes
 
 - R1: follows `LLFoo::bar`; parity to confirm by the review.
-- Q5: the TASKS.md line does not name this PR yet.
+- Q5: the AV issue does not name this PR yet.
 ```
 
 ## 6. Vulnerabilities stay private
@@ -423,7 +443,7 @@ residents' content.
   steps on the grid.
 - **Already in `main` or in a release**, and not reached through this diff:
   it is not this PR's finding (the rows judge the diff). Not a word of it in
-  the comment, the escalation, an issue, a TASKS.md line or a commit. Report
+  the comment, the escalation, an issue, an AV issue or a commit. Report
   it privately: a draft security advisory
   (`gh api -X POST repos/Aurora-Viewer/Aurora-Viewer/security-advisories --input <file.json>`,
   the maintainers' route), otherwise GitHub's private reporting

@@ -29,7 +29,8 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-fun-click-combo-help"),
             &field!(plates_click_combo),
         );
-        cx.wide()
+        cx.link_as("fun.try_it")
+            .wide()
             .row(tr!("ui-options-fun-try"), tr!("ui-options-fun-try-help"), &Nothing, |ui, s| {
                 crate::ui::nameplate::playground::show(ui, &p, s.plates_jiggle, s.plates_click_combo, s.reduce_motion);
                 false

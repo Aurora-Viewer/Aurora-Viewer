@@ -6,6 +6,7 @@
 //   newview/llviewertexture.h, newview/llvlcomposition.cpp, newview/pipeline.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, Catznip texture toggle)
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -32,6 +33,9 @@ pub(super) const DECODE_PIXELS: f32 = 2048.0;
 struct Input {
     ids: [Uuid; 4],
     materials: Option<bool>,
+    /// Local display choice. A change rebinds the layers even if the
+    /// region's materials, transforms and paintmap have not changed.
+    pbr_enabled: bool,
     /// `@setcam_textures` (`camera_override`).
     camera_texture: Option<Uuid>,
     transforms: [TerrainTransform; 4],
@@ -53,6 +57,21 @@ fn camera_override(ids: [Uuid; 4], pbr: bool, texture: Option<Uuid>) -> [Uuid; 4
     match texture {
         Some(id) if !pbr => [id; 4],
         _ => ids,
+    }
+}
+
+/// Aurora's base colour mode still needs the glTF material to project
+/// and tint the ground. Only the maps used for lighting can be left out.
+fn layer_maps(material: &PbrMaterial, pbr_enabled: bool) -> [Option<Uuid>; 4] {
+    if pbr_enabled {
+        [
+            material.base_color_texture,
+            material.normal_texture,
+            material.metallic_roughness_texture,
+            material.emissive_texture,
+        ]
+    } else {
+        [material.base_color_texture, None, None, None]
     }
 }
 
@@ -129,12 +148,7 @@ impl SurfaceGpu {
                 .get_or_insert_with(|| std::array::from_fn(|_| renderer.records.alloc(DrawRecord::default())));
             for (i, layer) in layers.into_iter().enumerate() {
                 let material = loaded[i].as_deref().cloned().unwrap_or_default();
-                let maps = [
-                    material.base_color_texture,
-                    material.normal_texture,
-                    material.metallic_roughness_texture,
-                    material.emissive_texture,
-                ];
+                let maps = layer_maps(&material, input.pbr_enabled);
                 let defaults = [
                     aurora_render::textures::WHITE,
                     aurora_render::textures::FLAT_NORMAL,
@@ -172,10 +186,14 @@ impl SurfaceGpu {
     }
 
     fn record(&self, offset: Vec3) -> DrawRecord {
+        // PBR identifies layer records rather than four texture slots,
+        // including for picking and shadows. Only lighting changes.
+        let base_only = self.pbr && self.input.is_some_and(|i| !i.pbr_enabled);
         DrawRecord {
             model: Mat4::from_translation(offset).to_cols_array_2d(),
             uv_st: [12.0, 12.0, 0.0, 0.0],
             tex: self.slots,
+            legacy: [0.0, 0.0, 0.0, if base_only { -1.0 } else { 0.0 }],
             // Terrain-only record fields: paintmap slot and region extent.
             mat_uv: self.input.map_or([1.0; 4], |i| [i.size[0] as f32, i.size[1] as f32, 0.0, 0.0]),
             flags: [
@@ -326,6 +344,7 @@ impl Scene {
             let input = Input {
                 ids: local.map_or(info.terrain_detail, |s| s.ids),
                 materials: local.map(|s| s.materials),
+                pbr_enabled: self.pbr_enabled,
                 camera_texture,
                 transforms: local.map_or(region.terrain_surface.transforms, |s| s.transforms),
                 paintmap: region.terrain_surface.paintmap.as_ref().map(|p| p.id),
@@ -413,6 +432,56 @@ mod tests {
         assert_eq!(camera_override(region, false, Some(given)), [given; 4]);
         // a PBR-material ground keeps its materials (renderFullShaderPBR)
         assert_eq!(camera_override(region, true, Some(grey)), region);
+    }
+
+    #[test]
+    fn terrain_lighting_changes_the_requested_maps_without_editing_the_material() {
+        let ids = [1, 2, 3, 4].map(Uuid::from_u128);
+        let material = PbrMaterial {
+            base_color_texture: Some(ids[0]),
+            normal_texture: Some(ids[1]),
+            metallic_roughness_texture: Some(ids[2]),
+            emissive_texture: Some(ids[3]),
+            ..Default::default()
+        };
+        assert_eq!(layer_maps(&material, false), [Some(ids[0]), None, None, None]);
+        assert_eq!(layer_maps(&material, true), ids.map(Some));
+        assert_eq!(layer_maps(&PbrMaterial::default(), false), [None; 4]);
+    }
+
+    #[test]
+    fn terrain_lighting_rebinds_the_same_masked_layers_and_paintmap() {
+        let full = Input {
+            ids: [1, 2, 3, 4].map(Uuid::from_u128),
+            materials: Some(true),
+            pbr_enabled: true,
+            camera_texture: None,
+            transforms: [TerrainTransform::default(); 4],
+            paintmap: Some(Uuid::from_u128(5)),
+            size: [512, 256],
+        };
+        let plain = Input {
+            pbr_enabled: false,
+            ..full
+        };
+        assert!(plain != full, "the display choice must invalidate the cached surface");
+        let mut gpu = SurfaceGpu {
+            input: Some(plain),
+            pbr: true,
+            masked: true,
+            slots: [21, 22, 23, 24],
+            paint_slot: Some((Uuid::from_u128(5), 27)),
+            ..Default::default()
+        };
+        let record = gpu.record(Vec3::ZERO);
+        assert_eq!(record.flags, [flags::TERRAIN | flags::PBR | flags::ALPHA_MASK, 0, 27, 0]);
+        assert_eq!(record.legacy[3], -1.0);
+        assert_eq!(record.mat_uv, [512.0, 256.0, 0.0, 0.0]);
+        gpu.input = Some(full);
+        let restored = gpu.record(Vec3::ZERO);
+        assert_eq!(restored.tex, record.tex);
+        assert_eq!(restored.flags, record.flags);
+        assert_eq!(restored.legacy[3], 0.0);
     }
 
     #[test]

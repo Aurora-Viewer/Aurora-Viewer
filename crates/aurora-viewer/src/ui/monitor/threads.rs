@@ -26,6 +26,7 @@ fn role(group: &str) -> &'static str {
         "aurora-audio-in" => tr!("monitor-thread-audio-in"),
         "aurora-audio-stream" => tr!("monitor-thread-audio-stream"),
         "aurora-texcache" => tr!("monitor-thread-texcache"),
+        "aurora-meshpack" => tr!("monitor-row-mesh-cache"),
         "aurora-cache" => tr!("monitor-thread-cache"),
         "aurora-trash" => tr!("monitor-thread-trash"),
         "aurora-inventory-cache" => tr!("monitor-thread-inventory"),
@@ -126,7 +127,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         ui.set_height(ui.available_height());
         ui.spacing_mut().item_spacing.y = 0.0;
         draw::header(ui, p, &cols);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("monitor-threads")
             .auto_shrink([false, false])
             .show(ui, |ui| {

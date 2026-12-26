@@ -59,12 +59,15 @@ fn fs_luma_instability(in: VsOut) -> InstabilityOut {
             var max_similarity = similarity0;
             var unstable = 0.0;
             if (similarity0 < 1.0) {
-                for (var i = 1; i <= 3; i++) {
-                    let diffs1 = current - history[i];
-                    let similarity1 = min_divided_by_max(current, history[i]);
-                    if (sign(diffs0) == sign(diffs1)) {
-                        max_similarity = max(max_similarity, similarity1);
-                    }
+                // (N-2 to N-4 written out: see history_sample)
+                if (sign(diffs0) == sign(current - history.y)) {
+                    max_similarity = max(max_similarity, min_divided_by_max(current, history.y));
+                }
+                if (sign(diffs0) == sign(current - history.z)) {
+                    max_similarity = max(max_similarity, min_divided_by_max(current, history.z));
+                }
+                if (sign(diffs0) == sign(current - history.w)) {
+                    max_similarity = max(max_similarity, min_divided_by_max(current, history.w));
                 }
                 unstable = f32(max_similarity > similarity0);
             }
@@ -131,21 +134,31 @@ fn history_sample(uv: vec2<f32>, size: vec2<i32>) -> vec4<f32> {
     let frac = fract(pxs);
     pxs = clamp(pxs, vec2<f32>(0.0), vec2<f32>(size - vec2<i32>(1)));
     let base = vec2<i32>(floor(pxs));
-    var rows: array<vec4<f32>, 4>;
-    for (var y = 0; y < 4; y++) {
-        rows[y] = lanczos2_4(
-            history_texel(base, vec2<i32>(-1, y - 1), size),
-            history_texel(base, vec2<i32>(0, y - 1), size),
-            history_texel(base, vec2<i32>(1, y - 1), size),
-            history_texel(base, vec2<i32>(2, y - 1), size),
-            frac.x,
-        );
-    }
-    let c = lanczos2_4(rows[0], rows[1], rows[2], rows[3], frac.y);
+    // The four rows written out, where they were an array filled in a loop:
+    // an array indexed by a loop's counter leaves the registers for memory
+    // on Apple GPUs, where this pass cost twice all of MetalFX. The 2 x 2 in
+    // the middle is read once, for the rows and for the deringing.
     let d11 = history_texel(base, vec2<i32>(0, 0), size);
     let d21 = history_texel(base, vec2<i32>(1, 0), size);
     let d12 = history_texel(base, vec2<i32>(0, 1), size);
     let d22 = history_texel(base, vec2<i32>(1, 1), size);
+    let row0 = lanczos2_4(
+        history_texel(base, vec2<i32>(-1, -1), size),
+        history_texel(base, vec2<i32>(0, -1), size),
+        history_texel(base, vec2<i32>(1, -1), size),
+        history_texel(base, vec2<i32>(2, -1), size),
+        frac.x,
+    );
+    let row1 = lanczos2_4(history_texel(base, vec2<i32>(-1, 0), size), d11, d21, history_texel(base, vec2<i32>(2, 0), size), frac.x);
+    let row2 = lanczos2_4(history_texel(base, vec2<i32>(-1, 1), size), d12, d22, history_texel(base, vec2<i32>(2, 1), size), frac.x);
+    let row3 = lanczos2_4(
+        history_texel(base, vec2<i32>(-1, 2), size),
+        history_texel(base, vec2<i32>(0, 2), size),
+        history_texel(base, vec2<i32>(1, 2), size),
+        history_texel(base, vec2<i32>(2, 2), size),
+        frac.x,
+    );
+    let c = lanczos2_4(row0, row1, row2, row3, frac.y);
     let mn = min(min(d11, d21), min(d12, d22));
     let mx = max(max(d11, d21), max(d12, d22));
     return clamp(c, mn, mx);
@@ -188,57 +201,70 @@ fn upsample_lanczos_weight(offset: vec2<f32>, kernel_weight: f32) -> f32 {
     return lanczos2_approx_sq(dot(biased, biased));
 }
 
+// What the nine samples around a pixel share.
+struct Upsampling {
+    src_input: vec2<i32>,
+    offset_tl: vec2<i32>,
+    base_offset: vec2<f32>,
+    flip_col: bool,
+    flip_row: bool,
+    initial: bool,
+    kernel_bias: f32,
+};
+
+// One of the nine samples: into the upsampled colour, by its Lanczos
+// weight, and into the rectification box.
+fn upsample(first: bool, col: i32, row: i32, u: Upsampling, data: ptr<function, Data>, clip: ptr<function, RectificationBox>) {
+    let cr = vec2<i32>(select(col, 3 - col, u.flip_col), select(row, 3 - row, u.flip_row));
+    let q = u.src_input + u.offset_tl + cr;
+    var s = prepared_color(clamp_load(q, vec2<i32>(0), fsr.render_size));
+    if (u.initial) {
+        s = rgb_to_ycocg(tonemap(ycocg_to_rgb(s)));
+    }
+    let sample_offset = u.base_offset + (vec2<f32>(u.offset_tl) + vec2<f32>(cr));
+    let on_screen = f32(is_on_screen(q, fsr.render_size));
+    if (!u.initial) {
+        let w = on_screen * upsample_lanczos_weight(sample_offset, u.kernel_bias);
+        (*data).upsampled_color += s * w;
+        (*data).upsampled_weight += w;
+    }
+    let rectification_curve_bias = -2.3;
+    let box_weight = exp(rectification_curve_bias * dot(sample_offset, sample_offset)) * on_screen;
+    box_add_sample(first, clip, s, box_weight);
+}
+
 fn compute_upsampled_color_and_weight(params: Params, data: ptr<function, Data>) {
     // a sliced 2-lobe Lanczos (the other slices come over time)
     let dst = vec2<f32>(params.hr_pos) + 0.5;
     let src = dst * fsr.downscale;
-    let src_input = vec2<i32>(floor(src));
-    let src_unjittered = vec2<f32>(src_input) + 0.5 - fsr.jitter;
-    let base_offset = src_unjittered - src;
-    let flip_col = src_unjittered.x > src.x;
-    let flip_row = src_unjittered.y > src.y;
-    let offset_tl = vec2<i32>(select(-1, -2, flip_col), select(-1, -2, flip_row));
-    let initial = params.accumulation == 0.0;
-    var samples: array<vec3<f32>, 9>;
-    var idx = 0;
-    for (var row = 0; row < 3; row++) {
-        for (var col = 0; col < 3; col++) {
-            let cr = vec2<i32>(select(col, 3 - col, flip_col), select(row, 3 - row, flip_row));
-            let q = clamp_load(src_input + offset_tl + cr, vec2<i32>(0), fsr.render_size);
-            var s = prepared_color(q);
-            if (initial) {
-                s = rgb_to_ycocg(tonemap(ycocg_to_rgb(s)));
-            }
-            samples[idx] = s;
-            idx++;
-        }
-    }
+    var u: Upsampling;
+    u.src_input = vec2<i32>(floor(src));
+    let src_unjittered = vec2<f32>(u.src_input) + 0.5 - fsr.jitter;
+    u.base_offset = src_unjittered - src;
+    u.flip_col = src_unjittered.x > src.x;
+    u.flip_row = src_unjittered.y > src.y;
+    u.offset_tl = vec2<i32>(select(-1, -2, u.flip_col), select(-1, -2, u.flip_row));
+    u.initial = params.accumulation == 0.0;
+    let initial = u.initial;
     let kernel_bias_max = min(1.99, 1.0 + (1.0 / fsr.downscale - 1.0).x);
     let kernel_bias_min = max(1.0, (1.0 + kernel_bias_max) * 0.3);
     let kernel_bias_weight = min(1.0 - params.disocclusion * 0.5, min(1.0 - params.shading_change, sat((*data).history_weight * 5.0)));
-    let kernel_bias = mix(kernel_bias_min, kernel_bias_max, kernel_bias_weight);
+    u.kernel_bias = mix(kernel_bias_min, kernel_bias_max, kernel_bias_weight);
     // the box in a local: naga 30's SPIR-V writer loses a pointer to a
     // member of a pointed-to struct passed on to a call
     var clip: RectificationBox;
-    idx = 0;
-    for (var row = 0; row < 3; row++) {
-        for (var col = 0; col < 3; col++) {
-            let cr = vec2<i32>(select(col, 3 - col, flip_col), select(row, 3 - row, flip_row));
-            let offset = vec2<f32>(offset_tl) + vec2<f32>(cr);
-            let sample_offset = base_offset + offset;
-            let q = src_input + offset_tl + cr;
-            let on_screen = f32(is_on_screen(q, fsr.render_size));
-            if (!initial) {
-                let w = on_screen * upsample_lanczos_weight(sample_offset, kernel_bias);
-                (*data).upsampled_color += samples[idx] * w;
-                (*data).upsampled_weight += w;
-            }
-            let rectification_curve_bias = -2.3;
-            let box_weight = exp(rectification_curve_bias * dot(sample_offset, sample_offset)) * on_screen;
-            box_add_sample(row == 0 && col == 0, &clip, samples[idx], box_weight);
-            idx++;
-        }
-    }
+    // The nine samples written out, row by row, each read once (they were
+    // read into an array by one pair of loops and weighed by a second): see
+    // history_sample.
+    upsample(true, 0, 0, u, data, &clip);
+    upsample(false, 1, 0, u, data, &clip);
+    upsample(false, 2, 0, u, data, &clip);
+    upsample(false, 0, 1, u, data, &clip);
+    upsample(false, 1, 1, u, data, &clip);
+    upsample(false, 2, 1, u, data, &clip);
+    upsample(false, 0, 2, u, data, &clip);
+    upsample(false, 1, 2, u, data, &clip);
+    upsample(false, 2, 2, u, data, &clip);
     box_compute_variance(&clip);
     (*data).clip = clip;
     (*data).upsampled_weight *= f32((*data).upsampled_weight > EPSILON);
@@ -344,7 +370,8 @@ fn fs_accumulate(in: VsOut) -> AccumulateOut {
 
 // ---- RCAS: robust contrast adaptive sharpening of the internal colour.
 // Its neighbours are held inside the image, where the SDK's loads give 0
-// (a darker border).
+// (a darker border). In a photo drawn at twice its size they are two pixels
+// away, the neighbours of the reduced photo's pixel (post.wgsl `cas`).
 
 const RCAS_LIMIT: f32 = 0.25 - 1.0 / 16.0;
 
@@ -360,17 +387,16 @@ fn min3(a: f32, b: f32, c: f32) -> f32 {
     return min(a, min(b, c));
 }
 
-@fragment
-fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
-    let p = px_of(in);
+fn rcas(p: vec2<i32>) -> vec3<f32> {
     //    b
     //  d e f
     //    h
-    let b = rcas_load(p + vec2<i32>(0, -1));
-    let d = rcas_load(p + vec2<i32>(-1, 0));
+    let away = max(i32(fsr.rcas_step), 1);
+    let b = rcas_load(p + vec2<i32>(0, -away));
+    let d = rcas_load(p + vec2<i32>(-away, 0));
     let e = rcas_load(p);
-    let f = rcas_load(p + vec2<i32>(1, 0));
-    let h = rcas_load(p + vec2<i32>(0, 1));
+    let f = rcas_load(p + vec2<i32>(away, 0));
+    let h = rcas_load(p + vec2<i32>(0, away));
     // luma times 2
     let bl = b.b * 0.5 + (b.r * 0.5 + b.g);
     let dl = d.b * 0.5 + (d.r * 0.5 + d.g);
@@ -391,7 +417,12 @@ fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
     var lobe = max(-RCAS_LIMIT, min(max3(lobe3.r, lobe3.g, lobe3.b), 0.0)) * fsr.rcas;
     lobe *= nz;
     let rcp_l = 1.0 / (4.0 * lobe + 1.0);
-    let c = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcp_l / fsr.exposure;
+    return (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcp_l / fsr.exposure;
+}
+
+@fragment
+fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
+    let p = px_of(in);
     let glow = textureLoad(t4, clamp_load(vec2<i32>(vec2<f32>(p) * fsr.downscale), vec2<i32>(0), fsr.render_size), 0).a;
-    return vec4<f32>(c, glow);
+    return vec4<f32>(rcas(p), glow);
 }

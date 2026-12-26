@@ -64,7 +64,13 @@ impl Graphics {
     pub fn binding(&self) -> (xr::Instance, xr::SystemId) {
         (self.xr.clone(), self.system)
     }
-    pub fn open(&self, adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
+    /// (`_fault`: Metal has no driver fault report, gpu_diagnostics)
+    pub fn open(
+        &self,
+        adapter: &wgpu::Adapter,
+        desc: &wgpu::DeviceDescriptor<'_>,
+        _fault: &mut crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Result<(wgpu::Device, wgpu::Queue)> {
         // SAFETY: Read-only identity check while the adapter and runtime remain live.
         let raw = unsafe { adapter.as_hal::<hal::api::Metal>() }.ok_or("Not a Metal adapter")?;
         if ptr::from_ref(raw.raw_device()).cast::<c_void>() as usize != self.metal_device {

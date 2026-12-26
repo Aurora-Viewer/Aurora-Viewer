@@ -270,7 +270,7 @@ impl ExperienceProfileUi {
                 .group_name(&d.group, &world.groups.groups)
                 .unwrap_or_else(|| d.group.to_string())
         });
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("experience_profile_view")
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -469,7 +469,7 @@ impl ExperienceProfileUi {
         let mut back = false;
         let mut cancel = false;
         let (mut body, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("experience_profile_edit")
             .auto_shrink([false, false])
             .show(&mut body, |ui| {

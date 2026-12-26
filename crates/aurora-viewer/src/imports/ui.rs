@@ -1,13 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloatermodelpreview.cpp, newview/llfloatermodelpreview.h,
+//   [Firestorm] newview/llfloatermodelpreview.cpp, newview/llfloatermodelpreview.h,
 //   newview/llmeshrepository.h
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llfloaterimagepreview.cpp
+//   [Firestorm] newview/llfloaterimagepreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_image_preview.xml
+//   [Firestorm] newview/skins/default/xui/en/floater_image_preview.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -28,17 +28,21 @@ use egui::{RichText, Vec2};
 
 const IMPORT_POSITION: egui::Pos2 = egui::Pos2 { x: 48.0, y: 80.0 };
 
-pub(super) mod destination;
-mod folder_panel;
-mod folder_preview;
-mod footer;
+mod animation_controls;
 mod inspector;
 pub(crate) mod launcher;
+mod live_card;
 pub(crate) mod local_status;
-mod queue;
+mod preview_column;
+pub(in crate::imports) use preview_column::{lowest, remember_floor};
 mod source_root;
+mod studio;
+mod try_band;
+mod type_cards;
 
-pub(crate) const WINDOW: &str = "asset_imports_v7";
+/// The import window (`studio`); v8 since the three-column redesign, so the
+/// saved geometry of the old one does not apply.
+pub(crate) const WINDOW: &str = "asset_imports_v8";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -56,6 +60,8 @@ mod tests;
 #[cfg(test)]
 mod unified_tests;
 mod zoom;
+#[cfg(test)]
+pub(super) use zoom::loupe_asks;
 
 // egui's menu style and button strokes can change the padding between states.
 // Keep popup row geometry fixed while still using native keyboard interaction.
@@ -132,6 +138,8 @@ pub(crate) fn factor_swatch(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::
 
 pub enum Action {
     Files,
+    /// The Aurora AO window (the pose menu, for the moves it lacks).
+    OpenAo,
     Choose(Choice),
     Folder,
     Start,
@@ -152,18 +160,27 @@ pub enum Action {
     MeshFile(Uuid, usize),
     PhysicsPreset(Uuid, bool),
     Open(Uuid),
-    Local(Uuid),
-    ClearLocal(Uuid),
-    RezLocal(Uuid),
-    StageLocalUploads,
+    /// "Add to the upload" on a local preview's row.
+    StageLocal(Uuid),
+    /// Try it on: a rigged row on the prim we wear that is selected.
+    TryOn(Uuid),
+    /// A static mesh row on a plain cube the next world click places.
+    CreateAnchor(Uuid),
+    /// A row on the selected object (a mesh) or faces (texture, material).
+    PutOnSelection(Uuid),
+    /// The row taken off everything it is shown on.
+    TakeOff(Uuid),
+    /// The preview anchor waiting for its click put back (Cancel, as Esc).
+    CancelAnchor(Uuid),
+    /// Add a LiveMesh object to the queue, or ask Blender again (Try again).
+    AskLive(Uuid),
     MapFile(Uuid, usize),
     MapInventory(Uuid, usize),
     MapDrop(Uuid, usize, crate::ui::resource_drop::Target),
-    Zoom(Uuid, Option<usize>),
+    Zoom(Uuid, usize),
     LargeMap(Uuid, usize),
     Remove(Uuid),
     Resume,
-    ResumeFor(Choice),
     /// The answer to a quick import's question (`quick`).
     Quick(super::quick::Answer),
 }
@@ -179,34 +196,56 @@ fn server_message(message: &str) -> &str {
     }
 }
 
+/// `heading`, then what the server said of its refusal, a line each.
+fn refused(heading: &str, reason: &aurora_net::inventory::upload::Rejection) -> String {
+    let mut details = Vec::new();
+    if let Some(status) = reason.status {
+        details.push(aurora_i18n::tr!("import-error-http", status = status));
+    }
+    if !reason.identifier.is_empty() {
+        details.push(aurora_i18n::tr!("import-error-code", code = &reason.identifier));
+    }
+    let explanation = server_message(&reason.identifier);
+    if explanation != reason.identifier {
+        details.push(explanation.to_owned());
+    }
+    for message in &reason.messages {
+        let message = server_message(message).to_owned();
+        if !details.contains(&message) {
+            details.push(message);
+        }
+    }
+    if reason.messages.is_empty() && explanation == reason.identifier {
+        details.push(aurora_i18n::tr!("import-error-no-details").into());
+    }
+    format!("{heading}\n{}", details.join("\n"))
+}
+
+/// Why the price of the mesh `name` could not be had: a queue of files needs
+/// to know which one it was.
+pub fn quote_error(name: &str, reason: Error) -> String {
+    // the account's rights, whatever the file
+    if matches!(reason, Error::MeshPermission) {
+        return error(reason);
+    }
+    let heading = aurora_i18n::tr!("import-price-failed", name = name);
+    match &reason {
+        Error::Refused(details) | Error::Uncertain(details) => refused(&heading, details),
+        // a price request uploads nothing: an answer lost on the way leaves
+        // no doubt about the inventory, as the upload's own words would
+        Error::Rejected | Error::Unknown => heading,
+        _ => format!("{heading}\n{}", error(reason)),
+    }
+}
+
 pub fn error(error: Error) -> String {
     if let Error::Refused(reason) | Error::Uncertain(reason) = &error {
-        let mut details = Vec::new();
-        if let Some(status) = reason.status {
-            details.push(aurora_i18n::tr!("import-error-http", status = status));
-        }
-        if !reason.identifier.is_empty() {
-            details.push(aurora_i18n::tr!("import-error-code", code = &reason.identifier));
-        }
-        let explanation = server_message(&reason.identifier);
-        if explanation != reason.identifier {
-            details.push(explanation.to_owned());
-        }
-        for message in &reason.messages {
-            let message = server_message(message).to_owned();
-            if !details.contains(&message) {
-                details.push(message);
-            }
-        }
-        if reason.messages.is_empty() && explanation == reason.identifier {
-            details.push(aurora_i18n::tr!("import-error-no-details").into());
-        }
         let heading = if matches!(error, Error::Uncertain(_)) {
             aurora_i18n::tr!("import-unknown-outcome")
         } else {
             aurora_i18n::tr!("import-rejected")
         };
-        return format!("{heading}\n{}", details.join("\n"));
+        return refused(heading, reason);
     }
     if let Error::PriceChanged(Some(cost)) = error {
         return aurora_i18n::tr!("import-new-price", cost = cost);
@@ -226,34 +265,31 @@ pub fn error(error: Error) -> String {
 }
 
 fn status(entry: &Entry) -> String {
-    match &entry.status {
+    let said: String = match &entry.status {
+        Status::Ready if entry.unsure.is_some() => String::new(),
         Status::Ready => aurora_i18n::tr!("import-ready").into(),
         Status::Preparing => aurora_i18n::tr!("import-preparing").into(),
         Status::Uploading => aurora_i18n::tr!("import-uploading").into(),
         Status::Done(_) => aurora_i18n::tr!("import-done").into(),
         Status::Cancelled => aurora_i18n::tr!("import-cancelled").into(),
         Status::Error(error) => error.clone(),
+    };
+    match doubt(entry) {
+        Some(doubt) if said.is_empty() => doubt.to_owned(),
+        Some(doubt) => format!("{said}\n{doubt}"),
+        None => said,
     }
 }
 
-fn file_status(ui: &mut egui::Ui, p: &Palette, entry: &Entry) {
-    let response = ui
-        .allocate_ui_with_layout(
-            Vec2::new(18.0, 26.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| match &entry.status {
-                Status::Ready => {}
-                Status::Preparing | Status::Uploading => {
-                    ui.add(egui::Spinner::new().size(16.0));
-                }
-                Status::Done(_) => widgets::glyph(ui, "check", p.success, 16.0),
-                Status::Cancelled => widgets::glyph(ui, "x", p.muted, 16.0),
-                Status::Error(_) => widgets::glyph(ui, "alert-triangle-filled", p.danger, 16.0),
-            },
-        )
-        .response;
-    if !matches!(entry.status, Status::Ready) {
-        response.on_hover_text(status(entry));
+/// What an earlier upload of the row left in doubt, while the row waits to be
+/// sent again: a refusal since does not settle it. None when the row's own
+/// error is that doubt.
+fn doubt(entry: &Entry) -> Option<&str> {
+    let doubt = entry.unsure.as_deref()?;
+    match &entry.status {
+        Status::Error(error) if error == doubt => None,
+        Status::Ready | Status::Cancelled | Status::Error(_) => Some(doubt),
+        Status::Preparing | Status::Uploading | Status::Done(_) => None,
     }
 }
 
@@ -351,8 +387,15 @@ pub fn show(
     ctx.data_mut(|data| data.remove::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action")));
     let mut actions = Vec::new();
     let old_permissions = prefs.clone();
-    if imports.choice != Choice::Local {
-        imports.choice = Choice::Bulk;
+    // one queue: the local previews are its rows too (human design,
+    // 2026-12-04), so a way in that asked for them shows everything
+    if imports.choice == Choice::Local {
+        imports.type_filters = [true; 5];
+    }
+    imports.choice = Choice::Bulk;
+    // the toolbar's local preview: its files are asked for at once
+    if std::mem::take(&mut imports.pick_local) {
+        actions.push(Action::Choose(Choice::Local));
     }
     imports.sync_destinations(prefs, world, inventory_prefs);
     imports.reconcile_active();
@@ -363,20 +406,7 @@ pub fn show(
     };
     let prices = prices.with_fallback(world.upload_cost);
     launcher::show(ctx, imports);
-    inspector::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
-    for choice in windows::TYPES {
-        if imports.window_open(choice) {
-            let mut window_actions = Vec::new();
-            imports.with_window(choice, |imports| {
-                inspector::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut window_actions);
-            });
-            actions.extend(window_actions.into_iter().map(|action| match action {
-                Action::Files => Action::Choose(choice),
-                Action::Resume => Action::ResumeFor(choice),
-                action => action,
-            }));
-        }
-    }
+    studio::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
     launcher::keep_accessible(ctx, imports);
     if prefs.permissions_for(Kind::Mesh) != old_permissions.permissions_for(Kind::Mesh) {
         for entry in &mut imports.entries {
@@ -384,46 +414,6 @@ pub fn show(
                 draft.invalidate_quote();
                 entry.preview_generation += 1;
             }
-        }
-    }
-    if imports.confirm {
-        let choice = imports.confirm_choice.unwrap_or(imports.choice);
-        imports.with_choice(choice, |imports| {
-            let modal = widgets::Modal::new(egui::Id::unique("import_confirmation")).show(ctx, |ui| {
-                ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
-                widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("import-confirm-title"));
-                // A free upload only gets here for its folders: no price to confirm.
-                if let Some(estimate) = imports.estimate(&prices).filter(|estimate| estimate.cost != 0) {
-                    ui.label(aurora_i18n::tr!("import-confirm-price", cost = estimate.cost));
-                    show_sound_pieces(ui, estimate.sound_pieces);
-                    if imports.has_shared_textures() {
-                        ui.label(aurora_i18n::tr!("import-confirm-shared-textures"));
-                    }
-                }
-                if imports.folders.active() && !imports.folder_plan_ready(world) {
-                    ui.label(aurora_i18n::tr!("import-folders-auto-create"));
-                }
-                ui.horizontal(|ui| {
-                    let size = Vec2::new(0.0, 26.0);
-                    let upload = aurora_i18n::tr!("import-upload");
-                    let start = action_button(ui, p, "file-upload-filled", upload, ActionKind::Primary, size);
-                    #[cfg(test)]
-                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_confirm_upload"), start.rect));
-                    if start.clicked() {
-                        actions.push(start_action(choice));
-                        imports.confirm = false;
-                    }
-                    if action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
-                        imports.confirm = false;
-                    }
-                });
-            });
-            if modal.should_close() {
-                imports.confirm = false;
-            }
-        });
-        if !imports.confirm {
-            imports.confirm_choice = None;
         }
     }
     quick_question(ctx, p, imports, prefs, world, &prices, &mut actions);
@@ -580,11 +570,12 @@ fn quick_preview(
                 apply_preview_colors(&mut entry.view, p, prefs);
                 metadata_controls(ui, entry);
                 ui.add_space(8.0);
-                if matches!(&entry.source, Some(Source::Texture(image)) if image.width.max(image.height) > 1024) {
+                if matches!(&entry.source, Some(Source::Texture(image) | Source::Stored(image, _)) if image.width.max(image.height) > 1024)
+                {
                     image_size_limit(ui, entry, prefs);
                     ui.add_space(4.0);
                 }
-                if let Some(Source::Texture(image)) = &entry.source {
+                if let Some(Source::Texture(image) | Source::Stored(image, _)) = &entry.source {
                     texture(
                         ui,
                         p,
@@ -650,12 +641,6 @@ fn lod_label(level: usize) -> &'static str {
 
 // LLFloaterModelPreview color swatches; Aurora's palette supplies defaults
 // so previews follow the active theme until a color is explicitly saved.
-fn preview_colors(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
-    fold(ui, p, aurora_i18n::tr!("import-preview-colors"), false, |ui| {
-        preview_colors_fields(ui, p, prefs);
-    });
-}
-
 fn preview_colors_fields(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
     for (label, stored, default) in [
         (
@@ -708,7 +693,6 @@ fn preview_colors_fields(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences
 }
 
 fn preview_colors_button(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut Preferences) {
-    let key = egui::Id::unique(("import_preview_colors_open", id));
     let position = ui.next_widget_position();
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -716,10 +700,29 @@ fn preview_colors_button(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut P
             egui::Rect::from_min_size(position, Vec2::splat(20.0)),
         )
     });
-    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     if widgets::icon_button(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors"), true) {
-        open = !open;
+        toggle_preview_colors(ui.ctx(), id);
     }
+    preview_colors_window(ui, p, id, prefs, position);
+}
+
+fn preview_colors_key(id: Uuid) -> egui::Id {
+    egui::Id::unique(("import_preview_colors_open", id))
+}
+
+/// Opens the preview colours' window of row `id`, or closes it.
+fn toggle_preview_colors(ctx: &egui::Context, id: Uuid) {
+    let key = preview_colors_key(id);
+    let mut open = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    widgets::flip_floater(ctx, "import_preview_colors", &mut open);
+    ctx.data_mut(|data| data.insert_temp(key, open));
+}
+
+/// The preview colours' window of row `id` while it is open, beside
+/// `position` (its button's, or the menu's that opened it).
+fn preview_colors_window(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut Preferences, position: egui::Pos2) {
+    let key = preview_colors_key(id);
+    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     if open {
         let mut floater = Floater::new(
             "import_preview_colors",
@@ -749,6 +752,17 @@ fn apply_preview_colors(view: &mut aurora_render::preview::View, p: &Palette, pr
         linear_color(prefs.preview_degenerate_fill.unwrap_or_else(|| palette_color(p.danger))),
         prefs.preview_degenerate_edges.unwrap_or_else(|| palette_color(p.warn)),
     ];
+    use crate::imports::preview::rig_colors;
+    let mut ground = palette_color(p.violet_light);
+    ground[3] = 0.7;
+    let mut guides = [[1.0; 4]; aurora_render::preview::GUIDE_COLORS];
+    guides[rig_colors::VOLUME] = palette_color(p.violet);
+    guides[rig_colors::OTHER] = palette_color(p.muted);
+    guides[rig_colors::RIGGED] = palette_color(p.teal);
+    guides[rig_colors::MOVED] = palette_color(p.amber);
+    guides[rig_colors::SELECTED] = palette_color(p.ink);
+    guides[rig_colors::GROUND] = ground;
+    view.guide_colors = guides;
 }
 
 fn palette_color(color: egui::Color32) -> [f32; 4] {
@@ -762,10 +776,11 @@ fn linear_color(color: [f32; 4]) -> [f32; 4] {
     // The egui preview target stores gamma RGB. PBR factors use linear RGB.
     egui::Rgba::from(color32(color)).to_rgba_unmultiplied()
 }
+// the image preview before "Import textures" uploads (quick.rs, #5649)
 fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
     let old = entry.image_size_limit;
     ui.horizontal_wrapped(|ui| {
-        ui.label(if matches!(entry.source, Some(Source::Texture(_))) {
+        ui.label(if matches!(entry.source, Some(Source::Texture(_) | Source::Stored(..))) {
             aurora_i18n::tr!("import-image-size-single")
         } else {
             aurora_i18n::tr!("import-image-size-limit")
@@ -788,7 +803,7 @@ fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
                 }
             })
             .response
-            .on_hover_text(aurora_i18n::tr!("import-image-size-inherit-help"));
+            .on_hover_text(aurora_i18n::tr!("import-image-size-options-help"));
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(egui::Id::unique(("import_image_size_limit", entry.id)), response.rect);
@@ -857,6 +872,9 @@ fn texture(
                 view,
                 Vec2::new(ui.available_width(), 260.0),
             );
+            // the middle-drag pans the 3D view: not the auto-scroll of
+            // Preferences › Accessibility › Scrolling in the list around it
+            crate::ui::scroll_area::claim_middle(ui, &response);
             widgets::local_texture::paint(ui, p, response.rect);
             preview_camera_controls(ui, p, view);
         } else {
@@ -905,326 +923,6 @@ fn texture(
     }
 }
 
-fn animation_model_controls(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: Uuid,
-    model: &super::animation_model::Selection,
-    saved: &[super::animation_model::Saved],
-    actions: &mut Vec<Action>,
-) {
-    ui.label(aurora_i18n::tr!("import-animation-model"));
-    let mut selected = model.saved;
-    let name = saved
-        .iter()
-        .find(|saved| Some(saved.id) == selected)
-        .map(|saved| saved.name.as_str())
-        .or_else(|| {
-            model
-                .current
-                .as_ref()
-                .and_then(|current| current.path.file_stem())
-                .and_then(|name| name.to_str())
-        })
-        .unwrap_or(aurora_i18n::tr!("import-animation-model-default"));
-    if ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(egui::Id::unique(("animation_model_list_open", id))))
-        .unwrap_or(false)
-    {
-        // Scripted captures keep the list visible after startup focus changes.
-        // Any human interaction returns the demo to ordinary popup behaviour.
-        if ui.input(|input| {
-            input.pointer.any_pressed()
-                || input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
-        }) {
-            ui.ctx()
-                .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(("animation_model_list_open", id))));
-        } else {
-            egui::Popup::open_id(
-                ui.ctx(),
-                ui.make_persistent_id(egui::IdSalt::new(("animation_models", id))).with("popup"),
-            );
-        }
-    }
-    let list = egui::ComboBox::from_id_salt(("animation_models", id))
-        .width(ui.available_width())
-        .selected_text(name)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            if selection(ui, &mut selected, None, aurora_i18n::tr!("import-animation-model-default")).clicked() {
-                ui.close();
-            }
-            for saved in saved {
-                ui.push_id(saved.id, |ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 26.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let label = aurora_i18n::tr!("import-animation-model-remove", name = saved.name.clone());
-                            let remove =
-                                action_button(ui, p, "trash-filled", "", ActionKind::Flat, Vec2::splat(26.0)).on_hover_text(&label);
-                            remove.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
-                            let row =
-                                selection(ui, &mut selected, Some(saved.id), &saved.name).on_hover_text(saved.path.display().to_string());
-                            ui.ctx().data_mut(|data| {
-                                data.insert_temp(egui::Id::unique(("animation_model_remove", id, saved.id)), remove.rect);
-                                data.insert_temp(egui::Id::unique(("animation_model_row", id, saved.id)), row.rect);
-                            });
-                            if remove.clicked() {
-                                actions.push(Action::RemoveAnimationModel(saved.id));
-                            }
-                            if row.clicked() {
-                                ui.close();
-                            }
-                        },
-                    );
-                });
-            }
-        })
-        .response
-        .on_hover_text(aurora_i18n::tr!("import-animation-model-help"));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::unique(("animation_model_list", id)), list.rect));
-    if selected != model.saved {
-        if let Some(saved) = selected {
-            actions.push(Action::SelectAnimationModel(id, saved));
-        } else {
-            actions.push(Action::DefaultAnimationModel(id));
-        }
-    }
-    ui.horizontal(|ui| {
-        let choose = tool_button(ui, p, aurora_i18n::tr!("import-animation-model-choose"), !model.pending);
-        if choose.clicked() {
-            actions.push(Action::AnimationModel(id));
-        }
-        let reset = tool_button(
-            ui,
-            p,
-            aurora_i18n::tr!("import-animation-model-default"),
-            model.current.is_some() || model.pending,
-        );
-        if reset.clicked() {
-            actions.push(Action::DefaultAnimationModel(id));
-        }
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::unique(("animation_model_choose", id)), choose.rect);
-            data.insert_temp(egui::Id::unique(("animation_model_reset", id)), reset.rect);
-        });
-        if model.pending {
-            ui.spinner();
-        }
-    });
-    if let Some(error) = &model.error {
-        ui.label(RichText::new(error).small().color(p.danger));
-        ui.label(
-            RichText::new(aurora_i18n::tr!("import-animation-model-kept"))
-                .small()
-                .color(p.muted),
-        );
-    }
-}
-
-fn animation_transport(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: Uuid,
-    player: &mut super::animation::Player,
-    animation: &Animation,
-    preview_on_avatar: &mut bool,
-) -> Vec<Action> {
-    let mut actions = Vec::new();
-    ui.horizontal_wrapped(|ui| {
-        if flat_button(ui, p, aurora_i18n::tr!("common-play")).clicked() {
-            actions.push(Action::Play(id, true));
-        }
-        if flat_button(ui, p, aurora_i18n::tr!("common-stop")).clicked() {
-            player.playing = false;
-            player.seek(0.0);
-            actions.push(Action::Play(id, false));
-        }
-        if flat_button(ui, p, aurora_i18n::tr!("import-pause")).clicked() {
-            player.playing = !player.playing;
-        }
-    });
-    let mut position = animation.local_time(f64::from(player.position)) as f32;
-    if ui
-        .add(egui::Slider::new(&mut position, 0.0..=animation.duration).suffix(" s"))
-        .changed()
-    {
-        player.seek(position);
-    }
-    checkbox(ui, p, preview_on_avatar, aurora_i18n::tr!("import-preview-own-avatar"));
-    actions
-}
-
-fn animation_controls(ui: &mut egui::Ui, p: &Palette, animation: &mut Animation, bvh: Option<&BvhInfo>, joint_count: usize) {
-    widgets::section_header(
-        ui,
-        p,
-        "adjustments-filled",
-        if bvh.is_some() {
-            aurora_i18n::tr!("import-animation-settings")
-        } else {
-            aurora_i18n::tr!("import-animation")
-        },
-    );
-    ui.label(
-        RichText::new(aurora_i18n::tr!(
-            "import-animation-info",
-            duration = format!("{:.3}", animation.duration),
-            joints = joint_count
-        ))
-        .small()
-        .color(p.muted),
-    );
-    if let Some(bvh) = bvh {
-        ui.label(
-            RichText::new(aurora_i18n::tr!(
-                "import-animation-frames",
-                frames = bvh.frames,
-                rate = format!("{:.2}", if bvh.frame_time > 0.0 { 1.0 / bvh.frame_time } else { 0.0 })
-            ))
-            .small()
-            .color(p.muted),
-        );
-    }
-    ui.add_space(12.0);
-    egui::Grid::new("animation_identity")
-        .num_columns(2)
-        .spacing(Vec2::new(12.0, 8.0))
-        .show(ui, |ui| {
-            ui.label(aurora_i18n::tr!("import-priority"));
-            egui::ComboBox::from_id_salt("animation_priority")
-                .selected_text(animation.base_priority.to_string())
-                .show_ui(ui, |ui| {
-                    for priority in 0..=6 {
-                        selection(ui, &mut animation.base_priority, priority, priority.to_string());
-                    }
-                });
-            ui.end_row();
-            ui.label(aurora_i18n::tr!("import-animation-hands"));
-            let hands = super::animation::hands();
-            egui::ComboBox::from_id_salt("animation_hand")
-                .width(180.0)
-                .selected_text(hands[(animation.hand_pose as usize).min(13)])
-                .show_ui(ui, |ui| {
-                    for (index, label) in hands.into_iter().enumerate() {
-                        selection(ui, &mut animation.hand_pose, index as u32, label);
-                    }
-                });
-            ui.end_row();
-            ui.label(aurora_i18n::tr!("import-animation-expression"));
-            let emotes = super::animation::emotes();
-            egui::ComboBox::from_id_salt("animation_emote")
-                .width(180.0)
-                .selected_text(
-                    emotes
-                        .iter()
-                        .find(|(name, _, _)| *name == animation.emote_name)
-                        .map(|(_, _, label)| *label)
-                        .unwrap_or(aurora_i18n::tr!("import-emote-none")),
-                )
-                .show_ui(ui, |ui| {
-                    for (name, _, label) in emotes {
-                        selection(ui, &mut animation.emote_name, name.into(), label);
-                    }
-                });
-            ui.end_row();
-        });
-    ui.add_space(12.0);
-    checkbox(ui, p, &mut animation.looping, aurora_i18n::tr!("import-loop"));
-    ui.add_enabled_ui(animation.looping, |ui| {
-        egui::Grid::new("animation_loop")
-            .num_columns(if bvh.is_some() { 4 } else { 3 })
-            .spacing(Vec2::new(10.0, 8.0))
-            .show(ui, |ui| {
-                ui.label("");
-                ui.label(RichText::new(aurora_i18n::tr!("import-animation-seconds")).small().color(p.muted));
-                ui.label(RichText::new("%").small().color(p.muted));
-                if bvh.is_some() {
-                    ui.label(RichText::new(aurora_i18n::tr!("import-animation-frame")).small().color(p.muted));
-                }
-                ui.end_row();
-                for (label, value) in [
-                    (aurora_i18n::tr!("import-loop-in"), &mut animation.loop_in),
-                    (aurora_i18n::tr!("import-loop-out"), &mut animation.loop_out),
-                ] {
-                    ui.label(label);
-                    ui.add_sized(
-                        Vec2::new(64.0, 26.0),
-                        egui::DragValue::new(value)
-                            .range(0.0..=animation.duration)
-                            .speed(bvh.map_or(0.01, |info| info.frame_time))
-                            .fixed_decimals(3),
-                    );
-                    let mut percent = if animation.duration > 0.0 {
-                        *value / animation.duration * 100.0
-                    } else {
-                        0.0
-                    };
-                    if ui
-                        .add_sized(
-                            Vec2::new(58.0, 26.0),
-                            egui::DragValue::new(&mut percent).range(0.0..=100.0).fixed_decimals(1),
-                        )
-                        .changed()
-                    {
-                        *value = percent / 100.0 * animation.duration;
-                    }
-                    if let Some(bvh) = bvh {
-                        let mut frame = if bvh.frame_time > 0.0 {
-                            (*value / bvh.frame_time).round() as usize
-                        } else {
-                            0
-                        };
-                        if ui
-                            .add_sized(
-                                Vec2::new(52.0, 26.0),
-                                egui::DragValue::new(&mut frame).range(0..=bvh.frames.saturating_sub(2)),
-                            )
-                            .changed()
-                        {
-                            *value = frame as f32 * bvh.frame_time;
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-        animation.loop_out = animation.loop_out.max(animation.loop_in);
-    });
-    ui.add_space(12.0);
-    egui::Grid::new("animation_ease")
-        .num_columns(2)
-        .spacing(Vec2::new(12.0, 8.0))
-        .show(ui, |ui| {
-            for (label, value) in [
-                (aurora_i18n::tr!("import-ease-in"), &mut animation.ease_in),
-                (aurora_i18n::tr!("import-ease-out"), &mut animation.ease_out),
-            ] {
-                ui.label(label);
-                ui.add(
-                    egui::DragValue::new(value)
-                        .range(
-                            0.0..=if animation.looping {
-                                super::animation::MAX_LOOP_FADE_INPUT
-                            } else {
-                                animation.duration
-                            },
-                        )
-                        .clamp_existing_to_range(!animation.looping)
-                        .suffix(" s")
-                        .speed(0.01)
-                        .fixed_decimals(3),
-                );
-                ui.end_row();
-            }
-        });
-}
-
 fn map_label(slot: usize) -> &'static str {
     match slot {
         0 => aurora_i18n::tr!("import-base-color"),
@@ -1232,9 +930,6 @@ fn map_label(slot: usize) -> &'static str {
         2 => aurora_i18n::tr!("import-metallic-roughness"),
         _ => aurora_i18n::tr!("import-emissive"),
     }
-}
-fn camera_hint(ui: &mut egui::Ui, p: &Palette) {
-    ui.label(RichText::new(aurora_i18n::tr!("import-preview-gestures")).color(p.muted));
 }
 fn preview_camera_controls(ui: &mut egui::Ui, p: &Palette, view: &mut aurora_render::preview::View) -> egui::Response {
     let response = action_button(

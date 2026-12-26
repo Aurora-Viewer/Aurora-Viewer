@@ -3,6 +3,9 @@
 //   newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tozh Taurog (TT, the original LSL bridge),
+//     PanteraPolnocy (FS:PP, Movelock, script info, error tags) and Tonya
+//     Souther (FS:TS, AO script controls)
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

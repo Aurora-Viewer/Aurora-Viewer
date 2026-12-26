@@ -44,15 +44,17 @@ pub fn bouncy(x: f32) -> f32 {
     -(x * std::f32::consts::PI * 2.5 - std::f32::consts::FRAC_PI_2).cos() * (0.4 - x * 0.1) + x * 1.3
 }
 
+fn value(a: u8, b: u8, f: f32) -> u8 {
+    let a = f32::from(a);
+    (a + (f32::from(b) - a) * f).round().clamp(0.0, 255.0) as u8
+}
+
 /// The parameters `t` seconds into a change from `from` to `to`, kept in
 /// the parameters' range (LLVisualParam::setWeight clamps to it).
 pub fn blend(from: &[u8], to: &[u8], t: f32, out: &mut Vec<u8>) {
     let f = bouncy((t / MORPH_SECS).clamp(0.0, 1.0));
     out.clear();
-    out.extend(to.iter().enumerate().map(|(i, &b)| {
-        let a = f32::from(from.get(i).copied().unwrap_or(b));
-        (a + (f32::from(b) - a) * f).round().clamp(0.0, 255.0) as u8
-    }));
+    out.extend(to.iter().enumerate().map(|(i, &b)| value(from.get(i).copied().unwrap_or(b), b, f)));
 }
 
 struct Tween {
@@ -60,6 +62,30 @@ struct Tween {
     to: Vec<u8>,
     started: Instant,
     shown: Vec<u8>,
+    // Empty for dense changes and for appearances too long for byte indices.
+    changed: Vec<u8>,
+}
+
+impl Tween {
+    fn advance(&mut self, secs: f32, next: &mut Vec<u8>) -> bool {
+        if self.changed.is_empty() {
+            blend(&self.from, &self.to, secs, next);
+            if *next == self.shown {
+                return false;
+            }
+            std::mem::swap(&mut self.shown, next);
+            return true;
+        }
+        let f = bouncy((secs / MORPH_SECS).clamp(0.0, 1.0));
+        let mut moved = false;
+        for &channel in &self.changed {
+            let i = usize::from(channel);
+            let v = value(self.from[i], self.to[i], f);
+            moved |= self.shown[i] != v;
+            self.shown[i] = v;
+        }
+        moved
+    }
 }
 
 /// The avatars whose shape is gliding, and a counter per avatar that moves
@@ -78,9 +104,24 @@ impl ShapeTweens {
             self.tweens.remove(&avatar);
             return;
         }
+        // Most edits move just a few sliders. Keep their indices once,
+        // falling back to a linear pass when many parameters change.
+        let mut changed = Vec::new();
+        if from.len() <= 256 {
+            for (i, (a, b)) in from.iter().zip(&to).enumerate() {
+                if a != b {
+                    if changed.len() >= from.len() / 2 {
+                        changed.clear();
+                        break;
+                    }
+                    changed.push(i as u8);
+                }
+            }
+        }
         self.tweens.insert(
             avatar,
             Tween {
+                changed,
                 shown: from.clone(),
                 from,
                 to,
@@ -114,9 +155,7 @@ impl ShapeTweens {
                 *steps.entry(*id).or_default() += 1;
                 return false;
             }
-            blend(&t.from, &t.to, secs, &mut next);
-            if next != t.shown {
-                std::mem::swap(&mut t.shown, &mut next);
+            if t.advance(secs, &mut next) {
                 *steps.entry(*id).or_default() += 1;
             }
             true
@@ -140,6 +179,37 @@ mod tests {
         assert!((bouncy(1.0) - 1.0).abs() < 1e-5);
         let peak = (0..=100).map(|i| bouncy(i as f32 / 100.0)).fold(0.0f32, f32::max);
         assert!(peak > 1.05 && peak < 1.2, "{peak}");
+    }
+
+    #[test]
+    fn small_edits_and_replacements_advance_only_when_the_bytes_move() {
+        let start = Instant::now();
+        let mut tweens = ShapeTweens::default();
+        for (len, count) in [(253, 3), (253, 253), (256, 1), (257, 1)] {
+            let id = Uuid::from_u128((len * 1000 + count) as u128);
+            let from = vec![128; len];
+            let mut to = from.clone();
+            for (i, b) in to.iter_mut().rev().take(count).enumerate() {
+                *b = if i % 2 == 0 { 253 } else { 0 };
+            }
+            tweens.start(id, from.clone(), to.clone(), start);
+            assert_eq!(tweens.tweens[&id].changed.is_empty(), len > 256 || count > len / 2);
+            let mut previous = from.clone();
+            let mut generation = tweens.generation(&id);
+            for ms in [0, 3, 60, 126, 201, 321, 450, 450, 542, 649] {
+                let elapsed = Duration::from_millis(ms);
+                tweens.step(start + elapsed);
+                let mut expected = Vec::new();
+                blend(&from, &to, elapsed.as_secs_f32(), &mut expected);
+                generation += u64::from(previous != expected);
+                assert_eq!(tweens.generation(&id), generation);
+                assert_eq!(tweens.shown(&id), Some(expected.as_slice()));
+                previous = expected;
+            }
+            tweens.step(start + Duration::from_millis(650));
+            assert_eq!(tweens.generation(&id), generation + 1);
+            assert_eq!(tweens.shown(&id), None);
+        }
     }
 
     #[test]

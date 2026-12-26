@@ -4,6 +4,9 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llvoavatarself.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -508,8 +511,16 @@ impl HoverHeight {
         self.failed = false;
     }
 
-    /// One HTTP write at a time, coalescing rapid commits. A teleport must
-    /// send the saved value again, even when it equals the previous region's.
+    /// One HTTP write at a time, coalescing rapid commits. A height goes out
+    /// only when it differs from the last one a region accepted, as
+    /// LLVOAvatarSelf::setHoverOffset compares with mLastHoverOffsetSent
+    /// (Second Life viewer, indra/newview/llvoavatarself.cpp): a region
+    /// change (LLVOAvatarSelf::updateRegion, setHoverIfRegionEnabled) sends
+    /// nothing when the height is unchanged, the simulator hands it to the
+    /// next region. One difference on purpose: mLastHoverOffsetSent is set
+    /// when the post leaves, `sent` when the region accepted it, so a write a
+    /// region refused goes out again in the next one. `region` is None until
+    /// the region has confirmed the arrival (`World::hover_height_target`).
     pub fn next_update(&mut self, region: Option<RegionHandle>) -> Option<NetCommand> {
         if self.loading
             && let Some(storage) = &self.storage
@@ -528,7 +539,6 @@ impl HoverHeight {
         }
         if self.region != region {
             self.region = region;
-            self.sent = None;
             self.failed = false;
             self.preview = self.committed;
         }
@@ -662,7 +672,46 @@ mod tests {
         let (third, _) = request(&mut height, 2);
         height.reply(third, 2, true);
         assert!(height.next_update(Some(2)).is_none());
-        assert_eq!(request(&mut height, 1).1, 0.2);
+        assert_eq!(height.value(), 0.2);
+    }
+
+    #[test]
+    fn a_region_change_sends_only_a_height_no_region_has_accepted() {
+        let mut height = HoverHeight::default();
+        height.preview(0.2);
+        height.commit();
+        let (first, _) = request(&mut height, 1);
+        height.reply(first, 1, true);
+        // a crossing, a teleport and back: the simulator hands the height on
+        for region in [None, Some(2), None, Some(3), Some(1)] {
+            assert!(height.next_update(region).is_none(), "nothing sent again in {region:?}");
+        }
+        // a new height goes out where the avatar is
+        height.preview(-0.1);
+        height.commit();
+        let (second, value) = request(&mut height, 1);
+        assert_eq!(value, -0.1);
+        // refused there: the next region gets it, once it has confirmed the arrival
+        height.reply(second, 1, false);
+        assert!(height.failed);
+        assert!(height.next_update(None).is_none());
+        assert!(!height.failed, "the failure was the region's");
+        let (third, value) = request(&mut height, 2);
+        assert_eq!(value, -0.1);
+        height.reply(third, 2, true);
+        assert!(height.next_update(Some(3)).is_none());
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_region_was_left_counts_for_nothing() {
+        let mut height = HoverHeight::default();
+        height.preview(0.2);
+        height.commit();
+        let (first, _) = request(&mut height, 1);
+        assert!(height.next_update(None).is_none());
+        // whether the region left handed the new height on is not known
+        height.reply(first, 1, true);
+        assert_eq!(request(&mut height, 2).1, 0.2);
     }
 
     #[test]

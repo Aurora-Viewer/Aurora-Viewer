@@ -32,9 +32,12 @@
 //!   microphone capture
 //!   ([`MicCapture`]: 48 kHz mono, input gain, level meter) for voice.
 //!
-//! The device (cpal; WASAPI on Windows) is driven from a dedicated thread.
-//! [`AudioEngine::new`] fails when no output device exists; the viewer should
-//! then simply run without sound.
+//! The device (cpal; WASAPI on Windows) is driven from a dedicated thread,
+//! as is the microphone's: only those threads wait for the audio system,
+//! which can take minutes to answer, never the caller. [`AudioEngine::start`]
+//! returns at once, and its [`EngineStart`] gives the engine once the device
+//! plays, or the reason there is none (no output device): the viewer then
+//! simply runs without sound.
 //!
 //! Volume semantics derived from the Second Life / Firestorm viewer source
 //! (`indra/newview/llvieweraudio.cpp`), Copyright (C) Linden Research, Inc.
@@ -42,6 +45,7 @@
 
 mod capture;
 mod decode;
+mod device_thread;
 mod devices;
 mod hrtf;
 mod http;
@@ -55,16 +59,19 @@ mod resample;
 mod reverb;
 mod stream;
 mod tls;
+mod trouble;
 mod voice_route;
 mod wind;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
 use parking_lot::Mutex;
 
 pub use capture::{CAPTURE_SAMPLE_RATE, MAX_INPUT_GAIN, MicCapture, MicFeed, OVERDRIVEN_POWER_LEVEL};
 pub use decode::{SoundClip, decode_mp3_for_upload};
+pub use device_thread::on_device_thread;
 pub use devices::{DeviceLister, DeviceLists, input_devices, output_devices};
 pub use mixer::{Channel, ChannelSettings, ENGINE_SAMPLE_RATE, MAX_RATE, MIN_RATE};
 pub use output::OutputInfo;
@@ -73,6 +80,7 @@ pub use record::{Block as RecordBlock, RECORD_BLOCK, RecordTap};
 pub use reverb::ReverbParams;
 pub use stream::{StreamError, StreamStatus};
 pub use tls::CertificateIssue;
+pub use trouble::{AudioTrouble, simulate_trouble};
 pub use voice_route::{VoiceStream, voice_stream_for};
 pub use wind::WindTarget;
 
@@ -82,8 +90,8 @@ use stream::StreamController;
 /// Errors reported by the audio engine.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AudioError {
-    /// No audio output device is available.
-    #[error("no audio output device")]
+    /// No output device, or no microphone, is available.
+    #[error("no audio device")]
     NoDevice,
     /// The device exists but could not be opened / started.
     #[error("audio device error: {0}")]
@@ -96,6 +104,8 @@ pub enum AudioError {
 struct Inner {
     params: Arc<SharedParams>,
     cmd_tx: Sender<Command>,
+    /// World plays the mixer dropped at its voice cap, by id.
+    dropped_rx: Receiver<u64>,
     stream: Mutex<StreamController>,
     info: Arc<Mutex<OutputInfo>>,
     echo_reference: EchoReference,
@@ -122,39 +132,99 @@ impl std::fmt::Debug for AudioEngine {
     }
 }
 
+/// An engine whose output device is being opened ([`AudioEngine::start`]).
+/// Dropping it gives the engine up without waiting for the device.
+pub struct EngineStart {
+    inner: Option<Inner>,
+    ready: Receiver<Result<(), AudioError>>,
+    /// When the device was asked for, until its silence was logged.
+    asked: Option<Instant>,
+}
+
+impl EngineStart {
+    /// The engine once its device plays, or why there is none: given once,
+    /// `None` before and after. Never waits: for the frame loop, every
+    /// frame.
+    pub fn poll(&mut self) -> Option<Result<AudioEngine, AudioError>> {
+        let answer = match self.ready.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Disconnected) => Err(AudioError::Device("the output thread ended".into())),
+            Err(TryRecvError::Empty) => {
+                if self.asked.take_if(|asked| asked.elapsed() >= UNANSWERED).is_some() {
+                    log::warn!(
+                        "audio output: no answer from the audio system for {} s; the viewer goes on without sound until it comes",
+                        UNANSWERED.as_secs()
+                    );
+                }
+                return None;
+            }
+        };
+        let mut inner = self.inner.take()?;
+        Some(match answer {
+            Ok(()) => Ok(AudioEngine { inner: Arc::new(inner) }),
+            Err(e) => {
+                inner.output.leave();
+                Err(e)
+            }
+        })
+    }
+}
+
+impl Drop for EngineStart {
+    fn drop(&mut self) {
+        if let Some(inner) = &mut self.inner {
+            inner.output.leave();
+        }
+    }
+}
+
+/// How long the audio system may leave a request unanswered before the log
+/// says so.
+const UNANSWERED: Duration = Duration::from_secs(10);
+
 /// Capacity of the command queue towards the audio callback.
 const COMMAND_QUEUE: usize = 256;
 
-impl AudioEngine {
-    /// Opens the default output device and starts the mixer.
-    ///
-    /// Returns [`AudioError::NoDevice`] (or `Device`) when there is no usable
-    /// output; callers should continue without sound.
-    pub fn new() -> Result<Self, AudioError> {
-        Self::new_with_device(None)
-    }
+/// World voices the mixer holds at most (its own cap, `mixer.rs`): a play
+/// past it is dropped there and reported by
+/// [`AudioEngine::take_dropped_world`]. The sound manager keeps its playing
+/// world sounds and its previews under it between them; the other producers
+/// sharing the mixer (rain, thunder) can still fill it, which the report
+/// covers.
+pub const MAX_WORLD_VOICES: usize = 48;
 
-    /// Like [`AudioEngine::new`] on the output device called `device` (see
+impl AudioEngine {
+    /// Starts the mixer and opens the output device called `device` (see
     /// [`output_devices`]); `None`, or a device that is missing or cannot be
     /// opened, uses the system default (logged, and reported by
     /// [`OutputInfo::fallback`]).
-    pub fn new_with_device(device: Option<String>) -> Result<Self, AudioError> {
+    ///
+    /// Returns at once: [`EngineStart::poll`] gives the engine once the
+    /// device plays, or [`AudioError::NoDevice`] (or `Device`) when there is
+    /// no usable output; callers should continue without sound.
+    pub fn start(device: Option<String>) -> EngineStart {
         let params = Arc::new(SharedParams::new());
         let (cmd_tx, cmd_rx) = bounded(COMMAND_QUEUE);
-        let mixer = Arc::new(Mutex::new(Mixer::new(params.clone(), cmd_rx)));
+        // unbounded: a lost report would leave a phantom voice believed
+        // playing, and reports only happen on the rare cap-drop path
+        let (dropped_tx, dropped_rx) = unbounded();
+        let mixer = Arc::new(Mutex::new(Mixer::new(params.clone(), cmd_rx, dropped_tx)));
         let info = Arc::new(Mutex::new(OutputInfo::default()));
         let echo_reference = EchoReference::default();
-        let output = output::spawn(mixer, device, info.clone(), echo_reference.clone())?;
-        Ok(Self {
-            inner: Arc::new(Inner {
+        let (output, ready) = output::spawn(mixer, device, info.clone(), echo_reference.clone());
+        EngineStart {
+            inner: Some(Inner {
                 params,
                 stream: Mutex::new(StreamController::new(cmd_tx.clone())),
                 cmd_tx,
+                dropped_rx,
                 info,
                 echo_reference,
                 output,
             }),
-        })
+            ready,
+            asked: Some(Instant::now()),
+        }
     }
 
     /// The output device in use (updated after a device change or when the
@@ -263,57 +333,64 @@ impl AudioEngine {
     /// Plays a sound placed in the world under `id` (replacing a sound with
     /// the same id): mono, looped or not, with (left, right) gains updated
     /// by [`AudioEngine::world_gain`] as the listener or the source moves.
-    pub fn play_world(&self, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: (f32, f32)) {
-        let _ = self.inner.cmd_tx.try_send(Command::PlayWorld(
-            WorldVoice::new(id, ch, clip.samples.clone(), looped, gain).starting_at(clip.start),
-        ));
+    /// False when the command queue is full and the voice never starts: the
+    /// caller must not believe it is playing (it retries, e.g. next frame).
+    pub fn play_world(&self, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: (f32, f32)) -> bool {
+        self.inner
+            .cmd_tx
+            .try_send(Command::PlayWorld(
+                WorldVoice::new(id, ch, clip.samples.clone(), looped, gain).starting_at(clip.start),
+            ))
+            .is_ok()
     }
 
     /// Like [`AudioEngine::play_world`], rendered binaurally (3D sound for
     /// headphones): `gain` is the distance gain, `direction` the source's
     /// direction in the listener's frame (x to the right, y ahead, z up),
     /// updated by [`AudioEngine::world_binaural`].
-    pub fn play_world_binaural(&self, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: f32, direction: [f32; 3]) {
+    pub fn play_world_binaural(&self, id: u64, ch: Channel, clip: &SoundClip, looped: bool, gain: f32, direction: [f32; 3]) -> bool {
         let voice = WorldVoice::new_binaural(id, ch, clip.samples.clone(), looped, gain, direction).starting_at(clip.start);
-        let _ = self.inner.cmd_tx.try_send(Command::PlayWorld(voice));
+        self.inner.cmd_tx.try_send(Command::PlayWorld(voice)).is_ok()
     }
 
     /// New (left, right) gains of a world sound (ramped over one buffer); a
     /// sound rendered binaurally crossfades back to the panning.
-    pub fn world_gain(&self, id: u64, gain: (f32, f32)) {
-        let _ = self.inner.cmd_tx.try_send(Command::WorldGain(id, gain));
+    /// False when the command was dropped (the queue is full): the previous
+    /// gain still stands in the mixer, so the caller resends later.
+    pub fn world_gain(&self, id: u64, gain: (f32, f32)) -> bool {
+        self.inner.cmd_tx.try_send(Command::WorldGain(id, gain)).is_ok()
     }
 
     /// New distance gain and direction of a world sound, rendered
     /// binaurally through the head-related filters of that direction (3D
     /// sound for headphones): the filters crossfade and the delays glide to
     /// it; a panned sound crossfades to the binaural rendering.
-    pub fn world_binaural(&self, id: u64, gain: f32, direction: [f32; 3]) {
-        let _ = self.inner.cmd_tx.try_send(Command::WorldBinaural(id, gain, direction));
+    pub fn world_binaural(&self, id: u64, gain: f32, direction: [f32; 3]) -> bool {
+        self.inner.cmd_tx.try_send(Command::WorldBinaural(id, gain, direction)).is_ok()
     }
 
     /// How much a world sound is muffled by what stands between it and the
     /// listener: 0 clear, 0.5 behind one wall, 1 behind two or more. The
     /// low-pass and the gain cut glide to the new value; a sound that has
     /// not played yet takes it at once.
-    pub fn world_occlusion(&self, id: u64, amount: f32) {
-        let _ = self.inner.cmd_tx.try_send(Command::WorldOcclusion(id, amount));
+    pub fn world_occlusion(&self, id: u64, amount: f32) -> bool {
+        self.inner.cmd_tx.try_send(Command::WorldOcclusion(id, amount)).is_ok()
     }
 
     /// How much more of a world sound goes to the reverb of the surroundings
     /// than its distance gain (a farther sound sends relatively more; 0, the
     /// value of a new sound, keeps it dry). Glides over a buffer; a sound
     /// that has not played yet takes it at once.
-    pub fn world_reverb_send(&self, id: u64, factor: f32) {
-        let _ = self.inner.cmd_tx.try_send(Command::WorldReverbSend(id, factor));
+    pub fn world_reverb_send(&self, id: u64, factor: f32) -> bool {
+        self.inner.cmd_tx.try_send(Command::WorldReverbSend(id, factor)).is_ok()
     }
 
     /// Playback rate of a world sound, its Doppler shift: above 1 higher
     /// (coming closer), below 1 lower (going away), within
     /// [`MIN_RATE`]..[`MAX_RATE`]. Glides over a buffer; a sound that has
     /// not played yet takes it at once.
-    pub fn world_rate(&self, id: u64, rate: f32) {
-        let _ = self.inner.cmd_tx.try_send(Command::WorldRate(id, rate));
+    pub fn world_rate(&self, id: u64, rate: f32) -> bool {
+        self.inner.cmd_tx.try_send(Command::WorldRate(id, rate)).is_ok()
     }
 
     /// The reverb of the surroundings on with these parameters (they glide
@@ -339,9 +416,24 @@ impl AudioEngine {
         let _ = self.inner.cmd_tx.try_send(Command::Record(None));
     }
 
-    /// Fades a world sound out and removes it.
-    pub fn stop_world(&self, id: u64) {
-        let _ = self.inner.cmd_tx.try_send(Command::StopWorld(id));
+    /// Fades a world sound out and removes it. False when the command was
+    /// dropped (the queue is full) and the voice is still sounding: the
+    /// caller retries the stop.
+    pub fn stop_world(&self, id: u64) -> bool {
+        self.inner.cmd_tx.try_send(Command::StopWorld(id)).is_ok()
+    }
+
+    /// World voices the mixer dropped at its voice cap since the last call,
+    /// by id: a `play_world` the command queue accepted but the mixer had
+    /// no room for. None of them sounds, so a caller that recorded one as
+    /// playing must start it again (the sound manager does, each frame it
+    /// polls this).
+    pub fn take_dropped_world(&self) -> Vec<u64> {
+        let mut dropped = Vec::new();
+        while let Ok(id) = self.inner.dropped_rx.try_recv() {
+            dropped.push(id);
+        }
+        dropped
     }
 
     /// Where the ambient wind noise (Ambient channel) moves to; the
@@ -509,12 +601,23 @@ mod tests {
 mod device_tests {
     use super::*;
 
+    /// Waits for the engine's device, as the frame loop never does.
+    fn started(device: Option<&str>) -> Result<AudioEngine, AudioError> {
+        let mut start = AudioEngine::start(device.map(str::to_owned));
+        loop {
+            if let Some(answer) = start.poll() {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Opens the real default output device (plays silence briefly).
     /// Not run by default: needs audio hardware.
     #[test]
     #[ignore]
     fn opens_default_device() {
-        match AudioEngine::new() {
+        match started(None) {
             Ok(engine) => {
                 let info = engine.output_info();
                 assert!(info.sample_rate > 0 && info.channels > 0, "{info:?}");
@@ -534,7 +637,7 @@ mod device_tests {
     fn switches_output_device() {
         let outputs = output_devices();
         println!("outputs: {outputs:?}\ninputs: {:?}", input_devices());
-        let Ok(engine) = AudioEngine::new_with_device(Some("no such device".into())) else {
+        let Ok(engine) = started(Some("no such device")) else {
             return;
         };
         engine.set_volume(Channel::Master, 0.0);
@@ -560,18 +663,133 @@ mod device_tests {
     #[test]
     #[ignore]
     fn captures_default_microphone() {
-        let mic = match MicCapture::open(None) {
-            Ok(m) => m,
-            Err(AudioError::NoDevice) => return,
-            Err(e) => panic!("{e}"),
-        };
+        let mic = MicCapture::open(None);
+        if input_devices().is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
         println!("input: {:?}", mic.device_name());
-        std::thread::sleep(std::time::Duration::from_secs(1));
         assert!(mic.samples_captured() > 24_000, "{}", mic.samples_captured());
         assert!(mic.available() > 24_000);
         println!("level: {}", mic.level());
         mic.set_device(Some("no such microphone".into()));
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(mic.is_fallback());
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    /// An engine whose device answers on the returned channel.
+    fn starting() -> (Sender<Result<(), AudioError>>, EngineStart) {
+        let params = Arc::new(SharedParams::new());
+        let (cmd_tx, _) = bounded(1);
+        let (answer, ready) = bounded(1);
+        let start = EngineStart {
+            inner: Some(Inner {
+                stream: Mutex::new(StreamController::new(cmd_tx.clone())),
+                cmd_tx,
+                dropped_rx: bounded(0).1,
+                params,
+                info: Arc::new(Mutex::new(OutputInfo::default())),
+                echo_reference: EchoReference::default(),
+                output: output::OutputThread::detached(),
+            }),
+            ready,
+            asked: None,
+        };
+        (answer, start)
+    }
+
+    #[test]
+    fn the_engine_comes_once_its_device_plays() {
+        let (answer, mut start) = starting();
+        assert!(start.poll().is_none());
+        answer.send(Ok(())).unwrap();
+        assert!(matches!(start.poll(), Some(Ok(_))));
+        drop(answer);
+        assert!(start.poll().is_none(), "given once");
+
+        let (answer, mut start) = starting();
+        answer.send(Err(AudioError::NoDevice)).unwrap();
+        assert_eq!(start.poll().map(Result::err), Some(Some(AudioError::NoDevice)));
+        assert!(start.poll().is_none(), "said once");
+
+        // the output thread died without a word
+        let (answer, mut start) = starting();
+        drop(answer);
+        assert!(matches!(start.poll(), Some(Err(AudioError::Device(_)))));
+    }
+
+    /// On the real output thread, the audio system played not answering,
+    /// then without an output: no device is opened.
+    #[test]
+    fn an_output_that_does_not_answer_never_holds_the_caller() {
+        const LONG: Duration = Duration::from_secs(120);
+        simulate_trouble(AudioTrouble::NoAnswer, LONG);
+        let begin = Instant::now();
+        let mut start = AudioEngine::start(None);
+        for _ in 0..200 {
+            assert!(start.poll().is_none());
+        }
+        // left without waiting for it, as at exit
+        drop(AudioEngine::start(None));
+        assert!(begin.elapsed() < Duration::from_secs(2), "waited {:?}", begin.elapsed());
+
+        simulate_trouble(AudioTrouble::NoOutput, LONG);
+        let begin = Instant::now();
+        let answer = loop {
+            if let Some(answer) = start.poll() {
+                break answer;
+            }
+            assert!(begin.elapsed() < Duration::from_secs(20), "no answer");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(answer.err(), Some(AudioError::NoDevice));
+        simulate_trouble(AudioTrouble::NoOutput, Duration::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    /// A world command the full queue drops is reported, not believed: a
+    /// play that never starts and a stop that never lands must not leave
+    /// the caller with a phantom voice (issue #3023).
+    #[test]
+    fn a_full_command_queue_reports_dropped_world_commands() {
+        let params = Arc::new(SharedParams::new());
+        let (cmd_tx, cmd_rx) = bounded(2);
+        let (dropped_tx, dropped_rx) = bounded(2);
+        let mixer = Arc::new(StdMutex::new(Mixer::new(params.clone(), cmd_rx, dropped_tx)));
+        let engine = AudioEngine {
+            inner: Arc::new(Inner {
+                stream: Mutex::new(StreamController::new(cmd_tx.clone())),
+                cmd_tx,
+                dropped_rx,
+                params,
+                info: Arc::new(Mutex::new(OutputInfo::default())),
+                echo_reference: EchoReference::default(),
+                output: output::OutputThread::detached(),
+            }),
+        };
+        let clip = SoundClip::from_pcm(&[0.0; 4800], 1, 48_000);
+        assert!(engine.play_world(1, Channel::Sfx, &clip, true, (1.0, 1.0)));
+        assert!(engine.play_world(2, Channel::Sfx, &clip, true, (1.0, 1.0)));
+        assert!(
+            !engine.play_world(3, Channel::Sfx, &clip, true, (1.0, 1.0)),
+            "a dropped play is reported"
+        );
+        assert!(!engine.stop_world(1), "a dropped stop is reported");
+        assert!(!engine.world_gain(1, (0.5, 0.5)), "a dropped gain is reported");
+        // the mixer drains the queue: the same commands go through now
+        let mut out = vec![0.0f32; 960];
+        let mut voice = vec![0.0f32; 960];
+        mixer.lock().unwrap().render_split(&mut out, &mut voice, false);
+        assert!(engine.stop_world(1));
     }
 }

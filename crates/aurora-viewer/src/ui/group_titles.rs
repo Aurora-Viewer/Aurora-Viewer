@@ -571,7 +571,7 @@ impl GroupTitlesUi {
                 .collect();
             let (mut list, footer) = widgets::above_footer(ui);
             Self::header(&mut list, p);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("group_titles_rows")
                 .auto_shrink([false, false])
                 .show(&mut list, |ui| {

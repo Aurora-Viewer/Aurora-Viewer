@@ -22,10 +22,40 @@
 use super::anim::Rig;
 use aurora_render::SkinBind;
 use aurora_render::arena::RangeAllocator;
-use glam::Mat4;
+use glam::{Mat4, Vec4};
 use std::collections::HashMap;
 use std::ops::Range;
 use uuid::Uuid;
+
+// A dense mesh prepares every joint through the last weighted one. An
+// unused bind in the middle must be safe too, even when a later vertex
+// multiplies its product by zero. Check both operands before GPU upload.
+// Four products of values up to 2^60 sum to at most 2^122 in f32.
+// Test each lane directly: a floating-point maximum can hide a NaN.
+#[inline]
+fn usable_skin_matrix(m: Mat4) -> bool {
+    let limit = Vec4::splat((1u64 << 60) as f32);
+    (m.x_axis.abs().cmple(limit) & m.y_axis.abs().cmple(limit) & m.z_axis.abs().cmple(limit) & m.w_axis.abs().cmple(limit)).all()
+}
+
+pub(super) fn safe_matrix(m: Mat4) -> Mat4 {
+    if usable_skin_matrix(m) { m } else { Mat4::IDENTITY }
+}
+
+pub(super) fn safe_columns(m: Mat4) -> [[f32; 4]; 4] {
+    safe_matrix(m).to_cols_array_2d()
+}
+
+/// Repair the source as well, so motion history receives the same pose.
+#[inline]
+pub(super) fn checked_pose(columns: &mut [[f32; 4]; 4]) -> Mat4 {
+    let pose = Mat4::from_cols_array_2d(columns);
+    if usable_skin_matrix(pose) {
+        return pose;
+    }
+    *columns = Mat4::IDENTITY.to_cols_array_2d();
+    Mat4::IDENTITY
+}
 
 #[derive(Default)]
 pub(super) struct SkinBinds {
@@ -95,7 +125,7 @@ impl SkinBinds {
             let base = self.alloc(n as u32 + 1) as usize;
             for j in 0..n {
                 self.list[base + j] = SkinBind {
-                    inverse_bind: rig.default_world_inv[j].to_cols_array_2d(),
+                    inverse_bind: safe_columns(rig.default_world_inv[j]),
                     joint: [j as u32, 0, 0, 0],
                 };
             }
@@ -121,7 +151,7 @@ impl SkinBinds {
         for (i, (name, ib)) in skin.joint_names.iter().zip(&skin.inverse_bind).enumerate() {
             let (joint, ib) = rig.skin_bind(name, *ib);
             self.list[base as usize + i] = SkinBind {
-                inverse_bind: ib.to_cols_array_2d(),
+                inverse_bind: safe_columns(ib),
                 joint: [joint as u32, 0, 0, 0],
             };
         }
@@ -158,10 +188,12 @@ mod tests {
             scale: vec![glam::Vec3::ONE; joints],
             default_world_inv: vec![Mat4::IDENTITY; joints],
             order: (0..joints).collect(),
+            world_order: Default::default(),
             names: (0..joints).map(|j| (format!("j{j}"), j)).collect(),
             canonical_names: (0..joints).map(|j| format!("j{j}")).collect(),
             pelvis: 0,
             tag_chain: Vec::new(),
+            pose_joints: Default::default(),
             skin_points: Default::default(),
         }
     }
@@ -183,6 +215,43 @@ mod tests {
 
     fn joints(b: &SkinBinds, base: u32, len: usize) -> Vec<u32> {
         b.list()[base as usize..base as usize + len].iter().map(|s| s.joint[0]).collect()
+    }
+
+    #[test]
+    fn invalid_binds_do_not_reach_the_gpu_or_shift_the_next_joint() {
+        let rig = rig(3);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX] {
+            for lane in 0..16 {
+                let mut s = skin(&["j0", "j1", "j2"]);
+                let mut columns = s.inverse_bind[1].to_cols_array();
+                columns[lane] = invalid;
+                s.inverse_bind[1] = Mat4::from_cols_array(&columns);
+                let mut b = SkinBinds::default();
+                let base = b.mesh(Uuid::from_u128(1), &s, &rig) as usize;
+                let entries = &b.list()[base..base + 3];
+                assert_eq!(entries[0].inverse_bind, s.inverse_bind[0].to_cols_array_2d());
+                assert_eq!(entries[1].inverse_bind, Mat4::IDENTITY.to_cols_array_2d());
+                assert_eq!(entries[2].inverse_bind, s.inverse_bind[2].to_cols_array_2d());
+                assert_eq!(entries[2].joint[0], 2);
+            }
+        }
+        let largest = Mat4::from_cols_array(&[(1u64 << 60) as f32; 16]);
+        assert!(usable_skin_matrix(largest));
+        assert!((largest * largest).is_finite());
+    }
+
+    #[test]
+    fn pose_history_keeps_valid_bits_and_replaces_bad_joints() {
+        let mut valid = Mat4::from_translation(glam::Vec3::new(-0.0, -0.5, 0.125)).to_cols_array_2d();
+        let bits = valid.map(|col| col.map(f32::to_bits));
+        assert_eq!(checked_pose(&mut valid).to_cols_array_2d().map(|col| col.map(f32::to_bits)), bits);
+        assert_eq!(valid.map(|col| col.map(f32::to_bits)), bits);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX] {
+            let mut bad = valid;
+            bad[3][2] = invalid;
+            assert_eq!(checked_pose(&mut bad), Mat4::IDENTITY);
+            assert_eq!(bad, Mat4::IDENTITY.to_cols_array_2d());
+        }
     }
 
     #[test]

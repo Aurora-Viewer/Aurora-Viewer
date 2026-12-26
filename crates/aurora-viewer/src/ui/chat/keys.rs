@@ -106,7 +106,7 @@ pub(super) fn handle(ctx: &egui::Context, st: &mut ChatUi, order: &[Tab], action
         && crate::ui::close_key::take(ctx, window)
     {
         let next = after_close(order, closed);
-        st.select_tab(next);
+        st.select_after_close(next);
         st.reveal = next;
         actions.push(ConvAction::Close(closed));
         return;

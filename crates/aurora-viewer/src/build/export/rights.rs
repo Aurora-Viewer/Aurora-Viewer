@@ -47,9 +47,18 @@
 //! - A texture is written only with an inventory item that lets it be
 //!   exported, or (Second Life) our own upload of which we hold an item:
 //!   the file takes that item's name. The blank texture is never written.
+//! - A face's PBR material (glTF only; Aurora's own, the Legacy Viewer
+//!   exports none) is written only with an inventory item that lets it be
+//!   exported as a texture's does (a material has no upload comment) and
+//!   gives copy, modify and transfer rights, as the reference viewers ask to
+//!   copy an object's material (`material_export_allowed`), and from an
+//!   object that gives the same itself (`BuildTool::object_exports_materials`);
+//!   each of its textures still needs its own right, and an item with copy
+//!   and transfer rights (`material_map`). The blank material, the viewer's
+//!   built-in default, needs no item.
 
 use crate::world::inventory::Inventory;
-use crate::world::inventory::actions::{ExportGrid, asset_export_allowed};
+use crate::world::inventory::actions::{ExportGrid, asset_export_allowed, material_export_allowed, material_map_export_allowed};
 use aurora_net::inventory::InvItem;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -118,17 +127,31 @@ impl<'a> Context<'a> {
     fn some_item_allows(&self, asset: Uuid) -> bool {
         !asset.is_nil() && self.items_of(asset).iter().any(|i| asset_export_allowed(i, self.agent, self.grid))
     }
+
+    /// Only look for an upload if it could change the decision. A face
+    /// always needs an item for its file name, a sculpt map does not.
+    pub fn needs_comment(&self, id: Uuid, sculpt: bool) -> bool {
+        self.grid == ExportGrid::SecondLife
+            && !self.agent.is_nil()
+            && !id.is_nil()
+            && (sculpt || (id != aurora_prim::te::BLANK_TEXTURE && !self.items_of(id).is_empty()))
+            && !self.some_item_allows(id)
+    }
+
+    /// Only Second Life consults the mesh header, and only after the
+    /// object itself passes FSExportPermsCheck::canExportNode.
+    pub(super) fn needs_mesh_header(&self, p: &PrimFacts) -> bool {
+        self.grid == ExportGrid::SecondLife && matches!(p.shape, Shape::Mesh { creator: None }) && object(self, p)
+    }
 }
 
-/// Whether the prim may be exported (canExportNode with `dae`: a mesh may
-/// go to a Collada file, never to a backup).
-pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
+fn object(cx: &Context, p: &PrimFacts) -> bool {
     let agent = cx.agent;
     if agent.is_nil() {
         return false;
     }
     let ours = p.owner == agent && !p.group_owned;
-    let object = match cx.grid {
+    match cx.grid {
         // no megaprim case, unlike canExportNode (the module's note)
         ExportGrid::SecondLife | ExportGrid::OpenSim { export_supported: false } => ours && p.creator == agent,
         // allowOpenSimExportBy: allowOperationBy(PERM_EXPORT, agent, no group)
@@ -136,10 +159,16 @@ pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
             let mask = if ours { p.owner_mask } else { p.everyone_mask };
             p.creator == agent || mask & aurora_net::build::perm::EXPORT != 0
         }
-    };
-    if !object {
+    }
+}
+
+/// Whether the prim may be exported (canExportNode with `dae`: a mesh may
+/// go to a Collada file, never to a backup).
+pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
+    if !object(cx, p) {
         return false;
     }
+    let agent = cx.agent;
     match (&p.shape, cx.grid) {
         (Shape::Prim, _) => true,
         (Shape::Mesh { creator }, ExportGrid::SecondLife) => *creator == Some(agent),
@@ -160,8 +189,32 @@ pub fn texture(cx: &Context, id: Uuid, uploader: Option<Uuid>) -> Option<String>
     let items = cx.items_of(id);
     let first = items.first()?;
     let comment = cx.grid == ExportGrid::SecondLife && uploader == Some(cx.agent);
-    let allowed = comment || items.iter().any(|i| asset_export_allowed(i, cx.agent, cx.grid));
+    let allowed = comment || cx.some_item_allows(id);
     allowed.then(|| file_stem(&first.name))
+}
+
+/// Whether a texture that may be written ([`texture`]) may be a map of a PBR
+/// material in the file.
+pub fn material_map(cx: &Context, id: Uuid) -> bool {
+    cx.items_of(id).iter().any(|i| material_map_export_allowed(i, cx.agent))
+}
+
+/// The name a face's PBR material is written under, when it may be: the
+/// first item holding it (by name). The blank material (BLANK_MATERIAL_ASSET_ID,
+/// the default glTF look, nobody's work) needs no item.
+pub fn material(cx: &Context, id: Uuid) -> Option<String> {
+    if id.is_nil() || cx.agent.is_nil() {
+        return None;
+    }
+    if id == crate::scene::meshes::BLANK_MATERIAL {
+        return Some("Blank material".to_owned());
+    }
+    let items = cx.items_of(id);
+    let first = items.first()?;
+    items
+        .iter()
+        .any(|i| material_export_allowed(i, cx.agent, cx.grid))
+        .then(|| first.name.trim().to_owned())
 }
 
 /// LLDir::getScrubbedFileName, then spaces to underscores: a name every
@@ -293,6 +346,43 @@ mod tests {
             prim(&cx(OS_EXPORT, &inv), &facts(ME, ME, Shape::Mesh { creator: None })),
             "OpenSim: no mesh check"
         );
+    }
+
+    #[test]
+    fn only_a_missing_header_that_could_allow_export_holds_up_the_mesh() {
+        let inv = inventory(vec![]);
+        let mesh = Shape::Mesh { creator: None };
+        let ours = facts(ME, ME, mesh.clone());
+        let sl = cx(SL, &inv);
+        assert!(sl.needs_mesh_header(&ours));
+        assert!(!sl.needs_mesh_header(&facts(ME, OTHER, mesh.clone())));
+        assert!(!sl.needs_mesh_header(&facts(OTHER, ME, mesh)));
+        assert!(!sl.needs_mesh_header(&facts(
+            ME,
+            ME,
+            Shape::Mesh {
+                creator: Some(Uuid::nil())
+            }
+        )));
+        for grid in [OS_EXPORT, OS_DENIED] {
+            assert!(!cx(grid, &inv).needs_mesh_header(&ours));
+        }
+    }
+
+    #[test]
+    fn only_read_the_uploader_when_it_can_change_the_export_decision() {
+        let sculpt = |uploader| facts(ME, ME, Shape::Sculpt { map: MAP, uploader });
+        for creator in [None, Some(ME), Some(OTHER)] {
+            let items = creator.into_iter().map(|id| item(1, "Map", MAP, ME, id, FULL, 0, false));
+            let inv = inventory(items.collect());
+            for grid in [SL, OS_DENIED, OS_EXPORT] {
+                let c = cx(grid, &inv);
+                let face_changes = texture(&c, MAP, None) != texture(&c, MAP, Some(ME));
+                let sculpt_changes = prim(&c, &sculpt(None)) != prim(&c, &sculpt(Some(ME)));
+                assert_eq!(c.needs_comment(MAP, false), face_changes, "face {grid:?} {creator:?}");
+                assert_eq!(c.needs_comment(MAP, true), sculpt_changes, "sculpt {grid:?} {creator:?}");
+            }
+        }
     }
 
     #[test]
@@ -479,6 +569,119 @@ mod tests {
                 assert_eq!(name(SL).as_deref(), Some("My_wood"));
             }
         }
+    }
+
+    #[test]
+    fn a_pbr_material_needs_an_item_that_allows_its_export() {
+        let mat = Uuid::from_u128(0x3A7);
+        // (what, item, Second Life, OpenSim without export, with export)
+        let cases = [
+            (
+                "its own, full permissions",
+                item(1, "Steel", mat, ME, ME, FULL | EXPORT, 0, false),
+                true,
+                true,
+                true,
+            ),
+            (
+                "its own, no copy",
+                item(1, "Steel", mat, ME, ME, MODIFY | TRANSFER, 0, false),
+                false,
+                false,
+                false,
+            ),
+            (
+                "its own, no transfer",
+                item(1, "Steel", mat, ME, ME, COPY | MODIFY, 0, false),
+                false,
+                false,
+                false,
+            ),
+            (
+                "its own, no modify",
+                item(1, "Steel", mat, ME, ME, COPY | TRANSFER, 0, false),
+                false,
+                false,
+                false,
+            ),
+            (
+                "its own, Export but no copy",
+                item(1, "Steel", mat, ME, ME, MODIFY | TRANSFER | EXPORT, 0, false),
+                false,
+                false,
+                false,
+            ),
+            (
+                "bought, full permissions",
+                item(1, "Steel", mat, ME, OTHER, FULL, 0, false),
+                false,
+                false,
+                false,
+            ),
+            (
+                "bought, Export allowed",
+                item(1, "Steel", mat, ME, OTHER, FULL | EXPORT, 0, false),
+                false,
+                false,
+                true,
+            ),
+            (
+                "group owned",
+                item(1, "Steel", mat, ME, OTHER, FULL | EXPORT, 0, true),
+                false,
+                false,
+                false,
+            ),
+            (
+                "someone else's",
+                item(1, "Steel", mat, OTHER, OTHER, FULL | EXPORT, 0, false),
+                false,
+                false,
+                false,
+            ),
+            (
+                "a Library item",
+                item(1, "Steel", mat, LIBRARY, LIBRARY, FULL | EXPORT, COPY, false),
+                false,
+                false,
+                false,
+            ),
+        ];
+        for (what, it, sl, denied, allowed) in cases {
+            let inv = inventory(vec![it]);
+            let name = |grid| material(&cx(grid, &inv), mat);
+            assert_eq!(name(SL).is_some(), sl, "Second Life: {what}");
+            assert_eq!(name(OS_DENIED).is_some(), denied, "OpenSim without export: {what}");
+            assert_eq!(name(OS_EXPORT).is_some(), allowed, "OpenSim with export: {what}");
+            if sl {
+                assert_eq!(name(SL).as_deref(), Some("Steel"));
+            }
+        }
+        let empty = inventory(vec![]);
+        assert_eq!(material(&cx(SL, &empty), mat), None, "no item: never written");
+        assert!(
+            material(&cx(SL, &empty), crate::scene::meshes::BLANK_MATERIAL).is_some(),
+            "the built-in blank material"
+        );
+        assert_eq!(material(&cx(SL, &empty), Uuid::nil()), None);
+    }
+
+    #[test]
+    fn a_materials_map_needs_copy_and_transfer_rights() {
+        let map = Uuid::from_u128(0x3A8);
+        for (what, it, expected) in [
+            ("full permissions", item(1, "Rust", map, ME, ME, FULL, 0, false), true),
+            ("no modify", item(1, "Rust", map, ME, ME, COPY | TRANSFER, 0, false), true),
+            ("no copy", item(1, "Rust", map, ME, ME, MODIFY | TRANSFER, 0, false), false),
+            ("no transfer", item(1, "Rust", map, ME, ME, COPY | MODIFY, 0, false), false),
+            ("group owned", item(1, "Rust", map, ME, OTHER, FULL, 0, true), false),
+            ("someone else's", item(1, "Rust", map, OTHER, OTHER, FULL, 0, false), false),
+            ("a Library item", item(1, "Rust", map, LIBRARY, LIBRARY, FULL, COPY, false), false),
+        ] {
+            let inv = inventory(vec![it]);
+            assert_eq!(material_map(&cx(SL, &inv), map), expected, "{what}");
+        }
+        assert!(!material_map(&cx(SL, &inventory(vec![])), map), "no item");
     }
 
     #[test]

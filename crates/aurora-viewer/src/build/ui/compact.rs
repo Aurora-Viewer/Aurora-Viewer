@@ -592,7 +592,7 @@ fn transform(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut W
                 .on_hover_text(&hint)
                 .clicked();
             if clicked {
-                detach::toggle(tool, s, Block::Transform);
+                detach::press(ui.ctx(), tool, s, Block::Transform);
             }
         });
         return;
@@ -781,7 +781,7 @@ fn section_column(
         // so a width that follows the bar would show it, narrow, fit, hide it
         // and widen again on every frame (#1092).
         let width = crate::ui::widgets::scrolled_width(ui).max(1.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("c3_section", tab))
             .max_height(height)
             .auto_shrink([false, false])

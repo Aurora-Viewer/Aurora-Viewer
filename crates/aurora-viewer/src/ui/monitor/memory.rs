@@ -12,7 +12,7 @@ use egui::{Color32, Sense, vec2};
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot, out: &mut Vec<Action>) {
     super::heading(ui, p, tr!("monitor-tab-memory"), tr!("monitor-memory-sub"), |_| {});
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-memory")
         .auto_shrink([false, false])
         .show(ui, |ui| {

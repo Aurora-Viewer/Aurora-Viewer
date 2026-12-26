@@ -337,6 +337,14 @@ fn visible(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains('/')
 }
 
+/// Partial match of RlvInventory::getSharedFolder (rlvinventory.cpp): a
+/// hidden folder is skipped, a `/` in the name is not. Old RLV kits named
+/// folders `/Fernis`; the command still says `Fernis`. `@findfolder` and
+/// `@getinv` keep hiding those names (`visible`).
+fn partial_folder(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.')
+}
+
 fn folded(name: &str, legacy: bool) -> bool {
     super::naming::folded(name, legacy)
 }
@@ -429,7 +437,7 @@ fn resolve(inv: &Inventory, name: &str) -> Option<Uuid> {
                         // boost::icontains (RlvInventory::getSharedFolder):
                         // the ASCII letters only (see `findfolder` below)
                         .is_some_and(|f| {
-                            visible(&f.info.name) && f.info.name.to_ascii_lowercase().contains(&component.to_ascii_lowercase())
+                            partial_folder(&f.info.name) && f.info.name.to_ascii_lowercase().contains(&component.to_ascii_lowercase())
                         })
                 })
             })?;
@@ -833,6 +841,28 @@ impl World {
         self.rlva_inventory_change_allowed(change, actor, true)
     }
 
+    /// Appearance's Delete outfit: the user's own removal of a whole folder,
+    /// as the inventory's Delete of that folder (RlvFolderLocks::canRemoveFolder
+    /// and canRemoveItem, rlvlocks.h, which getCanRemoveOutfit asks through
+    /// get_is_category_removable and get_is_item_removable in Firestorm).
+    pub fn rlva_outfit_removable(&self, folder: Uuid) -> bool {
+        !self.rlva.enabled() || !self.rlva.inventory_locked() || self.rlva_inventory_tree_unlocked(folder, Uuid::nil())
+    }
+
+    /// RlvFolderLocks::canRenameFolder (rlvlocks.h), which Firestorm's
+    /// get_is_category_renameable (llinventoryfunctions.cpp) asks for the
+    /// inventory and for Appearance's "Rename outfit" alike: a folder keeps
+    /// its name while it or a folder inside it is explicitly locked. #RLV
+    /// carries the shared path lock of the four placement rules (their deny,
+    /// or the exception of the unshared twins), so it keeps its name while
+    /// one is set.
+    pub fn rlva_folder_renameable(&self, folder: Uuid, actor: Uuid) -> bool {
+        !self.rlva.enabled()
+            || !self.rlva.inventory_locked()
+            || (!self.rlva_explicit_folder_descendant(&FolderLocks::default(), folder, actor)
+                && !(Some(folder) == shared_root(&self.inventory) && self.rlva_has_placement_rule()))
+    }
+
     fn rlva_inventory_change_allowed(&self, change: &aurora_net::inventory::operations::Mutation, actor: Uuid, delete: bool) -> bool {
         use aurora_net::inventory::operations::Operation;
         if !self.rlva.enabled() || !self.rlva.inventory_locked() {
@@ -849,19 +879,12 @@ impl World {
                     let renamed = body.as_map().is_some_and(|m| m.contains_key("name"));
                     let to = body["parent_id"].as_uuid();
                     let removal = removal_locks.as_ref().filter(|_| self.inventory.in_folder_type(to, 14));
-                    // RlvFolderLocks::canRenameFolder (rlvlocks.h): #RLV
-                    // carries the shared path lock of the four placement
-                    // rules (their deny, or the exception of the unshared
-                    // twins), so it keeps its name while one is set.
                     (!moved
                         || removal.map_or_else(
                             || self.rlva_inventory_move_allowed(*id, to, actor),
                             |locks| locks.removable(&self.inventory, *id),
                         ))
-                        && (!renamed
-                            || !*folder
-                            || (!self.rlva_explicit_folder_descendant(&FolderLocks::default(), *id, actor)
-                                && !(Some(*id) == shared_root(&self.inventory) && self.rlva_has_placement_rule())))
+                        && (!renamed || !*folder || self.rlva_folder_renameable(*id, actor))
                 }
                 // LLInventoryModel::emptyFolderType does not apply RLVa locks.
                 // The Trash dialog still refuses to purge worn items.

@@ -32,6 +32,55 @@ use std::time::Instant;
 /// compile holds memory of its own.
 const MAX_WORKERS: usize = 12;
 
+/// The initial set holds up the first frame. Later sets can compile
+/// alongside scene downloads, decoding and geometry builds. A settings
+/// build is useful only as long as its receiver still wants it.
+#[derive(Clone, Copy)]
+pub(super) enum Schedule<'a> {
+    Immediate,
+    Background,
+    Settings(&'a std::sync::Weak<()>),
+}
+
+impl Schedule<'_> {
+    pub(super) fn cancelled(self) -> bool {
+        matches!(self, Self::Settings(ticket) if ticket.strong_count()==0)
+    }
+
+    fn workers(self, available: usize) -> usize {
+        let n = match self {
+            Self::Immediate => available,
+            _ => available.div_ceil(2),
+        };
+        n.clamp(1, MAX_WORKERS)
+    }
+
+    /// Only call on a dedicated compiler thread. On Windows the workers of
+    /// the scene, its saves and its writes, below normal, go before us.
+    pub(super) fn set_priority(self) {
+        #[cfg(windows)]
+        if !matches!(self, Self::Immediate) {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+            // SAFETY: the pseudo-handle for this thread is always valid.
+            // A refused request only leaves its priority unchanged.
+            unsafe {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            }
+        }
+    }
+}
+
+/// The order the workers take pipelines in, from what each is compiled from
+/// (`keys`): the first of every key, then the seconds, and so on. Two of
+/// the same shaders side by side (a face's and its two-sided one) kept two
+/// workers for one's work: the driver makes the second wait for the first.
+fn order<K: PartialEq>(keys: &[K]) -> Vec<usize> {
+    let repeat = |i: &usize| keys[..*i].iter().filter(|k| **k == keys[*i]).count();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_cached_key(repeat);
+    order
+}
+
 /// A pipeline the batch will make.
 pub(super) struct Slot(usize);
 
@@ -66,6 +115,14 @@ impl Owned {
         }
     }
 
+    /// Reuse a colour pass for a target with its own samples and blending.
+    pub(super) fn with_target(&self, samples: u32, blend: wgpu::BlendState) -> Self {
+        let mut target = self.clone();
+        target.rest.samples = samples;
+        target.rest.blend = Some(blend);
+        target
+    }
+
     /// This description with a fragment entry point no module has, which
     /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
     pub(super) fn without_fragment_entry(&self) -> Self {
@@ -86,6 +143,19 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
+    /// What its shaders are compiled from ([`order`]).
+    fn key(&self) -> impl PartialEq + '_ {
+        let d = &self.desc;
+        (
+            std::ptr::from_ref(self.module),
+            self.fragment.map(std::ptr::from_ref),
+            &d.vs,
+            &d.fs,
+            &d.constants,
+            &d.fold,
+        )
+    }
+
     fn make(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let d = &self.desc;
         fn borrowed(c: &[(String, f64)]) -> Vec<(&str, f64)> {
@@ -203,9 +273,17 @@ impl<'a> Batch<'a> {
         Slot(jobs.len() - 1)
     }
 
-    /// Every pipeline made, on up to [`MAX_WORKERS`] threads; those no
-    /// worker could take (none could start) on this one.
+    /// A background fold has no settings receiver that can withdraw it.
     pub(super) fn run(self, device: &wgpu::Device) -> Done {
+        self.compile(device, Schedule::Background).expect("a fold cannot be cancelled")
+    }
+
+    /// Leave driver calls in progress alone. Once the receiver goes
+    /// away, stop taking jobs and never resolve a partial set.
+    pub(super) fn compile(self, device: &wgpu::Device, schedule: Schedule<'_>) -> Option<Done> {
+        if schedule.cancelled() {
+            return None;
+        }
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
         let made: Vec<OnceLock<(wgpu::RenderPipeline, bool)>> = jobs.iter().map(|_| OnceLock::new()).collect();
@@ -214,34 +292,34 @@ impl<'a> Batch<'a> {
             Some(check) => job.make_checked(device, check),
             None => (job.make(device), false),
         };
+        let available = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
         // (a serial check makes every one on this thread, below)
         let workers = if check.as_ref().is_some_and(|c| c.serial) {
             0
         } else {
-            std::thread::available_parallelism()
-                .map_or(4, std::num::NonZero::get)
-                .min(MAX_WORKERS)
-                .min(jobs.len())
+            schedule.workers(available).min(jobs.len())
         };
         let parent = crate::gpu_alloc::enclosing();
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
         let cache = crate::pipeline_cache::capture(device);
+        let order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
             for n in 0..workers {
-                let (jobs, made, next, parent, make, cache) = (&jobs, &made, &next, parent.as_deref(), &make, &cache);
+                let (jobs, made, order, next, parent, make, cache) = (&jobs, &made, &order, &next, parent.as_deref(), &make, &cache);
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
+                        schedule.set_priority();
                         let _cache = crate::pipeline_cache::enter(cache);
                         crate::gpu_alloc::on_worker(device, parent, || {
-                            loop {
-                                let i = next.fetch_add(1, Ordering::Relaxed);
-                                let (Some(job), Some(slot)) = (jobs.get(i), made.get(i)) else {
+                            while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                if schedule.cancelled() {
                                     break;
-                                };
+                                }
+                                let (job, slot) = (&jobs[i], &made[i]);
                                 let _ = slot.set(make(job));
                             }
                         });
@@ -255,8 +333,20 @@ impl<'a> Batch<'a> {
                 }
             }
         });
+        if schedule.cancelled() {
+            log::debug!(
+                "pipelines: superseded after {}/{} on {ran} threads",
+                made.iter().filter(|v| v.get().is_some()).count(),
+                jobs.len()
+            );
+            return None;
+        }
+        // No worker could start. Finish on this thread instead.
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
+                if schedule.cancelled() {
+                    return None;
+                }
                 let _ = slot.set(make(job));
             }
         }
@@ -269,7 +359,7 @@ impl<'a> Batch<'a> {
             .into_iter()
             .map(|m| m.into_inner().map_or((None, false), |(p, r)| (Some(p), r)))
             .unzip();
-        Done { made, refused }
+        Some(Done { made, refused })
     }
 }
 
@@ -290,15 +380,6 @@ impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
         done.made[self.0].take().expect("a batch's slot is taken once, after its run")
-    }
-}
-
-/// A pipeline made outside the batch (its layout or module lived only in
-/// the closure that made it).
-impl Resolve for wgpu::RenderPipeline {
-    type Out = Self;
-    fn resolve(self, _: &mut Done) -> Self {
-        self
     }
 }
 
@@ -349,6 +430,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retiring_a_settings_build_cancels_only_its_own_jobs() {
+        let first = std::sync::Arc::new(());
+        let next = std::sync::Arc::new(());
+        let (old, new) = (std::sync::Arc::downgrade(&first), std::sync::Arc::downgrade(&next));
+        let running = Schedule::Settings(&old);
+        assert!(!running.cancelled());
+        drop(first);
+        assert!(running.cancelled());
+        assert!(!Schedule::Settings(&new).cancelled());
+        assert!(!Schedule::Immediate.cancelled());
+        assert!(!Schedule::Background.cancelled());
+    }
+
+    #[test]
+    fn concurrent_compilers_leave_room_for_scene_workers() {
+        for available in 1..=64 {
+            assert_eq!(Schedule::Immediate.workers(available), available.min(MAX_WORKERS));
+            assert_eq!(Schedule::Background.workers(available), available.div_ceil(2).min(MAX_WORKERS));
+        }
+    }
+
+    #[test]
     fn a_description_keeps_its_texts_and_constants_once_owned() {
         // the constants of a closure's temporary, as `blend_pipe` writes them
         let owned = {
@@ -392,6 +495,18 @@ mod tests {
         assert_eq!(owned.rest.format, Some(wgpu::TextureFormat::Rgba16Float));
         // (no constant of the fragment stage alone unless folded)
         assert!(owned.fold.is_empty());
+    }
+
+    #[test]
+    fn a_pipeline_of_the_same_shaders_waits_for_the_others() {
+        // two pipelines of the same shaders side by side are one worker's
+        // work and another's wait
+        assert_eq!(order(&["opaque", "opaque", "mask", "mask", "blend"]), [0, 2, 4, 1, 3]);
+        // a third is after the second ones
+        assert_eq!(order(&[1, 1, 1, 2, 2]), [0, 3, 1, 4, 2]);
+        // nothing left out, nothing moved without a reason
+        assert_eq!(order(&[3, 1, 2]), [0, 1, 2]);
+        assert!(order::<u8>(&[]).is_empty());
     }
 
     fn plain(label: &str, fs: &'static str) -> PipeDesc<'static> {

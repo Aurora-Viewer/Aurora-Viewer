@@ -8,6 +8,8 @@
 //   newview/llviewerwearable.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Chaser Zaks (FS:Chaser, patch provided, textures
+//     applied by UUID)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -110,13 +112,7 @@ fn texture_allowed(world: &World, texture: Uuid) -> bool {
 /// indra/newview/lltexturectrl.cpp, takes DAD_TEXTURE cargo). Folders and
 /// other assets give nothing.
 pub fn dragged_texture(world: &World, item: Uuid) -> Option<Uuid> {
-    let id = crate::world::inventory::actions::original(&world.inventory, item)?;
-    world
-        .inventory
-        .items
-        .get(&id)
-        .filter(|item| matches!(item.asset_type, 0 | 15))
-        .map(|item| item.asset_id)
+    crate::world::inventory::actions::texture_asset(&world.inventory, item)
 }
 
 /// Whether a swatch accepts `texture` now: the same rules as the picker

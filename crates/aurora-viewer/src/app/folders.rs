@@ -1,10 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterpreference.cpp
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfloaterpreference.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -119,14 +123,26 @@ impl App {
         }
     }
 
+    /// The cache folder chosen: by the user (`by_hand`: the folder dialog,
+    /// Default folder) or by the demo's scenario (`AURORA_DEMO_CACHE_MOVE`),
+    /// whose own choice is never saved (`cache_location::ScriptedHold`).
+    pub(super) fn set_cache_folder(&mut self, location: String, by_hand: bool) {
+        // told before the check below: the folder already chosen, picked
+        // again by hand, is the user's choice from now on
+        crate::cache_location::picked(&location, by_hand);
+        if self.settings.cache_location != location {
+            // LLFloaterPreference::changeCachePath (Firestorm and Alchemy): a
+            // folder other than the one in use moves the cache at the next
+            // start, said at once (CacheWillBeMoved)
+            self.options_ui.cache_move_notice = crate::cache_location::pending(&location);
+            self.settings.cache_location = location;
+            self.folders.settings_changed = true;
+        }
+    }
+
     fn set_folder(&mut self, folder: Folder, location: String) {
         match folder {
-            Folder::Cache => {
-                if self.settings.cache_location != location {
-                    self.settings.cache_location = location;
-                    self.folders.settings_changed = true;
-                }
-            }
+            Folder::Cache => self.set_cache_folder(location, true),
             Folder::LegacyLogs => self.chat_import_chosen(PathBuf::from(location)),
             Folder::LegacyTeleports(_) => {}
             Folder::LanguageFile => {

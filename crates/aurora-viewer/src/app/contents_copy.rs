@@ -222,7 +222,55 @@ impl ContentsCopies {
 }
 
 impl App {
+    /// Removes items listed in the Open window (asked or confirmed):
+    /// `contents_delete::delete_open_now`, then the window's selection
+    /// empties, only now, so a Cancel keeps it, as in Firestorm.
+    fn remove_open_contents(&mut self, object: uuid::Uuid, ids: &[uuid::Uuid]) -> Result<(), String> {
+        let mut open = self.interactions.contents.as_mut();
+        let done = crate::build::ui::contents_delete::delete_open_now(&mut self.build, &self.world, open.as_deref_mut(), object, ids)
+            .map_err(|refused| refused.text().to_owned())?;
+        if !done && open.as_ref().is_some_and(|contents| !matches!(&contents.result, Some(Ok(_)))) {
+            return Err(aurora_i18n::tr!("build-contents-delete-unavailable").to_owned());
+        }
+        if done {
+            ui::object_actions::contents_deselect(&self.egui_ctx, object);
+            self.flush_build();
+        }
+        Ok(())
+    }
+
+    /// The DeleteItems dialog of an object's contents, whichever window
+    /// asked it, drawn each frame (the Open window lives without the build
+    /// floater). "Do not show again" turns the inventory's confirmation off,
+    /// as the shared ignore box does in Firestorm. A question whose window
+    /// closed goes with it.
+    pub(super) fn contents_delete_dialog(&mut self, ctx: &egui::Context) {
+        use crate::build::ui::contents_delete;
+        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
+        let open_window = self.interactions.contents.as_ref().map(|c| c.target.object);
+        contents_delete::drop_if_window_gone(&mut self.build, &self.world, open_window);
+        let Some(delete) = contents_delete::show(ctx, &self.palette, &mut self.build) else {
+            return;
+        };
+        if delete.dont_ask {
+            self.settings.inventory.confirm_delete = false;
+            self.settings.save();
+        }
+        let done = if delete.open_window {
+            self.remove_open_contents(delete.object, &delete.items)
+        } else {
+            let done = contents_delete::delete_now(&mut self.build, &self.world, delete.object, &delete.items)
+                .map_err(|refused| refused.text().to_owned());
+            self.flush_build();
+            done
+        };
+        if let Err(reason) = done {
+            self.contents_copy_alert(reason);
+        }
+    }
+
     pub(super) fn apply_contents_action(&mut self, action: ui::object_actions::ContentsAction) {
+        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
         use ui::object_actions::ContentsAction;
         match action {
             ContentsAction::Script(object, item) => self.open_script(aurora_net::scripts::ScriptTarget { object, item }),
@@ -233,7 +281,7 @@ impl App {
                 let Some(idx) = self.world.objects.index_of_uuid(&object) else {
                     return;
                 };
-                if !self.build.contents_editable(&self.world, idx) {
+                if !self.build.contents_removable(&self.world, idx) {
                     return;
                 }
                 let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {
@@ -243,11 +291,23 @@ impl App {
                 if !ids.iter().all(|id| items.iter().any(|item| item.id == *id)) {
                     return;
                 }
-                for id in &ids {
-                    self.build.remove_item(&self.world, idx, *id);
+                // the DeleteItems question first, as in Build › Contents
+                // (build::ui::contents_delete)
+                let name = match &ids[..] {
+                    [one] => items
+                        .iter()
+                        .find(|item| item.id == *one)
+                        .map(|item| item.name.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let delete = crate::build::ui::contents_delete::ContentsDelete::new(object, ids, name, true);
+                if let Some(now) = crate::build::ui::contents_delete::ask(&mut self.build, delete) {
+                    // checked above: the object can be modified
+                    if let Err(reason) = self.remove_open_contents(now.object, &now.items) {
+                        self.contents_copy_alert(reason);
+                    }
                 }
-                items.retain(|item| !ids.contains(&item.id));
-                self.flush_build();
             }
             ContentsAction::Drop(object, ids, ctrl) => {
                 let Some(idx) = self.world.objects.index_of_uuid(&object) else {
@@ -447,8 +507,20 @@ impl App {
         }
         self.flush_build();
         self.world.inventory.request(folder);
-        // callbackMoveInventory: the new folder selected in the inventory
-        self.inventory_ui.show_original(&self.world.inventory, folder);
+        // callbackMoveInventory: the new folder selected in the active
+        // inventory panel, its tab and filters kept (#5646);
+        // getActiveInventoryPanel takes the window in front, or opens the
+        // inventory (auto_open) unless RLVa forbids it
+        let main = self.inventory_ui.show_copied_folder_in_front(
+            &self.egui_ctx,
+            &self.world.inventory,
+            &self.settings.inventory,
+            folder,
+            self.panels.inventory,
+        );
+        if main && !self.world.rlva.has("showinv") {
+            ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+        }
         self.contents_copies
             .copies
             .push(PendingCopy::new(id, folder, &request, Instant::now()));

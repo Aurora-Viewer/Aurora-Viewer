@@ -228,3 +228,44 @@ fn minimum_material_generation_still_honors_cancellation() {
         assert!(lod(&source, options(method, 0), &AtomicBool::new(true)).is_err());
     }
 }
+
+#[test]
+fn a_decomposition_piece_past_the_vertex_limit_is_fitted_to_it_and_one_that_cannot_be_a_hull_is_left_out() {
+    // 66 points on a sphere, as V-HACD returned for a light Lowest level
+    // under a 32-vertex limit
+    let points: Vec<Vector> = (0..66)
+        .map(|i| {
+            let t = (i as f32 + 0.5) / 66.0;
+            let polar = (1.0 - 2.0 * t).acos();
+            let azimuth = i as f32 * 2.399_963;
+            Vector::new(polar.sin() * azimuth.cos(), polar.sin() * azimuth.sin(), polar.cos())
+        })
+        .collect();
+    let (points, indices) = try_convex_hull(&points).expect("sphere hull");
+    assert_eq!(points.len(), 66);
+    let hull = Hull {
+        vertices: points.iter().map(|p| [p.x, p.y, p.z]).collect(),
+        indices,
+    };
+    let fitted = fit_hull(hull.clone(), 32).expect("fitted");
+    assert!((4..=32).contains(&fitted.vertices.len()), "{} vertices", fitted.vertices.len());
+    assert!(fitted.indices.iter().flatten().all(|i| (*i as usize) < fitted.vertices.len()));
+    let fitted_points: Vec<Vector> = fitted.vertices.iter().map(|v| Vector::new(v[0], v[1], v[2])).collect();
+    assert!(has_volume(&fitted_points, &fitted.indices), "still encloses a volume");
+    // within the limit: kept as it is
+    assert_eq!(fit_hull(hull.clone(), 66).expect("kept").vertices, hull.vertices);
+    // points that all fall on one cannot make a hull again
+    let point = Hull {
+        vertices: vec![[0.1, 0.2, 0.3]; 40],
+        indices: vec![[0, 1, 2]; 38],
+    };
+    assert!(fit_hull(point, 32).is_none());
+    // a limit of 3 leaves a triangle, which the upload server refuses: left
+    // out, as is a flat piece V-HACD returns within the limit
+    assert!(fit_hull(hull.clone(), 3).is_none(), "no volume in three points");
+    let flat = Hull {
+        vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        indices: vec![[0, 1, 2], [1, 3, 2]],
+    };
+    assert!(fit_hull(flat, 32).is_none(), "a flat piece has no volume");
+}

@@ -67,7 +67,7 @@ impl Debug {
                     messages.lines.retain(|line| self.selected.is_some_and(|id| id != line.source));
                 }
             });
-            egui::ScrollArea::both().stick_to_bottom(true).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::both().stick_to_bottom(true).show(ui, |ui| {
                 for line in messages
                     .lines
                     .iter()

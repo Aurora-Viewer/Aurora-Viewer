@@ -336,10 +336,11 @@ fn pointer_button(name: &str) -> Option<egui::PointerButton> {
 
 /// The commands this frame's mouse-button presses give, among `wanted`
 /// (the explorer's Back and Forward on its side buttons). The presses stay
-/// in the input.
+/// in the input; a command bound to the middle button wins over the
+/// middle-click auto-scroll of Preferences › Accessibility › Scrolling.
 pub(crate) fn mouse(ui: &egui::Ui, wanted: impl Fn(Command) -> bool) -> Vec<Command> {
     let keys = get(ui.ctx());
-    ui.input(|i| {
+    let taken: Vec<Command> = ui.input(|i| {
         REBINDABLE
             .into_iter()
             .filter(|c| wanted(*c))
@@ -355,7 +356,11 @@ pub(crate) fn mouse(ui: &egui::Ui, wanted: impl Fn(Command) -> bool) -> Vec<Comm
                 })
             })
             .collect()
-    })
+    });
+    if !taken.is_empty() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle)) {
+        crate::ui::scroll_area::stop_autoscroll(ui.ctx());
+    }
+    taken
 }
 
 /// The keys of `command` (its first binding, or its fixed key), as the

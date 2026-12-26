@@ -783,7 +783,7 @@ fn full_list(
                 empty(ui, p, aurora_i18n::tr!("ui-notifications-nothing-to-do"));
                 return;
             }
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(max_h)
                 .min_scrolled_height(max_h)
                 .show(ui, |ui| {
@@ -892,7 +892,7 @@ pub(super) fn history_list(
         return;
     }
     let today = history::now_secs();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("notification_history")
         .max_height(max_h)
         .min_scrolled_height(max_h)
@@ -946,6 +946,9 @@ fn center_card(
             cards::card(ui, p, icons, world, env.images, env.emoji, wanted_images, n, false, true)
         }
     });
+    if window {
+        super::notifications::script_prompt_drawn(ui, n, inner.response.rect);
+    }
     // a new version of Aurora: the aurora's edge, read or not
     if matches!(n.data, Data::Update { .. }) {
         aurora::paint_edge(ui, p, inner.response.rect);

@@ -4,6 +4,7 @@
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llviewercamera.cpp,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h,
 //   newview/llviewerpartsim.cpp, newview/llviewerpartsim.h,
 //   newview/llviewerpartsource.h, newview/llviewerregion.cpp,
@@ -32,7 +33,7 @@ use super::textures::{TexSource, TextureStreamer};
 use crate::frame_profile::{Part, Parts};
 use crate::world::World;
 use aurora_net::objects::ParticleUpdate;
-use aurora_prim::particles::{self as ps, ParticleSource, SourceContext};
+use aurora_prim::particles::{self as ps, ParticleSim, ParticleSource, SourceContext};
 use aurora_render::{ParticleInstance, Renderer, particle_flags};
 use glam::Vec3;
 use std::collections::HashMap;
@@ -138,6 +139,11 @@ pub struct ParticleManager {
     images: HashMap<Uuid, ParticleImage>,
     property_owners: HashMap<Uuid, Uuid>,
     seed: u64,
+    /// The limit shared between the sources: their walk order and their
+    /// share of each burst (LLViewerPartSim).
+    sim: ParticleSim,
+    /// The sources' keys, for this frame's walk (reused).
+    walk_tmp: Vec<Uuid>,
     /// The frame's instances in source order, and their back to front
     /// order (reused).
     inst_tmp: Vec<ParticleInstance>,
@@ -157,6 +163,14 @@ pub struct ParticleManager {
 
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// LLViewerCamera::getPixelMeterRatio (indra/newview/llviewercamera.cpp,
+/// originally LGPL 2.1): pixels per metre at 1 m for a view `height` pixels
+/// tall, at the default vertical field of view `fov_y` (CameraAngle), not a
+/// zoomed one.
+pub fn pixel_meter_ratio(height: f32, fov_y: f32) -> f32 {
+    height / (2.0 * (fov_y * 0.5).tan())
 }
 
 /// Sort key of an instance: ascending keys go from the farthest to the
@@ -227,6 +241,30 @@ impl ParticleManager {
             .values()
             .find(|s| s.object == object && !s.cloud && (s.ps.is_emitting() || !s.ps.particles().is_empty()))
             .map(|s| s.owner)
+    }
+
+    /// Particles alive from what the avatar `avatar` wears, and the share of
+    /// each burst the sources make now (AURORA_DEMO_PARTICLES=crowd's log).
+    pub(crate) fn worn_particles(&self, world: &World, avatar: Uuid) -> (usize, f32) {
+        let local = world
+            .objects
+            .index_of_uuid(&avatar)
+            .and_then(|i| world.objects.get(i))
+            .map(|o| o.key.local_id);
+        let worn = self
+            .sources
+            .values()
+            .filter(|s| {
+                !s.cloud
+                    && world
+                        .objects
+                        .index_of_uuid(&s.object)
+                        .and_then(|i| world.objects.get(i))
+                        .is_some_and(|o| Some(o.parent_id) == local)
+            })
+            .map(|s| s.ps.particles().len())
+            .sum();
+        (worn, self.sim.burst_rate())
     }
 
     pub(crate) fn owner_particle_count(&self, owner: Uuid) -> usize {
@@ -405,6 +443,10 @@ impl ParticleManager {
     /// busy_pause.rs): the object updates still set up and stop the
     /// systems, nothing is simulated nor listed, and the particles go on
     /// from where they were once the world is drawn again.
+    /// `pixel_meter_ratio`: the camera's ([`pixel_meter_ratio`]), for the
+    /// sources' throttle by distance; `second`: the second camera's position
+    /// and ratio, while its window shows our avatar (it draws the same
+    /// particles).
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -415,6 +457,8 @@ impl ParticleManager {
         frozen: bool,
         paused: bool,
         eye: Vec3,
+        second: Option<(Vec3, f32)>,
+        pixel_meter_ratio: f32,
         max_particles: usize,
         draw_distance: f32,
         attached: bool,
@@ -484,7 +528,24 @@ impl ParticleManager {
         let mut budget = max_particles.saturating_sub(live);
         let mut dead = Vec::new();
         let previewed = self.preview;
-        for (id, s) in self.sources.iter_mut() {
+        // the limit is shared as LLViewerPartSim::updateSimulation shares it
+        // (ParticleSim): the walk starts at a random source, in a random
+        // direction, and every source makes the same share of its bursts.
+        // Walked in the map's order, the same sources took every free place
+        // in a busy place, frame after frame (#4558).
+        // (no throttle by distance without a view: a minimised window would
+        // otherwise stop every source)
+        let camera = (pixel_meter_ratio.is_finite() && pixel_meter_ratio > 0.0).then_some((eye, pixel_meter_ratio));
+        let second = second.filter(|(_, ratio)| ratio.is_finite() && *ratio > 0.0);
+        let throttle = self.sim.throttle(camera, second);
+        let mut walk = std::mem::take(&mut self.walk_tmp);
+        walk.clear();
+        walk.extend(self.sources.keys().copied());
+        for i in self.sim.walk(walk.len()) {
+            let id = &walk[i];
+            let Some(s) = self.sources.get_mut(id) else {
+                continue;
+            };
             let idx = world.objects.index_of_uuid(&s.emitter);
             if let Some(object) = idx
                 .and_then(|i| world.objects.get(crate::build::root_of(world, i)))
@@ -545,6 +606,7 @@ impl ParticleManager {
                 vel: Vec3::ZERO,
                 target,
                 wind: Vec3::ZERO,
+                throttle,
             };
             // sources beyond the draw distance, or of a blocked owner
             // (LLViewerPartSourceScript, flagParticles), keep simulating but do not emit
@@ -558,9 +620,13 @@ impl ParticleManager {
                 dead.push(*id);
             }
         }
+        self.walk_tmp = walk;
         for id in dead {
             self.sources.remove(&id);
         }
+        // the shares of the next frames follow the particles now alive
+        let alive: usize = self.sources.values().map(|s| s.ps.particles().len()).sum();
+        self.sim.end_frame(alive, max_particles);
         let t = parts.lap(Part::ParamsPartSim, t);
 
         // ---- instances, back to front

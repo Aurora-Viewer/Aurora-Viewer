@@ -270,7 +270,9 @@ pub fn headline(tip: &str) -> &str {
     tip[..cut].trim_end_matches('.')
 }
 
-const GAP: f32 = 2.0;
+/// Between two icons, and after what the bar puts in front of them (the
+/// shader notice's spinner).
+pub const GAP: f32 = 2.0;
 /// Height of an icon's slot in the location field, the side of its glyph
 /// and the width of a slot without a label: the landmark star of the bar
 /// (`bars.rs`) uses the same ones to line up with these icons.

@@ -6,6 +6,8 @@
 //   newview/tests/llworldmipmap_test.cpp
 //     Copyright (C) 2001-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liru Færs and Shyotl Kuhr (Singularity Viewer,
+//     map tiles of variable size regions) and Cinder Roxley (their port)
 //   newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
 //     originally LGPL 2.1 only
@@ -101,6 +103,9 @@ struct Entry {
     /// gap in the region pictures until MISSING_RETRY has passed, its
     /// texture still drawn.
     refetch_failed: Option<Instant>,
+    /// When the tile's texture came (its pixels read again since leave it
+    /// as it is): the world map fades in a tile that has just come.
+    came: Instant,
 }
 
 type Key = (u32, u32, u32);
@@ -186,6 +191,7 @@ impl MapTiles {
                 keep: false,
                 kept: now,
                 refetch_failed: None,
+                came: now,
             },
         );
     }
@@ -195,6 +201,14 @@ impl MapTiles {
     /// `Err(true)` = settled without an image (missing), `Err(false)` = pending.
     pub fn get(&mut self, level: u32, x: u32, y: u32, load: bool) -> Result<egui::TextureHandle, bool> {
         self.touch(level, x, y, load, false).map(|(tex, _)| tex)
+    }
+
+    /// [`get`](Self::get), with how long ago the tile's texture came: the
+    /// world map fades a tile in that has just come.
+    pub fn get_with_age(&mut self, level: u32, x: u32, y: u32, load: bool) -> Result<(egui::TextureHandle, Duration), bool> {
+        let (tex, _) = self.touch(level, x, y, load, false)?;
+        let age = self.tiles.get(&(level, x, y)).map_or(Duration::MAX, |e| e.came.elapsed());
+        Ok((tex, age))
     }
 
     /// Level-1 tiles of one region, north up, as a single texture, for the
@@ -301,6 +315,7 @@ impl MapTiles {
                 keep,
                 kept: now,
                 refetch_failed: None,
+                came: now,
             },
         );
         self.queue.push_back(key);
@@ -315,8 +330,13 @@ impl MapTiles {
                 continue;
             };
             e.tile = match (img, std::mem::replace(&mut e.tile, Tile::Loading)) {
-                (Some(ci), _) => {
+                (Some(ci), before) => {
                     e.refetch_failed = None;
+                    // a tile drawn already, whose pixels were read again,
+                    // does not fade in a second time
+                    if !matches!(before, Tile::Refetch(..)) {
+                        e.came = Instant::now();
+                    }
                     // one buffer for the texture upload and the kept pixels
                     let image = Arc::new(ci);
                     let pixels = e.keep.then(|| {
@@ -659,6 +679,7 @@ mod tests {
                 keep,
                 kept: Instant::now(),
                 refetch_failed: None,
+                came: Instant::now(),
             },
         );
         tex
@@ -723,6 +744,32 @@ mod tests {
         let tex = ready(&ctx, &mut tiles, (1, 21, 20), true);
         tiles.tiles.get_mut(&(1, 21, 20)).expect("tile").tile = Tile::Refetch(tex, true);
         assert_eq!(tiles.region_picture(20, 20, 2, 1).map(|t| t.id()), Ok(picture.id()));
+    }
+
+    /// The world map fades in a tile that has just come, once: its pixels
+    /// read again for a region picture leave it as it was.
+    #[test]
+    fn a_tile_comes_once_for_the_world_map_s_fade() {
+        let ctx = egui::Context::default();
+        let (mut tiles, _rt) = configured();
+        let key = (1, 30, 30);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(5)).expect("uptime");
+        let pixels = || egui::ColorImage::filled([1, 1], egui::Color32::from_rgb(30, 0, 0));
+        assert_eq!(tiles.get_with_age(1, 30, 30, true).map(|_| ()), Err(false), "asked");
+        let entry = tiles.tiles.get_mut(&key).expect("tile");
+        entry.tile = Tile::Loading;
+        entry.came = long_ago;
+        tiles.tx.send((key, Some(pixels()))).expect("channel");
+        tiles.update(&ctx);
+        let (tex, age) = tiles.get_with_age(1, 30, 30, true).expect("downloaded");
+        assert!(age < Duration::from_secs(1), "it has just come");
+        let entry = tiles.tiles.get_mut(&key).expect("tile");
+        entry.tile = Tile::Refetch(tex, true);
+        entry.came = long_ago;
+        tiles.tx.send((key, Some(pixels()))).expect("channel");
+        tiles.update(&ctx);
+        let (_, age) = tiles.get_with_age(1, 30, 30, true).expect("read again");
+        assert!(age >= Duration::from_secs(5), "drawn already: no second fade");
     }
 
     /// A map block's size is capped at the largest region, as the

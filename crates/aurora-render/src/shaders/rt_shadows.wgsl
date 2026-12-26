@@ -133,7 +133,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let across = pixel_width(pixel, depth);
     let penumbra = penumbra_pixels(far, params.soft.x, across);
     let wide = pack_penumbra(penumbra);
-    textureStore(out_glass, pixel, vec4<f32>(sun.rgb, 1.0));
+    textureStore(out_glass, pixel, vec4<f32>(sun.rgb, ray_noted(counted, sun, contact)));
     textureStore(
         out_tex,
         pixel,

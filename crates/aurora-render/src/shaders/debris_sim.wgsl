@@ -13,8 +13,9 @@
 //
 // The air that carries it: the region's wind (the frame's `rain_wind.zw`)
 // stronger higher up, eddies from a curl-noise field (divergence free: the
-// particles swirl and do not bunch up), and the shared gust curve
-// (`weather_gust`) that lifts them and makes more of them.
+// particles swirl and do not bunch up) carried as far as the wind has blown
+// (`drift`: a gust speeds them up, never moves the whole field), and the
+// shared gust curve (`weather_gust`) that lifts them and makes more of them.
 
 struct DebrisParams {
     // xyz the camera, w the frame's step (s)
@@ -26,6 +27,10 @@ struct DebrisParams {
     // x a free slot's chance to spawn this frame, y the nearest spawn (m),
     // z the farthest (m), w the size scale
     rates: vec4<f32>,
+    // how far the eddies have drifted with the wind, in their noise's
+    // cells (wrapped to DS_NOISE_CELLS; debris.rs `eddy_drift`): xy the
+    // air's (`ds_air`), zw the dust motes'
+    drift: vec4<f32>,
 };
 
 @group(1) @binding(0) var<storage, read_write> debris: array<vec4<f32>>;
@@ -181,19 +186,25 @@ fn ds_normal(xy: vec2<f32>, h: f32, z: f32) -> vec3<f32> {
 
 // ------------------------------------------------------------- the air
 
+// The noise's lattice repeats every DS_NOISE_CELLS cells (a power of two;
+// debris.rs `EDDY_CELLS`), so the drift can be wrapped to it seamlessly.
+const DS_NOISE_CELLS: i32 = 256;
+
 fn ds_noise(p: vec3<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
-    let n = vec3<u32>(vec3<i32>(i) + vec3<i32>(4096));
+    let wrap = vec3<i32>(DS_NOISE_CELLS - 1);
+    let n = vec3<u32>(vec3<i32>(i) & wrap);
+    let m = vec3<u32>((vec3<i32>(i) + vec3<i32>(1)) & wrap);
     let a = dr(n.x * 73856093u ^ n.y * 19349663u ^ n.z * 83492791u);
-    let b = dr((n.x + 1u) * 73856093u ^ n.y * 19349663u ^ n.z * 83492791u);
-    let c = dr(n.x * 73856093u ^ (n.y + 1u) * 19349663u ^ n.z * 83492791u);
-    let d = dr((n.x + 1u) * 73856093u ^ (n.y + 1u) * 19349663u ^ n.z * 83492791u);
-    let e = dr(n.x * 73856093u ^ n.y * 19349663u ^ (n.z + 1u) * 83492791u);
-    let g = dr((n.x + 1u) * 73856093u ^ n.y * 19349663u ^ (n.z + 1u) * 83492791u);
-    let h = dr(n.x * 73856093u ^ (n.y + 1u) * 19349663u ^ (n.z + 1u) * 83492791u);
-    let k = dr((n.x + 1u) * 73856093u ^ (n.y + 1u) * 19349663u ^ (n.z + 1u) * 83492791u);
+    let b = dr(m.x * 73856093u ^ n.y * 19349663u ^ n.z * 83492791u);
+    let c = dr(n.x * 73856093u ^ m.y * 19349663u ^ n.z * 83492791u);
+    let d = dr(m.x * 73856093u ^ m.y * 19349663u ^ n.z * 83492791u);
+    let e = dr(n.x * 73856093u ^ n.y * 19349663u ^ m.z * 83492791u);
+    let g = dr(m.x * 73856093u ^ n.y * 19349663u ^ m.z * 83492791u);
+    let h = dr(n.x * 73856093u ^ m.y * 19349663u ^ m.z * 83492791u);
+    let k = dr(m.x * 73856093u ^ m.y * 19349663u ^ m.z * 83492791u);
     return mix(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), mix(mix(e, g, u.x), mix(h, k, u.x), u.y), u.z) * 2.0 - 1.0;
 }
 
@@ -220,9 +231,11 @@ fn ds_air(p: vec3<f32>, above: f32) -> vec3<f32> {
     // (light, rolling on the surface) catches more of it down there
     let floor_share = select(0.15, 0.4, dp.look.x == DK_SAND);
     let profile = clamp(log(max(above, 0.05) / 0.05 + 1.0) / log(201.0), floor_share, 1.0);
-    // the eddies drift with the wind and churn faster in it
+    // the eddies drift as far as the wind has blown (not the wind now
+    // times the clock: each gust moved the whole field, the debris swept
+    // one way and swung back) and churn faster in it
     let t = dp.wind.w;
-    let q = p * 0.18 - vec3<f32>(wind * t * 0.18, t * 0.05);
+    let q = p * 0.18 - vec3<f32>(dp.drift.xy, t * 0.05);
     let eddy = ds_curl(q) * (0.4 + 0.12 * speed) * (0.6 + 0.8 * gust);
     // a gust lifts what it blows (strongest near the ground, where it
     // rolls over obstacles)
@@ -427,7 +440,7 @@ fn cs_debris(@builtin(global_invocation_id) id: vec3<u32>) {
             0.6 * sin(t * 0.19 + dr(seed + 35u) * 6.28) - 0.1
         ) * (0.015 + 0.025 * dr(seed + 36u));
         let tt = dp.wind.w;
-        let swirl = ds_curl(p.xyz * 0.35 - vec3<f32>(dp.wind.xy * tt * 0.35, tt * 0.03)) * (0.02 + 0.06 * clamp(length(dp.wind.xy) / 4.0, 0.0, 1.0));
+        let swirl = ds_curl(p.xyz * 0.35 - vec3<f32>(dp.drift.zw, tt * 0.03)) * (0.02 + 0.06 * clamp(length(dp.wind.xy) / 4.0, 0.0, 1.0));
         let toward = vec3<f32>(dp.wind.xy * 0.7, 0.0) + swirl + wander;
         let vel = v.xyz + (toward - v.xyz) * (1.0 - exp(-dt * 0.6));
         var q2 = vec4<f32>(p.xyz + vel * dt, p.w);

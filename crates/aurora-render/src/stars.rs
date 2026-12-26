@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_the_map_at_its_size() {
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert!(env.contains(&format!("const MW_WIDTH: u32 = {MILKY_WAY_WIDTH}u;")));
         assert!(env.contains(&format!("const MW_HEIGHT: u32 = {MILKY_WAY_HEIGHT}u;")));
         assert!(env.contains("@binding(25) var milky_way_map: texture_2d<u32>;"));

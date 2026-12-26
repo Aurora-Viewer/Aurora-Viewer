@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsgridhandler.cpp
+//   [Firestorm] newview/fsgridhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
 //     originally LGPL 2.1 only
-//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
 //   newview/llenvironment.cpp, newview/llenvironment.h,
 //   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
 //   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
@@ -21,22 +21,28 @@
 //   newview/llpreviewscript.cpp, newview/llsidepaneliteminfo.cpp,
 //   newview/llsidepaneliteminfo.h, newview/lltexturectrl.cpp,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
-//   newview/llviewerinventory.cpp, newview/llvoavatar.cpp,
+//   newview/llviewerinventory.cpp, newview/llviewermenu.cpp, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/daeexport.cpp
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders), Zi
+//     Ree (FS:Zi, no-copy items not restored) and Hecklezz (FS:TJ, folder
+//     from selection on recent tabs)
+//   [Firestorm] newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
 //     originally LGPL 2.1 or later
-//   newview/fsexportperms.cpp
+//   [Firestorm] newview/fsexportperms.cpp
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits
 //     originally LGPL 2.1 or later
-//   newview/lfsimfeaturehandler.cpp
+//   [Firestorm] newview/lfsimfeaturehandler.cpp
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
-//   newview/rlvinventory.cpp, newview/rlvinventory.h
+//   [Second Life viewer] newview/llpanelvolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -162,6 +168,22 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
 }
 
+/// Transfer check for taking a rezzed object: Second Life viewer and
+/// Firestorm, get_derezzable_objects (indra/newview/llviewermenu.cpp) and
+/// LLPermissions::allowTransferTo (indra/llinventory/llpermissions.cpp).
+/// Effective ownership already authorizes Take; otherwise the current
+/// owner's transfer bit,
+/// not the agent's inventory mask or the next-owner mask, must permit it.
+/// None means the simulator's object properties are still needed. The
+/// caller separately checks effective modify/transfer and removal rights.
+pub fn object_take_transfer(effective_owner: bool, properties: Option<&aurora_net::build::ObjectProps>) -> Option<bool> {
+    if effective_owner {
+        Some(true)
+    } else {
+        properties.map(|p| p.owner_mask & TRANSFER != 0)
+    }
+}
+
 /// Rights on a script of an object's contents, as the Second Life viewer's
 /// and Firestorm's LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp)
 /// and LLTaskInvFVBridge::isItemRenameable
@@ -174,14 +196,32 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
 /// group (`member`) gets the group's and everyone's masks, anyone else
 /// everyone's. An item nobody owns allows nothing. A god's rights are the
 /// caller's (`with_god`). A friend's grant to modify their objects
-/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see the AV plan.
+/// The same rule as `task_operation_mask`, without the grant.
 pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
+    task_operation_mask(item, agent, member, manipulate, false)
+}
+
+/// The rights `agent` may use on an item of an object's contents, as
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE) answers for each
+/// bit (indra/newview/llagent.cpp, through LLPermissions::allowOperationBy,
+/// indra/llinventory/llpermissions.cpp); LLTaskInvFVBridge::isItemRenameable
+/// and renameItem (indra/newview/llpanelobjectinventory.cpp) ask it for
+/// Modify. The owner's mask for the agent who owns the item, for a member
+/// with the object-manipulation power (`manipulate`) when a group owns it,
+/// and for a friend who granted the agent the right to modify their objects
+/// (`granted`, LLAgent::isGrantedProxy; never for a group's item); the
+/// group's and everyone's masks for another member of the item's group
+/// (`member`); everyone's mask otherwise. An item nobody owns allows
+/// nothing. A god's rights are the caller's (`with_god`).
+pub fn task_operation_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool, granted: bool) -> u32 {
     let acts_as_owner = if item.group_owned {
         member && manipulate
-    } else if item.owner_id.is_nil() {
-        return 0;
     } else {
-        owns(false, item.owner_id, agent)
+        if item.owner_id.is_nil() {
+            return 0;
+        }
+        item.owner_id == agent || granted
     };
     if acts_as_owner {
         item.owner_mask
@@ -327,15 +367,37 @@ pub fn asset_export_allowed(item: &InvItem, agent: Uuid, grid: ExportGrid) -> bo
     }
 }
 
-/// Whether the agent may write a wearable's slider values to an appearance
-/// XML file (the Export XML button of the shape, physics and layer editors).
-/// Stricter than the Legacy Viewer, whose Advanced > Character > Appearance
-/// to XML (LLVOAvatar::dumpArchetypeXML, indra/newview/llvoavatar.cpp)
-/// checks nothing: it asks modify rights, like the Import button
+/// Whether an inventory item lets its PBR material be written to an exported
+/// file. No reference viewer exports an object's materials: the asset rule
+/// above, and what their nearest feature asks, copying an object's material
+/// to give it to another, which takes an item with copy, modify and transfer
+/// rights (LLMaterialEditor::canClipboardObjectsMaterial,
+/// can_use_objects_material, indra/newview/llmaterialeditor.cpp). A material
+/// of ours that came back restricted, or was made from a no-transfer texture,
+/// is not written.
+pub fn material_export_allowed(item: &InvItem, agent: Uuid, grid: ExportGrid) -> bool {
+    asset_export_allowed(item, agent, grid) && agent_mask(item, agent) & (COPY | MODIFY | TRANSFER) == COPY | MODIFY | TRANSFER
+}
+
+/// Whether an inventory item lets its texture be written as a map of a PBR
+/// material: the material editor takes only textures with copy and transfer
+/// rights for its maps (LLMaterialEditor::postBuild,
+/// setFilterPermissionMasks, indra/newview/llmaterialeditor.cpp). Beside the
+/// rule of the texture itself ([`asset_export_allowed`], or its uploader).
+pub fn material_map_export_allowed(item: &InvItem, agent: Uuid) -> bool {
+    agent_mask(item, agent) & (COPY | TRANSFER) == COPY | TRANSFER
+}
+
+/// Whether the agent may write one wearable's slider values to an appearance
+/// XML file (the Export XML button of the shape, physics and layer editors,
+/// and nothing else). The Second Life viewer's editors have no such button,
+/// so it is Aurora's own rule: it asks modify rights, like the Import button
 /// (LLPanelEditWearable `import_btn`, allowModifyBy,
 /// indra/newview/llpaneleditwearable.cpp). A no-modify shape is often a
 /// bought one; its sliders stay visible, but it is not written to a file.
-/// The file never carries a texture id.
+/// The file never carries a texture id. The export of the whole appearance
+/// (`world::appearance_xml`) asks nothing, as the reference viewers'
+/// LLVOAvatar::dumpArchetypeXML (indra/newview/llvoavatar.cpp).
 pub fn appearance_xml_export_allowed(item: &InvItem, agent: Uuid) -> bool {
     agent_mask(item, agent) & MODIFY != 0
 }
@@ -535,6 +597,33 @@ pub fn original(inv: &Inventory, mut id: Uuid) -> Option<Uuid> {
         id = it.asset_id;
     }
     None
+}
+/// The texture an inventory entry dragged into a texture swatch carries: a
+/// texture or a snapshot, through its link (LLTextureCtrl::handleDragAndDrop
+/// takes DAD_TEXTURE cargo, indra/newview/lltexturectrl.cpp). Folders and
+/// other assets give nothing.
+pub fn texture_asset(inv: &Inventory, item: Uuid) -> Option<Uuid> {
+    let id = original(inv, item)?;
+    inv.items
+        .get(&id)
+        .filter(|item| matches!(item.asset_type, 0 | 15))
+        .map(|item| item.asset_id)
+}
+/// The texture of the inventory entry `item` (through its link) that a light
+/// of this viewer alone may project (the photo mode's studio lights): a
+/// texture or a snapshot the agent may copy, read afresh each time.
+///
+/// The light texture of a rezzed prim has no such limit in the Second Life
+/// viewer, Firestorm and Alchemy (LLPanelVolume::getState,
+/// indra/newview/llpanelvolume.cpp: setImmediateFilterPermMask(PERM_NONE);
+/// copy and transfer are asked for a worn prim, which others receive).
+/// Stricter here: a no-copy texture would go into the prim with its item,
+/// and this light has no prim to take it. A no-transfer one is fine, nothing
+/// of it leaves the viewer.
+pub fn light_texture(inv: &Inventory, item: Uuid) -> Option<Uuid> {
+    let id = original(inv, item)?;
+    let held = held(inv, inv.items.get(&id)?);
+    texture_asset(inv, id).filter(|asset| held & COPY != 0 && !asset.is_nil())
 }
 pub fn default_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     let item = original(inv, id).and_then(|id| inv.items.get(&id));
@@ -849,6 +938,17 @@ pub fn paste(
         ..Default::default()
     };
     let outfit = links && outfit_destination(inv, to);
+    // a link is not linked again (LLInvFVBridge::isClipboardPasteableAsLink,
+    // as `paste_allowed`; #6028), whether pasted or dropped as a link: every
+    // id of the selection, before `roots` drops a link inside a selected
+    // folder
+    if links
+        && ids
+            .iter()
+            .any(|id| inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 24 | 25)))
+    {
+        return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+    }
     for id in roots(inv, ids) {
         if id == to || under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
@@ -888,7 +988,16 @@ pub fn paste(
     }
     Ok(change)
 }
-pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, worn: &HashSet<Uuid>) -> Result<Mutation, String> {
+/// Folder from selection: a new folder in the selection's folder, the
+/// selection moved into it. Port of `new_folder_from_selected`
+/// (indra/newview/llinventoryfunctions.cpp, LLInventoryAction::doToSelected):
+/// the items must share a folder. A worn item is moved like any other
+/// (#5001), as in Firestorm, whose `LLInvFVBridge::getClipboardEntries`
+/// (indra/newview/llinventorybridge.cpp, FIRE-35996) leaves the entry enabled
+/// for it. The Second Life viewer and Alchemy grey it out with "Cut" when
+/// `canMenuCut` fails, which a worn item makes it do; Firestorm is followed
+/// because a move keeps the item's id, so it stays worn.
+pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Result<Mutation, String> {
     let ids = roots(inv, ids);
     let to = ids
         .first()
@@ -902,10 +1011,9 @@ pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, worn: &Ha
         Operation::Folder { id, .. } => *id,
         _ => return Err(aurora_i18n::tr!("common-folder-not-found").into()),
     };
-    let holds_worn = worn_ancestors(inv, worn);
     for id in ids {
-        if !relocatable(inv, id, protected) || holds_worn.contains(&id) {
-            return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-or-worn-item").into());
+        if !relocatable(inv, id, protected) {
+            return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-item").into());
         }
         push_move(inv, id, new, &mut change)?;
     }
@@ -984,6 +1092,7 @@ pub fn demo_mutate(inv: &mut Inventory, agent: Uuid, change: Mutation) -> Result
                     }
                     if body.has("thumbnail") {
                         it.thumbnail = body["thumbnail"]["asset_id"].as_uuid();
+                        it.thumbnail_known = true;
                     }
                     if body.has("flags") {
                         it.flags = body["flags"].as_u32();
@@ -1240,7 +1349,13 @@ pub fn paste_allowed(
             if cut {
                 relocatable(inv, *id, protected) && !holds_worn.contains(id)
             } else if links {
-                original(inv, *id).is_some_and(|id| {
+                // LLInvFVBridge::isClipboardPasteableAsLink
+                // (indra/newview/llinventorybridge.cpp): a link's actual
+                // type cannot be linked (LLAssetType::lookupCanLink), so a
+                // copied link does not offer Paste as link (#6028; Aurora
+                // linked its original instead)
+                inv.items.get(id).is_none_or(|it| !matches!(it.asset_type, 24 | 25))
+                    && original(inv, *id).is_some_and(|id| {
                     !library(inv, id) && !in_type(inv, id, 14) && inv.items.get(&id).is_none_or(|it| !matches!(it.asset_type, 2 | 49))
                 })
             } else {
@@ -1445,6 +1560,203 @@ mod label_rights_tests {
 }
 
 #[cfg(test)]
+mod task_operation_tests {
+    use super::*;
+    use aurora_net::build::TaskItem;
+
+    #[test]
+    fn task_item_rights_follow_allow_operation() {
+        let agent = Uuid::from_u128(0xA);
+        let other = Uuid::from_u128(0xB);
+        let group = Uuid::from_u128(0x6);
+        let library_owner = Uuid::from_u128(0x11B);
+        let item = |owner_id: Uuid, group_owned: bool, owner_mask: u32, group_mask: u32, everyone_mask: u32| TaskItem {
+            owner_id: if group_owned { Uuid::nil() } else { owner_id },
+            group_id: group,
+            group_owned,
+            owner_mask,
+            group_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        // (case, item, member, manipulate, granted, rights)
+        let cases = [
+            ("own, full", item(agent, false, FULL, 0, 0), false, false, false, FULL),
+            (
+                "own, no copy",
+                item(agent, false, MODIFY | TRANSFER, 0, 0),
+                false,
+                false,
+                false,
+                MODIFY | TRANSFER,
+            ),
+            (
+                "own, no modify",
+                item(agent, false, COPY | TRANSFER, 0, 0),
+                false,
+                false,
+                false,
+                COPY | TRANSFER,
+            ),
+            (
+                "own, no transfer",
+                item(agent, false, COPY | MODIFY, 0, 0),
+                false,
+                false,
+                false,
+                COPY | MODIFY,
+            ),
+            ("group owned, power", item(other, true, FULL, COPY, 0), true, true, false, FULL),
+            ("group owned, member", item(other, true, FULL, COPY, 0), true, false, false, COPY),
+            ("group owned, not member", item(other, true, FULL, COPY, 0), false, false, false, 0),
+            (
+                "group owned, a friend's rights do not count",
+                item(other, true, FULL, 0, 0),
+                false,
+                false,
+                true,
+                0,
+            ),
+            (
+                "someone else's",
+                item(other, false, FULL, 0, TRANSFER),
+                false,
+                false,
+                false,
+                TRANSFER,
+            ),
+            (
+                "someone else's, group member",
+                item(other, false, FULL, MODIFY, 0),
+                true,
+                false,
+                false,
+                MODIFY,
+            ),
+            (
+                "someone else's, may modify their objects",
+                item(other, false, FULL, 0, 0),
+                false,
+                false,
+                true,
+                FULL,
+            ),
+            (
+                "someone else's, granted, no modify",
+                item(other, false, COPY | TRANSFER, 0, 0),
+                false,
+                false,
+                true,
+                COPY | TRANSFER,
+            ),
+            ("Library", item(library_owner, false, FULL, 0, COPY), false, false, false, COPY),
+            ("nobody's", item(Uuid::nil(), false, FULL, FULL, FULL), true, true, true, 0),
+        ];
+        for (case, item, member, manipulate, granted, rights) in cases {
+            assert_eq!(task_operation_mask(&item, agent, member, manipulate, granted), rights, "{case}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod texture_asset_tests {
+    use super::*;
+    use crate::world::inventory::Folder;
+
+    fn item(id: Uuid, asset_type: i32, asset_id: Uuid) -> InvItem {
+        InvItem {
+            id,
+            asset_type,
+            asset_id,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_dragged_texture_or_snapshot_gives_its_asset() {
+        let mut inv = Inventory::default();
+        let texture = Uuid::from_u128(1);
+        let snapshot = Uuid::from_u128(2);
+        let texture_id = Uuid::from_u128(11);
+        let snapshot_id = Uuid::from_u128(12);
+        inv.items.insert(texture, item(texture, 0, texture_id));
+        inv.items.insert(snapshot, item(snapshot, 15, snapshot_id));
+        assert_eq!(texture_asset(&inv, texture), Some(texture_id));
+        assert_eq!(texture_asset(&inv, snapshot), Some(snapshot_id));
+    }
+
+    #[test]
+    fn links_follow_to_their_texture() {
+        let mut inv = Inventory::default();
+        let original = Uuid::from_u128(3);
+        let link = Uuid::from_u128(4);
+        let asset = Uuid::from_u128(13);
+        inv.items.insert(original, item(original, 0, asset));
+        inv.items.insert(link, item(link, 24, original));
+        assert_eq!(texture_asset(&inv, link), Some(asset));
+    }
+
+    #[test]
+    fn any_texture_or_snapshot_fits_whatever_its_owner_or_rights() {
+        // Firestorm's LLTextureCtrl DND filter is PERM_NONE: the profile
+        // stores sl_image_id as a reference, not a copy of the pixels, so
+        // the strictest reference rule is that every item fits.
+        let agent = Uuid::from_u128(0xA);
+        let library = Uuid::from_u128(0xB);
+        let cases = [
+            ("owned, full", agent, false, FULL, 0),
+            ("owned, no copy", agent, false, MODIFY | TRANSFER, 0),
+            ("owned, no modify", agent, false, COPY | TRANSFER, 0),
+            ("owned, no transfer", agent, false, COPY | MODIFY, 0),
+            ("group-owned", agent, true, 0, 0),
+            ("someone else's", Uuid::from_u128(0xC), false, 0, 0),
+            ("Library", library, false, 0, FULL),
+            ("none", agent, false, 0, 0),
+        ];
+        for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+            let mut inv = Inventory::default();
+            let item = Uuid::from_u128(20);
+            let asset = Uuid::from_u128(21);
+            inv.items.insert(
+                item,
+                InvItem {
+                    id: item,
+                    asset_id: asset,
+                    asset_type: 0,
+                    owner,
+                    group_owned,
+                    owner_mask,
+                    everyone_mask,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(texture_asset(&inv, item), Some(asset), "{case}");
+        }
+    }
+
+    #[test]
+    fn folders_and_other_assets_give_nothing() {
+        let mut inv = Inventory::default();
+        let folder = Uuid::from_u128(5);
+        let notecard = Uuid::from_u128(6);
+        inv.folders.insert(
+            folder,
+            Folder {
+                info: Default::default(),
+                children: Vec::new(),
+                items: Vec::new(),
+                state: super::FetchState::Unknown,
+                library: false,
+            },
+        );
+        inv.items.insert(notecard, item(notecard, 7, Uuid::from_u128(17)));
+        assert_eq!(texture_asset(&inv, folder), None);
+        assert_eq!(texture_asset(&inv, notecard), None);
+        assert_eq!(texture_asset(&inv, Uuid::from_u128(99)), None);
+    }
+}
+
+#[cfg(test)]
 mod animation_play_tests {
     use super::*;
     use crate::world::inventory::{FetchState, Folder};
@@ -1601,5 +1913,26 @@ mod environment_local_tests {
             ..environment(FULL)
         };
         assert!(!environment_applies_locally(&texture));
+    }
+}
+
+#[cfg(test)]
+mod object_take_transfer_tests {
+    use super::*;
+
+    #[test]
+    fn ownership_and_the_current_owner_mask_decide_transfer() {
+        assert_eq!(object_take_transfer(true, None), Some(true));
+        assert_eq!(object_take_transfer(false, None), None);
+        for owner_mask in [0, COPY, MODIFY, TRANSFER, FULL] {
+            let props = aurora_net::build::ObjectProps {
+                owner_mask,
+                everyone_mask: FULL,
+                next_owner_mask: 0,
+                ..Default::default()
+            };
+            assert_eq!(object_take_transfer(true, Some(&props)), Some(true));
+            assert_eq!(object_take_transfer(false, Some(&props)), Some(owner_mask & TRANSFER != 0));
+        }
     }
 }

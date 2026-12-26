@@ -1,19 +1,28 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterprofile.cpp, newview/llfloaterprofile.h,
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
-//   newview/llpanelprofile.cpp, newview/llpanelprofile.h
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//     with changes by PanteraPolnocy (FS:PP, contact sets in profiles)
+//   [Alchemy] newview/llprofileimagectrl.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/skins/default/xui/en/floater_profile.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/rlvhandler.cpp
+//   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -136,7 +145,7 @@ pub fn banner_image(w: usize, h: usize, rgba: &[u8]) -> egui::ColorImage {
 }
 
 /// Draw the window of `w`; false once its close button was pressed.
-pub(super) fn window(ctx: &egui::Context, env: &mut Env, w: &mut Window, index: usize) -> bool {
+pub(super) fn window(ctx: &egui::Context, env: &mut Env, w: &mut Window) -> bool {
     let world = env.world;
     let own = w.id == world.agent_id;
     let title = if own {
@@ -145,9 +154,13 @@ pub(super) fn window(ctx: &egui::Context, env: &mut Env, w: &mut Window, index: 
         display_name(world, w.scope, &w.id)
     };
     let screen = ctx.content_rect();
-    let pos = screen.center() - DEFAULT_SIZE * 0.5 + Vec2::splat(24.0 * (index % 6) as f32);
+    // the first one centred, each next one a step down and right from the
+    // last one shown (LLFloaterReg's cascade of floater_profile.xml, #6658)
+    let pos = screen.center() - DEFAULT_SIZE * 0.5;
     let win_id = window_id(w.id);
-    let mut floater = Floater::new(&win_id, title.clone(), pos, DEFAULT_SIZE).help(aurora_i18n::tr!("ui-profile-aurora-help"));
+    let mut floater = Floater::new(&win_id, title.clone(), pos, DEFAULT_SIZE)
+        .help(aurora_i18n::tr!("ui-profile-aurora-help"))
+        .cascade(widgets::CascadeGroup::Person { classic: false });
     floater.min_size = MIN_SIZE;
     let mut open = true;
     if floater.show(ctx, env.p, &mut open, |ui| body(ui, env, w)).is_some() && !own {
@@ -291,7 +304,7 @@ fn badges(f: &Facts, compact: bool) -> Vec<Badge> {
 }
 
 fn facts(world: &World, id: &Uuid, own: bool, profile: Option<&AvatarProfile>) -> Facts {
-    let friend = world.social.friends.iter().any(|f| f.id == *id);
+    let friend = world.social.friends.has(id);
     let sets = world
         .contact_sets
         .friend_sets(id)
@@ -466,7 +479,7 @@ fn body(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
         let mut inner = child.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(INSET, 0.0))));
         tabs::web(&mut inner, env, w);
     } else {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("profile-card-body", w.id, w.tab))
             .auto_shrink([false, false])
             .show(&mut child, |ui| match w.tab {
@@ -562,6 +575,10 @@ fn header(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, f: &Facts) {
             .max_rect(col)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
+    // nothing of who it is is drawn under the buttons, whatever the width:
+    // its lines are cut with "…" to the column, and a badge wider than the
+    // column is clipped at its edge (#6729)
+    who.set_clip_rect(Rect::from_x_y_ranges(col.x_range(), ui.clip_rect().y_range()).intersect(ui.clip_rect()));
     who_it_is(&mut who, env, w, f, false, status, mark);
     hero::measure(ui, key, who.min_rect().height());
     let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(tabs.shrink2(Vec2::new(10.0, 0.0))));
@@ -638,18 +655,96 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
     let id = w.id;
     let own = id == world.agent_id;
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|fr| fr.id == id);
+    let friend = world.social.friends.get(&id);
     let pic = env.pics.get(&id);
     let status = status_of(world, &id, own, profile, friend);
     paint_photo(ui, p, rect, ring, pic, &display_name(world, w.scope, &id), status, w.editing);
     let resp = ui.interact(rect, ui.scope_id().with(("profile-photo", id)), Sense::click());
-    if pic.is_some() && !w.editing && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
+    if own {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("aurora-profile-photo", id)), rect));
+    }
+    let dropped = own && profile.is_some() && photo_drop(ui, env, w, rect);
+    if pic.is_some() && !w.editing && !dropped && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
         w.open_photo(PictureSlot::SecondLife, profile.map_or(Uuid::nil(), |pr| pr.sl_image));
     }
     if w.editing {
         camera_button(ui, env, rect, profile);
     }
     status
+}
+
+/// Inventory dropped on our own picture changes it at once. Firestorm is the
+/// only reference that takes this drop: the Second Life viewer and Alchemy
+/// draw an LLProfileImageCtrl there, and their
+/// LLPanelProfileSecondLife::handleDragAndDrop returns false for the own
+/// profile (llprofileimagectrl.cpp, llpanelprofile.cpp), so nothing lands.
+/// Firestorm's LLTextureCtrl::handleDragAndDrop → doDrop → the panel's commit
+/// (lltexturectrl.cpp, llpanelprofile.cpp) has a PERM_NONE DND filter: any
+/// texture or snapshot the agent has is accepted, whatever its rights. The
+/// picture writes the asset id as the standard `sl_image_id` reference, not a
+/// copy of the pixels, so the shared rights masks (`agent_mask`, `held`,
+/// `FULL`) do not gate it; `asset_uuid_shown` is not either, since the id is
+/// not shown. One item per drop; a folder or a selection promises nothing.
+fn photo_drop(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect) -> bool {
+    let carried = crate::ui::inventory::drag::carried_ids(ui.ctx());
+    let (inside, down, released) = (
+        ui.rect_contains_pointer(rect),
+        ui.input(|i| i.pointer.primary_down()),
+        ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)),
+    );
+    let texture = carried.as_ref().and_then(|carried| match carried[..] {
+        [item] => crate::world::inventory::actions::texture_asset(&env.world.inventory, item),
+        _ => None,
+    });
+    if !inside {
+        w.photo_drop = None;
+    } else if carried.is_some() {
+        // What the drag holds, and whether its press was seen (the inventory
+        // can release its payload before a later window reads it).
+        w.photo_drop = texture.map(|asset| (asset, down || w.photo_drop.is_some_and(|p| p.1)));
+        let p = env.p;
+        ui.painter().circle_stroke(
+            rect.center(),
+            rect.width() / 2.0 + 2.0,
+            egui::Stroke::new(2.0, if texture.is_some() { p.violet_light } else { p.muted_dim }),
+        );
+        crate::ui::inventory::drag::feedback(
+            ui.ctx(),
+            if texture.is_some() {
+                egui::CursorIcon::Copy
+            } else {
+                egui::CursorIcon::NotAllowed
+            },
+        );
+    } else if down {
+        // The payload went while the button is still held: Escape, or another
+        // window consumed the drag. It is no drop.
+        w.photo_drop = None;
+    }
+    // The inventory defers the release to a later pass and clears the payload
+    // itself: the press seen over the picture is enough to land it when the
+    // button comes up.
+    let landed = w
+        .photo_drop
+        .filter(|_| inside && (released || (!down && w.photo_drop.is_some_and(|p| p.1))))
+        .map(|p| p.0);
+    let mut consume = false;
+    if let Some(asset) = landed {
+        consume = true;
+        w.photo_drop = None;
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        env.actions.push(ProfileAction::Save {
+            target: env.world.agent_id,
+            data: llsd_map! { "sl_image_id" => asset },
+        });
+    } else if inside && carried.is_some() && released {
+        // A folder or another asset is consumed here too, so that it neither
+        // opens the picture nor leaks to another target.
+        consume = true;
+        egui::DragAndDrop::clear_payload(ui.ctx());
+    }
+    consume
 }
 
 /// The name (with a staff member's tag), the names under it, the birth
@@ -728,7 +823,7 @@ fn who_it_is(
     }
     let list = badges(f, compact);
     if !list.is_empty() {
-        let is_friend = world.social.friends.iter().any(|fr| fr.id == id);
+        let is_friend = world.social.friends.has(&id);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
             for b in &list {
@@ -1120,48 +1215,82 @@ fn people_tab(f: &Facts) -> u8 {
 fn meta_line(ui: &mut egui::Ui, env: &Env, id: Uuid, own: bool, profile: Option<&AvatarProfile>, status: Status) {
     let p = env.p;
     let world = env.world;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        if let Some(pr) = profile
-            && let Some(line) = profiles::birth_line(pr, own, now())
-        {
-            let r = ui
-                .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    paint_icon(ui, "cake", rect.center(), 13.0, p.muted_dim);
-                    ui.label(RichText::new(line).size(12.0).color(p.muted));
-                })
-                .response;
-            if let Some(full) = profiles::birth_text(pr, own, now()) {
-                r.on_hover_text(format!("{}\n{full}", aurora_i18n::tr!("ui-profile-aurora-birth-date")));
-            }
-        }
-        // our own status is the top bar's (the mock-up of our profile has none)
-        if status != Status::Unknown && !own {
-            let color = match status {
-                Status::Offline => p.muted,
-                s => presence::color(p, s),
-            };
-            let text = match region_of(world, &id, own).filter(|_| status != Status::Offline) {
-                Some(region) => format!("{} · {region}", status.label()),
-                None => status.label().to_owned(),
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
-                presence::paint_mark(
-                    ui.painter(),
-                    rect.center(),
-                    4.0,
-                    status.shape(),
-                    presence::color(p, status),
-                    p.panel,
-                );
-                ui.label(RichText::new(text).size(12.0).color(color));
-            });
-        }
+    let birth = profile.and_then(|pr| profiles::birth_line(pr, own, now()).map(|line| (pr, line)));
+    // our own status is the top bar's (the mock-up of our profile has none)
+    let status_line = (status != Status::Unknown && !own).then(|| {
+        let color = match status {
+            Status::Offline => p.muted,
+            s => presence::color(p, s),
+        };
+        let text = match region_of(world, &id, own).filter(|_| status != Status::Offline) {
+            Some(region) => format!("{} · {region}", status.label()),
+            None => status.label().to_owned(),
+        };
+        (text, color)
     });
+    // the birth date and the status share the line while both fit the
+    // column whole, else the status goes under it; each is cut with "…"
+    // to the column, never drawn past it into the buttons (#6729)
+    let font = FontId::proportional(12.0);
+    let width = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), p.muted).size().x;
+    let birth_w = birth.as_ref().map_or(0.0, |(_, line)| META_ICON_W + width(line));
+    let status_w = status_line.as_ref().map_or(0.0, |(text, _)| META_DOT_W + width(text));
+    let one_line = meta_fits_one_line(birth_w, status_w, ui.available_width());
+    let draw_birth = |ui: &mut egui::Ui| {
+        let Some((pr, line)) = &birth else { return };
+        let r = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                paint_icon(ui, "cake", rect.center(), 13.0, p.muted_dim);
+                let max = ui.available_width().max(20.0);
+                ui.add(widgets::elided_label(ui, RichText::new(line).size(12.0).color(p.muted), max));
+            })
+            .response;
+        if let Some(full) = profiles::birth_text(pr, own, now()) {
+            r.on_hover_text(format!("{}\n{full}", aurora_i18n::tr!("ui-profile-aurora-birth-date")));
+        }
+    };
+    let draw_status = |ui: &mut egui::Ui| {
+        let Some((text, color)) = &status_line else { return };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
+            presence::paint_mark(
+                ui.painter(),
+                rect.center(),
+                4.0,
+                status.shape(),
+                presence::color(p, status),
+                p.panel,
+            );
+            let max = ui.available_width().max(20.0);
+            ui.add(widgets::elided_label(ui, RichText::new(text).size(12.0).color(*color), max));
+        });
+    };
+    if one_line {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = META_GAP;
+            draw_birth(ui);
+            draw_status(ui);
+        });
+    } else {
+        draw_birth(ui);
+        draw_status(ui);
+    }
+}
+
+/// The width of the birth line's cake and of the status's dot, each with
+/// the space after it.
+const META_ICON_W: f32 = 14.0 + 4.0;
+const META_DOT_W: f32 = 8.0 + 4.0;
+/// The space between the birth line and the status on one line.
+const META_GAP: f32 = 12.0;
+
+/// Whether the birth line (`birth` wide, 0 when there is none) and the
+/// status (`status` wide) fit side by side in `room`.
+fn meta_fits_one_line(birth: f32, status: f32, room: f32) -> bool {
+    birth <= 0.0 || status <= 0.0 || birth + META_GAP + status <= room
 }
 
 /// What leads a badge's text.
@@ -1742,7 +1871,7 @@ fn info_card(ui: &mut egui::Ui, env: &mut Env, w: &Window, compact: bool) {
                 partner_chip(ui, env, pr.partner);
             }
         });
-        let friend = world.social.friends.iter().find(|fr| fr.id == id);
+        let friend = world.social.friends.get(&id);
         match friend {
             // can be hidden (Preferences › Aurora › Profiles): the rights
             // stay in Contacts

@@ -29,11 +29,30 @@ impl World {
     pub fn rlva_has_locked_hud(&self) -> bool {
         let locks = super::inventory::FolderLocks::default();
         self.rlva.inventory_locked()
-            && self.rlva_worn_attachment_points().into_iter().any(|(item, point)| {
-                self.avatar_lib.attach_points.get(&point).is_some_and(|point| point.hud)
-                    && (!self.rlva_attachment_remove_at(item, point, Uuid::nil())
-                        || !self.rlva_item_folders_removable_in(&locks, item, Uuid::nil()))
-            })
+            && self
+                .rlva_worn_attachment_points()
+                .into_iter()
+                .any(|(item, point)| self.rlva_hud_locked(&locks, item, point))
+    }
+
+    /// The worn HUDs RLVa locks (`rlva_has_locked_hud`), by the id of their
+    /// root: the ones Show HUDs leaves on screen when it is turned off.
+    pub fn rlva_locked_huds(&self) -> Vec<Uuid> {
+        if !self.rlva.inventory_locked() {
+            return Vec::new();
+        }
+        let locks = super::inventory::FolderLocks::default();
+        self.rlva_worn_attachments()
+            .filter(|&(_, item, point)| self.rlva_hud_locked(&locks, item, point))
+            .map(|(root, ..)| root)
+            .collect()
+    }
+
+    /// Whether attachment `item`, worn on `point`, is a HUD the user cannot
+    /// take off.
+    fn rlva_hud_locked(&self, locks: &super::inventory::FolderLocks, item: Uuid, point: u8) -> bool {
+        self.avatar_lib.attach_points.get(&point).is_some_and(|point| point.hud)
+            && (!self.rlva_attachment_remove_at(item, point, Uuid::nil()) || !self.rlva_item_folders_removable_in(locks, item, Uuid::nil()))
     }
 
     /// RlvAttachmentLocks::hasLockedAttachmentPoint(RLV_LOCK_REMOVE)
@@ -76,22 +95,26 @@ impl World {
     }
 
     pub(super) fn rlva_worn_attachment_points(&self) -> std::collections::HashMap<Uuid, u8> {
-        let Some(agent) = self.objects.index_of_uuid(&self.agent_id).and_then(|i| self.objects.get(i)) else {
-            return Default::default();
-        };
-        self.objects
-            .children_of(&agent.key)
-            .iter()
+        self.rlva_worn_attachments().map(|(_, item, point)| (item, point)).collect()
+    }
+
+    /// The attachments our avatar wears: the root's id, the item (the root's
+    /// id again for one without an inventory record) and the point.
+    fn rlva_worn_attachments(&self) -> impl Iterator<Item = (Uuid, Uuid, u8)> + '_ {
+        let agent = self.objects.index_of_uuid(&self.agent_id).and_then(|i| self.objects.get(i));
+        agent
+            .into_iter()
+            .flat_map(|agent| self.objects.children_of(&agent.key).iter())
             .filter_map(|i| self.objects.get(*i))
             // (not the copies drawn from the cache, world/avatar_cache)
             .filter(|o| o.attachment_point() != 0 && !o.is_client_preview())
             .map(|o| {
                 (
+                    o.full_id,
                     o.attachment_item_id().filter(|id| !id.is_nil()).unwrap_or(o.full_id),
                     o.attachment_point(),
                 )
             })
-            .collect()
     }
 
     pub fn rlva_temporary_attachment(&self, item: Uuid) -> Option<ObjKey> {

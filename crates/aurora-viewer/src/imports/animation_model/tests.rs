@@ -16,7 +16,7 @@ fn entry() -> Entry {
 }
 
 fn model(avatars: &AvatarLibrary) -> Arc<Model> {
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::tail_dae().as_bytes(), &skeleton).expect("tail model");
     prepare("tail.dae".into(), mesh::Draft::new(scene, HashMap::new()), avatars).expect("rigged preview")
 }
@@ -82,7 +82,7 @@ fn custom_animation_model_moves_bento_vertices_and_keeps_the_uploaded_animation_
 #[test]
 fn custom_animation_model_preserves_imported_joint_positions_in_geometry_and_paused_poses() {
     let avatars = AvatarLibrary::load();
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::tail_dae().as_bytes(), &skeleton).expect("tail");
     let mut draft = mesh::Draft::new(scene, HashMap::new());
     let offset = Vec3::new(-0.4, 0.1, 0.3);
@@ -526,4 +526,35 @@ fn queued_animation_model_load_survives_row_removal_and_cannot_undo_a_newer_choi
     assert!(imports.entries.iter().all(|entry| entry.animation_model.current.is_none()));
     std::fs::remove_file(path).expect("remove fixture");
     std::fs::remove_dir(root).expect("remove fixture directory");
+}
+
+/// Add model with our own avatar shown: a cancelled dialog or a file that
+/// cannot load puts our avatar back; a model that loads keeps its place.
+#[test]
+fn a_cancelled_add_model_brings_our_avatar_back() {
+    let avatars = AvatarLibrary::load();
+    let mut imports = Imports {
+        entries: vec![entry()],
+        ..Default::default()
+    };
+    for (result, back) in [
+        (None, true),
+        (Some(Err("invalid model".into())), true),
+        (Some(Ok(model(&avatars))), false),
+    ] {
+        let selection = &mut imports.animation_model_selection;
+        selection.pending = true;
+        selection.own_before = true;
+        let generation = selection.generation;
+        imports.complete_animation_model(generation, result);
+        assert_eq!(std::mem::take(&mut imports.animation_model_selection.restore_own), back);
+    }
+    // a later choice (Standard) bumps the generation: the late answer
+    // changes nothing
+    imports.animation_model_selection.pending = true;
+    imports.animation_model_selection.own_before = true;
+    let stale = imports.animation_model_selection.generation;
+    imports.reset_animation_models(imports.entries[0].id);
+    imports.complete_animation_model(stale, None);
+    assert!(!imports.animation_model_selection.restore_own);
 }

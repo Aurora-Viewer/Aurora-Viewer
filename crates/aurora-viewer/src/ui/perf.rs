@@ -132,9 +132,14 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     let galley = fg_tag_galley(ui, size);
     let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
     paint_fg_tag(ui, p, galley, rect, fill);
-    // (FSR's frame generation when it is the one that runs)
+    // (FSR's frame generation when it is the one that runs; on a Mac the
+    // same pacing thread shows MetalFX's frames)
     resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
-        aurora_i18n::tr!("fg-tag-tip-fsr")
+        if cfg!(target_os = "macos") {
+            aurora_i18n::tr!("fg-tag-tip-metalfx")
+        } else {
+            aurora_i18n::tr!("fg-tag-tip-fsr")
+        }
     } else {
         aurora_i18n::tr!("fg-tag-tip")
     })
@@ -203,7 +208,6 @@ pub struct PerfData {
     pub net_prev: Option<NetStatsSnapshot>,
     pub net_rate: (f32, f32, f32, f32), // pkts in/s, pkts out/s, kbps in, kbps out
     last_net: Instant,
-    pub http_rate_kbps: f32,
     // per-frame CPU timings (ms)
     pub events_ms: f32,
     pub update_ms: f32,
@@ -213,6 +217,13 @@ pub struct PerfData {
     gpu: Option<[f32; GpuElement::ALL.len()]>,
     /// The same, refreshed with `fps`, for the numbers.
     gpu_shown: Option<[f32; GpuElement::ALL.len()]>,
+    /// The frame's whole GPU time (ms), with or without the elements:
+    /// Apple GPUs time a frame but not its elements (renderer.rs
+    /// `GpuTimer::marks`).
+    gpu_total: Option<f32>,
+    gpu_total_shown: Option<f32>,
+    /// The elements are timed pass by pass (`RenderStats::gpu_by_pass`).
+    pub gpu_by_pass: bool,
     cpu: [f32; CPU_PARTS],
     cpu_shown: [f32; CPU_PARTS],
     /// Time of the render thread on a frame (ms), smoothed, and the value
@@ -240,12 +251,14 @@ impl Default for PerfData {
             net_prev: None,
             net_rate: (0.0, 0.0, 0.0, 0.0),
             last_net: Instant::now(),
-            http_rate_kbps: 0.0,
             events_ms: 0.0,
             update_ms: 0.0,
             ui_ms: 0.0,
             gpu: None,
             gpu_shown: None,
+            gpu_total: None,
+            gpu_total_shown: None,
+            gpu_by_pass: false,
             cpu: [0.0; CPU_PARTS],
             cpu_shown: [0.0; CPU_PARTS],
             render_thread: 0.0,
@@ -263,6 +276,12 @@ impl PerfData {
     /// elements (ms), as last refreshed for reading.
     pub fn frame_parts(&self) -> ([f32; CPU_PARTS], Option<[f32; GpuElement::ALL.len()]>) {
         (self.cpu_shown, self.gpu_shown)
+    }
+
+    /// The frame's whole GPU time (ms): the elements' sum, or the frame's
+    /// own timing where the GPU cannot time its elements.
+    pub fn gpu_total(&self) -> Option<f32> {
+        self.gpu_shown.map(|g| g.iter().sum()).or(self.gpu_total_shown)
     }
 
     pub fn frame(&mut self, dt_ms: f32, net: NetStatsSnapshot, render: &RenderStats, scene: &SceneStats) {
@@ -291,6 +310,11 @@ impl PerfData {
             }
             (now, _) => now,
         };
+        self.gpu_by_pass = render.gpu_by_pass;
+        self.gpu_total = match (render.gpu_ms, self.gpu_total) {
+            (Some(now), Some(avg)) => Some(avg + (now - avg) * k),
+            (now, _) => now,
+        };
         let target = graph_top(&self.frame_ms);
         self.graph_top = if target > self.graph_top {
             target
@@ -306,6 +330,7 @@ impl PerfData {
             self.last_fps_update = Instant::now();
             self.frames = frame_stats(&self.frame_ms);
             self.gpu_shown = self.gpu;
+            self.gpu_total_shown = self.gpu_total;
             self.cpu_shown = self.cpu;
             self.render_thread_shown = self.render_thread;
         }
@@ -321,13 +346,13 @@ impl PerfData {
                 net.bytes_in.saturating_sub(p.bytes_in) as f32 * 8.0 / 1000.0 / nel,
                 net.bytes_out.saturating_sub(p.bytes_out) as f32 * 8.0 / 1000.0 / nel,
             );
-            self.http_rate_kbps = net.http_bytes.saturating_sub(p.http_bytes) as f32 * 8.0 / 1000.0 / nel;
+            let asset_kbps = net.http_bytes.saturating_sub(p.http_bytes) as f32 * 8.0 / 1000.0 / nel;
             self.net_prev = Some(net);
             self.last_net = Instant::now();
             if self.net_hist.len() >= NET_HISTORY {
                 self.net_hist.pop_front();
             }
-            self.net_hist.push_back((self.net_rate.2 + self.http_rate_kbps, self.net_rate.3));
+            self.net_hist.push_back((self.net_rate.2 + asset_kbps, self.net_rate.3));
         }
         if let Some(&(i, o)) = self.net_hist.back() {
             smooth(&mut self.net_live, &[i, o], k);
@@ -413,8 +438,10 @@ pub(crate) fn forget_monitor_rect(ctx: &egui::Context) {
 /// click): the full view 8 px under the island, its right edge on the
 /// island's, for as long as it stays open (moved, it stays where it was
 /// put); the compact view keeps its own size and place. An open window
-/// stays where it is.
+/// stays where it is. The island is in the points the caller lays out in
+/// (the bars', at their scale), the window on the screen.
 pub fn place_under(ctx: &egui::Context, island: Rect) {
+    let island = crate::ui::bar_scale::to_screen(ctx, island);
     if !ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false) {
         ctx.data_mut(|d| d.insert_temp(place_id(), island));
     }
@@ -895,6 +922,54 @@ impl PerfData {
 mod tests {
     use super::*;
 
+    /// Performance opens under the system island where the bars' scale shows
+    /// it.
+    #[test]
+    fn the_island_performance_opens_under_is_placed_on_the_screen() {
+        use crate::ui::bar_scale;
+        let island = Rect::from_min_size(egui::pos2(900.0, 8.0), egui::vec2(300.0, 40.0));
+        for ratio in [0.8, 1.0, 1.01, 1.25] {
+            let ctx = egui::Context::default();
+            bar_scale::set_ratio(&ctx, ratio);
+            let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                bar_scale::scope(ui.ctx(), || place_under(ui.ctx(), island));
+                bar_scale::end_frame(ui.ctx());
+            }));
+            let placed = ctx.data(|d| d.get_temp::<Rect>(place_id())).expect("asked");
+            assert_eq!(placed, bar_scale::scaled(island, ratio), "at {ratio}");
+        }
+    }
+
+    /// A GPU that times the frame but not its elements (Apple GPUs) still
+    /// has its GPU time shown; with the elements, the total is their sum.
+    #[test]
+    fn the_gpu_total_without_the_elements() {
+        let mut perf = PerfData::default();
+        let render = RenderStats {
+            gpu_ms: Some(6.0),
+            ..Default::default()
+        };
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        perf.last_fps_update = Instant::now() - std::time::Duration::from_secs(1);
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        assert_eq!(perf.frame_parts().1, None);
+        assert_eq!(perf.gpu_total(), Some(6.0));
+
+        let mut perf = PerfData::default();
+        let mut elements = [0.0; GpuElement::ALL.len()];
+        elements[0] = 1.0;
+        elements[3] = 2.5;
+        let render = RenderStats {
+            gpu_ms: Some(9.0),
+            gpu_elements: Some(elements),
+            ..Default::default()
+        };
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        perf.last_fps_update = Instant::now() - std::time::Duration::from_secs(1);
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        assert_eq!(perf.gpu_total(), Some(3.5));
+    }
+
     /// The resource monitor keeps its size in each of its sections.
     #[test]
     fn the_monitor_keeps_its_size_in_every_section() {
@@ -920,6 +995,8 @@ mod tests {
             dlss: Default::default(),
             dlss_folder: None,
             metalfx: Default::default(),
+            metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

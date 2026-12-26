@@ -1146,7 +1146,7 @@ mod tests {
 
     #[test]
     fn the_weather_size_matches_the_scene_shader() {
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert!(env.contains(&format!("const CLOUD_WEATHER_SIZE: f32 = {WEATHER_SIZE}.0;")));
         assert!(env.contains(&format!("const HEAP_KNEE: f32 = {HEAP_KNEE};")));
         assert!(env.contains(&format!("const HEAP_SLOPE: f32 = {HEAP_SLOPE};")));

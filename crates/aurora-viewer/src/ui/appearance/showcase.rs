@@ -75,14 +75,14 @@ pub(super) struct State {
     /// "N outfits have no picture yet" closed for this session.
     banner_hidden: bool,
     cache: Option<Cache>,
-    /// The item count of each outfit drawn, until the inventory changes.
+    /// The item count of each outfit drawn, until the outfits change.
     counts: (u64, HashMap<Uuid, usize>),
 }
 
 /// The outfits of the grid and the rail's counts, built again only when the
 /// outfits shown (filter, order, inventory) or the collection change.
 struct Cache {
-    generation: u64,
+    stamp: u64,
     shown: Vec<Uuid>,
     filter: Filter,
     outfits: Vec<Uuid>,
@@ -96,7 +96,7 @@ struct Cache {
 impl State {
     /// The collection's outfits, in the order of `shown` (the window's
     /// outfits, filtered by the search and sorted).
-    fn outfits(&mut self, st_pictures: &mut dyn FnMut(Uuid) -> bool, world: &World, shown: &[Uuid]) -> &Cache {
+    fn outfits(&mut self, st_pictures: &mut dyn FnMut(Uuid) -> bool, world: &World, shown: &[Uuid], stamp: u64) -> &Cache {
         let inv = &world.inventory;
         if let Filter::Folder(id) = self.filter
             && !crate::world::outfit_folders::is_group(inv, id)
@@ -106,7 +106,7 @@ impl State {
         let fresh = self
             .cache
             .as_ref()
-            .is_some_and(|c| c.generation == inv.generation && c.filter == self.filter && c.shown == shown);
+            .is_some_and(|c| c.stamp == stamp && c.filter == self.filter && c.shown == shown);
         if !fresh {
             let favorite = |id: &Uuid| inv.folders.get(id).is_some_and(|f| f.info.favorite);
             let pictured: HashSet<Uuid> = shown.iter().copied().filter(|id| st_pictures(*id)).collect();
@@ -127,7 +127,7 @@ impl State {
             let no_picture_here = outfits.iter().filter(|id| !pictured.contains(id)).count();
             self.cache = Some(Cache {
                 no_picture_here,
-                generation: inv.generation,
+                stamp,
                 shown: shown.to_vec(),
                 filter: self.filter,
                 outfits,
@@ -139,10 +139,10 @@ impl State {
     }
 
     /// How many items the outfit `id` links to.
-    fn item_count(&mut self, inv: &crate::world::inventory::Inventory, id: Uuid) -> usize {
-        let (generation, counts) = &mut self.counts;
-        if *generation != inv.generation {
-            *generation = inv.generation;
+    fn item_count(&mut self, inv: &crate::world::inventory::Inventory, id: Uuid, stamp: u64) -> usize {
+        let (seen, counts) = &mut self.counts;
+        if *seen != stamp {
+            *seen = stamp;
             counts.clear();
         }
         *counts
@@ -188,11 +188,7 @@ fn filter_label(world: &World, filter: Filter) -> String {
 /// Our own outfit, which its picture, favorite and name may change
 /// (LLOutfitContextMenu's "folder" rules, `gallery::MenuRules::folder`).
 fn own_outfit(world: &World, id: Uuid) -> bool {
-    world
-        .inventory
-        .folders
-        .get(&id)
-        .is_some_and(|f| !f.library && f.info.type_default == model::FT_OUTFIT)
+    crate::world::outfit_folders::own_outfit(&world.inventory, id)
 }
 
 /// The showcase in `height` points of the window, in place of the list.
@@ -226,9 +222,11 @@ pub(super) fn show(
     let radius = ui.visuals().window_corner_radius;
     let face = p.field.gamma_multiply(0.65);
     let (no_picture, favorites, outfits, no_picture_here) = {
+        st.stamps.update(&world.inventory);
+        let stamp = st.stamps.outfits();
         let mut state = std::mem::take(&mut st.showcase_state);
         let mut pictured = |id| !st.outfit_picture(&world.inventory, id).is_nil();
-        let cache = state.outfits(&mut pictured, world, shown);
+        let cache = state.outfits(&mut pictured, world, shown, stamp);
         let out = (cache.no_picture, cache.favorites, cache.outfits.clone(), cache.no_picture_here);
         st.showcase_state = state;
         out
@@ -274,12 +272,13 @@ pub(super) fn show(
     g.add_space(6.0);
     let scope = banner_scope(filter, shown, &outfits, no_picture, no_picture_here);
     banner(&mut g, p, world, st, scope, actions);
-    egui::ScrollArea::vertical()
+    let list_width = g.available_width();
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("appearance_showcase")
         .auto_shrink([false, false])
         .show(&mut g, |ui| {
             ui.add_enabled_ui(st.pending.is_none(), |ui| {
-                cards(ui, p, world, st, &outfits, current, actions, images);
+                cards(ui, p, world, st, &outfits, current, actions, images, list_width);
                 if outfits.is_empty() {
                     ui.label(
                         egui::RichText::new(aurora_i18n::tr!("ui-appearance-no-outfits-to-display"))
@@ -303,7 +302,7 @@ pub(super) fn show(
         // would fit once the bar narrows it, hide the bar, widen and
         // overflow again, frame after frame (#4633)
         let side = widgets::scrolled_width(&v);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("appearance_showcase_preview")
             .auto_shrink([false, false])
             .show(&mut v, |ui| match picked {
@@ -332,7 +331,7 @@ fn rail_column(
     no_picture: usize,
     actions: &mut Vec<Action>,
 ) {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("appearance_showcase_rail")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -499,6 +498,19 @@ fn meta_font() -> egui::FontId {
     egui::FontId::proportional(11.0)
 }
 
+/// The columns and the square card size of a row `width` wide. The row is
+/// the list's width less the scroll bar's strip, whether the bar shows or
+/// not: measured from what the bar leaves, the cards shrank when it showed,
+/// the rows then fitted, it hid, they grew back, at every frame (#6727).
+fn row_width(list_width: f32, bar_strip: f32, available: f32) -> f32 {
+    (list_width - bar_strip).min(available)
+}
+
+fn grid(width: f32) -> (usize, f32) {
+    let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(2, 8);
+    (columns, ((width - GAP * (columns - 1) as f32) / columns as f32).max(60.0))
+}
+
 /// The grid of cards. Every row has the same height (the square picture,
 /// one line of name, one of count), so the rows out of sight are left out
 /// whatever the size of the wardrobe; the outfit to locate is brought into
@@ -513,10 +525,10 @@ fn cards(
     current: Option<Uuid>,
     actions: &mut Vec<Action>,
     images: &HashMap<Uuid, egui::TextureHandle>,
+    list_width: f32,
 ) {
-    let width = ui.available_width();
-    let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(2, 8);
-    let card = ((width - GAP * (columns - 1) as f32) / columns as f32).max(60.0);
+    let width = row_width(list_width, ui.spacing().scroll.allocated_width(), ui.available_width());
+    let (columns, card) = grid(width);
     // the fonts are read first: `fonts::semibold` locks the context too
     let (name, meta) = (name_font(ui), meta_font());
     let (name_h, meta_h) = ui.fonts_mut(|f| (f.row_height(&name), f.row_height(&meta)));
@@ -671,7 +683,9 @@ fn card_ui(
     let name = ui.painter().layout_job(job);
     let name_h = name.size().y;
     ui.painter().galley(egui::pos2(rect.left(), text_top), name, p.ink);
-    let count = st.showcase_state.item_count(inv, id);
+    st.stamps.update(inv);
+    let stamp = st.stamps.outfits();
+    let count = st.showcase_state.item_count(inv, id, stamp);
     let meta = ui
         .painter()
         .layout_no_wrap(aurora_i18n::tr!("workspace-outfit-items", count = count), meta_font(), p.muted);
@@ -760,13 +774,7 @@ fn preview_panel(
     let inv = &world.inventory;
     let Some(folder) = inv.folders.get(&id) else { return };
     let worn = items::worn_items(world);
-    let locks = world.rlva_wear_locks();
-    let rules = gallery::menu_rules(inv, &worn, st.pending.is_some(), id).map(|mut rules| {
-        rules.replace &= locks.folder_allows(id, true);
-        rules.add &= locks.folder_allows(id, true);
-        rules.remove &= locks.folder_allows(id, false);
-        rules
-    });
+    let rules = gallery::menu_rules(inv, &worn, st.pending.is_some(), id).map(|rules| gallery::rlva_rules(world, id, rules));
     let side = side.min(ui.available_width());
     let (picture, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
     let radius = ui.visuals().window_corner_radius;
@@ -1053,6 +1061,19 @@ fn contents(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceUi
 
 #[cfg(test)]
 mod tests {
+    /// The cards keep their size whether the scroll bar shows, is opening
+    /// or is hidden, so a showcase about one view tall no longer shakes
+    /// (#6727); `available` only caps it, for a list narrower still.
+    #[test]
+    fn showcase_cards_keep_their_size_with_or_without_the_scroll_bar() {
+        let (list, strip) = (480.0, 10.0);
+        let hidden = super::grid(super::row_width(list, strip, list));
+        assert_eq!(hidden, super::grid(super::row_width(list, strip, list - strip)));
+        assert_eq!(hidden, super::grid(super::row_width(list, strip, list - strip / 2.0)));
+        assert_eq!(hidden, (3, 150.0));
+        assert_eq!(super::row_width(list, strip, 300.0), 300.0);
+    }
+
     use super::super::tests::{draw, draw_output, wardrobe};
     use super::*;
 
@@ -1072,9 +1093,11 @@ mod tests {
     fn collection(world: &World, st: &mut AppearanceUi, filter: Filter) -> (Vec<Uuid>, usize, usize) {
         st.showcase_state.filter = filter;
         let shown = st.shown_outfits(&world.inventory);
+        st.stamps.update(&world.inventory);
+        let stamp = st.stamps.outfits();
         let mut state = std::mem::take(&mut st.showcase_state);
         let mut pictured = |id| !st.outfit_picture(&world.inventory, id).is_nil();
-        let cache = state.outfits(&mut pictured, world, &shown);
+        let cache = state.outfits(&mut pictured, world, &shown, stamp);
         let out = (cache.outfits.clone(), cache.favorites, cache.no_picture);
         st.showcase_state = state;
         out
@@ -1132,9 +1155,11 @@ mod tests {
         let scope_of = |world: &World, st: &mut AppearanceUi, filter: Filter| {
             st.showcase_state.filter = filter;
             let shown = st.shown_outfits(&world.inventory);
+            st.stamps.update(&world.inventory);
+            let stamp = st.stamps.outfits();
             let mut state = std::mem::take(&mut st.showcase_state);
             let mut pictured = |id| !st.outfit_picture(&world.inventory, id).is_nil();
-            let cache = state.outfits(&mut pictured, world, &shown);
+            let cache = state.outfits(&mut pictured, world, &shown, stamp);
             let scope = banner_scope(filter, &shown, &cache.outfits, cache.no_picture, cache.no_picture_here);
             let out = (scope.outfits.to_vec(), scope.no_picture, scope.folder);
             st.showcase_state = state;

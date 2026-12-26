@@ -22,6 +22,64 @@ const RENAME_PAUSE_MAX: Duration = Duration::from_millis(32);
 /// thread that saves stood still for that time.
 const RENAME_WAIT_LOGGED: Duration = Duration::from_millis(250);
 
+/// How long a refused read of a published file is tried again. On Windows
+/// a file is refused for an instant while another viewer's rename replaces
+/// it (access denied), or while an antivirus or a backup tool holds it
+/// without sharing (sharing or lock violation): as with [`RENAME_PATIENCE`],
+/// most holds end within 10 ms and a few last up to 0.8 s. Elsewhere a
+/// refused read does not pass by waiting.
+const READ_PATIENCE: Duration = Duration::from_millis(if cfg!(windows) { 1000 } else { 0 });
+
+/// What reading a file published by [`write`] gave.
+#[derive(Debug)]
+pub enum Published {
+    Bytes(Vec<u8>),
+    /// No such file: a first launch.
+    Absent,
+    /// The file is there but could not be read, even after
+    /// [`READ_PATIENCE`]: it must not be taken for an absent one, nor
+    /// replaced by what a session that could not read it holds.
+    Refused(std::io::Error),
+}
+
+/// The file at `path`, read again while another program holds it for an
+/// instant; an absent file and a refused one are never confused.
+pub fn read_published(path: &Path) -> Published {
+    read_within(|| std::fs::read(path), path, READ_PATIENCE)
+}
+
+/// Whether `e` only says that another program holds the file for now:
+/// access denied (a rename replacing it), sharing or lock violation (Windows
+/// errors 32 and 33, which have no `ErrorKind` of their own).
+fn held_for_now(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+}
+
+/// [`read_published`] with its reader and its patience: the last attempt is
+/// the first one refused once `patience` has passed.
+fn read_within(mut read: impl FnMut() -> std::io::Result<Vec<u8>>, path: &Path, patience: Duration) -> Published {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    let mut refused = false;
+    loop {
+        match read() {
+            Ok(bytes) => {
+                if refused {
+                    log::warn!("{}: busy, read after {} ms", path.display(), started.elapsed().as_millis());
+                }
+                return Published::Bytes(bytes);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Published::Absent,
+            Err(e) if held_for_now(&e) && started.elapsed() < patience => {
+                refused = true;
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(RENAME_PAUSE_MAX);
+            }
+            Err(e) => return Published::Refused(e),
+        }
+    }
+}
+
 /// Publish `bytes` as the file at `path` (counted as the viewer's other
 /// files in the disk statistics, `disk_io`), on the disk before it replaces
 /// the old file: the user's files (settings, accounts, layout…) survive a
@@ -41,6 +99,34 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// reset loses.
 pub fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     publish_with(path, bytes, false)
+}
+
+/// [`publish`] for a file that its readers refuse until it is whole: those of
+/// the disk cache are sealed, and say their length. A new one is written under
+/// its own name at once. A temporary name and a rename cost three times as
+/// much: 9.1 ms against 3.3 for 60 KB under an antivirus, 1.8 ms of processor
+/// against 0.6 on an old PC (December 2026), and an arrival has them by the
+/// thousand.
+pub fn publish_sealed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // (over an old one as ever: whoever reads it finds the old or the new)
+    write_new(path, |file| file.write_all(bytes)).unwrap_or_else(|| publish(path, bytes))
+}
+
+/// Writes the file at `path` if there is none. None: it could not be made.
+fn write_new(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Option<std::io::Result<()>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Refused to everybody else until it is closed. (Elsewhere they find it
+    // cut.)
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let mut file = options.open(path).ok()?;
+    let written = write(&mut file);
+    if written.is_err() {
+        // (not by its name, which may be another file's the moment after)
+        let _ = file.set_len(0);
+    }
+    Some(written)
 }
 
 /// [`write`] without counting the bytes, as long as `still` says so just
@@ -147,6 +233,51 @@ fn rename_within(from: &Path, to: &Path, patience: Duration) -> std::io::Result<
 
 #[cfg(test)]
 mod tests {
+    use super::{Published, read_within};
+    use std::io::{Error, ErrorKind};
+    use std::path::Path;
+    use std::time::Duration;
+
+    #[test]
+    fn a_file_held_for_an_instant_is_read_and_a_missing_one_is_absent() {
+        let mut calls = 0;
+        let read = || {
+            calls += 1;
+            if calls < 3 {
+                Err(Error::from(ErrorKind::PermissionDenied))
+            } else {
+                Ok(b"saved".to_vec())
+            }
+        };
+        assert!(matches!(read_within(read, Path::new("x"), Duration::from_secs(5)), Published::Bytes(b) if b == b"saved"));
+        assert_eq!(calls, 3);
+        let mut calls = 0;
+        let missing = || {
+            calls += 1;
+            Err(Error::from(ErrorKind::NotFound))
+        };
+        assert!(matches!(
+            read_within(missing, Path::new("x"), Duration::from_secs(5)),
+            Published::Absent
+        ));
+        assert_eq!(calls, 1, "an absent file is not waited for");
+    }
+
+    #[test]
+    fn a_file_held_too_long_or_unreadable_is_refused_not_absent() {
+        let held = || Err(Error::from(ErrorKind::PermissionDenied));
+        assert!(matches!(read_within(held, Path::new("x"), Duration::ZERO), Published::Refused(_)));
+        let mut calls = 0;
+        let broken = || {
+            calls += 1;
+            Err(Error::from(ErrorKind::InvalidData))
+        };
+        assert!(matches!(
+            read_within(broken, Path::new("x"), Duration::from_secs(5)),
+            Published::Refused(_)
+        ));
+        assert_eq!(calls, 1, "only a file held by another program is waited for");
+    }
 
     #[test]
     fn write_if_replaces_nothing_when_told_not_to() {
@@ -201,6 +332,78 @@ mod tests {
         });
         assert_eq!(std::fs::read_dir(&root).expect("entries").count(), 1);
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aurora-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_new_sealed_file_is_written_and_an_old_one_replaced() {
+        let dir = folder("sealed");
+        let path = dir.join("asset");
+        for bytes in ["first", "second"] {
+            super::publish_sealed(&path, bytes.as_bytes()).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        let nowhere = super::publish_sealed(&dir.join("no folder").join("asset"), b"x");
+        assert_eq!(nowhere.unwrap_err().kind(), ErrorKind::NotFound);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_sealed_file_that_could_not_be_finished_is_empty() {
+        use std::io::Write;
+        let dir = folder("unfinished");
+        let path = dir.join("asset");
+        let written = super::write_new(&path, |file| {
+            file.write_all(b"half")?;
+            assert!(super::write_new(&path, |_| Ok(())).is_none(), "one at a time");
+            if cfg!(windows) {
+                assert!(std::fs::read(&path).is_err() && std::fs::remove_file(&path).is_err());
+            }
+            Err(ErrorKind::StorageFull.into())
+        });
+        assert_eq!(written.unwrap().unwrap_err().kind(), ErrorKind::StorageFull);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        // the next one takes its place
+        super::publish_sealed(&path, b"whole").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn writers_of_the_same_new_sealed_file_leave_a_whole_one() {
+        const LEN: usize = 200_000;
+        let dir = folder("same");
+        for round in 0..20 {
+            let path = dir.join(format!("{round}"));
+            std::thread::scope(|scope| {
+                for value in 1..5u8 {
+                    let path = &path;
+                    scope.spawn(move || {
+                        // (the one that makes the file may be stopped for longer than a
+                        // rename waits)
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                        while let Err(e) = super::publish_sealed(path, &[value; LEN]) {
+                            assert!(std::time::Instant::now() < until, "publish: {e}");
+                        }
+                    });
+                }
+                for _ in 0..200 {
+                    // (refused or not there yet: a miss)
+                    let Ok(bytes) = std::fs::read(&path) else { continue };
+                    assert!(cfg!(not(windows)) || bytes.len() == LEN);
+                    assert!(bytes.iter().all(|v| *v == bytes[0]));
+                }
+            });
+            assert_eq!(std::fs::read(&path).unwrap().len(), LEN);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 20);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A handle on `path` that does not share its deletion, as an antivirus

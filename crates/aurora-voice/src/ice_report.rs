@@ -13,7 +13,7 @@
 //! - the address pair ICE selected, if any, with its connectivity checks;
 //! - a short verdict naming the step that did not happen.
 //!
-//! webrtc-rs (rtc 0.21.1) only lists a candidate pair in its statistics once
+//! webrtc-rs (rtc 0.21.3) only lists a candidate pair in its statistics once
 //! ICE selects it (`SelectedCandidatePairChange`, rtc
 //! `peer_connection/handler/ice.rs`), and only that pair's checks are
 //! counted; its transport's DTLS state only ever moves to `connected`. So a
@@ -21,10 +21,9 @@
 //! failed pairs cannot be told apart from here, and the verdict says that no
 //! check got through.
 //!
-//! Local addresses are never written, only their kind (`IPv4 private`,
+//! Addresses are never written, only their kind (`IPv4 private`,
 //! `IPv6 global`…): the warning is meant to be copied with the Dev Toolbox
-//! (J3) and pasted on an issue. The server's addresses are the voice host's
-//! public ones and are written.
+//! (J3) and pasted on an issue.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -108,7 +107,6 @@ pub(crate) struct Candidate {
     /// `udp` or `tcp`.
     pub protocol: String,
     pub address: String,
-    pub port: u16,
 }
 
 impl Candidate {
@@ -120,11 +118,6 @@ impl Candidate {
             self.typ,
             address_kind(&self.address)
         )
-    }
-
-    /// `udp host 203.0.113.7:3478`: a server candidate, with its address.
-    fn server(&self) -> String {
-        format!("{} {} {}:{}", self.protocol.to_ascii_lowercase(), self.typ, self.address, self.port)
     }
 }
 
@@ -172,7 +165,6 @@ impl IceView {
             typ: c.candidate_type.to_string(),
             protocol: c.protocol.clone(),
             address: c.address.clone().unwrap_or_default(),
-            port: c.port,
         };
         for entry in report.iter() {
             match entry {
@@ -253,7 +245,7 @@ impl IceView {
             if self.remote.is_empty() {
                 "none".to_string()
             } else {
-                self.remote.iter().map(Candidate::server).collect::<Vec<_>>().join(", ")
+                self.remote.iter().map(Candidate::kind).collect::<Vec<_>>().join(", ")
             },
         );
         let mut pairs: Vec<&Pair> = self.pairs.iter().collect();
@@ -274,7 +266,7 @@ impl IceView {
                 .remote
                 .iter()
                 .find(|c| c.id == p.remote_id)
-                .map_or_else(|| "?".to_string(), |c| format!("{}:{}", c.address, c.port));
+                .map_or_else(|| "?".to_string(), |c| address_kind(&c.address).to_owned());
             let _ = write!(
                 s,
                 " [{local} -> {remote}: {}{}, {} checks sent, {} answered, {} from the server]",
@@ -322,13 +314,12 @@ pub(crate) fn offered_kinds(list: &[crate::protocol::LocalCandidate]) -> String 
 mod tests {
     use super::*;
 
-    fn cand(id: &str, typ: &str, address: &str, port: u16) -> Candidate {
+    fn cand(id: &str, typ: &str, address: &str, _port: u16) -> Candidate {
         Candidate {
             id: id.into(),
             typ: typ.into(),
             protocol: "udp".into(),
             address: address.into(),
-            port,
         }
     }
 
@@ -359,7 +350,7 @@ mod tests {
         }
     }
 
-    /// The pair ICE selected: rtc 0.21.1 lists no other.
+    /// The pair ICE selected: rtc 0.21.3 lists no other.
     fn selected(local: &str, remote: &str, sent: u64, answered: u64, heard: u64) -> Pair {
         Pair {
             nominated: true,
@@ -436,15 +427,12 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("offered 1 udp host IPv4 private, 1 udp srflx IPv4 public"), "{line}");
-        assert!(
-            line.contains("server udp host 203.0.113.7:10626; no address pair selected;"),
-            "{line}"
-        );
+        assert!(line.contains("server udp host IPv4 public; no address pair selected;"), "{line}");
         assert!(!line.contains("192.168.1.20") && !line.contains("198.51.100.9"), "{line}");
         let line = view(vec![selected("L2", "R1", 30, 30, 2)], true).line(End::Lost, Duration::from_secs(95));
         assert!(
             line.contains(
-                "; 1 selected pair [udp srflx IPv4 public -> 203.0.113.7:10626: succeeded nominated, 30 checks sent, 30 answered, 2 from the server]"
+                "; 1 selected pair [udp srflx IPv4 public -> IPv4 public: succeeded nominated, 30 checks sent, 30 answered, 2 from the server]"
             ),
             "{line}"
         );
@@ -457,7 +445,7 @@ mod tests {
         pairs.push(selected("L2", "R1", 30, 30, 2));
         let line = view(pairs, true).line(End::Lost, Duration::from_secs(95));
         assert!(
-            line.contains("; 11 selected pairs [udp srflx IPv4 public -> 203.0.113.7:10626: succeeded"),
+            line.contains("; 11 selected pairs [udp srflx IPv4 public -> IPv4 public: succeeded"),
             "{line}"
         );
         assert!(line.contains(" and 3 more;"), "{line}");

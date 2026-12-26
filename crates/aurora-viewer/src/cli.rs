@@ -52,6 +52,14 @@ pub struct Cli {
     /// link opened while Aurora is closed starts the executable, not the
     /// package's launcher that sets the variable.
     pub packaged: bool,
+    /// `--safe`: start with the safe graphics (the Potato level), the
+    /// settings before kept aside for the login screen to offer back
+    /// (`app/safe_graphics.rs`): a way out of graphics that leave the window
+    /// black, which reinstalling does not reset. The Second Life viewer,
+    /// Firestorm and Alchemy list `--safe` (SafeMode, app_settings/
+    /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
+    /// setSafe`), which none of them calls today.
+    pub safe: bool,
     help: bool,
     version: bool,
 }
@@ -94,7 +102,7 @@ pub fn get() -> &'static Cli {
                 .map(|(code, _)| code)
                 .collect::<Vec<_>>()
                 .join(", ");
-            println!("{}", aurora_i18n::tr!("cli-usage", languages = languages));
+            println!("{}", aurora_i18n::tr!("cli-usage-text", languages = languages));
             std::process::exit(0);
         }
         if cli.version {
@@ -129,6 +137,8 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.vr = true;
         } else if a == "--packaged" {
             cli.packaged = true;
+        } else if a == "--safe" {
+            cli.safe = true;
         } else if let Some(mode) = a.strip_prefix("--vr-mode=") {
             cli.vr_mode = match mode {
                 "avatar" => crate::camera::VrView::Avatar,
@@ -236,7 +246,45 @@ fn parse_fps_limit(value: &str) -> Option<u32> {
 /// The window title, ending with the build profile ("(Dev)", "(Release)",
 /// "(Debug)"): test windows of different builds can be told apart.
 pub fn window_title() -> String {
+    window_title_parts().render(None)
+}
+
+/// The parts of the window title, for the account's name to be added.
+pub(crate) fn window_title_parts() -> TitleParts<'static> {
     title_with(get().title.as_deref(), env!("AURORA_BUILD_PROFILE"), aurora_version::version())
+}
+
+pub(crate) struct TitleParts<'a> {
+    version: &'a str,
+    custom: Option<&'a str>,
+    profile: Option<&'static str>,
+}
+
+impl TitleParts<'_> {
+    pub(crate) fn render(&self, account: Option<&str>) -> String {
+        // In an authenticated title the profile describes the version, and
+        // the account is the last part of the base title.
+        let profiled_version;
+        let version = if let (Some(_), Some(profile)) = (account, self.profile) {
+            profiled_version = format!("{} ({profile})", self.version);
+            profiled_version.as_str()
+        } else {
+            self.version
+        };
+        let mut base = match self.custom {
+            Some(t) => aurora_i18n::tr!("cli-aurora-viewer-2", version = version, t = t),
+            None => aurora_i18n::tr!("cli-aurora-viewer", version = version),
+        };
+        match (account, self.profile) {
+            (Some(account), _) => {
+                base.push_str(aurora_i18n::tr!("window-title-account-separator"));
+                base.push_str(account);
+                base
+            }
+            (None, Some(profile)) => format!("{base} ({profile})"),
+            (None, None) => base,
+        }
+    }
 }
 
 /// The viewer's identity on the Linux desktop: Wayland app_id, X11
@@ -262,14 +310,11 @@ pub fn with_desktop_id(attrs: winit::window::WindowAttributes) -> winit::window:
     attrs
 }
 
-fn title_with(title: Option<&str>, profile_dir: &str, version: &str) -> String {
-    let base = match title {
-        Some(t) => aurora_i18n::tr!("cli-aurora-viewer-2", version = version.to_string(), t = t.to_string()),
-        None => aurora_i18n::tr!("cli-aurora-viewer", version = version.to_string()),
-    };
-    match profile_label(profile_dir) {
-        Some(p) => format!("{base} ({p})"),
-        None => base,
+pub(crate) fn title_with<'a>(custom: Option<&'a str>, profile_dir: &str, version: &'a str) -> TitleParts<'a> {
+    TitleParts {
+        version,
+        custom,
+        profile: profile_label(profile_dir),
     }
 }
 
@@ -316,6 +361,10 @@ mod tests {
     #[test]
     fn packaged_is_a_flag_and_a_link_cannot_carry_it() {
         assert!(parse(["--packaged", "-url", "secondlife://Region/1/2/3"].into_iter().map(String::from)).packaged);
+        assert!(parse(["--safe", "--title", "T"].into_iter().map(String::from)).safe);
+        assert!(!parse(["--title", "T"].into_iter().map(String::from)).safe);
+        // after a link, nothing is read
+        assert!(!parse(["-url", "secondlife://Region/1/2/3", "--safe"].into_iter().map(String::from)).safe);
         let cli = parse(["-url", "secondlife://Region/1/2/3", "--packaged"].into_iter().map(String::from));
         assert!(!cli.packaged);
         assert!(!parse(std::iter::empty()).packaged);
@@ -339,6 +388,7 @@ mod tests {
 
     #[test]
     fn title_ends_with_the_build_profile() {
+        let title_with = |title: Option<&str>, profile: &str, version: &str| super::title_with(title, profile, version).render(None);
         // the catalogue's own words: a language may join the name, the
         // version and the title another way than " - " (Japanese does), and
         // translate "Debug"
