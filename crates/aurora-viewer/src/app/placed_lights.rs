@@ -190,9 +190,10 @@ impl App {
         true
     }
 
-    /// Every frame, before the renderer's settings: how many spots ask for a
-    /// shadow map, and the reflections drawn again once the lights go out
-    /// (a probe keeps the light it was captured in until its next turn).
+    /// Every frame, before the renderer's settings: how many spots and
+    /// softboxes ask for a shadow map, and the reflections drawn again once
+    /// the lights go out (a probe keeps the light it was captured in until its
+    /// next turn).
     pub(super) fn placed_update(&mut self) {
         self.placed_demo();
         // closed with a handle held: Escape has nothing to put back. Nor may
@@ -400,8 +401,9 @@ impl App {
         }
     }
 
-    /// The studio lights that shine here, the spots through the image in
-    /// slot `beam` or their texture; none while they are out.
+    /// The studio lights that shine here, the spots and the softboxes through
+    /// the image in slot `beam`, or a spot through its texture; none while
+    /// they are out.
     fn placed_frame_lights(&self, beam: u32) -> Vec<FrameLight> {
         let Some(origin) = self.world.main_origin().filter(|_| self.placed_shine()) else {
             return Vec::new();
@@ -413,7 +415,7 @@ impl App {
     }
 
     /// The frame's studio lights (the beam's image is made with the first
-    /// spot).
+    /// spot or softbox).
     pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<FrameLight> {
         let lights = self.placed_frame_lights(0);
         if lights.iter().all(|l| l.light.projector.is_none()) {

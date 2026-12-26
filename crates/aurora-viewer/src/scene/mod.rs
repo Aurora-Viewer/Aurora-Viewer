@@ -1115,7 +1115,7 @@ pub struct Scene {
     pub snow_detail: snow_detail::SnowDetail,
     /// Enhanced water's foam texture (water_foam.rs).
     pub water_foam: water_foam::WaterFoam,
-    /// The round beam of the photo mode's studio spots (light_beam.rs).
+    /// The round beam of the photo mode's spots and softboxes (light_beam.rs).
     pub light_beam: light_beam::LightBeam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
