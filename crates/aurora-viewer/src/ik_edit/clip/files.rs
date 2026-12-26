@@ -35,11 +35,12 @@ impl Action {
     }
 }
 /// Couple mode's save or export: both people's documents, written beside
-/// each other with the note of where B stands from A.
+/// each other with the note of where B stands from A (`placement`).
 pub(super) struct CoupleFiles {
     pub(super) a: Arc<Document>,
     pub(super) b: Arc<Document>,
-    pub(super) note: String,
+    pub(super) position: Vec3,
+    pub(super) yaw: f32,
 }
 pub(super) enum Output {
     Preview {
@@ -218,8 +219,9 @@ pub(super) fn start(
 }
 
 /// The two people's files in one folder: `<name> A` and `<name> B` (.anim,
-/// or .bvh for an export), with `<name> placement.txt`. Both are encoded
-/// before anything is written, so a failure leaves no half pair.
+/// or .bvh for an export), with `<name> placement.txt`, or `<name> 2`… when an
+/// earlier couple is there: the folder dialog asks about no file. Both are
+/// encoded before anything is written, so a failure leaves no half pair.
 fn write_couple(couple: CoupleFiles, action: Action, skeleton: Option<&aurora_assets::Skeleton>) -> Result<Output, String> {
     let (bvh, last_key_only) = match action {
         Action::ExportBvh { last_key_only } => (true, last_key_only),
@@ -244,10 +246,33 @@ fn write_couple(couple: CoupleFiles, action: Action, skeleton: Option<&aurora_as
     let Some(folder) = rfd::FileDialog::new().pick_folder() else {
         return Ok(Output::Cancelled);
     };
-    let name = basename(&couple.a.name);
     let extension = if bvh { "bvh" } else { "anim" };
-    write_atomic(&folder.join(format!("{name} A.{extension}")), &a)?;
+    let name = free_couple_name(&folder, &basename(&couple.a.name), extension);
+    let first = folder.join(format!("{name} A.{extension}"));
+    write_atomic(&first, &a)?;
     write_atomic(&folder.join(format!("{name} B.{extension}")), &b)?;
-    write_atomic(&folder.join(format!("{name} placement.txt")), couple.note.as_bytes())?;
-    Ok(Output::Saved(folder))
+    let note = couple::placement_note(&name, couple.position, couple.yaw);
+    write_atomic(&folder.join(format!("{name} placement.txt")), note.as_bytes())?;
+    Ok(Output::Saved(first))
+}
+
+/// `name`, or the first of `name 2`, `name 3`… of which `folder` holds none of
+/// the couple's three files.
+pub(super) fn free_couple_name(folder: &std::path::Path, name: &str, extension: &str) -> String {
+    let taken = |name: &str| {
+        [
+            format!("{name} A.{extension}"),
+            format!("{name} B.{extension}"),
+            format!("{name} placement.txt"),
+        ]
+        .iter()
+        .any(|file| folder.join(file).exists())
+    };
+    let mut free = name.to_owned();
+    let mut number = 2;
+    while taken(&free) {
+        free = format!("{name} {number}");
+        number += 1;
+    }
+    free
 }

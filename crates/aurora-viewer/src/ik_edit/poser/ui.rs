@@ -115,10 +115,12 @@ impl Editor {
         if undo || redo {
             self.step_history(rig, redo);
         }
-        if let Some((document, pose, bvh, unlock)) = self.poser.storage.overwrite.clone() {
+        if let Some((save, files)) = self.poser.storage.overwrite.clone() {
             widgets::Modal::new(egui::Id::unique("poser-overwrite-confirm")).show(ctx, |ui| {
-                ui.heading(aurora_i18n::tr!("poser-overwrite"));
-                ui.label(&document.name);
+                ui.heading(aurora_i18n::tr!("poser-replace-ask"));
+                for file in &files {
+                    ui.label(file.display().to_string());
+                }
                 ui.horizontal(|ui| {
                     if ui.button(aurora_i18n::tr!("common-cancel")).clicked() {
                         self.poser.storage.overwrite = None;
@@ -127,21 +129,14 @@ impl Editor {
                         ui,
                         p,
                         "device-floppy-filled",
-                        aurora_i18n::text("poser-save-library"),
+                        aurora_i18n::text("poser-replace"),
                         widgets::ActionKind::Primary,
                         egui::vec2(0.0, 28.0),
                     )
                     .clicked()
                     {
                         self.poser.storage.overwrite = None;
-                        self.poser.storage.job = Some(storage::Job::Save(storage::Save {
-                            document,
-                            pose,
-                            bvh,
-                            unlock,
-                            confirm: false,
-                            pick: false,
-                        }));
+                        self.poser.storage.job = Some(storage::Job::Save(save));
                     }
                 });
             });
@@ -564,6 +559,7 @@ impl Editor {
             unlock: self.poser.unlock_pelvis,
             confirm: self.poser.confirm_overwrite,
             pick,
+            to: None,
         }));
     }
     pub(super) fn import_pose(&mut self, rig: &Rig, frame: &Frame) {

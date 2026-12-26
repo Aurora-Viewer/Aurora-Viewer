@@ -378,8 +378,7 @@ impl Editor {
             self.clip.error = Some(aurora_i18n::text("anim-couple-partner-left").to_owned());
             return;
         };
-        let note = placement_note(&files::basename(&a.name), position, yaw);
-        self.clip.couple_files = Some(files::CoupleFiles { a, b, note });
+        self.clip.couple_files = Some(files::CoupleFiles { a, b, position, yaw });
     }
     /// Move Person B on screen: `local` is the shift in A's facing (forward,
     /// left, up, metres), `turn` B's turn (radians). Kept within 20 m.

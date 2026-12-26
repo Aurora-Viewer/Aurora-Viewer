@@ -48,7 +48,8 @@ pub(super) enum Loaded {
 enum Output {
     Listed(Vec<Entry>),
     Loaded(Uuid, Loaded),
-    Overwrite(Document, Arc<SubjectPose>, bool, bool),
+    /// The files a save would replace, to be asked about first.
+    Overwrite(Save, Vec<PathBuf>),
     /// The pose file, and whether its `.bvh` was written beside it.
     Saved(PathBuf, bool),
     /// Saved outside the library by Save as…
@@ -74,8 +75,9 @@ pub(super) fn filter_matches(name: &str, filter: &str) -> bool {
     name.to_lowercase().contains(&filter.to_lowercase())
 }
 /// A save request. `pick` asks for the file in the system dialog (Save as…)
-/// instead of the library; the dialog asks about an existing file itself, so
-/// `confirm` only applies to the library.
+/// instead of the library: the dialog asks about the file of the name typed
+/// itself, and `confirm` only applies to the library.
+#[derive(Clone)]
 pub(super) struct Save {
     pub document: Document,
     pub pose: Arc<SubjectPose>,
@@ -83,6 +85,19 @@ pub(super) struct Save {
     pub unlock: bool,
     pub confirm: bool,
     pub pick: bool,
+    /// The pose file, once the user agreed to what it replaces.
+    pub to: Option<PathBuf>,
+}
+/// The existing files that a save to `pose`, and to `bvh` beside it, would
+/// replace, without `asked`: the file the system dialog asked about. It knows
+/// neither the extension `pose_file` adds nor the `.bvh`.
+fn replaced(pose: &Path, bvh: Option<&Path>, asked: Option<&Path>) -> Vec<PathBuf> {
+    [Some(pose), bvh]
+        .into_iter()
+        .flatten()
+        .filter(|path| asked != Some(*path) && path.exists())
+        .map(Path::to_owned)
+        .collect()
 }
 /// The pose file a Save as… writes: the chosen name, with
 /// `.aurora-pose.json` added when it does not already end in `.json`, so
@@ -132,7 +147,8 @@ pub(super) struct Service {
     pub job: Option<Job>,
     pub ready: bool,
     pub prepared: Vec<clip::Prepared>,
-    pub overwrite: Option<(Document, Arc<SubjectPose>, bool, bool)>,
+    /// A save waiting for the user to agree to the files it replaces.
+    pub overwrite: Option<(Save, Vec<PathBuf>)>,
     tx: crossbeam_channel::Sender<Output>,
     rx: crossbeam_channel::Receiver<Output>,
 }
@@ -291,7 +307,7 @@ impl Service {
                     self.ready = true;
                 }
                 Output::Loaded(subject, value) => loaded.push((subject, value)),
-                Output::Overwrite(document, pose, bvh, unlock) => self.overwrite = Some((document, pose, bvh, unlock)),
+                Output::Overwrite(save, files) => self.overwrite = Some((save, files)),
                 Output::Prepared(value) => self.prepared.push(value),
                 Output::Saved(path, bvh) => {
                     self.ready = false;
@@ -392,12 +408,17 @@ impl Service {
                         unlock,
                         confirm,
                         pick,
+                        to,
                     }) => {
                         if !document.valid(&rig) {
                             return Err(aurora_i18n::tr!("anim-edit-invalid").to_string());
                         }
                         let name = clip::files::basename(&document.name);
-                        let path = if pick {
+                        let agreed = to.is_some();
+                        let mut asked = None;
+                        let path = if let Some(path) = to {
+                            path
+                        } else if pick {
                             // Best effort: the dialog opens in the library when it exists.
                             let _ = std::fs::create_dir_all(&root);
                             let Some(path) = rfd::FileDialog::new()
@@ -408,13 +429,26 @@ impl Service {
                             else {
                                 return Ok(Output::Cancelled);
                             };
+                            asked = Some(path.clone());
                             pose_file(path)
                         } else {
                             root.join(format!("{name}.aurora-pose.json"))
                         };
                         let bvh_path = bvh_file(&path);
-                        if confirm && !pick && (path.exists() || bvh && bvh_path.exists()) {
-                            return Ok(Output::Overwrite(document, pose, bvh, unlock));
+                        if !agreed && (pick || confirm) {
+                            let files = replaced(&path, bvh.then_some(bvh_path.as_path()), asked.as_deref());
+                            if !files.is_empty() {
+                                let save = Save {
+                                    document,
+                                    pose,
+                                    bvh,
+                                    unlock,
+                                    confirm,
+                                    pick,
+                                    to: Some(path),
+                                };
+                                return Ok(Output::Overwrite(save, files));
+                            }
                         }
                         let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
                         let bvh = if bvh { Some(bvh::encode(&rig, &pose, unlock)?) } else { None };
@@ -423,9 +457,9 @@ impl Service {
                         write_atomic(dir, &path, &bytes)?;
                         let with_bvh = bvh.is_some();
                         if let Some(bvh) = bvh {
-                            std::fs::write(&bvh_path, bvh).map_err(|e| e.to_string())?;
+                            write_atomic(dir, &bvh_path, bvh.as_bytes())?;
                         }
-                        if pick && dir != root {
+                        if dir != root {
                             Output::SavedTo(path, with_bvh)
                         } else {
                             Output::Saved(path, with_bvh)
@@ -458,7 +492,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{bvh_file, pose_file};
+    use super::{bvh_file, pose_file, replaced};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -470,6 +504,26 @@ mod save_as_tests {
             Path::new("/d/Wave.aurora-pose.json")
         );
         assert_eq!(pose_file(PathBuf::from("/d/Wave.JSON")), Path::new("/d/Wave.JSON"));
+    }
+
+    /// The dialog asked about "Wave" alone: the pose its extension leads to
+    /// and the .bvh beside it are the viewer's to ask about.
+    #[test]
+    fn save_as_asks_about_the_files_the_dialog_did_not() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed = dir.join("Wave");
+        let pose = pose_file(typed.clone());
+        let bvh = bvh_file(&pose);
+        assert!(replaced(&pose, Some(&bvh), Some(&typed)).is_empty());
+        std::fs::write(&pose, "pose").unwrap();
+        std::fs::write(&bvh, "bvh").unwrap();
+        assert_eq!(replaced(&pose, Some(&bvh), Some(&typed)), [pose.clone(), bvh.clone()]);
+        assert_eq!(replaced(&pose, None, Some(&typed)), std::slice::from_ref(&pose));
+        // the whole name typed: the dialog asked about the pose
+        assert_eq!(replaced(&pose, Some(&bvh), Some(&pose)), [bvh]);
+        assert!(replaced(&pose, None, Some(&pose)).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
