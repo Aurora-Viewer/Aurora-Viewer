@@ -382,7 +382,7 @@ mod tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: super::object_cache::ObjectCaches::new(None).0,
+            object_cache: super::object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),

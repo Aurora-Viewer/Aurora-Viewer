@@ -34,10 +34,14 @@ use crate::world::{World, objects::ObjKey};
 use aurora_net::{
     NetCommand,
     build::{ObjectProps, TaskItem, perm},
+    objects::ObjectUpdate,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod check;
+pub use check::{Holder, Refusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -294,6 +298,10 @@ pub struct Dialog {
     pub inventory: Option<Result<Vec<TaskItem>, String>>,
     pub error: Option<String>,
     pub opened: Instant,
+    /// Until the region has said that this is the object it has there: what
+    /// it answers about it waits in here, and the window has nothing to show
+    /// nor to confirm.
+    check: Option<check::Check>,
 }
 
 #[derive(Default)]
@@ -308,6 +316,12 @@ pub struct Interactions {
     pub paid: Option<Dialog>,
     pub contents: Option<Contents>,
     pub held: Option<Held>,
+    /// What the menus and windows about an object were opened on (`hold`).
+    picks: HashMap<check::Holder, check::Picked>,
+    /// Objects a check or a window refused (`refuse`).
+    refused: std::collections::HashSet<Uuid>,
+    /// The checks asked so far: the number of the last one.
+    checks: u64,
     pub media_url: Option<String>,
     last_amount: i32,
     /// L$ missing for the last confirmed payment or purchase: the app opens
@@ -477,7 +491,8 @@ impl Interactions {
             && d.target.action == Action::Buy
             && d.target.root == object
         {
-            d.inventory = Some(result.clone());
+            let inventory = d.check.as_mut().map_or(&mut d.inventory, |c| &mut c.inventory);
+            *inventory = Some(result.clone());
         }
     }
     pub fn on_contents(&mut self, object: Uuid, mut result: Result<Vec<aurora_net::inventory::InvItem>, String>) {
@@ -513,7 +528,9 @@ impl Interactions {
         Some(NetCommand::RequestObjectProperties { handle, object: root })
     }
 
-    pub fn open(&mut self, target: Target) -> Vec<NetCommand> {
+    /// The Pay or Buy window of `target`, and what is asked about its object:
+    /// `open_checked` puts the check in front of it.
+    fn open(&mut self, target: Target) -> Vec<NetCommand> {
         self.paid = None;
         self.dialog = Some(Dialog {
             target,
@@ -527,6 +544,7 @@ impl Interactions {
             inventory: None,
             error: None,
             opened: Instant::now(),
+            check: None,
         });
         let mut out = vec![NetCommand::RequestObjectProperties {
             handle: target.key.region,
@@ -547,14 +565,20 @@ impl Interactions {
         out
     }
 
+    /// A window as it is once the region has confirmed its object.
+    #[cfg(test)]
+    pub(crate) fn open_unchecked(&mut self, target: Target) {
+        self.open(target);
+    }
+
     pub fn on_properties(&mut self, props: &[ObjectProps]) {
         for p in props {
             self.props.insert(p.object_id, p.clone());
             if let Some(d) = &mut self.dialog
                 && d.target.root == p.object_id
-                && d.props.is_none()
             {
-                d.props = Some(p.clone());
+                let props = d.check.as_mut().map_or(&mut d.props, |c| &mut c.props);
+                props.get_or_insert_with(|| p.clone());
             }
         }
     }
@@ -569,14 +593,15 @@ impl Interactions {
             if default != -1 && default != -2 {
                 d.amount = default.saturating_abs().to_string();
             }
-            d.prices = Some((default, buttons.into_iter().take(4).collect()));
+            let prices = d.check.as_mut().map_or(&mut d.prices, |c| &mut c.prices);
+            *prices = Some((default, buttons.into_iter().take(4).collect()));
         }
     }
 
     /// Recheck object identity/flags and sale before producing a transaction.
     /// ObjectBuy carries the confirmed sale info; the simulator rejects a changed price.
     pub fn confirm(&mut self, world: &World, amount: Option<i32>) -> Option<NetCommand> {
-        let d = self.dialog.as_mut()?;
+        let d = self.dialog.as_mut().filter(|d| d.check.is_none())?;
         let idx = clicked_prim(world, &d.target)?;
         // LLFloaterPay::give pays the selected prim regardless of its normal
         // click action, and LLFloaterBuy buys the selection: a payment, or a
@@ -683,7 +708,7 @@ pub fn purchase_item(item: &TaskItem, buyer: Uuid, sale_type: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn world() -> World {
+    pub(super) fn world() -> World {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         for ev in crate::demo::events() {
             w.apply(ev);
@@ -842,7 +867,7 @@ mod tests {
         assert_eq!(target(&w, child, &props).unwrap().action, Action::Touch);
     }
 
-    fn index(w: &World, local_id: u32) -> usize {
+    pub(super) fn index(w: &World, local_id: u32) -> usize {
         w.objects.index_of_uuid(&crate::demo::action_id(local_id)).unwrap()
     }
 
