@@ -25,6 +25,7 @@ libfuzzer = ["dep:libfuzzer-sys"]
 aurora-assets = { path = "../crates/aurora-assets" }
 aurora-audio = { path = "../crates/aurora-audio" }
 aurora-editor-sync = { path = "../crates/aurora-editor-sync" }
+aurora-j2k = { path = "../crates/aurora-j2k" }
 aurora-llsd = { path = "../crates/aurora-llsd" }
 aurora-msg = { path = "../crates/aurora-msg" }
 aurora-net = { path = "../crates/aurora-net" }
@@ -47,6 +48,14 @@ overflow-checks = false
 
 # (outside this workspace, our crates are "*" too: a name wins over "*")
 [profile.release.package.aurora-assets]
+debug-assertions = true
+overflow-checks = true
+
+[profile.release.package.aurora-j2k]
+debug-assertions = true
+overflow-checks = true
+
+[profile.release.package.aurora-bc7]
 debug-assertions = true
 overflow-checks = true
 

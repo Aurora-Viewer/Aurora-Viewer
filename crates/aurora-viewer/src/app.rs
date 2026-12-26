@@ -2394,6 +2394,7 @@ impl App {
         }
         let cache = crate::settings::asset_cache_dir();
         let disk_cache = crate::cache::DiskCache::new(cache.clone(), settings.cache_size_mb);
+        disk_cache.open_packs(&cache);
         net.set_object_cache_dir(Some(cache.join("objects")));
         net.set_bandwidth(bandwidth_kbps(&settings));
         let cache_root = cache.clone();
@@ -3289,6 +3290,10 @@ impl App {
         ) {
             let show_progress = self.world.tp_show_progress;
             self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
+            // LLAgent::teleportCore, for a teleport no `begin_teleport` came
+            // before (RLVa's @tpto): off the seat, its motions stopped first
+            self.world.leave_seat_for_request(&cmd);
+            self.send_animation_stops();
         }
         // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
         if self.demo
@@ -3555,8 +3560,8 @@ impl App {
                     objects: vec![crate::demo::action_avatar(false)],
                 });
             }
-            if let NetCommand::RequestObjects { handle, local_ids } = &cmd {
-                let objects = local_ids
+            if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+                let objects: Vec<_> = local_ids
                     .iter()
                     .filter_map(|local_id| {
                         self.world
@@ -3569,6 +3574,9 @@ impl App {
                             .map(crate::build::replace::demo_update)
                     })
                     .collect();
+                if let NetCommand::CheckObjects { check, .. } = &cmd {
+                    self.on_objects_answered(*handle, *check, &objects);
+                }
                 self.world.apply(NetEvent::ObjectUpdates { handle: *handle, objects });
                 return;
             }
@@ -5254,6 +5262,7 @@ impl App {
                 let props = self.area_search_build_properties(props, &area_reads);
                 self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
+            NetEvent::ObjectsAnswered { handle, check, objects } => self.on_objects_answered(handle, check, &objects),
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
             NetEvent::AbuseReportSent(result) => self.report_abuse_sent(result),
@@ -6639,9 +6648,9 @@ impl App {
     }
 
     /// Master × media channel volume, 0 when either is muted or disabled
-    /// (LLViewerMedia::getVolume): the media on faces and the videos of the
-    /// conversations' cards. Demo captures stay silent unless
-    /// AURORA_DEMO_SOUND is set.
+    /// (LLViewerMedia::getVolume): the media on faces, the videos of the
+    /// conversations' cards and the web pages of the viewer's windows. Demo
+    /// captures stay silent unless AURORA_DEMO_SOUND is set.
     fn media_volume(&self) -> f32 {
         if self.demo && std::env::var_os("AURORA_DEMO_SOUND").is_none() {
             return 0.0;
@@ -8659,9 +8668,26 @@ impl App {
         }
         let volume = self.media_volume();
         self.media.set_channel_volume(volume);
-        self.chat_ui.previews.set_volume(volume);
+        self.sync_web_volume();
         self.voice.set_transmit(self.talking());
         log::debug!("audio: minimized mute {mute}");
+    }
+
+    /// The media volume, for every page the viewer shows in a window of its
+    /// own, drawn or not (LLViewerMedia::setVolume; see
+    /// `WebView::set_volume`).
+    fn sync_web_volume(&mut self) {
+        let volume = self.media_volume();
+        self.signup_ui
+            .web_pages()
+            .chain(self.profile_ui.web_pages())
+            .chain(self.search_ui.web_pages())
+            .chain(self.marketplace_ui.web_pages())
+            .chain(self.web_browser_ui.web_pages())
+            .chain(self.avatar_welcome_ui.web_pages())
+            .chain(self.destinations_ui.web_pages())
+            .chain(self.chat_ui.previews.web_pages())
+            .for_each(|page| page.set_volume(volume));
     }
 
     /// The geometry arena's use noted for the agent's region, and the arena
@@ -8722,6 +8748,7 @@ impl App {
 
     fn pump_network_events(&mut self, t_ev: Instant) {
         let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
+        self.hold_picks();
         while let Ok((sent, ev)) = self.net.events.try_recv() {
             // Bind this account's transcript folder before `world.apply_received`
             // opens `chat_log` or runs auto-import: the account on this grid,
@@ -8761,6 +8788,7 @@ impl App {
                 break;
             }
         }
+        self.close_not_picked();
     }
 
     /// Before a logout: the rights choices still waiting behind a grant in
@@ -12574,6 +12602,7 @@ impl App {
             self.window_hidden.frame(event_loop, &g.window, wanted, in_front, locked);
         }
         self.sync_minimized_mute();
+        self.sync_web_volume();
         // a window behind gives its textures back (texture_budget::Background)
         let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
         let presenting = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
@@ -12599,7 +12628,9 @@ impl App {
             switch,
         );
         self.scene.textures.set_card_sharing(!self.demo && !timed);
-        self.scene.textures.set_peers(&self.instances.peers());
+        let peers = self.instances.peers();
+        self.disk_cache.set_alone(!self.instances.others());
+        self.scene.textures.set_peers(&peers);
         aurora_render::frame_priority::apply();
         aurora_render::frame_priority::frame_thread_turn();
         self.between.turn("loop_window");
@@ -23641,7 +23672,6 @@ impl App {
                 // GIF scenarios, the real settings and keys otherwise
                 self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
-                let volume = self.media_volume();
                 self.chat_ui.previews.web = self.chat_ui.previews.playing().then(|| ui::chat::previews::WebEnv {
                     paths: self.media.plugins(&self.settings.media).cloned(),
                     browser: crate::media::browser_settings(
@@ -23649,7 +23679,6 @@ impl App {
                         aurora_i18n::grid_language(),
                         &self.settings.media,
                     ),
-                    volume,
                 });
                 // who hears the nearby chat, and who of them types (the
                 // radar's avatars in chat range, `World::is_typing_nearby`;
@@ -25125,15 +25154,25 @@ impl App {
                 };
                 let window_acts = self.place_ui.show(&ctx, &mut c, !self.settings.classic_places);
                 let mut open = self.panels.places;
-                // Aurora's look orders the favourites as the bar does
-                let places_env = (!classic_places).then(|| ui::places::aurora::Env {
-                    sort: self.settings.places_sort,
-                    favorites: &favorites_order,
-                });
                 let legacy_facts = std::cell::OnceCell::new();
                 let permission_facts = || {
                     legacy_facts.get_or_init(|| ui::inventory::Facts::permissions_only(&self.world, self.appearance_ui.pending.is_some()))
                 };
+                let can_delete = |id| {
+                    ui::places::legacy_inventory::can_delete(
+                        &self.world.inventory,
+                        &self.inventory_ui,
+                        &self.settings.inventory,
+                        permission_facts(),
+                        &[id],
+                    )
+                };
+                // Aurora's look orders the favourites as the bar does
+                let places_env = (!classic_places).then(|| ui::places::aurora::Env {
+                    sort: self.settings.places_sort,
+                    favorites: &favorites_order,
+                    can_delete: &can_delete,
+                });
                 let legacy_env = (open && classic_places).then_some(ui::places::legacy_inventory::Env {
                     state: &self.inventory_ui,
                     prefs: &self.settings.inventory,
@@ -25204,6 +25243,18 @@ impl App {
                                 &self.settings.inventory,
                                 &facts,
                                 request,
+                            ) {
+                                self.apply_inventory_action(action);
+                            }
+                        }
+                        PlacesAction::Delete(ids) => {
+                            let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+                            for action in ui::places::legacy_inventory::delete(
+                                &self.world.inventory,
+                                &mut self.inventory_ui,
+                                &self.settings.inventory,
+                                &facts,
+                                ids,
                             ) {
                                 self.apply_inventory_action(action);
                             }
@@ -27550,13 +27601,16 @@ impl ApplicationHandler for App {
                     None => {}
                 }
             }
-            if std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| {
-                v.starts_with("faces")
-                    || v.starts_with("shared")
-                    || v.starts_with("mesh-inspector")
-                    || v.starts_with("invisible-")
-                    || v.starts_with("physics")
-            }) {
+            let multi_mesh_materials = std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| crate::build::demo::uses_multi_mesh_materials(&v));
+            if multi_mesh_materials
+                || std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| {
+                    v.starts_with("faces")
+                        || v.starts_with("shared")
+                        || v.starts_with("mesh-inspector")
+                        || v.starts_with("invisible-")
+                        || v.starts_with("physics")
+                })
+            {
                 let invisible_manipulation = std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("invisible-"));
                 let invisible = std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("faces-invisible,"));
                 let inspector = std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("mesh-inspector"));
@@ -27564,10 +27618,13 @@ impl ApplicationHandler for App {
                 let complex = inspector
                     || physics
                     || invisible_manipulation
+                    || multi_mesh_materials
                     || std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("faces-complex,"));
                 let mapping =
                     std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("faces-mapping,") || v.starts_with("faces-texgen,"));
-                let mut events = if complex {
+                let mut events = if multi_mesh_materials {
+                    crate::demo::multi_mesh_materials_events()
+                } else if complex {
                     crate::demo::complex_face_selection_events()
                 } else if mapping {
                     crate::demo::face_mapping_events()
@@ -29399,6 +29456,7 @@ impl ApplicationHandler for App {
         // running take milliseconds.
         let jobs = &self.scene.jobs;
         let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
+        crate::cache::flush_packs(Duration::from_secs(2));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.

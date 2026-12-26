@@ -299,6 +299,7 @@ mod tests {
         assert_eq!(budget(true, 2, 0, 3, true), 2, "none: the user's");
         assert_eq!(budget(true, 2, 1, 3, true), 2, "the user's has room for it");
         assert_eq!(budget(true, 2, 4, 3, true), 4);
+        assert_eq!(budget(false, 2, 8, 4, true), 8, "as many as there can be: a map each");
         assert_eq!(budget(false, 8, 1, 3, true), 1, "the projectors' shadows off: theirs alone");
         assert_eq!(budget(false, 8, 1, 0, true), 0, "no shadows, no map");
         assert_eq!(budget(true, 2, 4, 3, false), 2, "the window closed");
