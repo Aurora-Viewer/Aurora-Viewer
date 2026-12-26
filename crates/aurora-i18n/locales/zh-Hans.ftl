@@ -3477,7 +3477,6 @@ ui-options-backup-restore-confirm = 恢复
 ui-options-backup-restored = 已从备份恢复设置。
 ui-options-backup-restore-failed = 备份中的部分文件无法写入。
 ui-options-remove-aurora = 从这台电脑移除 Aurora
-ui-options-remove-aurora-help = 移除 Aurora 在其自身文件夹之外于本机登记的内容：链接处理程序、系统凭据存储中的密钥与已保存密码、Blender 插件。随后列出仍需您手动删除的文件夹。
 ui-options-remove-aurora-button = 移除…
 uninstall-title = 从这台电脑移除 Aurora？
 uninstall-text = Aurora 将移除它在自身文件夹之外登记的以下内容。移除后它仍可运行，直到您退出，但已保存的密码会被遗忘，缓存需重新下载。若链接处理程序指向其他程序，则保持原样。

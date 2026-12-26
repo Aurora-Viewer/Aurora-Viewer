@@ -3554,7 +3554,6 @@ ui-options-backup-restore-confirm = Przywróć
 ui-options-backup-restored = Przywrócono ustawienia z kopii zapasowej.
 ui-options-backup-restore-failed = Nie udało się zapisać części plików z kopii zapasowej.
 ui-options-remove-aurora = Usuń przeglądarkę Aurora z tego komputera
-ui-options-remove-aurora-help = Usuwa elementy zarejestrowane przez przeglądarkę Aurora poza jej folderami: obsługę odnośników, klucze i hasła zapisane w magazynie poświadczeń systemu oraz dodatek do Blendera. Następnie pokazuje pozostałe foldery do usunięcia razem z przeglądarką.
 ui-options-remove-aurora-button = Usuń…
 uninstall-title = Usunąć przeglądarkę Aurora z tego komputera?
 uninstall-text = Aurora usuwa następujące elementy, które zarejestrowała poza własnymi folderami. Działa do momentu zamknięcia, ale zapisane hasła zostaną zapomniane, a pamięć podręczna pobrana ponownie. Obsługa linków, która otwiera inny program, pozostaje bez zmian.
