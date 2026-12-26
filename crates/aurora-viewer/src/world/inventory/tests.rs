@@ -2828,6 +2828,7 @@ fn a_read_older_than_a_server_removal_does_not_bring_it_back() {
 fn a_recursive_read_older_than_a_server_removal_does_not_bring_it_back() {
     for (removed_folder, state) in [
         (false, FetchState::Unknown),
+        (false, FetchState::Fetched),
         (true, FetchState::Unknown),
         (true, FetchState::Fetched),
     ] {

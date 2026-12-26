@@ -1228,11 +1228,11 @@ impl Inventory {
         if ids.is_empty() {
             return HashSet::new();
         }
-        let reading = self.being_read(false);
-        for folder in reading.iter().filter(|id| Some(**id) != except) {
-            self.removed_while_read.entry(*folder).or_default().extend(ids);
+        // (a recursive read lists the contents of those read before as well)
+        for folder in self.being_read(true).into_iter().filter(|id| Some(*id) != except) {
+            self.removed_while_read.entry(folder).or_default().extend(ids);
         }
-        reading
+        self.being_read(false)
     }
 
     /// `id` is in `parent` (again): a read of that folder from before does not
@@ -1434,6 +1434,10 @@ impl Inventory {
             let mut listed = Vec::with_capacity(c.items.len());
             let mut renamed = false;
             for mut it in c.items {
+                // removed by the simulator while the file was being read
+                if self.removed_items.contains_key(&it.id) {
+                    continue;
+                }
                 // caches written before the cards' target was read
                 let name_before = (it.asset_type == 2).then(|| it.name.clone());
                 calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
@@ -2331,6 +2335,19 @@ mod tests {
         // the folder that received it is fetched, not restored without it
         assert_eq!(restored.folders[&outfit].state, FetchState::Unknown);
         assert!(restored.folders[&fetched].items.is_empty());
+    }
+
+    #[test]
+    fn what_the_simulator_removed_during_the_read_is_not_restored() {
+        let cache = saved(&fixture());
+        let mut restored = skeleton();
+        let item = Uuid::from_u128(723);
+        restored.server_removed(&[], &[item]);
+        restored.apply_cache(cache);
+        assert!(!restored.items.contains_key(&item));
+        let root = &restored.folders[&restored.root];
+        assert_eq!(root.state, FetchState::Fetched);
+        assert!(!root.items.contains(&item) && !root.items.is_empty());
     }
 
     #[test]
