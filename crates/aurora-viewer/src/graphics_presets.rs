@@ -72,7 +72,7 @@
 //! on Medium, and the one-time move of a Mac profile still exactly on that
 //! former default.
 
-use crate::settings::{MAX_TEXTURE_RESOLUTION, Settings};
+use crate::settings::{DEFAULT_PROBE_RESOLUTION, MAX_TEXTURE_RESOLUTION, Settings};
 
 pub(crate) mod saved;
 
@@ -135,6 +135,7 @@ impl Preset {
                 ssr: false,
                 reflection_probes: 0,
                 probe_count: 8,
+                probe_resolution: 128,
                 antialiasing: 0,
                 blend_order: 0,
                 anisotropy: 1,
@@ -169,6 +170,7 @@ impl Preset {
                 ssr: false,
                 reflection_probes: 0,
                 probe_count: 32,
+                probe_resolution: 128,
                 antialiasing: 0,
                 blend_order: 0,
                 anisotropy: 1,
@@ -202,6 +204,7 @@ impl Preset {
                 ssr: false,
                 reflection_probes: 1,
                 probe_count: 64,
+                probe_resolution: DEFAULT_PROBE_RESOLUTION,
                 antialiasing: 1,
                 blend_order: 4,
                 anisotropy: 8,
@@ -237,6 +240,7 @@ impl Preset {
                 ssr: false,
                 reflection_probes: 2,
                 probe_count: 128,
+                probe_resolution: DEFAULT_PROBE_RESOLUTION,
                 antialiasing: 6,
                 blend_order: 4,
                 anisotropy: 8,
@@ -444,6 +448,7 @@ pub(crate) fn deluxe_v45() -> Values {
         ssr: false,
         reflection_probes: 3,
         probe_count: 256,
+        probe_resolution: DEFAULT_PROBE_RESOLUTION,
         antialiasing: 6,
         blend_order: 4,
         anisotropy: 16,
@@ -629,6 +634,7 @@ pub(crate) fn upgrade_physics_detail(s: &mut Settings) {
             avatar_physics_detail: level.avatar_physics_detail,
             hdr_emissive: level.hdr_emissive,
             pbr_enabled: level.pbr_enabled,
+            probe_resolution: level.probe_resolution,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -652,6 +658,7 @@ pub(crate) fn upgrade_hdr_emissive(s: &mut Settings) {
         let current = Values {
             hdr_emissive: level.hdr_emissive,
             pbr_enabled: level.pbr_enabled,
+            probe_resolution: level.probe_resolution,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -674,6 +681,7 @@ pub(crate) fn upgrade_max_texture_resolution(s: &mut Settings) {
         let current = Values {
             max_texture_resolution: level.max_texture_resolution,
             pbr_enabled: level.pbr_enabled,
+            probe_resolution: level.probe_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
             ..Values::read(s)
@@ -695,6 +703,7 @@ pub(crate) fn upgrade_tree_detail(s: &mut Settings) {
         let current = Values {
             tree_lod_factor: level.tree_lod_factor,
             pbr_enabled: level.pbr_enabled,
+            probe_resolution: level.probe_resolution,
             local_light_count: level.local_light_count,
             ..Values::read(s)
         };
@@ -714,6 +723,7 @@ pub(crate) fn upgrade_local_light_count(s: &mut Settings) {
     let current = Values {
         local_light_count: level.local_light_count,
         pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
         ..Values::read(s)
     };
     if current.as_shown() == level.as_shown() {
@@ -731,6 +741,7 @@ pub(crate) fn upgrade_blend_order(s: &mut Settings) {
         let current = Values {
             blend_order: level.blend_order,
             pbr_enabled: level.pbr_enabled,
+            probe_resolution: level.probe_resolution,
             ..Values::read(s)
         };
         current.as_shown() == level.as_shown()
@@ -749,6 +760,7 @@ pub(crate) fn upgrade_pbr(s: &mut Settings) {
     let level = Preset::Potato.values();
     let current = Values {
         pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
         ..Values::read(s)
     };
     if current.as_shown() == level.as_shown() {
@@ -845,6 +857,8 @@ pub struct Values {
     pub ssr: bool,
     pub reflection_probes: u8,
     pub probe_count: u32,
+    #[serde(default = "default_probe_resolution")]
+    pub probe_resolution: u32,
     pub antialiasing: u8,
     /// `Settings::blend_order`: the sorted order in Potato and Low, the exact
     /// one at its finest above (a backup or a saved preset written before
@@ -944,6 +958,10 @@ fn max_texture_resolution() -> u32 {
     MAX_TEXTURE_RESOLUTION
 }
 
+fn default_probe_resolution() -> u32 {
+    DEFAULT_PROBE_RESOLUTION
+}
+
 impl Values {
     /// The values as the page's sliders show them: a setting moved back by
     /// hand to what its level shows reads as that level again, not custom
@@ -1037,6 +1055,7 @@ impl Values {
             ssr: s.ssr,
             reflection_probes: s.reflection_probes,
             probe_count: s.probe_count,
+            probe_resolution: crate::settings::probe_resolution_choice(s.probe_resolution),
             antialiasing: s.antialiasing,
             blend_order: s.blend_order,
             anisotropy: s.anisotropy,
@@ -1081,6 +1100,7 @@ impl Values {
         s.ssr = self.ssr;
         s.reflection_probes = self.reflection_probes;
         s.probe_count = self.probe_count;
+        s.probe_resolution = crate::settings::probe_resolution_choice(self.probe_resolution);
         s.antialiasing = self.antialiasing;
         s.blend_order = self.blend_order;
         s.anisotropy = self.anisotropy;

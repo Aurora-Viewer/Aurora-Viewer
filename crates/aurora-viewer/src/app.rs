@@ -15227,10 +15227,12 @@ impl App {
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
+            let resolution = crate::settings::probe_resolution_choice(self.settings.probe_resolution);
             // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
-            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
-            if self.probes.slots != slots || self.probes.level != level {
+            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes).min(3);
+            if self.probes.slots != slots || self.probes.resolution != resolution || self.probes.level != level {
                 self.probes.slots = slots;
+                self.probes.resolution = resolution;
                 self.probes.level = level;
                 self.probes.reset();
             }
@@ -16505,7 +16507,12 @@ impl App {
             crate::link_trust::configure(&self.settings.trusted_sites);
             crate::link_preview::configure_sites(&self.settings.link_previews.picture_sites, crate::demo::picture_sites());
             sync_auto_render_scale(&mut self.settings, gfx.window.scale_factor());
-            gfx.renderer.apply_settings(self.photo_render_settings());
+            let rendered = self.photo_render_settings();
+            if self.probes.resolution != rendered.probe_resolution {
+                self.probes.resolution = rendered.probe_resolution;
+                self.probes.reset();
+            }
+            gfx.renderer.apply_settings(rendered);
             // (a parcel's saved preset is not in the settings: it stays shown)
             if !self.world.eep.parcel_held() {
                 self.panels.time_of_day = self.settings.time_of_day;
