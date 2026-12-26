@@ -3784,6 +3784,8 @@ pub(crate) struct Backend {
     /// image (`Capture::needs_no_window`), with when the last one was: kept
     /// from one to the next (`film_image_goes`).
     film_image: Option<(wgpu::Texture, Instant)>,
+    /// When `film_image` is asked for again after the video memory refused it.
+    film_image_backoff: crate::gpu_alloc::Backoff,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -8391,6 +8393,7 @@ impl Backend {
             dlss_aside: None,
             fg: None,
             film_image: None,
+            film_image_backoff: crate::gpu_alloc::Backoff::default(),
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -15029,7 +15032,11 @@ impl Backend {
     /// What a frame that is not presented is drawn to: an image of the size
     /// and format in `config`, read back afterwards.
     fn offscreen_image(&self, label: &str) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
+        self.device.create_texture(&self.offscreen_desc(label))
+    }
+
+    fn offscreen_desc<'a>(&self, label: &'a str) -> wgpu::TextureDescriptor<'a> {
+        wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: self.config.width,
@@ -15042,19 +15049,40 @@ impl Backend {
             format: self.config.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        })
+        }
     }
 
     /// The image of a live film's frame without the window: the last one's,
-    /// or a new one at the first and after a change of size.
-    fn film_image(&mut self, now: Instant) -> wgpu::Texture {
+    /// or a new one at the first and after a change of size. `None` while the
+    /// video memory refuses it: the film repeats its last picture then. Drawn
+    /// to all the same, each of its pictures would be black or an old one.
+    fn film_image(&mut self, now: Instant) -> Option<wgpu::Texture> {
         let (size, format) = ((self.config.width, self.config.height), self.config.format);
         let image = match self.film_image.take() {
             Some((image, _)) if (image.width(), image.height()) == size && image.format() == format => image,
-            _ => self.offscreen_image("film without a window"),
+            _ if !self.film_image_backoff.ready(now) => return None,
+            _ => {
+                let desc = self.offscreen_desc("film without a window");
+                let bytes = u64::from(size.0) * u64::from(size.1) * u64::from(format.block_copy_size(None).unwrap_or(4));
+                match crate::gpu_alloc::try_texture(&self.device, &desc, &Default::default(), bytes, false) {
+                    Ok((image, _)) => {
+                        self.film_image_backoff.succeeded();
+                        image
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "film without a window ({} x {}): its image was refused, the last picture is repeated for now: {e}",
+                            size.0,
+                            size.1
+                        );
+                        self.film_image_backoff.failed(now);
+                        return None;
+                    }
+                }
+            }
         };
         self.film_image = Some((image.clone(), now));
-        image
+        Some(image)
     }
 
     /// Render one frame from its packet.
@@ -16384,7 +16412,7 @@ impl Backend {
         // read back all the same, and not presented)
         let surface_tex = match (surface_tex, &wanted) {
             (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
-                Some(FrameTarget::Film(self.film_image(t_acquire)))
+                self.film_image(t_acquire).map(FrameTarget::Film)
             }
             (image, _) => {
                 if window_frame
