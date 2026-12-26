@@ -5627,7 +5627,6 @@ demo-nova-example = Nova-Beispiel
 ui-options-cloud-bar = Wolke + Leiste
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Partikelwolke, bis der Avatar und seine Anhänge geladen werden (wie im Legacy Viewer), oder sie anzeigen, während sie geladen werden; Fortschrittsbalken unter dem Namen
 ui-environment-clouds = Wolken
-common-numpad = Numpad
 build-ui-tools-link-number = { "Linknummer: " }{ $n }
 ui-inventory-properties-anyone = Jeder:
 common-object = Objekt
