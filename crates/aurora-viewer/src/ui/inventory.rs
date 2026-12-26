@@ -5344,6 +5344,15 @@ mod tests {
         assert_eq!(st.selection, HashSet::from([other]));
         assert_eq!(st.reveal, Some(other), "the selection given back is revealed");
         assert!(st.reveal_path.contains(&sub) && !st.reveal_path.contains(&folder));
+        // the row last chosen left the results of a longer search: the
+        // others selected are still revealed
+        let mut st = InventoryUi {
+            selection: HashSet::from([other]),
+            ..Default::default()
+        };
+        controls::after_search(&folder_inv, &mut st, true);
+        assert_eq!((st.selected, st.reveal), (None, Some(other)));
+        assert!(st.reveal_path.contains(&sub));
         // with nothing selected before: the plain list's place from before
         // the search, and no reveal
         let st = cleared(None);
