@@ -424,6 +424,13 @@ impl GroupProfileUi {
         }
     }
 
+    /// Type in the Members tab's filter (the demo's captures).
+    pub fn filter_members(&mut self, filter: &str) {
+        if let Some(w) = self.current() {
+            w.members.filter = filter.to_owned();
+        }
+    }
+
     /// A window shows this group.
     pub fn is_shown(&self, group: Uuid) -> bool {
         self.windows.iter().any(|w| w.group == group && w.open)
