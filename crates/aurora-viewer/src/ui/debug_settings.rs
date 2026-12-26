@@ -170,6 +170,13 @@ impl DebugSettingsUi {
         }
     }
 
+    /// The session ended: what was being typed goes with it. Given later, it
+    /// would land in the next account's own settings (its automatic replies).
+    pub fn session_ended(&mut self) {
+        self.typing = None;
+        self.typed.clear();
+    }
+
     /// The window. A drag still waiting for its save when the window closes
     /// is saved too.
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> Out {
@@ -912,6 +919,28 @@ mod tests {
         assert!(b.at("Before").is_some(), "the field shows its value again");
     }
 
+    /// A session that ends while something is typed (a lost connection) gives
+    /// nothing to the next one, whose settings may be another account's.
+    #[test]
+    fn what_was_typed_ends_with_the_session() {
+        let text = typing("browser_home_page", "Before", "After", |s| {
+            s.browser_home_page = "Before".to_owned()
+        });
+        for mut b in [text, typed_2500()] {
+            let before = (b.s.browser_home_page.clone(), b.s.mute_list_limit);
+            b.st.session_ended();
+            // the login screen: the window is not drawn, its field loses the focus
+            for _ in 0..2 {
+                b.ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            }
+            b.rest();
+            assert_eq!(
+                (b.s.browser_home_page.clone(), b.s.mute_list_limit, b.saves),
+                (before.0, before.1, 0)
+            );
+        }
+    }
+
     /// `LLSpinCtrl::onUpBtn` steps from the number typed.
     #[test]
     fn the_arrow_keys_step_from_the_number_typed() {
@@ -954,6 +983,7 @@ mod tests {
         b.locks.camera_fov = false;
         b.rest();
         assert_eq!((b.s.camera.fov, b.saves), (before, 0));
+        assert!(b.at("1.25").is_some(), "the field shows its value again");
     }
 
     #[test]

@@ -4456,6 +4456,7 @@ impl App {
         // a parcel's saved preset goes with the session
         self.panels.time_of_day = self.settings.time_of_day;
         self.hover_height_ui = Default::default();
+        self.debug_settings_ui.session_ended();
         // the marks go with the session's World; their window too
         self.avatar_mark_ui = None;
         self.avatar_mark_last = None;
