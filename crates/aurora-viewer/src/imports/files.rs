@@ -2215,9 +2215,13 @@ mod tests {
         std::fs::copy(files.0.join("texture-demo.png"), &fresh).expect("fresh");
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         saved_at(&old, hour_ago);
-        let started = std::time::SystemTime::now();
-        // shortly before the read: still inside the time a save needs to settle
-        saved_at(&fresh, started - std::time::Duration::from_secs(1));
+        saved_at(&fresh, std::time::SystemTime::now());
+        // the read starts shortly after the save as the file system recorded
+        // it, some of which round down to seconds: inside the settling time
+        let saved = std::fs::metadata(&fresh)
+            .and_then(|file| file.modified())
+            .expect("the recorded save");
+        let started = saved + std::time::Duration::from_secs(1);
         let stamps = local::stamp_since(&[old.clone(), fresh.clone()], started);
         assert!(stamps[0].1.is_some(), "saved before the read: the version read");
         assert_eq!(stamps[1].1, None, "saved just now: loaded again");
