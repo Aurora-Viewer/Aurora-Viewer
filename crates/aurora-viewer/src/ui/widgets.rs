@@ -5100,9 +5100,12 @@ pub fn keep_edit_in<T: PartialOrd + Copy>(r: &mut egui::Response, value: &mut T,
         // what is typed is applied as it is typed: a change that only comes
         // as the focus leaves is the text the field was opened with
         let typed = |i: &egui::InputState| {
-            i.events
-                .iter()
-                .any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)))
+            use egui::{Event, Key};
+            i.key_pressed(Key::Backspace)
+                || i.key_pressed(Key::Delete)
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_)))
         };
         if r.lost_focus() && !r.ctx.input(typed) {
             *value = before;
@@ -6825,6 +6828,51 @@ mod keep_edit_tests {
             assert!(!focused);
             assert_eq!(value, after, "{first} {text:?}");
             assert_eq!(edits > 0, text.is_some(), "{first} {text:?}");
+        }
+    }
+
+    /// What is typed or cut in the very frame Enter closes the field counts.
+    #[test]
+    fn an_edit_in_the_frame_of_enter_is_kept() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let typed = vec![key(egui::Key::A, egui::Modifiers::COMMAND), egui::Event::Text("7".into())];
+        // "250.0" without its last three characters
+        let mut cut = vec![key(egui::Key::End, none)];
+        cut.extend([(); 3].map(|()| key(egui::Key::ArrowLeft, shift)));
+        cut.push(egui::Event::Cut);
+        for (mut events, after) in [(typed, 7.0), (cut, 25.0)] {
+            events.push(key(egui::Key::Enter, none));
+            let mut frames = Frames::new();
+            let mut value = 250.0;
+            let mut draw = |frames: &mut Frames, events, focus: bool| {
+                let mut state = (0.0, false);
+                frames.run(events, |ui| {
+                    let before = value;
+                    let mut r = ui.add(
+                        egui::DragValue::new(&mut value)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false)
+                            .fixed_decimals(1),
+                    );
+                    if focus {
+                        r.request_focus();
+                    }
+                    keep_edit_in(&mut r, &mut value, before, 0.0..=100.0);
+                    state = (value, r.changed());
+                });
+                state
+            };
+            draw(&mut frames, Vec::new(), true);
+            assert_eq!(draw(&mut frames, Vec::new(), false), (250.0, false));
+            assert_eq!(draw(&mut frames, events, false), (after, true));
+            assert_eq!(draw(&mut frames, Vec::new(), false), (after, false));
         }
     }
 }

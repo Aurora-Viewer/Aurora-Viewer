@@ -164,6 +164,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 world
                     .land
                     .parcel_command(|handle, local_id| LandCommand::SetOtherCleanTime { handle, local_id, minutes });
+                // (compared with what was sent, not with what the region had)
+                if let Some(p) = world.land.sel.as_mut().and_then(|s| s.parcel.as_mut()) {
+                    std::sync::Arc::make_mut(p).other_clean_time = minutes;
+                }
                 world.land.update(|_| {});
             } else {
                 // (refused, or the same: what the parcel has, at once)
