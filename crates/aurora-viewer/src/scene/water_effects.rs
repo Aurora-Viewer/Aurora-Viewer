@@ -579,8 +579,10 @@ impl Effects {
         let placed = world.agent_placed();
         let mut arrived = std::mem::replace(&mut self.land.unplaced, !placed) && placed;
         if self.region != world.main_region {
+            // (without waves there is no grid to lose: no sign of a jump)
+            let had = self.sea_grid.is_some();
             self.place_in_region(world, focus);
-            arrived |= !world.crossed_a_border() || self.sea_grid.is_none();
+            arrived |= !world.crossed_a_border() || (had && self.sea_grid.is_none());
         }
         if arrived {
             self.sea_grid = None;
@@ -1580,6 +1582,13 @@ mod tests {
         world.apply(arrival(east, -5.0));
         effects.follow_region(&world, focus, 3.0);
         assert!(effects.sea_grid.is_some() && !effects.land.calm(), "and arrived");
+
+        // (no grid with the waves off: a crossing all the same)
+        let (mut world, mut effects) = start();
+        effects.sea_grid = None;
+        world.apply(NetEvent::MainRegionChanged { handle: east });
+        effects.follow_region(&world, focus, 2.0);
+        assert!(!effects.land.calm(), "over the border, without waves");
 
         let (mut world, mut effects) = start();
         world.apply(NetEvent::TeleportStarted { flags: 0 });

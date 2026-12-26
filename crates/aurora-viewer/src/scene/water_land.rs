@@ -33,8 +33,9 @@ const CALM_WAIT: f32 = 60.0;
 pub(super) struct Land {
     /// The heights Far Terrain kept of the regions around.
     pub saved: Vec<(Cell, Arc<RegionHeights>)>,
-    /// The regions whose land has not all come, since when.
-    coming: HashMap<u64, f32>,
+    /// The regions whose land has not all come, since when, and whether
+    /// they were already coming in the calm of an arrival.
+    coming: HashMap<u64, (f32, bool)>,
     /// When we arrived in a region whose land has not all come.
     arrived: Option<f32>,
     /// A teleport changed our region and has not placed us in it yet.
@@ -76,8 +77,12 @@ impl Land {
     /// Looks at what came. Whether the calm of an arrival has just ended.
     pub fn follow(&mut self, world: &World, time: f32) -> bool {
         let coming = world.regions.values().filter(|r| !r.heightmap.patch_received.iter().all(|p| *p));
+        let calm = self.calm();
         self.coming = coming
-            .map(|r| (r.handle, self.coming.get(&r.handle).copied().unwrap_or(time)))
+            .map(|r| {
+                let (since, early) = self.coming.get(&r.handle).copied().unwrap_or((time, false));
+                (r.handle, (since, early || calm))
+            })
             .collect();
         let ours = world
             .main_region
@@ -92,11 +97,17 @@ impl Land {
     /// The land and the water at each place of the world, as of `time`.
     pub fn known<'a>(&'a self, world: &'a World, time: f32) -> Known<'a> {
         let regions = world.regions.values().filter_map(|r| {
+            let waited = self.coming.get(&r.handle).filter(|(at, _)| within(*at, time, WHOLE_WAIT));
+            // (a neighbour whose land was coming in the calm goes on as in
+            // it: open sea there, once our own land is whole, sent the waves
+            // over the land that had come)
+            let calm = self.calm() || waited.is_some_and(|(_, early)| *early);
             Some(Near {
                 corner: world.region_offset(r.handle)?.truncate(),
                 map: &r.heightmap,
                 water: r.info.as_ref().map(|i| i.water_height),
-                taken: self.calm() || self.coming.get(&r.handle).is_none_or(|&at| !within(at, time, WHOLE_WAIT)),
+                taken: calm || waited.is_none(),
+                calm,
             })
         });
         Known {
@@ -116,6 +127,8 @@ struct Near<'a> {
     water: Option<f32>,
     /// Its patches count, all of them there or not.
     taken: bool,
+    /// No wave runs where its land has not come.
+    calm: bool,
 }
 
 /// `Land::known`.
@@ -139,7 +152,11 @@ impl Known<'_> {
         let real = region.filter(|r| r.taken).and_then(|r| came(r.map, xy - r.corner));
         let land = real
             .or_else(|| self.kept(xy))
-            .unwrap_or(if self.calm { water } else { water - OPEN_DEPTH });
+            .unwrap_or(if self.calm || region.is_some_and(|r| r.calm) {
+                water
+            } else {
+                water - OPEN_DEPTH
+            });
         [land, water]
     }
 
@@ -185,6 +202,7 @@ mod tests {
                 map,
                 water: Some(WATER),
                 taken,
+                calm,
             }],
             saved,
             origin: Some((256_000, 256_000)),
@@ -272,13 +290,53 @@ mod tests {
         }
         assert!(!land.follow(&world, 11.0) && land.calm(), "one patch missing");
         // (flown to instead: open sea there until the wait is over)
-        land.arrived = None;
+        let mut land = Land::default();
+        assert!(!land.follow(&world, 11.0));
         assert!(land.known(&world, 11.0).at(at)[0] < 27.0);
         assert_eq!(land.known(&world, 11.0 + WHOLE_WAIT).at(at)[0], 27.0);
         land.arrive(10.0);
         patch(&mut world, 255);
         assert!(land.follow(&world, 12.0) && !land.calm(), "all there");
         assert_eq!(land.known(&world, 12.0).at(at)[0], 27.0);
+    }
+
+    /// A neighbour whose land is still coming as the calm ends: what came of
+    /// it still counts, and no wave runs over the rest until it is there.
+    #[test]
+    fn a_neighbour_s_land_stays_as_the_calm_ends() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let handle = |x: u64| (x << 32) | 256_000;
+        let (here, east) = (handle(256_000), handle(256_256));
+        world.apply(aurora_net::NetEvent::MainRegionChanged { handle: here });
+        let patches = |world: &mut World, region: u64, n: u32| {
+            let patches = (0..n).map(|i| aurora_net::terrain::TerrainPatch {
+                x: i % 16,
+                y: i / 16,
+                size: 16,
+                heights: vec![27.0; 256],
+            });
+            world.apply(aurora_net::NetEvent::Terrain {
+                handle: region,
+                patches: patches.collect(),
+            });
+        };
+        patches(&mut world, here, 255);
+        patches(&mut world, east, 200);
+        let mut land = Land::default();
+        land.arrive(10.0);
+        assert!(!land.follow(&world, 10.5) && land.calm());
+        patches(&mut world, here, 256);
+        assert!(land.follow(&world, 11.0) && !land.calm());
+        assert!(!land.follow(&world, 11.5), "once");
+        let (came, not) = (Vec2::new(300.0, 40.0), Vec2::new(300.0, 250.0));
+        let known = land.known(&world, 12.0);
+        assert_eq!((known.at(came)[0], known.at(not)), (27.0, [WATER, WATER]));
+        let known = land.known(&world, 10.5 + WHOLE_WAIT);
+        assert_eq!(
+            (known.at(came)[0], known.at(not)[0]),
+            (27.0, WATER - OPEN_DEPTH),
+            "waited for long enough"
+        );
     }
 
     /// The heights kept are read after the arrival: the calm sea takes them
