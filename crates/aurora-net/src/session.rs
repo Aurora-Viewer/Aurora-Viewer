@@ -405,10 +405,10 @@ impl Sim {
         self.owes_features() && !*self.features_live.lock()
     }
 
-    /// Its seed capability is asked, or about to be, and not answered: an
-    /// answer that grants nothing is one.
+    /// An answer of its seed capability, asked or about to be, may still
+    /// bring the event queue that none has brought yet.
     fn seed_awaited(&self) -> bool {
-        self.caps.is_empty() && (self.seed_asks > 0 || self.seed_after_cam)
+        !self.caps.contains_key("EventQueueGet") && (self.seed_asks > 0 || self.seed_after_cam)
     }
 
     fn start_event_queue(&mut self, addr: SocketAddr, url: String, sh: &Shared, tx: &mpsc::UnboundedSender<EqMessage>) {
@@ -1161,6 +1161,8 @@ impl Session<'_> {
     /// the acks that waited past the collection time at `now`, as
     /// PacketAck.
     fn end(&mut self, now: Instant) {
+        // (not only as the session goes: its object cache is waited for)
+        self.login_tasks.abort_all();
         for (addr, sim) in &mut self.sims {
             let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
             log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
@@ -1565,8 +1567,8 @@ impl Session<'_> {
             sim.seed_asks = sim.seed_asks.saturating_sub(1);
         }
         // a second answer to the seed: it replaces the capabilities only
-        // when it grants more (requestBaseCapabilitiesCompleteCoro); the
-        // event queue and the region features keep going
+        // when it grants more (requestBaseCapabilitiesCompleteCoro); an
+        // event queue and region features already there keep going
         if let Some(sim) = self.sims.get_mut(&addr)
             && !sim.caps.is_empty()
         {
@@ -1605,7 +1607,14 @@ impl Session<'_> {
                         .get("SimulatorFeatures")
                         .filter(|_| sim.features_to_ask() || !sim.caps.contains_key("SimulatorFeatures"))
                         .cloned();
+                    let queue = caps
+                        .get("EventQueueGet")
+                        .filter(|_| !sim.caps.contains_key("EventQueueGet"))
+                        .cloned();
                     sim.caps = caps.clone();
+                    if let Some(url) = queue {
+                        sim.start_event_queue(addr, url, self.sh, &self.eq_tx);
+                    }
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
                     if self.main == Some(addr) {
@@ -1632,6 +1641,9 @@ impl Session<'_> {
                 }
                 Ok(caps) => log::info!("{} capabilities for {addr} asked again, {} kept", caps.len(), sim.caps.len()),
                 Err(e) => log::warn!("capabilities for {addr} asked again failed, {} kept: {e}", sim.caps.len()),
+            }
+            if self.sims.get(&addr).is_some_and(|sim| !sim.caps.contains_key("EventQueueGet")) {
+                self.old_event_queue_lost(addr);
             }
             self.schedule_inventory_api_retry(addr);
             return;
@@ -9279,6 +9291,30 @@ mod event_queue_tests {
         assert!(!session.finished, "asked again, not answered");
         session.on_caps(neighbour_addr, twice, Err("no answer".into()));
         assert!(session.finished);
+
+        // the first answer grants something, but no queue: the other one
+        // starts it, or the old queue is lost for good
+        let grants = |names: &[&str]| {
+            Ok(names
+                .iter()
+                .map(|name| (name.to_string(), "http://127.0.0.1:9/cap".to_owned()))
+                .collect())
+        };
+        for (n, second) in [grants(&["Other"]), grants(&["Other", "EventQueueGet"])].into_iter().enumerate() {
+            session.finished = false;
+            session.set_main(main_addr, "https://sim.example/main".into());
+            let seed = format!("https://sim.example/partial{n}");
+            session.set_main(neighbour_addr, seed.clone());
+            session.request_caps_again(neighbour_addr);
+            session.sims[&neighbour_addr].eq_lost.store(true, Ordering::Release);
+            session.on_caps(neighbour_addr, &seed, grants(&["Other"]));
+            let before = session.sims[&neighbour_addr].eq_queue;
+            session.on_eq_lost(neighbour_addr, before);
+            assert!(!session.finished, "asked again, not answered");
+            session.on_caps(neighbour_addr, &seed, second);
+            let started = session.sims[&neighbour_addr].eq_queue != before;
+            assert_eq!((session.finished, started), (n == 0, n == 1));
+        }
     }
 
     /// A region that does not answer: what was asked of it goes with the
@@ -9303,7 +9339,8 @@ mod event_queue_tests {
             let accepted = tokio::time::timeout(Duration::from_secs(10), region.accept()).await;
             asked.push(accepted.expect("asked").expect("connection").0);
         }
-        drop(session);
+        // (the session itself stays while its object cache is written)
+        session.end(Instant::now());
         for mut connection in asked {
             let mut request = Vec::new();
             // (closed: well before the time a region has to answer)
