@@ -63,9 +63,16 @@ pub fn content(
 ) -> bool {
     let grids_open = crate::ui::grids::is_open(ui.ctx());
     // the keys typed in the sign-up page reach egui too: its Enter is not
-    // ours; nor is the Enter of a focused Try again, which presses it
+    // ours; nor is the Enter of a focused Try again, which presses it; nor
+    // is Enter under a dialog over the login screen (the update prompt's
+    // Enter clicks its own main button, #7260)
     let retry_focused = form.store_retry_button.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
-    let enter = !grids_open && !form.signup_open && !retry_focused && !egui::Popup::is_any_open(ui.ctx()) && widgets::enter_pressed(ui);
+    let enter = !grids_open
+        && !form.signup_open
+        && !retry_focused
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui.ctx().memory(|m| m.top_modal_layer()).is_none()
+        && widgets::enter_pressed(ui);
     let can = ui
         .add_enabled_ui(!form.busy && !grids_open, |ui| {
             ui.label(
@@ -471,6 +478,57 @@ mod tests {
             content(ui, &theme.palette(), &Icons::default(), &mut settings, &mut form_off, false, None);
         }));
         assert!(form_off.store_retry_button.is_none());
+    }
+
+    /// A dialog over the login screen owns Enter: the update prompt's
+    /// Enter must not log in behind it (#7260).
+    #[test]
+    fn enter_under_a_modal_does_not_log_in() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut settings = Settings {
+            username: "synthetic-alpha".into(),
+            ..Default::default()
+        };
+        let mut form = LoginForm {
+            stored: Some("synthetic-marker".into()),
+            focused: true,
+            ..Default::default()
+        };
+        let mut frame = |form: &mut LoginForm, events: Vec<egui::Event>, modal: bool| {
+            let mut submitted = false;
+            let _ = super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if modal {
+                        crate::ui::widgets::Modal::new(egui::Id::unique("synthetic_modal")).show(ui.ctx(), |ui| {
+                            ui.label("synthetic dialog");
+                        });
+                    }
+                    submitted = content(ui, &theme.palette(), &Icons::default(), &mut settings, form, false, None);
+                },
+            ));
+            submitted
+        };
+        let enter = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        assert!(!frame(&mut form, Vec::new(), true));
+        assert!(!frame(&mut form, Vec::new(), true));
+        assert!(!frame(&mut form, enter(), true), "Enter under a modal does not log in");
+        assert!(!frame(&mut form, Vec::new(), false));
+        assert!(!frame(&mut form, Vec::new(), false));
+        assert!(frame(&mut form, enter(), false), "Enter logs in once the modal is gone");
     }
 
     /// One frame of the form, with what it drew: whether it logs in, and
