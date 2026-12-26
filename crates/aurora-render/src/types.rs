@@ -1303,8 +1303,9 @@ fn radius_of_size(value: Option<&str>) -> f32 {
     }
 }
 
-/// The radius every projector gets, read once: `AURORA_PROJECTOR_SIZE`, to
-/// see and measure the softbox's shadows on any projector.
+/// The radius every projector is made with, read once: `AURORA_PROJECTOR_SIZE`,
+/// to see and measure the softbox's shadows on any projector. A studio softbox
+/// then takes its own size (the viewer's snapshot/placed_lights.rs).
 fn radius_from_env() -> f32 {
     static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *RADIUS.get_or_init(|| radius_of_size(std::env::var("AURORA_PROJECTOR_SIZE").ok().as_deref()))
