@@ -26,22 +26,32 @@
 // out over the point's own surface is lit. The tests hold what this costs, in
 // shares of the light:
 // - a caster that touches leaks no light beside the edge of a far one. But
-//   where the far one just hides the edge of a low one beside it, the light
-//   that passes between them is lost: up to 0.48 too dark;
+//   where a far one hides the edge of a lower one, the light that passes
+//   between them is lost: up to 0.48 too dark between two long edges that
+//   just meet. Beside an arm that hides the edge of a torso it is less but
+//   wide: 0.10 at most, over 30 cm of floor, with a softbox of 2 m, and 0.06
+//   over 9 cm with one of 1 m;
+// - what such a hidden edge stops is let through where the rays come out over
+//   the floor: farther back, in the shadow of that torso, up to about a third
+//   too light, over 60 cm with a softbox of 2 m and 28 cm with one of 1 m;
 // - the sides of a post turned away from the light stop nothing: right behind
 //   it, up to 0.32 too light with a softbox of 1 m and 0.48 with one of 2 m,
 //   less and less over half a metre;
 // - a caster hidden whole casts nothing.
 // And some grain is left. The search meets a caster as thin as an arm in most
-// pixels, not in all: with a softbox of 2 m, up to 7 in a thousand around it
-// are lit whole, white dots in its shadow; under 1 with one of 1 m. At the foot
-// of a post the light deviates by 0.05 from pixel to pixel with a softbox of
-// 2 m. Elsewhere in the tests, by about 0.03 at most.
+// pixels, not in all: up to 1 in a thousand around it is lit whole, a white dot
+// in its shadow. At the foot of a post the light deviates by 0.05 from pixel to
+// pixel with a softbox of 2 m. Elsewhere in the tests, by 0.03 at most.
 
-// The reads of the search for casters, then of the filter: directions of the
-// disc, reads along each, and reads shared by all of them that close in on
-// the edges between those. 64 + 16 * 8 + 64 = 256, the most a pixel takes.
+// The reads of the search for casters, for a light of 1 m or less. The larger
+// the light, the farther they spread, and the more of them it takes to meet a
+// caster as thin as an arm: in proportion above 1 m, twice as many at 2 m, the
+// largest.
 const SOFTBOX_SEARCH: u32 = 64u;
+// The reads of the filter: directions of the disc, reads along each, and reads
+// shared by all of them that close in on the edges between those.
+// With the search, 64 + 16 * 8 + 64 = 256 at most in a pixel up to 1 m, 320 at
+// 2 m; the search alone where it finds no caster.
 const SOFTBOX_WAYS: u32 = 16u;
 const SOFTBOX_READS: u32 = 8u;
 const SOFTBOX_CLOSER: u32 = 64u;
@@ -170,6 +180,42 @@ fn softbox_point(m: mat4x4<f32>, q: vec3<f32>, n: vec3<f32>, origin: vec2<f32>, 
     return p;
 }
 
+// What the search has found: the nearest and the farthest reach the filter must
+// read for, and the height of what covers the point itself (`far` and `centre`:
+// 0 for no caster).
+struct SoftboxFound {
+    near: f32,
+    far: f32,
+    centre: f32,
+}
+
+// The read `i` of the search, `step` (0 to 1) of the way through it.
+fn softbox_search(map: texture_depth_2d, p: SoftboxPoint, found: SoftboxFound, i: u32, step: f32, turn: f32, texel: f32, least: f32) -> SoftboxFound {
+    var to = found;
+    // the first on the point, then closer together near it, where a caster
+    // close above has its whole reach. Most stay within the light's radius or
+    // so, where one as thin as an arm is easily missed; the last few go far
+    // out, for a caster near the light: it is large in the map
+    let cube = step * step * step;
+    let out = 1.2 * step * sqrt(step) + (SOFTBOX_TOP - 1.2) * cube * cube * cube * cube;
+    let away = select(max(out, texel), 0.0, i == 0u);
+    let caster = softbox_caster(map, p, softbox_way(0.38196601 * f32(i) + turn) * away, least);
+    if (i == 0u) {
+        to.centre = caster;
+    }
+    if (caster > 0.0) {
+        // one out of reach asks for reads fine enough to keep its edge out of
+        // reach
+        to.near = min(to.near, max(caster, away / 1.5));
+        // its edge may be nearer than the read that meets it: found from three
+        // times its reach, or its first rays would go unseen
+        if (away < 3.0 * caster) {
+            to.far = max(to.far, caster);
+        }
+    }
+    return to;
+}
+
 // The light (1 lit, 0 in the shadow) at `world`, on a surface of normal `n`.
 // `m`: the world in the map's clip space; `origin`, `side`: the map's square
 // in the atlas (texels); `light`: the light's radius (m); `turn`, 0 to 1: how
@@ -191,33 +237,28 @@ fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f
     let texel = 1.0 / (side * p.radius.x);
     // the least reach: under it, an edge would show the texels
     let least = 1.5 * texel;
-    var near = SOFTBOX_TOP;
-    var far = 0.0;
-    var centre = 0.0; // the height of what covers the point itself
+    let begin = fract(5.0 * turn + 0.5);
+    // (not a whole number between two sizes: the spiral of the reads tightens
+    // evenly as the light grows, and no size shows a jump)
+    let reads = f32(SOFTBOX_SEARCH) * clamp(2.0 * light, 1.0, 2.0);
+    var found = SoftboxFound(SOFTBOX_TOP, 0.0, 0.0);
     for (var i = 0u; i < SOFTBOX_SEARCH; i++) {
-        // the first on the point, then closer together near it, where a
-        // caster close above has its whole reach. Most stay within the light's
-        // radius or so, where one as thin as an arm is easily missed; the last
-        // few go far out, for a caster near the light: it is large in the map
-        let step = (f32(i) + fract(5.0 * turn + 0.5)) / f32(SOFTBOX_SEARCH);
-        let cube = step * step * step;
-        let out = 1.2 * step * sqrt(step) + (SOFTBOX_TOP - 1.2) * cube * cube * cube * cube;
-        let away = select(max(out, texel), 0.0, i == 0u);
-        let caster = softbox_caster(map, p, softbox_way(0.38196601 * f32(i) + turn) * away, least);
-        if (i == 0u) {
-            centre = caster;
-        }
-        if (caster > 0.0) {
-            // one out of reach asks for reads fine enough to keep its edge
-            // out of reach
-            near = min(near, max(caster, away / 1.5));
-            // its edge may be nearer than the read that meets it: found from
-            // three times its reach, or its first rays would go unseen
-            if (away < 3.0 * caster) {
-                far = max(far, caster);
+        found = softbox_search(map, p, found, i, (f32(i) + begin) / reads, turn, texel, least);
+    }
+    // the others in a loop of their own: a single one that may stop early costs
+    // a light of 1 m more time for the same reads
+    if (light > 0.5) {
+        for (var i = SOFTBOX_SEARCH; i < 2u * SOFTBOX_SEARCH; i++) {
+            let step = (f32(i) + begin) / reads;
+            if (step >= 1.0) {
+                break;
             }
+            found = softbox_search(map, p, found, i, step, turn, texel, least);
         }
     }
+    let centre = found.centre;
+    var near = found.near;
+    var far = found.far;
     if (far == 0.0) {
         return 1.0;
     }

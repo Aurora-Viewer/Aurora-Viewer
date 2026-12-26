@@ -978,13 +978,42 @@ fn a_softbox_shadow_is_too_dark_where_two_edges_overlap_gpu() {
     });
 }
 
-/// A thin caster over a wide one, an arm before a torso: the search has 64
-/// reads, and some pixels miss the arm far out in its penumbra: more grain than
-/// the other tests allow. The torso is also a solid whose far sides are not in
-/// the map: too light right behind it, as in the test of a post. Both are here
-/// so that they are known.
+/// An arm in front of a torso hides the edge of it from the lamp, and two things
+/// are lost at once. Beside the arm, the light that passes between them: too
+/// dark, for the reason of the test above, but less and over a wider band.
+/// Farther back, inside the shadow, what the hidden edge of the torso stops: the
+/// rays that come out from under the arm over the floor are lit. How much of
+/// each and over what width, so that it is known.
 #[test]
-fn a_softbox_shadow_has_some_grain_under_a_thin_caster_gpu() {
+fn a_softbox_shadow_errs_beside_an_arm_that_hides_the_edge_of_a_torso_gpu() {
+    on_gpu(|gpu| {
+        let mut casters = block(Vec3::new(-0.8, -0.3, 0.6), Vec3::new(-0.4, 0.3, 0.85));
+        casters.extend(block(Vec3::new(-0.38, -0.3, 1.2), Vec3::new(-0.3, 0.3, 1.28)));
+        // the most too light and too dark, and over how many centimetres each
+        // is more than 0.03
+        for (radius, light, light_cm, dark, dark_cm) in [(0.5, 0.3, 29, 0.07, 10), (1.0, 0.32, 60, 0.11, 32)] {
+            let places = gpu.places(radius, &casters, -1.4, 1.0);
+            for turned in places.chunks(places.len() / 2) {
+                let wide = |off: fn(&Place) -> f32| turned.iter().filter(|place| off(place) > 0.03).count();
+                let (over, under) = (wide(|place| place.lit - place.exact), wide(|place| place.exact - place.lit));
+                assert!(
+                    over <= light_cm && under <= dark_cm,
+                    "radius {radius}: too light over {over} cm, too dark over {under} cm"
+                );
+            }
+            let mut worst = Worst::default();
+            worst.add(&format!("radius {radius}"), &places);
+            worst.check(0.03, light, dark);
+        }
+    });
+}
+
+/// A thin caster over a wide one whose edge shows beside it: the search meets
+/// the thin one in every pixel or nearly, and there is no more grain than under
+/// a wide one. The wide one is a solid whose far sides are not in the map: too
+/// light right behind it, as in the test of a post. Here so that it is known.
+#[test]
+fn a_softbox_shadow_has_little_grain_under_a_thin_caster_gpu() {
     on_gpu(|gpu| {
         let mut worst = Worst::default();
         for radius in [0.5, 1.0_f32] {
@@ -992,7 +1021,7 @@ fn a_softbox_shadow_has_some_grain_under_a_thin_caster_gpu() {
             casters.extend(block(Vec3::new(0.012, -2.0, 1.2), Vec3::new(0.1, 2.0, 1.3)));
             worst.add(&format!("radius {radius}"), &gpu.places(radius, &casters, -0.8, 0.8));
         }
-        worst.check(0.035, 0.15, 0.03);
+        worst.check(0.03, 0.15, 0.03);
     });
 }
 
@@ -1004,7 +1033,7 @@ fn a_softbox_shadow_has_some_grain_under_a_thin_caster_gpu() {
 #[test]
 fn a_softbox_shadow_is_too_light_at_the_foot_of_a_post_gpu() {
     on_gpu(|gpu| {
-        for (radius, grain, light) in [(0.15, 0.01, 0.02), (0.5, 0.03, 0.33), (1.0, 0.06, 0.5)] {
+        for (radius, grain, light) in [(0.15, 0.01, 0.02), (0.5, 0.03, 0.33), (1.0, 0.05, 0.5)] {
             let mut worst = Worst::default();
             for (away, height) in [(0.1, 1.7), (0.1, 1.0), (1.0, 1.7), (1.0, 1.0_f32)] {
                 // 30 cm wide, its near side `away` from under the lamp
@@ -1036,7 +1065,10 @@ fn a_softbox_shadow_has_few_dots_under_thin_casters_gpu() {
             ("an arm over a torso", over_torso),
             ("a stand 4 cm wide", arm(1.0, 1.0, 0.04)),
         ];
-        for (radius, limit) in [(0.5, 1.0), (1.0, 8.0)] {
+        // (the larger the light, the more reads the search has: a size between is
+        // here too)
+        let mut rates = Vec::new();
+        for radius in [0.5, 0.75, 1.0] {
             for (name, casters) in &scenes {
                 let places = (0..40).flat_map(|i| (0..40).map(move |j| Vec3::new(-0.6 + 0.04 * i as f32, -0.8 + 0.04 * j as f32, 0.0)));
                 let points: Vec<(Vec3, f32)> = places
@@ -1051,8 +1083,14 @@ fn a_softbox_shadow_has_few_dots_under_thin_casters_gpu() {
                     })
                     .sum();
                 let rate = 1000.0 * dots as f32 / lit.len() as f32;
-                assert!(rate < limit, "radius {radius}, {name}: {rate} dots in a thousand");
+                rates.push((rate, format!("radius {radius}, {name}: {rate}")));
             }
         }
+        let list: Vec<&str> = rates.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(
+            rates.iter().all(|(rate, _)| *rate < 1.0),
+            "dots in a thousand:\n{}",
+            list.join("\n")
+        );
     });
 }
