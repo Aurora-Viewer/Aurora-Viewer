@@ -296,8 +296,8 @@ pub struct ProbeManager {
     pub level: u8,
     /// Cube slots including the default probe's.
     pub slots: u32,
-    /// The newest of the renderer's probe sets seen (`Renderer::probe_set`):
-    /// the one the captures are drawn in.
+    /// The renderer's probe set the captures are drawn in
+    /// (`Renderer::probe_set`).
     set: u32,
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
@@ -455,15 +455,15 @@ fn next_anchor(previous: Option<Vec3>, eye: Vec3) -> Vec3 {
 }
 
 impl ProbeManager {
-    /// The slots, the level and the renderer's probe set of this frame: other
-    /// slots, another level or a newer set forget every capture. The set
-    /// counts on its own: fewer slots, refused by a full card and made later,
-    /// are as many as the probes were already placed in, but hold no capture.
-    /// An older set is no change: a frame the headset skips is drawn by the
-    /// window's renderer, with its own set, between the eyes' frames.
+    /// The slots, the level and the renderer's probe set of this frame:
+    /// another of the three forgets every capture. The set counts on its own:
+    /// fewer slots, refused by a full card and made later, are as many as the
+    /// probes were already placed in, but hold no capture. It stays the same
+    /// while a headset session draws or skips frames (`RenderStats::probe_set`),
+    /// and changes when the session begins and ends.
     pub fn follow(&mut self, slots: u32, level: u8, set: u32) {
-        if (self.slots, self.level) != (slots, level) || set > self.set {
-            (self.slots, self.level, self.set) = (slots, level, set.max(self.set));
+        if (self.slots, self.level, self.set) != (slots, level, set) {
+            (self.slots, self.level, self.set) = (slots, level, set);
             self.reset();
         }
     }
@@ -1421,14 +1421,18 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_drawn_with_an_older_set_keeps_the_captures() {
+    fn the_windows_older_set_after_a_headset_session_is_captured_again() {
         let (mut m, _) = settled(Instant::now(), 3);
-        // the eyes draw with set 5; the window draws the frames the headset skips, with set 2
+        // the eyes drew with set 5
         (m.slots, m.level, m.set) = (64, level::FULL, 5);
-        for set in [2, 5, 2, 5] {
-            m.follow(64, level::FULL, set);
-            assert_eq!(m.probes.len(), 3, "set {set}");
-        }
+        m.follow(64, level::FULL, 5);
+        assert_eq!(m.probes.len(), 3, "the session goes on");
+        // the session ends: the window draws with its own set again
+        m.follow(64, level::FULL, 2);
+        assert!(
+            m.probes.is_empty() && !m.default_complete,
+            "none of the captures are in the window's set"
+        );
     }
 
     /// The (slot, face) captured on each of `frames` frames of `dt` after `t`.

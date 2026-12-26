@@ -1757,8 +1757,10 @@ impl Renderer {
     }
 
     /// Which probe set the last finished frame was drawn with
-    /// (`RenderStats::probe_set`): at a higher number than before, every
-    /// probe is to be captured again, the new set holding nothing yet.
+    /// (`RenderStats::probe_set`): at another number than before, every probe
+    /// is to be captured again. A new set holds nothing yet, and the
+    /// window's, drawn with again after a headset session, holds none of the
+    /// captures the eyes were given.
     pub fn probe_set(&self) -> u32 {
         self.probe_set_seen
     }

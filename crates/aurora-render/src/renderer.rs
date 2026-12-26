@@ -4005,10 +4005,35 @@ struct SecondView {
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 struct XrWorld {
     backends: [Backend; 2],
+    /// Both eyes have drawn a frame: until then the window draws them all,
+    /// the eyes hold the start's probes, not those of the settings, and the
+    /// captures go to the window's (`with_eye_probes`).
+    drew: bool,
     mirror: crate::vr_mirror::Mirror,
     grading: Option<crate::vr_mirror::HeadsetGrade>,
     session: crate::xr_frame::Session,
     runtime: openxr::Instance,
+}
+
+/// `stats` with the probes of both eyes: each has a set of its own, made or
+/// refused on its own, and the viewer places and captures the same probes for
+/// the two.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn with_eye_probes(mut stats: RenderStats, eyes: &[Backend; 2]) -> RenderStats {
+    // (0: nothing was drawn, the last answer stays)
+    if stats.probe_slots != 0 {
+        let [left, right] = eyes.each_ref().map(|eye| (eye.probes.slots, eye.probes.set));
+        (stats.probe_slots, stats.probe_set) = probes_of_both(left, right);
+    }
+    stats
+}
+
+/// The slots and the set to tell of for two eyes, each `(slots, set)`: the
+/// slots both hold, and the set made last. Either eye's new set thus has a
+/// number not told before.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn probes_of_both(left: (u32, u32), right: (u32, u32)) -> (u32, u32) {
+    (left.0.min(right.0), left.1.max(right.1))
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -15021,6 +15046,7 @@ impl Backend {
                 let right = Backend::new(init)?;
                 Ok(XrWorld {
                     backends: [left, right],
+                    drew: false,
                     mirror: crate::vr_mirror::Mirror::new(&self.device, &self.config, &self.present_modes),
                     grading: ([packet.settings.vr_gamma, packet.settings.vr_vibrancy] != [1.0; 2] && !session.grades_on_submission())
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
@@ -15214,6 +15240,8 @@ impl Backend {
         let mirror_size = desktop_size;
         let mut first = world.backends[0].render_view(packet);
         let _second = world.backends[1].render_view(other);
+        world.drew = true;
+        first.stats = with_eye_probes(first.stats, &world.backends);
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
@@ -15365,6 +15393,16 @@ impl Backend {
         let mut packet = packet;
         let second = self.second_view_packet(&mut packet);
         let result = self.render_view(packet);
+        // (a frame the headset skipped between those it draws: its session
+        // goes on, and the probes are still placed for its eyes)
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let result = match &self.xr_world {
+            Some(world) if world.drew => FrameResult {
+                stats: with_eye_probes(result.stats, &world.backends),
+                ..result
+            },
+            _ => result,
+        };
         self.render_second_view(second);
         result
     }
@@ -15690,8 +15728,14 @@ impl Backend {
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
         }
-        // a shadow atlas the memory refused, asked again (`make_shadows`)
-        if self.shadows_refused && !self.remake && self.oom.shadow_atlas_ready(Instant::now()) {
+        // a shadow atlas the memory refused, asked again (`make_shadows`), but
+        // not one this frame's settings no longer ask for: they are applied
+        // below, and making the old one first would only fill the card
+        if self.shadows_refused
+            && !self.remake
+            && packet.settings.asks_same_atlas(&self.settings)
+            && self.oom.shadow_atlas_ready(Instant::now())
+        {
             let settings = self.settings;
             if self.make_shadows(&settings) {
                 if self.targets.soft.is_some() {
@@ -15701,9 +15745,11 @@ impl Backend {
                 }
             }
         }
-        // probes the memory refused, asked again (`make_probes`)
+        // probes the memory refused, asked again (`make_probes`), as long as
+        // this frame's settings still ask for them
         if let Some(slots) = self.probes_wanted
             && !self.remake
+            && slots == crate::probes::Probes::fitted_slots(&self.device, packet.settings.probe_slots)
             && self.oom.probes_ready(Instant::now())
             && self.make_probes(slots)
         {
@@ -24351,6 +24397,20 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One eye's larger set refused, and made on a later try of its own.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    fn both_eyes_probes_are_told_of() {
+        let (left, right) = ((16, 2), (16, 3));
+        assert_eq!(probes_of_both(left, right), (16, 3));
+        // the left eye gets 32 slots, the right one is refused
+        let left = (32, 4);
+        assert_eq!(probes_of_both(left, right), (16, 4), "no probe goes in a slot the right eye lacks");
+        // the right eye's are made after all
+        let right = (32, 5);
+        assert_eq!(probes_of_both(left, right), (32, 5), "a new set, whichever eye's");
+    }
 
     /// #7203: a film's targets serve its next frame unless new ones would
     /// draw it otherwise.
