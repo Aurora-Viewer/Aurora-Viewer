@@ -889,6 +889,28 @@ fn disc_place(u: vec2<f32>, height: f32, slope: vec2<f32>) -> vec2<f32> {
     return out * sqrt(u.x) * vec2<f32>(cos(way), sin(way));
 }
 
+// How a softbox's disc stands over the plane of the surface it lights, as
+// `disc_place` takes it: x how far its centre is over it (m), yz how much higher
+// its rim is on each of its sides. `aim` goes from the point to the centre, `side`
+// and `up` from there to the rim.
+//
+// The part of the disc below that plane gives the surface no light, shadow or
+// not: no ray goes there, as its shadow map's filter does not count it
+// (softbox_shadow.wgsl `faced`). Stopped by the surface itself, such rays
+// darkened a bare wall beside the lamp. The plane is that of the triangle
+// (`flat`). Where it is turned from the middle of the disc, only the smooth normal
+// `n` still lights the pixel, along the terminator of a rounded mesh: that
+// normal's plane, which the triangles about it do not cut (rt_common.wgsl
+// `shadows`). Where both are, no plane: the whole disc.
+fn disc_rise(aim: vec3<f32>, side: vec3<f32>, up: vec3<f32>, flat: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let face = select(n, flat, dot(flat, aim) > 0.0);
+    let height = dot(face, aim);
+    if (height <= 0.0) {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    return vec3<f32>(height, dot(face, side), dot(face, up));
+}
+
 // The ray from `origin` to the point `u` (two numbers in 0..1) of light
 // `i`'s disc: w -1 when nothing stands in its way, xyz then what
 // the glass on its way leaves of the light (`lamp_trace`); else w the
@@ -914,25 +936,11 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, u: vec2<f
     if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }
     let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
     let up = cross(axis, side);
-    var height = 1.0;
-    var slope = vec2<f32>(0.0);
-    // The part of a softbox's disc below the surface's own plane gives it no
-    // light, shadow or not: no ray goes there, as its shadow map's filter does
-    // not count it (softbox_shadow.wgsl `faced`). Stopped by the surface
-    // itself, such rays darkened a bare wall beside the lamp. The plane is the
-    // triangle's. Where that is turned from the middle of the disc, only the
-    // smooth normal still lights the pixel, along the terminator of a rounded
-    // mesh: that normal's plane, which the triangles about it do not cut
-    // (rt_common.wgsl `shadows`). (A disc of 30 cm at most loses little:
-    // the other lamps keep all of it.)
-    if (lt.apex.w > 0.0) {
-        let face = select(n, flat, dot(flat, aim) > 0.0);
-        if (dot(face, aim) > 0.0) {
-            height = dot(face, aim);
-            slope = size * vec2<f32>(dot(face, side), dot(face, up));
-        }
-    }
-    let at = size * disc_place(u, height, slope);
+    // (a disc of 30 cm at most loses little below the surface: the lamps
+    // without a size of their own keep all of it)
+    var over = vec3<f32>(1.0, 0.0, 0.0);
+    if (lt.apex.w > 0.0) { over = disc_rise(aim, size * side, size * up, flat, n); }
+    let at = size * disc_place(u, over.x, over.yz);
     let toward = aim + side * at.x + up * at.y;
     let span = length(toward);
     let dir = toward / max(span, 1e-6);

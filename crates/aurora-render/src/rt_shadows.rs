@@ -13727,32 +13727,35 @@ fn rule(v: vec4<f32>) -> f32 {{
     /// The places on a softbox's disc of `frames` frames at each of 16 x 16
     /// pixels, a pixel after the other, run on the GPU as the lamps' pass draws
     /// them (rt_view.wgsl `disc_point`, rt_lights.wgsl `disc_place`): in radii,
-    /// for a disc whose centre stands `height` of its radius over the surface's
-    /// plane, which rises across it towards `uphill` (radians). None without a
-    /// GPU.
-    fn disc_places(frames: u32, height: f32, uphill: f32) -> Option<Vec<glam::Vec2>> {
+    /// for each of `planes`, a surface's: how far over it the centre of the disc
+    /// stands, in radii, and towards where the plane rises across the disc
+    /// (radians). None without a GPU.
+    fn disc_places(frames: u32, planes: &[[f32; 2]]) -> Option<Vec<Vec<glam::Vec2>>> {
         let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
         let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
         let function = crate::blend_tests::shader_function;
-        // v.x the pixel, v.y the frame, v.z: 0 for the place's x, 1 for its y
+        // v.x: twice the pixel's number times the frames, and the frame, plus 1
+        // for the place's y; v.y the height, v.zw the way the plane rises
         let rule = format!(
             "const PI: f32 = 3.14159265;\n{}{}{}
 fn rule(v: vec4<f32>) -> f32 {{
-    let pixel = u32(v.x);
-    let u = disc_point(vec2<u32>(pixel % 16u, pixel / 16u), u32(v.y));
-    return disc_place(u, {height:?}, vec2<f32>({:?}, {:?}))[u32(v.z)];
+    let number = u32(v.x) / 2u;
+    let pixel = number / {frames}u;
+    let u = disc_point(vec2<u32>(pixel % 16u, pixel / 16u), number % {frames}u);
+    return disc_place(u, v.y, v.zw)[u32(v.x) % 2u];
 }}",
             function(&view, "ign", &[]),
             function(&view, "disc_point", &[]),
             function(&lights, "disc_place", &[]),
-            uphill.cos(),
-            uphill.sin(),
         );
-        let inputs: Vec<[f32; 4]> = (0..256)
-            .flat_map(|pixel| (0..frames).flat_map(move |frame| [0.0, 1.0].map(|axis| [pixel as f32, frame as f32, axis, 0.0])))
+        let count = 2 * 256 * frames;
+        let inputs: Vec<[f32; 4]> = planes
+            .iter()
+            .flat_map(|[height, uphill]| (0..count).map(move |i| [i as f32, *height, uphill.cos(), uphill.sin()]))
             .collect();
         let places = crate::blend_tests::evaluate(&rule, &inputs)?;
-        Some(places.as_chunks::<2>().0.iter().map(|p| glam::Vec2::from_array(*p)).collect())
+        let of_a_plane = |found: &[f32]| found.as_chunks::<2>().0.iter().map(|p| glam::Vec2::from_array(*p)).collect();
+        Some(places.chunks(count as usize).map(of_a_plane).collect())
     }
 
     /// The part of the disc over the plane, in small squares of the same size:
@@ -13774,31 +13777,138 @@ fn rule(v: vec4<f32>) -> f32 {{
     // light's radius away lost a third of its light.
     #[test]
     fn rt_shadows_a_softbox_sends_no_ray_under_the_surface() {
-        for uphill in [0.0, 0.9, 2.5, -1.7] {
+        // (what the sine of the adapter rounds, in radii)
+        let rounding = if crate::test_gpu::software() { 1e-4 } else { 1e-5 };
+        let planes: Vec<[f32; 2]> = [0.0, 0.9, 2.5, -1.7]
+            .into_iter()
+            .flat_map(|uphill| [2.0, 0.75, 0.5, 0.25, 0.0].map(|height| [height, uphill]))
+            .collect();
+        let Some(drawn) = disc_places(64, &planes) else {
+            return;
+        };
+        for ([height, uphill], places) in planes.into_iter().zip(&drawn) {
             let way = glam::Vec2::from_angle(uphill);
-            for height in [2.0, 0.75, 0.5, 0.25, 0.0] {
-                let Some(places) = disc_places(64, height, uphill) else {
-                    return;
-                };
-                let name = format!("{height} of the radius over the plane, uphill {uphill}");
-                let under = places.iter().filter(|p| height + p.dot(way) < -1e-5).count();
-                assert_eq!(under, 0, "{name}: of {} rays, these go under the plane", places.len());
-                assert!(places.iter().all(|p| p.length() < 1.0 + 1e-5), "{name}: off the disc");
-                // every part of what is seen has its share of them: squares a
-                // quarter of the radius wide
-                let seen = disc_over(height, uphill);
-                let square = |p: &glam::Vec2| ((p.y * 4.0 + 4.0) as usize).min(7) * 8 + ((p.x * 4.0 + 4.0) as usize).min(7);
-                let shares = |places: &[glam::Vec2]| {
-                    let mut shares = [0.0f32; 64];
-                    for p in places {
-                        shares[square(p)] += 1.0 / places.len() as f32;
-                    }
-                    shares
-                };
-                for (k, (found, due)) in shares(&places).iter().zip(shares(&seen)).enumerate() {
-                    assert!((found - due).abs() < 0.004, "{name}: square {k} has {found} of the rays for {due}");
+            let name = format!("{height} of the radius over the plane, uphill {uphill}");
+            let under = places.iter().filter(|p| height + p.dot(way) < -rounding).count();
+            assert_eq!(under, 0, "{name}: of {} rays, these go under the plane", places.len());
+            assert!(places.iter().all(|p| p.length() < 1.0 + 1e-5), "{name}: off the disc");
+            // every part of what is seen has its share of them: squares a
+            // quarter of the radius wide
+            let seen = disc_over(height, uphill);
+            let square = |p: &glam::Vec2| ((p.y * 4.0 + 4.0) as usize).min(7) * 8 + ((p.x * 4.0 + 4.0) as usize).min(7);
+            let shares = |places: &[glam::Vec2]| {
+                let mut shares = [0.0f32; 64];
+                for p in places {
+                    shares[square(p)] += 1.0 / places.len() as f32;
+                }
+                shares
+            };
+            for (k, (found, due)) in shares(places).iter().zip(shares(&seen)).enumerate() {
+                assert!((found - due).abs() < 0.004, "{name}: square {k} has {found} of the rays for {due}");
+            }
+        }
+    }
+
+    // The plane whose far side a softbox's rays leave out is the triangle's while
+    // the middle of the disc is over it, else the smooth normal's, else none; and
+    // the place on the disc that the pass draws is over it (rt_lights.wgsl
+    // `disc_rise`, as `light_ray` hands it to `disc_place`). A slope of the wrong
+    // sign would send every ray under the surface.
+    #[test]
+    fn rt_shadows_a_softbox_sends_its_rays_over_the_plane_that_faces_it() {
+        use glam::{Quat, Vec3};
+        const SIZE: f32 = 0.8;
+        // a normal by which the centre of the disc, along `aim`, is `height` over
+        // the surface, turned about `aim` by `about`
+        let rising = |aim: Vec3, height: f32, about: f32| {
+            let along = aim.normalize();
+            let across = Quat::from_axis_angle(along, about) * along.any_orthonormal_vector();
+            let part = height / aim.length();
+            along * part + across * (1.0 - part * part).sqrt()
+        };
+        let mut cases = Vec::new();
+        for axis in [Vec3::NEG_Z, Vec3::Y, Vec3::new(0.6, -0.3, -0.7).normalize()] {
+            // (the lamp's beam goes to the point, about: `aim` comes back)
+            let aim = -2.0 * axis + Vec3::new(0.3, 0.4, -0.2);
+            for about in [0.0, 1.1, 2.9, 4.4] {
+                for height in [0.05, 0.3, 0.6f32] {
+                    let (low, under) = (rising(aim, height, about), rising(aim, -0.4, about + 2.0));
+                    let other = rising(aim, 0.5, about + 1.0);
+                    // the triangle's normal, the smooth one, and which has the plane
+                    cases.push((axis, aim, [low, other], Some(low)));
+                    cases.push((axis, aim, [under, low], Some(low)));
+                    cases.push((axis, aim, [under, under], None));
                 }
             }
+        }
+        let vector = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let list = |of: &dyn Fn(usize) -> Vec3| (0..cases.len()).map(|k| vector(of(k))).collect::<Vec<_>>().join(", ");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // the disc's two sides and the ray, as `light_ray` has them
+        const SIDES: &str =
+            "    let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
+    let up = cross(axis, side);
+";
+        const RAY: &str = "over = disc_rise(aim, size * side, size * up, flat, n); }
+    let at = size * disc_place(u, over.x, over.yz);
+    let toward = aim + side * at.x + up * at.y;
+";
+        assert!(lights.contains(SIDES) && lights.contains(RAY), "light_ray draws its rays otherwise");
+        let function = crate::blend_tests::shader_function;
+        // v.x the case, v.yz the ray's two numbers, v.w: 0, 1, 2 for the way to
+        // the place on the disc
+        let rule = format!(
+            "const PI: f32 = 3.14159265;\n{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    var axes = array({});
+    var aims = array({});
+    var flats = array({});
+    var smooths = array({});
+    let k = u32(v.x);
+    let axis = axes[k];
+    let aim = aims[k];
+{SIDES}    let over = disc_rise(aim, {SIZE:?} * side, {SIZE:?} * up, flats[k], smooths[k]);
+    let at = {SIZE:?} * disc_place(v.yz, over.x, over.yz);
+    return (aim + side * at.x + up * at.y)[u32(v.w)];
+}}",
+            function(&lights, "disc_place", &[]),
+            function(&lights, "disc_rise", &[]),
+            list(&|k| cases[k].0),
+            list(&|k| cases[k].1),
+            list(&|k| cases[k].2[0]),
+            list(&|k| cases[k].2[1]),
+        );
+        const RAYS: usize = 16;
+        let part = |i: usize| (i as f32 + 0.5) / RAYS as f32;
+        let inputs: Vec<[f32; 4]> = (0..cases.len())
+            .flat_map(|k| (0..RAYS * RAYS).map(move |i| (k, i)))
+            .flat_map(|(k, i)| [0.0, 1.0, 2.0].map(|axis| [k as f32, part(i / RAYS), part(i % RAYS), axis]))
+            .collect();
+        let Some(found) = crate::blend_tests::evaluate(&rule, &inputs) else {
+            return;
+        };
+        for ((axis, aim, normals, plane), found) in cases.iter().zip(found.chunks(3 * RAYS * RAYS)) {
+            let name = format!("a beam along {axis}, normals {normals:?}");
+            let places: Vec<Vec3> = found.as_chunks::<3>().0.iter().map(|p| Vec3::from_array(*p)).collect();
+            for place in &places {
+                let off = place - aim;
+                assert!(
+                    off.dot(*axis).abs() < 1e-4 && off.length() < SIZE + 1e-4,
+                    "{name}: {off} is off the disc"
+                );
+            }
+            // how far the rays go from the centre, each way: to the rim, or to
+            // the plane
+            let over = plane.unwrap_or(normals[1]);
+            let heights = places.iter().map(|place| place.dot(over));
+            let (lowest, highest) = heights.fold((f32::MAX, f32::MIN), |(low, high), h| (low.min(h), high.max(h)));
+            let rise = SIZE * (over - *axis * over.dot(*axis)).length();
+            let bottom = aim.dot(over) - rise;
+            let due = if plane.is_some() { bottom.max(0.0) } else { bottom };
+            assert!(
+                lowest > due - 1e-4 && lowest < due + 0.1 * rise && highest > aim.dot(over) + 0.9 * rise,
+                "{name}: from {lowest} to {highest} over the plane, {due} the lowest that is seen"
+            );
         }
     }
 
@@ -13811,8 +13921,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // how far the light found is from the true one by the 12 frames of a
         // pixel, and by the 4 x 4 pixels of a frame, under casters that hide a
         // quarter, a half and three quarters of what is seen, from 16 sides
-        let errors = |height: f32| -> Option<[f32; 2]> {
-            let places = disc_places(12, height, 0.9)?;
+        let errors = |height: f32, places: &[glam::Vec2]| -> [f32; 2] {
             let block = |k: usize| {
                 let (frame, x, y) = (k % 12, k / 12 % 4 * 4, k / 48 * 4);
                 (0..16).map(|i| places[((y + i / 4) * 16 + x + i % 4) * 12 + frame]).collect()
@@ -13835,16 +13944,20 @@ fn rule(v: vec4<f32>) -> f32 {{
                     }
                 }
             }
-            Some(sums.map(f32::sqrt))
+            sums.map(f32::sqrt)
         };
-        let Some(whole) = errors(2.0) else {
+        // (on the plane itself, the light has faded to nothing)
+        let cuts = [(0.75, 1.1), (0.5, 1.1), (0.25, 1.15), (0.0, 1.3)];
+        let mut planes = vec![[2.0, 0.9]];
+        planes.extend(cuts.map(|(height, _)| [height, 0.9]));
+        let Some(drawn) = disc_places(12, &planes) else {
             return;
         };
+        let whole = errors(2.0, &drawn[0]);
         // (places drawn at random: 0.13 and 0.11)
         assert!(whole[0] < 0.08 && whole[1] < 0.065, "{whole:?} with the whole disc");
-        // (on the plane itself, the light has faded to nothing)
-        for (height, more) in [(0.75, 1.1), (0.5, 1.1), (0.25, 1.15), (0.0, 1.3)] {
-            let cut = errors(height).expect("a GPU, as above");
+        for ((height, more), places) in cuts.into_iter().zip(&drawn[1..]) {
+            let cut = errors(height, places);
             assert!(
                 cut[0] < more * whole[0] && cut[1] < more * whole[1],
                 "{height} of the radius over the plane: off by {cut:?}, {whole:?} with the whole disc"
@@ -14330,11 +14443,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             function(&lights, "lag_penumbra", &["LAG_RADIUS"]),
         );
         // v: how far the shadow moved this frame, its penumbra, the light's own
-        // radius (m); a pixel is 4 mm wide
-        let frames = |penumbra: &str, inputs: &[[f32; 4]]| {
-            let rule = format!("{shader}fn rule(v: vec4<f32>) -> f32 {{ return lamp_frames(v.x, {penumbra}, 0.004); }}");
-            crate::blend_tests::evaluate(&rule, inputs)
-        };
+        // radius (m), and 1 for the penumbra as it is; a pixel is 4 mm wide
+        let rule = format!(
+            "{shader}fn rule(v: vec4<f32>) -> f32 {{ return lamp_frames(v.x, select(lag_penumbra(v.y, v.z), v.y, v.w > 0.0), 0.004); }}"
+        );
         // the penumbra of a light of `radius`, `ratio` as far behind what casts
         // the shadow as that is from the light (`light_ray`)
         let under = |radius: f32, own: f32| -> Vec<[f32; 4]> {
@@ -14343,27 +14455,49 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 .flat_map(|shift| [0.1, 0.5714, 1.5f32].map(|ratio| [shift, 2.0 * radius * ratio, own, 0.0]))
                 .collect()
         };
-        let capped = "lag_penumbra(v.y, v.z)";
-        let Some(least) = frames("v.y", &under(0.2, 0.0)) else {
+        let as_it_is = |given: Vec<[f32; 4]>| {
+            given
+                .into_iter()
+                .map(|[shift, penumbra, own, _]| [shift, penumbra, own, 1.0])
+                .collect()
+        };
+        let softboxes = [0.25, 0.5, 1.0f32];
+        let lamps = [(0.04, 0.0), (0.3, 0.0), (1.2, 0.0), (0.15, 0.15), (0.2, 0.2f32)];
+        // all of them in one run: under a lamp of 20 cm, the softboxes, each lamp
+        // that keeps its frames with what it had, and an avatar that stands and
+        // breathes, which moves its shadow by half a millimetre a frame
+        let mut sets: Vec<Vec<[f32; 4]>> = vec![as_it_is(under(0.2, 0.0))];
+        sets.extend(softboxes.map(|radius| under(radius, radius)));
+        sets.extend(
+            lamps
+                .into_iter()
+                .flat_map(|(radius, own)| [under(radius, own), as_it_is(under(radius, own))]),
+        );
+        sets.push(vec![[0.0005, 1.0, 0.5, 0.0], [0.0005, 2.0, 1.0, 0.0]]);
+        let Some(all) = crate::blend_tests::evaluate(&rule, &sets.concat()) else {
             return;
         };
-        for radius in [0.25, 0.5, 1.0f32] {
-            let found = frames(capped, &under(radius, radius)).expect("a GPU, as above");
-            for ((found, due), v) in found.iter().zip(&least).zip(under(radius, radius)) {
+        let mut rest = all.as_slice();
+        let mut found = sets.iter().map(|set| {
+            let (these, after) = rest.split_at(set.len());
+            rest = after;
+            these
+        });
+        let mut next = || found.next().expect("a set of frames");
+        let least = next();
+        for radius in softboxes {
+            for ((found, due), v) in next().iter().zip(least).zip(under(radius, radius)) {
                 assert!(
                     (found - due).abs() < 1e-3 * due,
                     "a softbox of {radius} m of radius, {v:?}: {found} frames, {due} under a lamp of 20 cm"
                 );
             }
         }
-        for (radius, own) in [(0.04, 0.0), (0.3, 0.0), (1.2, 0.0), (0.15, 0.15), (0.2, 0.2)] {
-            let given = under(radius, own);
-            let (found, before) = (frames(capped, &given), frames("v.y", &given));
-            assert_eq!(found, before, "a light of {radius} m, {own} of its own");
+        for (radius, own) in lamps {
+            assert_eq!(next(), next(), "a light of {radius} m, {own} of its own");
         }
-        // an avatar that stands and breathes moves its shadow by half a
-        // millimetre a frame: still for the history, of 12 frames
-        let breathes = frames(capped, &[[0.0005, 1.0, 0.5, 0.0], [0.0005, 2.0, 1.0, 0.0]]).expect("a GPU, as above");
+        // (still for the history, of 12 frames)
+        let breathes = next();
         assert!(breathes.iter().all(|frames| *frames > 12.0), "{breathes:?}");
     }
 
