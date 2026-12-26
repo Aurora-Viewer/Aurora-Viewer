@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
-//   newview/llagentcamera.h, llui/llf32uictrl.cpp, llui/llf32uictrl.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   llui/llf32uictrl.cpp, llui/llf32uictrl.h,
 //   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
 //   newview/llfloatercamerapresets.cpp, newview/llfloatercamerapresets.h,
 //   llui/llfloaterreg.cpp, llui/llfloaterreg.h,
