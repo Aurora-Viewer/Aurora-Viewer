@@ -84,7 +84,7 @@ fn worn_input() -> (crate::world::World, Input) {
 /// What an avatar of the demo wears, as a model.
 fn worn_model() -> (crate::world::World, super::StageModel) {
     let (world, input) = worn_input();
-    let model = input.prepare(&world.avatar_lib, None).expect("something worn");
+    let model = input.prepare(&world.avatar_lib, None).model.expect("something worn");
     (world, model)
 }
 
@@ -138,7 +138,7 @@ fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
             radius: 1.0,
         }),
     });
-    let model = input.prepare(&world.avatar_lib, None).expect("worn");
+    let model = input.prepare(&world.avatar_lib, None).model.expect("worn");
     let group = model.groups.iter().position(|g| g.root == id).expect("a group of its own");
     // a piece the file left unrigged stands still, where it is drawn
     let (_, mut loose) = worn_input();
@@ -152,7 +152,7 @@ fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
             radius: 1.0,
         }),
     });
-    let both = loose.prepare(&world.avatar_lib, None).expect("worn");
+    let both = loose.prepare(&world.avatar_lib, None).model.expect("worn");
     let unit = both.units.iter().find(|u| u.id == id).expect("the mesh");
     let drawn = both.model.parts.len() - model.model.parts.len();
     assert_eq!(drawn, 1, "the unrigged piece too: {unit:?}", unit = unit.id);
@@ -280,7 +280,7 @@ fn an_animesh_stands_on_its_own_skeleton() {
         assert_eq!(wearer.is_some(), worn);
         let place = wearer.map_or(Place::World, Place::Worn);
         let input = Input::capture(&world, &scene, std::slice::from_ref(&group), place);
-        let model = input.prepare(&world.avatar_lib, None).expect("the head");
+        let model = input.prepare(&world.avatar_lib, None).model.expect("the head");
         let own: Vec<(uuid::Uuid, Vec<Mat4>)> = model.own().map(|(id, still)| (*id, still.to_vec())).collect();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0].0, group.root);
@@ -384,7 +384,11 @@ fn a_stage_is_shown_only_for_the_extra_it_was_made_with() {
     let (row, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let mut stage = super::Stage::default();
     (stage.asked, stage.extra_asked) = (Some(5), Some(row));
-    stage.tx.send((5, Some(model))).expect("the stage listens");
+    let made = super::Prepared {
+        model: Some(model),
+        gone: Vec::new(),
+    };
+    stage.tx.send((5, made)).expect("the stage listens");
     assert!(!stage.shows(Some(row)), "still being made");
     let now = std::time::Instant::now();
     stage.update(&world, &scene, &[], |_| None, Place::World, &egui::Context::default(), now);

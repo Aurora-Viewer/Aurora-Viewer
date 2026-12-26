@@ -118,7 +118,7 @@ fn row_threads(r: RowId) -> &'static [&'static str] {
     match r {
         RowId::Render => &["aurora-render", "aurora-render-finish", "aurora-worker"],
         RowId::Textures => &["aurora-jobs", "aurora-pages", "aurora-texcache", "aurora-net"],
-        RowId::Meshes => &["aurora-jobs", "aurora-net"],
+        RowId::Meshes => &["aurora-jobs", "aurora-meshpack", "aurora-net"],
         RowId::Avatars => &["main", "aurora-worker"],
         RowId::Scene => &["main", "aurora-worker", "aurora-trash"],
         RowId::World => &["aurora-net", "main"],

@@ -36,7 +36,8 @@
 //! range, more ranges, decodes. Their ids change at each run, so the disk
 //! cache never holds them. The log tells when half, nine tenths and all of
 //! the textures showed their first pixels (`demo stream: … shown after`),
-//! then when nothing is left to download or decode.
+//! then when nothing is left to download or decode. With `,bw=<Mb/s>` too,
+//! the replies share that many megabits a second, in turns of 16 KB.
 //!
 //! With `,size=<m>`, the objects are that large instead of half a metre,
 //! spaced accordingly: their textures cover more of the screen and ask for
@@ -127,6 +128,12 @@ fn j2k_files(value: &str) -> Option<Arc<Vec<PathBuf>>> {
 fn net_delay(value: &str) -> Option<Duration> {
     let ms = value.split(',').find_map(|p| p.trim().strip_prefix("net="))?;
     ms.trim().parse().ok().map(Duration::from_millis)
+}
+
+/// `bw=<Mb/s>`: what the server's replies share.
+fn bandwidth(value: &str) -> Option<f64> {
+    let mbps = value.split(',').find_map(|p| p.trim().strip_prefix("bw="))?;
+    mbps.trim().parse().ok().filter(|m: &f64| *m > 0.0)
 }
 
 /// Size of the objects without `size=`, and the room each one takes for
@@ -303,6 +310,8 @@ pub struct StreamDemo {
     /// `,net=<ms>`: the files are downloaded from the local asset server,
     /// which answers after this long.
     net: Option<Duration>,
+    /// `,bw=<Mb/s>`: what its replies share.
+    mbps: Option<f64>,
     /// Shares of the textures shown that the log has told (`SHOWN_STEPS`).
     shown_told: usize,
     /// `,size=<m>`: size of the objects.
@@ -353,6 +362,7 @@ impl StreamDemo {
         StreamDemo {
             j2k,
             net,
+            mbps: bandwidth(value),
             shown_told: 0,
             size: object_size(value),
             idle_before: false,
@@ -489,7 +499,8 @@ impl StreamDemo {
         let armed = *self.armed.get_or_insert_with(|| {
             textures.demo_source = source();
             if let (Some(delay), Some(files)) = (self.net, &self.j2k) {
-                match super::asset_server::start(files.clone(), delay, texture_index) {
+                let link = super::asset_server::Link::new(delay, self.mbps);
+                match super::asset_server::start(files.clone(), link, texture_index) {
                     Ok(url) => {
                         log::info!(
                             "demo stream: textures downloaded from a local server, {} ms a request",
@@ -709,6 +720,11 @@ mod tests {
         assert_eq!(net_delay("3000, net=0"), Some(Duration::ZERO));
         assert_eq!(net_delay("3000,3000,j2k=network"), None);
         assert_eq!(net_delay("3000,net=soon"), None);
+        assert_eq!(bandwidth("3000,3000,j2k=some folder,net=70,bw=300"), Some(300.0));
+        assert_eq!(
+            (bandwidth("3000,net=70"), bandwidth("3000,bw=0"), bandwidth("bw=a")),
+            (None, None, None)
+        );
     }
 
     #[test]
