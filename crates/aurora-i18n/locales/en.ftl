@@ -4053,6 +4053,8 @@ ui-options-share-applied-named = { $count ->
    *[other] { $count } settings taken from “{ $name }”.
     }
 ui-options-share-undone = The last import was undone.
+ui-options-share-undo-kept = Undo finished. Settings you changed after the import were kept.
+ui-options-share-undo-kept-pending = Settings you changed after the import were kept. Some settings are still unavailable. Try Undo again later.
 ui-options-share-undo-deferred = Nothing was restored. Try Undo again when the settings are available.
 ui-options-share-undo-partial = Some settings were restored. Try Undo again for the remaining settings.
 ui-options-remove-aurora = Remove Aurora from this computer

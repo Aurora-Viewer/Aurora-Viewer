@@ -4462,6 +4462,8 @@ impl App {
         // the marks go with the session's World; their window too
         self.avatar_mark_ui = None;
         self.avatar_mark_last = None;
+        // The offline demo has no account binding to signal a session change.
+        self.options_ui.share.session_ended();
         self.options_ui.clear_chat_log_status();
         self.options_ui.chat_log_switch_offer = None;
         self.options_ui.chat_log_share_offer = None;

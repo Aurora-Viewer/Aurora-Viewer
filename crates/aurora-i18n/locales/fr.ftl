@@ -4059,6 +4059,8 @@ ui-options-share-applied-named = { $count ->
    *[other] { $count } réglages pris de « { $name } ».
     }
 ui-options-share-undone = Le dernier import a été annulé.
+ui-options-share-undo-kept = Annulation terminée. Vos modifications depuis l’import ont été conservées.
+ui-options-share-undo-kept-pending = Vos modifications depuis l’import ont été conservées. Certains réglages restent indisponibles. Réessayez d’annuler plus tard.
 ui-options-share-undo-deferred = Aucun réglage restauré. Réessayez d’annuler quand les réglages seront disponibles.
 ui-options-share-undo-partial = Certains réglages ont été restaurés. Réessayez d’annuler pour les autres.
 ui-options-remove-aurora = Retirer Aurora de cet ordinateur

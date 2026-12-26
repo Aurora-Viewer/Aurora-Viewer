@@ -92,6 +92,10 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn session_ended(&mut self) {
+        *self = Self::default();
+    }
+
     /// A logout or a new login invalidates the whole import, including
     /// deferred Undo entries and any preview still showing the old values.
     pub(super) fn sync_session(&mut self, s: &Settings) {
@@ -224,12 +228,6 @@ fn export_modal(ctx: &egui::Context, p: &Palette, s: &Settings, st: &mut Options
     let Some(ex) = &mut st.share.export else {
         return;
     };
-    if ex.dirty {
-        let pages: Vec<&str> = ex.pages.iter().copied().collect();
-        ex.text = share::export(s, &ex.rows.catalog, &pages, &ex.name);
-        ex.dirty = false;
-        ex.copied = false;
-    }
     let mut close = false;
     let modal = widgets::Modal::new(egui::Id::unique("options_share_export")).show(ctx, |ui| {
         use widgets::{ActionKind, action_button, checkbox, primary_button_sized};
@@ -295,6 +293,14 @@ fn export_modal(ctx: &egui::Context, p: &Palette, s: &Settings, st: &mut Options
                 .desired_width(f32::INFINITY),
         );
         ex.dirty |= name.changed();
+        // A name edit and Copy can arrive on the same pass. Both the
+        // preview and the clipboard use the choices made above.
+        if ex.dirty {
+            let pages: Vec<&str> = ex.pages.iter().copied().collect();
+            ex.text = share::export(s, &ex.rows.catalog, &pages, &ex.name);
+            ex.dirty = false;
+            ex.copied = false;
+        }
         ui.add_space(6.0);
         ScrollArea::vertical()
             .id_salt("options_share_text")
@@ -520,8 +526,8 @@ fn refresh_pages(st: &mut OptionsUi, r: &mut OptionsResult, changes: &[share::Ch
     }
 }
 
-/// "Undo the last import": the settings it changed back to what they were;
-/// what the user changed since on other settings stays.
+/// Restore only values still set to what was imported. Compare the user's
+/// saved preferences, since a temporary graphics boost can change the live ones.
 pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     st.share.sync_session(s);
     let Some(mut undo) = st.share.undo.take() else {
@@ -532,6 +538,17 @@ pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) 
     let locks = locks(st);
     let (mut ready, deferred): (Vec<_>, Vec<_>) = undo.before.into_iter().partition(|c| !locks.locked(&c.key));
     undo.before = deferred;
+    // A locked entry waits until it can be read without the restriction.
+    // On every retry a newer edit wins, even for a previously locked key.
+    let candidates = ready.len();
+    if !ready.is_empty() {
+        let current: HashMap<_, _> = crate::settings::registry::entries(s, &crate::settings::registry::defaults())
+            .into_iter()
+            .map(|entry| (entry.key, entry.value))
+            .collect();
+        ready.retain(|c| current.get(&c.key) == Some(&c.to));
+    }
+    let kept_edits = ready.len() != candidates;
     let values: Vec<_> = ready.iter().map(|c| (c.key.as_str(), c.from.clone())).collect();
     let restored = write_settings(s, r, |s| crate::settings::registry::set_many(s, &values));
     if restored < ready.len() {
@@ -545,22 +562,120 @@ pub(super) fn undo(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult) 
         });
     }
     refresh_pages(st, r, &ready);
-    st.share.status = if undo.before.is_empty() {
-        tr!("ui-options-share-undone").to_owned()
-    } else {
+    let pending = !undo.before.is_empty();
+    if pending {
         st.share.undo = Some(undo);
-        if ready.is_empty() {
-            tr!("ui-options-share-undo-deferred").to_owned()
-        } else {
-            tr!("ui-options-share-undo-partial").to_owned()
-        }
-    };
+    }
+    st.share.status = match (pending, kept_edits) {
+        (false, false) => tr!("ui-options-share-undone"),
+        (false, true) => tr!("ui-options-share-undo-kept"),
+        (true, true) => tr!("ui-options-share-undo-kept-pending"),
+        (true, false) if ready.is_empty() => tr!("ui-options-share-undo-deferred"),
+        (true, false) => tr!("ui-options-share-undo-partial"),
+    }
+    .to_owned();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ending_an_offline_demo_drops_the_preview_and_pending_undo() {
+        let s = Settings::default();
+        let mut state = State::default();
+        state.open_import();
+        state.undo = Some(Undo { before: Vec::new() });
+        state.status = "imported".into();
+        state.session_ended();
+        state.sync_session(&s);
+        assert!(state.import.is_none() && state.export.is_none());
+        assert!(state.status.is_empty());
+        assert!(!state.can_undo());
+    }
+
+    #[test]
+    fn undo_keeps_newer_choices_both_immediately_and_after_a_lock_clears() {
+        let catalog = Catalog::new([
+            ("graphics", "draw_distance".into()),
+            ("graphics", "max_avatars".into()),
+            ("camera", "camera.fov".into()),
+        ]);
+        let code = Code::parse(&format!(
+            "{}\ndraw_distance = 192.0\nmax_avatars = 12\ncamera.fov = 0.9",
+            share::HEADER
+        ))
+        .unwrap();
+        let mut s = Settings {
+            draw_distance: 256.0,
+            max_avatars: 24,
+            ..Settings::default()
+        };
+        s.camera.fov = 1.0;
+        let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
+        assert_eq!(plan.apply_if(&mut s, |_| true), 3);
+        let mut st = OptionsUi::default();
+        st.share.undo = Some(Undo { before: plan.changes });
+        s.draw_distance = 160.0;
+        st.rlva_camera_fov_locked = true;
+        undo(&mut s, &mut st, &mut OptionsResult::default());
+        assert_eq!((s.draw_distance, s.max_avatars, s.camera.fov), (160.0, 24, 0.9));
+        assert_eq!(st.share.status, tr!("ui-options-share-undo-kept-pending"));
+        assert!(st.share.can_undo());
+        st.rlva_camera_fov_locked = false;
+        s.camera.fov = 0.8;
+        let mut r = OptionsResult::default();
+        undo(&mut s, &mut st, &mut r);
+        assert_eq!((s.draw_distance, s.camera.fov), (160.0, 0.8));
+        assert!(!r.changed && !st.share.can_undo());
+        assert_eq!(st.share.status, tr!("ui-options-share-undo-kept"));
+    }
+
+    #[test]
+    fn copy_includes_a_name_edit_on_the_same_pass() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let s = Settings {
+            draw_distance: 192.0,
+            ..Settings::default()
+        };
+        let mut st = OptionsUi::default();
+        st.share.open_export(&s);
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |_| export_modal(&ctx, &p, &s, &mut st)))
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let field = ctx.memory(|m| m.focused()).expect("the name field");
+        // Enter schedules the modal's primary button for the next pass.
+        // Give the field focus again so that pass also edits the name.
+        frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        ctx.memory_mut(|m| m.request_focus(field));
+        let output = frame(vec![egui::Event::Text("Sunset".into())]);
+        let ex = st.share.export.as_ref().unwrap();
+        assert_eq!(ex.name, "Sunset");
+        assert_eq!(Code::parse(&ex.text).unwrap().name, "Sunset");
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == &ex.text))
+        );
+    }
 
     #[test]
     fn undo_belongs_to_the_interface_session_that_imported_the_values() {
@@ -704,7 +819,7 @@ mod tests {
                 page: "camera",
                 key: "camera.fov".into(),
                 from: json!(1.0),
-                to: json!(0.9),
+                to: json!(s.camera.fov),
                 reset: false,
             },
             share::Change {

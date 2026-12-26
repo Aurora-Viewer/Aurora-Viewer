@@ -278,7 +278,10 @@ the settings it changed. Check that the camera angle changes without
 resetting the camera offsets. Lock a camera setting after import and try
 Undo. Other values should return immediately, and Undo should stay
 available for the locked setting until it can be restored in that session.
-Logging out or starting a new session clears the preview and Undo, even
+Edit an imported value before Undo or after unlocking it before a retry.
+Undo should keep the newer value and tell you it did. Edit the name of a
+code and copy it immediately. The preview and the copy should match.
+Logging out (including in the offline demo) clears the preview and Undo, even
 if a setting was still locked or the same account logs in again.
 
 **Saved graphics presets (#1218).** `AURORA_DEMO_BARS=profiles` installs three
