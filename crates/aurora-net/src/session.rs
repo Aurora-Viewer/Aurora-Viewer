@@ -249,6 +249,8 @@ struct Sim {
     size: (u32, u32),
     seed: Option<String>,
     caps_requested: bool,
+    /// The seed was asked and its answer, whatever it grants, not read yet.
+    seed_asked: bool,
     caps: Arc<HashMap<String, String>>,
     eq_task: Option<JoinHandle<()>>,
     /// The number of that event queue (`caps::next_queue`), 0 before the first.
@@ -336,6 +338,7 @@ impl Sim {
             size: (256, 256),
             seed: None,
             caps_requested: false,
+            seed_asked: false,
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_queue: 0,
@@ -401,9 +404,10 @@ impl Sim {
         self.owes_features() && !*self.features_live.lock()
     }
 
-    /// Its seed capability is asked, or about to be, and not answered.
+    /// Its seed capability is asked, or about to be, and not answered: an
+    /// answer that grants nothing is one.
     fn seed_awaited(&self) -> bool {
-        self.caps.is_empty() && (self.caps_requested || self.seed_after_cam)
+        self.caps.is_empty() && (self.seed_asked || self.seed_after_cam)
     }
 
     fn start_event_queue(&mut self, addr: SocketAddr, url: String, sh: &Shared, tx: &mpsc::UnboundedSender<EqMessage>) {
@@ -625,6 +629,8 @@ struct Session<'a> {
     /// Mute list download, groups, chat sessions (session_social.rs).
     social: social_net::SocialNet,
     tasks: object_actions::TaskRequests,
+    /// The requests of `spawn_for_login`, ended with the session.
+    login_tasks: tokio::task::JoinSet<()>,
     /// Covenant transfer of the About Land floater (session_land.rs).
     land: land_net::LandNet,
     /// Invoice of the last EstateOwnerMessage `getinfo` (session/estate.rs).
@@ -935,6 +941,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
         throttle: Throttle::new(sh.bandwidth_kbps.load(Ordering::Relaxed) as f32, Instant::now()).counting_from(packets_counted(&sh.stats)),
         social: Default::default(),
         tasks: Default::default(),
+        login_tasks: Default::default(),
         land: Default::default(),
         estate_invoice: Uuid::nil(),
         terrain_raw: Default::default(),
@@ -1372,6 +1379,7 @@ impl Session<'_> {
             }
             sim.seed = Some(seed);
             sim.caps_requested = false;
+            sim.seed_asked = false;
             sim.caps = Arc::default();
             if let Some(old) = sim.caps_again_task.take() {
                 old.abort();
@@ -1505,6 +1513,7 @@ impl Session<'_> {
             return;
         }
         sim.caps_requested = true;
+        sim.seed_asked = true;
         sim.caps_asked_at = Some(Instant::now());
         transition::step(|| format!("seed capability asked of region {}", transition::grid(sim.handle)));
         let http = self.sh.caps_http.clone();
@@ -1532,6 +1541,7 @@ impl Session<'_> {
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
         }
+        sim.seed_asked = true;
         sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
@@ -1548,6 +1558,9 @@ impl Session<'_> {
         if self.sims.get(&addr).is_some_and(|sim| sim.seed.as_deref() != Some(seed)) {
             log::info!("capabilities for {addr}: answer to a previous seed ignored");
             return;
+        }
+        if let Some(sim) = self.sims.get_mut(&addr) {
+            sim.seed_asked = false;
         }
         // a second answer to the seed: it replaces the capabilities only
         // when it grants more (requestBaseCapabilitiesCompleteCoro); the
@@ -1878,7 +1891,7 @@ impl Session<'_> {
         // whose answers may arrive out of order (the viewer drops stale ones,
         // as LLEnvironment::recordEnvironment does)
         let parcel_id = parcel.unwrap_or(-1);
-        tokio::spawn(async move {
+        self.spawn_for_login(async move {
             match caps::get_xml(&http, &url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
@@ -3019,7 +3032,7 @@ impl Session<'_> {
                         // LLAvatarPropertiesProcessor: GET <AgentProfile>/<avatar id>
                         let http = self.sh.caps_http.clone();
                         let events = self.sh.events.clone();
-                        tokio::spawn(async move {
+                        self.spawn_for_login(async move {
                             let url = format!("{}/{id}", url.trim_end_matches('/'));
                             match caps::get_xml(&http, &url).send().await {
                                 Ok(resp) if resp.status().is_success() => {
@@ -4185,7 +4198,7 @@ impl Session<'_> {
         for (url, ids) in batches {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
-            tokio::spawn(async move {
+            self.spawn_for_login(async move {
                 let ev = match caps::get_xml(&http, &url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         // Cache-Control: max-age=<seconds> (expirationFromCacheControl)
@@ -4688,14 +4701,22 @@ impl Session<'_> {
         }
     }
 
+    /// A request whose answer is this login's alone: it ends with the
+    /// session. A region that does not answer has it told, or asked again,
+    /// up to minutes later, when the next login would take it for its own.
+    fn spawn_for_login(&mut self, request: impl Future<Output = ()> + Send + 'static) {
+        while self.login_tasks.try_join_next().is_some() {}
+        self.login_tasks.spawn(request);
+    }
+
     /// LLAgent::sendMaturityPreferenceToServer: always answered, a missing
     /// capability or a failed request as None (handlePreferredMaturityError).
-    fn set_maturity_preference(&self, maturity: u8) {
+    fn set_maturity_preference(&mut self, maturity: u8) {
         let url = self.main_cap("UpdateAgentInformation");
         let body = caps::maturity_preference_body(maturity);
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
-        tokio::spawn(async move {
+        self.spawn_for_login(async move {
             let result = match url {
                 Some(url) => caps::send_cap_body(http.post(&url).timeout(caps::REPLY_TIMEOUT), &body)
                     .await
@@ -5088,7 +5109,7 @@ impl Session<'_> {
         };
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
-        tokio::spawn(async move {
+        self.spawn_for_login(async move {
             let mut retries = 0u32;
             let version = loop {
                 let result = caps::get_xml(&http, &url).send().await;
@@ -8903,6 +8924,7 @@ mod event_queue_tests {
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
+            login_tasks: Default::default(),
             land: Default::default(),
             estate_invoice: Uuid::nil(),
             terrain_raw: Default::default(),
@@ -9227,6 +9249,50 @@ mod event_queue_tests {
         let without = HashMap::from([("Other".to_owned(), "http://127.0.0.1:9/other".to_owned())]);
         session.on_caps(neighbour_addr, last, Ok(without));
         assert!(session.finished);
+
+        // answered with nothing at all, before the old queue gives up: no
+        // answer is awaited any more
+        session.finished = false;
+        session.set_main(main_addr, "https://sim.example/main".into());
+        let empty = "https://sim.example/empty";
+        session.set_main(neighbour_addr, empty.into());
+        session.sims.get_mut(&neighbour_addr).expect("simulator").eq_lost = Arc::default();
+        session.on_caps(neighbour_addr, empty, Ok(HashMap::new()));
+        assert!(!session.finished, "the old queue still runs");
+        session.on_eq_lost(neighbour_addr, current);
+        assert!(session.finished);
+    }
+
+    /// A region that does not answer: what was asked of it goes with the
+    /// login, and the next one is told nothing about it.
+    #[tokio::test]
+    async fn unanswered_requests_end_with_their_login() {
+        use tokio::io::AsyncReadExt;
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, "127.0.0.1:13002".parse().expect("address"));
+        let region = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("region");
+        let url = format!("http://{}/cap", region.local_addr().expect("address"));
+        let names = ["UpdateAgentInformation", "IncrementCOFVersion"];
+        session.sims.get_mut(&main_addr).expect("simulator").caps =
+            Arc::new(names.map(|name| (name.to_owned(), url.clone())).into_iter().collect());
+        session.set_maturity_preference(21);
+        session.increment_cof_version();
+        let mut asked = Vec::new();
+        for _ in names {
+            let accepted = tokio::time::timeout(Duration::from_secs(10), region.accept()).await;
+            asked.push(accepted.expect("asked").expect("connection").0);
+        }
+        drop(session);
+        for mut connection in asked {
+            let mut request = Vec::new();
+            // (closed: well before the time a region has to answer)
+            let closed = tokio::time::timeout(Duration::from_secs(10), connection.read_to_end(&mut request)).await;
+            assert!(closed.is_ok(), "still waiting for its answer");
+        }
+        assert!(received.is_empty());
     }
 
     /// #750: the first answer to a neighbour's seed lacks the inventory
@@ -11306,6 +11372,7 @@ mod script_dialog_tests {
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
+            login_tasks: Default::default(),
             land: Default::default(),
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
