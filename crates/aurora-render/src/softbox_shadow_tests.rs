@@ -65,9 +65,14 @@ fn viewer_share() -> String {
     functions.concat()
 }
 
+/// The casters as object.wgsl `vs_shadow` draws them: the world's corners, and the
+/// map's matrix applied to them here. On the processor the products are rounded
+/// otherwise, and thousands of metres up that alone darkened a bare floor, which
+/// the viewer does not do.
 const CASTERS: &str = "
 @group(0) @binding(0) var<storage, read> corners: array<vec4<f32>>;
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return corners[i]; }
+@group(0) @binding(1) var<uniform> m: mat4x4<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return m * vec4<f32>(corners[i].xyz, 1.0); }
 ";
 
 /// The four corners of a parallelogram as two triangles.
@@ -212,8 +217,9 @@ impl Gpu {
             view_formats: &[],
         });
         let map_view = map.create_view(&Default::default());
-        let corners: Vec<[f32; 4]> = casters.iter().map(|c| (m * c.extend(1.0)).to_array()).collect();
+        let corners: Vec<[f32; 4]> = casters.iter().map(|c| c.extend(1.0).to_array()).collect();
         let corners = self.buffer(bytemuck::cast_slice(&corners), wgpu::BufferUsages::STORAGE);
+        let matrix = self.buffer(bytemuck::cast_slice(&m.to_cols_array()), wgpu::BufferUsages::UNIFORM);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("softbox shadow test casters"),
             source: wgpu::ShaderSource::Wgsl(CASTERS.into()),
@@ -243,10 +249,16 @@ impl Gpu {
         let drawn = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &draw.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: corners.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: corners.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: matrix.as_entire_binding(),
+                },
+            ],
         });
         let harness = match faces {
             Some(_) => MESH_HARNESS.to_owned() + &viewer_share(),
@@ -716,47 +728,111 @@ fn skybox(altitude: f32) -> Vec3 {
     Vec3::new(128.3, 77.7, altitude + 1.234)
 }
 
+/// A surface alone in a skybox, square, and the lamp over it.
+struct Lone {
+    name: String,
+    centre: Vec3,
+    /// Half its side (m).
+    half: f32,
+    normal: Vec3,
+    /// The two ways it goes, square to each other.
+    ways: [Vec3; 2],
+    /// From its centre to the lamp, and how far that is.
+    back: Vec3,
+    distance: f32,
+}
+
+/// A floor drawn at random, one of 1938: its centre, how far the lamp is and by how
+/// much it is slanted (radians), and half the side of the floor.
+type Floor = (Vec3, f32, f32, f32);
+
+/// Three of the 31 that go dark on a card without the step of a float that the
+/// filter leaves between a surface and its caster (softbox_shadow.wgsl `digit`).
+const FLOORS: [Floor; 3] = [
+    (Vec3::new(134.54884, 92.99187, 2412.3313), 11.124265, 0.22016072, 20.569809),
+    (Vec3::new(147.96349, 206.26357, 3431.5603), 11.595737, 0.41936925, 28.25109),
+    (Vec3::new(238.14435, 184.67088, 3134.581), 8.322269, 0.40135735, 15.223655),
+];
+
+/// The eight that go dark, whole or in part, where the map's corners are placed with
+/// each product and sum rounded, as the processor and a software adapter do. A card
+/// fuses them, and lights these whole.
+const FUSED: [Floor; 8] = [
+    (Vec3::new(212.77753, 185.85278, 2603.525), 13.615559, 0.016131219, 17.534739),
+    (Vec3::new(110.645645, 145.75269, 2763.996), 13.869761, 0.6731209, 3.169889),
+    (Vec3::new(141.98116, 52.961735, 3732.1826), 11.800826, 0.5334849, 6.080271),
+    (Vec3::new(224.18343, 139.48126, 3985.1104), 11.272323, 0.7333265, 7.15157),
+    (Vec3::new(45.035526, 223.06702, 2805.6323), 9.314296, 0.20045497, 29.28085),
+    (Vec3::new(141.19395, 41.371315, 3618.761), 10.49546, 0.2894037, 12.346594),
+    (Vec3::new(44.206123, 13.378098, 2105.5486), 11.408587, 0.10234745, 20.973995),
+    (Vec3::new(149.91724, 240.35088, 3791.8035), 13.200201, 0.58649904, 20.816101),
+];
+
 /// A surface alone is lit whole in a skybox too, thousands of metres up, where
 /// the world's coordinates leave few digits to the depths compared: a floor
-/// and a wall, the lamp square to them or slanted, from close and from far.
+/// and a wall, the lamp square to them or slanted, from close and from far, then
+/// [`FLOORS`], and on a card [`FUSED`].
 #[test]
 fn a_surface_alone_is_lit_whole_by_a_softbox_in_a_skybox_gpu() {
+    let fused: &[Floor] = if crate::test_gpu::software() { &[] } else { &FUSED };
     on_gpu(|gpu| {
-        let mut failed = Vec::new();
+        let mut surfaces = Vec::new();
         // (at 1616 m, slanted by 45 degrees, the depths are just past a power of
         // two, where the steps between two floats are the widest for their size)
         for (altitude, distance) in [1000.0, 1616.4, 2500.0, 4000.0_f32]
             .into_iter()
             .flat_map(|a| [4.0, 6.0, 8.0, 10.0, 14.0_f32].into_iter().map(move |d| (a, d)))
         {
-            for (name, n, along) in [
+            for (name, normal, along) in [
                 ("floor", Vec3::Z, Vec3::new(0.6, 0.8, 0.0)),
                 ("wall", Vec3::X, Vec3::new(0.0, 0.6, 0.8)),
             ] {
                 for degrees in [0.0, 45.0, 60.0_f32] {
-                    let (centre, across) = (skybox(altitude), n.cross(along));
-                    // from the surface to the lamp
-                    let back = Quat::from_axis_angle(across, -degrees.to_radians()) * n;
-                    let m = lamp_at(centre + back * distance, Quat::from_rotation_arc(Vec3::NEG_Z, -back));
-                    let casters = quad(centre - 20.0 * (across + along), 40.0 * across, 40.0 * along);
-                    // steps that share nothing with the texels
-                    let points: Vec<(Vec3, f32)> = (0..4000)
-                        .map(|i| {
-                            let i = i as f32;
-                            let (u, v) = ((i * 0.754_877_7).fract() - 0.5, (i * 0.569_840_3).fract() - 0.5);
-                            let at = centre + 0.5 * distance * (u * across + v * along);
-                            (at, (i * 0.618_034).fract())
-                        })
-                        .collect();
-                    let lit = gpu.light_from(m, LIGHT, &casters, n, &points);
-                    let dark = lit.iter().filter(|l| **l < 0.98).count();
-                    let darkest = lit.iter().copied().fold(1.0f32, f32::min);
-                    if dark > 0 {
-                        failed.push(format!(
-                            "{name} {altitude} m up, {distance} m away, slanted by {degrees}: {dark} of 4000, darkest {darkest}"
-                        ));
-                    }
+                    let across = normal.cross(along);
+                    surfaces.push(Lone {
+                        name: format!("{name} {altitude} m up, {distance} m away, slanted by {degrees}"),
+                        centre: skybox(altitude),
+                        half: 20.0,
+                        normal,
+                        ways: [across, along],
+                        back: Quat::from_axis_angle(across, -degrees.to_radians()) * normal,
+                        distance,
+                    });
                 }
+            }
+        }
+        let along = Vec3::Z.cross(Vec3::new(0.3, 0.5, 0.81)).normalize();
+        surfaces.extend(FLOORS.iter().chain(fused).map(|&(centre, distance, slant, half)| Lone {
+            name: format!("floor {centre}, {distance} m away, slanted by {slant} radians"),
+            centre,
+            half,
+            normal: Vec3::Z,
+            ways: [Vec3::Z.cross(along), along],
+            back: Vec3::Z * slant.cos() + along * slant.sin(),
+            distance,
+        }));
+        let mut failed = Vec::new();
+        for surface in &surfaces {
+            let (centre, half, [a, b]) = (surface.centre, surface.half, surface.ways);
+            let m = lamp_at(
+                centre + surface.back * surface.distance,
+                Quat::from_rotation_arc(Vec3::NEG_Z, -surface.back),
+            );
+            let casters = quad(centre - a * half - b * half, a * 2.0 * half, b * 2.0 * half);
+            let wide = (0.7 * surface.distance).min(half);
+            // steps that share nothing with the texels
+            let points: Vec<(Vec3, f32)> = (0..4000)
+                .map(|i| {
+                    let i = i as f32;
+                    let (u, v) = ((i * 0.754_877_7).fract() - 0.5, (i * 0.569_840_3).fract() - 0.5);
+                    (centre + a * u * wide + b * v * wide, (i * 0.618_034).fract())
+                })
+                .collect();
+            let lit = gpu.light_from(m, LIGHT, &casters, surface.normal, &points);
+            let dark = lit.iter().filter(|l| **l < 0.98).count();
+            let darkest = lit.iter().copied().fold(1.0f32, f32::min);
+            if dark > 0 {
+                failed.push(format!("{}: {dark} of 4000, darkest {darkest}", surface.name));
             }
         }
         assert!(failed.is_empty(), "dark points:\n{}", failed.join("\n"));
