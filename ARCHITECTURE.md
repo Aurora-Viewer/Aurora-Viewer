@@ -2581,7 +2581,7 @@ one-line command (`scripts/setup.ps1`, then the tools):
 | `aurora-editor-sync` | The external script editor sync: the WebSocket server on 127.0.0.1 that an outside editor speaking the Legacy Viewer's protocol (JSON-RPC 2.0, the sl-vscode-plugin's) connects to, port of LLScriptEditorWSServer. `server.rs`: accept, HTTP upgrade, challenge handshake, sessions on the network runtime, the viewer's methods handed over as events; `upgrade.rs`: the upgrade's checks (no browser `Origin` or `Sec-Fetch-*`, a loopback `Host` and our port); `challenge.rs`: the challenge file, created new and readable by its owner only; `limits.rs`: the bounds the Legacy Viewer has not (message size, clients, rate, idle and half-open time, outgoing queue); `rpc.rs`: JSON-RPC decoding and envelopes; `subscriptions.rs`: which scripts an editor follows, by the MD5 id of the exported file's name; `diagnostics.rs`: a save's compiler lines as `script.compiled`; `runtime.rs`: a followed script's run-time errors and debug lines gathered as `runtime.*` events; `demo_client.rs`: the demo's local editor. Fuzzed by the `editor` target of `fuzz/`. |
 | `aurora-msg` | SL's UDP message system: packets, zerocoding, typed messages generated from `message_template.msg` (build.rs) |
 | `aurora-llsd` | The LLSD type and its XML / binary / notation formats |
-| `aurora-j2k` | Aurora's own JPEG 2000 codec, on the standard library alone, which comes in parts. So far: every file of Part 1 of the standard to RGBA8 with its mips, one at a time (`one_picture.rs`), and what a disk cache keeps of a texture (`record.rs`). Used by nothing yet: see "The texture codec" below |
+| `aurora-j2k` | Aurora's own JPEG 2000 codec, on the standard library alone: every file of Part 1 of the standard to RGBA8 with its mips and its BC7 blocks, by all the threads that the caller lends (`workshop.rs`), and an encoder (`encode.rs`). Used by nothing yet: see "The texture codec" below |
 | `aurora-prim` | Prim model: volume parameters, faces, extended parameters, geometry generation (port of `llvolume`), Linden trees and grass (`tree.rs`, `grass.rs`: species tables and meshes) and the lattice noise they share with the terrain (`noise.rs`) |
 | `aurora-assets` | Asset decoders: JPEG2000 (`j2k.rs`: pnj2k, the codec of the Alchemy viewer, decodes and encodes, used as Alchemy's `alimagej2crs.cpp` uses it: a decoder and an encoder a thread kept warm, `j2k/pool.rs` the thread pool all decodes share; OpenJPEG takes what it refuses), mesh, animations, materials, `.llm` avatar meshes, skeleton; `sealed.rs`: the file format of the disk cache store (AES-256-GCM, or ChaCha20-Poly1305 where the processor has no instructions for AES, in 64 KiB chunks, a key per file derived from the installation key; the file names, an HMAC of the asset id under a key derived from it too) |
 | `aurora-bc7` | BC7 blocks for textures, on the standard library alone: the encoder (`encode.rs`: the way through; `first_look.rs`, `one_line.rs`, `one_colour.rs`: nine blocks in ten; `opaque.rs`, `with_alpha.rs`, `foretell/`, `forms/`, `fit.rs`: the others), the rule that keeps a texture in RGBA8 when blocks would harm it (`rule.rs`, applied to the exact error of each block as it is made), and a reader of any blocks (`decode.rs`). A level can be encoded by bands of rows, on several threads (`level.rs`), and several levels in one call (`parts.rs`). The kernels are written once (`wide.rs`) and compiled for AVX2, SSE4.1, SSE2 and plain loops (`processor.rs`), with the same bytes on all of them. Used by nothing yet |
@@ -2598,7 +2598,7 @@ Dependencies between crates (simplified):
 aurora-viewer ──► aurora-net ──► aurora-msg, aurora-llsd
       │      └──► aurora-render ──► (wgpu)
       ├──► aurora-prim, aurora-assets, aurora-texture-pack
-      │    (aurora-bc7: used by nothing yet)
+      │    (aurora-j2k ──► aurora-bc7: used by nothing yet)
       ├──► aurora-audio, aurora-voice, aurora-media
       ├──► aurora-editor-sync
       └──► aurora-proxy (also used by aurora-net, aurora-audio, aurora-updater)
@@ -2610,9 +2610,8 @@ Two crates that the viewer does not use yet: it decodes and encodes with
 pnj2k (OpenJPEG for what pnj2k refuses), and makes its BC7 blocks with
 `intel_tex_2`.
 
-`aurora-j2k` is to decode every file of Part 1 of the JPEG 2000 standard, and to
-encode textures. It comes in four parts, each in its pull request.
-`aurora-bc7` makes the blocks that the graphics card reads
+`aurora-j2k` decodes every file of Part 1 of the JPEG 2000 standard, and
+encodes textures. `aurora-bc7` makes the blocks that the graphics card reads
 as they are. Both choose their functions by what the
 processor has (`processor.rs`), up to AVX2, with plain Rust where there is
 nothing better, and give the same bytes with all of them.
@@ -2629,8 +2628,12 @@ hold. Any other file of the standard goes through `general.rs`, and so does one
 whose bytes are damaged: it gives what they still say, or an error, within
 bounds of time and memory that do not depend on what the file announces.
 
-What a disk cache keeps of a texture is in `record.rs` and `samples.rs`. The
-memory of a picture comes straight from the system, and goes back to it
+All the threads that work for a scene share one `workshop.rs`. The caller gives
+it textures in the order in which they are wanted, and gets each one back with
+its mips, its BC7 blocks, and what a disk cache keeps of it (`record.rs`,
+`samples.rs`). The blocks of a large texture are shared out among
+all those who are free; a small one stays with one worker, who decodes many of
+them together. The memory comes straight from the system, and goes back to it
 (`memory.rs`).
 
 `early.rs` says at which size to show a texture that is still coming: the first
@@ -2662,11 +2665,11 @@ memory. A frame asks for all its new textures at once, without a system
 call, and gets their sizes; a worker then reads from a file that is open
 already.
 
-A record is meant to be what a decoder read in the file of a texture,
+A record is meant to be what the decoder read in the file of a texture,
 its samples before the inverse transform, in a form of our own that it
-reads back many times faster than the file, to the bit. It has a part for
-each size, the smallest first: a texture seen from afar reads the first
-ones.
+reads back many times faster than the file (`workshop::Record` of
+`aurora-j2k`), to the bit. It has a part for each size, the smallest
+first: a texture seen from afar reads the first ones.
 
 One thread for each pack (`writer.rs`) does all the writing. It writes many
 records in one go once the disk is quiet, removes the oldest segment when the
