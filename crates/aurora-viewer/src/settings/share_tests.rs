@@ -409,6 +409,67 @@ fn importing_a_draw_distance_during_stepping_changes_the_user_value_only_on_appl
 }
 
 #[test]
+fn link_preview_choices_stay_local_even_when_the_chat_page_is_reset() {
+    let catalog = Catalog::new([("chat", "link_previews".into())]);
+    let mut s = Settings::default();
+    s.link_previews.ims = false;
+    s.link_previews.groups = false;
+    s.link_previews.nearby = true;
+    s.link_previews.blur_groups = false;
+    let exported = Code::parse(&export(&s, &catalog, &["chat"], "")).unwrap();
+    assert!(exported.values.is_empty());
+    assert_eq!(exported.pages, ["chat"]);
+    let reset = Plan::new(&exported, &s, &catalog, &Locks::default(), true);
+    assert!(reset.changes.is_empty());
+    let code = Code::parse(&format!(
+        "{HEADER}\npages: chat\nlink_previews.ims = true\nlink_previews.groups = true\n\
+         link_previews.nearby = false\nlink_previews.blur_groups = true"
+    ))
+    .unwrap();
+    let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
+    assert_eq!(plan.refused, 4);
+    assert!(plan.changes.is_empty());
+}
+
+#[test]
+fn importing_one_tuned_value_keeps_it_without_adopting_the_other() {
+    use crate::settings::autotune::{Hold, Tuned};
+    let catalog = Catalog::new([("graphics", "draw_distance".into()), ("graphics", "max_avatars".into())]);
+    let code = Code::parse(&format!("{HEADER}\ndraw_distance = 64.0\nmax_avatars = 4")).unwrap();
+    for photo in [false, true] {
+        for (key, expected) in [("draw_distance", (64.0, 24)), ("max_avatars", (256.0, 4))] {
+            let mut s = Settings {
+                draw_distance: 256.0,
+                max_avatars: 24,
+                ..Settings::default()
+            };
+            let mut hold = Hold::new(&s);
+            hold.write(
+                &mut s,
+                Tuned {
+                    draw_distance: 64.0,
+                    max_avatars: 4,
+                },
+            );
+            s.autotune_hold = Some(hold);
+            if photo {
+                s.photo_held = Some(crate::snapshot::quality::boost(&mut s));
+            }
+            let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
+            assert_eq!(plan.changes.len(), 2);
+            assert_eq!(plan.apply_if(&mut s, |c| c.key == key), 1);
+            let saved = s.to_saved();
+            assert_eq!((saved.draw_distance, saved.max_avatars), expected);
+            if let Some(held) = s.photo_held.take() {
+                held.restore(&mut s);
+            }
+            s.autotune_hold.take().unwrap().restore(&mut s);
+            assert_eq!((s.draw_distance, s.max_avatars), expected);
+        }
+    }
+}
+
+#[test]
 fn importing_the_live_photo_distance_keeps_it_after_the_boost_ends() {
     for fallback in [false, true] {
         let mut s = Settings {

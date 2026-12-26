@@ -264,7 +264,7 @@ in the code, never a Privacy, Protections, RLVa, Network, Language and
 updates, Confirmations, Commands or Game Controls setting (nor a row another
 page borrows from them), night sky coordinates or a protective setting of
 a shared page (voice and call controls, typing notifications, gaze direction, media or
-music auto-play, media on other avatars, link previews loading by themselves,
+music auto-play, media on other avatars, automatic link previews in any chat and group image blurring,
 script errors on a chat channel, the warnings before items move into an
 object…); Looks only, Everything changed and None tick the pages;
 Copy the code puts it on the clipboard. `system:share-import` opens the

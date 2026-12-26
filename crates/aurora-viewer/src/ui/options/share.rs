@@ -549,6 +549,48 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn applying_and_undoing_scale_leave_the_unselected_auto_switch_temporary() {
+        let catalog = Catalog::new([
+            ("graphics", "render_scale_auto".into()),
+            ("graphics", "render_scale_percent".into()),
+        ]);
+        for percent in [60, 80] {
+            let mut s = Settings {
+                render_scale_auto: true,
+                render_scale_percent: 100,
+                ..Settings::default()
+            };
+            s.hold_over(|s| (s.render_scale_auto, s.render_scale_percent) = (false, 60));
+            let code = Code::parse(&format!(
+                "{}\nrender_scale_auto = false\nrender_scale_percent = {percent}",
+                share::HEADER
+            ))
+            .unwrap();
+            let plan = Plan::new(&code, &s, &catalog, &Locks::default(), false);
+            assert_eq!(plan.changes.len(), 2);
+            let selected = |c: &share::Change| c.key == "render_scale_percent";
+            let mut st = OptionsUi::default();
+            st.share.undo = Some(Undo {
+                before: plan.changes.iter().filter(|c| selected(c)).cloned().collect(),
+            });
+            assert_eq!(plan.apply_if(&mut s, selected), 1);
+            assert!(!s.render_scale_auto);
+            let saved = s.to_saved();
+            assert_eq!((saved.render_scale_auto, saved.render_scale_percent), (true, percent));
+            undo(&mut s, &mut st, &mut OptionsResult::default());
+            let saved = s.to_saved();
+            assert_eq!((saved.render_scale_auto, saved.render_scale_percent), (true, 100));
+            // Even the one-by-one fallback is selective. A later manual
+            // edit still adopts the switch as it always did.
+            let values = [("render_scale_percent", json!(percent)), ("vsync", json!("invalid"))];
+            assert_eq!(crate::settings::registry::set_many(&mut s, &values), 1);
+            assert!(s.to_saved().render_scale_auto);
+            s.render_scale_percent = 75;
+            assert!(!s.to_saved().render_scale_auto);
+        }
+    }
+
+    #[test]
     fn contacts_dock_only_when_apply_reset_or_undo_turns_the_tab_on() {
         let catalog = Catalog::new([("chat", "show_contacts_tab".into())]);
         for (initial, line, reset) in [

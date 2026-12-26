@@ -158,10 +158,13 @@ const PROTECTIVE: &[&str] = &[
     "media.filter_trust_own_worn",
     "audio.music_autoplay",
     "media.show_on_others",
-    // links posted in chat fetched by themselves, the same IP exposure to
-    // whoever posts them
+    // Where previews may load and whether group pictures stay blurred
+    // are the recipient's choices.
     "link_previews.load",
+    "link_previews.ims",
+    "link_previews.groups",
     "link_previews.nearby",
+    "link_previews.blur_groups",
     // posts on a chat channel, channel 0 included
     "audio.stream_title_announce",
     "audio.stream_title_channel",

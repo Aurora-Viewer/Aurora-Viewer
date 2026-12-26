@@ -252,23 +252,23 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     if hidden(key) || shows_an_id(&value) {
         return Err(format!("{key} cannot be changed here"));
     }
-    let mut doc = document(settings);
-    patch(&mut doc, key, value)?;
-    let next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
-    commit_settings(settings, next, &[key]);
-    Ok(())
-}
-
-fn commit_settings(settings: &mut Settings, mut next: Settings, keys: &[&str]) {
+    let mut next = patched_setting(settings, key, value)?;
     next.keep_session(settings);
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
     // the user's own even when a test variable had set this very value
     if let (Some(hold), Some(entered)) = (&hold, entered) {
-        hold.chosen(keys, &entered, settings);
+        hold.chosen(key, &entered, settings);
     }
     settings.test_hold = hold;
+    Ok(())
+}
+
+fn patched_setting(settings: &Settings, key: &str, value: Value) -> Result<Settings, String> {
+    let mut doc = document(settings);
+    patch(&mut doc, key, value)?;
+    serde_json::from_value(doc).map_err(|e| e.to_string())
 }
 
 /// Sets several settings at once (a share code, `share.rs`), as `set` does
@@ -280,44 +280,49 @@ pub fn set_many(settings: &mut Settings, values: &[(&str, Value)]) -> usize {
         return 0;
     }
     let mut doc = document(settings);
-    let lens = settings.camera.fov;
     let patched = values.iter().all(|(key, value)| patch(&mut doc, key, value.clone()).is_ok());
     if patched && let Ok(next) = serde_json::from_value::<Settings>(doc) {
         let keys: Vec<_> = values.iter().map(|(key, _)| *key).collect();
-        commit_settings(settings, next, &keys);
-        reconcile_import(settings, lens, &keys);
+        commit_import(settings, next, &keys);
         return values.len();
     }
     // one of them is refused: the others still go in, one by one
     values
         .iter()
         .filter(|(key, value)| {
-            set(settings, key, value.clone())
-                .inspect(|()| reconcile_import(settings, lens, &[*key]))
+            patched_setting(settings, key, value.clone())
+                .map(|next| commit_import(settings, next, &[*key]))
                 .inspect_err(|e| log::warn!("settings: {key} not set ({e})"))
                 .is_ok()
         })
         .count()
 }
 
-/// An explicit draw distance ends progressive loading just like a manual
-/// edit, even if it equals the live step. A photo keeps its temporary lens
-/// while the user changes the angle they will return to.
-fn reconcile_import(settings: &mut Settings, lens: f32, keys: &[&str]) {
-    if let Some(mut photo) = settings.photo_held.take() {
-        photo.sync_chosen(settings, keys);
-        settings.photo_held = Some(photo);
+/// Both Apply and Undo own precisely the selected values. Reconcile the
+/// holds from the inside out: a photo reads through Autotune, and launch
+/// overrides compare the user's values with both temporary layers removed.
+fn commit_import(settings: &mut Settings, mut next: Settings, keys: &[&str]) {
+    next.keep_session(settings);
+    let launch = next.test_hold.take();
+    let mut next = next.sanitized();
+    let distance = keys.contains(&"draw_distance");
+    if distance {
+        next.draw_stepping = None;
     }
-    for &key in keys {
-        match key {
-            "draw_distance" => settings.draw_stepping = None,
-            "camera.fov" if settings.photo_fov_before.is_some() => {
-                settings.photo_fov_before = Some(settings.camera.fov);
-                settings.camera.fov = lens;
-            }
-            _ => {}
-        }
+    super::autotune::Hold::chosen_values(&mut next, distance, keys.contains(&"max_avatars"));
+    if let Some(mut photo) = next.photo_held.take() {
+        photo.sync_chosen(&next, keys);
+        next.photo_held = Some(photo);
     }
+    if next.photo_fov_before.is_some() && keys.contains(&"camera.fov") {
+        next.photo_fov_before = Some(next.camera.fov);
+        next.camera.fov = settings.camera.fov;
+    }
+    if let Some(hold) = &launch {
+        hold.imported(keys, settings, &next);
+    }
+    next.test_hold = launch;
+    *settings = next;
 }
 
 impl Settings {
