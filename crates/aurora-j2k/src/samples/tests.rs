@@ -3,7 +3,7 @@
 mod witness;
 
 use super::layout::{Members, row, row_mut, rows, rows_mut, start_of};
-use super::tables::{PLACE, SHAPES};
+use super::tables::{CODES, FIRST_FOLLOWS, PLACE, SHAPES};
 use super::*;
 use crate::witness::blocks::Dice;
 
@@ -22,7 +22,7 @@ fn fill(cell: &mut Cell, tile: usize, shape: usize, mut sample: impl FnMut(usize
 }
 
 /// A block as a decoder leaves it: its samples, its map and its bit-planes. `form`: as in the format, and 3 for one that holds any number.
-fn block(dice: &mut Dice, form: u8) -> (Cell, u64, u8) {
+pub(super) fn block(dice: &mut Dice, form: u8) -> (Cell, u64, u8) {
     let planes = 1 + dice.below(PLANES.into());
     let low = dice.below(planes + usize::from(form == AS_IS));
     let bits = match form {
@@ -222,6 +222,47 @@ fn read_all(reader: &mut Reader, bytes: &[u8], planes: u8) -> bool {
         assert!(map.is_none() || cell.0 == expected.0, "{processor:?} reads something else");
     });
     map.is_some()
+}
+
+/// A block of one tile full of zeros, whose head says how wide its widest group is and by how much each one is less wide: more than that
+/// too, and all the rest is as if this could be. Every top plane is with its group.
+fn one_tile(widest: usize, span: usize, less: [usize; 8]) -> Vec<u8> {
+    let code = usize::from(CODES[FIRST_FOLLOWS][4 * widest + span - 1]);
+    let (length, mut head) = (code >> 12, code as u128 & 0xFFF);
+    for (g, less) in less.iter().enumerate() {
+        head |= (*less as u128) << (length + span * g);
+    }
+    let filled = less.iter().filter(|less| **less != widest).count();
+    let heads = (length + 8 * span + filled).div_ceil(8);
+    let mut bytes = layout::first_bytes(HALF_BITS, 0, heads).to_vec();
+    bytes.extend(1_u64.to_le_bytes());
+    bytes.push(0);
+    bytes.extend(&head.to_le_bytes()[..heads]);
+    let numbers = less.iter().map(|less| widest.wrapping_sub(*less) % 16).sum::<usize>();
+    bytes.resize(bytes.len() + numbers, 0);
+    bytes
+}
+
+#[test]
+fn a_group_less_wide_than_nothing_is_refused() {
+    let mut dice = Dice::new(6);
+    let mut reader = Reader::default();
+    let mut tried = [0; 2];
+    for round in 0..4000 {
+        let (widest, span) = (round / 4 % PLANES as usize, 1 + round % 4);
+        let mut less = std::array::from_fn(|_| dice.below(1 << span).min(widest));
+        assert!(read_all(&mut reader, &one_tile(widest, span, less), PLANES), "{widest} {less:?}");
+        // the same, but for one group
+        less[dice.below(8)] = dice.below(1 << span);
+        let can_be = less.iter().all(|less| *less <= widest);
+        assert_eq!(
+            read_all(&mut reader, &one_tile(widest, span, less), PLANES),
+            can_be,
+            "{widest} {less:?}"
+        );
+        tried[usize::from(can_be)] += 1;
+    }
+    assert!(tried.iter().all(|times| *times > 500), "{tried:?}");
 }
 
 #[test]

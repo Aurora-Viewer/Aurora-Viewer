@@ -203,14 +203,14 @@ impl Session<'_> {
             }
             BuildCmd::Delink { handle, local_ids } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
-                let mut m = ObjectDelink::default();
-                m.agent_data.agent_id = agent_id;
-                m.agent_data.session_id = session_id;
-                m.object_data = local_ids
-                    .iter()
-                    .map(|&id| object_delink::ObjectData { object_local_id: id })
-                    .collect();
-                self.send(addr, &m, true);
+                // LLSelectMgr::sendDelink through sendListToRegions
+                for chunk in local_ids.chunks(MAX_PER_PACKET) {
+                    let mut m = ObjectDelink::default();
+                    m.agent_data.agent_id = agent_id;
+                    m.agent_data.session_id = session_id;
+                    m.object_data = chunk.iter().map(|&id| object_delink::ObjectData { object_local_id: id }).collect();
+                    self.send(addr, &m, true);
+                }
             }
             BuildCmd::Attach { handle, point, objects } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
@@ -370,21 +370,31 @@ impl Session<'_> {
             }
             BuildCmd::Undo { handle, ids, group_id } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
-                let mut m = Undo::default();
-                m.agent_data.agent_id = agent_id;
-                m.agent_data.session_id = session_id;
-                m.agent_data.group_id = group_id;
-                m.object_data = ids.iter().map(|&id| undo::ObjectData { object_id: id }).collect();
-                self.send(addr, &m, true);
+                let message = |ids: &[uuid::Uuid]| {
+                    let mut m = Undo::default();
+                    m.agent_data.agent_id = agent_id;
+                    m.agent_data.session_id = session_id;
+                    m.agent_data.group_id = group_id;
+                    m.object_data = ids.iter().map(|&id| undo::ObjectData { object_id: id }).collect();
+                    m
+                };
+                for range in mtu_bounded_ranges(&ids, |ids| encoded_packet_len(&message(ids))) {
+                    self.send(addr, &message(&ids[range]), true);
+                }
             }
             BuildCmd::Redo { handle, ids, group_id } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
-                let mut m = Redo::default();
-                m.agent_data.agent_id = agent_id;
-                m.agent_data.session_id = session_id;
-                m.agent_data.group_id = group_id;
-                m.object_data = ids.iter().map(|&id| redo::ObjectData { object_id: id }).collect();
-                self.send(addr, &m, true);
+                let message = |ids: &[uuid::Uuid]| {
+                    let mut m = Redo::default();
+                    m.agent_data.agent_id = agent_id;
+                    m.agent_data.session_id = session_id;
+                    m.agent_data.group_id = group_id;
+                    m.object_data = ids.iter().map(|&id| redo::ObjectData { object_id: id }).collect();
+                    m
+                };
+                for range in mtu_bounded_ranges(&ids, |ids| encoded_packet_len(&message(ids))) {
+                    self.send(addr, &message(&ids[range]), true);
+                }
             }
             BuildCmd::ModifyLand {
                 handle,

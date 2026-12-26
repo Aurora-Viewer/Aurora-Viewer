@@ -5,6 +5,7 @@
 //! each other. A likely symbol adds 1 to a number and an unlikely one takes 2 off it, but for a few states, which the tables correct.
 
 use crate::states::STATES;
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::__m128i;
 
 /// A register, byte by byte.
@@ -12,6 +13,7 @@ use std::arch::x86_64::__m128i;
 #[derive(Clone, Copy)]
 pub struct Bytes(pub [u8; 16]);
 
+#[cfg(target_arch = "x86_64")]
 impl Bytes {
     #[inline(always)]
     pub fn register(self) -> __m128i {
