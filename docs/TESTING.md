@@ -8851,7 +8851,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
 | `AURORA_DEMO_GPU_RESTART_FAIL=1\|all\|device\|device-all` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts; `device`: the card refuses the device instead; `all`, `device-all`: every start |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
-| `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
+| `AURORA_DEMO_GPU_HANG=<frame>[,<frame>…]` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs); a second frame for the renderer the recovery makes, and so on |
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
@@ -12218,7 +12218,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   replaces the window as with `AURORA_DEMO_GPU_LOST`; no crash window, and
   the session's `panic.txt` stays empty. Before the guard, egui-wgpu's
   "Failed to create staging buffer…" panic ended the render thread.
-- **`AURORA_DEMO_GPU_HANG=<frame>`**, with `AURORA_DEMO=1`: a real GPU hang
+- **`AURORA_DEMO_GPU_HANG=<frame>[,<frame>…]`**, with `AURORA_DEMO=1`: a real GPU hang
   at that frame, for testing the recovery on a real driver reset. One
   compute dispatch whose loop runs about 12 s on a recent card (the log says
   `AURORA_DEMO_GPU_HANG: submitting a GPU hang`): the driver's watchdog
@@ -12228,7 +12228,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   The reset is shared: other programs drawing with the GPU at that moment
   (a GPU-drawn terminal, a browser, another viewer) may lose their work or
   close. With the recovery off (`AURORA_GPU_RECOVERY=0`, or Preferences ›
-  Graphics) the viewer then closes as after any loss. Once a run.
+  Graphics) the viewer then closes as after any loss. One frame of the
+  list for each renderer of the run, counted from its own start:
+  `600,600` hangs again on the device the recovery opened.
 - **`AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: at
   that frame a thread of its own, counted with the background jobs, takes
   the renderer's staging memory and keeps it until `<seconds>` (8 by
@@ -16728,7 +16730,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
 | `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
-| `AURORA_GPU_MARKERS=1` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`) |
+| `AURORA_GPU_MARKERS=1` / `=0` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`); `=0` never, not even after a loss. Unset, on after a loss until one is recorded |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
@@ -17573,22 +17575,57 @@ What the inventory must show with these scenarios:
   `not read: the loss was simulated` where the report was asked for, and
   keeps `not offered by the driver` or `offered by the driver, not asked
   for` otherwise.
-- **`AURORA_GPU_MARKERS=1`**: the window's frame writes a marker after
-  each of its 21 passes (`VK_AMD_buffer_marker`, on NVIDIA's and Mesa's
-  RADV drivers among others), and after a real loss the crash report
-  gets a **GPU pass at the first loss** row naming the pass the card stopped in,
-  as the markers infer it: the first of the frame not finished, later
-  passes possibly overlapping it (`after the frame's last pass, or at the
-  next frame's start` for work between frames, as
-  `AURORA_DEMO_GPU_HANG`'s, which runs outside the frame). It costs a
-  little every frame, hence opt-in; unset, the frame is recorded as
-  before. The log says at each start `GPU pass markers: on; no loss`,
-  `asked for; the driver does not offer them` or `asked for; this device
-  opened without them`, and after a loss `GPU pass at the first loss: …`. A
-  device that does not open with the markers opens without them and the
-  fault report, the log saying why, before anything else is given up.
-  Not covered: frame generation's present queue, the second camera, the
-  headset's eyes, photos.
+- **`AURORA_GPU_MARKERS=1` / `=0`**: with `=1`, the window's frame writes a
+  marker after each of its 21 passes (`VK_AMD_buffer_marker`, on NVIDIA's and
+  Mesa's RADV drivers among others), and after a real loss the crash report
+  gets a **GPU pass at the first loss** row naming the pass the card stopped
+  in, as the markers infer it: the first of the frame not finished, later
+  passes possibly overlapping it (`after the frame's last pass, or at the next
+  frame's start` for work between frames, as `AURORA_DEMO_GPU_HANG`'s, which
+  runs outside the frame). It costs a little every frame.
+  Unset, nothing is written until a GPU loss that Vulkan confirms. The devices
+  the viewer opens after that are asked for the markers, all but the
+  headset's, for the rest of the session and at the starts of the next seven
+  days (`gpu-lost-at` in the crash folder, the time of the loss that turned
+  them on; a demo run keeps it only in a folder of its own,
+  `AURORA_DEMO_CRASH_DIR`). A loss after the session's first gets a row of its
+  own, **GPU pass at a later loss** (`loss 2: …`): the first later loss whose
+  markers say where the card stopped, else the newest whose device was asked
+  for them. A session closed normally after a loss it recovered from has no
+  report: its pass is kept (`gpu-pass-kept` in the crash
+  folder, but for the demo runs that have no such folder of their own) and
+  every report of the next seven days has it in a row **GPU pass in another
+  session** (close the viewer, then start it again with
+  `AURORA_DEMO_CRASH=panic` and the same `AURORA_DEMO_CRASH_DIR`; on Linux the
+  report comes at the start after that one).
+  The loss of a device that recorded by itself turns them off again, for the
+  session and the next starts (`GPU pass markers: off again, this loss was
+  recorded with them`): markers that made a driver lose the card would
+  otherwise do so at every start. A loss whose markers named no pass (`none: no
+  pass had finished`, the card lost before a frame was through) leaves them on
+  for one more loss, within the same seven days (`on for one more loss, this
+  one named no pass`), and that one ends it either way. The next confirmed
+  loss, on a device not recording by itself, turns them on again.
+  They do not turn themselves on for a device opened while the PC has less
+  than 4 GB of memory free, or on Windows less than 4 GB left under its commit
+  limit (they take up to a quarter of a gigabyte; the log says `not turned on
+  after a GPU loss, the PC is short of memory`). A device lost without Vulkan
+  losing it (wgpu says so when memory runs out, which the markers' extra
+  command pools can bring about) turns nothing on. Where the markers had
+  turned themselves on, it turns them off until the viewer ends, whatever loss
+  follows, and for the next starts, and a device opened before Vulkan has
+  answered, up to two seconds after such a loss, has none either.
+  `=0` never writes them, not even after a loss: for a measurement on a PC
+  that lost its card lately. To see it: `AURORA_DEMO=1` with
+  `AURORA_DEMO_GPU_HANG=600,600` and `AURORA_GPU_RECOVERY=1`. The log says at
+  each start `GPU pass markers: on; no loss`, `asked for; the driver does not
+  offer them` or `asked for; this device opened without them`, each with
+  `(turned on after a GPU loss)` behind it when the variable did not ask, and
+  after a loss `GPU pass at the first loss: …` or `GPU pass at loss 2: …`. A
+  device that does not open with the markers opens without them and the fault
+  report, the log saying why, before anything else is given up. Not covered:
+  frame generation's present queue, the second camera, the headset's eyes,
+  photos.
 - **`AURORA_GPU_START_FAIL=1`**: the renderer is not created, as when no
   adapter can present or Vulkan is missing. Before #894's follow-up the
   viewer exited silently in that case, its window still hidden (no crash

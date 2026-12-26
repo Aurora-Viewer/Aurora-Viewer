@@ -1048,11 +1048,13 @@ impl Renderer {
         crate::pipeline_cache::open(&device, &ainfo);
         crate::start_progress::enter(crate::start_progress::Phase::Pipelines);
         // AURORA_DEMO_GPU_HANG: a real hang needs the queue on this thread
-        let demo_hang = crate::device_lost::demo_frame(
+        // (one of the list for each renderer of the run, as `demo_lost`)
+        let demo_renderer = crate::device_lost::DEMO_RENDERERS.load(std::sync::atomic::Ordering::Relaxed);
+        let demo_hang = crate::device_lost::demo_frame_of(
             std::env::var_os("AURORA_DEMO").is_some(),
             std::env::var("AURORA_DEMO_GPU_HANG").ok().as_deref(),
+            demo_renderer,
         )
-        .filter(|_| !crate::device_lost::DEMO_HANG_TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed))
         .map(|frame| (frame, queue.clone()));
         // The six single texels are allocated in order, followed by a
         // 256x256 ramp. If any allocation failed, the last single texel
@@ -1097,6 +1099,8 @@ impl Renderer {
             anim_clock,
             lost: lost.clone(),
         })?;
+        // counted once made: a recovery's start that failed is tried again
+        crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let msaa_supported = backend.msaa_supported().to_vec();
         let blend_exact_supported = backend.blend_exact_supported();
         let can_capture = backend.can_capture();
@@ -1234,7 +1238,7 @@ impl Renderer {
             demo_lost: crate::device_lost::demo_frame_of(
                 std::env::var_os("AURORA_DEMO").is_some(),
                 std::env::var("AURORA_DEMO_GPU_LOST").ok().as_deref(),
-                crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                demo_renderer,
             ),
             demo_hang,
         })

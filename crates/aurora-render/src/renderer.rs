@@ -1358,7 +1358,7 @@ fn finish_encoder(encoder: FrameCommands<wgpu::CommandEncoder>) -> FrameCommands
     encoder.finish()
 }
 
-/// The GPU pass markers (gpu_diagnostics, `AURORA_GPU_MARKERS=1`): the
+/// The GPU pass markers (gpu_diagnostics, on after a GPU loss): the
 /// timer's marks at which a pass of the crash report's list ends. The
 /// marks between passes only, each written once a frame; with the
 /// markers' own at the start of the post encoder and the frame's end.
@@ -18559,7 +18559,7 @@ impl Backend {
         // inside passes, those take the one before them
         let marks_written = std::cell::Cell::new(0b11u64);
         // the GPU pass markers at the marks that end a pass, timer or not
-        // (gpu_diagnostics, AURORA_GPU_MARKERS=1); the window's frames only,
+        // (gpu_diagnostics, on after a GPU loss); the window's frames only,
         // not photos, the second camera or the headset's eyes, which share
         // the device
         let pass_markers = if window_frame {
