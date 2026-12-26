@@ -22084,7 +22084,7 @@ Human validation: enable the protection, exercise ordinary inventory/teleport of
 
 `fuzz/` feeds arbitrary bytes to the readers of data that any resident or
 simulator controls, the way the viewer calls them: JPEG2000 textures
-(`j2k`), the same decoded by OpenJPEG alone behind the viewer's checks
+(`j2k`, by the viewer's decoder and by `aurora-j2k`), the same decoded by OpenJPEG alone behind the viewer's checks
 (`openjpeg`: `j2k` reaches OpenJPEG only with what pnj2k refuses),
 mesh assets and their sections (`mesh`), animations (`anim`), LLSD
 in its three encodings and XML-RPC replies (`llsd`), GLTF materials and
