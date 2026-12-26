@@ -56,9 +56,10 @@ impl EdgeFade {
 /// photo mode's `frozen` world, whose instant never moves, they go on with the
 /// clock (`real`): a prop dropped there stayed invisible until the thaw. They
 /// hold at `last` between a photo's parts and a 360° snapshot's faces
-/// (`still`), which must match.
-pub fn arrivals_at(frozen: bool, still: bool, last: Option<Instant>, real: Instant) -> Option<Instant> {
-    if !frozen {
+/// (`still`), which must match. The Director's `film` keeps its own clock,
+/// frozen world or not: they fade at its pace, not the rendering's.
+pub fn arrivals_at(frozen: bool, film: bool, still: bool, last: Option<Instant>, real: Instant) -> Option<Instant> {
+    if !frozen || film {
         None
     } else if still {
         last
@@ -146,7 +147,7 @@ mod tests {
         a.arrived(4, after(5_000));
         let mut at = None;
         let mut frame = |still: bool, ms: u64| {
-            at = arrivals_at(true, still, at, after(ms));
+            at = arrivals_at(true, false, still, at, after(ms));
             a.step(true, at.unwrap_or(froze), |_| true)
         };
         assert_eq!(frame(false, 5_000), vec![(4, aurora_render::gpu_cull::EDGE_GONE)]);
@@ -155,7 +156,10 @@ mod tests {
         assert!(frame(true, 5_900).is_empty(), "the same in every part of a photo");
         assert_eq!(frame(false, 6_500), vec![(4, 0)], "all there, the world still frozen");
         // the world moving, or the Director's film: the sync's instant
-        assert_eq!(arrivals_at(false, false, Some(froze), after(1)), None);
+        assert_eq!(arrivals_at(false, false, false, Some(froze), after(1)), None);
+        for frozen in [false, true] {
+            assert_eq!(arrivals_at(frozen, true, false, Some(froze), after(1)), None, "a film: {frozen}");
+        }
     }
 
     #[test]

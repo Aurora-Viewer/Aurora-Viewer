@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llappearancemgr.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llfloaterperms.cpp,
 //   newview/llfloaterperms.h, newview/llinventorybridge.cpp,
 //   newview/llinventorybridge.h, newview/llinventoryfunctions.cpp,
@@ -9,7 +10,7 @@
 //   newview/llviewerinventory.cpp, newview/llviewerinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
+//   [Firestorm] newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

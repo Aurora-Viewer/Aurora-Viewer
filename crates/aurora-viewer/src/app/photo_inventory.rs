@@ -24,6 +24,8 @@ pub(super) struct PhotoInventory {
     pub over: bool,
     /// The main window was live outside the viewer's last frame.
     main_outside: bool,
+    /// Escape just closed it (`keeps_full_frame`).
+    escaped: bool,
 }
 
 /// What decides whether the photo mode shows it.
@@ -61,9 +63,9 @@ impl Facts {
     }
 
     pub fn shown(self) -> Shown {
-        if self.blocked {
+        if self.blocked || self.outfit {
             Shown::Hidden
-        } else if self.over && !self.outfit {
+        } else if self.over {
             Shown::Over
         } else if self.main_outside() || self.extra_outside {
             Shown::OutsideOnly
@@ -99,7 +101,16 @@ impl PhotoInventory {
 
     /// Escape closes it before it leaves the photo mode: true when it did.
     pub fn escape(&mut self) -> bool {
-        std::mem::take(&mut self.over)
+        let closed = std::mem::take(&mut self.over);
+        self.escaped |= closed;
+        closed
+    }
+
+    /// The panel look's full-frame view reads Escape itself, on the frame
+    /// after: not the press that closed the inventory, nor while it is open
+    /// (typed in its search). Asked once a frame.
+    pub fn keeps_full_frame(&mut self) -> bool {
+        std::mem::take(&mut self.escaped) || self.over
     }
 
     /// The inventory's own windows may ask for the main one ("Show in Main
@@ -360,6 +371,18 @@ mod tests {
             Shown::Hidden
         );
         assert_eq!(Facts { outfit: true, ..open }.button(), InventoryButton::Absent);
+        // nor on a second screen: clothes worn from there would be in the
+        // outfit's picture
+        for (panel, outside, extra_outside) in [(true, true, false), (false, false, true)] {
+            let elsewhere = Facts {
+                outfit: true,
+                panel,
+                outside,
+                extra_outside,
+                ..NONE
+            };
+            assert_eq!(elsewhere.shown(), Shown::Hidden);
+        }
     }
 
     #[test]
@@ -458,6 +481,16 @@ mod tests {
         assert!(state.escape(), "the inventory took it");
         assert!(!state.over);
         assert!(!state.escape(), "the next one is the photo mode's");
+    }
+
+    #[test]
+    fn the_escape_that_closes_the_inventory_keeps_the_full_frame_view() {
+        let mut state = asked();
+        assert!(state.keeps_full_frame(), "open: Escape is its");
+        assert!(state.escape());
+        assert!(state.keeps_full_frame(), "the press that closed it");
+        assert!(!state.keeps_full_frame(), "the next one leaves the view");
+        assert!(!PhotoInventory::default().keeps_full_frame());
     }
 
     #[test]

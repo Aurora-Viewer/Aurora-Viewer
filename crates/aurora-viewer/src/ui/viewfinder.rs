@@ -2271,7 +2271,7 @@ impl Viewfinder {
                             ));
                             v.push((
                                 aurora_i18n::tr!("photo-vf-help-escape").to_owned(),
-                                aurora_i18n::tr!("photo-vf-help-escape-text"),
+                                aurora_i18n::tr!("photo-vf-help-escape-steps"),
                             ));
                             v
                         }),

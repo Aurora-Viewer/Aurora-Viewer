@@ -3465,6 +3465,9 @@ LUT_3D_SIZE {n}
                 crate::camera::DEFAULT_FOV,
                 photo,
             ));
+            if !self.snapshots.inventory_over.keeps_full_frame() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.snapshots.ui.full_frame = false;
+            }
         } else if self.panels.snapshot {
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));

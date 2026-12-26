@@ -8476,7 +8476,6 @@ photo-vf-help-first-person-text = Widok pierwszoosobowy i z powrotem
 photo-vf-help-h = H lub F1
 photo-vf-help-h-text = Ta pomoc
 photo-vf-help-escape = Escape
-photo-vf-help-escape-text = Zamyka menu, a następnie opuszcza tryb zdjęć
 photo-vf-help-free-camera = Swobodna kamera: klawisze ruchu, przytrzymany prawy przycisk do rozglądania się. Wizjer nie przechwytuje żadnego z tych klawiszy.
 photo-vf-hints = Lista sterowania
 photo-vf-shown = Widoczna

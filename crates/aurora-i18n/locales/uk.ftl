@@ -8469,7 +8469,6 @@ photo-vf-help-first-person-text = Вигляд від першої особи і
 photo-vf-help-h = H або F1
 photo-vf-help-h-text = Ця довідка
 photo-vf-help-escape = Escape
-photo-vf-help-escape-text = Закриває меню, потім виходить із режиму фото
 photo-vf-help-free-camera = Вільна камера: клавіші руху, утримуйте праву кнопку, щоб оглядатися. Видошукач не перехоплює жодної з цих клавіш.
 photo-vf-hints = Список керування
 photo-vf-shown = Показано

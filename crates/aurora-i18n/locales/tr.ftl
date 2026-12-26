@@ -8351,7 +8351,6 @@ photo-vf-help-first-person-text = Birinci şahıs görünümü ve geri
 photo-vf-help-h = H veya F1
 photo-vf-help-h-text = Bu yardım
 photo-vf-help-escape = Escape
-photo-vf-help-escape-text = Menüyü kapatır, ardından fotoğraf modundan çıkar
 photo-vf-help-free-camera = Serbest kamera: hareket tuşları, bakmak için sağ düğmeyi basılı tutun. Vizör bu tuşların hiçbirini almaz.
 photo-vf-hints = Kontrol listesi
 photo-vf-shown = Gösterildi

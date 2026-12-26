@@ -1136,7 +1136,7 @@ impl SnapshotUi {
     }
 
     /// The full-frame view (instead of the interface); `photo` the photo's
-    /// size. Escape or the exit button leaves it.
+    /// size. The exit button leaves it, and Escape, which the caller reads.
     pub fn full_frame(
         &mut self,
         ctx: &egui::Context,
@@ -1234,9 +1234,6 @@ impl SnapshotUi {
                     });
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.full_frame = false;
-        }
         if *s != before {
             out.push(if s.aspect != before.aspect || s.dof != before.dof {
                 Action::Changed

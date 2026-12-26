@@ -8376,7 +8376,6 @@ photo-vf-help-first-person-text = Vista en primera persona, y volver
 photo-vf-help-h = H o F1
 photo-vf-help-h-text = Esta ayuda
 photo-vf-help-escape = Esc
-photo-vf-help-escape-text = Cierra el menú y luego sale del modo foto
 photo-vf-help-free-camera = Cámara libre: las teclas de movimiento, el botón derecho mantenido para mirar. El visor no toma ninguna de estas teclas.
 photo-vf-hints = Lista de controles
 photo-vf-shown = Mostrada

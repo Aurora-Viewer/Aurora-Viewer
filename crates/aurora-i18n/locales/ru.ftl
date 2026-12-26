@@ -8537,7 +8537,6 @@ photo-vf-help-first-person-text = Переключает вид от перво�
 photo-vf-help-h = H или F1
 photo-vf-help-h-text = Эта справка
 photo-vf-help-escape = Esc
-photo-vf-help-escape-text = Закрывает меню, затем выводит из фоторежима.
 photo-vf-help-free-camera = Свободная камера управляется клавишами движения, удержание правой кнопки позволяет осмотреться. Видоискатель не перехватывает это управление.
 photo-vf-hints = Список команд
 photo-vf-shown = Показан
