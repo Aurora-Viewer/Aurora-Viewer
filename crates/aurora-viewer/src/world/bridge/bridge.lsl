@@ -1,10 +1,10 @@
-// Aurora LSL Bridge v1.44. Movelock physics follow the Legacy Viewer's movelockMe
+// Aurora LSL Bridge v1.45. Movelock physics follow Firestorm's movelockMe
 // (EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt, originally LGPL 2.1).
 // Mono's 64 KB holds this compiled controller too, with little to spare: the
 // read-only queries run in query.lsl, so a busy region cannot halt Movelock
 // with a Stack-Heap Collision. Keep new services out of this script.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.44";
+string VERSION = "1.45";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -57,6 +57,11 @@ vector gAnchor;
 integer gLevel;
 integer gCaptured;
 integer gReportedLock;
+// A held Movelock needs no timer, as Firestorm's movelockMe: its sled target
+// persists until it is stopped. One short settle window reports the confirmed
+// hold to the viewer (see syncTimer and setLock); never left running.
+float gSettleUntil;
+integer gSettleTries;
 integer gInitialized;
 integer gPermissionsReady;
 integer gPaired;
@@ -132,7 +137,13 @@ syncControls() {
 
 syncTimer() {
     if (gMode == 1 || gMode == 5) llSetTimerEvent(0.05);
-    else if (gMode || gEnabled) llSetTimerEvent(0.1);
+    else if (gMode) llSetTimerEvent(0.1);
+    // A lock that only holds keeps no timer: the sled target set by setLock
+    // persists and control events report a release. A settle tick below
+    // reports the confirmed hold once and stops. A timer here would cost
+    // every region resident script time: Third-Party Viewer policy 2.f, as
+    // Firestorm's timer-free movelockMe.
+    else if (gSettleUntil > 0.0) llSetTimerEvent(0.3);
     else if (gDiscoveryDeadline > 0.0) llSetTimerEvent(1.0);
     else if (gRetryURL) llSetTimerEvent(5.0);
     else llSetTimerEvent(0.0);
@@ -601,12 +612,21 @@ setLock(integer yes) {
         llSetVehicleFloatParam(VEHICLE_LINEAR_FRICTION_TIMESCALE, 0.05);
         llSetVehicleFloatParam(VEHICLE_ANGULAR_FRICTION_TIMESCALE, 0.05);
         llMoveToTarget(gAnchor, 0.05);
+        // As movelockMe: the target is set at acquisition and re-asserted
+        // only inside the bounded settle window, which reports the confirmed
+        // hold and then stops the timer.
+        gSettleUntil = llGetTime() + 0.6;
+        gSettleTries = 2;
     } else {
+        gSettleUntil = 0.0;
         llStopMoveToTarget();
         llSetVehicleType(VEHICLE_TYPE_NONE);
     }
+    syncTimer();
 }
 syncLock() {
+    // No timer polls the seat state any more: the viewer sends a command on a
+    // sit or stand, and this simulator read is the authoritative check.
     gSeated = (llGetAgentInfo(gOwner) & AGENT_SITTING) != 0;
     // Only simulator control events detect voluntary movement. Velocity,
     // bumps, buoyancy and viewer HTTP motion hints cannot release the anchor.
@@ -666,6 +686,8 @@ initialize() {
     gLevel = 0;
     gCaptured = FALSE;
     gReportedLock = FALSE;
+    gSettleUntil = 0.0;
+    gSettleTries = 0;
     releaseMotion();
     // A reset must remove any physics left by the previous script instance.
     llStopMoveToTarget();
@@ -784,6 +806,14 @@ default {
             syncMotionLock();
             integer held = gLocked && llVecDist(llGetPos(), gAnchor) < 0.35 && llVecMag(llGetVel()) < 0.5;
             if (seated != gSeated || locked != gLocked || held != gReportedLock) report();
+        }
+        if (gSettleUntil > 0.0 && llGetTime() >= gSettleUntil) {
+            // Bounded: an avatar that cannot reach its anchor (a wall, a lift)
+            // must not keep a timer alive for ever.
+            if (gLocked && !gReportedLock && gSettleTries > 1) {
+                --gSettleTries;
+                gSettleUntil = llGetTime() + 0.6;
+            } else gSettleUntil = 0.0;
         }
         syncTimer();
         syncControls();

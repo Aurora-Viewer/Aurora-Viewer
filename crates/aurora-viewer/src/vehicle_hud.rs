@@ -211,14 +211,21 @@ fn yaw(rotation: Quat) -> f32 {
 
 /// Slower than this (m/s) there is no course.
 pub const UNDERWAY: f32 = 1.0;
-/// Our velocity settles in about this long (s).
+/// Our velocity settles in about this long (s) on what the vehicle
+/// reports…
 const SETTLE: f32 = 0.35;
+/// …and on where it is drawn, slower: each report's small correction of
+/// the drawn place (world/motion.rs) is a jump of a frame's velocity, and
+/// with `SETTLE` the speed went up and down several times a second.
+const SETTLE_DRAWN: f32 = 0.8;
 /// Faster than this between two frames is a teleport (m/s): the simulator
 /// holds objects under it.
 const JUMP: f64 = 400.0;
 
-/// Our velocity from where we are drawn: a seat moved by its script
-/// (keyframed, not physical) reports none of its own.
+/// Our velocity: the one the vehicle reports when it reports one (the
+/// simulator's physics, steady between its updates), else the one of
+/// where we are drawn: a seat moved by its script without keyframed
+/// motion reports none of its own.
 #[derive(Debug, Default)]
 pub struct Motion {
     last: Option<(Instant, DVec3)>,
@@ -226,9 +233,10 @@ pub struct Motion {
 }
 
 impl Motion {
-    /// `at` in global coordinates, so a region crossing changes nothing.
-    /// Returns where we were a frame ago, unless we were elsewhere.
-    pub fn advance(&mut self, now: Instant, at: DVec3) -> Option<DVec3> {
+    /// `at` in global coordinates, so a region crossing changes nothing;
+    /// `reported`, the vehicle's velocity when it reports one. Returns
+    /// where we were a frame ago, unless we were elsewhere.
+    pub fn advance(&mut self, now: Instant, at: DVec3, reported: Option<Vec3>) -> Option<DVec3> {
         let Some((then, from)) = self.last else {
             self.last = Some((now, at));
             return None;
@@ -243,9 +251,63 @@ impl Motion {
             self.velocity = Vec3::ZERO;
             return None;
         }
-        let share = 1.0 - (-(dt as f32) / SETTLE).exp();
-        self.velocity = self.velocity.lerp(v.as_vec3(), share);
+        let (target, settle) = match reported.filter(|r| r.is_finite()) {
+            Some(r) => (r, SETTLE),
+            None => (v.as_vec3(), SETTLE_DRAWN),
+        };
+        let share = 1.0 - (-(dt as f32) / settle).exp();
+        self.velocity = self.velocity.lerp(target, share);
         Some(from)
+    }
+}
+
+/// How far past the half way to the next figure a speed must go before
+/// the figure changes, in its last digit.
+const HOLD: f32 = 0.25;
+/// The figure changes at most this often (s), like a car's digital
+/// speedometer: the eye reads it, it does not flicker.
+const REFRESH: f64 = 0.25;
+
+/// A speed's figure that does not flicker between two values: a speed
+/// that hovers at 23.5 shows 23 or 24, not one then the other.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Steady {
+    /// The unit, the figure, and when it changed (s).
+    shown: Option<(SpeedUnit, f32, f64)>,
+}
+
+impl Steady {
+    /// The figure of `speed` (m/s) in `unit` at `now` (s), rounded to its
+    /// last digit: tenths under 10 (`figure_decimals`).
+    pub fn figure(&mut self, unit: SpeedUnit, speed: f32, now: f64) -> f32 {
+        let v = unit.convert(speed);
+        let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
+        // in the finer digit of the two: under a 10 shown, tenths
+        let kept = self.shown.filter(|&(u, shown, since)| {
+            u == unit && ((v - shown).abs() < (0.5 + HOLD) * last_digit(shown.min(v)) || now - since < REFRESH)
+        });
+        let (shown, since) = kept.map_or((rounded(v), now), |(_, shown, since)| (shown, since));
+        self.shown = Some((unit, shown, since));
+        shown
+    }
+}
+
+/// What one of its last digit is worth, in a speed's figure.
+fn last_digit(figure: f32) -> f32 {
+    if figure_decimals(figure) == 1 { 0.1 } else { 1.0 }
+}
+
+/// A figure's decimals: tenths under 10.
+pub fn figure_decimals(figure: f32) -> usize {
+    usize::from(figure < 9.95)
+}
+
+/// `v` to its figure's last digit.
+fn rounded(v: f32) -> f32 {
+    if figure_decimals(v) == 1 {
+        (v * 10.0).round() / 10.0
+    } else {
+        v.round()
     }
 }
 
@@ -606,11 +668,96 @@ mod tests {
         let mut m = Motion::default();
         for i in 0..240 {
             let s = f64::from(i) / 60.0;
-            m.advance(t0 + Duration::from_secs_f64(s), DVec3::new(256_000.0 + s * 8.0, 0.0, 20.0));
+            m.advance(t0 + Duration::from_secs_f64(s), DVec3::new(256_000.0 + s * 8.0, 0.0, 20.0), None);
         }
         assert!(near(m.velocity.x, 8.0) || (m.velocity.x - 8.0).abs() < 0.1, "{}", m.velocity);
-        assert!(m.advance(t0 + Duration::from_secs_f64(4.0), DVec3::ZERO).is_none());
+        assert!(m.advance(t0 + Duration::from_secs_f64(4.0), DVec3::ZERO, None).is_none());
         assert_eq!(m.velocity, Vec3::ZERO);
+    }
+
+    /// Drawn at 20 m/s with a report every tenth of a second, each come
+    /// 15 ms early or late: it puts the vehicle 30 cm ahead or behind.
+    fn corrected(s: f64) -> DVec3 {
+        const LATE: [f64; 12] = [1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
+        let report = (s * 10.0) as usize;
+        DVec3::new(256_000.0 + s * 20.0 + 0.3 * LATE[report % LATE.len()], 0.0, 20.0)
+    }
+
+    /// The lowest and highest speed of the last four seconds of ten.
+    fn speeds(reported: Option<Vec3>) -> (f32, f32) {
+        let t0 = Instant::now();
+        let mut m = Motion::default();
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for i in 0..600 {
+            let s = f64::from(i) / 60.0;
+            m.advance(t0 + Duration::from_secs_f64(s), corrected(s), reported);
+            if i >= 360 {
+                (low, high) = (low.min(m.velocity.x), high.max(m.velocity.x));
+            }
+        }
+        (low, high)
+    }
+
+    #[test]
+    fn the_reported_velocity_leaves_the_corrections_out() {
+        let (low, high) = speeds(Some(Vec3::X * 20.0));
+        assert!(low > 19.99 && high < 20.01, "{low}..{high}");
+    }
+
+    #[test]
+    fn the_drawn_velocity_hardly_moves_with_the_corrections() {
+        // it swung by 2.3 m/s (4.5 knots) when it settled in 0.35 s
+        let (low, high) = speeds(None);
+        assert!(high - low < 1.0 && low > 19.4 && high < 20.6, "{low}..{high}");
+    }
+
+    #[test]
+    fn a_figure_does_not_flicker_between_two_values() {
+        let mut s = Steady::default();
+        let ms = |kmh: f32| kmh / 3.6;
+        assert_eq!(s.figure(SpeedUnit::Kmh, ms(23.4), 0.0), 23.0);
+        // hovering about the half way, long after the refresh
+        for (i, kmh) in [23.6, 23.5, 23.7, 23.55, 23.45].into_iter().enumerate() {
+            assert_eq!(s.figure(SpeedUnit::Kmh, ms(kmh), 1.0 + i as f64), 23.0, "{kmh}");
+        }
+        assert_eq!(s.figure(SpeedUnit::Kmh, ms(23.8), 10.0), 24.0);
+        assert_eq!(s.figure(SpeedUnit::Kmh, ms(23.3), 11.0), 24.0);
+        assert_eq!(s.figure(SpeedUnit::Kmh, ms(23.2), 12.0), 23.0);
+    }
+
+    #[test]
+    fn a_figure_changes_at_most_four_times_a_second() {
+        let mut s = Steady::default();
+        assert_eq!(s.figure(SpeedUnit::Ms, 20.0, 0.0), 20.0);
+        assert_eq!(s.figure(SpeedUnit::Ms, 25.0, 0.1), 20.0);
+        assert_eq!(s.figure(SpeedUnit::Ms, 30.0, 0.2), 20.0);
+        assert_eq!(s.figure(SpeedUnit::Ms, 30.0, 0.25), 30.0);
+        // the time of the change counts, not of the last frame
+        assert_eq!(s.figure(SpeedUnit::Ms, 40.0, 0.3), 30.0);
+        assert_eq!(s.figure(SpeedUnit::Ms, 40.0, 0.5), 40.0);
+    }
+
+    #[test]
+    fn a_figure_has_tenths_under_ten() {
+        let mut s = Steady::default();
+        assert!((s.figure(SpeedUnit::Ms, 4.26, 0.0) - 4.3).abs() < 1e-4);
+        assert_eq!(figure_decimals(4.3), 1);
+        // about 10, the tenths hold it as well
+        assert!((s.figure(SpeedUnit::Ms, 9.88, 1.0) - 9.9).abs() < 1e-4);
+        assert!((s.figure(SpeedUnit::Ms, 9.97, 2.0) - 9.9).abs() < 1e-4);
+        assert_eq!(s.figure(SpeedUnit::Ms, 10.2, 3.0), 10.0);
+        assert_eq!(figure_decimals(10.0), 0);
+        assert_eq!(s.figure(SpeedUnit::Ms, 9.97, 4.0), 10.0);
+        assert!((s.figure(SpeedUnit::Ms, 9.2, 5.0) - 9.2).abs() < 1e-4);
+        // never below zero, nor lost
+        assert_eq!(s.figure(SpeedUnit::Ms, f32::NAN, 6.0), 0.0);
+    }
+
+    #[test]
+    fn another_unit_shows_at_once() {
+        let mut s = Steady::default();
+        assert_eq!(s.figure(SpeedUnit::Kmh, 10.0, 0.0), 36.0);
+        assert_eq!(s.figure(SpeedUnit::Mph, 10.0, 0.01), 22.0);
     }
 
     #[test]

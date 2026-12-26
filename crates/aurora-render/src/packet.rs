@@ -67,10 +67,14 @@ pub(crate) fn capture_for(scene: bool, full: bool, can_capture: bool) -> Option<
 pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
-    pub vsync: bool,
+    pub presentation: crate::present::Presentation,
     /// DLSS frame generation may run: the window is in front, or a timed
     /// run (`MainThread::set_frame_generation_allowed`).
     pub fg_allowed: bool,
+    /// The window is minimised (0 x 0): no image is asked of the swapchain,
+    /// which cannot be created at that size (Vulkan: `imageExtent` must be
+    /// the window's current extent, (0, 0) once minimised).
+    pub minimised: bool,
 }
 
 /// The scene's data on the GPU for one frame: handles (reference counted)
@@ -80,25 +84,25 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
+    /// No skeleton in these palettes has a wet or snowy surface.
+    pub dry_avatars: bool,
     pub skin_binds: wgpu::Buffer,
+    pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
     pub prev_palettes: wgpu::Buffer,
-    /// The avatars' wet memory (types.rs `AVATAR_WET_BLOCKS`): made once,
-    /// never reallocated.
-    pub avatar_wet: wgpu::Buffer,
-    /// Changes when one of the five buffers above was reallocated.
+    /// Changes when any of the buffers above was reallocated.
     pub records_key: (u64, u64),
-    /// Face table (one entry per draw record) and object table of the GPU
-    /// culling, with their sizes.
+    /// Face table (indexed by record id) and object table of the GPU
+    /// culling, with their uploaded lengths.
     pub faces: wgpu::Buffer,
     pub face_count: usize,
     pub objects: wgpu::Buffer,
     pub object_count: usize,
     /// Joint boxes of the rigged geometries the culling poses.
     pub joint_boxes: wgpu::Buffer,
-    /// Record ids handed out so far (sizes the occlusion's visibility flags).
+    /// Record slots that fit this frame, including those without a culling entry.
     pub record_slots: usize,
     /// Texture pages, sampler and locations.
     pub textures: wgpu::BindGroup,
@@ -143,6 +147,12 @@ pub(crate) struct FramePacket {
     /// drawn for if they still wait.
     pub drawn_forgotten: Vec<u64>,
     pub capture: Option<Capture>,
+    /// The video memory free, in bytes, negative past the budget, and when
+    /// it was read, with a capture or a photo under way (none without a
+    /// reading): what a Ray
+    /// Reconstruction refused for one is tried again by (dlss.rs
+    /// `snapshot_begins`).
+    pub memory_free: Option<(i64, std::time::Instant)>,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,
@@ -154,6 +164,8 @@ pub(crate) struct FramePacket {
     pub thumbnail: Option<u64>,
     /// The second camera's view, drawn after this frame (second_view.rs).
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, sent once (present_gate.rs).
+    pub present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Start the motion history again (`Renderer::cut_motion_history`).
     pub motion_cut: bool,
     /// How far every position moved since the last frame (m, x and y): a

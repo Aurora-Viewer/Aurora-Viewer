@@ -1,9 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//   [Firestorm] newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//     with changes by Tonya Souther (FS:TS, bridge AO switch)
+//   [Firestorm] newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
 //   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
 //   llinventory/llinventory.cpp, newview/llinventorybridge.cpp,
@@ -13,7 +14,10 @@
 //   llappearance/llwearabledata.cpp, llappearance/llwearabledata.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvhelper.cpp
+//   [Second Life viewer] newview/lloutfitslist.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -883,7 +887,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                     (Some(name), None, Some(parent))
                 }
                 Action::SaveTo(id) => {
-                    require_outfit(inv, id)?;
+                    require_outfit_folder(inv, id)?;
                     (None, Some(id), my)
                 }
                 _ => unreachable!("save action"),
@@ -1270,7 +1274,28 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
     Ok((change, sync))
 }
 
+/// `change` writes the Current Outfit: as its own folder (every wear and
+/// take-off of `plan`), or along with a saved outfit's (Save, an import).
+/// Links deleted from a saved outfit leave it as it was.
+pub fn changes_current_outfit(inv: &Inventory, change: &OutfitMutation) -> bool {
+    change.cof.is_some() || cof(inv) == Some(change.folder)
+}
+
+/// An outfit of My Outfits: an outfit folder, or an old-style outfit
+/// (`outfit_folders::old_style_outfit`), which LLOutfitContextMenu
+/// (indra/newview/lloutfitslist.cpp) wears,
+/// renames, pictures and deletes like the others.
 fn require_outfit(inv: &Inventory, id: Uuid) -> Result<(), String> {
+    if require_outfit_folder(inv, id).is_ok() || super::outfit_folders::old_style_outfit(inv, id) {
+        Ok(())
+    } else {
+        Err(aurora_i18n::tr!("world-appearance-this-outfit-folder-cannot-be-modified").into())
+    }
+}
+
+/// An outfit folder of My Outfits, never an old-style outfit: saving over
+/// an outfit replaces its links, and an old-style outfit holds originals.
+fn require_outfit_folder(inv: &Inventory, id: Uuid) -> Result<(), String> {
     if inv
         .folders
         .get(&id)
@@ -1280,6 +1305,21 @@ fn require_outfit(inv: &Inventory, id: Uuid) -> Result<(), String> {
     } else {
         Err(aurora_i18n::tr!("world-appearance-this-outfit-folder-cannot-be-modified").into())
     }
+}
+
+/// The originals an old-style outfit holds itself, not its links: an outfit
+/// folder holds links only, which never keep it from the Trash.
+pub fn folder_originals(inv: &Inventory, id: Uuid) -> impl Iterator<Item = Uuid> + '_ {
+    inv.folders
+        .get(&id)
+        .into_iter()
+        .flat_map(|f| &f.items)
+        .filter(move |item| {
+            inv.items
+                .get(item)
+                .is_some_and(|it| it.parent == id && !matches!(it.asset_type, 24 | 25))
+        })
+        .copied()
 }
 
 pub fn category_plan(
@@ -1305,6 +1345,14 @@ pub fn category_plan(
             }
             if Some(*parent) != system_folder(inv, 14) {
                 return Err(aurora_i18n::tr!("world-appearance-the-trash-folder-is-unavailable").into());
+            }
+            // LLAppearanceMgr::getCanRemoveOutfit (llappearancemgr.cpp):
+            // LLFindNonRemovableObjects keeps an outfit that holds a worn
+            // original (get_is_item_removable with check_worn); only an
+            // old-style outfit holds originals
+            let worn: HashSet<Uuid> = folder_links(inv, cof).into_iter().map(|l| l.target).collect();
+            if folder_originals(inv, id).any(|item| worn.contains(&item)) {
+                return Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into());
             }
         }
         _ => {}
@@ -1793,6 +1841,7 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -2188,6 +2237,7 @@ pub(super) fn demo_replace(inv: &mut Inventory, agent: Uuid, id: Uuid, links: &[
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -2973,6 +3023,47 @@ mod tests {
         );
     }
 
+    /// An old-style outfit of My Outfits (#6367) is worn, alone or with
+    /// others, renamed and pictured like an outfit folder; Save over it is
+    /// refused, as it would replace the originals it holds with links.
+    #[test]
+    fn old_style_outfits_wear_and_edit_but_are_not_saved_over() {
+        use aurora_net::outfits::categories::Update;
+        let mut inv = fixture();
+        super::super::outfit_folders::seed_demo_old_style(&mut inv, Uuid::from_u128(1));
+        let old = super::super::outfit_folders::DEMO_OLD_STYLE;
+        let originals: HashSet<Uuid> = inv.folders[&old].items.iter().copied().collect();
+        let (change, _) = plan(&inv, Action::Wear(old, false), &HashMap::new()).expect("wear");
+        assert!(originals.iter().all(|id| change.links.iter().any(|l| l.target == *id)));
+        let (change, _) = plan(
+            &inv,
+            Action::WearOutfits {
+                folders: vec![old, Uuid::from_u128(704)],
+                append: false,
+            },
+            &HashMap::new(),
+        )
+        .expect("wear with another outfit");
+        // (the other outfit's body parts may take the place of its own)
+        assert!(originals.iter().any(|id| change.links.iter().any(|l| l.target == *id)));
+        assert!(category_plan(&inv, old, Update::Rename("Older look".into())).is_ok());
+        assert!(category_plan(&inv, old, Update::Thumbnail(Uuid::from_u128(0x6367_00ff))).is_ok());
+        assert!(plan(&inv, Action::SaveTo(old), &HashMap::new()).is_err());
+        // deleted while none of its originals is worn, kept while one is
+        // (getCanRemoveOutfit)
+        let trash = system_folder(&inv, 14).expect("Trash");
+        assert!(category_plan(&inv, old, Update::Trash(trash)).is_ok());
+        let cof = cof(&inv).expect("COF");
+        let mut links = folder_links(&inv, cof);
+        let worn = *originals.iter().next().expect("an original");
+        links.push(item_link(&inv.items[&worn]));
+        demo_replace(&mut inv, Uuid::from_u128(1), cof, &links);
+        assert!(category_plan(&inv, old, Update::Trash(trash)).is_err());
+        // a plain folder of three items is a group: not worn as an outfit
+        inv.folders.get_mut(&old).expect("old style").items.truncate(3);
+        assert!(category_plan(&inv, old, Update::Rename("Older look".into())).is_err());
+    }
+
     #[test]
     fn adding_objects_or_clothes_counts_each_original_once() {
         let mut inv = fixture();
@@ -3633,6 +3724,29 @@ mod tests {
             "originals retained"
         );
         assert_eq!(folder_links(&inv, cof(&inv).expect("COF")), current);
+    }
+
+    /// The outfit batch waits for the answer of its own wear: a wear's change
+    /// has no `cof` part, its folder is the Current Outfit itself.
+    #[test]
+    fn a_wear_changes_the_current_outfit_and_deleted_saved_links_do_not() {
+        let mut inv = fixture();
+        let my_outfits = system_folder(&inv, FT_MY_OUTFITS).expect("My Outfits");
+        let old_style = plain_folder(&mut inv, 1100, my_outfits, &[715, 716, 717, 718]);
+        assert!(super::super::outfit_folders::old_style_outfit(&inv, old_style));
+        let saved = Uuid::from_u128(704);
+        let changes = |action: Action| {
+            let (change, _) = plan(&inv, action, &HashMap::new()).expect("plan");
+            changes_current_outfit(&inv, &change)
+        };
+        assert!(changes(Action::Wear(old_style, false)), "an old-style outfit put on");
+        assert!(changes(Action::Wear(saved, false)), "an outfit folder put on");
+        assert!(changes(Action::Remove(Uuid::from_u128(715))), "one item taken off");
+        assert!(changes(Action::Save(Some("New".into()))), "Save As links its base in the COF");
+        assert!(!changes(Action::DeleteFromOutfit {
+            folder: saved,
+            items: vec![Uuid::from_u128(717)],
+        }));
     }
 
     #[test]

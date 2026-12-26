@@ -2,7 +2,7 @@
 //! (`director_keys`), as rows of the Director's keyframe section (its tab,
 //! once the window has tabs: Track). An animation is picked from the list of
 //! the inventory's or dropped from the inventory; a value that is not set
-//! reads "Track's value" (or "Live") with a button to give the keyframe its
+//! reads "Track’s value" (or "Live") with a button to give the keyframe its
 //! own.
 //!
 //! Aurora's own: the Legacy Viewer has no camera path tool. Which
@@ -193,7 +193,7 @@ fn until_row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, index: usize) {
     }
 }
 
-/// "Track's value" (or "Live") and a button that gives the keyframe its own
+/// "Track’s value" (or "Live") and a button that gives the keyframe its own
 /// value; true when it is pressed.
 fn unset(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
     ui.label(RichText::new(text).size(12.5).color(p.muted));

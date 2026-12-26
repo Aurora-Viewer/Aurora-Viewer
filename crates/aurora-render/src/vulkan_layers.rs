@@ -222,6 +222,24 @@ pub fn loaded_names() -> Vec<String> {
     clean_names(names)
 }
 
+/// Whether the loader lists the layer `name`, the implicit ones included:
+/// the whole list, not the report's 16 names of `loaded_names`. False
+/// without a Vulkan loader.
+#[cfg(not(target_os = "macos"))]
+pub fn installed(name: &str) -> bool {
+    // SAFETY: loading the system's Vulkan library, as the XR start does.
+    let Ok(entry) = (unsafe { ash::Entry::load() }) else {
+        return false;
+    };
+    // SAFETY: a plain query of the loader, with a valid entry.
+    let Ok(layers) = (unsafe { entry.enumerate_instance_layer_properties() }) else {
+        return false;
+    };
+    layers
+        .iter()
+        .any(|l| l.layer_name_as_c_str().is_ok_and(|n| n.to_bytes() == name.as_bytes()))
+}
+
 /// The loader's offered layer names with their Vulkan and implementation
 /// versions, for a startup log that can identify stale vendor layers.
 #[cfg(not(target_os = "macos"))]
@@ -394,6 +412,11 @@ pub fn loaded_names() -> Vec<String> {
 #[cfg(target_os = "macos")]
 pub fn offered_descriptions() -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+pub fn installed(_name: &str) -> bool {
+    false
 }
 
 #[cfg(not(target_os = "macos"))]

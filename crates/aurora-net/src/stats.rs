@@ -13,6 +13,7 @@
 //! Lock-free network counters shared with the UI.
 
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -42,6 +43,7 @@ impl SimulatorMotion {
 
 #[derive(Default, Debug)]
 pub struct NetStats {
+    pub connectivity: crate::connectivity::Connectivity,
     /// One coherent snapshot: neighbor packets must not keep the main circuit alive.
     pub simulator_motion: Mutex<SimulatorMotion>,
     /// The same for every simulator of the session, the agent's included:
@@ -81,6 +83,8 @@ pub struct NetStats {
     pub object_cache_misses: AtomicU64,
     /// Objects received in full (ObjectUpdate, ObjectUpdateCompressed).
     pub objects_full: AtomicU64,
+    /// The same by region, since the login.
+    pub objects_full_of: Mutex<HashMap<crate::RegionHandle, u64>>,
     /// ObjectUpdate blocks not read (an ObjectData size the parser does not
     /// know) and ObjectUpdateCompressed ones cut short: those objects never
     /// show (issue #2747).
@@ -165,6 +169,12 @@ fn micros(d: std::time::Duration) -> u32 {
 }
 
 impl NetStats {
+    /// `objects` more came in full from a region.
+    pub fn note_objects_full(&self, region: crate::RegionHandle, objects: u64) {
+        self.objects_full.fetch_add(objects, Ordering::Relaxed);
+        *self.objects_full_of.lock().entry(region).or_default() += objects;
+    }
+
     /// The viewer wrote new controls: remember when their flags changed (a
     /// key pressed or released), until an AgentUpdate carries them.
     pub fn note_controls(&self, flags_changed: bool) {
@@ -240,6 +250,16 @@ impl NetStats {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn objects_are_counted_in_all_and_by_region() {
+        let stats = NetStats::default();
+        stats.note_objects_full(7, 3);
+        stats.note_objects_full(9, 2);
+        stats.note_objects_full(7, 1);
+        assert_eq!(stats.objects_full.load(Ordering::Relaxed), 6);
+        assert_eq!(*stats.objects_full_of.lock(), [(7, 4), (9, 2)].into());
+    }
 
     #[test]
     fn input_delay_runs_from_the_first_unsent_change_to_its_agent_update() {

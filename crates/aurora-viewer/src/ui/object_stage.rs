@@ -12,6 +12,27 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+static CAMERA_BUTTONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Preferences › Accessibility › Camera buttons under previews: the camera's
+/// buttons in the bars of every 3D preview from now on (set by the app from
+/// the settings).
+pub fn set_camera_buttons(on: bool) {
+    CAMERA_BUTTONS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the previews' bars show the camera's buttons (off: the pointer
+/// and the keys turn the view; the bar keeps its light and its player).
+pub fn camera_buttons() -> bool {
+    CAMERA_BUTTONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The margin under an empty bar (`bar_empty`).
+const EMPTY_BAR: f32 = 14.0;
+/// The fade over the view's foot, above the bar (as the import window's).
+const FADE: f32 = 36.0;
+/// How far the picture's foot is blurred (as the import window's).
+const VEIL_DEPTH: f32 = 4.0;
 /// Height of the bar of controls under the view.
 const BAR: f32 = 34.0;
 const BUTTON: f32 = 26.0;
@@ -70,10 +91,15 @@ pub struct StageUi {
     /// What the pointer is on is outlined, named and clicked (Inspect, Area
     /// Search); off, the view only turns (the AO window's preview).
     pub picking: bool,
-    /// The bar of buttons on a face of its own, drawn with the view; off, on
-    /// the view's ground and drawn by the caller (`show_bar`) over what it
-    /// lays on the view (the AO window's preview, its caption on a fade).
-    pub bar_face: bool,
+    /// The bar of buttons drawn with the view, over its foot blurred and
+    /// faded to the ground (Inspect, Area Search; human request, 2026-12-21:
+    /// no face of its own, the import window's blur); off, drawn by the
+    /// caller (`show_bar`) over what it lays on the view (the AO window's
+    /// preview, its caption on a fade).
+    pub own_bar: bool,
+    /// The ground's switch (sun / moon) at the bar's end; off, the caller
+    /// lays it elsewhere (the AO window's preview: in its title's row).
+    pub ground_in_bar: bool,
     /// The view's bottom band blurred more and more toward its bottom edge
     /// (the AO window's preview, under its caption).
     pub veil: Option<aurora_render::preview::Veil>,
@@ -96,6 +122,10 @@ pub struct StageUi {
     joints: Option<Vec<Mat4>>,
     /// How fast the shown ones follow (0 paused, 1 playing).
     speed: f32,
+    /// The pose comes from a player of its own (the import window's
+    /// transport): always followed, Reduce animations or not, and paused
+    /// or scrubbed there.
+    pub follow_player: bool,
     /// The animesh the joints shown are for.
     own: Vec<Uuid>,
     /// When the animation was last paused or played.
@@ -137,8 +167,9 @@ impl Default for StageUi {
             worn: false,
             single: false,
             picking: true,
-            bar_face: true,
+            own_bar: true,
             veil: None,
+            ground_in_bar: true,
             player: true,
             upright: false,
             keep_bottom: 0.0,
@@ -146,6 +177,7 @@ impl Default for StageUi {
             live: None,
             joints: None,
             speed: 0.0,
+            follow_player: false,
             own: Vec::new(),
             toggled: None,
             bones: Arc::from([]),
@@ -182,6 +214,17 @@ impl StageUi {
         }
     }
 
+    /// The camera back where it starts, the rest as it is (a menu's Reset
+    /// view, as a double-click on the view).
+    pub fn reset_camera(&mut self) {
+        self.camera = CAMERA;
+    }
+
+    /// Whether the camera was turned, moved or brought nearer.
+    pub fn camera_moved(&self) -> bool {
+        self.camera != CAMERA
+    }
+
     /// Other objects: the view starts over.
     pub fn restart(&mut self) {
         self.camera = CAMERA;
@@ -211,7 +254,7 @@ impl StageUi {
     /// The wearer's joints are wanted this frame: while they move in the view,
     /// and once for what does not move.
     pub fn wants_joints(&self) -> bool {
-        self.worn && (self.live.is_none() || (!self.single && (self.speed > 0.0 || self.framed.is_none())))
+        self.worn && (self.follow_player || self.live.is_none() || (!self.single && (self.speed > 0.0 || self.framed.is_none())))
     }
 
     /// The wearer's joints and their animesh's (`shown_joints`); None: not
@@ -257,7 +300,7 @@ impl StageUi {
         let free = if controls {
             Rect::from_min_max(
                 egui::pos2(view_rect.left(), view_rect.top() + top),
-                egui::pos2(view_rect.right(), view_rect.bottom() - BAR - 8.0 - self.keep_bottom),
+                egui::pos2(view_rect.right(), view_rect.bottom() - self.bar_room() - self.keep_bottom),
             )
         } else {
             view_rect
@@ -291,13 +334,29 @@ impl StageUi {
         } else {
             self.over = None;
         }
+        // a double-click on the ground (not on a part to pick, looked for
+        // where the click is) puts the camera back, as the import window's
+        // previews do: the bars have no reset button (human request,
+        // 2026-12-21)
+        if resp.double_clicked() && self.over.is_none() {
+            self.camera = CAMERA;
+            ui.ctx().request_repaint();
+        }
         let pose = self.pose(&model, standing, frame);
         let highlight = if self.picking {
             self.highlight(ui, p, id, &model, showing)
         } else {
             None
         };
+        if self.own_bar {
+            // the picture blurred toward the bar, as the import window's
+            let from = (Self::bar_rect(rect).top() - FADE - view_rect.top()) / view_rect.height().max(1.0);
+            self.veil = controls.then_some(aurora_render::preview::Veil { from, depth: VEIL_DEPTH });
+        }
         aurora_render::preview::paint_stage_veiled(ui, id, model.model.clone(), view, view_rect, Some(pose), highlight, self.veil);
+        if controls && self.own_bar {
+            self.foot(ui, p, view_rect);
+        }
         let clicked = resp.clicked() && self.picking;
         let hit = clicked.then(|| resp.interact_pointer_pos()).flatten().and_then(|at| {
             let (from, dir) = view.ray(&model.model, view_rect, at);
@@ -318,10 +377,54 @@ impl StageUi {
         if controls && self.animated() {
             self.badge(ui, p, free);
         }
-        if controls && self.bar_face {
+        if controls && self.own_bar {
             self.bar(ui, p, Self::bar_rect(rect));
         }
         hit
+    }
+
+    /// Whether the bar holds nothing: no camera buttons (Preferences ›
+    /// Accessibility), no ground switch (laid elsewhere) and no player; the
+    /// caller's caption then takes its room (the AO window's preview).
+    pub fn bar_empty(&self) -> bool {
+        !camera_buttons() && !self.ground_in_bar && !self.player
+    }
+
+    /// The room the bar takes at the view's foot (a margin when it is empty).
+    fn bar_room(&self) -> f32 {
+        if self.bar_empty() { EMPTY_BAR } else { BAR + 8.0 }
+    }
+
+    /// The view's foot faded to its ground under the bar, its bottom corners
+    /// rounded as the tile's.
+    fn foot(&self, ui: &egui::Ui, p: &Palette, view_rect: Rect) {
+        let ground = self.ground(p);
+        let radius = f32::from(ui.visuals().window_corner_radius.sw);
+        let top = Self::bar_rect(view_rect).top() - FADE;
+        let solid = ground.gamma_multiply(0.92);
+        let bend = view_rect.bottom() - radius;
+        let mut mesh = egui::Mesh::default();
+        for (pos, color) in [
+            (egui::pos2(view_rect.left(), top), ground.gamma_multiply(0.0)),
+            (egui::pos2(view_rect.right(), top), ground.gamma_multiply(0.0)),
+            (egui::pos2(view_rect.right(), bend), solid),
+            (egui::pos2(view_rect.left(), bend), solid),
+        ] {
+            mesh.colored_vertex(pos, color);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        let corners = egui::CornerRadius {
+            sw: ui.visuals().window_corner_radius.sw,
+            se: ui.visuals().window_corner_radius.se,
+            ..Default::default()
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_max(egui::pos2(view_rect.left(), bend), view_rect.right_bottom()),
+            corners,
+            solid,
+        );
     }
 
     /// Where the bar of buttons lies over a view of `rect`.
@@ -333,7 +436,7 @@ impl StageUi {
     }
 
     /// The bar of buttons over the view of `rect`, for a caller that drew the
-    /// view without it (`bar_face` off): after what it lays on the view.
+    /// view without it (`own_bar` off): after what it lays on the view.
     pub fn show_bar(&mut self, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
         if rect.height() >= WITH_BAR && self.stage.model().is_ok() {
             self.bar(ui, p, Self::bar_rect(rect));
@@ -341,12 +444,15 @@ impl StageUi {
     }
 
     /// Drag to turn, right or middle drag (or Shift) to move, wheel to come
-    /// closer; the arrows do the same with the keyboard.
+    /// closer; the arrows, + and - do the same with the keyboard.
     fn steer(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, middle: Vec2) {
         let camera = &mut self.camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = resp.drag_delta();
         let moving = resp.dragged_by(PointerButton::Secondary) || resp.dragged_by(PointerButton::Middle) || (shift && resp.dragged());
+        // the middle-drag pans: not the auto-scroll of Preferences ›
+        // Accessibility › Scrolling in a list around the stage, from the press
+        crate::ui::scroll_area::claim_middle(ui, resp);
         if moving {
             camera.pan[0] += d.x / rect.width();
             camera.pan[1] += d.y / rect.height();
@@ -377,11 +483,13 @@ impl StageUi {
                 );
             });
             let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key) || i.consume_key(egui::Modifiers::NONE, key));
-            let [left, right, up, down] = [
+            let [left, right, up, down, nearer, further] = [
                 egui::Key::ArrowLeft,
                 egui::Key::ArrowRight,
                 egui::Key::ArrowUp,
                 egui::Key::ArrowDown,
+                egui::Key::Plus,
+                egui::Key::Minus,
             ]
             .map(|key| f32::from(u8::from(pressed(key))));
             if shift {
@@ -390,6 +498,9 @@ impl StageUi {
             } else {
                 camera.yaw += (left - right) * 0.2;
                 camera.pitch += (up - down) * 0.15;
+            }
+            if nearer != further {
+                camera.zoom_at(1.25f32.powf(nearer - further), Vec2::ZERO, Vec2::ZERO);
             }
         }
         camera.pitch = camera.pitch.clamp(-1.2, 1.4);
@@ -433,7 +544,7 @@ impl StageUi {
     ) {
         let now = ui.input(|i| i.time);
         match resp.hover_pos().filter(|_| !resp.dragged()) {
-            Some(at) if now - self.looked > POINTED => {
+            Some(at) if now - self.looked > POINTED || resp.double_clicked() => {
                 self.looked = now;
                 let (from, dir) = view.ray(&model.model, rect, at);
                 self.over = model.pick(standing, frame, &self.bones, from, dir).map(|unit| Hit {
@@ -458,7 +569,11 @@ impl StageUi {
             (true, true) => 0.5,
             (true, false) => 0.32,
         };
-        self.speed = ui.ctx().animate_bool_with_time(id.with("speed"), playing, time);
+        self.speed = if self.follow_player {
+            1.0
+        } else {
+            ui.ctx().animate_bool_with_time(id.with("speed"), playing, time)
+        };
         // other animesh: theirs are taken again
         if !model.own().map(|(root, _)| root).eq(&self.own) {
             self.own = model.own().map(|(root, _)| *root).collect();
@@ -494,17 +609,20 @@ impl StageUi {
         }
         let anchored = match &self.joints {
             // an upright figure in its own view (the AO preview): framed once
-            // as it first shows, then held still while it moves; framed again
-            // only when it changes size a lot (its outfit still arriving),
-            // not when a pose spreads its arms
+            // as it first shows, then held still while it moves
             Some(joints) if self.upright => {
                 let (bounds, body) = (model.bounds(&self.bones), model.body(joints));
-                let now = Steady::of(&bounds, body).frame.radius;
-                let steady = match &mut self.steady {
-                    Some(steady) if now < steady.frame.radius * UPRIGHT_GROWN && now > steady.frame.radius * 0.6 => *steady,
-                    steady => *steady.insert(Steady::of(&bounds, body)),
+                // (at once with Reduce animations)
+                let ease = if ui.style().animation_time > 0.0 {
+                    1.0 - (-dt * 6.0).exp()
+                } else {
+                    1.0
                 };
-                steady.frame
+                let steady = Steady::upright(self.steady, &bounds, body, ease);
+                if steady.gliding() {
+                    ui.ctx().request_repaint();
+                }
+                self.steady.insert(steady).frame
             }
             Some(joints) if self.worn && !self.single => {
                 let (bounds, body) = (model.bounds(&self.bones), model.body(joints));
@@ -635,15 +753,6 @@ impl StageUi {
     /// The controls: turn, look from higher or lower, nearer or further, and
     /// back to the start; what dragging does, written at their right.
     fn bar(&mut self, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
-        if self.bar_face {
-            let radius = ui.visuals().window_corner_radius;
-            let face = if self.light {
-                p.bar.to_opaque()
-            } else {
-                p.bar.gamma_multiply(0.78)
-            };
-            ui.painter().rect_filled(rect, radius, face);
-        }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("object_stage_bar")
@@ -652,58 +761,53 @@ impl StageUi {
         );
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 2.0;
-        // on a light ground with no face of their own, dark buttons
-        let dark = self.light && !self.bar_face;
+        // on a light ground, dark buttons
+        let dark = self.light;
         let camera = &mut self.camera;
-        if tool(ui, p, dark, "rotate", aurora_i18n::tr!("stage-turn-left")) {
-            camera.yaw += 0.5;
+        // the camera's own buttons only with Preferences › Accessibility ›
+        // Camera buttons under previews: the pointer and the keys turn it
+        if crate::ui::object_stage::camera_buttons() {
+            if tool(ui, p, dark, "rotate", aurora_i18n::tr!("stage-turn-left")) {
+                camera.yaw += 0.5;
+            }
+            if tool(ui, p, dark, "rotate-clockwise", aurora_i18n::tr!("stage-turn-right")) {
+                camera.yaw -= 0.5;
+            }
+            if tool(ui, p, dark, "arrow-up", aurora_i18n::tr!("stage-higher")) {
+                camera.pitch = (camera.pitch + 0.25).min(1.4);
+            }
+            if tool(ui, p, dark, "arrow-down", aurora_i18n::tr!("stage-lower")) {
+                camera.pitch = (camera.pitch - 0.25).max(-1.2);
+            }
+            if tool(ui, p, dark, "plus", aurora_i18n::tr!("stage-nearer")) {
+                camera.zoom_at(1.25, Vec2::ZERO, Vec2::ZERO);
+            }
+            if tool(ui, p, dark, "minus", aurora_i18n::tr!("stage-further")) {
+                camera.zoom_at(0.8, Vec2::ZERO, Vec2::ZERO);
+            }
         }
-        if tool(ui, p, dark, "rotate-clockwise", aurora_i18n::tr!("stage-turn-right")) {
-            camera.yaw -= 0.5;
-        }
-        if tool(ui, p, dark, "arrow-up", aurora_i18n::tr!("stage-higher")) {
-            camera.pitch = (camera.pitch + 0.25).min(1.4);
-        }
-        if tool(ui, p, dark, "arrow-down", aurora_i18n::tr!("stage-lower")) {
-            camera.pitch = (camera.pitch - 0.25).max(-1.2);
-        }
-        if tool(ui, p, dark, "plus", aurora_i18n::tr!("stage-nearer")) {
-            camera.zoom_at(1.25, Vec2::ZERO, Vec2::ZERO);
-        }
-        if tool(ui, p, dark, "minus", aurora_i18n::tr!("stage-further")) {
-            camera.zoom_at(0.8, Vec2::ZERO, Vec2::ZERO);
-        }
-        if *camera != CAMERA && tool(ui, p, dark, "restore", aurora_i18n::tr!("stage-reset")) {
-            *camera = CAMERA;
-        }
-        let tip = if self.light {
-            aurora_i18n::tr!("stage-dark")
-        } else {
-            aurora_i18n::tr!("stage-light")
-        };
         if !self.player {
             // nothing follows: the ground's switch at the bar's right end
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tool_lit(ui, p, dark, "bulb-filled", tip, self.light) {
-                    self.light = !self.light;
-                }
-            });
+            if self.ground_in_bar {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ground_switch(ui, p, self.light) {
+                        self.light = !self.light;
+                    }
+                });
+            }
             return;
         }
-        if tool_lit(ui, p, dark, "bulb-filled", tip, self.light) {
+        if self.ground_in_bar && ground_switch(ui, p, self.light) {
             self.light = !self.light;
         }
         if self.animated() {
             self.player(ui, p, rect);
             return;
         }
-        let hint = aurora_i18n::tr!("stage-hint");
-        let room = ui.available_width() - 8.0;
         let font = egui::FontId::proportional(11.0);
-        let width = ui.painter().layout_no_wrap(hint.to_owned(), font.clone(), p.muted).size().x;
-        if width < room {
+        if let Some((hint, width)) = fitting_hint(ui, &font) {
             let at = egui::pos2(rect.right() - 8.0 - width, rect.center().y);
-            widgets::paint_elided(ui, hint, at, width + 1.0, font, p.muted);
+            widgets::paint_elided(ui, hint, at, width + 1.0, font, self.muted(p));
         }
     }
 
@@ -880,11 +984,6 @@ impl Camera {
 
 /// The darker and the lighter of the theme's text and ground: a light ground
 /// and its text, in any theme.
-/// How much larger an upright figure has to show before it is framed again
-/// (`StageUi::upright`): more of its outfit arrived, past what a pose
-/// spreading its arms or legs makes of it.
-const UPRIGHT_GROWN: f32 = 1.5;
-
 /// How wide an upright figure frames, as a share of the sphere around it
 /// (`StageUi::upright`): arms at its sides, turned any way.
 const UPRIGHT_WIDTH: f32 = 0.5;
@@ -894,7 +993,7 @@ fn dark(p: &Palette) -> Color32 {
     if a.intensity() < b.intensity() { a } else { b }
 }
 
-fn light_ground(p: &Palette) -> Color32 {
+pub(crate) fn light_ground(p: &Palette) -> Color32 {
     let (a, b) = (p.ink.to_opaque(), p.bar.to_opaque());
     let light = if a.intensity() < b.intensity() { b } else { a };
     // (the studio's glow takes its middle to white)
@@ -921,12 +1020,13 @@ fn tag(ui: &egui::Ui, p: &Palette, rect: Rect, at: egui::Pos2, text: &str) {
 }
 
 /// One button of the bar.
-/// A button of the bar; `dark`: drawn dark, on a light ground.
-fn tool(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str) -> bool {
+/// A button of the bar; `dark`: drawn dark, on a light ground. Shared with
+/// the import window's preview, which wears the same stage.
+pub(crate) fn tool(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str) -> bool {
     tool_lit(ui, p, dark, icon, tip, false)
 }
 
-fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, on: bool) -> bool {
+pub(crate) fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, on: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
     if resp.hovered() {
         let face = if dark { p.navy.gamma_multiply(0.12) } else { p.raised };
@@ -943,6 +1043,66 @@ fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, o
     super::sheet::icon_at(ui, icon, rect.center(), 16.0, ink);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     resp.on_hover_text(tip).clicked()
+}
+
+/// What the pointer does in a preview, as much of it as the room left in
+/// `ui` holds, and its width: all of it, or how the view is put back alone
+/// (the one a user would not guess, with no button for it).
+pub(crate) fn fitting_hint(ui: &egui::Ui, font: &egui::FontId) -> Option<(&'static str, f32)> {
+    let room = ui.available_width() - 8.0;
+    [aurora_i18n::tr!("stage-hint-short"), aurora_i18n::tr!("stage-hint-reset")]
+        .into_iter()
+        .map(|hint| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(hint.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
+            (hint, galley.size().x)
+        })
+        .find(|(_, width)| *width < room)
+}
+
+/// The ground's switch: a sun on the dark ground (to the light one), a moon
+/// on the light ground (to the dark one), drawn to stand out from the ground
+/// it sits on (human request, 2026-12-21: no bulb).
+pub(crate) fn ground_switch(ui: &mut egui::Ui, p: &Palette, light: bool) -> bool {
+    let (icon, tip) = if light {
+        ("moon-filled", aurora_i18n::tr!("stage-dark"))
+    } else {
+        ("sun-filled", aurora_i18n::tr!("stage-light"))
+    };
+    ground_tool(ui, p, light, icon, tip)
+}
+
+/// A bare icon over a preview, no face of its own: dark on the light ground,
+/// light on the dark one (the ground's switch, the import preview's expand).
+pub(crate) fn ground_tool(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str) -> bool {
+    ground_tool_face(ui, p, light, icon, tip).on_hover_text(tip).clicked()
+}
+
+/// `ground_tool` that opens a menu (the import preview's options).
+pub(crate) fn ground_menu(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let resp = ground_tool_face(ui, p, light, icon, tip);
+    super::menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, content);
+    resp.on_hover_text(tip);
+}
+
+fn ground_tool_face(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
+    if resp.hovered() {
+        let face = if light { p.navy.gamma_multiply(0.12) } else { p.raised };
+        ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);
+    }
+    // the ground's opposite: the dark ink on the light ground, the light
+    // one on the dark ground
+    let ink = match (light, resp.hovered()) {
+        (true, true) => p.navy,
+        (true, false) => p.navy.gamma_multiply(0.8),
+        (false, true) => p.ink,
+        (false, false) => p.ink.gamma_multiply(0.85),
+    };
+    super::sheet::icon_at(ui, icon, rect.center(), 16.0, ink);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    resp
 }
 
 /// Why there is nothing to see.
@@ -972,6 +1132,22 @@ fn shown(c: Color32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The import window's own-avatar stage takes the pose of the import's
+    /// player every frame, motion reduced or not and paused or not.
+    #[test]
+    fn a_stage_following_its_player_always_wants_the_joints() {
+        let mut stage = StageUi {
+            worn: true,
+            single: false,
+            live: Some(Vec::new()),
+            framed: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(!stage.wants_joints(), "paused (reduced motion): no more");
+        stage.follow_player = true;
+        assert!(stage.wants_joints());
+    }
 
     /// What the pointer is on stays under it, in and out, off the middle too.
     #[test]

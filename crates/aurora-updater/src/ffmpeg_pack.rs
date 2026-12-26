@@ -13,6 +13,7 @@ use crate::{
     Cancel, Failure, Progress,
     feed::Source,
     install::validate_tree,
+    media_pack::Locked,
     package::{Fetch, failure, parse_sha256, unpack_zip},
 };
 use anyhow::{Context, Result, ensure};
@@ -180,7 +181,7 @@ pub fn verify_file(path: &Path, size: u64, sha256: &[u8; 32]) -> std::result::Re
 
 /// Two viewers started together download the pack once: the second is told
 /// `Busy`.
-fn lock(root: &Path) -> Result<File> {
+fn lock(root: &Path) -> Result<Locked> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -188,7 +189,7 @@ fn lock(root: &Path) -> Result<File> {
         .truncate(false)
         .open(root.join(".lock"))?;
     file.try_lock().context("another viewer is installing ffmpeg")?;
-    Ok(file)
+    Ok(Locked(file))
 }
 
 /// Download and extraction happen here; dropped, it leaves nothing behind.
@@ -358,6 +359,22 @@ mod tests {
         fs::write(&file, b"x").expect("fixture");
         assert!(matches!(verify_file(&file, 1, &hash), Err(Failure::Integrity)), "hash checked");
         assert!(matches!(verify_file(&root.join("none"), 0, &hash), Err(Failure::Filesystem)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A program another thread is starting holds a copy of this viewer's
+    /// open files until it runs. A second handle on the lock file stands for
+    /// that copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_download_let_go_is_free_while_a_copy_of_its_lock_is_open() {
+        let root = temp();
+        let held = lock(&root).expect("free");
+        let copy = held.0.try_clone().expect("copy");
+        assert!(lock(&root).is_err(), "held: another viewer is told Busy");
+        drop(held);
+        assert!(lock(&root).is_ok(), "let go: free at once, though a copy is open");
+        drop(copy);
         let _ = fs::remove_dir_all(&root);
     }
 

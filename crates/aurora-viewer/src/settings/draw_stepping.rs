@@ -4,6 +4,8 @@
 //   newview/llstartup.h, newview/llviewerdisplay.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (the draw distance stepping, ported
+//     from Phoenix) and Ansariel Hiller (FS:Ansariel)
 //   SpeedRez, which the progressive draw distance is originally based on
 //     by Henri Beauchamp
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

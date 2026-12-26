@@ -5,7 +5,9 @@ name: PR description
 # AGENTS.md section 9): an incomplete one gets a "## Changes requested"
 # comment and the needs-description label, which go away once it is
 # complete; the daily sweep closes an outside contributor's PR still
-# incomplete 3 days later, never the team's.
+# incomplete 3 days later, never the team's. Its freeze job puts a PR that is
+# not a bugfix on hold while the bugfix freeze is on (HUMANS.md "Bugfix
+# freeze").
 #
 # pull_request_target, so that it runs at once on an outside contributor's
 # PR (their CI waits for a maintainer's approval) with a token that may
@@ -37,6 +39,9 @@ on:
       - scripts/check-pr-description.ps1
       - scripts/test-pr-description.ps1
       - scripts/tools/pr-description.ps1
+      - scripts/pr-freeze.ps1
+      - scripts/test-pr-freeze.ps1
+      - scripts/tools/pr-freeze.ps1
 
 permissions:
   contents: read
@@ -70,6 +75,32 @@ jobs:
           if ($env:PR) { ./scripts/check-pr-description.ps1 -Pr $env:PR }
           else { ./scripts/check-pr-description.ps1 -Sweep }
 
+  # The bugfix freeze (HUMANS.md "Bugfix freeze"): a PR that is not a bugfix
+  # gets the on-hold label and one comment. Here rather than in a workflow of
+  # its own, so that the Actions policy that allows pull_request_target for
+  # this file covers it. On until the repository variable BUGFIX_FREEZE is set
+  # to off (Settings > Secrets and variables > Actions > Variables).
+  freeze:
+    if: vars.BUGFIX_FREEZE != 'off' && (github.event_name == 'pull_request_target' || (github.event_name == 'workflow_dispatch' && inputs.pr != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # main's scripts, not the PR's
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Freeze
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: ./scripts/pr-freeze.ps1 -Pr $env:PR
+
   test:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -80,4 +111,6 @@ jobs:
           persist-credentials: false
       - name: Fixture tests
         shell: pwsh
-        run: ./scripts/test-pr-description.ps1
+        run: |
+          ./scripts/test-pr-description.ps1
+          ./scripts/test-pr-freeze.ps1

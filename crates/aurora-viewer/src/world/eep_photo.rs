@@ -200,6 +200,11 @@ impl Resolved {
         self.day.is_some() || self.sky.is_some() || self.water.is_some()
     }
 
+    /// Its sky replaces the one beneath whole (a day or a sky chosen).
+    pub fn hides_sky(&self) -> bool {
+        self.day.is_some() || self.sky.is_some()
+    }
+
     /// What it is made of, to tell when it changed.
     fn key(&self) -> (Option<Uuid>, Option<LocalOrigin>, Option<Uuid>) {
         (self.day.as_ref().map(|d| d.0), self.sky.map(|s| s.0), self.water.map(|w| w.0))

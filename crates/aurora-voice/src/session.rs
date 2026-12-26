@@ -100,6 +100,7 @@ pub(crate) struct Shared {
     /// The connection is to the agent's own region
     /// ([`crate::VoiceSession::set_primary`]).
     pub primary: AtomicBool,
+    stable: AtomicBool,
 }
 
 impl Shared {
@@ -113,6 +114,7 @@ impl Shared {
             rx_gain: ReceiveGain::default(),
             exiting: AtomicBool::new(false),
             primary: AtomicBool::new(true),
+            stable: AtomicBool::new(false),
         }
     }
 
@@ -133,6 +135,7 @@ enum Event {
     State(RTCPeerConnectionState),
     DataOpen(Arc<dyn DataChannel>),
     DataText(String),
+    DataClosed(Arc<dyn DataChannel>),
 }
 
 enum Outcome {
@@ -172,32 +175,61 @@ pub(crate) async fn run(
     }
 
     let sink = Arc::new(Mutex::new(sink));
-    let mut retry_wait = Duration::from_secs_f32(jitter_secs());
+    let mut link = http.link.clone();
+    let mut delay = Duration::ZERO;
     loop {
-        match connect_once(&http, &params, &sink, &shared, &mut cmd_rx).await {
-            Outcome::Shutdown => break,
-            Outcome::Retry => {}
+        tokio::select! {
+            biased;
+            _ = wait_shutdown(&mut cmd_rx) => break,
+            ready = wait_for_link(&mut link, delay, &shared.primary) => if !ready {break;},
+        }
+        if !delay.is_zero() {
+            crate::transport::retry();
+        }
+        if let Outcome::Shutdown = connect_once(&http, &params, &sink, &shared, &mut cmd_rx).await {
+            break;
         }
         shared.participants.lock().clear();
-        // Wait before retrying; shutdown interrupts.
-        let deadline = tokio::time::Instant::now() + retry_wait;
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => break,
-                cmd = cmd_rx.recv() => match cmd {
-                    None | Some(Cmd::Shutdown) => {
-                        shared.set_status(VoiceStatus::Disconnected);
-                        return;
-                    }
-                    Some(Cmd::Data(_)) => {}
-                },
-            }
+        if shared.stable.swap(false, Ordering::Relaxed) {
+            delay = Duration::ZERO;
         }
-        if retry_wait < MAX_RETRY_WAIT {
-            retry_wait += Duration::from_secs_f32(jitter_secs());
-        }
+        delay = (delay + Duration::from_secs_f32(jitter_secs())).min(MAX_RETRY_WAIT);
     }
     shared.set_status(VoiceStatus::Disconnected);
+}
+
+// A change wakes an existing backoff. Stagger neighbour connections behind
+// the primary after a recovery, without adding latency on a normal join.
+async fn wait_for_link(link: &mut Option<watch::Receiver<bool>>, mut delay: Duration, primary: &AtomicBool) -> bool {
+    let Some(link) = link else {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        return true;
+    };
+    loop {
+        let offline = *link.borrow_and_update();
+        if offline {
+            if link.changed().await.is_err() {
+                return false;
+            }
+        } else {
+            if delay.is_zero() {
+                return true;
+            }
+            tokio::select! {
+                _=tokio::time::sleep(delay)=>return true,
+                changed=link.changed()=>if changed.is_err(){return false;},
+            }
+        }
+        use std::hash::{BuildHasher, Hasher};
+        let roll = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        delay = Duration::from_millis(if primary.load(Ordering::Relaxed) {
+            roll % 250
+        } else {
+            250 + roll % 750
+        });
+    }
 }
 
 fn opus_capability() -> RTCRtpCodec {
@@ -219,14 +251,10 @@ fn random_ssrc() -> u32 {
 /// A free port of llwebrtc's range, probed from a random start like the
 /// ephemeral port-range allocator of webrtc 0.17 (`EphemeralUDP`), which
 /// 0.21 no longer has. Probed on `ip`, the address the sockets will take.
-fn free_udp_port(ip: Ipv4Addr) -> Option<u16> {
+fn free_udp_port(mut available: impl FnMut(u16) -> bool) -> Option<u16> {
     let span = UDP_PORT_MAX - UDP_PORT_MIN + 1;
     let start = (clock_nanos() % u32::from(span)) as u16;
-    (0..span)
-        .map(|i| UDP_PORT_MIN + (start + i) % span)
-        // proxy-guard: a local bind probe, nothing sent; voice itself waits for
-        // aurora_proxy::Rule::voice_allowed (the viewer's voice.rs)
-        .find(|&port| UdpSocket::bind((ip, port)).is_ok())
+    (0..span).map(|i| UDP_PORT_MIN + (start + i) % span).find(|&port| available(port))
 }
 
 /// Whether an interface has an IPv6 address a peer can reach. Without one a
@@ -251,7 +279,9 @@ fn udp_bind_addrs() -> Vec<String> {
     #[cfg(not(test))]
     let loopback = false;
     let probe = if loopback { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
-    let port = free_udp_port(probe).unwrap_or_else(|| {
+    // proxy-guard: a local bind probe, nothing sent; the viewer checks voice_allowed.
+    let port = free_udp_port(|port| UdpSocket::bind((probe, port)).is_ok()).unwrap_or_else(|| {
+        crate::transport::dynamic_port();
         log::warn!("voice: cannot restrict UDP ports: no free port in {UDP_PORT_MIN}..={UDP_PORT_MAX}");
         0
     });
@@ -278,14 +308,22 @@ async fn new_peer_connection(params: &VoiceConnectParams, handler: Arc<Handler>)
             ..Default::default()
         }]
     };
+    // Hold only during local setup. Avoid two voice threads probing the
+    // same port before the wildcard expansion has actually bound it.
+    static BIND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = BIND.lock().await;
     let udp_addrs = udp_bind_addrs();
     match build_peer_connection(&ice_servers, &udp_addrs, MulticastDnsMode::QueryOnly, handler.clone()).await {
         Ok(pc) => Ok(pc),
+        Err(e) if e.contains("no udp_sockets or tcp_listeners") => {
+            // Another process may still win the race.
+            build_peer_connection(&ice_servers, &udp_bind_addrs(), MulticastDnsMode::QueryOnly, handler).await
+        }
         // mDNS (resolving `.local` candidates) is opportunistic, as it was in
         // webrtc 0.17; 0.21 fails the whole build when its multicast socket
         // cannot be opened.
-        Err(e) => {
-            log::warn!("voice: WebRTC setup with mDNS failed ({e}), retrying without mDNS");
+        Err(_) => {
+            log::warn!("voice: WebRTC setup with mDNS failed, retrying without mDNS");
             build_peer_connection(&ice_servers, &udp_addrs, MulticastDnsMode::Disabled, handler).await
         }
     }
@@ -322,6 +360,7 @@ async fn build_peer_connection(
         .with_media_engine(media)
         .with_interceptor_registry(registry)
         .with_setting_engine(settings.build())
+        .with_runtime(Arc::new(crate::transport::VoiceRuntime(handler.link.clone())))
         .with_handler(handler)
         .with_udp_addrs(udp_addrs.to_vec())
         .build()
@@ -333,16 +372,29 @@ async fn build_peer_connection(
 /// Peer connection callbacks. webrtc 0.21 awaits them inline on its driver,
 /// so each one only records or forwards.
 struct Handler {
+    tasks: Mutex<tokio::task::JoinSet<()>>,
+    link: Option<watch::Receiver<bool>>,
     events: mpsc::UnboundedSender<Event>,
     candidates: Mutex<Vec<LocalCandidate>>,
     gathered: Notify,
-    /// The DTLS/SRTP path has come up: from then on the local track sends
-    /// (webrtc 0.17 bound it there and kept it bound until the close).
+    /// Only feed the local track on a working DTLS/SRTP path.
     connected: Arc<AtomicBool>,
     sink: Arc<Mutex<VoiceSink>>,
     shared: Arc<Shared>,
     stats: Arc<LinkStats>,
     stop: watch::Receiver<bool>,
+}
+
+impl Handler {
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let active = crate::transport::Active::task();
+        let mut tasks = self.tasks.lock();
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(async move {
+            let _active = active;
+            task.await;
+        });
+    }
 }
 
 #[async_trait::async_trait]
@@ -362,19 +414,17 @@ impl PeerConnectionEventHandler for Handler {
     }
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
-        if state == RTCPeerConnectionState::Connected {
-            self.connected.store(true, Ordering::Relaxed);
-        }
+        self.connected.store(state == RTCPeerConnectionState::Connected, Ordering::Relaxed);
         let _ = self.events.send(Event::State(state));
     }
 
     async fn on_data_channel(&self, dc: Arc<dyn DataChannel>) {
         // The server may also open its own channel (`OnDataChannel`).
-        watch_data_channel(dc, self.events.clone(), self.stop.clone());
+        self.spawn(watch_data_channel(dc, self.events.clone(), self.stop.clone()));
     }
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
-        tokio::spawn(receive_audio(
+        self.spawn(receive_audio(
             track,
             self.sink.clone(),
             self.shared.clone(),
@@ -420,7 +470,7 @@ async fn post_llsd(http: &VoiceHttp, url: &str, body: &Llsd, timeout: Duration) 
     match (&mut task.0).await {
         Ok(reply) => reply,
         // the runtime of the requests ended: the viewer is quitting
-        Err(e) => Err(PostError::Transport(format!("request not completed: {e}"))),
+        Err(_) => Err(PostError::Transport("request not completed".into())),
     }
 }
 
@@ -453,7 +503,7 @@ async fn post_llsd_here(http: &reqwest::Client, url: &str, body: &Llsd, timeout:
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(Llsd::Undef);
     }
-    aurora_llsd::from_xml(&bytes).map_err(|e| PostError::Transport(format!("bad LLSD: {e}")))
+    aurora_llsd::from_xml(&bytes).map_err(|_| PostError::Transport("bad LLSD".into()))
 }
 
 #[derive(Debug)]
@@ -649,30 +699,31 @@ async fn send_audio(
 /// Forwards a data channel's open and text messages to the session loop
 /// (webrtc 0.21 delivers them by polling the channel), until the channel or
 /// the session ends.
-fn watch_data_channel(dc: Arc<dyn DataChannel>, ev_tx: mpsc::UnboundedSender<Event>, mut stop: watch::Receiver<bool>) {
-    tokio::spawn(async move {
-        loop {
-            let event = tokio::select! {
-                event = dc.poll() => event,
-                _ = stop.changed() => break,
-            };
-            match event {
-                None => break,
-                Some(DataChannelEvent::OnOpen) => {
-                    let _ = ev_tx.send(Event::DataOpen(dc.clone()));
-                }
-                Some(DataChannelEvent::OnMessage(msg)) => {
-                    if msg.is_string {
-                        let text = String::from_utf8_lossy(&msg.data).to_string();
-                        let _ = ev_tx.send(Event::DataText(text));
-                    } else {
-                        log::warn!("voice: binary data received from data channel");
-                    }
-                }
-                Some(_) => {}
+async fn watch_data_channel(dc: Arc<dyn DataChannel>, ev_tx: mpsc::UnboundedSender<Event>, mut stop: watch::Receiver<bool>) {
+    loop {
+        let event = tokio::select! {
+            event = dc.poll() => event,
+            _ = stop.changed() => break,
+        };
+        match event {
+            None | Some(DataChannelEvent::OnClose) => {
+                let _ = ev_tx.send(Event::DataClosed(dc));
+                break;
             }
+            Some(DataChannelEvent::OnOpen) => {
+                let _ = ev_tx.send(Event::DataOpen(dc.clone()));
+            }
+            Some(DataChannelEvent::OnMessage(msg)) => {
+                if msg.is_string {
+                    let text = String::from_utf8_lossy(&msg.data).to_string();
+                    let _ = ev_tx.send(Event::DataText(text));
+                } else {
+                    log::warn!("voice: binary data received from data channel");
+                }
+            }
+            Some(_) => {}
         }
-    });
+    }
 }
 
 async fn logout(http: &VoiceHttp, url: &str, viewer_session: &Llsd) {
@@ -692,6 +743,8 @@ async fn connect_once(
     let (stop_tx, stop_rx) = watch::channel(false);
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<Event>();
     let handler = Arc::new(Handler {
+        tasks: Mutex::default(),
+        link: http.link.clone(),
         events: ev_tx,
         candidates: Mutex::new(Vec::new()),
         gathered: Notify::new(),
@@ -701,19 +754,28 @@ async fn connect_once(
         stats: Arc::new(LinkStats::default()),
         stop: stop_rx.clone(),
     });
-    let pc = match new_peer_connection(params, handler.clone()).await {
+    let setup = tokio::select! {
+        result=new_peer_connection(params,handler.clone())=>result,
+        _=wait_shutdown(cmd_rx)=>return Outcome::Shutdown,
+    };
+    let pc = match setup {
         Ok(pc) => pc,
         Err(e) => {
-            log::warn!("voice: WebRTC setup failed: {e}");
+            log::warn!("voice: WebRTC setup failed");
             shared.set_status(VoiceStatus::Error(format!("WebRTC setup failed: {e}")));
             return Outcome::Retry;
         }
     };
     let outcome = negotiate_and_run(http, params, shared, cmd_rx, &pc, &handler, ev_rx, stop_rx).await;
     let _ = stop_tx.send(true);
-    if let Err(e) = pc.close().await {
-        log::debug!("voice: closing peer connection: {e}");
+    if !matches!(tokio::time::timeout(Duration::from_secs(1), pc.close()).await, Ok(Ok(_))) {
+        crate::transport::close_error();
+        log::warn!("voice: peer close failed or timed out");
     }
+    let mut tasks = std::mem::take(&mut *handler.tasks.lock());
+    tasks.shutdown().await;
+    // shutdown can abort send_audio before it clears the last meter value.
+    shared.tx.set_level(0.0);
     outcome
 }
 
@@ -729,7 +791,7 @@ async fn negotiate_and_run(
     stop_rx: watch::Receiver<bool>,
 ) -> Outcome {
     let fail = |msg: String| {
-        log::warn!("voice: {msg}");
+        log::warn!("voice: {}", msg.split_once(':').map_or(msg.as_str(), |(context, _)| context));
         shared.set_status(VoiceStatus::Error(msg));
         Outcome::Retry
     };
@@ -748,7 +810,7 @@ async fn negotiate_and_run(
         Ok(dc) => dc,
         Err(e) => return fail(format!("cannot create data channel: {e}")),
     };
-    watch_data_channel(dc, handler.events.clone(), stop_rx.clone());
+    handler.spawn(watch_data_channel(dc, handler.events.clone(), stop_rx.clone()));
 
     // Local audio track ("SLAudio" in stream "SLStream"): the microphone,
     // silent until transmission is enabled.
@@ -789,9 +851,12 @@ async fn negotiate_and_run(
     if let Err(e) = pc.set_local_description(offer).await {
         return fail(format!("cannot set local description: {e}"));
     }
-    if tokio::time::timeout(GATHER_TIMEOUT, handler.gathered.notified()).await.is_err() {
+    tokio::select! {
+        _=wait_shutdown(cmd_rx)=>return Outcome::Shutdown,
+        _=handler.gathered.notified()=>{},
+        _=tokio::time::sleep(GATHER_TIMEOUT)=>{
         log::info!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
-    }
+    }}
     log::info!("voice: offer with {}", ice_report::offered_kinds(&handler.candidates.lock()));
     let offer_sdp = match pc.local_description().await {
         Some(d) => protocol::mangle_offer_sdp(&d.sdp),
@@ -818,7 +883,6 @@ async fn negotiate_and_run(
     };
     let viewer_session = answer.viewer_session.clone();
     log::debug!("voice: answer ICE: {}", protocol::answer_ice_summary(&answer.sdp));
-    log::trace!("voice: answer SDP:\n{}", answer.sdp);
 
     let outcome = async {
         let remote = match RTCSessionDescription::answer(answer.sdp) {
@@ -858,11 +922,11 @@ async fn negotiate_and_run(
             };
             tokio::select! {
                 _ = trickle => {}
-                _ = wait_exiting(shared) => {}
+                _ = wait_shutdown(cmd_rx) => return Outcome::Shutdown,
             }
         }
 
-        tokio::spawn(send_audio(
+        handler.spawn(send_audio(
             local_track.clone(),
             ssrc,
             payload_type,
@@ -875,6 +939,7 @@ async fn negotiate_and_run(
     }
     .await;
 
+    handler.connected.store(false, Ordering::Relaxed);
     // breakVoiceConnectionCoro: tell the server we are leaving, unless the
     // viewer is quitting: LLVoiceWebRTCConnection::connectionStateMachine
     // (VOICE_STATE_DISCONNECT) skips this courtesy logout while shutting
@@ -909,6 +974,15 @@ async fn wait_shutdown(cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>) {
     }
 }
 
+// A slow ICE peer still gets its full connection budget. Bound a separate
+// wait for the data channel after DTLS, even when ICE finishes at 29.9 s.
+fn connection_expired(started: Instant, connected_at: Option<Instant>, joined: bool, now: Instant) -> bool {
+    match connected_at {
+        Some(connected) => !joined && now.duration_since(connected) > CONNECT_TIMEOUT,
+        None => now.duration_since(started) > CONNECT_TIMEOUT,
+    }
+}
+
 async fn session_loop(
     params: &VoiceConnectParams,
     shared: &Arc<Shared>,
@@ -919,7 +993,8 @@ async fn session_loop(
 ) -> Outcome {
     let spatial = params.channel.is_spatial();
     let started = Instant::now();
-    let mut connected = false;
+    let mut joined_since = None;
+    let mut connected_at = None;
     let mut disconnected_since: Option<Instant> = None;
     let mut data: Option<Arc<dyn DataChannel>> = None;
     let mut joined = false;
@@ -935,7 +1010,8 @@ async fn session_loop(
                 // The period's counters are taken in any case, so that a
                 // line covers the last period only.
                 let window = stats.take();
-                if connected && joined {
+                crate::transport::periodic_summary();
+                if connected_at.is_some() && joined && disconnected_since.is_none() {
                     let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
                     log::info!("{}", link_stats::line(&window, &RtcpView::from_report(&report)));
                 }
@@ -945,12 +1021,13 @@ async fn session_loop(
                 Some(Cmd::Data(msg)) => {
                     if let (Some(dc), true) = (&data, joined) {
                         let _ = dc.send_text(&msg).await;
-                        log::debug!("voice: mute or volume sent, primary {sent_primary}: {msg}");
+                        log::debug!("voice: mute or volume sent, primary {sent_primary}");
                     }
                 }
             },
             ev = ev_rx.recv() => match ev {
                 None => {
+                    shared.set_status(VoiceStatus::Connecting);
                     log::warn!("voice: the peer connection's events ended");
                     return Outcome::Retry;
                 }
@@ -958,18 +1035,26 @@ async fn session_loop(
                     log::info!("voice: peer connection {s}");
                     match s {
                         RTCPeerConnectionState::Connected => {
-                            connected = true;
+                            connected_at.get_or_insert_with(Instant::now);
                             disconnected_since = None;
                         }
                         RTCPeerConnectionState::Disconnected => {
+                            shared.set_status(VoiceStatus::Connecting);
+                            joined_since=None;
                             disconnected_since.get_or_insert_with(Instant::now);
                         }
                         RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
-                            log_end(pc, if connected { End::Lost } else { End::Failed }, started).await;
+                            log_end(pc, if connected_at.is_some() { End::Lost } else { End::Failed }, started).await;
                             shared.set_status(VoiceStatus::Error("voice connection lost".into()));
                             return Outcome::Retry;
                         }
                         _ => {}
+                    }
+                }
+                Some(Event::DataClosed(dc)) => {
+                    if data.as_ref().is_some_and(|active|Arc::ptr_eq(active,&dc)){
+                        shared.set_status(VoiceStatus::DataChannelClosed);
+                        return Outcome::Retry;
                     }
                 }
                 Some(Event::DataOpen(dc)) => {
@@ -978,13 +1063,16 @@ async fn session_loop(
                     // set false in VOICE_STATE_SESSION_ESTABLISHED, at each
                     // connection); the next update says if it is primary.
                     sent_primary = !spatial;
-                    let _ = dc.send_text(&protocol::join_message(sent_primary)).await;
+                    if dc.send_text(&protocol::join_message(sent_primary)).await.is_err(){
+                        shared.set_status(VoiceStatus::JoinFailed);
+                        return Outcome::Retry;
+                    }
                     log::debug!("voice: join sent, primary {sent_primary} (data channel open)");
                     if spatial {
                         let msg = shared.spatial.lock().take_message(true);
                         if let Some(msg) = msg {
                             let _ = dc.send_text(&msg).await;
-                            log::debug!("voice: position sent, primary {sent_primary}: {msg}");
+                            log::debug!("voice: position sent, primary {sent_primary}");
                         }
                     }
                     data = Some(dc);
@@ -993,16 +1081,6 @@ async fn session_loop(
                 Some(Event::DataText(text)) => {
                     match protocol::parse_data_message(&text) {
                         Ok(updates) => {
-                            for up in updates.iter().filter(|up| up.joined.is_some() || up.left) {
-                                log::debug!(
-                                    "voice: participant {} {} (heard on the connection with primary {sent_primary})",
-                                    up.agent_id,
-                                    match up.joined {
-                                        Some(primary) if !up.left => format!("joined, primary {primary}"),
-                                        _ => "left".into(),
-                                    }
-                                );
-                            }
                             let reply = {
                                 let prefs = shared.prefs.lock();
                                 let primary_region = shared.primary.load(Ordering::Relaxed);
@@ -1013,15 +1091,18 @@ async fn session_loop(
                             };
                             if let (Some(reply), Some(dc)) = (reply, &data) {
                                 let _ = dc.send_text(&reply).await;
-                                log::debug!("voice: mute or volume sent, primary {sent_primary}: {reply}");
+                                log::debug!("voice: mute or volume sent, primary {sent_primary}");
                             }
                         }
-                        Err(e) => log::warn!("voice: bad data channel message: {e}"),
+                        Err(_) => log::warn!("voice: bad data channel message"),
                     }
                 }
             },
             _ = tick.tick() => {
-                if connected && joined {
+                if connected_at.is_some() && joined && disconnected_since.is_none() {
+                    if joined_since.get_or_insert_with(Instant::now).elapsed()>=CONNECT_TIMEOUT {
+                        shared.stable.store(true,Ordering::Relaxed);
+                    }
                     if !matches!(*shared.status.lock(), VoiceStatus::Connected) {
                         shared.set_status(VoiceStatus::Connected);
                     }
@@ -1039,18 +1120,18 @@ async fn session_loop(
                         let msg = shared.spatial.lock().take_message(false);
                         if let (Some(msg), Some(dc)) = (msg, &data) {
                             let _ = dc.send_text(&msg).await;
-                            log::debug!("voice: position sent, primary {sent_primary}: {msg}");
+                            log::debug!("voice: position sent, primary {sent_primary}");
                         }
                     }
                 }
                 if let Some(since) = disconnected_since
                     && since.elapsed() > DISCONNECT_RENEGOTIATE_DELAY
                 {
-                    log_end(pc, if connected { End::Lost } else { End::Failed }, started).await;
+                    log_end(pc, if connected_at.is_some() { End::Lost } else { End::Failed }, started).await;
                     shared.set_status(VoiceStatus::Error("voice connection lost".into()));
                     return Outcome::Retry;
                 }
-                if !connected && started.elapsed() > CONNECT_TIMEOUT {
+                if connection_expired(started, connected_at, joined, Instant::now()) {
                     log_end(pc, End::TimedOut, started).await;
                     shared.set_status(VoiceStatus::Error("voice connection timed out".into()));
                     return Outcome::Retry;

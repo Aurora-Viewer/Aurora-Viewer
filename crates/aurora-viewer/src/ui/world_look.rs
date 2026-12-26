@@ -18,9 +18,6 @@ pub const WINDOW: &str = "world_look";
 #[derive(Debug, Default)]
 pub struct WorldLookUi {
     pub looks: LooksUi,
-    /// A table imported from this window goes into the world's stack (set
-    /// by `app::world_look` once the import starts).
-    pub importing: bool,
 }
 
 /// Draw the window. `photo_shown`: the photo window or the Director is
@@ -54,7 +51,7 @@ pub fn show(
         };
         ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).wrap());
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("world_look_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {

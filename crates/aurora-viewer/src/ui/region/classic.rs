@@ -137,7 +137,7 @@ pub(super) fn body(
         widgets::divider(ui, p);
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("region_estate_classic", s.classic_tab))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {

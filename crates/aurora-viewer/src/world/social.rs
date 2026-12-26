@@ -1,14 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fschathistory.cpp, newview/fsfloaterim.cpp, newview/fsfloaterim.h,
-//   newview/llavataractions.cpp, newview/llavataractions.h,
-//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   newview/llagent.cpp, newview/llavataractions.cpp,
+//   newview/llavataractions.h, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h,
 //   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
 //   newview/llcallingcard.cpp, newview/llfloaterimnearbychathandler.cpp,
 //   newview/llfloaterimnearbychathandler.h, newview/llimview.cpp,
 //   llinventory/lluserrelations.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, offline IM conversations) and
+//     Tonya Souther (FS:TS, online notices in chat) after a patch by Peyton
+//     Menges
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -38,6 +42,116 @@ pub struct Friend {
     /// Rights we granted (1 online status, 2 map, 4 modify objects).
     pub rights_given: i32,
     pub rights_has: i32,
+}
+
+/// The friends list, with an index by id that the first lookup builds and
+/// any change drops (`DerefMut`): "is this one a friend?" walked the whole
+/// list, asked for each avatar around several times a frame (the mini-maps'
+/// dots, the name plates, People), and for each row of the contact lists.
+#[derive(Default)]
+pub struct Friends {
+    list: Vec<Friend>,
+    by_id: std::sync::OnceLock<FriendIndex>,
+}
+
+/// Where each friend is first listed, and whether one is listed more than
+/// once (the login's list is kept as it comes, `Social::from_login`).
+struct FriendIndex {
+    first: HashMap<Uuid, usize>,
+    twice: bool,
+}
+
+impl Friends {
+    fn index(&self) -> &FriendIndex {
+        self.by_id.get_or_init(|| {
+            let mut first = HashMap::with_capacity(self.list.len());
+            let mut twice = false;
+            // from the end: the first one listed is the one kept
+            for (at, f) in self.list.iter().enumerate().rev() {
+                twice |= first.insert(f.id, at).is_some();
+            }
+            FriendIndex { first, twice }
+        })
+    }
+
+    /// The friend `id`, the first one listed should it be listed twice.
+    pub fn get(&self, id: &Uuid) -> Option<&Friend> {
+        // AURORA_UI_STEADY=0|alt: the whole list walked, to compare
+        if crate::ui_steady::old() {
+            return self.list.iter().find(|f| f.id == *id);
+        }
+        self.index().first.get(id).and_then(|&at| self.list.get(at))
+    }
+
+    /// Whether an entry of the friend `id` passes `test`: any of them should
+    /// the friend be listed twice (each with the rights the login gave it),
+    /// as the walk of the list answered.
+    pub fn any_entry(&self, id: &Uuid, test: impl Fn(&Friend) -> bool) -> bool {
+        let listed = |f: &&Friend| f.id == *id;
+        // AURORA_UI_STEADY=0|alt: the whole list walked, to compare
+        if crate::ui_steady::old() {
+            return self.list.iter().filter(listed).any(test);
+        }
+        let index = self.index();
+        let Some(&at) = index.first.get(id) else {
+            return false;
+        };
+        if !index.twice {
+            return self.list.get(at).is_some_and(test);
+        }
+        self.list.get(at..).is_some_and(|rest| rest.iter().filter(listed).any(test))
+    }
+
+    pub fn has(&self, id: &Uuid) -> bool {
+        self.get(id).is_some()
+    }
+}
+
+impl std::ops::Deref for Friends {
+    type Target = Vec<Friend>;
+    fn deref(&self) -> &Vec<Friend> {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Friends {
+    /// Whatever changes the list, the index is built again at the next lookup.
+    fn deref_mut(&mut self) -> &mut Vec<Friend> {
+        self.by_id.take();
+        &mut self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a Friends {
+    type Item = &'a Friend;
+    type IntoIter = std::slice::Iter<'a, Friend>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Friends {
+    type Item = &'a mut Friend;
+    type IntoIter = std::slice::IterMut<'a, Friend>;
+    fn into_iter(self) -> Self::IntoIter {
+        // (through DerefMut: the index goes)
+        std::ops::DerefMut::deref_mut(self).iter_mut()
+    }
+}
+
+impl From<Vec<Friend>> for Friends {
+    fn from(list: Vec<Friend>) -> Self {
+        Friends {
+            list,
+            by_id: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Friends {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.list.fmt(f)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +184,7 @@ impl ImSession {
 
 #[derive(Default)]
 pub struct Social {
-    pub friends: Vec<Friend>,
+    pub friends: Friends,
     /// Legacy names ("First Last", UUIDNameReply / IM headers).
     pub names: HashMap<Uuid, String>,
     /// Display names (LLAvatarNameCache).
@@ -100,6 +214,8 @@ pub struct Social {
     /// since their last start: FSFloaterIM::processIMTyping, cleared by
     /// IM_TYPING_STOP, their message or OTHER_TYPING_TIMEOUT.
     typing: HashMap<Uuid, std::time::Instant>,
+    /// Grants of rights to friends waiting for the server's answer.
+    pub rights_sync: super::friend_rights::RightsSync,
 }
 
 /// How long a resident's "is typing" lasts without a new start
@@ -142,7 +258,7 @@ impl Social {
     /// offline (LLAvatarActions::canRequestTeleport,
     /// indra/newview/llavataractions.cpp).
     pub fn can_request_teleport(&self, id: &Uuid) -> bool {
-        self.friends.iter().find(|f| f.id == *id).is_none_or(|f| f.online)
+        self.friends.get(id).is_none_or(|f| f.online)
     }
 
     /// Complete name ("Jane Doe (janedoe)"), else the legacy name, of
@@ -206,15 +322,26 @@ impl Social {
     }
 
     pub fn is_friend(&self, id: &Uuid) -> bool {
-        self.friends.iter().any(|f| f.id == *id)
+        self.friends.has(id)
     }
 
     /// is_agent_mappable / LLAvatarTracker::isBuddyOnline: received rights,
     /// never the permissions we grant the other resident.
     pub fn can_map_friend(&self, id: Uuid) -> bool {
         self.friends
-            .iter()
-            .any(|f| f.id == id && f.online && f.rights_has & rights::MAP_LOCATION != 0)
+            .any_entry(&id, |f| f.online && f.rights_has & rights::MAP_LOCATION != 0)
+    }
+
+    /// LLAgent::isGrantedProxy (indra/newview/llagent.cpp): `owner` is a
+    /// friend who lets us modify their objects (LLCollectProxyBuddies,
+    /// llcallingcard.cpp: the rights received, never those we grant), so
+    /// LLAgent::allowOperation lets us act as them on their items.
+    pub fn grants_modify(&self, owner: Uuid) -> bool {
+        !owner.is_nil()
+            && self
+                .friends
+                .iter()
+                .any(|f| f.id == owner && f.rights_has & rights::MODIFY_OBJECTS != 0)
     }
 
     /// LLAvatarTracker::formFriendship: a new friend sees the other online
@@ -236,6 +363,7 @@ impl Social {
     pub fn end_friendship(&mut self, id: &Uuid) -> bool {
         let before = self.friends.len();
         self.friends.retain(|f| f.id != *id);
+        self.rights_sync.forget(id);
         self.friends.len() != before
     }
 
@@ -329,11 +457,43 @@ mod tests {
             rights_has: 0,
         };
         let social = Social {
-            friends: vec![friend(1, true), friend(2, false)],
+            friends: vec![friend(1, true), friend(2, false)].into(),
             ..Social::default()
         };
         assert!(social.can_request_teleport(&Uuid::from_u128(1)));
         assert!(!social.can_request_teleport(&Uuid::from_u128(2)));
         assert!(social.can_request_teleport(&Uuid::from_u128(3)));
+    }
+
+    /// The index follows every change of the list, and answers as the walk
+    /// of the list did: the first one listed.
+    #[test]
+    fn the_friends_index_follows_the_list() {
+        let friend = |n, online| Friend {
+            id: Uuid::from_u128(n),
+            online,
+            rights_given: 0,
+            rights_has: 0,
+        };
+        let id = Uuid::from_u128;
+        let mut friends = Friends::from(vec![friend(1, true), friend(2, false), friend(1, false)]);
+        assert!(friends.get(&id(1)).is_some_and(|f| f.online), "the first one listed");
+        assert!(friends.has(&id(2)) && !friends.has(&id(3)));
+        assert!(friends.any_entry(&id(1), |f| !f.online), "any of its entries");
+        assert!(!friends.any_entry(&id(2), |f| f.online) && !friends.any_entry(&id(3), |_| true));
+        friends.push(friend(3, true));
+        assert!(friends.has(&id(3)), "pushed");
+        friends.retain(|f| f.id != id(2));
+        assert!(!friends.has(&id(2)), "removed");
+        assert!(friends.get(&id(3)).is_some_and(|f| f.online), "moved in the list");
+        for f in friends.iter_mut() {
+            f.online = !f.online;
+        }
+        assert!(friends.get(&id(3)).is_some_and(|f| !f.online), "changed in place");
+        *friends = vec![friend(4, true)];
+        assert!(friends.has(&id(4)) && !friends.has(&id(1)), "replaced");
+        assert!(friends.any_entry(&id(4), |f| f.online), "listed once");
+        friends.clear();
+        assert!(!friends.has(&id(4)), "cleared");
     }
 }

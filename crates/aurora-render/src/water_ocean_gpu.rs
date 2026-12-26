@@ -8,6 +8,7 @@
 //! interpolated they drew round blobs instead of the sharp facets that
 //! break the sun into glints.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use crate::water_fft::{FINE_N, FINE_TILE, OCEAN_TILES, OceanMaps};
 
@@ -104,14 +105,14 @@ impl OceanGpu {
         };
         let fields = buffer("water fine fields", complex);
         let spare = buffer("water fine fields (rows)", complex);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("water fine maps"),
             source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
                 &["water_ocean.wgsl"],
                 include_str!("shaders/water_ocean.wgsl"),
             )),
         });
-        let mip_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let mip_module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("water fine maps' mips"),
             source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
                 &["water_ocean_mip.wgsl"],

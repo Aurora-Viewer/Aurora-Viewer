@@ -4,6 +4,8 @@
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
+//     upload date)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -499,7 +501,7 @@ pub(crate) fn picture(
                 }
             };
             if display.actual_size {
-                egui::ScrollArea::both()
+                crate::ui::scroll_area::ScrollArea::both()
                     .id_salt("texture_canvas")
                     .auto_shrink([false; 2])
                     .max_width(available.x)
@@ -610,6 +612,7 @@ mod tests {
                 blocks: Default::default(),
                 decoded: Some(level),
                 size: None, // Cache-only entries can lack the original J2K dimensions.
+                cache_pending: false,
                 procedural: false,
             };
             let (_, image, complete) = decode_source(&ctx, Uuid::from_u128(799), source).image.expect("decoded pixels");

@@ -43,6 +43,18 @@ pub(super) fn opacity(inv: &Inventory, st: &InventoryUi, id: Uuid) -> f32 {
 }
 
 impl InventoryUi {
+    /// Thumbnail Copy replaces the shared inventory clipboard, including cuts.
+    pub fn clear_clipboard(&mut self) {
+        self.clipboard_edited = true;
+        self.clipboard.clear();
+        self.cut = false;
+        self.consume_clipboard = false;
+        self.cut_rows = CutRows::default();
+        for window in &mut self.windows {
+            window.state.clear_clipboard();
+        }
+    }
+
     /// Cancel the shared cut in every inventory window. Copy remains reusable.
     pub fn cancel_cut(&mut self) {
         if self.cut {
@@ -2868,6 +2880,48 @@ mod tests {
         h.st.cancel_cut();
         h.frame(Vec::new());
         assert_eq!(h.row_alpha(id(8109)), 255);
+    }
+
+    #[test]
+    fn thumbnail_copy_clears_inventory_clipboard_in_both_panes_and_windows() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, id(2));
+        let prefs = InventoryPreferences::default();
+        let facts = Facts::default();
+        let to = id(8001);
+        for mut st in [InventoryUi::default(), InventoryUi::dual_pane()] {
+            st.open_folder_window(id(8000));
+            st.windows[0].state.open_folder_window(to);
+            for cut in [false, true] {
+                fn seed(st: &mut InventoryUi, cut: bool) {
+                    st.clipboard = vec![id(8100)];
+                    st.cut = cut;
+                    st.consume_clipboard = cut;
+                    prepare(st);
+                    for window in &mut st.windows {
+                        seed(&mut window.state, cut);
+                    }
+                }
+                fn check(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) {
+                    assert!(st.clipboard.is_empty());
+                    assert!(!st.cut);
+                    assert!(!st.consume_clipboard);
+                    assert!(st.cut_rows.roots.is_empty());
+                    assert!(st.clipboard_edited);
+                    assert!(!paste_allowed(inv, st, to, prefs, facts));
+                    for window in &st.windows {
+                        check(inv, &window.state, to, prefs, facts);
+                    }
+                }
+                seed(&mut st, cut);
+                assert!(paste_allowed(&inv, &st, to, &prefs, &facts));
+                st.clear_clipboard();
+                check(&inv, &st, to, &prefs, &facts);
+                let mut actions = Vec::new();
+                paste(&inv, to, false, &mut st, &prefs, &facts, &mut actions);
+                assert!(actions.is_empty());
+            }
+        }
     }
 
     #[test]

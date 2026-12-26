@@ -47,7 +47,8 @@ struct DofU {
     tiles: [f32; 4],
     /// Focus peaking: colour, 1 when on.
     peak: [f32; 4],
-    /// The far end of the sharp zone (m), then padding.
+    /// The far end of the sharp zone (m), the image's pixels for each of
+    /// the window's (`DepthOfField::pixel`), then padding.
     band: [f32; 4],
 }
 
@@ -247,7 +248,9 @@ impl Dof {
     }
 
     /// The effect over `input` (the scene, after TAA) with the depth of the
-    /// frame; returns the post pass's bind group reading the result.
+    /// frame; returns the post pass's bind group reading the result, and the
+    /// result itself for the pass that follows (the motion blur, which read
+    /// `input` again and so drew the image without this effect, #5762).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &mut self,
@@ -262,7 +265,7 @@ impl Dof {
         hdr: wgpu::TextureFormat,
         post: &PostInputs,
         cutout: bool,
-    ) -> &wgpu::BindGroup {
+    ) -> (&wgpu::BindGroup, &wgpu::TextureView) {
         let (hw, hh) = (size.0.div_ceil(2), size.1.div_ceil(2));
         let u = DofU {
             inv_proj: proj.inverse().to_cols_array_2d(),
@@ -283,7 +286,7 @@ impl Dof {
                 Some([r, g, b]) => [r, g, b, 1.0],
                 None => [0.0; 4],
             },
-            band: [params.focus_far.max(params.focus), 0.0, 0.0, 0.0],
+            band: [params.focus_far.max(params.focus), params.pixel.max(1.0), 0.0, 0.0],
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
         self.ensure_targets(device, size, hdr, post);
@@ -358,6 +361,219 @@ impl Dof {
         run(encoder, "dof dilate", &[&t.dilated], dilate, &bg(&t.tiles, &t.half, &t.half));
         run(encoder, "dof blur", &[&t.far, &t.near], blur, &bg(&t.half, &t.dilated, &t.tiles));
         run(encoder, "dof composite", &[&t.out], composite, &bg(input, &t.far, &t.near));
-        &t.post_bg
+
+        (&t.post_bg, &t.out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    /// The rows and columns of the view.
+    const SIDE: u32 = 96;
+
+    /// A plane, dark on its left half and light on its right one, out of
+    /// focus by a circle of `circle` of the view's pixels (positive in front
+    /// of the focus), drawn at `scale` times the view's size and reduced to
+    /// it: the light along its middle row.
+    fn edge(device: &wgpu::Device, queue: &wgpu::Queue, scale: u32, circle: f32) -> Vec<f32> {
+        let side = SIDE * scale;
+        let near = 0.1;
+        let (focus, z) = (8.0, if circle > 0.0 { 5.0 } else { 20.0 });
+        let view = |label, format, usage| crate::renderer::make_view(device, label, side, side, format, 1, usage);
+        let read = wgpu::TextureUsages::TEXTURE_BINDING;
+        let (input, input_view) = view("test scene", HDR, read | wgpu::TextureUsages::COPY_DST);
+        // (half floats: 0 and 1)
+        let pixels: Vec<[u16; 4]> = (0..side * side)
+            .map(|i| if i % side < side / 2 { [0; 4] } else { [0x3C00; 4] })
+            .collect();
+        queue.write_texture(
+            input.as_image_copy(),
+            bytemuck::cast_slice(&pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 8),
+                rows_per_image: None,
+            },
+            input.size(),
+        );
+        let (_, depth) = view(
+            "test depth",
+            wgpu::TextureFormat::Depth32Float,
+            read | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(near / z),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                tex(0, float),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex(3, float),
+            ],
+        });
+        let post = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let mut dof = Dof::new(device, HDR);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let pixel = scale as f32;
+        let (_, blurred) = dof.encode(
+            device,
+            queue,
+            &mut encoder,
+            &input_view,
+            &depth,
+            glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, near),
+            (side, side),
+            &DepthOfField {
+                coc_scale: circle * pixel * z / (focus - z),
+                focus,
+                focus_far: focus,
+                max_coc: 10.0 * pixel,
+                pixel,
+                samples: 61,
+                debug: false,
+                peaking: None,
+            },
+            HDR,
+            &PostInputs {
+                layout: &layout,
+                sampler: &sampler,
+                buffer: &post,
+                glow: &input_view,
+            },
+            false,
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                r#"
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> row: array<f32>;
+@compute @workgroup_size(1)
+fn read(@builtin(global_invocation_id) id: vec3<u32>) {
+    let side = arrayLength(&row);
+    let scale = textureDimensions(image).x / side;
+    var sum = 0.0;
+    // (the middle eight rows: the gather's grain evened out)
+    for (var y = 0u; y < scale * 8u; y++) {
+        for (var x = 0u; x < scale; x++) {
+            sum += textureLoad(image, vec2<u32>(id.x, side / 2u - 4u) * scale + vec2<u32>(x, y), 0).r;
+        }
+    }
+    row[id.x] = sum / f32(scale * scale * 8u);
+}"#
+                .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("read"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let row = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(SIDE) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(blurred),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: row.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(SIDE, 1, 1);
+        }
+        queue.submit([encoder.finish()]);
+        crate::test_gpu::read(device, queue, &row)
+    }
+
+    /// How wide the step from dark to light is, in the view's pixels: the
+    /// light missing on one side of the edge and too much on the other.
+    fn spread(row: &[f32]) -> f32 {
+        let half = row.len() / 2;
+        row[..half].iter().sum::<f32>() + row[half..].iter().map(|v| 1.0 - v).sum::<f32>()
+    }
+
+    /// A photo has more pixels than the view it was framed in: 1.5 times its
+    /// rows and more for a 4K one, 3 times with the photo quality. The blur
+    /// the view leaves out as too small was drawn in it, and a subject shown
+    /// sharp came out soft.
+    #[test]
+    fn a_photo_blurs_what_its_viewfinder_shows_blurred_and_no_more() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for circle in [1.0, 1.5, 1.8, 2.5, 3.0, 4.0, 6.0, 9.0, -0.8, -1.5, -2.0, -3.0, -6.0, -9.0] {
+            let view = spread(&edge(&device, &queue, 1, circle));
+            for scale in [2, 3] {
+                let photo = spread(&edge(&device, &queue, scale, circle));
+                // never blurrier than the view; up to half a pixel sharper,
+                // the view being gathered at half of the window's pixels
+                if photo > view + 0.1 || photo < view - 0.5 {
+                    wrong.push(format!("circle {circle}: view {view:.2}, photo at {scale} times {photo:.2}"));
+                }
+            }
+        }
+        // what the viewfinder's scale calls sharp is sharp in the photo too
+        for circle in [1.5, -1.0] {
+            let photo = spread(&edge(&device, &queue, 3, circle));
+            assert!(photo < 0.1, "circle {circle}, in the sharp range: {photo:.2}");
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

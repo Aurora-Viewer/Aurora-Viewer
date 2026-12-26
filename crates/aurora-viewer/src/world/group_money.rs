@@ -39,7 +39,7 @@ pub struct Page {
     pub interval: i32,
     /// StartDate of the reply, "YYYY-MM-DD".
     pub start_date: String,
-    /// None while loading ("Loading...").
+    /// None while loading ("Loading…").
     pub body: Option<AccountBody>,
 }
 
@@ -154,7 +154,7 @@ impl GroupMoney {
         self.out.push(NetCommand::GroupLandQuery { group, transaction });
     }
 
-    /// A page shown (onClickTab → requestData): its week asked, "Loading..."
+    /// A page shown (onClickTab → requestData): its week asked, "Loading…"
     /// meanwhile.
     pub fn request(&mut self, group: Uuid, ledger: Ledger) {
         let g = self.groups.entry(group).or_default();

@@ -710,35 +710,36 @@ impl Editor {
                 ) {
                     self.poser.gizmo = i == 0;
                 }
-                let values = [
-                    (aurora_i18n::text("poser-values-total"), aurora_i18n::text("poser-tip-values-total")),
-                    (
-                        aurora_i18n::text("poser-values-change"),
-                        aurora_i18n::text("poser-tip-values-change"),
-                    ),
-                ];
-                if let Some(i) = widgets::labelled_choice(
-                    ui,
-                    p,
-                    "values",
-                    aurora_i18n::text("poser-values"),
-                    usize::from(self.poser.delta),
-                    &values,
-                ) {
-                    self.poser.delta = i == 1;
+                // Rotation and Position always show the change
+                // (`data::reference`); a size holds nothing of the animation
+                if self.poser.transform == 2 {
+                    let values = [
+                        (
+                            aurora_i18n::text("poser-values-total"),
+                            aurora_i18n::text("poser-tip-values-total-scale"),
+                        ),
+                        (
+                            aurora_i18n::text("poser-values-change"),
+                            aurora_i18n::text("poser-tip-values-change-scale"),
+                        ),
+                    ];
+                    if let Some(i) = widgets::labelled_choice(
+                        ui,
+                        p,
+                        "values",
+                        aurora_i18n::text("poser-values"),
+                        usize::from(self.poser.delta),
+                        &values,
+                    ) {
+                        self.poser.delta = i == 1;
+                    }
                 }
                 ui.add_space(4.0);
                 // read after the header: Change counts another way
                 let Some(mut value) = self.joint_value(rig, frame, bone) else {
                     return;
                 };
-                let base_point = self
-                    .poser
-                    .sessions
-                    .get(&self.poser.subject)
-                    .filter(|_| self.poser.transform == 1)
-                    .map(|s| s.base.matrices(rig, frame.model)[bone].w_axis.truncate());
-                if self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone]) {
+                if self.axis_sliders(ui, p, &mut value, &rig.canonical_names[bone]) {
                     self.apply_joint_value(rig, frame, bone, value);
                 }
                 // the full window's Position switch: the joint alone, or its
@@ -810,11 +811,8 @@ impl Editor {
                 if square(ui, p, "arrow-forward-up", (aurora_i18n::text("poser-redo"), ""), false, can_redo).clicked() {
                     history = Some(true);
                 }
-                if let Some(redo) = history
-                    && let Some(session) = self.poser.sessions.get_mut(&self.poser.subject)
-                {
-                    session.history(redo);
-                    self.refresh = true;
+                if let Some(redo) = history {
+                    self.step_history(rig, redo);
                 }
                 let whole = ui.input(|i| i.modifiers.shift);
                 let title = if whole {
@@ -1001,7 +999,7 @@ impl Editor {
                     );
                 });
             } else {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("poser-compact-library")
                     .max_height(280.0)
                     .show(ui, |ui| {

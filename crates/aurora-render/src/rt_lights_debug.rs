@@ -12,6 +12,10 @@ use bytemuck::{Pod, Zeroable};
 /// the sun's history, and the local lights' share's.
 pub(crate) const SUN: u32 = 1;
 pub(crate) const LAMPS: u32 = 2;
+/// What stopped the sun's first ray of each pixel (rt_shadows.rs
+/// `RAYS_NOTED`); with seconds, what stopped it, how far, which object,
+/// then the bare image, each that long.
+pub(crate) const RAYS: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -119,13 +123,22 @@ impl LightsDebug {
         // `AURORA_RT_AB`'s marker (rt_shadows.rs `ab_marker`)
         marker: f32,
     ) {
-        let hidden = self.blink > 0.0 && (self.since.elapsed().as_secs_f32() / self.blink) as u64 % 2 == 1;
+        let turn = if self.blink > 0.0 {
+            (self.since.elapsed().as_secs_f32() / self.blink) as u64
+        } else {
+            0
+        };
+        let (hidden, part) = if self.view == RAYS {
+            (turn % 4 == 3, turn % 4)
+        } else {
+            (turn % 2 == 1, 0)
+        };
         let view = if hidden { 0 } else { self.view };
         if view == 0 && marker == 0.0 {
             return;
         }
         let params = Params {
-            view: [view as f32, marker, 0.0, 0.0],
+            view: [view as f32, marker, part as f32, 0.0],
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&params));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -161,5 +174,18 @@ impl LightsDebug {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The view is only built when `AURORA_RT_LIGHTS_DIAG` asks for it: a
+    // mistake in its shader would otherwise wait for that launch.
+    #[test]
+    fn the_views_shader_is_valid() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/rt_lights_debug.wgsl")).expect("rt_lights_debug.wgsl parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("rt_lights_debug.wgsl is valid");
     }
 }

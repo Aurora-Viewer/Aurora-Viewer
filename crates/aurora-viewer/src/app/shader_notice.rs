@@ -1,13 +1,8 @@
 //! The shader notice in the app (`ui/shader_notice.rs`): what the renderer's
-//! last frame says of its pipelines, given to the interface, and the ring at
-//! the top of the screen.
+//! last frame says of its pipelines, given to the interface.
 
 use super::App;
-use crate::theme::Palette;
 use aurora_render::ShaderWork;
-
-/// Under the joystick flycam's status, which has the same place.
-const UNDER_FLYCAM: f32 = 44.0;
 
 /// `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading`: the demo shows that
 /// notice all the time, for the captures (docs/TESTING.md).
@@ -30,16 +25,6 @@ impl App {
         let work = self.last_render.shader_work.or_else(|| demo_notice().filter(|_| self.demo));
         let work = self.shader_notice.follow(work, ctx.input(|i| i.time));
         crate::ui::shader_notice::set(ctx, work);
-    }
-
-    /// The ring under the top bars, centred; not with the interface hidden.
-    pub(super) fn shader_notice_ring(&self, ctx: &egui::Context, p: &Palette) {
-        if self.interface.hidden {
-            return;
-        }
-        let room = crate::ui::layout::work_area(ctx);
-        let lower = if self.joystick.active { UNDER_FLYCAM } else { 0.0 };
-        crate::ui::shader_notice::ring(ctx, p, egui::pos2(room.center().x, room.top() + 12.0 + lower));
     }
 }
 

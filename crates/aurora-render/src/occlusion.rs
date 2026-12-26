@@ -4,6 +4,7 @@
 //! pyramid is built from it, then the remaining visible draws are added in a
 //! second prepass. The main passes read `instance_count` 0 for hidden draws.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,7 +135,7 @@ fn groups(n: u32, size: u32) -> u32 {
 
 impl Occlusion {
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("occlusion"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(

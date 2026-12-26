@@ -12,7 +12,9 @@ impl App {
             _ if self.demo => None,
             crate::settings::GridChoice::SecondLife => Some("agni".to_owned()),
             crate::settings::GridChoice::SecondLifeBeta => Some("aditi".to_owned()),
-            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras()),
+            // a Linden address typed by hand is the same grid as the built-in one
+            crate::settings::GridChoice::Custom => crate::grids::current(&self.settings, self.world.opensim_extras())
+                .or_else(|| crate::grids::typed_second_life(&self.settings).map(str::to_owned)),
         }
     }
 
@@ -47,6 +49,19 @@ impl App {
         }
     }
 
+    /// While the objects fade at the draw distance (scene/edge_fade.rs), how
+    /// much nearer their light copies show: an object starts to fade out one
+    /// margin before the draw distance and back in two margins before it
+    /// (gpu_cull.rs `edge_fade`), and its copy stays a margin past that,
+    /// for the moment the fade in takes. None while the CPU lists the faces
+    /// (`gpu_culling` false): nothing fades there.
+    fn far_objects_lead(&self, gpu_culling: bool) -> f32 {
+        if !self.scene.edge_fade.on || !gpu_culling {
+            return 0.0;
+        }
+        3.0 * aurora_render::gpu_cull::edge_margin(self.scene.draw_distance)
+    }
+
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
     pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
@@ -68,6 +83,7 @@ impl App {
         }
         // (as the map's own tiles: `map_tiles.configure`)
         let grid = self.far_grid();
+        let objects_lead = self.far_objects_lead(renderer.gpu_culling());
         let far = self.far_terrain.get_or_insert_with(|| {
             log::info!("far terrain on: {distance:.0} m");
             let mut far = far_terrain::FarTerrain::new((!self.demo).then(crate::settings::asset_cache_dir));
@@ -130,6 +146,7 @@ impl App {
                 quiet,
                 limits,
                 dt: self.prev_dt,
+                objects_lead,
                 objects: far_terrain::objects_wanted(&self.settings) || crate::demo::far_terrain::scenario().is_some_and(|s| s.objects),
             },
         );

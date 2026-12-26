@@ -139,8 +139,14 @@ impl VehicleHud {
         let agent = world.objects.index_of_uuid(&world.agent_id);
         let seat = agent.and_then(|idx| seat_root(world, idx));
         let seat_object = seat.and_then(|idx| world.objects.get(idx));
+        // what a physical or keyframed vehicle reports: the simulator's own
+        // velocity, which the drawn place only follows with corrections. A
+        // zero is none: at rest, or a compressed update, which carries no
+        // velocity and is stored as zero (the Second Life viewer keeps the
+        // last one, LLViewerObject::processUpdateMessage): the drawn place
+        let reported = seat_object.map(|o| o.velocity).filter(|v| *v != Vec3::ZERO);
         if let Some(global) = world.agent_global()
-            && let Some(from) = self.motion.advance(now, global)
+            && let Some(from) = self.motion.advance(now, global, reported)
         {
             self.laps.advance(now, from, global);
         }

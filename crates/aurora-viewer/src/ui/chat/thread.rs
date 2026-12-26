@@ -277,8 +277,8 @@ fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32
 }
 
 /// The text of a message and how it reads: an emote is the name and its
-/// action in italics, a whisper in grey italics; the user's chat colours
-/// for all of them.
+/// action in italics, a whisper in italics and a shout in bold, each in its
+/// sender's colour (the volume changes the font only, #6040).
 /// The lines drawn pass `shown_name` ("(You)" with the option); a quote
 /// passes the real name, since it is pasted for others to read.
 fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {
@@ -342,7 +342,10 @@ fn name_label(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, col
     if super::moderator_look(env, line).is_some_and(|(n, _)| n.italics) {
         text = text.italics();
     }
+    // the head of the line, selected as the rest of it (`select::head_end`)
+    let behind = super::select::head_begin(ui);
     let r = ui.add(crate::ui::widgets::elided_label(ui, text, max).sense(egui::Sense::click()));
+    super::select::head_end(ui, behind, r.rect);
     if who.object {
         super::line_object_sender(r, env.p, env.world, line, env.menu);
         return;
@@ -413,7 +416,9 @@ fn roomy_row(
                     tags(ui, p, th, line, who);
                     let time = when(line);
                     if th.times && !time.is_empty() {
-                        ui.label(RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+                        let behind = super::select::head_begin(ui);
+                        let r = ui.label(RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+                        super::select::head_end(ui, behind, r.rect);
                     }
                 });
             }
@@ -485,13 +490,15 @@ fn compact_row(
             // the column grows with the chat's text size
             let k = chat_size(ui.ctx(), 1.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(time_w(ui.ctx()), 20.0 * k), egui::Sense::hover());
-            ui.painter().text(
+            let behind = super::select::head_begin(ui);
+            let at = ui.painter().text(
                 egui::pos2(r.right(), r.top() + 10.5 * k),
                 egui::Align2::RIGHT_CENTER,
                 hhmm(line.time),
                 egui::FontId::proportional(10.5 * k),
                 p.muted_dim,
             );
+            super::select::head_end(ui, behind, at);
         }
         let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");
         let (text, color, italics) = body(env, line, super::shown_name(line, name));
@@ -656,13 +663,15 @@ fn notice(ui: &mut egui::Ui, env: &mut LineEnv, th: &Thread, line: &ChatLine, ma
             // the column grows with the chat's text size, as the lines'
             let k = chat_size(ui.ctx(), 1.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(time_w(ui.ctx()), 18.0), egui::Sense::hover());
-            ui.painter().text(
+            let behind = super::select::head_begin(ui);
+            let at = ui.painter().text(
                 egui::pos2(r.right(), r.top() + 9.0),
                 egui::Align2::RIGHT_CENTER,
                 &time,
                 egui::FontId::proportional(10.5 * k),
                 p.muted_dim,
             );
+            super::select::head_end(ui, behind, at);
         }
         // compact: the icon where the names start after the time column
         // (its own 4 px margin without one), the text at the object rows'
@@ -685,7 +694,9 @@ fn notice(ui: &mut egui::Ui, env: &mut LineEnv, th: &Thread, line: &ChatLine, ma
         };
         paint_icon(ui.painter(), name, icon, p.muted_dim);
         if !th.compact && !time.is_empty() {
-            ui.label(RichText::new(&time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+            let behind = super::select::head_begin(ui);
+            let r = ui.label(RichText::new(&time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+            super::select::head_end(ui, behind, r.rect);
         }
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - RIGHT).max(40.0));

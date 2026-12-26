@@ -330,6 +330,8 @@ pub struct MediaPlugin {
     pub history_forward: bool,
     pub progress: i32,
     pub status_text: String,
+    /// The link under the pointer, taken from `status_text` (hovered_link).
+    hovered_link: Option<String>,
     pub cursor: String,
     pub hover_text: String,
     // media_time
@@ -403,7 +405,19 @@ impl MediaPlugin {
         let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
         #[cfg(not(target_os = "linux"))]
         let env: Vec<(String, String)> = Vec::new();
-        let process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
+        let mut process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
+        // a profile folder of its own, gone with this process, not at the
+        // next start as in the Second Life viewer (cef_profile.rs)
+        let profile = (plugin == "media_plugin_cef")
+            .then(|| process.pid())
+            .flatten()
+            .and_then(|pid| crate::cef_profile::Profile::create(&browser.cache_path, pid));
+        let cache_path = profile
+            .as_ref()
+            .map_or_else(|| browser.cache_path.clone(), crate::cef_profile::Profile::cache_path);
+        if let Some(profile) = profile {
+            process.remove_profile_after_exit(profile);
+        }
         let mut m = MediaPlugin {
             process,
             file_picker: None,
@@ -449,6 +463,7 @@ impl MediaPlugin {
             history_forward: false,
             progress: 0,
             status_text: String::new(),
+            hovered_link: None,
             cursor: String::new(),
             hover_text: String::new(),
             current_time: 0.0,
@@ -460,7 +475,7 @@ impl MediaPlugin {
         // newSourceFromMediaType: settings first, the media init last
         m.send(
             PluginMessage::new(CLASS_MEDIA, "set_user_data_path")
-                .with("cache_path", browser.cache_path.as_str())
+                .with("cache_path", cache_path.as_str())
                 .with("username", browser.username.as_str())
                 .with("cef_log_file", browser.cef_log_file.as_str())
                 .with("cef_verbose_log", false),
@@ -536,6 +551,16 @@ impl MediaPlugin {
 
     pub fn media_size(&self) -> (i32, i32) {
         (self.media_width, self.media_height)
+    }
+
+    /// The absolute address of the link under the pointer, for a context
+    /// menu's "copy link": the plugin forwards no right click to CEF
+    /// (media_plugin_cef.cpp: the viewer shows its own menu), so the page
+    /// cannot say which link was clicked. It comes from CEF's status text
+    /// (link_from_status), so it follows the last mouse move the plugin has
+    /// answered, and a new page drops it until the pointer moves again.
+    pub fn hovered_link(&self) -> Option<&str> {
+        self.hovered_link.as_deref()
     }
 
     /// Texture size as LL allocates it (power of two).
@@ -786,7 +811,8 @@ impl MediaPlugin {
     }
 
     /// Linux native key data, as LLWindowSDL::getNativeKeyData of the SDL2
-    /// build (indra/llwindow/llwindowsdl2.cpp): the SDL keycode (or the typed
+    /// build (indra/llwindow/llwindowsdl.cpp, llwindowsdl2.cpp before
+    /// Firestorm's SDL rename): the SDL keycode (or the typed
     /// UTF-16 unit), its Windows virtual key, the GDK-like modifier mask
     /// (shift 1, control 4, alt 8) and the kind of input.
     pub fn native_key_data_sdl(virtual_key: u32, virtual_key_win: u32, modifiers: u32, input_type: &str) -> Llsd {
@@ -1053,6 +1079,11 @@ impl MediaPlugin {
     fn receive_browser(&mut self, m: PluginMessage) {
         match m.name.as_str() {
             "navigate_begin" => {
+                // the old page's link is gone; the new page's comes with the
+                // next mouse move. Only the main frame starts this
+                // (dullahan's OnLoadStart), where location_changed also
+                // follows the address of every child frame.
+                self.hovered_link = None;
                 self.events.push(MediaEvent::NavigateBegin(m.string("uri")));
             }
             "navigate_complete" => {
@@ -1073,6 +1104,7 @@ impl MediaPlugin {
             }
             "status_text" => {
                 self.status_text = m.string("status");
+                self.hovered_link = link_from_status(&self.status_text).map(str::to_owned);
                 self.events.push(MediaEvent::StatusText(self.status_text.clone()));
             }
             "location_changed" => {
@@ -1171,6 +1203,34 @@ pub fn mime_from_scheme(url: &str) -> Option<String> {
     }
 }
 
+/// The link address in a `status_text` message, or None. CEF's
+/// OnStatusMessage (dullahan_browser_client.cpp) is Chromium's target URL:
+/// the full address of the link under the pointer, and an empty text once the
+/// pointer leaves it. Only an absolute URL counts, so that no other status
+/// ("Loading…") is ever offered as a link; a `javascript:` address only means
+/// something inside its page and is left out. The scheme takes two letters at
+/// least, like mime_from_scheme, so that a Windows path is not one.
+fn link_from_status(status: &str) -> Option<&str> {
+    let link = status.trim();
+    // a URL Chromium formats has its spaces escaped
+    if link.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = link.split_once(':')?;
+    let scheme_ok = scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !scheme_ok || rest.is_empty() || scheme.eq_ignore_ascii_case("javascript") {
+        return None;
+    }
+    // the schemes that always name a host have one
+    let needs_host = ["http", "https", "ftp", "ws", "wss"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+    let has_host = rest
+        .strip_prefix("//")
+        .is_some_and(|host| !host.is_empty() && !host.starts_with('/'));
+    (has_host || !needs_host).then_some(link)
+}
+
 /// Suppress insignificant slider/roll-off changes, but always deliver exact
 /// silence and restoration, even at a gain below the normal IPC threshold.
 fn volume_changed(previous: f32, next: f32) -> bool {
@@ -1199,6 +1259,36 @@ mod tests {
         assert_eq!(EditCommand::Copy.message(), "edit_copy");
         assert_eq!(EditCommand::Paste.message(), "edit_paste");
         assert_eq!(EditCommand::SelectAll.message(), "edit_select_all");
+    }
+
+    #[test]
+    fn hovered_link_is_an_absolute_url_from_the_status_text() {
+        assert_eq!(link_from_status("https://example.com/a?b=c#d"), Some("https://example.com/a?b=c#d"));
+        assert_eq!(link_from_status("  http://example.com/  "), Some("http://example.com/"));
+        assert_eq!(link_from_status("HTTPS://Example.com"), Some("HTTPS://Example.com"));
+        assert_eq!(
+            link_from_status("secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about"),
+            Some("secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about")
+        );
+        assert_eq!(link_from_status("mailto:someone@example.com"), Some("mailto:someone@example.com"));
+        assert_eq!(link_from_status("data:text/plain,hi"), Some("data:text/plain,hi"));
+        assert_eq!(link_from_status("file:///C:/page.html"), Some("file:///C:/page.html"));
+        assert_eq!(link_from_status("about:blank"), Some("about:blank"));
+        // the pointer left the link
+        assert_eq!(link_from_status(""), None);
+        assert_eq!(link_from_status("   "), None);
+        // other status texts
+        assert_eq!(link_from_status("Loading…"), None);
+        assert_eq!(link_from_status("Waiting for example.com…"), None);
+        assert_eq!(link_from_status("Downloading: 50%"), None);
+        assert_eq!(link_from_status("example.com/page"), None);
+        assert_eq!(link_from_status("C:\\page.html"), None);
+        assert_eq!(link_from_status("1a:b"), None);
+        assert_eq!(link_from_status("https:"), None);
+        assert_eq!(link_from_status("https:example.com"), None);
+        assert_eq!(link_from_status("https:///path"), None);
+        assert_eq!(link_from_status("javascript:void(0)"), None);
+        assert_eq!(link_from_status("JavaScript:alert(1)"), None);
     }
 
     #[test]

@@ -62,6 +62,7 @@ fn mesh_import_parity_preview_overrides_are_separate_from_upload_and_marker_flag
     let mut player = Player::default();
     let now = Instant::now();
     draft.options.joints = true;
+    draft.show_joints = false;
     player.tick(&draft, rig, &mut streamer, now);
     let ordinary = player.pose.as_ref().expect("ordinary pose")[rig.pelvis][3][2];
     assert!((ordinary - rig.local_pos[rig.pelvis].z).abs() < 0.0001);
@@ -89,4 +90,86 @@ fn mesh_import_parity_animated_pose_keeps_the_bend_diagnostic_and_pelvis_offset(
         assert!(Mat4::from_cols_array_2d(&pose[joint]).w_axis.truncate().distance(expected) > 0.05);
     }
     assert!(pose.iter().all(|matrix| Mat4::from_cols_array_2d(matrix).is_finite()));
+}
+
+/// The pose menu: the still T-pose holds the arms out at the shoulders'
+/// height, the A-pose lowers them, and a move plays the AO's animation for
+/// it where the AO has one, the T-pose standing in otherwise.
+#[test]
+fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
+    use crate::imports::{AoMoves, MeshPose};
+    let none = AoMoves::default();
+    let avatars = crate::scene::avatar::AvatarLibrary::load();
+    let rig = &avatars.rig;
+    let mut draft = draft();
+    let mut streamer = AnimStreamer::new(crate::settings::cache_dir());
+    keep_still_poses(&mut streamer, rig);
+    let wrist = rig.names["mWristLeft"];
+    let shoulder = rig.names["mShoulderLeft"];
+    let rest = |joint: usize| rig.default_world_inv[joint].inverse().w_axis;
+    let held = |draft: &Draft, streamer: &mut AnimStreamer| {
+        let mut player = Player::default();
+        let now = Instant::now();
+        player.tick(draft, rig, streamer, now);
+        player.tick(draft, rig, streamer, now + Duration::from_secs(2));
+        player.pose.expect("posed")[wrist][3]
+    };
+    draft.preview_motion = MeshPose::TPose.animations(&none);
+    let t = held(&draft, &mut streamer);
+    assert!((t[2] - rest(wrist).z).abs() < 0.01, "the T-pose's arms out: {t:?}");
+    assert!((t[2] - rest(shoulder).z).abs() < 0.05, "at the shoulders' height");
+    draft.preview_motion = MeshPose::APose.animations(&none);
+    let a = held(&draft, &mut streamer);
+    let reach = (rest(wrist) - rest(shoulder)).truncate().length();
+    let lowered = rest(shoulder).z - a[2];
+    assert!(
+        (lowered - reach * 45f32.to_radians().sin()).abs() < 0.03,
+        "the A-pose lowers the arms by 45°: {lowered} of {reach}"
+    );
+    assert!(a[1] > 0.0, "the left arm stays on the left: {a:?}");
+    // the moves
+    let walk = uuid::Uuid::new_v4();
+    let ao = AoMoves {
+        animations: [vec![], vec![walk], vec![], vec![], vec![]],
+        ..Default::default()
+    };
+    assert_eq!(MeshPose::Walking.animations(&ao), [walk], "the AO's walk");
+    assert!(!MeshPose::Running.usable(&ao));
+    assert_eq!(MeshPose::Running.animations(&ao), [T_POSE], "none in the AO: the T-pose stands in");
+    assert_eq!(MeshPose::Standing.shown(&AoMoves::default()), MeshPose::TPose);
+    assert_eq!(MeshPose::APose.animations(&ao), [A_POSE], "the AO never changes a still pose");
+}
+
+/// A move that shifts a joint leaves nothing of it in the still pose chosen
+/// after it, in the same preview.
+#[test]
+fn a_still_pose_drops_what_the_move_before_it_shifted() {
+    let avatars = crate::scene::avatar::AvatarLibrary::load();
+    let rig = &avatars.rig;
+    let mut streamer = AnimStreamer::new(crate::settings::cache_dir());
+    keep_still_poses(&mut streamer, rig);
+    let lift = uuid::Uuid::new_v4();
+    let mut animation = crate::demo::tags::height_animation(rig);
+    animation.looping = true;
+    streamer.insert(lift, Arc::new(crate::scene::anim::BoundAnim::bind(animation, rig)));
+    let torso = rig.names["mTorso"];
+    let mut draft = draft();
+    let mut player = Player::default();
+    let start = Instant::now();
+    let mut height = |draft: &Draft, seconds: f32| {
+        player.tick(draft, rig, &mut streamer, start + Duration::from_secs_f32(seconds));
+        player.pose.as_ref().expect("posed")[torso][3][2]
+    };
+    draft.preview_motion = vec![A_POSE];
+    height(&draft, 0.0);
+    let still = height(&draft, 2.0);
+    draft.preview_motion = vec![lift];
+    height(&draft, 2.1);
+    let lifted = height(&draft, 5.0);
+    assert!(lifted > still + 0.3, "the move lifts it: {lifted} over {still}");
+    draft.preview_motion = vec![A_POSE];
+    height(&draft, 5.1);
+    height(&draft, 8.0);
+    let after = height(&draft, 8.1);
+    assert!((after - still).abs() < 1e-3, "back in its place: {after}, not {still}");
 }

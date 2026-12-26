@@ -1212,9 +1212,11 @@ fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
         .find(|(idx, object)| *idx != root_idx && !object.is_avatar() && object.key.region == root_key.region)
         .expect("a second prim in the root's region")
         .0;
-    let child = world.objects.get_mut(child_idx).unwrap();
-    child.parent_id = root_key.local_id;
-    child.parent_region = root_key.region;
+    // linked through an update, so the linkset knows its child
+    let mut update = crate::build::replace::demo_update(world.objects.get(child_idx).unwrap());
+    update.parent_id = root_key.local_id;
+    let child_idx = world.objects.upsert(root_key.region, update);
+    let child = world.objects.get(child_idx).unwrap();
     let (child_key, child_id) = (child.key, child.full_id);
     assert_eq!(crate::build::root_of(&world, child_idx), root_idx);
     let full = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
@@ -1326,8 +1328,13 @@ fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
             if local_ids == &[child_key.local_id] && name == "Child only"
     ));
 
+    // The linkset as a worn attachment: its item follows only a single
+    // selected node (LLPanelPermissions' getNumNodes() == 1).
+    let item = uuid::Uuid::from_u128(6072);
+    world.objects.get_mut(root_idx).unwrap().name_values = format!("AttachItemID STRING RW SV {item}");
     tool.selection_linked = false;
     tool.selection = vec![root_key];
+    assert_eq!(tool.sel_prims(&world), vec![root_idx, child_idx], "two nodes");
     tool.out.clear();
     tool.set_name(&world, "Root only", false);
     assert!(
@@ -1339,6 +1346,42 @@ fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
         "linked editing off renames the root: {:?}",
         tool.out
     );
+    assert!(tool.worn_item_edits.is_empty(), "a whole linkset keeps its item's name");
+
+    tool.selection_linked = true;
+    tool.set_name(&world, "Root alone", false);
+    assert_eq!(
+        tool.worn_item_edits,
+        vec![(item, false, "Root alone".to_owned())],
+        "the root selected alone renames its item"
+    );
+}
+
+/// #6072, LLPanelPermissions::onCommitName / onCommitDesc: a worn attachment
+/// selected alone gives its new name and description to its inventory item;
+/// a selection of several prims, or an empty name, does not.
+#[test]
+fn a_worn_attachment_renamed_alone_renames_its_inventory_item() {
+    let (mut world, mut tool, _) = fixture();
+    let item = uuid::Uuid::from_u128(6072);
+    let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).unwrap();
+    world.objects.get_mut(idx).unwrap().name_values = format!("AttachItemID STRING RW SV {item}");
+    assert_eq!(tool.sel_prims(&world), vec![idx], "one node selected");
+
+    tool.set_name(&world, "Worn name", false);
+    tool.set_name(&world, "Worn notes", true);
+    tool.set_name(&world, "", false);
+    assert_eq!(
+        tool.worn_item_edits,
+        vec![(item, false, "Worn name".to_owned()), (item, true, "Worn notes".to_owned())]
+    );
+
+    tool.worn_item_edits.clear();
+    let other = world.objects.index_of_uuid(&crate::demo::action_id(151)).unwrap();
+    world.objects.get_mut(other).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+    tool.selection.push(world.objects.get(other).unwrap().key);
+    tool.set_name(&world, "Two objects", false);
+    assert!(tool.worn_item_edits.is_empty(), "two nodes: the item keeps its name");
 }
 
 #[test]
@@ -1491,12 +1534,7 @@ fn transform_copy_and_paste_target_each_vector_independently_of_the_manipulator(
         let object = world.objects.get(idx).unwrap();
         assert!(object.position.abs_diff_eq(values[0], 0.001), "Position paste in {mode:?}");
         assert!(object.scale.abs_diff_eq(values[1], 0.001), "Size paste in {mode:?}");
-        let expected = glam::Quat::from_euler(
-            glam::EulerRot::ZYX,
-            values[2].z.to_radians(),
-            values[2].y.to_radians(),
-            values[2].x.to_radians(),
-        );
+        let expected = crate::build::geom::rotation_from_euler(values[2].map(f32::to_radians));
         assert!(object.rotation.abs_diff_eq(expected, 0.001), "Rotation paste in {mode:?}");
         assert!(
             !tool
@@ -1566,6 +1604,10 @@ struct Inspector {
     text_fonts: Vec<(String, f32)>,
     /// A window drawn before the build tools that takes Escape for itself.
     escape_taken_first: bool,
+    /// Draws the DeleteItems question of an object's contents after the
+    /// build tools, as the app does (`App::contents_delete_dialog`), and
+    /// deletes once it is confirmed.
+    contents_delete_dialog: bool,
     /// The keys the build tools are given as held.
     mods: Mods,
     /// Object > Profile, drawn after the build tools when open: its General
@@ -1603,6 +1645,7 @@ impl Inspector {
             inventory_surface: None,
             numeric_drag: None,
             escape_taken_first: false,
+            contents_delete_dialog: false,
             mods: Mods::default(),
             zoom_fraction: 0.0,
             native_pixels_per_point: 1.0,
@@ -1656,6 +1699,14 @@ impl Inspector {
                 self.mods,
                 &mut env,
             );
+            if self.contents_delete_dialog {
+                use super::super::contents_delete;
+                contents_delete::drop_if_window_gone(&mut self.tool, &self.world, None);
+                let palette = crate::theme::Theme::default().palette();
+                if let Some(delete) = contents_delete::show(ui.ctx(), &palette, &mut self.tool) {
+                    let _ = contents_delete::delete_now(&mut self.tool, &self.world, delete.object, &delete.items);
+                }
+            }
             if let Some(profile) = &mut self.profile {
                 let facts = Default::default();
                 profile.show(ui.ctx(), &crate::theme::Theme::default().palette(), &mut self.world, &facts);
@@ -5068,12 +5119,12 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
 }
 
 /// The build tools' Delete key closes the menus in the frame it sends the
-/// delete, the world's pie menu included, which leaves the key to them while
-/// it shows over the build window (the Second Life viewer's, Firestorm's and
-/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
-/// nothing (a worn object, an empty selection) closes nothing.
+/// delete or asks about it, the world's pie menu included, which leaves the
+/// key to them while it shows over the build window (the Second Life viewer's,
+/// Firestorm's and Alchemy's handle_object_delete, llviewermenu.cpp). A Delete
+/// with nothing to delete (a worn object, an empty selection) closes nothing.
 #[test]
-fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent_or_asked_about() {
     let delete = |inspector: &mut Inspector| -> bool {
         inspector.tool.out.clear();
         let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -5095,10 +5146,30 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
             .iter()
             .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
         let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
-        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        let asked = inspector.tool.ui.object_delete.is_some();
+        assert_eq!(
+            sent || asked,
+            hidden,
+            "the menus close exactly when a delete is sent or asked about"
+        );
+        assert!(!(sent && asked), "nothing is sent while the question is open");
         sent
     };
+    // a locked object: the menus make way for the question
     let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MOVE;
+    assert!(!delete(&mut inspector));
+    assert!(inspector.tool.ui.object_delete.is_some());
+    assert_eq!(inspector.tool.selection.len(), 1);
+
+    let mut inspector = Inspector::new();
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags |=
+        crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_COPY | crate::ui::context::flags::OBJECT_YOU_OWNER;
     for _ in 0..4 {
         inspector.show(vec![]);
     }

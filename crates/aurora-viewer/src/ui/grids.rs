@@ -195,7 +195,7 @@ impl Manager {
                     }
                     ui.add_space(8.0);
                     ui.label(RichText::new(aurora_i18n::tr!("grids-saved")).size(11.5).color(p.muted));
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("grid_list")
                         .max_height((height - 153.0).max(40.0))
                         .auto_shrink([false, false])
@@ -255,7 +255,7 @@ impl Manager {
                             (aurora_i18n::tr!("grids-pages"), true),
                         ],
                     );
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("grid_fields", self.tab))
                         .max_height(height)
                         .auto_shrink([false, false])

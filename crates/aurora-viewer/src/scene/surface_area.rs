@@ -4,6 +4,9 @@
 //   newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Chalice Yao (NaCl viewer, graphics crasher
+//     protection), imported by Tankmaster Finesmith, and Arrehn Oberlander
+//     (FS:AO, texture lag protection) after Zwagoth Klaar
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -230,6 +233,7 @@ mod tests {
         let mesh = GeomKey::Mesh {
             id: uuid::Uuid::nil(),
             lod: 3,
+            alt: 0,
         };
         assert_eq!(Measure::of(mesh, 5.0), None);
     }

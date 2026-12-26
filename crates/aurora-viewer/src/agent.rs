@@ -62,6 +62,10 @@ pub struct MoveInput {
     pub nudge_lr: bool,
     /// Seconds the turn key has been held (LLFloaterMove::getYawRate).
     pub turn_held: f32,
+    /// Movement pad turn from a Forward or Back drag (radians/second,
+    /// positive turns left). Unlike the joystick it acts like the turn
+    /// keys: grab-aware, and a strafe in mouselook.
+    pub pad_yaw: f32,
     /// Native joystick angular rates (radians/second), already filtered.
     pub joystick_yaw: f32,
     pub joystick_pitch: f32,
@@ -95,6 +99,7 @@ impl MoveInput {
             || (self.down && !crouch_latched)
             || self.joystick_yaw != 0.0
             || self.joystick_pitch != 0.0
+            || self.pad_yaw != 0.0
     }
 }
 
@@ -654,17 +659,28 @@ impl AgentState {
         };
         // from the heading alone: a pitch about this axis leaves it whole
         let left = Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0);
+        let strafe_left = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_right = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
+        // A key in its nudge phase next to a held one: the simulator keeps
+        // playing the held key, as Aurora's prediction expects
+        // (Intent::from_flags, #4012).
+        let (fb_full, lr_full) = (
+            (input.forward || input.back) && !input.nudge_fb,
+            (strafe_left || strafe_right) && !input.nudge_lr,
+        );
+        let any_full = fb_full || lr_full;
+        let (fb_on, lr_on) = if any_full { (fb_full, lr_full) } else { (true, true) };
         let mut dir = Vec3::ZERO;
-        if input.forward {
+        if fb_on && input.forward {
             dir += fwd;
         }
-        if input.back {
+        if fb_on && input.back {
             dir -= fwd;
         }
-        if input.strafe_left || (mouselook && input.turn_left) {
+        if lr_on && strafe_left {
             dir += left;
         }
-        if input.strafe_right || (mouselook && input.turn_right) {
+        if lr_on && strafe_right {
             dir -= left;
         }
         let speed = if self.flying {
@@ -676,7 +692,7 @@ impl AgentState {
         } else {
             3.2
         };
-        let nudge = if (input.nudge_fb || input.nudge_lr) && !(native_flight && self.flying) {
+        let nudge = if !any_full && (input.nudge_fb || input.nudge_lr) && !(native_flight && self.flying) {
             0.4
         } else {
             1.0
@@ -757,6 +773,7 @@ impl AgentState {
         self.pitch = clamp_pitch(self.pitch + input.joystick_pitch * dt.clamp(0.0, 0.2));
         if !mouselook {
             self.yaw_by(input.keyboard_yaw() * dt);
+            self.yaw_by(input.pad_yaw * dt.clamp(0.0, 0.2));
         }
         self.yaw = (self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         if !self.has_local_control() {
@@ -853,8 +870,8 @@ impl AgentState {
                 control::AT_NEG | control::FAST_AT
             };
         }
-        let strafe_l = input.strafe_left || (mouselook && input.turn_left);
-        let strafe_r = input.strafe_right || (mouselook && input.turn_right);
+        let strafe_l = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_r = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
         if strafe_l {
             f |= if input.nudge_lr {
                 control::NUDGE_LEFT_POS
@@ -870,10 +887,10 @@ impl AgentState {
             };
         }
         if !mouselook {
-            if input.turn_left {
+            if input.turn_left || input.pad_yaw > 0.0 {
                 f |= control::YAW_POS;
             }
-            if input.turn_right {
+            if input.turn_right || input.pad_yaw < 0.0 {
                 f |= control::YAW_NEG;
             }
         }

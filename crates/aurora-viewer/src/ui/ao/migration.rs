@@ -46,7 +46,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &inventory::Catalo
         } else {
             ui.label(aurora_i18n::tr!("ao-migrate-source", folder = folder));
             let mut picked = None;
-            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                 for set in &migration.source.sets {
                     if ui.selectable_label(set.id == migration.selected, &set.name).clicked() {
                         picked = Some(set.id);

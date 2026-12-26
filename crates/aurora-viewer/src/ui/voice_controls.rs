@@ -7,6 +7,7 @@
 //   newview/llvoicechannel.cpp, newview/llvoicechannel.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @shownames in voice lists)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -487,52 +488,54 @@ impl VoiceControlsUi {
                 self.selected = None;
             }
             let mut clicked = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for e in &rows {
-                    let resp = self.row(ui, p, f, g.channel.names(), e);
-                    if resp.clicked() || resp.secondary_clicked() {
-                        clicked = Some(e.id);
-                    }
-                    // LLAvatarList::handleRightMouseDown: the list of the
-                    // nearby voice (`setRlvCheckShowNames(is_local_chat)`,
-                    // fsfloatervoicecontrols.cpp) opens no menu while RLVa's
-                    // `@shownames` is set, on an exception's row either
-                    if g.channel.names() == NameScope::World && f.world.rlva.has("shownames") {
-                        continue;
-                    }
-                    menu::context_menu(&resp, p, |ui| {
-                        // menu_participant_list.xml: the sort, when there is
-                        // something to sort
-                        if several {
-                            if menu::check(
-                                ui,
-                                p,
-                                "sort-ascending-letters",
-                                aurora_i18n::tr!("voice-controls-sort-name"),
-                                sort == SortOrder::Name,
-                                true,
-                            ) {
-                                sort = SortOrder::Name;
-                                ui.close();
-                            }
-                            if menu::check(
-                                ui,
-                                p,
-                                "clock",
-                                aurora_i18n::tr!("voice-controls-sort-recent"),
-                                sort == SortOrder::Recent,
-                                true,
-                            ) {
-                                sort = SortOrder::Recent;
-                                ui.close();
-                            }
-                            menu::separator(ui, p);
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for e in &rows {
+                        let resp = self.row(ui, p, f, g.channel.names(), e);
+                        if resp.clicked() || resp.secondary_clicked() {
+                            clicked = Some(e.id);
                         }
-                        context::avatar_list_menu(ui, p, f.world, e.id, AvatarList::Nearby);
-                    });
-                }
-            });
+                        // LLAvatarList::handleRightMouseDown: the list of the
+                        // nearby voice (`setRlvCheckShowNames(is_local_chat)`,
+                        // fsfloatervoicecontrols.cpp) opens no menu while RLVa's
+                        // `@shownames` is set, on an exception's row either
+                        if g.channel.names() == NameScope::World && f.world.rlva.has("shownames") {
+                            continue;
+                        }
+                        menu::context_menu(&resp, p, |ui| {
+                            // menu_participant_list.xml: the sort, when there is
+                            // something to sort
+                            if several {
+                                if menu::check(
+                                    ui,
+                                    p,
+                                    "sort-ascending-letters",
+                                    aurora_i18n::tr!("voice-controls-sort-name"),
+                                    sort == SortOrder::Name,
+                                    true,
+                                ) {
+                                    sort = SortOrder::Name;
+                                    ui.close();
+                                }
+                                if menu::check(
+                                    ui,
+                                    p,
+                                    "clock",
+                                    aurora_i18n::tr!("voice-controls-sort-recent"),
+                                    sort == SortOrder::Recent,
+                                    true,
+                                ) {
+                                    sort = SortOrder::Recent;
+                                    ui.close();
+                                }
+                                menu::separator(ui, p);
+                            }
+                            context::avatar_list_menu(ui, p, f.world, e.id, AvatarList::Nearby);
+                        });
+                    }
+                });
             if clicked.is_some() {
                 self.selected = clicked;
             }

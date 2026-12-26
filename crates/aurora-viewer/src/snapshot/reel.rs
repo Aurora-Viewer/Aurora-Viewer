@@ -7,6 +7,7 @@
 //! file is the user's. The thumbnails and the pictures on screen belong to
 //! the app.
 
+use aurora_media::Locked;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
@@ -251,7 +252,7 @@ pub fn account_root(cache: &Path, agent: &Uuid) -> PathBuf {
 /// at the next start (`sweep_leftovers`).
 pub struct Folder {
     dir: PathBuf,
-    lock: Option<File>,
+    lock: Option<Locked>,
 }
 
 const LOCK: &str = ".lock";
@@ -269,7 +270,10 @@ impl Folder {
         let lock = File::create(dir.join(LOCK))?;
         lock.try_lock().map_err(std::io::Error::other)?;
         std::fs::create_dir_all(dir.join(PHOTOS))?;
-        Ok(Folder { dir, lock: Some(lock) })
+        Ok(Folder {
+            dir,
+            lock: Some(Locked(lock)),
+        })
     }
 
     /// The copy of the photo `id`.
@@ -280,7 +284,7 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        // the lock closed first: Windows deletes no open file
+        // unlocked and closed first: Windows deletes no open file
         drop(self.lock.take());
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
             log::warn!("photo reel: {} not deleted: {e}", self.dir.display());
@@ -547,6 +551,23 @@ mod tests {
         drop(running);
         assert!(!cache.join(ACCOUNTS).join(me.to_string()).exists());
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A program another thread is starting holds a copy of this viewer's
+    /// open files until it runs. A second handle on the lock file stands for
+    /// that copy, a separate opening for another viewer's sweep.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_let_go_is_free_while_a_copy_of_its_lock_is_open() {
+        let root = std::env::temp_dir().join(format!("aurora-reel-test-{}", Uuid::new_v4().simple()));
+        let folder = Folder::open(&root).expect("folder");
+        let sweeper = File::open(folder.dir.join(LOCK)).expect("lock file");
+        let copy = folder.lock.as_ref().expect("lock").0.try_clone().expect("copy");
+        assert!(sweeper.try_lock().is_err(), "held while in use");
+        drop(folder);
+        assert!(sweeper.try_lock().is_ok(), "let go: free at once, though a copy is open");
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

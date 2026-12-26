@@ -429,6 +429,7 @@ impl SpinningCat {
                 center: *center,
                 radius: *radius,
                 alpha: false,
+                two_sided: true,
             });
             if self.glowing {
                 lists.glow.push(*cmd);

@@ -209,6 +209,9 @@ impl Tumbleweeds {
                 center: w.pos,
                 radius: w.radius * 1.2,
                 alpha: false,
+                // (closed stems: their sides turned to the light cast the
+                // whole of their shadow)
+                two_sided: false,
             });
         }
     }

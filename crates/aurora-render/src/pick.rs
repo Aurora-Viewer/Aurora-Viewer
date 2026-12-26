@@ -10,13 +10,14 @@
 //! copied the full screen depth and waited every frame. The waiting read
 //! is kept for comparison ([`DepthPick::blocking`]).
 
+use crate::compute_modules::ComputeModules;
 use crate::curvature::Curvature;
 use crate::pipeline_cache::CachedPipelines;
 use glam::{Mat4, Vec3, Vec4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-const SHADER: &str = r#"
+pub(crate) const SHADER: &str = r#"
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<uniform> pixel: vec4<u32>;
 @group(0) @binding(2) var<storage, read_write> out: array<f32, 4>;
@@ -132,7 +133,7 @@ pub struct DepthPick {
 
 impl DepthPick {
     pub fn new(device: &wgpu::Device) -> DepthPick {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("depth pick"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });

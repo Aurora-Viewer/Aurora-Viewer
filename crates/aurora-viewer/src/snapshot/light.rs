@@ -12,6 +12,9 @@
 //   newview/skins/default/xui/en/floater_phototools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by paperwork (FIRE-6004, the Phototools design), Ansariel
+//     Hiller (Pause Clouds, quick environment lists) and William Weaver
+//     (FS:William_W, Phototools 2.0 exposure)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -64,6 +67,9 @@ pub struct PhotoLight {
     /// The lights worn by avatars light the scene
     /// (LLPipeline::sRenderAttachedLights).
     pub attached_lights: bool,
+    /// The studio spots that ask for a shadow map: not a choice, the app
+    /// counts them each frame (`app::placed_lights`).
+    pub placed_spots: u8,
 }
 
 impl PhotoLight {
@@ -90,6 +96,7 @@ impl Default for PhotoLight {
             shadow_intensity: None,
             clouds_paused: false,
             attached_lights: true,
+            placed_spots: 0,
         }
     }
 }
@@ -136,6 +143,23 @@ pub fn drawn_shadows(settings: &crate::settings::Settings, light: &PhotoLight, o
     )
 }
 
+/// How many projector shadow maps the world is drawn with: Preferences'
+/// (none with the projectors' shadows off), or more while the photo mode's
+/// studio spots ask for more. Without sun shadows no map is drawn: the spots
+/// ask for none.
+pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> u8 {
+    let own = if settings.projector_shadows {
+        settings.projector_shadow_limit
+    } else {
+        0
+    };
+    if open && drawn_levels(settings, light, open).0 > 0 {
+        own.max(light.placed_spots)
+    } else {
+        own
+    }
+}
+
 /// Preferences' render settings with the photo's shadow quality and
 /// ambient occlusion over them. Every `apply_settings` goes through it: a
 /// change made elsewhere while the photo window is open (Preferences, a
@@ -146,7 +170,29 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
     let mut out = settings.render_settings();
     out.shadow_resolution = crate::settings::Settings::shadow_params_of(shadow_quality).0;
     out.ssao = ssao;
+    out.projector_shadow_limit = projector_budget(settings, light, open);
+    out.photo_paths = photo_paths(settings, light, open);
     out
+}
+
+/// Whether the mirrors' shader path is compiled and kept without one in the
+/// view (`RenderSettings::photo_paths`), for a photo not to wait for it: while
+/// the photo quality is on, and from the opening of the window where the set
+/// of now, with that path, is the one the quality draws with. With its
+/// MSAA 8x, or sun shadows that are off now, a set made ahead would only be
+/// replaced: the quality's switch makes its own. With the ambient occlusion
+/// off now nothing is made ahead either, though the contact shadows may use
+/// its path already.
+pub fn photo_paths(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> bool {
+    let same_set = || {
+        let user = crate::graphics_presets::Values::read(settings);
+        let quality = crate::snapshot::quality::boosted(user);
+        let same = |chosen, now, then| (photo_level(true, chosen, now, false) > 0) == (photo_level(true, chosen, then, true) > 0);
+        quality.antialiasing == user.antialiasing
+            && same(light.shadow_quality, user.shadow_quality, quality.shadow_quality)
+            && same(light.ambient_occlusion, user.ssao, quality.ssao)
+    };
+    open && (settings.photo_held.is_some() || same_set())
 }
 
 #[cfg(test)]
@@ -231,5 +277,97 @@ mod tests {
         assert_eq!(open.contact_shadows, settings.contact_shadows, "kept: drawn only with the shadows");
         let closed = render_settings(&settings, &light, false);
         assert_eq!(closed, settings.render_settings());
+    }
+
+    #[test]
+    fn the_studio_spots_get_their_shadow_maps() {
+        let budget = |on: bool, limit: u8, spots: u8, quality: u8, open: bool| {
+            let settings = crate::settings::Settings {
+                projector_shadows: on,
+                projector_shadow_limit: limit,
+                shadow_quality: quality,
+                ..Default::default()
+            };
+            let light = PhotoLight {
+                placed_spots: spots,
+                ..Default::default()
+            };
+            let given = render_settings(&settings, &light, open).projector_shadow_limit;
+            assert_eq!(given, projector_budget(&settings, &light, open));
+            given
+        };
+        assert_eq!(budget(true, 2, 0, 3, true), 2, "none: the user's");
+        assert_eq!(budget(true, 2, 1, 3, true), 2, "the user's has room for it");
+        assert_eq!(budget(true, 2, 4, 3, true), 4);
+        assert_eq!(budget(false, 8, 1, 3, true), 1, "the projectors' shadows off: theirs alone");
+        assert_eq!(budget(false, 8, 1, 0, true), 0, "no shadows, no map");
+        assert_eq!(budget(true, 2, 4, 3, false), 2, "the window closed");
+    }
+
+    /// A level of Preferences with no photo quality on.
+    fn level(preset: crate::graphics_presets::Preset) -> crate::settings::Settings {
+        let mut settings = crate::settings::Settings::default();
+        preset.values().write(&mut settings);
+        settings
+    }
+
+    /// #6979: High draws no mirror until the photo quality is on.
+    #[test]
+    fn the_photo_paths_are_compiled_from_the_opening_to_the_closing() {
+        let high = level(crate::graphics_presets::Preset::High);
+        assert_eq!(high.mirrors, 0);
+        let light = PhotoLight::default();
+        assert!(render_settings(&high, &light, true).photo_paths, "the switch off: ahead of it");
+        assert!(!render_settings(&high, &light, false).photo_paths);
+        let mut raised = high.clone();
+        raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
+        assert!(render_settings(&raised, &light, true).photo_paths, "the switch on");
+        // the photo's own shadows off stay off under the quality: its set
+        let unlit = PhotoLight {
+            shadow_quality: Some(0),
+            ..light
+        };
+        assert!(render_settings(&high, &unlit, true).photo_paths);
+        assert!(render_settings(&raised, &unlit, true).photo_paths);
+    }
+
+    /// Where the quality raises the samples, the sun shadows or the ambient
+    /// occlusion from off, the opening compiles nothing ahead; the switch
+    /// makes the one set, mirrors included.
+    #[test]
+    fn no_set_is_compiled_ahead_that_the_photo_quality_replaces() {
+        use crate::graphics_presets::Preset;
+        let light = PhotoLight::default();
+        let by_hand = |change: fn(&mut crate::settings::Settings)| {
+            let mut settings = level(Preset::High);
+            change(&mut settings);
+            settings
+        };
+        for (what, settings) in [
+            ("Medium has no sun shadows", level(Preset::Medium)),
+            ("High, the shadows off by hand", by_hand(|s| s.shadow_quality = 0)),
+            ("High, the ambient occlusion off by hand", by_hand(|s| s.ssao = 0)),
+            ("High, the sorted order: the quality's MSAA 8x", by_hand(|s| s.blend_order = 0)),
+            ("the same with mirrors", by_hand(|s| (s.blend_order, s.mirrors) = (0, 1))),
+        ] {
+            assert!(!render_settings(&settings, &light, true).photo_paths, "{what}");
+            let mut raised = settings.clone();
+            raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
+            assert!(render_settings(&raised, &light, true).photo_paths, "{what}, the switch on");
+        }
+        // on a card short of video memory the quality starts without shadows
+        let mut tight = level(Preset::Medium);
+        tight.photo_held = Some(crate::snapshot::quality::boost(&mut tight));
+        tight.shadow_quality = 0;
+        assert!(
+            render_settings(&tight, &light, true).photo_paths,
+            "the switch on, no room for shadows"
+        );
+        // the photo's own shadows on Medium: now the quality's set
+        let lit = PhotoLight {
+            shadow_quality: Some(3),
+            ..light
+        };
+        assert!(render_settings(&level(Preset::Medium), &lit, true).photo_paths);
     }
 }

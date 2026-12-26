@@ -216,7 +216,7 @@ fn members_pane(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mu
     st.sel.retain(|id| ids.contains(id));
     let bar = !st.sel.is_empty();
     let rows_h = (ui.available_height() - if bar { BAR_H + 10.0 } else { 4.0 }).max(0.0);
-    let area = egui::ScrollArea::vertical()
+    let area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-sets-rows")
         .auto_shrink([false, false])
         .max_height(rows_h)

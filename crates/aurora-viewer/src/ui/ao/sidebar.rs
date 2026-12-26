@@ -339,7 +339,7 @@ fn sets_panel(
 ) {
     let busy = state.busy() || catalog.loading;
     let open = state.edited(catalog, account).map(|s| s.id);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("ao_sets")
         .auto_shrink([false, false])
         .show(ui, |ui| {

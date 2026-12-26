@@ -90,7 +90,7 @@ impl AvatarTexturesUi {
         )
         .show(ctx, p, &mut open, |ui| {
             ui.label(aurora_i18n::tr!("scene-menu-baked-textures"));
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                 egui::Grid::new("avatar_baked_texture_grid")
                     .num_columns(3)
                     .spacing(egui::vec2(12.0, 12.0))

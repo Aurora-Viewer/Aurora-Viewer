@@ -5,6 +5,9 @@
 //   newview/llselectmgr.cpp, newview/llselectmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley, Chalice Yao and Arcane Portal
+//     (FIRE-21793, improved inspect window), Ansariel Hiller (FS:Ansariel,
+//     complexity column) and PanteraPolnocy (FS:PP, description column)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett

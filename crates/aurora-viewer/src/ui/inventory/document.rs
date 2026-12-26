@@ -294,7 +294,7 @@ impl InventoryUi {
                 }
             }
             let id = preview_window_id(editor, item, kind);
-            super::super::widgets::open_floater(ctx, &id, &mut true);
+            super::super::widgets::bring_floater_front(ctx, &id);
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
             return loading;
         }
@@ -578,6 +578,34 @@ mod tests {
         assert!(((rects[1].min - rects[0].min) - egui::Vec2::splat(32.0)).length() < 1.0);
         crate::ui::widgets::minimize_floater(&ctx, &ids[0]);
         assert!(!state.open_document(&ctx, items[0], 7, None));
+        assert!(crate::ui::widgets::floater_expand_pending(&ctx, &ids[0]));
+        for _ in 0..8 {
+            frame += 1;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0))),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    for w in &mut state.windows {
+                        show_document(
+                            ui.ctx(),
+                            &crate::theme::Theme::default().palette(),
+                            &Icons::default(),
+                            &inv,
+                            &mut w.state,
+                            &inv,
+                            &Default::default(),
+                            &mut InventoryPreferences::default(),
+                            &Default::default(),
+                        );
+                    }
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(!crate::ui::widgets::floater_minimized(&ctx, &ids[0]));
         assert_eq!(state.windows.len(), 2);
         assert!(state.windows.iter().all(|w| w.root.is_nil() && !w.open && w.state.preview_dirty));
         assert_eq!(state.windows[0].state.preview_text, Some(Ok("Draft 0".into())));

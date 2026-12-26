@@ -156,7 +156,7 @@ impl App {
                 .index_of_uuid(&crate::demo::poser::PEER)
                 .map(|_| crate::demo::poser::PEER);
             if let Some(peer) = peer {
-                if self.frame_count == 440 && !self.world.social.friends.iter().any(|f| f.id == peer) {
+                if self.frame_count == 440 && !self.world.social.friends.has(&peer) {
                     self.world.social.friends.push(crate::world::social::Friend {
                         id: peer,
                         online: true,

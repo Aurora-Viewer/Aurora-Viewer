@@ -106,9 +106,21 @@ pub(super) struct RawPrim {
     own: Option<usize>,
 }
 
+/// A rigged mesh worn on the stage that is no object of the world: the
+/// import window's, as its preview draws it (its parts' skins on the
+/// default skeleton's joints, `imports::preview`), shown on our own outfit
+/// (human request, 2026-12-21).
+#[derive(Clone)]
+pub struct Extra {
+    pub id: Uuid,
+    pub model: Arc<Model>,
+}
+
 /// Everything a model is made from, held by reference: cheap to take.
 pub struct Input {
     prims: Vec<RawPrim>,
+    /// Worn after the objects, as a group of its own.
+    pub extra: Option<Extra>,
     roots: Vec<Uuid>,
     worn: bool,
     /// The wearer's shape.
@@ -162,6 +174,7 @@ impl Input {
         }
         Input {
             prims,
+            extra: None,
             roots: groups.iter().map(|g| g.root).collect(),
             worn,
             body,
@@ -492,7 +505,12 @@ impl Input {
             };
             out.prim(prim, drawn, skin, rig, &images);
         }
-        out.finish(self.roots, skeleton, rig, own, images, meshes)
+        let mut roots = self.roots;
+        if let Some(extra) = &self.extra {
+            out.extra(extra, roots.len());
+            roots.push(extra.id);
+        }
+        out.finish(roots, skeleton, rig, own, images, meshes)
     }
 }
 
@@ -683,6 +701,7 @@ impl Building {
             self.vertices += vertices.len();
             self.parts.push(Part {
                 diagnostic: false,
+                guide: None,
                 vertices,
                 indices: d.indices,
                 textures,
@@ -729,6 +748,96 @@ impl Building {
             bones,
             parts: first_part..self.parts.len(),
         });
+    }
+
+    /// `extra`'s parts as the group `group`: a bone per joint of each skin,
+    /// on the wearer's joint of that index, as a rigged mesh worn; a part
+    /// without a skin (a level or piece the file left unrigged) stands where
+    /// the import preview draws it, as its Weights view shows it unposed.
+    /// Its guides and diagnostic parts are the import preview's own. Never
+    /// cut for the outfit's vertices: it is what the view is for.
+    fn extra(&mut self, extra: &Extra, group: usize) {
+        let (first_bone, first_part, first_cluster) = (self.bind.len(), self.parts.len(), self.clusters.len());
+        let shown = extra.model.parts.iter().filter(|part| part.guide.is_none() && !part.diagnostic);
+        let mut skins: Vec<(*const Skin, Arc<Skin>)> = Vec::new();
+        let mut still: Option<Arc<Skin>> = None;
+        for part in shown {
+            let ours = match &part.skin {
+                Some(skin) => self.extra_skin(&mut skins, skin),
+                None => still
+                    .get_or_insert_with(|| {
+                        let bone = self.bind.len();
+                        self.drivers.push(Driver::Still(Mat4::IDENTITY));
+                        self.bind.push(Mat4::IDENTITY);
+                        Arc::new(Skin {
+                            joints: vec![bone],
+                            inverse_bind: vec![Mat4::IDENTITY],
+                            rest: vec![Mat4::IDENTITY],
+                        })
+                    })
+                    .clone(),
+            };
+            // (a part without a skin: its vertices on the one still bone)
+            let vertices: Arc<[Vertex]> = if part.skin.is_some() {
+                part.vertices.clone()
+            } else {
+                part.vertices
+                    .iter()
+                    .map(|v| Vertex {
+                        joints: [0; 4],
+                        weights: [1.0, 0.0, 0.0, 0.0],
+                        ..*v
+                    })
+                    .collect()
+            };
+            let start = ours.joints.first().copied().unwrap_or(first_bone);
+            self.clusters
+                .extend(clusters(&vertices, &part.indices, start, ours.joints.len(), self.parts.len()));
+            self.vertices += vertices.len();
+            self.parts.push(Part {
+                diagnostic: false,
+                guide: None,
+                vertices,
+                indices: part.indices.clone(),
+                textures: part.textures.clone(),
+                material: part.material,
+                skin: Some(ours),
+            });
+        }
+        if self.parts.len() == first_part {
+            self.drivers.truncate(first_bone);
+            self.bind.truncate(first_bone);
+            return;
+        }
+        self.units.push(Unit {
+            id: extra.id,
+            group,
+            clusters: first_cluster..self.clusters.len(),
+            bones: first_bone..self.bind.len(),
+            parts: first_part..self.parts.len(),
+        });
+    }
+
+    /// The bones of an extra part's skin (shared by the parts that share
+    /// it): the wearer's joints it names.
+    fn extra_skin(&mut self, skins: &mut Vec<(*const Skin, Arc<Skin>)>, skin: &Arc<Skin>) -> Arc<Skin> {
+        match skins.iter().find(|(at, _)| std::ptr::eq(*at, Arc::as_ptr(skin))) {
+            Some((_, ours)) => ours.clone(),
+            None => {
+                let start = self.bind.len();
+                for (joint, matrix) in skin.joints.iter().zip(&skin.inverse_bind) {
+                    self.drivers.push(Driver::Joint(*joint));
+                    self.bind.push(*matrix);
+                }
+                let ours = Arc::new(Skin {
+                    joints: (start..self.bind.len()).collect(),
+                    inverse_bind: self.bind[start..].to_vec(),
+                    rest: vec![Mat4::IDENTITY; self.bind.len() - start],
+                });
+                skins.push((Arc::as_ptr(skin), ours.clone()));
+                ours
+            }
+        }
     }
 
     fn finish(
@@ -884,6 +993,17 @@ impl Frame {
     }
 }
 
+/// How much larger an upright figure has to show before it is framed again
+/// (`Steady::upright`): more of its outfit arrived, past what a pose
+/// spreading its arms or legs makes of it.
+const UPRIGHT_GROWN: f32 = 1.5;
+
+/// How far an upright figure's body goes before it is framed again, in radii
+/// of its frame: past a sit's lowered hip and a walk's bob.
+const UPRIGHT_AWAY: f32 = 0.6;
+/// How near its body the frame then stops.
+const UPRIGHT_THERE: f32 = 0.05;
+
 /// The frame of a moving avatar: held by its body, so that nothing that moves
 /// on it (a tail, wings, arms, a swaying hip) moves the picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -891,6 +1011,8 @@ pub struct Steady {
     pub frame: Frame,
     /// Where the body is for the frame to stay as it is.
     body: Vec3,
+    /// An upright figure went far from its frame, which glides after it.
+    gliding: bool,
 }
 
 impl Steady {
@@ -906,7 +1028,42 @@ impl Steady {
             // avatar small)
             frame.radius = half.length().clamp(frame.radius, frame.radius * 1.2);
         }
-        Steady { frame, body }
+        Steady {
+            frame,
+            body,
+            gliding: false,
+        }
+    }
+
+    /// The frame of an upright figure in its own view (`StageUi::upright`):
+    /// `held` as it is while the figure moves in it, framed again only when
+    /// it changes size a lot (its outfit still arriving; not a pose that
+    /// spreads its arms), or when its body is far from where it was framed
+    /// (an animation that moved the hip, or left it moved): the view would
+    /// turn about an empty spot, and its reset would show nothing. It then
+    /// glides there, `ease` (0 to 1) of the way each time, so that a move
+    /// that travels does not make the picture jump.
+    pub fn upright(held: Option<Steady>, bounds: &Bounds, body: Vec3, ease: f32) -> Steady {
+        let now = Steady::of(bounds, body);
+        let Some(mut held) = held.filter(|held| {
+            let radius = held.frame.radius;
+            now.frame.radius < radius * UPRIGHT_GROWN && now.frame.radius > radius * 0.6
+        }) else {
+            return now;
+        };
+        let away = body.distance(held.body);
+        held.gliding = away > held.frame.radius * if held.gliding { UPRIGHT_THERE } else { UPRIGHT_AWAY };
+        if held.gliding {
+            held.body = held.body.lerp(now.body, ease);
+            held.frame.center = held.frame.center.lerp(now.frame.center, ease);
+            held.frame.low += (now.frame.low - held.frame.low) * ease;
+        }
+        held
+    }
+
+    /// The frame is still on its way (`upright`).
+    pub fn gliding(&self) -> bool {
+        self.gliding
     }
 
     /// What is shown now is of another size (more of it has arrived).

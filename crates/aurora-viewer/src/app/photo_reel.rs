@@ -554,7 +554,7 @@ impl App {
         true
     }
 
-    /// "Use this photo as your profile picture?" over the quick view, for a
+    /// "Use this photo as your profile image?" over the quick view, for a
     /// photo uploaded to the inventory: accepted, its texture becomes our
     /// profile's picture (LLPanelProfileSecondLife::onCommitProfileImage,
     /// sl_image_id); a refusal of the server is said by ProfileSaveFailed.
@@ -767,7 +767,7 @@ impl App {
     fn photo_reel_say(&mut self, text: String, error: bool) {
         let now = self.egui_ctx.input(|i| i.time);
         self.snapshots.vf.say(text.clone(), error, now);
-        self.snapshots.reel_message(text, error);
+        self.snapshots.say(text, error);
     }
 
     /// The session is over: the reel empties, its folder goes.

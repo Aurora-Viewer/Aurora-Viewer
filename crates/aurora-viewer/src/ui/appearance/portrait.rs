@@ -78,6 +78,8 @@ pub struct View<'a> {
     /// The outfit's picture now.
     pub current: Option<&'a egui::TextureHandle>,
     pub worn: bool,
+    /// Its wear from here is still on its way: not offered meanwhile.
+    pub wearing: bool,
     /// Worn from here: the name of the outfit worn before (None inside:
     /// not known).
     pub previous: Option<Option<&'a str>>,
@@ -131,7 +133,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
         notes += 100.0;
     }
     if !view.worn {
-        notes += if view.previous.is_some() { 40.0 } else { 130.0 };
+        notes += if view.wearing { 40.0 } else { 130.0 };
     }
     let side = (room.width() * 0.54).min(room.height() - notes).max(120.0);
     ui.horizontal_top(|ui| {
@@ -149,7 +151,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
         });
         ui.vertical(|ui| {
             // (scrolled when a large text or a short window leaves no room)
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("outfit_portrait_choices")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -458,7 +460,7 @@ fn not_worn(ui: &mut egui::Ui, p: &Palette, view: &View, actions: &mut Vec<Actio
     if view.worn {
         return;
     }
-    if view.previous.is_some() {
+    if view.wearing {
         note(ui, p, "hanger-2-filled", aurora_i18n::tr!("ui-appearance-portrait-wearing"));
         return;
     }
@@ -726,13 +728,13 @@ pub fn photo_mode(ctx: &egui::Context, p: &Palette, settings: &mut PortraitSetti
                     .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        let text = if view.previous.is_some() {
+                        let text = if view.wearing {
                             aurora_i18n::tr!("ui-appearance-portrait-wearing")
                         } else {
                             aurora_i18n::tr!("ui-appearance-portrait-not-worn")
                         };
                         ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.ink)).wrap());
-                        if view.previous.is_none() {
+                        if !view.wearing {
                             if view.dirty {
                                 ui.add(
                                     egui::Label::new(
@@ -869,6 +871,7 @@ mod tests {
             shot: None,
             current: None,
             worn: false,
+            wearing: false,
             previous: None,
             dirty: true,
             shooting: false,

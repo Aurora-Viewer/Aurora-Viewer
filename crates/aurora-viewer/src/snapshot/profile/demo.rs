@@ -2,8 +2,15 @@
 //! answers what my.secondlife.com and its storage answer to a photo post —
 //! the session cookie for the OpenID cookie, `snapshots/s3_upload_config`,
 //! the form's POST with its 303, and the address it leads to. It checks
-//! what Firestorm sends (cookies, the fields and their order) and keeps
-//! each post for the log and the tests.
+//! what the Second Life viewer sends (cookies, one Content-Type, the
+//! fields and their order) and keeps each post for the log and the tests.
+//!
+//! The session comes the way a sign-in gives it: the profile sends us to
+//! the sign-in's host (`localhost` where the profile is `127.0.0.1`), which
+//! sends us back only with the OpenID cookie; the way back sets a sign-in
+//! cookie, and only a request carrying both gets the session, after a
+//! cookie of its load balancer (the last `Set-Cookie` is the one read,
+//! #5142).
 
 use parking_lot::Mutex;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,7 +20,13 @@ use std::sync::Arc;
 /// The cookies of the demo: what the login's OpenID gives, what the
 /// profile gives back.
 pub const OPENID: &str = "demo-openid=1";
+/// The host of the demo's sign-in: another name of the same server.
+pub const SIGN_IN_HOST: &str = "localhost";
+/// What the sign-in gives back to the profile.
+const TICKET: &str = "ticket=demo";
 const AUTH: &str = "_my_session=demo-auth";
+/// Set by the sign-in's redirect, needed by the profile's last step.
+const SIGNED_IN: &str = "demo-signed-in=1";
 /// Fields of the storage form, in buildPostData's order.
 pub const FIELDS: [&str; 8] = [
     "key",
@@ -68,8 +81,11 @@ pub fn start(fail: bool) -> std::io::Result<Server> {
 struct Request {
     method: String,
     target: String,
+    /// The Host header.
+    host: String,
     cookies: Vec<String>,
-    content_type: String,
+    /// Every Content-Type header, in their order.
+    content_types: Vec<String>,
     body: Vec<u8>,
 }
 
@@ -79,7 +95,7 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
     input.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next()?.to_owned(), parts.next()?.to_owned());
-    let (mut length, mut cookies, mut content_type) = (0usize, Vec::new(), String::new());
+    let (mut length, mut cookies, mut content_types, mut host) = (0usize, Vec::new(), Vec::new(), String::new());
     loop {
         let mut header = String::new();
         if input.read_line(&mut header).ok()? == 0 || header.trim().is_empty() {
@@ -92,7 +108,8 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         match name.trim().to_ascii_lowercase().as_str() {
             "content-length" => length = value.parse().ok()?,
             "cookie" => cookies.push(value),
-            "content-type" => content_type = value,
+            "content-type" => content_types.push(value),
+            "host" => host = value,
             _ => {}
         }
     }
@@ -104,8 +121,9 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
     Some(Request {
         method,
         target,
+        host,
         cookies,
-        content_type,
+        content_types,
         body,
     })
 }
@@ -116,9 +134,29 @@ fn serve(mut stream: TcpStream, base: &str, posts: &Mutex<Vec<Posted>>, fail: bo
     };
     let has = |cookie: &str| r.cookies.iter().any(|c| c.contains(cookie));
     let (path, query) = r.target.split_once('?').unwrap_or((r.target.as_str(), ""));
+    let sign_in = r.host.split(':').next().is_some_and(|h| h.eq_ignore_ascii_case(SIGN_IN_HOST));
     let reply = match (r.method.as_str(), path) {
-        // getOpenIDCookieCoro: the profile with the OpenID cookie
-        ("GET", "/") if has(OPENID) => ("200 OK", format!("Set-Cookie: {AUTH}; path=/; HttpOnly\r\n"), b"profile".to_vec()),
+        // getOpenIDCookieCoro: the profile with the OpenID cookie, through
+        // the sign-in on its own host (the OpenID cookie needed there) and
+        // the way back's cookie (only in the cookie engine)
+        ("GET", "/") if !sign_in && has(OPENID) && has(SIGNED_IN) => (
+            "200 OK",
+            format!("Set-Cookie: demo-balancer=1; path=/\r\nSet-Cookie: {AUTH}; path=/; HttpOnly\r\n"),
+            b"profile".to_vec(),
+        ),
+        ("GET", "/") if !sign_in => (
+            "302 Found",
+            format!("Location: {}openid/check\r\n", base.replacen("127.0.0.1", SIGN_IN_HOST, 1)),
+            Vec::new(),
+        ),
+        ("GET", "/openid/check") if sign_in && has(OPENID) => {
+            ("302 Found", format!("Location: {base}openid/return?{TICKET}\r\n"), Vec::new())
+        }
+        ("GET", "/openid/return") if !sign_in && query == TICKET => (
+            "302 Found",
+            format!("Set-Cookie: {SIGNED_IN}; path=/; HttpOnly\r\nLocation: /\r\n"),
+            Vec::new(),
+        ),
         ("GET", "/snapshots/s3_upload_config") if fail => ("500 Internal Server Error", String::new(), Vec::new()),
         ("GET", "/snapshots/s3_upload_config") if has(OPENID) && has(AUTH) => {
             let value = |name: &str| {
@@ -152,8 +190,9 @@ fn serve(mut stream: TcpStream, base: &str, posts: &Mutex<Vec<Posted>>, fail: bo
             )
         }
         // the storage: the form, answered by a 303 to success_action_redirect
-        ("POST", "/s3") if r.content_type.contains("boundary=") => {
-            let (fields, png) = parse_form(&r.body, &r.content_type);
+        // one Content-Type: a form sent with two is refused
+        ("POST", "/s3") if matches!(r.content_types.as_slice(), [one] if one.contains("boundary=")) => {
+            let (fields, png) = parse_form(&r.body, &r.content_types[0]);
             let ok = fields == FIELDS && !png.is_empty();
             if let Some(last) = posts.lock().last_mut() {
                 last.fields = fields;

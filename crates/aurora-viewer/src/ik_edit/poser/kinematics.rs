@@ -59,6 +59,16 @@ fn poser_root(rig: &Rig, bone: usize) -> usize {
     let root = ik::default_root(rig, bone);
     if spine(&rig.canonical_names[root]) { parent } else { root }
 }
+/// The joints a position move of `bone` turns (`SubjectPose::move_joint`
+/// without "Move this joint only"): its chain, from the root the move bends
+/// down to the joint itself. Empty for a joint that moves directly.
+pub(super) fn bent_by_move(rig: &Rig, bone: usize) -> Vec<usize> {
+    let root = poser_root(rig, bone);
+    if rig.parent[bone].is_none() || root == bone {
+        return Vec::new();
+    }
+    ik::chain(rig, bone, root).unwrap_or_default()
+}
 impl SubjectPose {
     pub(super) fn resolved(&self, rig: &Rig, model: Mat4) -> LocalPose {
         let mut pose = LocalPose {
@@ -136,15 +146,22 @@ impl SubjectPose {
         self.positions = pose.positions;
         true
     }
-    /// Retarget imported translations without changing the subject's shaped
-    /// parent offsets. Only an unparented root may translate freely.
-    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
+    /// Fit the positions a loaded file gives whole (`whole`: an animation's,
+    /// an old pose file's) to this shape: they are another body's offsets, or
+    /// a zero, so the joint keeps its own and the ones above it turn to reach
+    /// the place. Only an unparented root may translate freely. A pose saved
+    /// as changes from the joint's own place brings no other body's lengths:
+    /// its offsets stay as saved, as Firestorm's loadJointPosition
+    /// (indra/newview/fsposeranimator.cpp) sets them. Solved too, a torso
+    /// moved by a millimetre turned the upper body over (the spine folds back
+    /// on itself: mSpine1 stands where mTorso does).
+    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, whole: &[bool]) {
         let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
         let translated: Vec<_> = rig
             .order
             .iter()
             .copied()
-            .filter(|b| rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
+            .filter(|b| whole[*b] && rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
             .collect();
         for &bone in &translated {
             self.positions[bone] = reference.positions[bone];

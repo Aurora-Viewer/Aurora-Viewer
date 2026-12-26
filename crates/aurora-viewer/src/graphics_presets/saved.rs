@@ -3,9 +3,12 @@
 //   newview/app_settings/graphic_preset_controls.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (the preset controls list)
 //   newview/llpresetsmanager.cpp, newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Jonathan Yap (STORM-2082, graphics presets) and
+//     Ansariel Hiller (FS:Ansariel, preset controls apart from the XUI)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -41,7 +44,7 @@ macro_rules! quality_fields {
             }
 
             #[allow(clippy::clone_on_copy)]
-            fn write(&self, s: &mut Settings) {
+            pub(crate) fn write(&self, s: &mut Settings) {
                 self.quality.write(s);
                 $(s.$field = self.$field.clone();)+
             }
@@ -79,14 +82,23 @@ impl Saved {
         saved
     }
 
+    /// What a profile saved now holds: the user's own values, never a test
+    /// variable's, which are this launch's alone.
+    pub fn capture_own(s: &Settings) -> Self {
+        Self::capture(&s.own())
+    }
+
     pub fn apply(&self, s: &mut Settings) {
         // Treat persisted values as external data. Sanitize in an isolated
         // settings object, then copy only our allowlist into the live one.
         let mut quality = Settings::default();
         self.write(&mut quality);
         quality.shadows = quality.shadow_quality > 0;
-        Self::read(&quality.sanitized()).write(s);
-        crate::settings::autotune::Hold::chosen(s);
+        let values = Self::read(&quality.sanitized());
+        s.choose(|s| {
+            values.write(s);
+            crate::settings::autotune::Hold::chosen(s);
+        });
     }
 }
 
@@ -112,11 +124,21 @@ pub fn select(s: &mut Settings, name: &str) -> bool {
     true
 }
 
+/// Whether the selected profile holds other values than Save would write
+/// (`Settings::own_profile`).
+pub fn modified(s: &Settings) -> bool {
+    selected(s).is_some_and(|name| s.graphics_saved[name] != s.own_profile())
+}
+
 pub fn save_selected(s: &mut Settings) -> bool {
     let Some(name) = selected(s).map(str::to_owned) else {
         return false;
     };
-    s.graphics_saved.insert(name, Saved::capture(s));
+    let saved = s.own_profile();
+    // (chosen: also where a demo's profile took the place of the user's own)
+    s.choose(|s| {
+        s.graphics_saved.insert(name.clone(), saved.clone());
+    });
     true
 }
 
@@ -145,6 +167,47 @@ pub fn demo(s: &mut Settings) {
 mod tests {
     use super::*;
     use crate::graphics_presets::Preset;
+
+    #[test]
+    fn graphics_saved_demo_profile_is_modified_only_by_hand() {
+        let mut s = Settings::default();
+        s.hold_over(demo);
+        assert_eq!(selected(&s), Some("My photo profile"));
+        assert!(!modified(&s), "as the demo made it");
+        s.draw_distance += 32.0;
+        assert!(modified(&s));
+        assert!(save_selected(&mut s) && !modified(&s), "Save clears it");
+    }
+
+    /// `AURORA_DEMO_BARS=profiles` beside `AURORA_SHADOWS=0`, whatever the
+    /// user's own shadows are.
+    #[test]
+    fn graphics_saved_demo_profile_never_takes_another_variables_value() {
+        for user in [0, 1, 2] {
+            let mut s = Settings {
+                shadows: user > 0,
+                shadow_quality: user,
+                ..Settings::default()
+            };
+            s.hold_over(|s| {
+                demo(s);
+                (s.shadows, s.shadow_quality) = (false, 0);
+            });
+            let name = "My photo profile";
+            let mut photo = s.graphics_saved[name].clone();
+            assert!(photo.shadows && photo.quality.shadow_quality > 0);
+            assert!(!modified(&s), "nothing changed by hand, user {user}");
+            s.draw_distance += 32.0;
+            photo.quality.draw_distance += 32.0;
+            assert!(modified(&s) && save_selected(&mut s));
+            assert!(s.graphics_saved[name] == photo, "the draw distance alone, user {user}");
+            assert!(s.to_saved().graphics_saved[name] == photo, "in the file too, user {user}");
+            assert!(!modified(&s));
+            (s.shadows, s.shadow_quality) = (true, 3);
+            assert!(modified(&s) && save_selected(&mut s) && !modified(&s));
+            assert_eq!(s.graphics_saved[name].quality.shadow_quality, 3, "chosen by hand, user {user}");
+        }
+    }
 
     #[test]
     fn graphics_saved_roundtrip_restores_quality_without_other_preferences() {

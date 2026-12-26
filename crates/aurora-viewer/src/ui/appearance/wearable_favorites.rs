@@ -9,6 +9,7 @@
 //   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by AmyLynnLaville (FS:Amy, favorite wearables folders)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -500,7 +501,7 @@ fn list_area(
         .and_then(|to| inventory::drag::carried_ids(ui.ctx()).map(|ids| model::droppable(inv, &ids, to)))
         .unwrap_or_default();
     let now = ui.input(|i| i.time);
-    let area = egui::ScrollArea::vertical()
+    let area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wearable_favorites_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

@@ -127,6 +127,11 @@ pub struct Inventory {
     /// The folder each entry of the Trash came from (`trash_origins`),
     /// loaded for the account at login.
     pub trash_origins: trash_origins::TrashOrigins,
+    /// The user names of the residents keyed calling cards name, once known
+    /// (`name_calling_cards`): a card read again takes its name at once.
+    pub(crate) card_names: HashMap<Uuid, String>,
+    /// Keyed calling cards waiting for their resident's name.
+    pub(crate) cards_to_name: HashSet<Uuid>,
 }
 
 /// Failed read results before the automatic producer's retry budget ends.
@@ -280,7 +285,7 @@ impl Inventory {
         // FetchInventoryDescendents2 may include linked originals from other
         // folders. LLInventoryModel::updateItem indexes each by its parent.
         items.retain(|item| self.items.get(item).is_some_and(|it| it.parent == id) && seen.insert(*item));
-        items.sort_by_cached_key(|i| self.items.get(i).map(|it| crate::natural_order::key(&it.name)).unwrap_or_default());
+        items.sort_by_cached_key(|i| self.items.get(i).map(item_order_key).unwrap_or_default());
         if let Some(f) = self.folders.get_mut(&id) {
             f.children = kids;
             f.items = items;
@@ -556,7 +561,8 @@ impl Inventory {
             self.gave_up_at.remove(&it.id);
             self.give_up_rounds.remove(&it.id);
             self.preserve_favorite(&mut it);
-            calling_card_target(&mut it);
+            self.preserve_thumbnail(&mut it);
+            calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
             if !it.parent.is_nil() && self.repaired_parents.get(&it.id).is_some_and(|parent| *parent != it.parent) {
                 self.repaired_parents.remove(&it.id);
                 self.pending_parent_repairs.remove(&it.id);
@@ -572,14 +578,60 @@ impl Inventory {
                 && (f.state == FetchState::Fetched || self.repaired_parents.get(&it.id) == Some(&it.parent))
                 && !f.items.contains(&it.id)
             {
-                let key = it.name.to_lowercase();
+                let key = item_order_key(&it);
                 let at = f
                     .items
-                    .partition_point(|other| items.get(other).is_some_and(|o| o.name.to_lowercase() <= key));
+                    .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
                 f.items.insert(at, it.id);
             }
             self.items.insert(it.id, it);
         }
+    }
+
+    /// The calling cards waiting for their resident's name get it once
+    /// `user_name` knows it (LLAvatarNameCache::get, then
+    /// LLViewerInventoryItem::onCallingCardNameLookup,
+    /// indra/newview/llviewerinventory.cpp: `rename(getUserName())`), in our
+    /// copy only, and take their sorted place again. `user_name` may queue
+    /// the lookup of a name it does not know yet. Returns whether a card
+    /// was renamed.
+    pub fn name_calling_cards(&mut self, user_name: impl Fn(Uuid) -> Option<String>) -> bool {
+        if self.cards_to_name.is_empty() {
+            return false;
+        }
+        let mut renamed = false;
+        for id in std::mem::take(&mut self.cards_to_name) {
+            let Some(target) = self.items.get(&id).and_then(calling_card_key) else {
+                continue;
+            };
+            let Some(name) = user_name(target).filter(|n| !n.is_empty()) else {
+                self.cards_to_name.insert(id);
+                continue;
+            };
+            self.card_names.insert(target, name.clone());
+            let Some(item) = self.items.get_mut(&id) else { continue };
+            if item.name == name {
+                continue;
+            }
+            item.name = name;
+            // `sort_children`'s order
+            let (parent, key) = (item.parent, item_order_key(item));
+            let items = &self.items;
+            if let Some(f) = self.folders.get_mut(&parent)
+                && let Some(at) = f.items.iter().position(|other| *other == id)
+            {
+                f.items.remove(at);
+                let at = f
+                    .items
+                    .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
+                f.items.insert(at, id);
+            }
+            renamed = true;
+        }
+        if renamed {
+            self.generation += 1;
+        }
+        renamed
     }
 
     /// A BulkUpdateInventory (a delivery, a gift, an unpack): applied like
@@ -610,9 +662,10 @@ impl Inventory {
         items.retain(|item| !item.id.is_nil());
         for item in &mut items {
             self.preserve_favorite(item);
+            self.preserve_thumbnail(item);
             // before the comparison below: a card's record is otherwise
             // always "changed"
-            calling_card_target(item);
+            calling_card_target(item, &self.card_names, &mut self.cards_to_name);
         }
         let mut changed = HashSet::new();
         // Folders whose subfolders changed, sorted again below; moved items
@@ -681,6 +734,23 @@ impl Inventory {
         {
             item.favorite = old.favorite;
             item.favorite_known = old.favorite_known;
+        }
+    }
+
+    /// Nor can a UDP record say an item's thumbnail is gone: the message
+    /// system does not carry it. The Second Life viewer lets the
+    /// BulkUpdateInventory record clear it, then fetches the item again over
+    /// AIS for the missing fields (LLInventoryModel::processBulkUpdateInventory,
+    /// indra/newview/llinventorymodel.cpp); Aurora keeps the picture it
+    /// knows, as it does for folders, so a moved item keeps showing its
+    /// picture (#5775).
+    fn preserve_thumbnail(&self, item: &mut InvItem) {
+        if !item.thumbnail_known
+            && item.thumbnail.is_nil()
+            && let Some(old) = self.items.get(&item.id)
+        {
+            item.thumbnail = old.thumbnail;
+            item.thumbnail_known = old.thumbnail_known;
         }
     }
 
@@ -910,7 +980,20 @@ impl Inventory {
     }
 
     /// AIS deletions remove descendants too; retain no stale search results.
+    ///
+    /// Only the folders that held a removed record have their lists
+    /// trimmed: taking entries out of a sorted list leaves it sorted, as
+    /// LLInventoryModel::deleteObject (indra/newview/llinventorymodel.cpp)
+    /// only takes the object out of its parent's list. Sorting every folder
+    /// again here cost one frame of 100 to 170 ms per wear or detach with
+    /// 17,000 folders, and every AIS reply runs this, with nothing to
+    /// remove when it only created links: the inventory is then only marked
+    /// changed, as before (callers that edited records count on it).
     pub fn remove(&mut self, ids: &[Uuid]) {
+        if ids.is_empty() {
+            self.generation += 1;
+            return;
+        }
         let mut removed: HashSet<_> = ids.iter().copied().collect();
         loop {
             let old = removed.len();
@@ -923,7 +1006,31 @@ impl Inventory {
                 break;
             }
         }
-        self.items.retain(|id, it| !removed.contains(id) && !removed.contains(&it.parent));
+        // the folders whose lists named a removed record
+        let mut touched: HashSet<Uuid> = removed
+            .iter()
+            .filter_map(|id| self.folders.get(id).map(|f| f.info.parent))
+            .collect();
+        let folders_removed = removed.iter().any(|id| self.folders.contains_key(id));
+        if !folders_removed {
+            // no folder (unlinking from the outfit, a delete, a reply about
+            // links already taken out here): records sit only in folders,
+            // and every folder of the account is known from the login's
+            // skeleton on, so they go one by one, without reading every record
+            for id in &removed {
+                if let Some(it) = self.items.remove(id) {
+                    touched.insert(it.parent);
+                }
+            }
+        } else {
+            self.items.retain(|id, it| {
+                let keep = !removed.contains(id) && !removed.contains(&it.parent);
+                if !keep {
+                    touched.insert(it.parent);
+                }
+                keep
+            });
+        }
         self.repaired_parents
             .retain(|id, parent| self.items.contains_key(id) && !removed.contains(parent));
         self.pending_parent_repairs.retain(|id| self.repaired_parents.contains_key(id));
@@ -932,8 +1039,15 @@ impl Inventory {
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));
         self.pending_folder_repairs
             .retain(|id| self.repaired_folder_parents.contains_key(id));
-        self.folders.retain(|id, _| !removed.contains(id));
-        self.sort_all();
+        if folders_removed {
+            self.folders.retain(|id, _| !removed.contains(id));
+        }
+        for id in &touched {
+            if let Some(folder) = self.folders.get_mut(id) {
+                folder.children.retain(|child| !removed.contains(child));
+                folder.items.retain(|item| !removed.contains(item));
+            }
+        }
         self.generation += 1;
     }
 
@@ -1027,13 +1141,23 @@ impl Inventory {
             cur.info.thumbnail = c.thumbnail;
             cur.state = FetchState::Fetched;
             let mut listed = Vec::with_capacity(c.items.len());
+            let mut renamed = false;
             for mut it in c.items {
                 // caches written before the cards' target was read
-                calling_card_target(&mut it);
+                let name_before = (it.asset_type == 2).then(|| it.name.clone());
+                calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
+                renamed |= name_before.is_some_and(|name| name != it.name);
                 if !self.items.contains_key(&it.id) {
                     listed.push(it.id);
                     self.items.insert(it.id, it);
                 }
+            }
+            // a card renamed from a name another card of that resident has
+            // already taken moves to its sorted place, as the file's order is
+            // the old name's (`item_order_key`)
+            if renamed {
+                let items = &self.items;
+                listed.sort_by_cached_key(|id| items.get(id).map(item_order_key).unwrap_or_default());
             }
             if let Some(cur) = self.folders.get_mut(&c.id) {
                 cur.items = listed;
@@ -1065,14 +1189,27 @@ impl Inventory {
 /// by key in its description. That key becomes the card's creator, which
 /// every calling card action reads: without it, opening the card showed our
 /// own profile. The friendship cards made by the server have no key there.
-fn calling_card_target(item: &mut InvItem) {
-    // LLUUID::set accepts the 36-character hyphenated form
-    if item.asset_type == 2
-        && item.desc.len() == 36
-        && let Ok(id) = Uuid::try_parse(&item.desc)
-    {
-        item.creator = id;
+/// The card is also renamed to the resident's user name, here and only
+/// here (never sent): at once with the name last given to a card of theirs
+/// (`names`), and by `Inventory::name_calling_cards` from the name cache
+/// (`pending`), as LLViewerInventoryItem::onCallingCardNameLookup does. Such a card can
+/// arrive with no name at all (#3473).
+fn calling_card_target(item: &mut InvItem, names: &HashMap<Uuid, String>, pending: &mut HashSet<Uuid>) {
+    let Some(id) = calling_card_key(item) else { return };
+    item.creator = id;
+    if let Some(name) = names.get(&id) {
+        item.name = name.clone();
     }
+    // asked again of the name cache, which may know a newer name
+    pending.insert(item.id);
+}
+
+/// The resident a calling card names by key in its description.
+fn calling_card_key(item: &InvItem) -> Option<Uuid> {
+    // LLUUID::set accepts the 36-character hyphenated form
+    (item.asset_type == 2 && item.desc.len() == 36)
+        .then(|| Uuid::try_parse(&item.desc).ok())
+        .flatten()
 }
 
 /// One folder of the cache file: the version it was saved at and its items,
@@ -1218,6 +1355,7 @@ fn read_cache_with_timeout(path: &std::path::Path, timeout: std::time::Duration)
             everyone_mask: v["everyone_mask"].as_i32() as u32,
             next_owner_mask: v["next_owner_mask"].as_i32() as u32,
             thumbnail: v["thumbnail"].as_uuid(),
+            thumbnail_known: true,
             base_mask: v["base_mask"].as_u32(),
             owner_mask: v["owner_mask"].as_u32(),
             last_owner: v["last_owner"].as_uuid(),
@@ -1237,7 +1375,7 @@ fn read_cache_with_timeout(path: &std::path::Path, timeout: std::time::Duration)
         .map(|f| {
             let id = f["id"].as_uuid();
             let mut items = by_parent.remove(&id).unwrap_or_default();
-            items.sort_by_cached_key(|it| crate::natural_order::key(&it.name));
+            items.sort_by_cached_key(item_order_key);
             CachedFolder {
                 id,
                 version: f["version"].as_i32(),
@@ -1261,6 +1399,13 @@ pub fn read_cache_in_background(path: std::path::PathBuf) -> crossbeam_channel::
         log::warn!("cannot start the inventory cache reader: {e}");
     }
     rx
+}
+
+/// The order of a folder's items: `sort_children`, a new or renamed item
+/// (`add_items_inner`) and a renamed calling card (`name_calling_cards`)
+/// place them by it, so all agree.
+fn item_order_key(item: &InvItem) -> crate::natural_order::Key {
+    crate::natural_order::key(&item.name)
 }
 
 #[cfg(test)]
@@ -1394,6 +1539,65 @@ mod tests {
         );
         super::super::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
         inv
+    }
+
+    /// Every folder's lists of subfolders and items, in their order.
+    fn lists(inv: &Inventory) -> HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> {
+        inv.folders
+            .iter()
+            .map(|(id, f)| (*id, (f.children.clone(), f.items.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn removing_nothing_leaves_every_list_as_it_was() {
+        let mut inv = fixture();
+        let before = lists(&inv);
+        let generation = inv.generation;
+        // what the reply of a new outfit link asks
+        inv.remove(&[]);
+        assert_eq!(inv.generation, generation + 1, "still marked changed");
+        assert_eq!(lists(&inv), before);
+    }
+
+    #[test]
+    fn removing_a_link_takes_it_out_of_its_folder_only() {
+        let mut inv = fixture();
+        let cof = super::super::appearance::cof(&inv).expect("COF");
+        assert!(inv.folders[&cof].items.len() >= 3, "the demo outfit links several items");
+        let link = inv.folders[&cof].items[1];
+        let mut expected = lists(&inv);
+        expected.get_mut(&cof).expect("COF").1.retain(|id| *id != link);
+        let generation = inv.generation;
+        inv.remove(&[link]);
+        assert!(!inv.items.contains_key(&link));
+        assert_eq!(lists(&inv), expected, "the other entries keep their order");
+        assert_eq!(inv.generation, generation + 1);
+    }
+
+    #[test]
+    fn removing_a_folder_takes_its_tree_and_keeps_its_parents_order() {
+        let mut inv = fixture();
+        // a folder with items, among several subfolders of its parent
+        let (folder, parent) = inv
+            .folders
+            .values()
+            .filter(|f| !f.items.is_empty() && f.children.is_empty())
+            .filter_map(|f| {
+                let parent = inv.folders.get(&f.info.parent)?;
+                (parent.children.len() >= 2).then_some((f.info.id, parent.info.id))
+            })
+            .min()
+            .expect("a folder with items and siblings");
+        let inside = inv.folders[&folder].items.clone();
+        let mut expected = lists(&inv);
+        expected.remove(&folder);
+        expected.get_mut(&parent).expect("parent").0.retain(|id| *id != folder);
+        // (with an id the inventory does not know, already taken out here)
+        inv.remove(&[folder, Uuid::from_u128(0xdead)]);
+        assert!(!inv.folders.contains_key(&folder));
+        assert!(inside.iter().all(|id| !inv.items.contains_key(id)), "its items went with it");
+        assert_eq!(lists(&inv), expected);
     }
 
     #[test]

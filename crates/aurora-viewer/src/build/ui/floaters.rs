@@ -83,8 +83,11 @@ pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
     confirm(ctx, p, tool, world, env);
     save_material(ctx, p, tool, world);
     contents_filters(ctx, p, tool);
-    // LLPanelFace's pickers warn when a choice cannot be previewed
-    tool.ui.picker.warn_live_preview = tool.ui.pick_target.is_some() && s.warn_live_preview;
+    // LLPanelFace's pickers warn when a choice cannot be previewed. The
+    // `,keys` demo goes through textures that cannot be: its capture shows
+    // the list, not the notice that would take the keyboard at the first.
+    tool.ui.picker.warn_live_preview =
+        tool.ui.pick_target.is_some() && s.warn_live_preview && !crate::ui::texture_picker::demo_keys_input();
     super::texture_preview::show(ctx, p, tool, world, env);
     if std::mem::take(&mut tool.ui.picker.stop_warning_live_preview) {
         s.warn_live_preview = false;
@@ -656,7 +659,7 @@ pub(super) fn group_picker(ctx: &egui::Context, p: &Palette, tool: &mut BuildToo
         Vec2::new(260.0, 300.0),
     )
     .show(ctx, p, &mut open, |ui| {
-        egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
             if ui
                 .selectable_label(false, RichText::new(aurora_i18n::tr!("extra-none")).size(12.0))
                 .double_clicked()
@@ -1027,6 +1030,23 @@ pub(super) fn link_error(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool)
     }
 }
 
+/// The Delete key's question about locked, no copy or others' objects, in
+/// the dialog of the menus' Delete. It goes with the build tools.
+pub(super) fn object_delete(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World) {
+    if !tool.open {
+        tool.ui.object_delete = None;
+    }
+    let Some(pending) = &tool.ui.object_delete else { return };
+    let Some(yes) = crate::ui::context::delete_confirm(ctx, p, &pending.warning.text()) else {
+        return;
+    };
+    if let Some(pending) = tool.ui.object_delete.take()
+        && yes
+    {
+        tool.ui.object_delete = tool.confirm_delete(world, &pending);
+    }
+}
+
 #[cfg(test)]
 mod link_error_tests {
     use super::*;
@@ -1061,6 +1081,156 @@ mod link_error_tests {
             assert!(tool.ui.link_error.is_none());
             assert!(tool.open, "Escape dismissed the notice, preserving the editor");
         }
+    }
+}
+
+#[cfg(test)]
+mod object_delete_tests {
+    use super::*;
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_YOU_OWNER};
+
+    struct Test {
+        ctx: egui::Context,
+        world: World,
+        tool: BuildTool,
+        settings: BuildSettings,
+        text: String,
+    }
+
+    impl Test {
+        /// A lone prim of ours, selected in the build tools.
+        fn new(locked: bool) -> Self {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for event in crate::demo::events().into_iter().chain(crate::demo::selection_cycle_events()) {
+                world.apply(event);
+            }
+            let index = world.objects.index_of_uuid(&crate::demo::action_id(99614)).unwrap();
+            let object = world.objects.get_mut(index).unwrap();
+            object.update_flags = OBJECT_COPY | OBJECT_MODIFY | OBJECT_YOU_OWNER | if locked { 0 } else { OBJECT_MOVE };
+            let selection = vec![object.key];
+            let mut tool = BuildTool::default();
+            tool.open_build(crate::build::Tool::Edit);
+            tool.selection = selection;
+            tool.out.clear();
+            Self {
+                ctx: egui::Context::default(),
+                world,
+                tool,
+                settings: BuildSettings::default(),
+                text: "abc".to_owned(),
+            }
+        }
+
+        /// A frame as the app runs it: the shortcuts, then the windows.
+        fn frame(&mut self, keys: impl IntoIterator<Item = egui::Key>, field: bool, other_modal: bool) {
+            let events = keys
+                .into_iter()
+                .map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect();
+            let input = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let palette = crate::theme::Theme::default().palette();
+            let mut output = self.ctx.run_ui(input, |ui| {
+                super::super::shortcuts(ui.ctx(), &mut self.tool, &mut self.world, &mut self.settings);
+                object_delete(ui.ctx(), &palette, &mut self.tool, &mut self.world);
+                if field {
+                    let id = egui::Id::unique("delete_text_field");
+                    ui.add(egui::TextEdit::singleline(&mut self.text).id(id)).request_focus();
+                }
+                if other_modal {
+                    let _ = crate::ui::context::delete_confirm(ui.ctx(), &palette, "the menu's");
+                }
+            });
+            // Headless frames have no renderer to consume their texture updates.
+            output.textures_delta.clear();
+        }
+
+        fn deletes(&self) -> usize {
+            self.tool
+                .out
+                .iter()
+                .filter(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })))
+                .count()
+        }
+    }
+
+    /// Issue #6121: the key deleted a locked object at once.
+    #[test]
+    fn the_delete_key_asks_about_a_locked_object_and_escape_keeps_it() {
+        let mut test = Test::new(true);
+        test.frame(None, false, false);
+        test.frame(Some(egui::Key::Delete), false, false);
+        assert!(test.tool.ui.object_delete.is_some());
+        // the key again, or held, neither answers nor deletes
+        test.frame(Some(egui::Key::Delete), false, false);
+        assert!(test.tool.ui.object_delete.is_some());
+        assert_eq!(test.deletes(), 0);
+        test.frame(Some(egui::Key::Escape), false, false);
+        assert!(test.tool.ui.object_delete.is_none());
+        assert_eq!(test.deletes(), 0);
+        assert_eq!(test.tool.selection.len(), 1);
+        assert!(test.tool.open, "Escape answered the question, not the build tools");
+    }
+
+    /// After a slow frame both keys come in one: the Escape is not the build
+    /// tools' Close. The question has the keys from the next frame on, when
+    /// egui knows it as the top modal.
+    #[test]
+    fn an_escape_in_the_frame_of_the_delete_does_not_close_the_build_tools() {
+        let mut test = Test::new(true);
+        test.frame(None, false, false);
+        test.frame([egui::Key::Delete, egui::Key::Escape], false, false);
+        assert!(test.tool.open, "the build tools stay open");
+        assert!(test.tool.ui.object_delete.is_some());
+        test.frame(Some(egui::Key::Escape), false, false);
+        assert!(test.tool.open);
+        assert!(test.tool.ui.object_delete.is_none());
+        assert_eq!(test.deletes(), 0);
+        assert_eq!(test.tool.selection.len(), 1);
+    }
+
+    #[test]
+    fn the_delete_key_deletes_an_unlocked_object_at_once() {
+        let mut test = Test::new(false);
+        test.frame(None, false, false);
+        test.frame(Some(egui::Key::Delete), false, false);
+        assert!(test.tool.ui.object_delete.is_none());
+        assert_eq!(test.deletes(), 1);
+    }
+
+    #[test]
+    fn a_text_field_or_another_question_keeps_the_delete_key() {
+        for locked in [false, true] {
+            for (field, other_modal) in [(true, false), (false, true)] {
+                let mut test = Test::new(locked);
+                for key in [None, None, Some(egui::Key::Home), Some(egui::Key::Delete)] {
+                    test.frame(key, field, other_modal);
+                }
+                assert!(test.tool.ui.object_delete.is_none());
+                assert_eq!(test.deletes(), 0);
+                assert_eq!(test.text, if field { "bc" } else { "abc" });
+            }
+        }
+    }
+
+    #[test]
+    fn closing_the_build_tools_drops_the_question() {
+        let mut test = Test::new(true);
+        test.frame(Some(egui::Key::Delete), false, false);
+        assert!(test.tool.ui.object_delete.is_some());
+        test.tool.close(&mut test.world, &mut test.settings);
+        test.frame(None, false, false);
+        assert!(test.tool.ui.object_delete.is_none());
+        assert_eq!(test.deletes(), 0);
     }
 }
 

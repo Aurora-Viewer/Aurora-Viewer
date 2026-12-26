@@ -7,11 +7,14 @@
 //   llmessage/llxorcipher.cpp, llmessage/llxorcipher.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, Show Friends Only)
 //   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h,
 //   newview/fsfloaterassetblacklist.cpp, newview/fsfloaterassetblacklist.h
 //     Copyright (C) 2012, Wolfspirit Magic
 //     Copyright (C) 2016, Ansariel Hiller
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, blacklist obfuscation) and Xenhat
+//     Liamano (patch, temporary blocks listed)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -433,6 +436,21 @@ impl Derender {
             Some(Kind::Sound(flags)) => flags & 7,
             _ => 0,
         }
+    }
+
+    /// The name kept with an owner's sound categories.
+    pub fn owner_sound_name(&self, owner: &Uuid) -> Option<&str> {
+        self.entries
+            .get(owner)
+            .filter(|e| matches!(e.kind, Kind::Sound(_)) && !e.name.is_empty())
+            .map(|e| e.name.as_str())
+    }
+
+    /// An owner's sound categories can be kept: the list holds one entry
+    /// for an id, and no other kind of entry (a derendered resident) has
+    /// this one.
+    pub fn can_hold_sounds(&self, owner: &Uuid) -> bool {
+        !owner.is_nil() && self.entries.get(owner).is_none_or(|e| matches!(e.kind, Kind::Sound(_)))
     }
 
     /// Set one category without changing the other two, using the same saved

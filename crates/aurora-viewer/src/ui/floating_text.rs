@@ -3,6 +3,7 @@
 //   newview/llhudrender.cpp, newview/llhudtext.cpp, newview/llhudtext.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by minerjr (FS:minerjr, floating text background)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -20,6 +21,8 @@ use std::sync::Arc;
 
 const MAX_WIDTH: f32 = 1000.0;
 const VERTICAL_PADDING: f32 = 12.0;
+/// The text size of a world object's floating text (a HUD's is scaled).
+pub(super) const WORLD_SIZE: f32 = 12.0;
 
 fn normalize(text: String) -> String {
     if text.contains('\r') || text.contains("\n\n") || text.starts_with('\n') || text.ends_with('\n') {
@@ -32,6 +35,21 @@ fn normalize(text: String) -> String {
     } else {
         text
     }
+}
+
+/// How far above its anchor a world object's text reaches (`paint` at a
+/// projection scale of 1): its rows, the padding under the last and the
+/// background's margin. The bubbles above objects rise over it.
+pub(super) fn height(ctx: &egui::Context, text: String, size: f32) -> f32 {
+    let text = normalize(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let metrics = super::fonts::baseline_metrics(ctx, size);
+    let mut job = LayoutJob::simple(text, FontId::proportional(size), Color32::PLACEHOLDER, MAX_WIDTH);
+    job.halign = egui::Align::Center;
+    let rows = super::bidi::galley(ctx, job, super::bidi::Base::Auto).rows.len().max(1);
+    VERTICAL_PADDING + 1.0 + rows as f32 * metrics.advance + 2.0
 }
 
 /// `projection_scale` affects the positions of HUD text, not its glyphs:
@@ -53,17 +71,21 @@ pub(super) fn paint(
     }
     let metrics = super::fonts::baseline_metrics(painter.ctx(), size);
     let mut job = LayoutJob::simple(text, FontId::proportional(size), color, MAX_WIDTH);
-    job.halign = egui::Align::Center;
+    // egui's centered layout excludes leading and trailing whitespace.
+    // LLHUDText centers the full segment width, including scripted padding (#6233).
+    job.halign = egui::Align::LEFT;
+    job.keep_trailing_whitespace = true;
     job.sections[0].format.line_height = Some(metrics.advance * projection_scale);
     let mut galley = super::bidi::galley(painter.ctx(), job, super::bidi::Base::Auto);
     // Only row placements are copied. The cached row meshes/glyphs stay shared.
     let layout = Arc::make_mut(&mut galley);
     layout.rect = Rect::NOTHING;
     layout.mesh_bounds = Rect::NOTHING;
+    let ppp = painter.ctx().pixels_per_point();
     for (i, row) in layout.rows.iter_mut().enumerate() {
         // LLHUDText centers each row, then hud_render_text floors its offset
         // before projecting it. This also preserves HUD edit-zoom behaviour.
-        row.pos.x = row.pos.x.floor() * projection_scale;
+        row.pos.x = (-0.5 * row.size.x).round_to_pixels(ppp).floor() * projection_scale;
         // egui rounds row heights to physical pixels. Set each type
         // baseline explicitly: at fractional DPI that rounding would add
         // a cumulative spacing error (e.g. 29 -> 29.333 UI units at 150%).
@@ -75,7 +97,6 @@ pub(super) fn paint(
     // that height and renderText subtracts every segment, leaving 12 on the
     // last baseline. hud_render_text then calls font.render at baseline y=1.
     let ideal_origin = Pos2::new(anchor.x, anchor.y - VERTICAL_PADDING * projection_scale - 1.0 - baseline);
-    let ppp = painter.ctx().pixels_per_point();
     let origin = ideal_origin.round_to_pixels(ppp);
     let layout = Arc::make_mut(&mut galley);
     for row in &mut layout.rows {

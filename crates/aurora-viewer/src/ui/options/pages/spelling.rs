@@ -83,7 +83,7 @@ pub fn page(cx: &mut Cx) {
             &field!(spelling.extra),
             |ui, s| extra_dictionaries(ui, &p, &mut s.spelling, &catalogue),
         );
-        cx.wide().below().row_with(
+        cx.link_as("spelling.dictionaries").wide().below().row_with(
             tr!("ui-options-spelling-imported"),
             tr!("ui-options-spelling-imported-hint"),
             &Nothing,
@@ -100,7 +100,7 @@ pub fn page(cx: &mut Cx) {
             &field!(auto_replace),
         );
         // the lists stay editable while it is off: they can be made ready
-        cx.wide().below().row_with(
+        cx.link_as("spelling.auto_replace_lists").wide().below().row_with(
             tr!("ui-options-auto-replace-lists"),
             tr!("ui-options-auto-replace-lists-hint"),
             &Nothing,
@@ -109,7 +109,7 @@ pub fn page(cx: &mut Cx) {
                 false
             },
         );
-        cx.wide().below().row_with(
+        cx.link_as("spelling.auto_replace_keywords").wide().below().row_with(
             tr!("ui-options-auto-replace-keywords"),
             tr!("ui-options-auto-replace-keywords-hint"),
             &Nothing,
@@ -476,7 +476,7 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
         } else {
             let width = ui.available_width().min(520.0);
             let selected_row = shown.iter().position(|(keyword, _)| st.editing.as_ref() == Some(*keyword));
-            widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, ROW_H)
+            widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, ROW_H)
                 .id_salt(("autoreplace_keywords", st.list))
                 .max_height(TABLE_H)
                 .auto_shrink([false, true])

@@ -51,9 +51,9 @@ const TOOL: f32 = 26.0;
 /// What the window asks of the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// "Open chat transcript…": the History window on its file.
+    /// "Open chat history…": the History window on its file.
     Transcript(Conversation),
-    /// "Open chat transcript externally…": the file in the system's viewer.
+    /// "Open chat history externally…": the file in the system's viewer.
     TranscriptExternally(Conversation),
     /// The row's cross (onRemoveBtnClicked).
     Remove { session: Uuid, time: i64 },
@@ -199,7 +199,7 @@ impl ConversationLogUi {
                 return;
             }
             let filter = self.filter.trim_start().to_string();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("conversation_log_rows")
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW_H, order.len(), |ui, range| {
@@ -427,7 +427,7 @@ fn actions_menu(ui: &mut egui::Ui, p: &Palette, world: &World, c: &Conversation,
     let id = c.participant;
     let target = if private { id } else { c.session };
     let can_im = (private || member) && world.rlva_can_start_im(target);
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     // a friend offline cannot be reached; anyone else may be
     let online = friend.is_none_or(|f| f.online);
     if menu::item_if(ui, p, "message-circle-filled", aurora_i18n::tr!("conversation-log-im"), can_im) {

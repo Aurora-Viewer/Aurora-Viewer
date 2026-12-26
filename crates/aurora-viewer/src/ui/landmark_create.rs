@@ -8,6 +8,8 @@
 //   newview/llpanellandmarkinfo.h
 //     Copyright (C) 2010-2021, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, Landmarks folder by default) and
+//     Kitty Barnett (RLVa:KB, @showloc landmark refusal)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -102,7 +104,7 @@ pub struct CreateLandmarkUi {
     title: String,
     notes: String,
     folder: Uuid,
-    /// "Create new folder" (notification CreateLandmarkFolder): the name typed.
+    /// "New folder…" (notification CreateLandmarkFolder): the name typed.
     new_folder: Option<String>,
     /// Inventory changes sent by the window: their replies update the
     /// inventory like any other.

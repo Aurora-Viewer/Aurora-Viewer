@@ -40,8 +40,30 @@ impl App {
         if self.rlva_selftest.runner.event(&mut self.world, &event) {
             return;
         }
-        if let Some(event) = self.bridge_runtime.receive(&mut self.world, event, Instant::now(), sent) {
+        // Object sound changes reach the sound manager once per frame,
+        // coalesced into the object's latest snapshot: two full updates
+        // in one frame (A to B and back to A) would reach it as a single
+        // A snapshot, whose later stored ask the manager cannot tell
+        // from an arrival stamp. Flush what is pending first, so every
+        // change arrives in order (the AttachedSound handlers flush the
+        // same way before their packets).
+        if matches!(event, NetEvent::ObjectUpdates { .. }) {
+            self.flush_object_sounds();
+        }
+        // (named only while profiling: a slow one says which event it was)
+        let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
+        let started = Instant::now();
+        let app_event = self.bridge_runtime.receive(&mut self.world, event, started, sent);
+        if let Some(name) = &name {
+            crate::frame_profile::slow_step(&format!("world event {name}"), started);
+        }
+        if let Some(event) = app_event {
+            let app_name = name.is_some().then(|| crate::frame_profile::debug_head(&event, 48));
+            let started = Instant::now();
             self.on_app_event(event);
+            if let Some(app_name) = &app_name {
+                crate::frame_profile::slow_step(&format!("app event {app_name}"), started);
+            }
         }
     }
 

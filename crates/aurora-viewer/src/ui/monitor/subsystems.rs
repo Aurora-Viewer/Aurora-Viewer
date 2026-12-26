@@ -323,7 +323,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
             ui.interact(r, ui.scope_id().with(("monitor-col-hint", i)), Sense::hover())
                 .on_hover_text(column_hint(*c));
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("monitor-subsystems")
             .auto_shrink([false, false])
             .show(ui, |ui| {

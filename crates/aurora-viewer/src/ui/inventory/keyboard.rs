@@ -27,7 +27,6 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     // in place, so Left and Right stay unused.
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
-    let selected_after_delete = delete::reconcile_selection(inv, st);
     // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
     // press on the folder view. Aurora also clears it when the click gives the
     // keyboard to another field (harmless: the prefix only counts while the
@@ -35,48 +34,56 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if ui.input(|i| i.pointer.any_pressed()) {
         st.type_ahead.clear();
     }
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
-        return selected_after_delete;
-    }
-    let selected_by_key = select_keys::handle(ui, inv, st, explorer);
-    let mut keys = Vec::new();
-    ui.input_mut(|input| {
-        input.events.retain(|event| {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-                && !modifiers.alt
-                && !modifiers.ctrl
-                && !modifiers.command
-            {
-                let arrow = match key {
-                    egui::Key::ArrowUp => Arrow::Up,
-                    egui::Key::ArrowDown => Arrow::Down,
-                    egui::Key::ArrowLeft if !explorer => Arrow::Left,
-                    egui::Key::ArrowRight if !explorer => Arrow::Right,
-                    _ => return true,
-                };
-                keys.push((arrow, modifiers.shift));
-                false
-            } else {
-                true
-            }
-        });
-    });
-    let navigated = !keys.is_empty();
-    if navigated {
-        select_keys::adopt_focus(st);
-    }
-    for (arrow, shift) in keys {
-        match arrow {
-            Arrow::Up | Arrow::Down => step(inv, st, filtered, arrow == Arrow::Down, shift),
-            Arrow::Left | Arrow::Right => fold(inv, st, filtered, arrow == Arrow::Right),
+    // in the frame a copied folder was selected in, a Delete's next row and
+    // the keys act on the selection it replaced, the one they were meant
+    // for (`InventoryUi::keys_before_copied`)
+    let mut selected_after_delete = false;
+    let selected_by_key = st.keys_before_copied(|st| {
+        selected_after_delete = delete::reconcile_selection(inv, st);
+        if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
+            return false;
         }
-    }
-    navigated || selected_after_delete || selected_by_key
+        let selected_by_key = select_keys::handle(ui, inv, st, explorer);
+        let mut keys = Vec::new();
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                    && !modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                {
+                    let arrow = match key {
+                        egui::Key::ArrowUp => Arrow::Up,
+                        egui::Key::ArrowDown => Arrow::Down,
+                        egui::Key::ArrowLeft if !explorer => Arrow::Left,
+                        egui::Key::ArrowRight if !explorer => Arrow::Right,
+                        _ => return true,
+                    };
+                    keys.push((arrow, modifiers.shift));
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        let navigated = !keys.is_empty();
+        if navigated {
+            select_keys::adopt_focus(st);
+        }
+        for (arrow, shift) in keys {
+            match arrow {
+                Arrow::Up | Arrow::Down => step(inv, st, filtered, arrow == Arrow::Down, shift),
+                Arrow::Left | Arrow::Right => fold(inv, st, filtered, arrow == Arrow::Right),
+            }
+        }
+        navigated || selected_by_key
+    });
+    selected_after_delete || selected_by_key
 }
 
 /// The list's file-manager commands that act on the selection: a new

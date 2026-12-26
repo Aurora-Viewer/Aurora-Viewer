@@ -585,7 +585,7 @@ impl SyntaxFile {
 impl Source {
     fn bytes(&self) -> Option<Vec<u8>> {
         match self {
-            Source::BundledLua => Some(crate::lsl_keywords::BUNDLED_LUA_XML.to_vec()),
+            Source::BundledLua => Some(crate::lsl_keywords::bundled_lua_xml().to_vec()),
             Source::File(path) => {
                 let size = std::fs::metadata(path).ok()?.len();
                 if size > MAX_SYNTAX_FILE {

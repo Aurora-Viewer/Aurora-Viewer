@@ -9,7 +9,15 @@
 //! across frames, but it can be paid while nothing is shown: when the
 //! agent arrives in a region (login or teleport), the arena grows at once
 //! to what the region needed during the last visit, and, on a first visit,
-//! it doubles ahead of need while the screen still covers the view.
+//! to the largest need of the regions remembered; beyond three quarters of
+//! use, it doubles ahead of need while the screen still covers the view.
+//!
+//! A first visit used to grow by doubling alone: on the walk of 2026-12-13
+//! the arena went to 576 MB of vertices behind the teleport screen of a
+//! region never visited, and to 1152 MB in the scene 50 s later (a 23 ms
+//! frame, the GPU's first use of 1.7 GB with the skin stream), while no
+//! region of the 64 remembered had needed more than 630 MB. The arena never
+//! shrinks: once a heavy place is visited, it holds that much anyway.
 //!
 //! The need noted for a region is the arena's peak use while the agent was
 //! in it, during the latest visit only (what a visit leaves behind is freed
@@ -50,15 +58,21 @@ impl GeometryNeeds {
     }
 
     /// What the arena should hold now, if more than `capacity`: the need
-    /// of `region` from its last visit, with an eighth to spare, and,
-    /// beyond a use of three quarters, twice the capacity. Only behind a
-    /// loading or teleport screen (`covered`): elsewhere the arena grows
-    /// when full, as before. None when nothing has to grow.
+    /// of `region` from its last visit, or for a region not remembered the
+    /// largest need remembered, with an eighth to spare, and, beyond a use
+    /// of three quarters, twice the capacity. Only behind a loading or
+    /// teleport screen (`covered`): elsewhere the arena grows when full, as
+    /// before. None when nothing has to grow.
     pub fn wanted(&self, region: u64, used: Elements, capacity: Elements, covered: bool) -> Option<Elements> {
         if !covered {
             return None;
         }
-        let known = self.regions.iter().find(|(h, _)| *h == region).map(|(_, n)| *n).unwrap_or((0, 0));
+        let known = self
+            .regions
+            .iter()
+            .find(|(h, _)| *h == region)
+            .map(|(_, n)| *n)
+            .unwrap_or_else(|| self.largest());
         let one = |known: u32, used: u32, capacity: u32| {
             let remembered = known.saturating_add(known / 8);
             let ahead = if used > capacity / 4 * 3 { capacity.saturating_mul(2) } else { 0 };
@@ -66,6 +80,13 @@ impl GeometryNeeds {
         };
         let want = (one(known.0, used.0, capacity.0), one(known.1, used.1, capacity.1));
         (want.0 > capacity.0 || want.1 > capacity.1).then_some(want)
+    }
+
+    /// The largest need of the regions remembered, vertices and indices
+    /// apart: what a place never visited is taken to need, as heavy as the
+    /// heaviest of the latest visits.
+    fn largest(&self) -> Elements {
+        self.regions.iter().fold((0, 0), |(v, i), (_, (nv, ni))| (v.max(*nv), i.max(*ni)))
     }
 
     /// The arena's use this frame, the agent being in `region`: a new
@@ -178,6 +199,20 @@ mod tests {
         let mut n = GeometryNeeds::default();
         n.regions = vec![(1, (M, M))];
         assert_eq!(n.wanted(1, (0, 0), (2 * M, 8 * M), true), None);
+    }
+
+    #[test]
+    fn a_first_visit_takes_the_largest_need_remembered() {
+        let mut n = GeometryNeeds::default();
+        n.regions = vec![(1, (40 * M, 8 * M)), (2, (16 * M, 24 * M))];
+        // never visited: the largest of each, an eighth to spare
+        assert_eq!(n.wanted(3, (0, 0), (2 * M, 8 * M), true), Some((45 * M, 27 * M)));
+        // remembered: its own need, even below the largest
+        assert_eq!(n.wanted(2, (0, 0), (2 * M, 8 * M), true), Some((18 * M, 27 * M)));
+        // an arena already as large changes nothing
+        assert_eq!(n.wanted(3, (0, 0), (64 * M, 32 * M), true), None);
+        // and still nothing outside a covered screen
+        assert_eq!(n.wanted(3, (0, 0), (2 * M, 8 * M), false), None);
     }
 
     #[test]

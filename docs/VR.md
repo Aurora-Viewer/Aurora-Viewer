@@ -1,6 +1,6 @@
 # Experimental VR scene viewing
 
-Click **VR View** in the toolbar and choose **First Person**, **Avatar Mode**, or **Flycam**.
+Click **VR View** in the toolbar and choose **First person**, **Avatar mode**, or **Flycam**.
 
 Keyboard and gamepad movement work while the headset view is active. VR hand
 controllers and in-headset menus are not implemented. No viewer UI, nameplates,
@@ -233,7 +233,7 @@ tracked feedback. Initial anchoring and explicit first-person recentering requir
 fully tracked poses.
 
 Older enabled joystick profiles assigned to gamepads are migrated once into the
-Gamepad page. Saved native axes, gains and button assignments are retained.
+Controller page. Saved native axes, gains and button assignments are retained.
 Unclassified profiles remain pending across saves until the saved device appears.
 The Linux input-layout choice can correct X/Y for an unrecognized input driver;
 controller style selects the displayed button labels.

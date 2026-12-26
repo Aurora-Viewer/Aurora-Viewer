@@ -3,6 +3,8 @@
 //   newview/fslslpreproc.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
+//     with changes by Tankmaster Finesmith (port from the NaCl viewer) and
+//     Kadah Coba (__UNIXTIME__ macro) after a patch by WolfGang Senizen
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

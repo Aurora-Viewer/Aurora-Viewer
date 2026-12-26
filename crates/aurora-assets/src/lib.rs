@@ -42,19 +42,22 @@ pub mod j2k;
 pub mod llm;
 pub mod material;
 pub mod mesh;
+pub mod mesh_lod;
 pub mod mesh_physics;
 pub mod sealed;
 pub mod skeleton;
 pub mod wearable;
 
 pub use anim::{
-    Animation, JointMotion, native_joint_priorities, parse_animation, parse_animation_upload, prepare_animation_upload,
+    Animation, JointMotion, StoredAnimation, native_joint_priorities, parse_animation, parse_animation_upload, prepare_animation_upload,
     rewrite_animation_upload,
 };
 pub use j2k::{DecodeTimings, DecodedImage, J2kInfo, bytes_for_discard, decode_j2k, decode_j2k_timed, j2k_info};
 pub use llm::{LlmMesh, LlmMorph, parse_llm};
 pub use material::{AlphaMode, PbrMaterial, TextureTransform, parse_material_asset};
-pub use mesh::{MeshFace, MeshHeader, SkinInfo, decode_mesh_lod, decode_skin, legacy_triangle_order, parse_mesh_header};
+pub use mesh::{
+    MeshFace, MeshHeader, SkinInfo, adaptive_triangle_order, decode_mesh_lod, decode_skin, legacy_triangle_order, parse_mesh_header,
+};
 pub use skeleton::{Joint, Skeleton};
 
 /// Error type shared by all asset decoders.

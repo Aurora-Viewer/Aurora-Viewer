@@ -6,6 +6,8 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h, newview/pipeline.cpp
 //     Copyright (C) 2002-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, interface in mouselook;
+//     Conversations and Radar in mouselook)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -73,7 +75,7 @@ pub struct Interface {
     peek_sides: [bool; 2],
     /// ConfirmHideUI is asked (Firestorm's bars).
     pub confirm: bool,
-    /// "Confirm before hiding the interface", as ticked in the question.
+    /// "Ask before hiding the interface", as ticked in the question.
     pub confirm_again: bool,
     /// The room the bars left the last time they were shown, and the top of
     /// the bottom bar: the windows keep it while they are hidden.

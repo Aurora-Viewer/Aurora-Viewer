@@ -60,4 +60,26 @@ foreach ($c in $cases) {
 }
 if ($failed) { Write-Host "$failed of $($cases.Count) release build PR case(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host "Release build of a PR: $($cases.Count) cases as expected."
+
+# Invoke-Checked stops the build on a command that is not installed: such a
+# command sets no exit code, and the last one's (0, from the git commands
+# before the build) stood for it, so the release was packaged from the
+# executable of an earlier build.
+$checked = @(
+    @{ Name = 'a command that works'; Run = { git --version | Out-Null }; Stops = $false }
+    @{ Name = 'a command that fails'; Run = { git rev-parse --verify --quiet refs/heads/aurora-no-such-branch }; Stops = $true }
+    @{ Name = 'a command that is not installed'; Run = { aurora-no-such-command build }; Stops = $true }
+)
+foreach ($c in $checked) {
+    git --version | Out-Null
+    $stopped = ''
+    try { Invoke-Checked 'cargo build' $c.Run } catch { $stopped = "$($_.Exception.Message)" }
+    $asExpected = if ($c.Stops) { $stopped.StartsWith('Failed: cargo build (') } else { -not $stopped }
+    if (-not $asExpected) {
+        Write-Host ("FAIL Invoke-Checked, {0}: got '{1}'" -f $c.Name, $stopped) -ForegroundColor Red
+        $failed++
+    }
+}
+if ($failed) { Write-Host "$failed Invoke-Checked case(s) failed." -ForegroundColor Red; exit 1 }
+Write-Host "Invoke-Checked: $($checked.Count) cases as expected."
 exit 0

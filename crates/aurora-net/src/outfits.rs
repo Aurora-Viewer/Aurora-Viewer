@@ -10,6 +10,8 @@
 //   newview/llviewerinventory.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, folder sync without AIS) and
+//     Ansariel Hiller (FS:Ansariel UDP-Msg, inventory over UDP for OpenSim)
 //   newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

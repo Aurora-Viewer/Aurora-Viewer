@@ -145,6 +145,18 @@ fn section(name: &str) -> usize {
 pub(super) fn side_of(name: &str) -> Option<bool> {
     stem(name).1
 }
+/// A joint's label with its own side when it has one ("Elbow · left"),
+/// whatever side the window edits: for a notice that names joints of both
+/// sides.
+pub(super) fn sided_label(name: &str) -> String {
+    match side_of(name) {
+        Some(left) => {
+            let side = aurora_i18n::text(if left { "poser-side-word-left" } else { "poser-side-word-right" });
+            aurora_i18n::tr!("poser-joint-side", joint = label(name), side = side).to_string()
+        }
+        None => label(name),
+    }
+}
 /// The finger rows of the Hands grid, in the window's order, with their
 /// Bento stem and label.
 pub(super) const FINGERS: [(&str, &str); 5] = [

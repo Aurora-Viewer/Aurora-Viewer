@@ -390,6 +390,7 @@ impl BuyCurrencyUi {
         self.confirm_dialog(ctx, p, &mut out);
         // canClose: not while the purchase is with the helper
         if (!open || close) && !self.buying() {
+            widgets::closed_by_user(ctx, "buy_currency");
             *self = BuyCurrencyUi::default();
         }
         out

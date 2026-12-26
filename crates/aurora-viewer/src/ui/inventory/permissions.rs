@@ -196,7 +196,7 @@ impl Permissions {
             label.append(" ", 0.0, TextFormat::simple(FontId::proportional(12.0), p.muted));
             self.append_with_rights(&mut label, p, &crate::ui::fonts::semibold(ui.ctx()), rights);
         }
-        super::super::widgets::inventory_item_label(ui, label, selected, egui::Sense::click_and_drag(), None)
+        super::super::widgets::inventory_item_label(ui, label, selected, egui::Sense::click_and_drag(), false)
     }
 }
 

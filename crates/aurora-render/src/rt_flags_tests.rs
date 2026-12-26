@@ -655,7 +655,13 @@ fn own_shader() -> String {
 #[test]
 fn a_curved_pixels_ray_passes_its_own_rounding_by_the_rule() {
     let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
-    assert!(common.contains("    if (curved && s.back && own_rounding(c.t, h.record, h.primitive)) {\n        return false;\n    }\n"));
+    // (such a face goes by, kind 1, or under the sun's rule for the faces
+    // the culling leaves out is a way out, which stops nothing by itself:
+    // rt_shadows.rs `a_turned_faces_ray_passes_what_the_culling_leaves_out`)
+    assert!(common.contains(
+        "    if (curved) {\n        let left_out = cull_leaves_out(c.front_face);\n        if (s.back && own_rounding(c.t, h.record, h.primitive)) {\n            kind = select(3u, 1u, left_out || !facet_rule());\n"
+    ));
+    assert!(common.contains("    if (kind == 1u || masked_out(h.record, s.uv)) {\n        return false;\n    }\n"));
     let shader = own_shader();
     assert!(shader.contains("const OWN_REACH: f32 = 4.0;\nconst OWN_FACES: f32 = 2.0;"));
     assert!(shader.contains("    return t < OWN_FACES * face_span(record, primitive);\n}"));

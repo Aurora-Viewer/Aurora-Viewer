@@ -756,7 +756,7 @@ impl SearchUi {
         let kind = self.aurora.kind;
         let mut asks = 0;
         let mut goto = None;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("aurora-search-rows", kind as usize))
             .auto_shrink([false, false])
             .show(ui, |ui| {

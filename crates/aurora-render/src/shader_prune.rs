@@ -897,6 +897,19 @@ pub(crate) fn staged(
     (module.functions.len(), words)
 }
 
+/// The names of the functions one entry point keeps as a backend gets it for
+/// a pipeline that sets `constants` (naga's own preparation).
+#[cfg(test)]
+pub(crate) fn functions_of(module: &naga::Module, stage: naga::ShaderStage, entry: &str, constants: &[(&str, f64)]) -> Vec<String> {
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(module)
+        .unwrap_or_else(|e| panic!("the module is not valid: {e:?}"));
+    let constants = constants.iter().map(|(name, value)| (name.to_string(), *value)).collect();
+    let (module, _) = naga::back::pipeline_constants::process_overrides(module, &info, Some((stage, entry)), &constants)
+        .unwrap_or_else(|e| panic!("{entry}: {e}"));
+    module.functions.iter().filter_map(|(_, f)| f.name.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1424,7 +1437,7 @@ mod tests {
     /// the drivers are no longer given.
     #[test]
     fn the_scene_module_is_pruned_of_its_compiled_out_paths() {
-        use crate::renderer::ShaderPaths;
+        use crate::shader_paths::ShaderPaths;
         let mut results = Vec::new();
         for (name, paths) in [("all paths", ShaderPaths::ALL), ("no path", ShaderPaths::NONE)] {
             let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), paths);
@@ -1464,18 +1477,180 @@ mod tests {
         assert!(none.2.1 < none.1.1, "{none:?}");
     }
 
+    /// How many times the code of `target` is in `function` once every call
+    /// is inlined, as the drivers' compilers have it.
+    fn copies(
+        module: &naga::Module,
+        function: &naga::Function,
+        target: naga::Handle<Function>,
+        known: &mut std::collections::HashMap<naga::Handle<Function>, u64>,
+    ) -> u64 {
+        let mut called = Vec::new();
+        statements(&function.body, &mut |statement| {
+            if let Statement::Call { function, .. } = statement {
+                called.push(*function);
+            }
+        });
+        let mut total = 0;
+        for callee in called {
+            total += if callee == target {
+                1
+            } else if let Some(&n) = known.get(&callee) {
+                n
+            } else {
+                let n = copies(module, &module.functions[callee], target, known);
+                known.insert(callee, n);
+                n
+            };
+        }
+        total
+    }
+
+    /// The functions that call `target` themselves, among `function` (named
+    /// `name`) and what it calls; `seen` holds the ones already looked at.
+    fn callers(
+        module: &naga::Module,
+        name: &str,
+        function: &naga::Function,
+        target: naga::Handle<Function>,
+        seen: &mut std::collections::HashSet<naga::Handle<Function>>,
+        found: &mut std::collections::BTreeSet<String>,
+    ) {
+        let mut called = Vec::new();
+        statements(&function.body, &mut |statement| {
+            if let Statement::Call { function, .. } = statement {
+                called.push(*function);
+            }
+        });
+        for callee in called {
+            if callee == target {
+                found.insert(name.to_owned());
+            } else if seen.insert(callee) {
+                let inner = &module.functions[callee];
+                callers(module, inner.name.as_deref().unwrap_or("unnamed"), inner, target, seen, found);
+            }
+        }
+    }
+
+    /// The waves' test stays a function of its own on Metal, called and not
+    /// copied into each fragment that takes fog: Apple's compiler crashed
+    /// (XPC_ERROR_CONNECTION_INTERRUPTED) on some of those fragments with
+    /// the waves' code in them, and the ones it took drew slower. naga
+    /// writes a function whose name ends in `_noinline` so, in our fork.
+    #[test]
+    fn the_waves_test_is_never_inlined_on_metal() {
+        use naga::back::msl;
+        let module = parsed(&crate::renderer::scene_shader_source(
+            wgpu::Features::empty(),
+            crate::shader_paths::ShaderPaths::ALL,
+        ));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the scene's module is valid");
+        let entry = module.entry_points.iter().find(|e| e.name == "fs_opaque").expect("fs_opaque");
+        let options = msl::Options {
+            lang_version: (3, 0),
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        let pipeline = msl::PipelineOptions {
+            entry_point: Some((entry.stage, entry.name.clone())),
+            ..Default::default()
+        };
+        let (module, info) =
+            naga::back::pipeline_constants::process_overrides(&module, &info, None, &Default::default()).expect("the constants' defaults");
+        let (text, _) = msl::write_string(&module, &info, &options, &pipeline).expect("Metal's shader");
+        assert!(text.contains("__attribute__((noinline)) bool water_fx_under_waves_noinline("));
+    }
+
+    /// The wind's waves (`water_fx_wave`, some 1,900 lines once inlined) are
+    /// worked out where a fragment asks whether the water fogs it
+    /// (`water_fogs_source`). The test is asked once for a point and the wave
+    /// called from one place: each further call is the waves' code again in
+    /// the compiled shader. With four copies in a shaded fragment and in an
+    /// impostor's card (six in the terrain and in a particle), an Apple
+    /// GPU's compiler gave up on the cards.
+    #[test]
+    fn the_waves_code_is_in_a_fogged_fragment_once() {
+        let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), crate::shader_paths::ShaderPaths::ALL);
+        let module = parsed(&source);
+        let named = |name: &str| {
+            module
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no `{name}` in the scene's module"))
+        };
+        let (wave, _) = named("water_fx_wave");
+        let mut known = std::collections::HashMap::new();
+        for name in [
+            "water_fx_under_waves_noinline",
+            "water_fogs_source",
+            "apply_fog",
+            "shade_material",
+            "impostor_color",
+            "terrain_color",
+            "terrain_pbr_shaded",
+            "water_particle_color",
+            "snow_cover",
+        ] {
+            let n = copies(&module, named(name).1, wave, &mut known);
+            assert_eq!(n, 1, "`{name}` holds the waves' code {n} times");
+        }
+        // and so the fragments they shade: an opaque face, an impostor's
+        // card, the terrain, a particle, the sea's spray (above and under
+        // the surface) and the rain's wet ground with its snow
+        for name in [
+            "fs_opaque",
+            "fs_mask",
+            "fs_impostor",
+            "fs_terrain",
+            "fs_terrain_pbr",
+            "fs_particle",
+            "fs_water_particle",
+            "fs_water_particle_under",
+            "fs_rain_wet",
+            "fs_rain_wet_g",
+        ] {
+            let entry = module
+                .entry_points
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("no `{name}` in the scene's module"));
+            let n = copies(&module, &entry.function, wave, &mut known);
+            assert_eq!(n, 1, "`{name}` holds the waves' code {n} times");
+        }
+        // and the wave is called by its test alone, which Metal keeps a
+        // call (`the_waves_test_is_never_inlined_on_metal`): a fragment that
+        // called the wave itself would have its code inlined again, the
+        // one Apple's compiler crashed on. (The water's own vertex shader
+        // calls it too, `vs_water` in env.wgsl: not a fragment.)
+        let (mut seen, mut found) = Default::default();
+        for entry in module.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
+            callers(&module, &entry.name, &entry.function, wave, &mut seen, &mut found);
+        }
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            ["water_fx_under_waves_noinline"],
+            "what calls the wave in the scene's fragments"
+        );
+    }
+
     /// Each set of paths the settings can ask for, in the scene's module
     /// and in the screen-space reflections': valid once pruned, and every
     /// entry point translated.
     #[test]
     fn every_set_of_paths_is_still_translated_once_pruned() {
-        use crate::renderer::ShaderPaths;
+        use crate::shader_paths::ShaderPaths;
         for bits in 0..8u32 {
-            let paths = ShaderPaths {
-                soft: bits & 1 != 0,
-                traced: bits & 2 != 0,
-                shadows: bits & 4 != 0,
-            };
+            // (the settings' three paths as the bits say, the frames' all in)
+            let paths = ShaderPaths::ALL
+                .without(ShaderPaths::SOFT)
+                .without(ShaderPaths::TRACED)
+                .without(ShaderPaths::SHADOW)
+                .with(ShaderPaths::SOFT, bits & 1 != 0)
+                .with(ShaderPaths::TRACED, bits & 2 != 0)
+                .with(ShaderPaths::SHADOW, bits & 4 != 0);
             let reflections = format!(
                 "{}\n{}",
                 crate::renderer::common_shader_for(paths),
