@@ -132,6 +132,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FIRE-3605, display name notices
 //     optional)
+//   newview/llagentwearables.cpp, llappearance/llwearable.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -808,6 +811,10 @@ pub struct World {
     /// Bakes the scene swapped in, by avatar (`refresh_bakes`).
     bake_refreshes: HashMap<Uuid, u64>,
     shape_preview: Option<Vec<u8>>,
+    /// The look just saved from an editor, drawn for our own avatar until the
+    /// region sends an appearance that brings news about the parameters
+    /// (`hold_saved_shape`).
+    shape_saved: Option<Vec<u8>>,
     preview_bakes: HashMap<usize, Uuid>,
     /// Our own bakes as last sent (local_bakes.rs). The region does not send
     /// our appearance back after a change (OpenSim sends it to the others),
@@ -1434,6 +1441,7 @@ impl World {
             appearance_counter: 1,
             bake_refreshes: HashMap::new(),
             shape_preview: None,
+            shape_saved: None,
             preview_bakes: HashMap::new(),
             local_bakes: HashMap::new(),
             shape_preview_generation: 0,
@@ -3390,6 +3398,11 @@ impl World {
         {
             return Some(values);
         }
+        if *avatar == self.agent_id
+            && let Some(values) = &self.shape_saved
+        {
+            return Some(values);
+        }
         if let Some(values) = self.shape_tweens.shown(avatar) {
             return Some(values);
         }
@@ -3440,6 +3453,29 @@ impl World {
             self.shape_preview = values;
             self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
         }
+    }
+
+    /// Our own avatar keeps showing a look that was just saved until the
+    /// region's appearance of ours brings news about the parameters: closing
+    /// the editor must not bring the old look back while the bake is under way.
+    /// Follows Firestorm, whose own avatar never waits for the region's answer:
+    /// `LLAgentWearables::saveWearable` (indra/newview/llagentwearables.cpp)
+    /// makes the saved copy the worn one and `LLWearable::writeToAvatar`
+    /// (indra/llappearance/llwearable.cpp) writes its values into the avatar
+    /// (originally LGPL 2.1). `None` drops it.
+    pub fn hold_saved_shape(&mut self, values: Option<Vec<u8>>) {
+        if self.shape_saved != values {
+            self.shape_saved = values;
+            self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
+        }
+    }
+
+    /// What an editor lays its draft over: the look saved and not yet
+    /// answered by the region, else the region's last appearance of ours. A
+    /// second save before the answer then keeps the first one. A draft in
+    /// progress is not part of it.
+    pub fn editor_base_params(&self) -> &[u8] {
+        self.shape_saved.as_deref().unwrap_or_else(|| self.server_visual_params())
     }
 
     pub fn server_visual_params(&self) -> &[u8] {
@@ -4485,6 +4521,15 @@ impl World {
                 }
                 self.appearance_counter += 1;
                 if own {
+                    // An answer from before the save, still on its way, has the
+                    // old values again: it must not bring the old look back.
+                    if self
+                        .appearances
+                        .get(&id)
+                        .is_none_or(|(old, _)| old.visual_params != a.visual_params)
+                    {
+                        self.hold_saved_shape(None);
+                    }
                     // (with the outfit restore lines: when our bakes came; the
                     // hover height is the one the region tells the other
                     // viewers: after a region change, what the region left
