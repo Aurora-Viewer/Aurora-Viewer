@@ -1050,6 +1050,7 @@ pub fn tab(
                         == Some(row.id),
                 );
                 resp.dnd_set_drag_payload(crate::ui::call_invite::PersonDrag(row.id));
+                crate::ui::call_invite::PersonDrag::note_chosen(&resp, row.id, &st.radar_selected);
                 if !ui.is_rect_visible(rect) {
                     if !anonymous {
                         super::rows::list_menu(
