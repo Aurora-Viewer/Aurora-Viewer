@@ -1625,6 +1625,41 @@ pub fn probe_cloud_ambient_from_env() -> Option<bool> {
     switch_named(std::env::var("AURORA_PROBE_CLOUD_AMBIENT").ok()?.as_str())
 }
 
+/// The local exposure's settings (local_exposure.rs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalExposureSettings {
+    pub on: bool,
+    /// 0 to 1: how much of it, and of what it gives the shadows back (0:
+    /// the bright parts alone are held back).
+    pub strength: f32,
+    pub shadows: f32,
+}
+
+impl Default for LocalExposureSettings {
+    fn default() -> Self {
+        LocalExposureSettings {
+            on: true,
+            strength: 1.0,
+            shadows: 1.0,
+        }
+    }
+}
+
+impl LocalExposureSettings {
+    /// With `AURORA_LOCAL_EXPOSURE=0|1`, `AURORA_LOCAL_EXPOSURE_STRENGTH`
+    /// and `AURORA_LOCAL_EXPOSURE_SHADOWS` (0 to 100) in place of
+    /// Preferences' for this launch (docs/TESTING.md).
+    pub fn for_launch(self) -> Self {
+        let read = |name: &str| std::env::var(name).ok();
+        let share = |name: &str, or: f32| read(name).and_then(|v| percent_named(&v)).unwrap_or(or);
+        LocalExposureSettings {
+            on: read("AURORA_LOCAL_EXPOSURE").and_then(|v| switch_named(&v)).unwrap_or(self.on),
+            strength: share("AURORA_LOCAL_EXPOSURE_STRENGTH", self.strength),
+            shadows: share("AURORA_LOCAL_EXPOSURE_SHADOWS", self.shadows),
+        }
+    }
+}
+
 /// A percentage, 0 to 100, as a share of 1.
 fn percent_named(value: &str) -> Option<f32> {
     let percent: f32 = value.trim().parse().ok()?;
@@ -1974,6 +2009,8 @@ pub struct RenderSettings {
     /// log-average luminance, which stays put as lamps enter and leave the
     /// view (exposure.wgsl `dark_factor`), not by its average.
     pub exposure_steady_dark: bool,
+    /// The local exposure (local_exposure.rs).
+    pub local_exposure: LocalExposureSettings,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
     /// while it rains, even with them off, for the wet surfaces' smooth
     /// facings and materials (the reflections themselves only with `ssr`).
@@ -2076,6 +2113,7 @@ impl Default for RenderSettings {
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
+            local_exposure: LocalExposureSettings::default(),
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
@@ -2745,6 +2783,9 @@ pub struct FrameParams {
     /// This frame is one of that film's: the film's time since the one
     /// before it, which the exposure eases by.
     pub film_dt: Option<f32>,
+    /// The view is of another place than the last frame's (a teleport's
+    /// arrival): the local exposure takes its level at once.
+    pub exposure_cut: bool,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,

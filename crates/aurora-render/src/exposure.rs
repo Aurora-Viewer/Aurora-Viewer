@@ -218,6 +218,22 @@ pub(crate) struct FrameExposure {
     pub(crate) scale: f32,
 }
 
+/// How a frame's exposure moved, for the local exposure, which goes by the
+/// same clock (local_exposure.rs).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Eased {
+    /// The seconds eased over, and the speed (1/s).
+    pub(crate) dt: f32,
+    pub(crate) speed: f32,
+    /// From its target at once, and the last exposure held.
+    pub(crate) reset: bool,
+    pub(crate) hold: bool,
+    /// The most the curve gives under this sky; 0 where it takes nothing
+    /// from a bright view that the shadows could be given back: the
+    /// automatic exposure off or locked, or a sky without exposure.
+    pub(crate) curve_max: f32,
+}
+
 pub(crate) struct Exposure {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
@@ -238,6 +254,10 @@ pub(crate) struct Exposure {
     next_log: Instant,
     range: (f32, f32),
     read_range: (f32, f32),
+    /// Whether the shadows could be given something back (`Eased::curve_max`),
+    /// now and when the read back was taken.
+    gives: bool,
+    read_gives: bool,
 }
 
 impl Exposure {
@@ -336,6 +356,8 @@ impl Exposure {
             next_log: now + LOG_AFTER_CHANGE,
             range: (1.0, 1.0),
             read_range: (1.0, 1.0),
+            gives: false,
+            read_gives: false,
         }
     }
 
@@ -363,11 +385,16 @@ impl Exposure {
                     let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                     let (lo, hi) = self.read_range;
                     log::info!(
-                        "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, level {:.4}, range {lo:.3} to {hi:.3})",
+                        "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, level {:.4}, range {lo:.3} to {hi:.3}, {:.3} stops to give back)",
                         f(0),
                         f(4),
                         f(8),
-                        f(16)
+                        f(16),
+                        if self.read_gives {
+                            (hi / f(20).max(1e-6)).log2().clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        }
                     );
                 }
                 self.readback.unmap();
@@ -378,6 +405,7 @@ impl Exposure {
                 encoder.copy_buffer_to_buffer(&self.state, 0, &self.readback, 0, STATE_BYTES);
                 self.read_state.store(ENCODED, Ordering::Release);
                 self.read_range = self.range;
+                self.read_gives = self.gives;
                 self.next_log = now + LOG_INTERVAL;
             }
             _ => {}
@@ -420,10 +448,7 @@ impl Exposure {
         f: &FrameExposure,
         post: &wgpu::Buffer,
         offset: u64,
-    ) {
-        let Some(bg) = &self.bg else {
-            return;
-        };
+    ) -> Eased {
         let now = Instant::now();
         let passed = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         let dt = f.film_dt.unwrap_or(passed);
@@ -446,10 +471,20 @@ impl Exposure {
         let lock = lock().filter(|_| f.tone_mapped && f.hdr);
         let reset = on == self.was_off || Override::from_env() == Override::Alternate || !f.hdr || lock.is_some() || turned;
         self.was_off = !on;
+        let eased = Eased {
+            dt,
+            speed: -SPEED_ERROR.ln() / SPEED_TARGET,
+            reset,
+            hold: f.hold,
+            curve_max: if on && lock.is_none() && hi > 1.0 { hi } else { 0.0 },
+        };
+        let Some(bg) = &self.bg else {
+            return eased;
+        };
         let (low, stops) = dark_band(f.steady_dark).unwrap_or((0.0, 1.0));
         let u = ExposureU {
             a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
-            b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { -SPEED_ERROR.ln() / SPEED_TARGET }],
+            b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { eased.speed }],
             c: [f.scale, lock.unwrap_or(0.0), low, stops],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
@@ -463,9 +498,11 @@ impl Exposure {
             pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.state, 0, post, offset, 4);
+        self.gives = eased.curve_max > 0.0;
         if !f.hold {
             self.log(encoder, now);
         }
+        eased
     }
 
     /// The exposure's state on the GPU, the whole exposure at

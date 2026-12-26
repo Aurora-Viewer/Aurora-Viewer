@@ -435,6 +435,8 @@ struct PostU {
     ripple: [[f32; 4]; 2],
     /// x: the pixels between CAS's taps (`FrameParams::photo_reduced`).
     sharpen_step: [f32; 4],
+    /// x: 1 with the local exposure, y its strength, z the shadows'.
+    local_exposure: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -3494,6 +3496,7 @@ pub(crate) struct Backend {
     bloom: crate::bloom::Bloom,
     /// The automatic exposure of skies that are not classic (exposure.rs).
     exposure: crate::exposure::Exposure,
+    local_exposure: crate::local_exposure::LocalExposure,
     /// The photo viewfinder's luminance histogram (histogram.rs).
     histogram: crate::histogram::Histogram,
     /// The small pictures of the view asked for (thumbnail.rs).
@@ -8017,6 +8020,7 @@ impl Backend {
         }
         let mut exposure = crate::exposure::Exposure::new(&device);
         exposure.bind(&device, &targets.color, &targets.depth_ss, &glow.views[1]);
+        let local_exposure = crate::local_exposure::LocalExposure::new(&device, exposure.state());
         let mut histogram = crate::histogram::Histogram::new(&device);
         histogram.bind(&device, &targets.color);
         lost_at_start(&lost, &surface)?;
@@ -8226,6 +8230,7 @@ impl Backend {
             blend_ao_depth: true,
             bloom,
             exposure,
+            local_exposure,
             histogram,
             thumbnails: crate::thumbnail::Thumbnails::new(),
             water_shore,
@@ -15147,6 +15152,7 @@ impl Backend {
             p.params.photo_job = None;
             p.params.film_job = None;
             p.params.film_dt = None;
+            p.params.exposure_cut = false;
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
@@ -17725,6 +17731,14 @@ impl Backend {
             || self.taa.as_ref().is_some_and(|t| t.metalfx.is_some());
         let cas = hdr && (dlss_on || !matches!(self.settings.aa, AntiAliasing::Fsr(_)));
         let (post_sharpen, mut upscale_sharpen) = crate::rlva::resolution::sharpening(f.sharpen, cas, spatial_upscale);
+        let local = self.settings.local_exposure;
+        let local_frame = crate::local_exposure::LocalFrame::of(crate::local_exposure::Drawn {
+            on: local.on && hdr && !f.sky.no_post,
+            photo: snapshot.is_some() && f.film_dt.is_none(),
+            tile: f.photo_tile != Mat4::IDENTITY,
+            measured: f.photo_context == crate::types::PhotoContext::Use,
+            partial: f.cutout || snapshot.is_some_and(|s| s.cube.is_some()),
+        });
         let mut post = PostU {
             exposure: if hdr { f.exposure } else { 1.0 },
             // SMAA works on a gamma-encoded 8-bit image
@@ -17801,6 +17815,16 @@ impl Backend {
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
+            local_exposure: [
+                if local_frame == crate::local_exposure::LocalFrame::Off {
+                    0.0
+                } else {
+                    1.0
+                },
+                local.strength,
+                local.shadows,
+                0.0,
+            ],
             sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
@@ -22409,7 +22433,7 @@ impl Backend {
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
         mark(&mut encoder, MARK_EXPOSURE_BEGIN);
-        self.exposure.encode(
+        let eased = self.exposure.encode(
             &self.queue,
             &mut encoder,
             &crate::exposure::FrameExposure {
@@ -22433,6 +22457,19 @@ impl Backend {
             POST_AUTO_EXPOSURE_OFFSET,
         );
         mark(&mut encoder, MARK_EXPOSURE_END);
+        // ---- local exposure, from the image the tone mapping reads (sharp:
+        // its depth of field and motion blur left out)
+        self.local_exposure.encode(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            post_src,
+            self.exposure.state(),
+            local_frame,
+            &eased,
+            self.motion_cut || f.exposure_cut,
+            f.photo_job.is_some(),
+        );
         mark(&mut encoder, MARK_LOCAL_EXPOSURE_END);
         // the viewfinder's histogram, of the live view only
         if let Some(exposure) = histogram
@@ -22629,6 +22666,7 @@ impl Backend {
                 Some(st) => (&st.ldr, &self.smaa.post_ldr, None, ts),
                 None => (post_target, &self.pipelines.post, ts, None),
             };
+            let post_group = self.bloom.post_group(&self.device, self.local_exposure.views(local_frame));
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("post"),
@@ -22648,7 +22686,7 @@ impl Backend {
                 });
                 pass.set_pipeline(post_pipe);
                 pass.set_bind_group(0, post_bg, &[]);
-                pass.set_bind_group(1, self.bloom.post_bg(), &[]);
+                pass.set_bind_group(1, &post_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             if let Some(st) = &self.smaa_targets {
@@ -24574,6 +24612,23 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             ..Default::default()
         });
         let bloom = crate::test_gpu::mottled(&device, &queue, 1, 1);
+        // (the local exposure, off)
+        let grid = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let draw = |scale: u32, step: u32, strength: f32| {
             let params = PostU {
                 exposure: 1.0,
@@ -24602,7 +24657,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                             resource: wgpu::BindingResource::Sampler(&sampler),
                         },
                     ],
-                    _ => vec![image(0, &bloom)],
+                    _ => vec![image(0, &bloom), image(1, &grid), image(2, &bloom)],
                 },
             )
         };

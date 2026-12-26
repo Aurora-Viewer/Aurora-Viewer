@@ -690,6 +690,8 @@ pub struct App {
     vr_walk_override: crate::camera::vr::WalkOverride,
     vr_follow_flags: Option<u32>,
     vr_revision: u64,
+    /// A teleport has just arrived (`FrameParams::exposure_cut`).
+    exposure_cut: bool,
     vr_reference_generation: Option<u64>,
     vr_focused: bool,
     vr_toggle: bool,
@@ -2536,6 +2538,7 @@ impl App {
             vr_walk_override: crate::camera::vr::WalkOverride::default(),
             vr_follow_flags: None,
             vr_revision: 0,
+            exposure_cut: false,
             vr_reference_generation: None,
             vr_focused: false,
             vr_toggle: false,
@@ -5647,6 +5650,7 @@ impl App {
                 self.vr_rebase_after_travel();
             }
             NetEvent::TeleportFinished { .. } => {
+                self.exposure_cut = true;
                 self.scene.textures.start_arrival();
                 self.vr_rebase_after_travel();
                 self.stop_local_typing();
@@ -15391,6 +15395,7 @@ impl App {
             photo_job,
             film_job: self.director_film_job(),
             film_dt: self.director_render_dt().filter(|_| gfx.renderer.film_request.is_some()),
+            exposure_cut: std::mem::take(&mut self.exposure_cut),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR

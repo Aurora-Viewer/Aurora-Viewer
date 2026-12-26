@@ -232,6 +232,7 @@ fn modules() -> Vec<Module> {
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
+        plain!("local_exposure.wgsl"),
         plain!("histogram.wgsl"),
         plain!("shutter.wgsl"),
         plain!("looks.wgsl"),

@@ -550,6 +550,9 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     let hdr = s.hdr_emissive;
     word(hdr, "exposure", Some(hundredths(s.exposure)));
     word(hdr && s.exposure_steady_dark, "exposure-steady", None);
+    let local = hdr && s.local_exposure;
+    word(local, "local-exposure", Some(hundredths(s.local_exposure_strength)));
+    word(local, "local-shadows", Some(hundredths(s.local_exposure_shadows)));
     word(s.glow, "glow", None);
     word(s.bloom, "bloom", None);
     word(s.bloom, "bloom-strength", Some(hundredths(s.bloom_strength)));

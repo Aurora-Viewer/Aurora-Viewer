@@ -26,6 +26,24 @@ use super::super::cx::{Custom, Cx, Nothing, field, fields};
 use super::super::{COMBO_W, blend_order_choice, blend_precisions, preset_choice, stepped, toggle};
 use egui::RichText;
 
+/// A slider of a share, 0 to 1, shown in percent.
+fn percent(ui: &mut egui::Ui, share: &mut f32) -> bool {
+    let mut shown = *share * 100.0;
+    let changed = ui
+        .add(
+            egui::Slider::new(&mut shown, 0.0..=100.0)
+                .custom_parser(aurora_i18n::parse_number)
+                .step_by(1.0)
+                .suffix(" %")
+                .trailing_fill(true),
+        )
+        .changed();
+    if changed {
+        *share = (shown / 100.0).clamp(0.0, 1.0);
+    }
+    changed
+}
+
 pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => quality(cx),
@@ -371,22 +389,7 @@ fn ray_tracing(cx: &mut Cx) {
                 tr!("ui-options-gi-sky-kept"),
                 tr!("ui-options-gi-sky-kept-help"),
                 &field!(rt_gi_sky_kept),
-                |ui, s| {
-                    let mut percent = s.rt_gi_sky_kept * 100.0;
-                    let changed = ui
-                        .add(
-                            egui::Slider::new(&mut percent, 0.0..=100.0)
-                                .custom_parser(aurora_i18n::parse_number)
-                                .step_by(1.0)
-                                .suffix(" %")
-                                .trailing_fill(true),
-                        )
-                        .changed();
-                    if changed {
-                        s.rt_gi_sky_kept = (percent / 100.0).clamp(0.0, 1.0);
-                    }
-                    changed
-                },
+                |ui, s| percent(ui, &mut s.rt_gi_sky_kept),
             );
             cx.greyed(!cx.s.ray_tracing.indirect);
             cx.experimental().toggle(
@@ -1430,6 +1433,26 @@ fn light(cx: &mut Cx) {
             tr!("ui-options-exposure-steady-dark-help"),
             &field!(exposure_steady_dark),
         );
+        cx.experimental().toggle(
+            tr!("ui-options-local-exposure"),
+            tr!("ui-options-local-exposure-help"),
+            &field!(local_exposure),
+        );
+        let off = !cx.s.local_exposure;
+        cx.subs(off, |cx| {
+            cx.row(
+                tr!("ui-options-local-exposure-strength"),
+                tr!("ui-options-local-exposure-strength-help"),
+                &field!(local_exposure_strength),
+                |ui, s| percent(ui, &mut s.local_exposure_strength),
+            );
+            cx.row(
+                tr!("ui-options-local-exposure-shadows"),
+                tr!("ui-options-local-exposure-shadows-help"),
+                &field!(local_exposure_shadows),
+                |ui, s| percent(ui, &mut s.local_exposure_shadows),
+            );
+        });
         cx.greyed(false);
         cx.toggle(
             tr!("ui-options-glow"),
