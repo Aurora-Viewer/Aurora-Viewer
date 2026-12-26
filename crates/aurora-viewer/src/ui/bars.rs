@@ -19,8 +19,9 @@
 //   llui/llurlregistry.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
-//     (fly override)
+//     with changes by Liny Odell (Phoenix, quickjump), Arrehn Oberlander
+//     (fly override), Ansariel Hiller (FS:Ansariel, FIRE-14482, frame rate in
+//     the status bar) and Beq Janus (its colors)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -328,10 +329,28 @@ pub struct IslandsLook {
     pub rights_text: bool,
 }
 
+/// The frame rate the frames are held to, for the frame rate's colour: the
+/// FPS limit when it is on, or the screen's rate under vsync when that is
+/// lower (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp).
+/// None when nothing holds them (#5982). Aurora adds the rate power saving
+/// lowers the frames to (`power`, its own limits of Preferences › Graphics,
+/// `power_saving::lowering`), which Firestorm has no setting for. Nothing
+/// else counts, as in Firestorm: the background cap, `--fps-limit`, another
+/// viewer in front and gaming mode slow the frames without changing the
+/// colour's target.
+pub fn fps_target(cap: bool, limit: u32, vsync: bool, screen_hz: f32, power: Option<u32>) -> Option<f32> {
+    let limit = (cap && limit > 0).then_some(limit as f32);
+    let screen = (vsync && screen_hz.is_finite() && screen_hz > 0.0).then_some(screen_hz);
+    let power = power.map(|fps| fps as f32);
+    [limit, screen, power].into_iter().flatten().reduce(f32::min)
+}
+
 pub struct StatusInfo<'a> {
     pub location_hidden: bool,
     pub show_bug_report: bool,
     pub show_huds: bool,
+    /// The keys of World › HUDs › Show HUDs.
+    pub hud_keys: String,
     pub hud_zoom: f32,
     pub region: &'a str,
     /// Parcel the agent stands on (may be empty).
@@ -464,6 +483,9 @@ pub struct StatusInfo<'a> {
     pub graphics_saved: Vec<(String, bool)>,
     pub fps_cap: bool,
     pub fps_limit: u32,
+    /// The frame rate the frames are held to (`fps_target`): the frame rate's
+    /// readout is teal once it reaches it.
+    pub fps_target: Option<f32>,
     pub camera_preset: crate::camera::CameraPreset,
     /// The interface hidden (an edge brought the islands back), and the
     /// keys of its shortcut.
@@ -1397,11 +1419,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         }
         menu::separator(ui, p);
         menu::command(ui, p, "-HUDs-").submenu("device-desktop-filled", "HUDs", true, |ui| {
-            let mut visible = st.show_huds;
-            if menu::identified(ui, "ui-bars-show-huds", |ui| {
-                flip(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-show-huds"), &mut visible, true)
-            }) {
-                *action = BarAction::ShowHuds(visible);
+            let label = aurora_i18n::tr!("ui-bars-show-huds");
+            if menu::command(ui, p, "ui-bars-show-huds").check_keys("eye-filled", label, st.show_huds, true, &st.hud_keys) {
+                *action = BarAction::ShowHuds(!st.show_huds);
             }
             for (zoom, icon, label) in [
                 (1.0, "restore", aurora_i18n::tr!("ui-bars-normal-size")),
@@ -2411,6 +2431,7 @@ pub(crate) fn collect_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, 
             separator: false,
             enabled: command.ready,
             checked: None,
+            keys: String::new(),
         }));
     super::toolbar::commands::publish(ui.ctx(), catalogue);
 }
@@ -4174,6 +4195,24 @@ pub(crate) fn toolbar_row(
     row: &Row,
     action: &mut BarAction,
 ) -> Vec<egui::Rect> {
+    toolbar_row_dyn(ui, p, icons, buttons, &look, toolbar, panels, mic, row, action)
+}
+
+/// `toolbar_row` for every bar: one copy, not one per `look`
+/// (`widgets::dyn_body`).
+#[allow(clippy::too_many_arguments)]
+fn toolbar_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    buttons: &[crate::ui::skin::ToolButton],
+    look: &dyn Fn(&crate::ui::skin::ToolButton) -> ButtonLook,
+    toolbar: &mut super::toolbar::ToolbarUi,
+    panels: &mut Panels,
+    mic: &mut MicButton,
+    row: &Row,
+    action: &mut BarAction,
+) -> Vec<egui::Rect> {
     let ctx = ui.ctx().clone();
     let look = |button: &super::skin::ToolButton| {
         let mut resolved = look(button);
@@ -4821,7 +4860,7 @@ pub fn bottom_bar(
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
                 let mut rects = Vec::new();
-                egui::ScrollArea::horizontal()
+                crate::ui::scroll_area::ScrollArea::horizontal()
                     .id_salt("toolbar_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)

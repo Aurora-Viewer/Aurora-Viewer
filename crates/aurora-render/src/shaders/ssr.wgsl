@@ -133,7 +133,8 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let sharp = textureLoad(rt_reflect_tex, px, 0);
     let gloss = textureLoad(rt_gloss_tex, px, 0);
     let smooth_k = clamp(1.0 - roughness * 2.0, 0.0, 1.0);
-    let k_sharp = traced_share(roughness) * smooth_k * smooth_k * sharp.a;
+    // (a hit's alpha is 1 and more: rt_reflect.wgsl keeps its distance there)
+    let k_sharp = traced_share(roughness) * smooth_k * smooth_k * min(sharp.a, 1.0);
     let k_gloss = gloss_share(roughness);
     let traced = k_sharp + k_gloss * gloss.a;
     if (traced <= 0.0) {

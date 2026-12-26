@@ -540,7 +540,8 @@ pub enum Action {
     /// Aurora's held shortcut for dragging a visible HUD with the left button.
     HudDrag,
     /// HUD attachments shown or hidden (the Legacy Viewer's View › Show HUD
-    /// Attachments, Alt+Shift+H, `View.ShowHUDAttachments`).
+    /// Attachments, Alt+Shift+H, `View.ShowHUDAttachments`; Alt+Shift+C too
+    /// in Aurora).
     ShowHuds,
     /// "Show transparency" (Firestorm Ctrl+Alt+T).
     ShowTransparency,
@@ -1561,8 +1562,12 @@ impl KeyBindings {
             (Action::RenderObjects, [kalt(K::Digit9, true, true), None]),
             (Action::RenderGrass, [kalt(K::Digit0, true, true), None]),
             (Action::RenderClouds, [kalt(K::Minus, true, true), None]),
-            // menu_viewer.xml: Show HUD Attachments, shortcut="alt|shift|H"
-            (Action::ShowHuds, [kalt(K::KeyH, false, true), None]),
+            // menu_viewer.xml: Show HUD Attachments, shortcut="alt|shift|H".
+            // Alt+Shift+C is Aurora's own second key (human request,
+            // 2026-12-24): the Second Life viewer and Alchemy leave it free,
+            // and in Firestorm it is a hidden entry that only says "Cookies!"
+            // (Advanced › HUD Info › Cookies).
+            (Action::ShowHuds, [kalt(K::KeyH, false, true), kalt(K::KeyC, false, true)]),
             // Aurora's direct HUD gesture must leave Alt to Firestorm's camera (#266).
             (Action::HudDrag, [k(K::ControlLeft), None]),
             (
@@ -1729,6 +1734,9 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
     if !mods.ctrl && !mods.alt {
         return false;
     }
+    if types_cedilla(code, mods, cfg!(target_os = "macos")) {
+        return true;
+    }
     use KeyCode as K;
     match code {
         K::KeyA | K::KeyQ | K::KeyC | K::KeyX | K::KeyV | K::KeyY => mods.ctrl && !mods.alt && !mods.shift,
@@ -1737,6 +1745,13 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
         K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown | K::Home | K::End | K::Backspace | K::Delete => true,
         _ => false,
     }
+}
+
+/// Option+Shift+C types a capital C with a cedilla on a Mac: a focused field
+/// keeps it for its text, and the shortcut of the HUDs on the same keys
+/// (`Action::ShowHuds`) runs everywhere else.
+fn types_cedilla(code: KeyCode, mods: Mods, mac: bool) -> bool {
+    mac && code == KeyCode::KeyC && mods.alt && mods.shift && !mods.ctrl
 }
 
 /// [`text_field_keeps`] for a real key press: a Latin letter is judged by
@@ -1830,11 +1845,40 @@ pub fn keypad_navigation(code: KeyCode) -> Option<KeyCode> {
 /// originally LGPL 2.1). winit keeps the keypad's physical code and reports
 /// the navigation key as the logical one; with NumLock on (a digit) or on
 /// macOS (no NumLock) the keypad keeps its own code.
+///
+/// Only the key's own navigation key counts: an input method reports a
+/// keypad digit as another named key (Process on a Japanese keyboard), and
+/// taking any named key for the arrow turned or crouched the avatar while
+/// typing digits in the chat bar (#6403).
 pub fn binding_code(code: KeyCode, logical: &winit::keyboard::Key) -> KeyCode {
-    match (keypad_navigation(code), logical) {
-        (Some(nav), winit::keyboard::Key::Named(_)) => nav,
+    let Some(nav) = keypad_navigation(code) else {
+        return code;
+    };
+
+    match logical {
+        winit::keyboard::Key::Named(named) if navigation_named(nav) == Some(*named) => nav,
         _ => code,
     }
+}
+
+/// The logical key the system reports for a navigation key.
+fn navigation_named(nav: KeyCode) -> Option<winit::keyboard::NamedKey> {
+    use KeyCode as K;
+    use winit::keyboard::NamedKey as N;
+
+    Some(match nav {
+        K::Insert => N::Insert,
+        K::End => N::End,
+        K::ArrowDown => N::ArrowDown,
+        K::PageDown => N::PageDown,
+        K::ArrowLeft => N::ArrowLeft,
+        K::ArrowRight => N::ArrowRight,
+        K::Home => N::Home,
+        K::ArrowUp => N::ArrowUp,
+        K::PageUp => N::PageUp,
+        K::Delete => N::Delete,
+        _ => return None,
+    })
 }
 
 /// Current modifier state.
@@ -2064,6 +2108,26 @@ impl KeyBindings {
                 }
             }
         }
+    }
+
+    /// Settings-version 58 migration: Show / hide HUDs gets its second
+    /// default key (Alt+Shift+C). Not when its first key was changed or
+    /// cleared, when it already has a second one, or when another action
+    /// uses the new key: the user's own choices stay.
+    pub fn add_second_huds_key(&mut self) {
+        let [first, second] = KeyBindings::default().get(Action::ShowHuds);
+        if let Some(key) = &second
+            && self.get(Action::ShowHuds) == [first, None]
+            && self.rivals(Action::ShowHuds, key).is_empty()
+        {
+            self.set(Action::ShowHuds, 1, second);
+        }
+    }
+
+    /// The first key an action has, as the menus write it at the end of its
+    /// row (empty without one).
+    pub fn menu_keys(&self, a: Action) -> String {
+        self.get(a).iter().flatten().next().map(|b| b.label()).unwrap_or_default()
     }
 
     /// Settings-version 12 migration: a shortcut still on its former default,
@@ -2314,12 +2378,55 @@ impl KeyBindings {
             .map(|(a, _)| *a)
             .collect()
     }
+
+    /// The auto-repeat of a key held before a modifier (W walking, then Ctrl
+    /// for Ctrl+R) is no shortcut press: it keeps its hold, as
+    /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
+    /// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
+    /// repeats Ctrl instead. The window event handlers (the viewer's own
+    /// window, and the windows outside: `App::outside_window_event`) give
+    /// such a repeat to nothing else, egui included (its Undo, gestures,
+    /// Close Window): Aurora's
+    /// own, since the Second Life viewer and Firestorm do not shield a held key
+    /// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
+    /// on Windows. A first press, or the repeat of a key the viewer does not
+    /// hold (the R of a held Ctrl+R), still reaches the shortcuts. Only a key
+    /// held for a world control counts, not one held only for the HUD drag.
+    /// A text field, web page or media page that has the keyboard
+    /// (`field_keys`, in the window the key came from) owns the key, as
+    /// LLViewerWindow::handleKey gives it to the focused element first: there
+    /// the repeat types, also when the viewer
+    /// holds the key for a HUD drag (bound to Shift+W, a W typed in a field
+    /// is held too, and W walks).
+    pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>, field_keys: bool) -> bool {
+        repeat && !field_keys && down.contains(input) && self.held_actions_of(input).iter().any(|a| *a != Action::HudDrag)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
+
+    /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
+    /// its hold instead of reaching Close Window or a command key. A HUD
+    /// drag key held in a text field keeps repeating there.
+    #[test]
+    fn a_held_key_repeat_is_no_shortcut_press() {
+        // a fixed layout: the PC's own (Dvorak) may walk on another key
+        let mut kb = KeyBindings::for_layout(&layout::KeyboardLayout::wasd());
+        let (w, r, b) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR), Input::key(KeyCode::KeyB));
+        kb.set(Action::HudDrag, 0, Some(Binding::plain(b.clone())));
+        let mut down = HashSet::from([w.clone(), b.clone()]);
+        assert!(kb.held_repeat(true, &w, &down, false), "W repeating while walking");
+        assert!(!kb.held_repeat(false, &w, &down, false), "a press is no repeat");
+        assert!(!kb.held_repeat(true, &r, &down, false), "the R of a held Ctrl+R is not held");
+        assert!(!kb.held_repeat(true, &b, &down, false), "B held only for the HUD drag");
+        // a HUD drag on Shift+W holds a W typed in a field: the field owns it
+        assert!(!kb.held_repeat(true, &w, &down, true), "W held in a text field types");
+        down.clear();
+        assert!(!kb.held_repeat(true, &w, &down, false), "a key the viewer does not hold");
+    }
 
     #[test]
     fn standalone_alt_keys_use_platform_labels() {
@@ -3108,6 +3215,24 @@ mod tests {
         assert!(!chat_bar_held_moves(&Input::key(KeyCode::KeyW), false));
     }
 
+    /// An input method reports a keypad digit as a named key that is not
+    /// its arrow (Process on a Japanese keyboard, #6403): the key keeps its
+    /// own code, and typing 6 or 3 in the chat bar no longer turns or
+    /// crouches the avatar.
+    #[test]
+    fn keypad_digit_under_an_input_method_is_no_arrow() {
+        use winit::keyboard::{Key, NamedKey};
+
+        for code in [KeyCode::Numpad6, KeyCode::Numpad3, KeyCode::Numpad8] {
+            for named in [NamedKey::Process, NamedKey::Convert, NamedKey::Enter] {
+                assert_eq!(binding_code(code, &Key::Named(named)), code, "{code:?} as {named:?}");
+            }
+        }
+
+        // the arrow of another keypad key is not this key's either
+        assert_eq!(binding_code(KeyCode::Numpad6, &Key::Named(NamedKey::PageDown)), KeyCode::Numpad6);
+    }
+
     /// NumLock off: the keypad moves and flies like the Legacy Viewer's
     /// (8 / 2 / 4 / 6 walk and turn, 9 / 3 jump and crouch, 7 flies).
     /// NumLock on, its digits keep their own bindings (Ctrl+keypad 8).
@@ -3281,6 +3406,97 @@ mod tests {
         assert_eq!(Action::Fly.time_of_day(), None);
         kb.set(Action::EnvMidnight, 0, None);
         assert_eq!(kb.sanitized().get(Action::EnvMidnight)[0], None);
+    }
+
+    /// Alt+Shift+H, the Legacy Viewer's, and Alt+Shift+C both show or hide
+    /// the HUDs; the other chords of C keep what they do.
+    #[test]
+    fn huds_have_two_default_keys() {
+        let kb = KeyBindings::default();
+        let mods = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+        for key in [KeyCode::KeyH, KeyCode::KeyC] {
+            let input = Input::key(letter(key));
+            assert_eq!(kb.triggered(&input, mods(false, true, true)), Some(Action::ShowHuds), "{key:?}");
+        }
+        let c = Input::key(letter(KeyCode::KeyC));
+        assert_eq!(kb.triggered(&c, mods(true, true, false)), Some(Action::CameraControls));
+        assert_eq!(kb.triggered(&c, mods(true, true, true)), Some(Action::ContactSets));
+        assert_eq!(kb.triggered(&c, mods(false, false, true)), None);
+        // C alone still goes down, and Alt+Shift+C does not
+        let down = HashSet::from([Input::key(KeyCode::KeyC)]);
+        assert!(kb.held(Action::Down, &down, mods(false, false, false)));
+        if letter(KeyCode::KeyC) == KeyCode::KeyC {
+            assert!(!kb.held(Action::Down, &down, mods(false, true, true)));
+        }
+    }
+
+    /// On a Mac, a text field keeps Option+Shift+C, which types a letter
+    /// there; the other keys of the HUDs, and every other system, run the
+    /// shortcut while typing.
+    #[test]
+    fn a_mac_text_field_keeps_the_cedilla_of_the_second_huds_key() {
+        let alt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(types_cedilla(KeyCode::KeyC, alt_shift, true));
+        assert!(!types_cedilla(KeyCode::KeyC, alt_shift, false));
+        assert!(!types_cedilla(KeyCode::KeyH, alt_shift, true));
+        let contact_sets = Mods { ctrl: true, ..alt_shift };
+        assert!(!types_cedilla(KeyCode::KeyC, contact_sets, true));
+        assert_eq!(text_field_keeps(KeyCode::KeyC, alt_shift), cfg!(target_os = "macos"));
+        let typed = winit::keyboard::Key::Character("\u{c7}".into());
+        assert_eq!(
+            text_field_keeps_key(KeyCode::KeyC, Some(&typed), alt_shift),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    /// A profile from before the second key gets it once, unless the user
+    /// changed the shortcut or uses the key for something else.
+    #[test]
+    fn existing_profiles_get_the_second_huds_key_and_choices_stay() {
+        let default = KeyBindings::default();
+        let [first, second] = default.get(Action::ShowHuds);
+        let mut former = default.clone();
+        former.set(Action::ShowHuds, 1, None);
+
+        let mut kb = former.clone();
+        kb.add_second_huds_key();
+        assert_eq!(kb.get(Action::ShowHuds), [first.clone(), second.clone()]);
+
+        // the first key cleared or changed
+        for own in [None, kalt(KeyCode::F7, false, true)] {
+            let mut kb = former.clone();
+            kb.set(Action::ShowHuds, 0, own.clone());
+            kb.add_second_huds_key();
+            assert_eq!(kb.get(Action::ShowHuds), [own, None]);
+        }
+        // a second key of the user's own
+        let own = kalt(KeyCode::F7, false, true);
+        let mut kb = former.clone();
+        kb.set(Action::ShowHuds, 1, own.clone());
+        kb.add_second_huds_key();
+        assert_eq!(kb.get(Action::ShowHuds), [first.clone(), own]);
+        // Alt+Shift+C already used for something else
+        let mut kb = former;
+        kb.set(Action::Mouselook, 1, second.clone());
+        kb.add_second_huds_key();
+        assert_eq!(kb.get(Action::ShowHuds), [first, None]);
+        assert_eq!(kb.get(Action::Mouselook)[1], second);
+    }
+
+    /// The menus name the first key an action has.
+    #[test]
+    fn menus_write_the_first_key_an_action_has() {
+        let mut kb = KeyBindings::default();
+        let [first, second] = kb.get(Action::ShowHuds).map(|b| b.expect("default key").label());
+        assert_eq!(kb.menu_keys(Action::ShowHuds), first);
+        kb.set(Action::ShowHuds, 0, None);
+        assert_eq!(kb.menu_keys(Action::ShowHuds), second);
+        kb.set(Action::ShowHuds, 1, None);
+        assert_eq!(kb.menu_keys(Action::ShowHuds), "");
     }
 
     #[test]

@@ -47,6 +47,7 @@ use super::chat_service::storage::{self, Storage};
 use super::chat_service::{Action, Context, Env, Gates, Manager, PreparedArchive, StateLoad};
 use super::names::{AvatarName, AvatarNames, NameScope};
 use super::{ChatKind, ChatLine, Origin, World};
+use crate::ui::bars::clock::{self, ReceiptClock};
 use aurora_net::NetCommand;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet};
@@ -82,8 +83,7 @@ struct Capture {
     time: SystemTime,
     text: String,
     context: LiveContext,
-    timestamp: u32,
-    logged_at: u32,
+    timing: CaptureTiming,
     /// The bodies of the IMs a long sent line left as, each kept by the
     /// service as its own row (`aurora_net::message_split`); empty when the
     /// line left whole.
@@ -91,6 +91,30 @@ struct Capture {
     /// The capture of a live offer's service copy rather than of the line
     /// itself ([`OfferCopy`]).
     offer: Option<OfferCopy>,
+}
+
+/// The service matching time and the original logging time are distinct:
+/// a clock refinement must not change the minute already written to the
+/// plaintext transcript (#6215).
+#[derive(Debug, Clone, Copy)]
+struct CaptureTiming {
+    timestamp: u32,
+    logged_at: u32,
+    provisional_receipt: Option<ReceiptClock>,
+}
+
+impl CaptureTiming {
+    fn refine_receipt(&mut self, first: ReceiptClock) -> bool {
+        let Some(receipt) = self.provisional_receipt.take() else {
+            return false;
+        };
+        let Some(timestamp) = receipt.refined_timestamp(first) else {
+            return false;
+        };
+        let changed = timestamp != self.timestamp;
+        self.timestamp = timestamp;
+        changed
+    }
 }
 
 /// A live offer's copy in the service (#4891). The service keeps teleport
@@ -182,6 +206,10 @@ pub struct ChatService {
     /// Names the manager waits for.
     names: HashSet<Uuid>,
     views: HashMap<Uuid, DirectView>,
+    /// The last read's number (`next_read`).
+    reads: u64,
+    /// Only open conversations with captures awaiting the first refinement.
+    provisional_receipts: HashSet<Uuid>,
     /// The History window's read, by resident.
     preview: Option<(Uuid, DirectView)>,
     preview_result: Option<(Uuid, Messages)>,
@@ -271,6 +299,14 @@ impl ChatService {
         self.swept.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The number of a new read, never used before: the conversation and the
+    /// History window of one resident read the same history, and the answer
+    /// of one was taken for the other's when each counted its own (#6189).
+    fn next_read(&mut self) -> u64 {
+        self.reads += 1;
+        self.reads
+    }
+
     /// The History window's stitched transcript, once read.
     pub fn take_preview(&mut self, resident: Uuid) -> Option<Messages> {
         match self.preview_result.take() {
@@ -314,6 +350,7 @@ impl World {
         }
         cs.storage = Some(Arc::new(Mutex::new(Storage::new(dir, agent))));
         cs.views.clear();
+        cs.provisional_receipts.clear();
         cs.preview = None;
         cs.names.clear();
         cs.context = None;
@@ -328,6 +365,7 @@ impl World {
         cs.manager.stop();
         cs.storage = None;
         cs.views.clear();
+        cs.provisional_receipts.clear();
         cs.preview = None;
         cs.preview_result = None;
         cs.names.clear();
@@ -397,6 +435,12 @@ impl World {
         // sessions that closed take their view along
         let open: HashSet<Uuid> = self.social.ims.iter().map(|s| s.other).collect();
         self.chat_service.views.retain(|id, _| open.contains(id));
+        if !self.chat_service.provisional_receipts.is_empty() {
+            self.chat_service.provisional_receipts.retain(|id| open.contains(id));
+            if let Some(first) = clock::first_history_refinement() {
+                self.refine_direct_receipts(first);
+            }
+        }
         let place_version = self.chat_log.place_version();
         if self.chat_service.place_version != place_version {
             self.chat_service.place_version = place_version;
@@ -610,9 +654,11 @@ impl World {
             v.history.clear();
             v.captures.clear();
             v.placed = None;
-            v.token += 1;
+            // no read's number: the answer under way is dropped
+            v.token = 0;
             v.loading = false;
         }
+        self.chat_service.provisional_receipts.clear();
         self.chat_service.preview = None;
         self.chat_service.preview_result = None;
         self.chat_service.close_preview = true;
@@ -687,12 +733,13 @@ impl World {
             names: &self.social.avatar_names,
         };
         let read = self.chat_service.manager.begin_view_read(id, Instant::now(), &env);
+        let token = self.chat_service.next_read();
         let Some(v) = self.chat_service.views.get_mut(&id) else {
             return;
         };
         v.stem = stem;
         v.family = family.clone();
-        v.token += 1;
+        v.token = token;
         v.archive_serial = snapshot.archive_serial;
         v.service_allowed = snapshot.service_presentation_allowed;
         let Some(read) = read else {
@@ -703,7 +750,6 @@ impl World {
             return;
         };
         v.loading = true;
-        let token = v.token;
         self.chat_service.dirty = true;
         self.stitched_read(id, token, family, read, SESSION_LIMIT);
     }
@@ -867,12 +913,12 @@ impl World {
                     datetime: format::stamp(l.time, true),
                     // the line's computer time on the grid's clock, as the
                     // capture's (grid_now)
-                    timestamp: Some(capture.map_or(unix_secs(crate::ui::bars::clock::grid_time(l.time)), |c| c.timestamp) as i32),
+                    timestamp: Some(capture.map_or(unix_secs(crate::ui::bars::clock::grid_time(l.time)), |c| c.timing.timestamp) as i32),
                     ..HistoryMessage::default()
                 };
                 row.extra.insert(LINE_KEY.into(), aurora_llsd::Llsd::Integer(i as i32));
                 if let Some(c) = capture {
-                    record_live_message(&mut row, &c.context, c.logged_at);
+                    record_live_message(&mut row, &c.context, c.timing.logged_at);
                 }
                 // a live offer's service copy: a row of its own (OfferCopy)
                 let offers: Messages = captures
@@ -886,10 +932,10 @@ impl World {
                         // same words
                         let mut offer_row = HistoryMessage {
                             from_id: c.offer.as_ref().map(|o| o.from_id),
-                            timestamp: Some(c.timestamp as i32),
+                            timestamp: Some(c.timing.timestamp as i32),
                             ..row.clone()
                         };
-                        record_live_message(&mut offer_row, &c.context, c.logged_at);
+                        record_live_message(&mut offer_row, &c.context, c.timing.logged_at);
                         offer_row
                     })
                     .collect();
@@ -1040,6 +1086,32 @@ impl World {
 
     // ---- live messages --------------------------------------------------
 
+    fn receipt_clock(&self, offline: bool) -> (u32, Option<ReceiptClock>) {
+        if offline || !self.chat_service.enabled {
+            return (grid_now(), None);
+        }
+        let (now, provisional) = clock::capture_history_receipt();
+        (unix_secs(now), provisional)
+    }
+
+    /// Recompose an already displayed history even if no new archive or
+    /// preview arrives. Each pending capture is considered only once; a
+    /// later clock step must not shift previously captured messages.
+    fn refine_direct_receipts(&mut self, first: ReceiptClock) {
+        for id in std::mem::take(&mut self.chat_service.provisional_receipts) {
+            let Some(view) = self.chat_service.views.get_mut(&id) else {
+                continue;
+            };
+            let mut changed = false;
+            for capture in &mut view.captures {
+                changed |= capture.timing.refine_receipt(first);
+            }
+            if changed {
+                self.direct_place(id);
+            }
+        }
+    }
+
     /// An incoming direct message entered its session (processNewMessage):
     /// its capture (the body before the "(Saved …)" notice, the send time
     /// offline, the receipt time online) and the resident's activity.
@@ -1049,9 +1121,14 @@ impl World {
         }
         let context = incoming_context(offline.then_some(raw), !offline);
         let mut timestamp = if offline { sent } else { 0 };
-        let now = grid_now();
+        let (now, provisional_receipt) = self.receipt_clock(offline);
         let context = capture_live_message(raw, &mut timestamp, &context, now);
-        self.direct_capture(from, line_time, line_text, context, timestamp, now);
+        let timing = CaptureTiming {
+            timestamp,
+            logged_at: now,
+            provisional_receipt,
+        };
+        self.direct_capture(from, line_time, line_text, context, timing);
         let env = WorldEnv {
             mutes: &self.mutes,
             names: &self.social.avatar_names,
@@ -1097,7 +1174,12 @@ impl World {
         let now = grid_now();
         let mut timestamp = 0;
         let context = capture_live_message(line_text, &mut timestamp, &context, now);
-        self.direct_capture(to, line_time, line_text, context, timestamp, now);
+        let timing = CaptureTiming {
+            timestamp,
+            logged_at: now,
+            provisional_receipt: None,
+        };
+        self.direct_capture(to, line_time, line_text, context, timing);
         let parts = aurora_net::message_split::message_parts(line_text);
         if parts.len() > 1
             && let Some(c) = self.chat_service.views.get_mut(&to).and_then(|v| v.captures.last_mut())
@@ -1112,15 +1194,17 @@ impl World {
         self.chat_service.dirty = true;
     }
 
-    fn direct_capture(&mut self, id: Uuid, time: SystemTime, text: &str, context: LiveContext, timestamp: u32, logged_at: u32) {
+    fn direct_capture(&mut self, id: Uuid, time: SystemTime, text: &str, context: LiveContext, timing: CaptureTiming) {
         self.direct_open(id);
         if let Some(v) = self.chat_service.views.get_mut(&id) {
+            if timing.provisional_receipt.is_some() {
+                self.chat_service.provisional_receipts.insert(id);
+            }
             v.captures.push(Capture {
                 time,
                 text: text.to_owned(),
                 context,
-                timestamp,
-                logged_at,
+                timing,
                 parts: Vec::new(),
                 offer: None,
             });
@@ -1150,13 +1234,18 @@ impl World {
         let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
         let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
         let mut timestamp = if im.offline { im.timestamp } else { 0 };
-        let now = grid_now();
+        let (now, provisional_receipt) = self.receipt_clock(im.offline);
         let context = capture_live_message(&raw, &mut timestamp, &context, now);
+        let timing = CaptureTiming {
+            timestamp,
+            logged_at: now,
+            provisional_receipt,
+        };
         let offer = OfferCopy {
             from_id: from,
             card: Some(card),
         };
-        self.direct_offer_capture(from, line, context, timestamp, now, offer);
+        self.direct_offer_capture(from, line, context, timing, offer);
     }
 
     /// Our offer to `to` just went out as `raw`, the body the server keeps,
@@ -1186,11 +1275,16 @@ impl World {
         let now = grid_now();
         let mut timestamp = 0;
         let context = capture_live_message(raw, &mut timestamp, &context, now);
+        let timing = CaptureTiming {
+            timestamp,
+            logged_at: now,
+            provisional_receipt: None,
+        };
         let offer = OfferCopy {
             from_id: self.agent_id,
             card: None,
         };
-        self.direct_offer_capture(to, line, context, timestamp, now, offer);
+        self.direct_offer_capture(to, line, context, timing, offer);
     }
 
     /// The time and text of the newest live line of the conversation with
@@ -1211,11 +1305,10 @@ impl World {
         id: Uuid,
         line: (SystemTime, String),
         context: LiveContext,
-        timestamp: u32,
-        logged_at: u32,
+        timing: CaptureTiming,
         offer: OfferCopy,
     ) {
-        self.direct_capture(id, line.0, &line.1, context, timestamp, logged_at);
+        self.direct_capture(id, line.0, &line.1, context, timing);
         if let Some(c) = self.chat_service.views.get_mut(&id).and_then(|v| v.captures.last_mut()) {
             c.offer = Some(offer);
         }
@@ -1251,7 +1344,7 @@ impl World {
         let stem = preview_stem(self.direct_stem(id, snapshot.name.as_ref()), fallback_stem.as_deref());
         let family = self.direct_family(id, stem.as_deref());
         self.chat_service.dirty = true;
-        let token = self.chat_service.preview.as_ref().map_or(0, |(_, v)| v.token) + 1;
+        let token = self.chat_service.next_read();
         let view = DirectView {
             token,
             loading: read.is_some(),

@@ -61,7 +61,8 @@ impl Imports {
                 self.entries
                     .iter()
                     .find(|entry| {
-                        entry.local && matches!(&entry.source, Some(Source::Texture(pixels)) if Arc::ptr_eq(pixels, &image.pixels))
+                        entry.local
+                            && matches!(&entry.source, Some(Source::Texture(pixels) | Source::Stored(pixels, _)) if Arc::ptr_eq(pixels, &image.pixels))
                     })
                     .map_or(image.asset.unwrap_or(image.key), |entry| entry.id)
             })
@@ -141,8 +142,10 @@ impl Imports {
             .iter()
             .find(|entry| entry.id == asset && entry.local)
             .and_then(|entry| {
-                let Source::Texture(pixels) = entry.source.as_ref()? else {
-                    return None;
+                let (pixels, stored) = match entry.source.as_ref()? {
+                    Source::Texture(pixels) => (pixels, None),
+                    Source::Stored(header, stored) => (header, Some(stored.clone())),
+                    _ => return None,
                 };
                 Some(LocalImage {
                     path: Some(entry.path.clone()),
@@ -152,6 +155,7 @@ impl Imports {
                     asset: None,
                     empty_alpha: entry.empty_alpha,
                     from_group: false,
+                    stored,
                 })
             });
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
@@ -230,6 +234,7 @@ impl Imports {
                     discard: 0,
                 }),
                 from_group: false,
+                stored: None,
             };
             let _ = tx.send(Worker::Remote(asset, image));
             wake.request_repaint();
@@ -318,6 +323,7 @@ mod tests {
             asset: None,
             empty_alpha: false,
             from_group: false,
+            stored: None,
         };
         let mut images = Box::new(std::array::from_fn(|_| None));
         images[1] = Some(image);

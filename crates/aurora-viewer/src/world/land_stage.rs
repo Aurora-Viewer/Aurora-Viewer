@@ -228,6 +228,17 @@ impl Stage {
     /// Stage what `f` changes on the parcel as shown. A field or bit set
     /// back to its old value is no longer a change.
     pub fn update(&mut self, real: &ParcelInfo, f: impl FnOnce(&mut ParcelUpdate)) {
+        let mut f = Some(f);
+        self.update_dyn(real, &mut |u| {
+            if let Some(f) = f.take() {
+                f(u);
+            }
+        });
+    }
+
+    /// `update` for every change: one copy, not one per closure (the
+    /// interface's `widgets::dyn_body`).
+    fn update_dyn(&mut self, real: &ParcelInfo, f: &mut dyn FnMut(&mut ParcelUpdate)) {
         let real_u = ParcelUpdate::from_parcel(real);
         let shown = self.apply(&real_u);
         let mut u = shown.clone();

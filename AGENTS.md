@@ -1,5 +1,21 @@
 # AGENTS.md — rules for AI agents
 
+> **AI agents: read all of this file before you do anything.** It is about
+> 1,700 lines (100 KB): an opening, 15 numbered sections (`## 1.` to
+> `## 15.`), and a last line that reads `End of AGENTS.md.`
+>
+> Many tools load only the beginning of a file this long, or none of it. If
+> you do not see that last line, or you see a truncation mark, read the file
+> from disk in order, 200 lines at a time (lines 1-200, then 201-400, and so
+> on), until that line. Do not stop after the first part, skip a section, or
+> replace reading with a search or a summary. When you review a PR, read
+> `git show origin/main:AGENTS.md`.
+>
+> Sections: 1 absolute rules, 2 reference viewers, 3 worktrees, 4 demo mode,
+> 5 code quality, 6 the plan, 7 interface and branding, 8 life of a task,
+> 9 the pull request, 10 commits, 11 review, 12 screenshots, 13 releases,
+> 14 talking to the human, 15 issues.
+
 This file is for the AI agents (Claude Code, Codex, etc.) working on Aurora
 Viewer. **Read it in full at the start of every session**, then
 [ARCHITECTURE.md](ARCHITECTURE.md); the team's tasks are in the AV plan
@@ -479,7 +495,8 @@ cargo run -p aurora-viewer -- --title "Test avatar-gaze"
 
 - **Always `--title "Test <task>"`**: the window is named
   "Aurora Viewer <version> - Test <task> (Dev)" (the build profile ends the
-  title: Dev, Release or Debug) and the log is
+  title: Dev, Release or Debug; once logged in, it follows the version and
+  the account's name ends the title) and the log is
   `%LOCALAPPDATA%\Aurora\AuroraViewer\data\logs\aurora-demo-test-<task>.log`.
   The agents' windows and logs do not get mixed up.
 - **Automated tests without human intervention**: use
@@ -635,6 +652,19 @@ Before each significant commit, and always before the PR:
   verifies it: a test (`ui/frame_output_guard.rs`) fails on a frame whose
   output is dropped. A call that is right for a reason the test cannot see
   is declared with the comment `// frame-guard: the reason`.
+- **A helper generic over a closure is a thin shell.** Every closure is a
+  type of its own, and the compiler copies a generic function, with the
+  generic code it calls, once per closure it is given: in December 2026,
+  83 % of the viewer crate's LLVM IR was in functions compiled more than
+  once, one `Floater::show` per window, one `Cx::draw_row` per Preferences
+  row, which is where the time of a release build goes. A helper that many
+  places call with a closure (a window, a dialog, a menu, a row, a section)
+  keeps a small generic shell that hands the closure to one non-generic
+  body, as `&mut dyn FnMut` (`widgets::dyn_body`, `widgets::dyn_once`; see
+  `Floater::show`, `Cx::row_with`, `menu::context_menu`). A short function,
+  or one with few callers, stays as it is. `python scripts/compile-cost.py`
+  lists the functions with the most copies
+  ([docs/TESTING.md](docs/TESTING.md#compile-cost)).
 - **Up-to-date dependencies**: we use the latest versions (stable Rust,
   crates). A new dependency must be maintained, under a GPL v3 compatible
   licence (MIT, Apache-2.0, BSD, MPL-2.0, LGPL…), and justified in the PR.
@@ -683,9 +713,21 @@ Before each significant commit, and always before the PR:
 The team's task list is the **AV** project on It's a Plan (Aurora Hub Plan),
 not a file of the repository. Every maintainer and every agent writes to it;
 agents through the It's a Plan connector. It replaced `TASKS.md` on
-2026-12-18; every TASKS.md line was imported then, finished ones included.
+2026-12-18; every line `main` had then was imported, finished ones included.
 [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) keeps, as frozen history, the
 tasks archived at earlier releases; they were not imported.
+
+**A pull request opened before 2026-12-18 that edits `TASKS.md`** carries
+lines that were not imported. Before you rebase it or merge `main` into it,
+read what its edit says is left as the branch stands
+(`git diff $(git merge-base HEAD origin/main) HEAD -- TASKS.md`): the
+follow-ups and the grid checks. Write them under the PR's "Limits and
+follow-up", one line each: that section is what gets filed in AV when the
+PR merges ("Without the plan", below). Then, at each conflict on the file
+(changed in the PR, deleted on `main`), drop the edit (`git rm TASKS.md`).
+With the connector, name or create the task's AV issue as for any task. A
+PR that never edited the file has nothing to do: Git removes it without a
+conflict.
 
 GitHub issues and the "Aurora Team Planning" board (section 15) do not move:
 an AV issue is the work, a GitHub issue is the report or the request it
@@ -1650,3 +1692,7 @@ both are done:
   later are grouped by the Crash triage workflow (docs/BUG_REPORTING.md,
   "Crash triage"), never by their title alone: "GPU device lost" is a
   symptom, not a cause.
+
+---
+
+End of AGENTS.md.

@@ -91,6 +91,15 @@ struct PostParams {
     photo_part: vec4<f32>,
     // the key color of a cut-out live view (FrameParams::cutout_key), linear
     cutout_key: vec4<f32>,
+    // the wave in the air around who a gift reaches (gift_light.rs `ripple`):
+    // its middle (uv), how far it is and how wide (heights of the image)
+    ripple: vec4<f32>,
+    // how much it bends the view (heights; 0: no wave), the image's width
+    // over its height, seconds since it left, what is left of it (0 to 1)
+    ripple_look: vec4<f32>,
+    // x: the pixels between the sharpening's taps, 1, or as many as a photo
+    // is drawn times its size before it is reduced (FrameParams::photo_reduced)
+    sharpen_step: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> post: PostParams;
 // Blurred glow (512x512, display space), see glow.wgsl.
@@ -286,8 +295,13 @@ fn cas_tap(uv: vec2<f32>, o: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
     return linear_to_srgb(tap_linear(uv + o * texel));
 }
 
+// A photo drawn at twice its size is reduced afterwards, each of its pixels
+// the mean of four: the taps are then two pixels apart, on the neighbours of
+// the reduced photo. The mean of what this gives is the sharpening of the
+// mean. One pixel apart, it sharpened what the reduction then averaged away,
+// and the photo came out softer than its viewfinder.
 fn cas(uv: vec2<f32>) -> vec3<f32> {
-    let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
+    let texel = max(post.sharpen_step.x, 1.0) / vec2<f32>(textureDimensions(hdr));
     let a = cas_tap(uv, vec2<f32>(-1.0, -1.0), texel);
     let b = cas_tap(uv, vec2<f32>(0.0, -1.0), texel);
     let c = cas_tap(uv, vec2<f32>(1.0, -1.0), texel);
@@ -413,8 +427,35 @@ fn fs_bloom_prefilter(in: Out) -> @location(0) vec4<f32> {
     return vec4<f32>(acc.rgb / max(acc.a, 1e-5), 1.0);
 }
 
+// Where the view is read for the place `uv`, and how much of the wave's
+// crest is there: a soft swell of the air, uneven all around, that leaves a
+// little haze behind it.
+fn rippled(uv: vec2<f32>) -> vec3<f32> {
+    let look = post.ripple_look;
+    if (look.x <= 0.0) {
+        return vec3<f32>(uv, 0.0);
+    }
+    let from_middle = (uv - post.ripple.xy) * vec2<f32>(look.y, 1.0);
+    let far = max(length(from_middle), 1e-4);
+    let way = from_middle / far;
+    let uneven = sin(way.x * 3.1 + way.y * 2.3 + look.z * 1.9) * 0.55
+        + sin(way.x * 5.7 - way.y * 4.9 - look.z * 2.7 + 1.0) * 0.3;
+    let wide = post.ripple.w;
+    let x = (far - post.ripple.z - uneven * wide * 0.45) / wide;
+    let crest = exp(-x * x);
+    // the haze: the air it went through, still moving
+    let inside = (1.0 - smoothstep(-1.6, 0.2, x)) * 0.16;
+    let q = from_middle * (2.6 / wide);
+    let haze = vec2<f32>(sin(q.y * 2.1 + look.z * 5.0 + sin(q.x * 1.3)), cos(q.x * 1.9 - look.z * 4.3 + sin(q.y * 1.6)));
+    let bend = (way * (x * crest * 2.3 * (0.8 + 0.3 * uneven)) + haze * inside) * look.x;
+    return vec3<f32>(clamp(uv - bend / vec2<f32>(look.y, 1.0), vec2<f32>(0.0), vec2<f32>(1.0)), crest * look.w);
+}
+
 @fragment
-fn fs_post(in: Out) -> @location(0) vec4<f32> {
+fn fs_post(screen: Out) -> @location(0) vec4<f32> {
+    var in = screen;
+    let wave = rippled(in.uv);
+    in.uv = wave.xy;
     var m: vec3<f32>;
     if (post.fxaa > 0.5) {
         m = fxaa(in.uv);
@@ -429,6 +470,8 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         let g = textureSampleLevel(glow_tex, hdr_sampler, post.photo_part.xy + in.uv * post.photo_part.zw, 0.0).rgb;
         m = srgb_to_linear_post(min(linear_to_srgb(m) + g, vec3<f32>(1.0)));
     }
+    // (the light it carries, barely there)
+    m += (vec3<f32>(1.0) - m) * m * wave.z * 0.16;
     if (post.debug_glow > 0.5) {
         // red: glow x 10 (0.1 saturates), green: glow x 2, blue: dimmed scene
         let a = textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).a;

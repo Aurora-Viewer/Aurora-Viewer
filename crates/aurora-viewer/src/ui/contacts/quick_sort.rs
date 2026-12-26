@@ -286,32 +286,34 @@ fn up_next(ui: &mut egui::Ui, p: &Palette, world: &World, qs: &QuickSort, pics: 
             .family(crate::ui::fonts::semibold(ui.ctx())),
     );
     ui.add_space(8.0);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (i, id) in qs.queue.iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
-            if i == qs.index {
-                ui.painter()
-                    .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.raised);
-                resp.scroll_to_me(None);
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, id) in qs.queue.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+                if i == qs.index {
+                    ui.painter()
+                        .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.raised);
+                    resp.scroll_to_me(None);
+                }
+                let name = world.social.name_in(NameScope::Roster, id);
+                let disc = Rect::from_center_size(Pos2::new(rect.left() + 6.0 + 13.0, rect.center().y), Vec2::splat(26.0));
+                widgets::avatar_disc(ui, p, disc, pics.get(id), &name, i < qs.index);
+                let sets = world.contact_sets.friend_sets(id).len();
+                let tag = (i < qs.index && sets > 0).then(|| aurora_i18n::tr!("quick-sort-sets", count = sets));
+                let tag_g = tag.map(|t| ui.painter().layout_no_wrap(t, egui::FontId::proportional(11.0), p.muted));
+                let tag_w = tag_g.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+                let ink = if i < qs.index { p.muted } else { p.ink };
+                let mut job = egui::text::LayoutJob::single_section(name, egui::TextFormat::simple(egui::FontId::proportional(12.5), ink));
+                job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 6.0 - tag_w - disc.right() - 8.0).max(0.0));
+                widgets::paint_row_text(ui.painter(), ui.painter().layout_job(job), disc.right() + 8.0, rect.center().y, ink);
+                if let Some(g) = tag_g {
+                    let w = g.size().x;
+                    widgets::paint_row_text(ui.painter(), g, rect.right() - 6.0 - w, rect.center().y, p.muted);
+                }
             }
-            let name = world.social.name_in(NameScope::Roster, id);
-            let disc = Rect::from_center_size(Pos2::new(rect.left() + 6.0 + 13.0, rect.center().y), Vec2::splat(26.0));
-            widgets::avatar_disc(ui, p, disc, pics.get(id), &name, i < qs.index);
-            let sets = world.contact_sets.friend_sets(id).len();
-            let tag = (i < qs.index && sets > 0).then(|| aurora_i18n::tr!("quick-sort-sets", count = sets));
-            let tag_g = tag.map(|t| ui.painter().layout_no_wrap(t, egui::FontId::proportional(11.0), p.muted));
-            let tag_w = tag_g.as_ref().map_or(0.0, |g| g.size().x + 8.0);
-            let ink = if i < qs.index { p.muted } else { p.ink };
-            let mut job = egui::text::LayoutJob::single_section(name, egui::TextFormat::simple(egui::FontId::proportional(12.5), ink));
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 6.0 - tag_w - disc.right() - 8.0).max(0.0));
-            widgets::paint_row_text(ui.painter(), ui.painter().layout_job(job), disc.right() + 8.0, rect.center().y, ink);
-            if let Some(g) = tag_g {
-                let w = g.size().x;
-                widgets::paint_row_text(ui.painter(), g, rect.right() - 6.0 - w, rect.center().y, p.muted);
-            }
-        }
-    });
+        });
 }
 
 /// The friend shown, the tiles of the sets, and Back / Skip / Save and

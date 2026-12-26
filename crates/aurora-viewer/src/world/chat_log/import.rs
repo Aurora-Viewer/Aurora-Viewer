@@ -784,6 +784,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: grid.into(),
+            labels: Vec::new(),
         }
     }
 

@@ -1103,21 +1103,23 @@ impl ListingsUi {
         let pos = (work.center() - size * 0.5).round();
         let mut open = true;
         Floater::new(AUDIT_WINDOW, aurora_i18n::tr!("marketplace-audit-title"), pos, size).show(ctx, p, &mut open, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if lines.is_empty() {
-                    ui.label(RichText::new(aurora_i18n::tr!("marketplace-check-ok")).color(p.ink));
-                }
-                for line in lines {
-                    // errors in bold, like the validation floater
-                    let mut text = RichText::new(format!("{}{}", "    ".repeat(line.indent), line.text)).size(12.5);
-                    text = match line.level {
-                        Level::Error => text.strong().color(p.danger),
-                        Level::Warn => text.color(p.warn),
-                        Level::Info => text.color(p.ink),
-                    };
-                    ui.label(text);
-                }
-            });
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if lines.is_empty() {
+                        ui.label(RichText::new(aurora_i18n::tr!("marketplace-check-ok")).color(p.ink));
+                    }
+                    for line in lines {
+                        // errors in bold, like the validation floater
+                        let mut text = RichText::new(format!("{}{}", "    ".repeat(line.indent), line.text)).size(12.5);
+                        text = match line.level {
+                            Level::Error => text.strong().color(p.danger),
+                            Level::Warn => text.color(p.warn),
+                            Level::Info => text.color(p.ink),
+                        };
+                        ui.label(text);
+                    }
+                });
         });
         self.audit_open = open;
     }

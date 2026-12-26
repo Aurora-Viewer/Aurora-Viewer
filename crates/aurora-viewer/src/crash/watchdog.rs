@@ -24,7 +24,8 @@
 //! still tells it, with the stacks of what held the window.
 //! Until the window first answers, the sign of life also tells how far the
 //! renderer's start went, and a start that shows no window for
-//! `START_STACKS_AFTER` saves the same stacks in `start.txt`.
+//! `START_STACKS_AFTER` saves the same stacks in `start.txt` (on a Mac,
+//! which has no such stacks, the log gets the main thread's: mac_start.rs).
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -33,7 +34,7 @@ use std::sync::Mutex;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::sync::atomic::Ordering;
 #[cfg(any(windows, target_os = "linux"))]
 use std::time::Instant;
@@ -61,7 +62,7 @@ const THREADS: &[&str] = &["aurora-render"];
 /// while it waits, say where it stayed. The file is no record of the
 /// viewer's own (`super::own_record`): a start the helper ended stays
 /// unreported (`super::ended_by_update`).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const START_STACKS_AFTER: Duration = Duration::from_secs(90);
 /// The stacks of a start that showed no window, removed once it shows one:
 /// the report gives them only when the window was never shown.
@@ -93,6 +94,13 @@ pub struct State {
     pub preset: &'static str,
     pub vram_used_mb: Option<u64>,
     pub vram_budget_mb: Option<u64>,
+    /// An integrated GPU's memories apart (used, budget): the memory set
+    /// aside for it and the one it shares with the PC, whose sums are the
+    /// two figures above, and what the driver lists beside them, in no sum.
+    /// None on a discrete card (vram.rs).
+    pub vram_dedicated_mb: Option<(u64, u64)>,
+    pub vram_shared_mb: Option<(u64, u64)>,
+    pub vram_left_out_mb: Option<(u64, u64)>,
     /// The tightest headroom of the last minute: budget less usage,
     /// negative while the viewer was past the budget (vram.rs).
     pub vram_headroom_min_mb: Option<i64>,
@@ -104,6 +112,11 @@ pub struct State {
     /// Swapchain recreations (window resizes among them) in the 10 s
     /// before this note, or before the GPU was lost.
     pub swapchain_10s: u64,
+    /// The images of the viewer's window that timed out, each after 1 s or
+    /// more without a frame (the driver gave none, or the GPU had not
+    /// finished an earlier frame): in the last 10 s, and since the start. No
+    /// row when there was none.
+    pub image_timeouts: (u64, u64),
     /// The GPU effects and quality switches on, as fixed words
     /// ([`EFFECT_WORDS`]) with a number where they have a level, comma
     /// separated: `shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100`.
@@ -145,6 +158,10 @@ pub struct State {
     /// Still loading: textures being fetched or decoded, textures waiting
     /// for their upload, geometry pending.
     pub loading: (usize, usize, usize),
+    /// The mesh assets in memory (scene/meshes.rs `held_counted`): how many,
+    /// their MB, and the MB of those nothing uses any more. None: not
+    /// counted yet.
+    pub meshes: Option<(usize, usize, usize)>,
     /// What is known of a GPU loss, as fixed words: the reason wgpu gave,
     /// what its message is about, and how the loss was first seen.
     pub loss: Option<(&'static str, &'static str, &'static str)>,
@@ -237,6 +254,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "scale-auto",
     "scale",
     "vsync",
+    "direct-present",
     "fullscreen",
     "fps-cap",
     "bg-fps-cap",
@@ -367,6 +385,15 @@ impl State {
         if let (Some(used), Some(budget)) = (self.vram_used_mb, self.vram_budget_mb) {
             let _ = writeln!(out, "vram_mb={used}/{budget}");
         }
+        if let Some((used, budget)) = self.vram_dedicated_mb {
+            let _ = writeln!(out, "vram_dedicated_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_shared_mb {
+            let _ = writeln!(out, "vram_shared_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_left_out_mb {
+            let _ = writeln!(out, "vram_left_out_mb={used}/{budget}");
+        }
         if let Some(headroom) = self.vram_headroom_min_mb {
             let _ = writeln!(out, "vram_headroom_60s_mb={headroom}");
         }
@@ -375,6 +402,9 @@ impl State {
         let _ = writeln!(out, "avatars={}", self.avatars);
         let _ = writeln!(out, "regions={}", self.regions);
         let _ = writeln!(out, "swapchain_10s={}", self.swapchain_10s);
+        if self.image_timeouts.1 > 0 {
+            let _ = writeln!(out, "image_timeouts={}/{}", self.image_timeouts.0, self.image_timeouts.1);
+        }
         if !self.effects.is_empty() {
             let _ = writeln!(out, "effects={}", self.effects);
         }
@@ -414,6 +444,10 @@ impl State {
             let _ = writeln!(out, "region_s={s}");
         }
         let _ = writeln!(out, "loading={}/{}/{}", self.loading.0, self.loading.1, self.loading.2);
+        let _ = match self.meshes {
+            Some((count, mb, unused)) => writeln!(out, "meshes={count}/{mb}/{unused}"),
+            None => writeln!(out, "meshes=unknown"),
+        };
         if let Some((reason, cause, seen)) = self.loss {
             let _ = writeln!(out, "loss_reason={reason}");
             let _ = writeln!(out, "loss_cause={cause}");
@@ -472,6 +506,8 @@ pub fn watch_window(window: &winit::window::Window) {
     if let Some(path) = START_FILE.get() {
         let _ = std::fs::remove_file(path);
     }
+    #[cfg(target_os = "macos")]
+    WINDOW.store(1, Ordering::SeqCst);
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = window;
 }
@@ -515,7 +551,9 @@ pub fn start(dir: &Path) {
             eprintln!("crash watchdog not started: {error}");
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    super::mac_start::watch(dir, START_STACKS_AFTER, || WINDOW.load(Ordering::SeqCst) != 0);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = dir;
 }
 
@@ -538,6 +576,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let started = Instant::now();
     let mut start_captured: Option<Instant> = None;
     let mut shown = false;
+    let mut refused = crate::allocator::refused::Counts::default();
     // the demo's start that never shows its window waits less
     // (`AURORA_DEMO_CRASH=start-hang`, `super::demo_start_hang`)
     let start_stacks_after = if super::demo_mode() == Some("start-hang") {
@@ -602,6 +641,20 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
             written = write_alive(dir, responsive, begun, answered).then(Instant::now);
+        }
+        // told here: the allocator itself can't log. Not during a freeze: the
+        // frozen thread may hold the logger, and the stacks still to come
+        // would wait with it; `alive.txt` has the counts meanwhile. After it:
+        // the line allocates, and can itself wait for memory
+        let now = crate::allocator::refused::counts();
+        if now != refused && hung_since.is_none() {
+            refused = now;
+            log::warn!(
+                "the system refused memory {} times so far, {} of them given after a wait; longest wait {} ms",
+                now.refused,
+                now.saved,
+                now.longest_ms
+            );
         }
     }
 }
@@ -705,6 +758,13 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
         // a viewer whose memory Windows had paged out (#2998)
         let _ = writeln!(text, "private_mb={}", memory.private >> 20);
     }
+    // of it, what the viewer's own allocator has: the rest comes from
+    // outside it (allocator.rs)
+    if let Some(committed) = crate::allocator::committed() {
+        let _ = writeln!(text, "allocator_mb={}", committed >> 20);
+    }
+    // always, zeros too: a report without it comes from an older viewer
+    let _ = writeln!(text, "memory_refused={}", crate::allocator::refused::counts());
     if let Some(pc) = crate::sys_probe::system_memory() {
         let _ = writeln!(text, "pc_ram_mb={}/{}", pc.available >> 20, pc.total >> 20);
         if pc.commit_limit > 0 {
@@ -799,6 +859,7 @@ fn save_start(dir: &Path, stacks: Vec<u8>, shown: impl FnOnce() -> bool) {
 #[cfg(any(windows, target_os = "linux"))]
 /// Returns whether `freeze.txt` now holds them.
 fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) -> bool {
+    super::note_trouble(dir);
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main)
 }
 

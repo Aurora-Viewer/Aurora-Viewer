@@ -148,14 +148,16 @@ pub fn show(ctx: &egui::Context, p: &Palette, status: &GridStatus, open: &mut bo
             }
             return;
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for entry in &status.entries {
-                if let Some(a) = entry_card(ui, p, entry, status.fresh.contains(&entry.id)) {
-                    action = Some(a);
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for entry in &status.entries {
+                    if let Some(a) = entry_card(ui, p, entry, status.fresh.contains(&entry.id)) {
+                        action = Some(a);
+                    }
+                    ui.add_space(8.0);
                 }
-                ui.add_space(8.0);
-            }
-        });
+            });
     });
     action
 }

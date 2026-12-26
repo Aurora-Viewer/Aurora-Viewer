@@ -47,6 +47,8 @@ mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
+#[cfg(test)]
+mod shadow_plane_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
@@ -139,6 +141,7 @@ mod exposure;
 pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;
+mod fg_labels;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
@@ -147,11 +150,16 @@ mod frame_gen;
 mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
+#[cfg_attr(target_os = "macos", path = "geometry_memory_none.rs")]
+mod geometry_memory;
 pub mod gi;
+pub mod gift_light;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
 pub mod gpu_outside;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod gpu_validation;
 mod gtao;
 mod helpers;
 mod histogram;
@@ -163,6 +171,8 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+#[cfg(test)]
+mod metal_shader_tests;
 mod metalfx;
 mod metalfx_fg;
 mod motion_blur;
@@ -180,6 +190,8 @@ pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
+mod present_apart;
+pub mod present_gate;
 pub mod preview;
 mod preview_blend;
 mod preview_mesh;
@@ -187,6 +199,8 @@ mod preview_mips;
 mod preview_veil;
 pub mod probes;
 pub mod projector_shadows;
+#[cfg(test)]
+mod puddle_tests;
 mod readback;
 mod render_thread;
 mod renderer;
@@ -232,6 +246,9 @@ mod ui_blur;
 mod ui_frame;
 mod ui_glass;
 pub mod ui_kept;
+pub mod ui_moment;
+pub mod ui_pulse;
+mod ui_soft;
 mod ui_textures;
 mod ui_world;
 pub mod upload;
@@ -241,12 +258,16 @@ pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
 pub mod water_fft;
+pub mod water_gate;
+#[cfg(test)]
+mod water_mirror_tests;
 mod water_ocean_gpu;
 mod water_optics;
 pub mod water_sea;
 pub mod water_shore;
 mod water_wake;
 pub use rt_shadows::LampQuality;
+pub use rt_shadows::ab_records_off;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
 pub use vr_control::{HeadPose, VrState};
 /// Whether a VR headset is ready now (`xr_device::headset_ready`), for the
@@ -284,7 +305,7 @@ pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
-pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_line_at};
+pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_label_of, world_line_at};
 pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// The window's settings trace nothing for DLSS Ray Reconstruction
@@ -418,12 +439,14 @@ pub fn dlss_rr_snapshot_waits() -> bool {
     dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
+pub use render_thread::on_render_thread;
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
 pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips_alpha_weighted, preserve_alpha_coverage};
 pub use types::*;
 pub use ui_blur::{blurred_backdrop, set_ui_blur};
 pub use ui_frame::{EguiFrame, EguiHandOver, vr_hint_marker};
-pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_region, scale_glass_radius};
+pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_panel_over, glass_region, scale_glass_radius};
+pub use ui_soft::soften;
 pub use ui_world::end_world_labels;
 pub use upload::{StagedMesh, StagedTexture, StagingPool, TexelFormat};
 
@@ -438,11 +461,12 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
     wgpu::Backends::VULKAN
 };
 
-/// common.wgsl and water_spectrum.wgsl, included once each here and
-/// read through their accessors (never inlined): a const or a static
-/// read from many modules is emitted in every codegen unit that touches
-/// it, and the two files were in the binary two and three times.
+/// common.wgsl, shadow_plane.wgsl and water_spectrum.wgsl, included once
+/// each here and read through their accessors (never inlined): a const or a
+/// static read from many modules is emitted in every codegen unit that
+/// touches it, and the files were in the binary two and three times.
 static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
+static SHADOW_PLANE_WGSL: &str = include_str!("shaders/shadow_plane.wgsl");
 static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
 
 /// common.wgsl alone, from its one copy above.
@@ -451,18 +475,24 @@ pub(crate) fn common_wgsl() -> &'static str {
     COMMON_WGSL
 }
 
+/// shadow_plane.wgsl alone, from its one copy above.
+#[inline(never)]
+pub(crate) fn shadow_plane_wgsl() -> &'static str {
+    SHADOW_PLANE_WGSL
+}
+
 /// water_spectrum.wgsl alone, from its one copy above.
 #[inline(never)]
 pub(crate) fn water_spectrum_wgsl() -> &'static str {
     WATER_SPECTRUM_WGSL
 }
 
-/// common.wgsl + water_spectrum.wgsl together, as the scene module
-/// takes them: built once from the two copies above, so the binary
+/// common.wgsl + shadow_plane.wgsl + water_spectrum.wgsl together, as the
+/// scene module takes them: built once from the copies above, so the binary
 /// holds each file once and only this text (280 KB) exists twice, in
 /// memory.
 static COMMON_SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("{}\n{}", crate::common_wgsl(), crate::water_spectrum_wgsl()));
+    std::sync::LazyLock::new(|| [crate::common_wgsl(), crate::shadow_plane_wgsl(), crate::water_spectrum_wgsl()].join("\n"));
 
 /// The combined common shader, built once (see [`COMMON_SHADER`]).
 #[inline(never)]
@@ -489,9 +519,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     if !demo && !reload {
         return baked.into();
     }
+    // the demo alone reads its build's own checkout, or keeps the baked shader
+    let demo_folder = match (demo && !reload).then(shader_reload::demo_folder) {
+        Some(None) => return baked.into(),
+        found => found.flatten(),
+    };
     let mut source = String::new();
     for file in files {
-        match shader_reload::read(file) {
+        let text = match demo_folder {
+            Some(dir) => std::fs::read_to_string(dir.join(file)).map(std::sync::Arc::<str>::from),
+            None => shader_reload::read(file),
+        };
+        match text {
             Ok(text) => {
                 source.push_str(&text);
                 source.push('\n');
@@ -506,11 +545,11 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl and water_spectrum.wgsl as they are, the tests of the
-/// optional shader paths in (shader_paths.rs): the scene's pipelines take
+/// common.wgsl, shadow_plane.wgsl and water_spectrum.wgsl as they are, the
+/// tests of the optional shader paths in (shader_paths.rs): the scene's pipelines take
 /// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], crate::common_shader())
+    water_shader_source(&["common.wgsl", "shadow_plane.wgsl", "water_spectrum.wgsl"], crate::common_shader())
 }
 
 /// The common shader of the modules that compile every optional path
@@ -538,17 +577,21 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     }
 }
 
-/// env.wgsl as the device takes it: without the early depth test of deep
+/// env.wgsl as the device takes it: without the early depth tests of deep
 /// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
-/// would have ruled out, and writes the same) where the device does not know
-/// it, as `object_shader_source` does for object.wgsl. Every module made
-/// from env.wgsl takes it from here.
+/// would have ruled out, and writes the same) and of the water reflection's
+/// gate (`fs_water_seen`, whose pipeline such a device does not make:
+/// water_gate.rs) where the device does not know them, as
+/// `object_shader_source` does for object.wgsl. Every module made from
+/// env.wgsl takes it from here.
 pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["env.wgsl"], crate::env_wgsl());
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
-        source.replace("@early_depth_test(less_equal)", "")
+        source
+            .replace("@early_depth_test(force)", "")
+            .replace("@early_depth_test(less_equal)", "")
     }
 }
 

@@ -100,7 +100,7 @@ pub(super) fn show(live: &mut Live, ctx: &egui::Context, p: &Palette, can_upload
             }
             let index = Tab::ALL.iter().position(|tab| *tab == live.tab).unwrap_or(0);
             // each tab keeps its own scroll position
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("blender_live_tab", index))
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])

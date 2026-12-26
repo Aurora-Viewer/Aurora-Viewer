@@ -77,7 +77,12 @@ pub fn page(cx: &mut Cx) {
         cx.borrow(
             Page::Appearance,
             2,
-            &["interface_colors.accent", "interface_colors.surface", "interface_colors.text"],
+            &[
+                "interface_colors.accent",
+                "interface_colors.surface",
+                "interface_colors.text",
+                "interface_colors.teal",
+            ],
         );
     });
     cx.group(tr!("ui-options-color-blindness"), |cx| {
@@ -125,6 +130,13 @@ pub fn page(cx: &mut Cx) {
             Page::Inventory,
             0,
             &["inventory.show_hover_tooltips", "inventory.thumbnail_tooltips"],
+        );
+    });
+    cx.group(tr!("ui-options-previews"), |cx| {
+        cx.toggle(
+            tr!("ui-options-preview-camera-buttons"),
+            tr!("ui-options-preview-camera-buttons-help"),
+            &field!(preview_camera_buttons),
         );
     });
     cx.group(tr!("ui-options-motion"), |cx| {

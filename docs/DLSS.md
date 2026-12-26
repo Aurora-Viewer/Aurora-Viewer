@@ -1,12 +1,18 @@
 # NVIDIA DLSS (optional build feature)
 
-> **The simplest way (Windows only for now):
-> [download the DLSS Compiler/Updater](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)**
-> (right-click › *Save link as…*), put it in a folder of its own and
-> double-click it. It builds and installs the viewer with DLSS, then keeps
-> it up to date. It asks which version: **Stable**, the latest release, or
-> **Dev**, `main` with the newest changes, which **can be unstable**.
-> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater-windows).
+> **The simplest way: the DLSS Compiler/Updater.** It builds and installs
+> the viewer with DLSS, then keeps it up to date.
+>
+> - **Windows:** [download `aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
+>   (right-click › *Save link as…*), put it in a folder of its own and
+>   double-click it.
+> - **Linux:** [download `aurora-dlss-updater.sh`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.sh)
+>   (right-click › *Save link as…*), put it in a folder of its own and run
+>   `bash aurora-dlss-updater.sh` there, in a terminal.
+>
+> It asks which version: **Stable**, the latest release, or **Dev**, `main`
+> with the newest changes, which **can be unstable**.
+> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater).
 
 A viewer built with the `dlss` feature (off by default:
 `cargo build --features aurora-viewer/dlss`) can draw the world with NVIDIA
@@ -26,7 +32,11 @@ has no DLSS choice.
 A package of such a build made with `scripts/package.ps1 -Dlss` holds the
 setup script next to the viewer: `dlss-setup.sh` on Linux,
 `dlss-setup.ps1` on Windows. From a source checkout, run them from the
-`scripts` folder.
+`scripts` folder. A Linux package of such a build may install the script
+next to the viewer as `aurora-viewer-dlss-setup` instead. It is the same
+script with the same options, and the viewer finds it under either name.
+Where this guide, the viewer or the script itself says `dlss-setup.sh`, run
+`aurora-viewer-dlss-setup`.
 
 ## Build it yourself
 
@@ -34,14 +44,14 @@ DLSS is not in the published downloads. To use it, build the viewer with the
 `dlss` feature, for your own use. You need an NVIDIA RTX card (frame
 generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
 on Windows, the Visual Studio C++ build tools. On Linux, see first
-[Installing on Linux](LINUX.md#building-from-source). On Windows,
-[the DLSS Compiler/Updater](#the-dlss-compilerupdater-windows) does all of
-this for you.
+[Installing on Linux](LINUX.md#building-from-source).
+[The DLSS Compiler/Updater](#the-dlss-compilerupdater) does all of this for
+you, on Windows and on Linux.
 
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 cd aurora-viewer
-git checkout v0.9.14
+git checkout v0.9.15
 cargo build --release -p aurora-viewer --features aurora-viewer/dlss
 ./target/release/aurora-viewer.exe
 ```
@@ -55,33 +65,66 @@ On Linux the viewer is `./target/release/aurora-viewer`. Then choose
 - **Do not use the viewer's Update on your own build:** it installs the
   official package, without DLSS. Take the new version's tag and build again.
 
-### The DLSS Compiler/Updater (Windows)
+### The DLSS Compiler/Updater
 
+It does the steps above by itself, and nothing else is needed: no copy of
+the repository. There is one script for each system, and both do the same.
+
+**On Windows**, save
 [`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
-does the steps above by itself, and nothing else is needed: no copy of the
-repository, no command to type. Save it in a folder of its own (for example
-`Aurora DLSS` on the Desktop, not the Desktop itself) and double-click it.
+in a folder of its own (for example `Aurora DLSS` on the Desktop, not the
+Desktop itself) and double-click it.
+
+**On Linux** (x86-64), save
+[`aurora-dlss-updater.sh`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.sh)
+in a folder of its own and run it in a terminal, as yourself, without
+`sudo`:
+
+```bash
+mkdir -p ~/Aurora-DLSS && cd ~/Aurora-DLSS
+wget https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.sh
+bash aurora-dlss-updater.sh
+```
+
+(Without `wget`: `curl -fLO` and the same address.)
 
 - **Which version:** it asks at each launch. **Stable** is the latest
   release. **Dev** is the development version (`main` on GitHub), with the
   newest changes: it is not tested as much and **can be unstable**. Enter
-  keeps the version installed; `-Stable` or `-Dev` on its command line skip
-  the question.
-- **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
-  tools, Rust, CMake) through winget, once you say yes.
-- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
-  an update;
-  15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
-  or run it with `-Clean`).
-- **The install:** the viewer goes in a `viewer` folder next to the .bat,
-  with a shortcut; the version before stays in `viewer-previous`. Run the
-  .bat again to update, and decline the viewer's own update.
+  keeps the version installed.
+- **The tools:** it installs what the PC lacks, once you say yes. On
+  Windows: Git, the Visual Studio C++ tools, Rust and CMake, through winget.
+  On Linux: Git, the C++ tools, CMake, clang and the sound, window and
+  Vulkan libraries, through `pacman` (Arch and its relatives) or `apt`
+  (Debian, Ubuntu and theirs), with `sudo`, which asks for your password;
+  Rust comes from `pacman`, or from
+  [rustup.rs](https://rustup.rs) for your account. On another distribution
+  it lists what is missing, for you to install. A Rust your distribution
+  installed serves when it is recent enough.
+- **The build:** 20 min to 1 h the first time, usually 10 to 20 min for
+  an update. The disk space it takes, 15 to 25 GB on Windows and about 4 GB
+  on Linux, is in a `build` folder next to the script (safe to delete, or
+  use the clean option). The tools, and the `.cargo` and `.rustup` folders
+  Rust keeps in your account, come on top.
+- **The install:** the viewer goes in a `viewer` folder next to the script;
+  the version before stays in `viewer-previous`. Keep no files of yours in
+  these two: an update replaces them, and carries over a `skins` folder
+  only. Windows gets a shortcut, Linux an entry in the desktop's menu,
+  **Aurora Viewer (DLSS)**. Run the script again to update, and decline the
+  viewer's own update.
 - **NVIDIA's files** come from the viewer, as for any build (*Install*,
-  below): the .bat never touches them.
-- **Share the .bat, never the viewer it builds** (above).
+  below): the script never touches them.
+- **Share the script, never the viewer it builds** (above).
 
-`-Check` only says whether an update is there; `-Demo` plays every screen
-without downloading or building anything.
+Its options, on the command line:
+
+| Windows | Linux | What it does |
+|---|---|---|
+| `-Stable`, `-Dev` | `--stable`, `--dev` | That version, without the question |
+| `-Check` | `--check` | Only says whether an update is there |
+| `-Force` | `--force` | Builds and installs again, even when up to date |
+| `-Clean` | `--clean` | Deletes the `build` folder; the next update builds everything again |
+| `-Demo` | `--demo` | Plays every step without downloading or building anything |
 
 ## Install
 
@@ -108,6 +151,13 @@ viewer again with DLSS chosen.
 
    ```bash
    ./dlss-setup.sh
+   ```
+
+   If a package installed it as `aurora-viewer-dlss-setup`, run that
+   instead:
+
+   ```bash
+   aurora-viewer-dlss-setup
    ```
 
    It downloads the Linux files of NVIDIA's DLSS SDK at a fixed commit from
@@ -356,7 +406,12 @@ of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
 the next ones less; the presenter's pace before the input waits for
 nothing then, nor does Reflex's sleep while the presenter is behind.
 With an sl-ngx that does not say, the viewer counts 0.3 s without a
-frame given back. The log says when it starts (`sl-ngx's presenter is
+frame given back. On a Wayland compositor without the fifo-v1 protocol
+(sway, for one) the driver would keep the presenter's thread for as long as
+the window is hidden, and Reflex's sleep on the main thread with it: there
+the presenter first asks the viewer whether the compositor has shown its
+last frame (`slngxPresenterSetGate`), and gives its frame up where it has
+not. The log says when it starts (`sl-ngx's presenter is
 behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **Turned off after failures in a row.** Ten frames in a row that frame
@@ -388,7 +443,11 @@ fallback way, and Preferences says why.
 
 DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
-laid over it wherever the interface drew. While it runs the window presents under Fifo,
+laid over it wherever the interface drew, except the world labels (name
+tags, floating texts): those are drawn again on the generated frame, each
+moved half way back to where the last drawn frame drew it, so that they
+move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
+drawn frame's over it, as before). While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the
 frames shown, as the top bar does: the viewer draws half of it (the
@@ -408,12 +467,16 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `de3d72f`, the presenter with its review fixes, its pace before
+builds `305c8a9`, the presenter with its review fixes, its pace before
 the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
 window takes frames, motion vectors handed to NGX in pixels, frame
 generation made again after a GPU recovery and kept through a frame NGX
-refuses, and the viewer builds it again at start after an update), the SDK's
-`libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
+refuses, a replaced feature released once the GPU is done with it, a Reflex
+sleep the driver does not end given up after 5 s, a late frame dropped
+without a wait for the queue, and its question before each present whether
+the window showed the last; the viewer builds it again at start after an
+update), the SDK's `libnvidia-ngx-dlssg.so.*` beside it, and a card and
+driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
 The viewer's GPU timers do not see NGX's pass; the log's
@@ -507,6 +570,9 @@ Windows.
   so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
   interface out, as before, for a comparison: Streamline then takes it from
   the difference itself, and moved it with the scene.
+  The world labels are part of that interface: on Windows they stand
+  where the drawn frame has them on the generated frame too (they move
+  with the scene on Linux, above).
 - **Off for a frame** DLSS did not draw, under a modal's blur, and before
   the window's size or vsync changes (NVIDIA's guide: not while the
   swapchain is made again): the swapchain is made again once a present has

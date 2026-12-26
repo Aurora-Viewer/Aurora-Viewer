@@ -3,6 +3,16 @@
 use super::*;
 
 pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import_texture::Options, sound_limit: u32) -> Vec<Entry> {
+    load_within(root, prefs, options, sound_limit, Budget::default())
+}
+
+pub(in crate::imports) fn load_within(
+    root: &Path,
+    prefs: &Preferences,
+    options: import_texture::Options,
+    sound_limit: u32,
+    mut budget: Budget,
+) -> Vec<Entry> {
     let discovered = match folders::discover(root) {
         Ok(files) if !files.is_empty() => files,
         Ok(_) => {
@@ -15,7 +25,8 @@ pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import
         Err(reason) => return vec![Entry::new(root.to_owned(), Err(reason), options)],
     };
     let paths: Vec<_> = discovered.iter().map(|(path, _)| path.clone()).collect();
-    let (materials, mut consumed) = super::loose_material::extract(&paths, options);
+    let scanned: Arc<Path> = root.into();
+    let (materials, mut consumed) = super::loose_material::extract_within(&paths, Some(&scanned), options, &mut budget);
     let mut consumed: HashSet<_> = consumed.drain().map(|path| lods::identity(&path)).collect();
     let mut loaded_rows = Vec::new();
     // each material in the place of its first map
@@ -34,6 +45,9 @@ pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import
             .unwrap_or_else(|error| vec![Entry::new(path.clone(), Err(load_error(error)), options)]);
         for entry in &mut loaded {
             entry.source_folders.clone_from(relative);
+            entry.scanned = Some(scanned.clone());
+            // each file's pixels go before the next one is decoded
+            budget.admit(entry);
             if let Some(Source::Mesh(draft)) = &entry.source {
                 let own = lods::identity(path);
                 for companion in draft.lods[..3]
@@ -52,7 +66,9 @@ pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import
         loaded_rows.push((index, loaded));
     }
     loaded_rows.sort_by_key(|(index, _)| *index);
-    loaded_rows.into_iter().flat_map(|(_, rows)| rows).collect()
+    let entries: Vec<_> = loaded_rows.into_iter().flat_map(|(_, rows)| rows).collect();
+    log_loaded(&entries);
+    entries
 }
 
 #[cfg(test)]

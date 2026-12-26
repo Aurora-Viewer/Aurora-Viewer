@@ -259,6 +259,8 @@ pub struct DeviceLost {
     /// the device keeps its loss callback, which keeps a clone of this, and
     /// the recorder keeps the device.
     fault_report: Option<std::sync::Weak<crate::gpu_diagnostics::Recorder>>,
+    /// That recorder writes the GPU pass markers (`AURORA_GPU_MARKERS=1`).
+    markers: bool,
 }
 
 /// The GPU work the render thread last gave the device and the last it saw
@@ -468,7 +470,16 @@ impl DeviceLost {
     /// ([`DeviceLost::set_by`]); set before the handle is cloned.
     pub(crate) fn with_fault_report(mut self, recorder: &std::sync::Arc<crate::gpu_diagnostics::Recorder>) -> Self {
         self.fault_report = Some(std::sync::Arc::downgrade(recorder));
+        self.markers = recorder.has_markers();
         self
+    }
+
+    /// The recorder of the GPU pass markers, when they are on.
+    pub(crate) fn gpu_markers(&self) -> Option<std::sync::Arc<crate::gpu_diagnostics::Recorder>> {
+        if !self.markers {
+            return None;
+        }
+        self.fault_report.as_ref().and_then(std::sync::Weak::upgrade)
     }
 
     /// This handle's renderer is the running one, not one replaced since.
@@ -596,7 +607,7 @@ pub(crate) fn gpu_errors() -> u64 {
 /// return, for the stall; the age of the newest submission is still
 /// counted from before the call, as it was (a call that blocks across a
 /// reset is the hang's own time). The frame's submits go through it: the
-/// frame's, the journal's copies, a skipped frame's uploads. Some others
+/// frame's, its uploads', the journal's copies. Some others
 /// do not (the depth pick's, XR's and the VR mirror's, the frame
 /// generation pacer's, DLSS's empty ones): the card finishing one of them
 /// is not seen, so a long one ahead of tracked work counts toward the
@@ -619,6 +630,24 @@ pub fn submit_tracked(
     index
 }
 
+/// What a frame draws, after its `uploads` and, before both, `begin` (its
+/// first timestamp). The uploads go in a submit of their own: wgpu refuses a
+/// submit whole, for a single object that the card had no room for, and what
+/// the scene counts as sent is never sent again. The meshes that came with
+/// such a frame were drawn from whatever lay at their place before (#7157).
+pub(crate) fn submit_frame(
+    lost: &DeviceLost,
+    queue: &wgpu::Queue,
+    frame: u64,
+    [mut begin, uploads]: [Option<wgpu::CommandBuffer>; 2],
+    drawn: impl IntoIterator<Item = wgpu::CommandBuffer>,
+) -> wgpu::SubmissionIndex {
+    if uploads.is_some() {
+        submit_tracked(lost, queue, frame, begin.take().into_iter().chain(uploads));
+    }
+    submit_tracked(lost, queue, frame, begin.into_iter().chain(drawn))
+}
+
 /// [`submit_tracked`]'s record around `submit`, its `queue.submit`.
 fn tracked<T>(lost: &DeviceLost, frame: u64, submit: impl FnOnce() -> T) -> (Submission, T) {
     let submission = lost.submitting(frame);
@@ -633,7 +662,9 @@ fn tracked<T>(lost: &DeviceLost, frame: u64, submit: impl FnOnce() -> T) -> (Sub
 /// The fixed endings of the line of a loss (see [`hang_or_fault`]): the
 /// crash report only publishes one of them (aurora-viewer
 /// crash/summary.rs). A new one goes at the end: the reports of older
-/// versions keep theirs.
+/// versions keep theirs. The crash triage groups the reports by these
+/// endings: a new or changed one goes in `scripts/tools/crash-triage.ps1`
+/// (`Get-GpuLossKind`) too.
 pub const GPU_WORK_VERDICTS: [&str; 5] = [
     "a fault found after that frame ended (not a hang)",
     "a hang (the driver reset the card while that frame ran)",
@@ -1623,6 +1654,51 @@ mod tests {
         let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
         submit_tracked(&lost, &queue, 2, [empty]);
         assert!(lost.work.lock().is_ok_and(|w| w.checked.is_some()));
+    }
+
+    /// A frame that the device rejects leaves what was uploaded with it on the
+    /// card.
+    #[test]
+    fn a_rejected_frame_does_not_take_its_uploads_along() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        device.on_uncaptured_error(Arc::new(|_: wgpu::Error| note_gpu_error()));
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let copy = |from: &wgpu::Buffer, to: &wgpu::Buffer| {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            encoder.copy_buffer_to_buffer(from, 0, to, 0, 16);
+            encoder.finish()
+        };
+        let (sent, scene) = (
+            buffer(wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
+            buffer(wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
+        );
+        queue.write_buffer(&sent, 0, &[7; 16]);
+        let uploads = copy(&sent, &scene);
+        // the frame draws with an object that the card has no more
+        let (gone, target) = (buffer(wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST));
+        let drawn = copy(&gone, &target);
+        gone.destroy();
+        let (lost, errors) = (DeviceLost::default(), gpu_errors());
+        submit_frame(&lost, &queue, 1, [None, Some(uploads)], [drawn]);
+        assert!(gpu_errors() > errors, "the frame was not rejected");
+        let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        submit_frame(&lost, &queue, 2, [None, None], [copy(&scene, &read)]);
+        read.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        assert_eq!(read.get_mapped_range(..).expect("mapped")[..], [7; 16]);
     }
 
     /// Inside a `gpu_alloc::scoped`, a submit the device rejected goes to

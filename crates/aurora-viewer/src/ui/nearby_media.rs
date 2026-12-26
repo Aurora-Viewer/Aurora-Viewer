@@ -209,7 +209,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, st: &mut NearbyMediaUi, rows: &[Row], zo
     if shown.is_empty() {
         ui.label(RichText::new(aurora_i18n::tr!("ui-nearby-media-none")).size(12.0).color(p.muted));
     } else {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(LIST_HEIGHT)
             .auto_shrink([false, true])
             .show(ui, |ui| {

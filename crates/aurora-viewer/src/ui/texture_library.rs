@@ -301,7 +301,7 @@ impl LibraryUi {
                     .iter()
                     .position(|index| Some(self.catalogue.entries[*index].id) == self.selected);
                 if horizontal {
-                    widgets::search_scroll_to_column(ui, egui::ScrollArea::horizontal(), selected_index, 48.0)
+                    widgets::search_scroll_to_column(ui, crate::ui::scroll_area::ScrollArea::horizontal(), selected_index, 48.0)
                         .id_salt("library_strip")
                         .max_height(61.0)
                         .show_viewport(ui, |ui, viewport| {
@@ -339,7 +339,7 @@ impl LibraryUi {
                     let (mut list, foot) = widgets::above_footer(ui);
                     widgets::search_scroll_to_row(
                         &list,
-                        egui::ScrollArea::vertical(),
+                        crate::ui::scroll_area::ScrollArea::vertical(),
                         selected_index.map(|index| index / 2),
                         row_height,
                     )
@@ -605,9 +605,11 @@ impl LibraryUi {
                     this.scope = Scope::All;
                     ui.close();
                 }
-                egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .show_rows(ui, 22.0, this.catalogue.folders.len(), |ui, rows| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(280.0).show_rows(
+                    ui,
+                    22.0,
+                    this.catalogue.folders.len(),
+                    |ui, rows| {
                         for row in rows {
                             let folder = &this.catalogue.folders[row];
                             if super::menu::item(ui, p, "folder-filled", &folder.label) {
@@ -616,7 +618,8 @@ impl LibraryUi {
                                 ui.close();
                             }
                         }
-                    });
+                    },
+                );
             });
             response.on_hover_text(label);
             let manage = icon_button(ui, p, "folder-filled", aurora_i18n::tr!("texture-library-manage"))

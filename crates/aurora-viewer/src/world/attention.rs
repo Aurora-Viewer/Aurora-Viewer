@@ -185,10 +185,11 @@ impl World {
     /// alert" told to the system with the sender and the text. `local`: a
     /// nearby chat line (objects' IMs and the notices shown there
     /// included). Never for a blocked `sender` (FSKeywords::notify); the
-    /// callers leave out our own lines and the debug channel.
-    pub(crate) fn keyword_alert(&mut self, sender: Uuid, from: &str, text: &str, local: bool, open: Open) {
+    /// callers leave out our own lines and the debug channel. True when it
+    /// alerted.
+    pub(crate) fn keyword_alert(&mut self, sender: Uuid, from: &str, text: &str, local: bool, open: Open) -> bool {
         if !crate::keywords::matches(from, text, local) || self.mutes.is_muted_id(&sender) {
-            return;
+            return false;
         }
         // matched on the complete name, shown as chat names the sender
         let shown = self.chat_name(&sender, from);
@@ -200,6 +201,7 @@ impl World {
             open,
         };
         self.ask_attention(Cause::Keyword, Some(notice));
+        true
     }
 
     /// A system notification of the notification just pushed: its title

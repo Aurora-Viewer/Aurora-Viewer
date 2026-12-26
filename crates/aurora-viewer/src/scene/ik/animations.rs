@@ -162,11 +162,12 @@ mod tests {
         }
         let mut translation = sample(rig, 1, -1, Quat::IDENTITY, 60);
         let bound = Arc::get_mut(&mut translation.animation).unwrap();
-        bound.anim.joints[0].rot_keys.clear();
+        bound.anim.joints[0].rot_keys = Vec::new().into();
         bound.anim.joints[0].pos_keys = vec![PosKey {
             time: 0.0,
             position: Vec3::new(0.1, 0.2, 0.3),
-        }];
+        }]
+        .into();
         apply(rig, &mut pose, Vec3::ZERO, &[translation, b]);
         assert_eq!(
             pose.positions[head],

@@ -23,6 +23,7 @@ impl App {
             first: login.first_name.clone(),
             last: login.last_name.clone(),
             grid: log.identity()?.grid.clone(),
+            labels: log.grid_labels().to_vec(),
         };
         Some((account, log.dir()?.to_path_buf()))
     }

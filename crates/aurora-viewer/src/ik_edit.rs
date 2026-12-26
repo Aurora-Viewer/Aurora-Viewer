@@ -187,6 +187,16 @@ impl Editor {
         self.close_from_avatar_studio();
     }
 
+    /// The editor's button in Avatar Studio's bar closes it and its timeline:
+    /// each opens inside the next time (`closed_by_user`). Leaving Avatar
+    /// Studio closes them without that.
+    pub fn close_animation_editor_by_button(&mut self, ctx: &egui::Context) {
+        self.close_animation_editor_from_studio();
+        for window in [clip::WINDOW, clip::TIMELINE_WINDOW] {
+            crate::ui::widgets::closed_by_user(ctx, window);
+        }
+    }
+
     pub fn reset_animation_from_avatar_studio(&mut self, world: &World) {
         self.reset_animation_from_studio(world);
     }
@@ -1038,7 +1048,7 @@ impl Editor {
             } else {
                 190.0
             };
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("ik-editor-body", self.tab))
                 .auto_shrink([false, false])
                 .max_height((ui.available_height() - footer).max(60.0))

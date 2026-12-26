@@ -135,7 +135,7 @@ impl App {
         let pointer = if self.camera.mouselook() {
             // the crosshair
             renderer.hover_pick(w as f32 * 0.5, h as f32 * 0.5)
-        } else if self.egui_ctx.is_pointer_over_egui() {
+        } else if self.interface_under_cursor() {
             None
         } else {
             renderer.hover_pick(self.cursor_pos.0, self.cursor_pos.1)

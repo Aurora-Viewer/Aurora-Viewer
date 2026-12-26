@@ -16,14 +16,15 @@
 //!
 //! What a scope scales:
 //! - its *local* layers, laid out in the bars' own points (the screen
-//!   divided by `ratio`): the areas [`show`] makes for the panels of the
-//!   classic bars, and the areas the bars place themselves (the islands, the
+//!   divided by `ratio`): the one [`show`] lays the panels of the classic
+//!   bars out in, and the areas the bars place themselves (the islands, the
 //!   floating blocks; [`mark_local`] for those over the windows). egui
 //!   scales them from the screen's origin.
 //! - the popups, menus and tooltips egui opens from them: egui places those
 //!   in the screen's points, next to their widget (`Popup` maps the widget's
 //!   rect through the layer's transform). They are scaled from their corner
-//!   nearest the pointer when they opened (the corner at their widget), and
+//!   nearest the pointer when they opened (the corner at their widget), or
+//!   nearest the control they were placed at by hand ([`popup_from`]), and
 //!   kept on the screen.
 //!
 //! At a ratio of 1 nothing is scaled and nothing changes: the bars draw as
@@ -31,7 +32,7 @@
 
 use egui::emath::TSTransform;
 use egui::epaint::text::{Galley, LayoutJob};
-use egui::{Context, Id, LayerId, Order, Pos2, Rect, Shape, Ui};
+use egui::{Context, Id, LayerId, Order, Pos2, Rect, Shape, Ui, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -54,12 +55,25 @@ struct State {
     /// The corner each popup is scaled from, chosen when it opened: whether
     /// it is the right one, and the bottom one.
     corners: HashMap<LayerId, (bool, bool)>,
+    /// Where the popups placed by hand this frame belong ([`popup_from`]).
+    anchors: HashMap<LayerId, Pos2>,
     /// The windows' layers, this frame and the one before: never the bars'.
     windows: HashSet<LayerId>,
     windows_before: HashSet<LayerId>,
     /// How many shapes of each layer were scaled this frame: a layer two
     /// scopes draw in has each shape's text laid out again once.
     done: HashMap<LayerId, usize>,
+}
+
+impl State {
+    /// `layer`, drawn in by the bars, is laid out in their own points: marked
+    /// so, or one of the areas they place under the popups. The root's layer
+    /// (the world's labels, the HUD) and the windows are never the bars',
+    /// whatever the bars paint on them.
+    fn bars_own(&self, layer: LayerId) -> bool {
+        let window = layer == LayerId::background() || self.windows.contains(&layer) || self.windows_before.contains(&layer);
+        self.local.contains(&layer) || (!window && matches!(layer.order, Order::Background | Order::Middle))
+    }
 }
 
 fn state_id() -> Id {
@@ -107,6 +121,12 @@ pub fn screen(ctx: &Context) -> Rect {
 /// runs now lays out in.
 pub fn local_pos(ctx: &Context, pos: Pos2) -> Pos2 {
     if inside(ctx) { pos / ratio(ctx) } else { pos }
+}
+
+/// A movement of the pointer on the screen in the points the code that runs
+/// now lays out in.
+pub fn local_delta(ctx: &Context, delta: Vec2) -> Vec2 {
+    if inside(ctx) { delta / ratio(ctx) } else { delta }
 }
 
 /// The pointer (egui's interact position) in the points the code that runs
@@ -157,9 +177,14 @@ pub fn to_screen_pos(ctx: &Context, pos: Pos2) -> Pos2 {
     if inside(ctx) { pos * ratio(ctx) } else { pos }
 }
 
-/// A rect of `layer`, on the screen (through the layer's transform, if it
-/// has one): for a popup anchored by hand to something in a scaled layer.
+/// A rect of `layer`, on the screen: for a popup anchored by hand to
+/// something in a scaled layer. Through the layer's transform, if it has
+/// one; while the bars draw, their own layers are at [`ratio`] already in
+/// the frame that gives them their transform.
 pub fn layer_rect_on_screen(ctx: &Context, layer: LayerId, rect: Rect) -> Rect {
+    if inside(ctx) && with_state(ctx, |s| s.bars_own(layer)) {
+        return scaled(rect, ratio(ctx));
+    }
     ctx.layer_transform_to_global(layer).map_or(rect, |to| to.mul_rect(rect))
 }
 
@@ -178,6 +203,17 @@ pub fn mark_local(ctx: &Context, layer: LayerId) {
     with_state(ctx, |s| {
         if s.depth > 0 {
             s.local.insert(layer);
+        }
+    });
+}
+
+/// A popup the bars place by hand on the screen, at a control of theirs
+/// (`at`, on the screen), each frame before it is shown: it is scaled from
+/// its corner nearest that control, wherever the pointer is.
+pub fn popup_from(ctx: &Context, layer: LayerId, at: Pos2) {
+    with_state(ctx, |s| {
+        if s.depth > 0 {
+            s.anchors.insert(layer, at);
         }
     });
 }
@@ -207,10 +243,11 @@ pub fn scope<R>(ctx: &Context, draw: impl FnOnce() -> R) -> R {
 }
 
 /// The bars of `add` that are panels of the root interface (the classic top
-/// and bottom bars, the side toolbars): `add` lays them out in an area of
-/// their own, in the bars' points, and the room they take is kept in `ui`
-/// at the windows' points, so the windows and the world are laid out around
-/// them as before. At a ratio of 1, `add` lays them out in `ui` itself.
+/// and bottom bars, the side toolbars): `add` lays them out in the layer the
+/// bars share ([`share_layer`]), in the bars' points, and the room they take
+/// is kept in `ui` at the windows' points, so the windows and the world are
+/// laid out around them as before. At a ratio of 1, `add` lays them out in
+/// `ui` itself.
 pub fn show<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let ratio = ratio(&ctx);
@@ -218,28 +255,48 @@ pub fn show<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
         return scope(&ctx, || add(ui));
     }
     let outer = ui.available_rect_before_wrap();
-    let local = scaled(outer, 1.0 / ratio);
-    let layer = LayerId::new(Order::Background, id);
+    let clip = ui.clip_rect();
     let (out, left) = scope(&ctx, || {
-        with_state(&ctx, |s| {
-            s.local.insert(layer);
-        });
-        egui::Area::new(id)
-            .constrain_to(local)
-            .order(Order::Background)
-            .fixed_pos(local.min)
-            .movable(false)
-            .constrain(false)
-            .show(&ctx, |area| {
-                area.set_clip_rect(local);
-                let mut child = area.new_child(egui::UiBuilder::new().max_rect(local));
-                let out = add(&mut child);
-                (out, child.available_rect_before_wrap())
-            })
-            .inner
+        let layer = share_layer(&ctx);
+        let builder = egui::UiBuilder::new().id_salt(id).layer_id(layer);
+        let mut bars = ui.new_child(builder.max_rect(scaled(outer, 1.0 / ratio)));
+        bars.set_clip_rect(scaled(clip, 1.0 / ratio));
+        let out = add(&mut bars);
+        (out, bars.available_rect_before_wrap())
     });
     reserve(ui, id, outer, scaled(left, ratio));
     out
+}
+
+/// The layer the classic bars share, this frame: one for them all, as the
+/// root's is at the windows' scale, so that no bar's group covers another
+/// (#7004: a group each, in an area of its own, and egui raises an area
+/// shown again after being hidden; the bottom bar's, as large as the room
+/// left, then took the side bars' clicks, and the order is saved with the
+/// layout). It is no area: nothing raises it. egui is told of it as large as
+/// the screen, as it knows the root's, so that `Context::layer_id_at` finds
+/// it under the pointer, and it stays right above the root's layer, under
+/// the other background areas (the chat lines, the Director), whatever order
+/// a saved layout gives.
+fn share_layer(ctx: &Context) -> LayerId {
+    let layer = LayerId::new(Order::Background, Id::unique("bars_scaled"));
+    let screen = screen(ctx);
+    with_state(ctx, |s| {
+        s.local.insert(layer);
+    });
+    ctx.memory_mut(|m| {
+        let areas = m.areas_mut();
+        areas.set_state(
+            layer,
+            egui::AreaState {
+                pivot_pos: Some(screen.min),
+                size: Some(screen.size()),
+                ..Default::default()
+            },
+        );
+        areas.set_sublayer(LayerId::background(), layer);
+    });
+    layer
 }
 
 /// What `left` leaves of `outer` on each side, taken in `ui` by panels with
@@ -311,11 +368,7 @@ fn finish(ctx: &Context, ratio: f32, before: &HashMap<LayerId, usize>) {
     for (layer, start, end) in grown {
         let rect = ctx.memory(|m| m.area_rect(layer.id));
         let transform = with_state(ctx, |s| {
-            // the root's layer (the world's labels, the HUD) and the windows
-            // are never the bars', whatever the bars paint on them
-            let window = layer == LayerId::background() || s.windows.contains(&layer) || s.windows_before.contains(&layer);
-            let local = s.local.contains(&layer) || (!window && matches!(layer.order, Order::Background | Order::Middle));
-            if local {
+            if s.bars_own(layer) {
                 s.local.insert(layer);
                 return Some(TSTransform::from_scaling(ratio));
             }
@@ -324,7 +377,10 @@ fn finish(ctx: &Context, ratio: f32, before: &HashMap<LayerId, usize>) {
                 return None;
             }
             let rect = rect?;
-            let corner = *s.corners.entry(layer).or_insert_with(|| nearest_corner(rect, pointer));
+            let corner = match s.anchors.get(&layer) {
+                Some(at) => nearest_corner(rect, Some(*at)),
+                None => *s.corners.entry(layer).or_insert_with(|| nearest_corner(rect, pointer)),
+            };
             Some(popup_transform(rect, corner, ratio, screen, pixels_per_point))
         });
         let Some(transform) = transform else { continue };
@@ -348,6 +404,7 @@ pub fn end_frame(ctx: &Context) {
         s.scaled_before = scaled;
         s.windows_before = std::mem::take(&mut s.windows);
         s.done.clear();
+        s.anchors.clear();
         stale
     });
     for layer in stale {

@@ -147,13 +147,16 @@ impl ObjectCaches {
         true
     }
 
-    /// The simulator is gone: its cache is written and dropped.
-    pub fn forget(&mut self, sim: SocketAddr) {
-        self.loading.remove(&sim);
+    /// The simulator is gone, or is now another region: its cache is
+    /// written and dropped. True when a handshake was waiting for a file
+    /// read, which is cancelled: its reply is then the caller's to send.
+    pub fn forget(&mut self, sim: SocketAddr) -> bool {
+        let waiting = self.loading.remove(&sim).is_some();
         if let Some(mut cache) = self.caches.remove(&sim) {
             let snapshot = cache.snapshot();
             self.write(snapshot);
         }
+        waiting
     }
 
     /// Writes the caches that changed, every `SAVE_PERIOD`.
@@ -232,6 +235,15 @@ impl Session<'_> {
     pub(super) fn answer_region_handshake(&mut self, from: SocketAddr, region_id: Uuid) {
         if !self.object_cache.load(from, region_id) {
             self.send_region_handshake_reply(from);
+        }
+    }
+
+    /// A known simulator is now another region: the cache of the region it
+    /// was is let go, and a handshake waiting for that file is answered
+    /// now, without a cache, or the simulator never starts sending.
+    pub(super) fn let_object_cache_go(&mut self, sim: SocketAddr) {
+        if self.object_cache.forget(sim) {
+            self.send_region_handshake_reply(sim);
         }
     }
 
@@ -450,6 +462,55 @@ mod tests {
             reply_flags(&simulators[2]).await,
             SUPPORTS_SELF_APPEARANCE | SEND_ALL_CACHEABLE | CACHE_EMPTY
         );
+
+        // a neighbour announced as another region: the cache of the region
+        // it was is let go, and its next handshake reads the new region's
+        assert!(session.object_cache.get(addrs[1]).is_some());
+        session.on_eq_event(crate::caps::EqEvent {
+            sim: addrs[0],
+            message: "EnableSimulator".into(),
+            body: aurora_llsd::llsd_map! {
+                "SimulatorInfo" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "Handle" => Llsd::Binary(20u64.to_be_bytes().to_vec()),
+                    "IP" => Llsd::Binary(vec![127, 0, 0, 1]),
+                    "Port" => i32::from(addrs[1].port()),
+                    "RegionSizeX" => 256,
+                    "RegionSizeY" => 256,
+                }]),
+            },
+        });
+        assert_eq!(session.sims[&addrs[1]].handle, 20);
+        assert!(session.object_cache.get(addrs[1]).is_none(), "the old region's cache is let go");
+        session.on_region_handshake(addrs[1], handshake(cached));
+        session.on_object_cache_loaded(next(&mut files).await);
+        assert!(session.object_cache.get(addrs[1]).is_some_and(|c| c.get(7, 1).is_some()));
+
+        // a neighbour moved while its handshake waits for a file read: the
+        // read is dropped, the reply goes now ("cache empty"), and the late
+        // file is not used
+        session.on_region_handshake(addrs[2], handshake(fresh));
+        let replies = waiting(&session, 2);
+        session.on_eq_event(crate::caps::EqEvent {
+            sim: addrs[0],
+            message: "EnableSimulator".into(),
+            body: aurora_llsd::llsd_map! {
+                "SimulatorInfo" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "Handle" => Llsd::Binary(50u64.to_be_bytes().to_vec()),
+                    "IP" => Llsd::Binary(vec![127, 0, 0, 1]),
+                    "Port" => i32::from(addrs[2].port()),
+                    "RegionSizeX" => 256,
+                    "RegionSizeY" => 256,
+                }]),
+            },
+        });
+        assert_eq!(
+            reply_flags(&simulators[2]).await,
+            SUPPORTS_SELF_APPEARANCE | SEND_ALL_CACHEABLE | CACHE_EMPTY
+        );
+        session.on_object_cache_loaded(next(&mut files).await);
+        assert!(session.object_cache.get(addrs[2]).is_none(), "the cancelled read is not used");
+        // the reply and the UseCircuitCode sent again, nothing more
+        assert_eq!(waiting(&session, 2), replies + 2);
 
         // a simulator that left while its file was being read gets nothing
         session.remove_sim(addrs[1]);

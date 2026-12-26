@@ -319,6 +319,7 @@ impl App {
         }
         let frame = runtime::Frame {
             raw,
+            moving: self.world.own_motion_moving(),
             run_hold: self
                 .movement_runtime
                 .run_start

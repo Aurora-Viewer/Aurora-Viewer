@@ -466,7 +466,7 @@ mod tests {
             binary_bucket: Vec::new(),
             timestamp: 0,
         };
-        assert!(w.on_session_im(&message));
+        assert!(w.on_session_im_unfiltered(&message));
         assert!(w.social.ims[0].lines.is_empty());
         assert!(
             w.groups.take_commands().is_empty(),
@@ -480,7 +480,7 @@ mod tests {
         assert!(w.groups.restoring.is_empty());
         assert!(w.reopen_ims.is_empty());
         assert!(w.groups.take_commands().is_empty());
-        assert!(w.on_session_im(&message));
+        assert!(w.on_session_im_unfiltered(&message));
         assert!(!w.social.has_session(&group));
     }
 

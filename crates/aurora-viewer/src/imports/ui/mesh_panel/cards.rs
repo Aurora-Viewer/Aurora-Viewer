@@ -149,6 +149,7 @@ pub(in crate::imports::ui) fn show(
     let Some(Source::Mesh(draft)) = &mut entry.source else { return };
     let old = draft.options.clone();
     let before_lod = draft.preview_lod;
+    let before_joint = draft.inspector.selected_joint.clone();
     let mut changed = false;
     // the price's progress and its Cancel are on the Land impact card's
     // line, the shape's in "Checked for you" (one spinner per job)
@@ -192,7 +193,9 @@ pub(in crate::imports::ui) fn show(
         aurora_i18n::tr!("import-advanced-note"),
         |ui| advanced(ui, p, id, draft, prefs, actions),
     );
-    if draft.finish_edit(&old, changed) || before_lod != draft.preview_lod {
+    // the rig preview marks the joint chosen in the joint list
+    let joint_moved = draft.show_joints && before_joint != draft.inspector.selected_joint;
+    if draft.finish_edit(&old, changed) || before_lod != draft.preview_lod || joint_moved {
         entry.invalidate_preview();
     }
 }
@@ -1638,10 +1641,13 @@ pub(super) fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh
                 !avatar.unknown,
             ) {
                 draft.preview_weights = draft.options.skin;
+                // Rig preview comes back on with the weights, in the
+                // Weights view (not under the collision one)
+                draft.show_joints = draft.options.skin;
+                draft.preview_physics &= !draft.options.skin;
                 if !draft.options.skin {
                     draft.options.joints = false;
                     draft.options.lock_scale = false;
-                    draft.show_joints = false;
                     draft.show_overrides = false;
                 }
             }

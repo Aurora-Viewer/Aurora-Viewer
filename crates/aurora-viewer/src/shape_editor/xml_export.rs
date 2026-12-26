@@ -23,10 +23,10 @@
 //! left out, as there), with the draft's weight (its default when the asset
 //! has none) at three decimals.
 //!
-//! Stricter than the Legacy Viewer (whose dump checks no permission): the
-//! button needs modify rights on the item
-//! (`actions::appearance_xml_export_allowed`), and the file never carries a
-//! texture, joint or mesh id, whatever the rights.
+//! The Second Life viewer's editors have no such button: it needs modify
+//! rights on the item (`actions::appearance_xml_export_allowed`), unlike the
+//! export of the whole appearance (`world::appearance_xml`), and the file
+//! never carries a texture, joint or mesh id, whatever the rights.
 //!
 //! The native dialog and the write run on a worker thread, like the outfit
 //! JSON export (`ui/appearance/json.rs`); the text is built on the click,

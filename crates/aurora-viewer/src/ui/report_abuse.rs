@@ -446,7 +446,7 @@ impl ReportAbuseUi {
                         .color(p.ink),
                 );
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     ui.add(
                         egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
                             .wrap()

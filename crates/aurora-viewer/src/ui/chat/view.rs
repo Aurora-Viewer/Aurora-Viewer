@@ -8,6 +8,9 @@
 //   newview/fschathistory.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llui/lltextbase.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -232,6 +235,8 @@ pub struct View {
     /// The content's height at the last `show`: the scroll area's, whose
     /// end it sticks to.
     shown_height: f32,
+    /// The viewport's height at that `show`.
+    shown_view: f32,
     /// Where the viewport's top stood at the last `show` when the rows were
     /// placed against the end: the scroll area is still there when the
     /// window got shorter (its bottom then short of the end) and nobody
@@ -764,7 +769,7 @@ impl View {
         // against the bottom here instead, no correction to add
         let at_end = self.resume_following
             || (self.paused.is_none()
-                && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| (viewport.top() - t).abs() < 0.5)));
+                && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| viewport.top() > t - 1.0)));
         let target = self.scroll_to.take().filter(|&t| t < self.rows.len());
         let anchored = at_end && target.is_none();
 
@@ -868,8 +873,27 @@ impl View {
         if !ui.is_sizing_pass() {
             self.lift = lift;
         }
-        let grown = height - self.shown_height;
-        self.shown_height = height;
+        // How far the end moved, for a view that follows it: by what the
+        // content gained and by what the viewport lost. The Legacy lines'
+        // head is a few points taller with the region's name under the
+        // title, a name unknown from a teleport to the new region's
+        // handshake: the lines got shorter as it came back, and a line that
+        // arrived in that same frame moved the offset by its own height
+        // only, short of the end, where the next frame took the reader for
+        // scrolled up for good (#4197). LLTextBase::reshape
+        // (indra/llui/lltextbase.cpp) goes back to the bottom for the same
+        // reason.
+        let end = height - viewport.height();
+        let last_end = self.shown_height - self.shown_view;
+        // (up to a point short of the end still follows it, and stays that
+        // short: a slow wheel leaves the end a fraction of a point at a time)
+        let short = (last_end - viewport.top()).max(0.0);
+        let short_now = short.min((self.shown_height - viewport.bottom()).max(0.0));
+        let end_moved = end - short_now - (last_end - short);
+        // (not a window's sizing pass, laid out in another area)
+        if !ui.is_sizing_pass() {
+            (self.shown_height, self.shown_view) = (height, viewport.height());
+        }
         // Moving the New marker or measuring an earlier row must not move
         // the menu's target. Keep a surviving visible row at its old screen
         // position; never retain the transcript itself after eviction.
@@ -900,14 +924,19 @@ impl View {
         let origin = exact_top(ui, rect, viewport) - viewport.top();
         let (base, view_top) = if anchored {
             // the viewport's top once at the end, where the scroll area
-            // will be at the next frame
-            let top = height - viewport.height();
-            self.anchored_top = Some(top);
-            (origin + lift + viewport.top() - top, self.total - viewport.height())
+            // will be at the next frame, less the fraction of a point a
+            // slow wheel already took: drawn as it goes, not all at once
+            // when the view leaves the end
+            (
+                origin + lift + viewport.top() - (end - short_now),
+                self.total - viewport.height() - short_now,
+            )
         } else {
-            self.anchored_top = None;
             (origin + lift - correction, viewport.top() + correction)
         };
+        if !ui.is_sizing_pass() {
+            self.anchored_top = anchored.then_some(end);
+        }
         let ppp = ui.pixels_per_point();
         let view_bottom = view_top + viewport.height();
         if let Some(r) = target.and_then(|t| self.rows.get(t)) {
@@ -961,12 +990,12 @@ impl View {
         // wheel was clamped to the shrunken content first: rows measured
         // above the end lost their too-tall estimates, 90 points a frame
         // on a slow machine, and a 250-point wheel kept only 5 of them.
-        // (at the end: by what the content gained or lost, not to an
-        // offset taken from `viewport`, which egui's spring back from
-        // past the end may already have moved)
+        // (at the end: by how far it moved, not to an offset taken from
+        // `viewport`, which egui's spring back from past the end may
+        // already have moved)
         // (with a row to bring in sight, its scroll is measured from the
         // rows as drawn, the correction included)
-        let to = if anchored { grown } else { correction };
+        let to = if anchored { end_moved } else { correction };
         if to.abs() > 0.001 {
             ui.scroll_with_delta_animation(egui::vec2(0.0, -to), egui::style::ScrollAnimation::none());
         }
@@ -1603,5 +1632,111 @@ mod tests {
         }
         assert_eq!(view.below(), 0.0);
         assert_eq!(view.arrived(clock.first, |_| true), 0);
+    }
+
+    /// A conversation at its end stays exactly there, frame by frame, while
+    /// its room and its content change together (#4197). A reader leaving
+    /// the end a fraction of a point at a time (a slow wheel) still leaves
+    /// it.
+    #[test]
+    fn the_end_is_followed_as_the_room_changes_and_left_by_a_slow_wheel() {
+        const ROW: f32 = 20.3;
+        let mut lines: VecDeque<ChatLine> = (0..60).map(|i| line("Jane", &format!("line {i}"), i)).collect();
+        let mut clock = LineClock::default();
+        let mut view = View::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        // one frame, with the wheel turned `up` points: how far the last
+        // row's bottom is under the area's, and the offset
+        let mut frame = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock, room: f32, up: f32| {
+            let mut last = None;
+            let mut offset = 0.0;
+            // (a real wheel: an offset set from outside leaves egui stuck to
+            // the end, which it goes back to)
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))];
+            if up > 0.0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, up),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Default::default(),
+                });
+            }
+            frames.run(events, |ui| {
+                ui.set_max_width(400.0);
+                let out = crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt("room")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(room)
+                    .min_scrolled_height(room)
+                    .show_viewport(ui, |ui, viewport| {
+                        let source = Source {
+                            lines,
+                            clock,
+                            filter: "",
+                            find: "",
+                            layout: Layout::Classic,
+                            first_unread: None,
+                            blocked: Blocked::default(),
+                        };
+                        view.sync(&source, 380.0);
+                        view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), ROW), egui::Sense::hover());
+                            if painted && row.line + 1 == lines.len() {
+                                last = Some(rect.bottom() + GAP);
+                            }
+                        });
+                    });
+                offset = out.state.unclamped_offset().y;
+                last = last.map(|y| y - out.inner_rect.bottom());
+            });
+            (last, offset)
+        };
+        for _ in 0..3 {
+            frame(&mut view, &lines, clock, 300.0, 0.0);
+        }
+        let rooms = [300.0, 297.2, 300.0, 240.0, 240.0, 310.5, 180.0, 300.0];
+        for (i, room) in rooms.into_iter().chain(rooms).enumerate() {
+            // (the second time round, no line comes)
+            if i < rooms.len() {
+                lines.push_back(line("Bob", "new", 100 + i as u64));
+                clock.pushed_back();
+            }
+            let (last, _) = frame(&mut view, &lines, clock, room, 0.0);
+            let last = last.unwrap_or_else(|| panic!("step {i}: the last line is in sight"));
+            assert!(last.abs() <= 1.0, "step {i}: the last line ends {last} under the room");
+            assert_eq!(view.below(), 0.0, "step {i}");
+        }
+        let (_, end) = frame(&mut view, &lines, clock, 300.0, 0.0);
+        // (where the last row is drawn, before it snaps to the pixels)
+        let drawn = |view: &View| view.positions.last().expect("a row in sight").1;
+        let mut before = drawn(&view);
+        for step in 0..6 {
+            let (_, offset) = frame(&mut view, &lines, clock, 300.0, 0.4);
+            assert!(offset < end, "step {step}: the wheel is not undone ({offset}, the end is {end})");
+            let now = drawn(&view);
+            assert!(
+                (-0.01..=0.45).contains(&(now - before)),
+                "step {step}: the rows jumped by {}",
+                now - before
+            );
+            before = now;
+            if step == 1 {
+                // (still within a point of the end as the room shrinks)
+                frame(&mut view, &lines, clock, 299.0, 0.0);
+                frame(&mut view, &lines, clock, 300.0, 0.0);
+                before = drawn(&view);
+            }
+        }
+        assert!(view.below() > 1.0, "the slow wheel left the end: {}", view.below());
+        let (_, held) = frame(&mut view, &lines, clock, 300.0, 0.0);
+        lines.push_back(line("Bob", "after", 200));
+        clock.pushed_back();
+        for room in [260.0, 300.0] {
+            assert_eq!(frame(&mut view, &lines, clock, room, 0.0).1, held, "scrolled up, it stays");
+        }
+        assert_eq!(view.arrived(clock.first, |_| true), 1);
     }
 }

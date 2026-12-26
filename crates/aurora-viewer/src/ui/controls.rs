@@ -923,6 +923,10 @@ pub fn request(
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(WINDOW)));
         } else if toggle {
             *open = false;
+            // the other tab's button still on, the window stays
+            if !other {
+                widgets::closed_by_user(ctx, WINDOW);
+            }
         }
     } else if other {
         // (`ControlsUi::show` turns to the tab just asked for, in its form)
@@ -4136,5 +4140,23 @@ mod tests {
             !mode_locked(&view(true, false, true), &ControlAction::Fly),
             "the Fly mode still lands"
         );
+    }
+
+    /// The toolbar button closing the window forgets that it was outside;
+    /// not the one that only leaves it to the other tab.
+    #[test]
+    fn closed_by_its_toolbar_button_it_opens_inside_the_next_time() {
+        let ctx = egui::Context::default();
+        let window = egui::Id::unique(WINDOW);
+        for last_is_movement in [false, true] {
+            let (mut camera, mut movement) = (true, true);
+            crate::outside::want(&ctx, window, true);
+            request(&ctx, &mut camera, &mut movement, false, false, !last_is_movement, true);
+            assert_eq!((camera, movement), (!last_is_movement, last_is_movement));
+            assert!(crate::outside::wanted(&ctx, window), "still shown, on its other tab");
+            request(&ctx, &mut camera, &mut movement, false, false, last_is_movement, true);
+            assert!(!camera && !movement);
+            assert!(!crate::outside::wanted(&ctx, window));
+        }
     }
 }

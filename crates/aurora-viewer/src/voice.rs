@@ -429,12 +429,12 @@ impl Voice {
         }
     }
 
-    pub fn update(&mut self, mut v: VoiceInputs) {
-        self.closing.retain(|session| !session.is_finished());
-        // until a teleport's arrival, voice stays where the agent was: for
-        // the neighbours joined as for the positions sent
-        (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
-        // microphone: open while voice is on in world, or for the settings meter
+    /// The microphone: open while voice is on in world, or for the settings
+    /// meter. `open` never waits for the audio system
+    /// ([`MicCapture::open_with`]): the handle is there at once, delivers
+    /// nothing while its device is missing (we are heard by nobody, and
+    /// still hear the others), and takes it by itself when it comes.
+    fn update_mic(&mut self, v: &VoiceInputs, open: fn(Option<String>, bool) -> MicCapture) {
         let want_mic = v.enabled && (v.in_world || v.tuning);
         // with "Better in-world audio", the device itself is closed while
         // muted; this frame's connection state is last frame's
@@ -443,19 +443,8 @@ impl Voice {
             capture_wanted(v.stop_mic_when_muted, v.tuning, v.transmit, self.connected || v.offline),
         );
         if want_mic && self.mic.is_none() {
-            match MicCapture::open_with(non_empty(v.input_device), !capturing) {
-                Ok(m) => {
-                    self.mic_device = v.input_device.to_owned();
-                    self.mic = Some(m);
-                }
-                Err(e) => {
-                    // keep listening without a microphone; retry when the device changes
-                    if self.mic_device != v.input_device || self.status.is_empty() {
-                        log::warn!("microphone unavailable: {e}");
-                    }
-                    self.mic_device = v.input_device.to_owned();
-                }
-            }
+            self.mic = Some(open(non_empty(v.input_device), !capturing));
+            self.mic_device = v.input_device.to_owned();
         } else if !want_mic && self.mic.is_some() {
             // closing it removes Windows' "microphone in use" indicator
             self.mic = None;
@@ -473,12 +462,21 @@ impl Voice {
             // one gain only (they multiply): on the capture, so the meter shows it
             m.set_gain(v.mic_gain);
             m.set_processing(v.processing, v.engine.map(AudioEngine::echo_reference));
+            m.report_unanswered();
             self.mic_level = m.level();
             self.mic_meter = (m.level() / OVERDRIVEN_POWER_LEVEL).clamp(0.0, 1.0);
         } else {
             self.mic_meter = 0.0;
             self.mic_level = 0.0;
         }
+    }
+
+    pub fn update(&mut self, mut v: VoiceInputs) {
+        self.closing.retain(|session| !session.is_finished());
+        // until a teleport's arrival, voice stays where the agent was: for
+        // the neighbours joined as for the positions sent
+        (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
+        self.update_mic(&v, MicCapture::open_with);
 
         // session for the current channel
         let current = self.session.as_ref().map(|(key, _)| key.clone());
@@ -1037,6 +1035,64 @@ mod tests {
             no_neighbour_regions: false,
             arrived: true,
         }
+    }
+
+    /// Windows' audio service can leave a request unanswered for more than a
+    /// minute, and each frame waited 10 s for it.
+    #[test]
+    fn no_frame_waits_for_an_audio_system_that_does_not_answer() {
+        aurora_audio::simulate_trouble(aurora_audio::AudioTrouble::NoAnswer, Duration::from_secs(120));
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        // offline, as in the demo: the microphone opens without a voice server
+        let frame = |enabled| VoiceInputs {
+            enabled,
+            offline: true,
+            ..inputs(&http)
+        };
+        let mut voice = Voice::default();
+        let start = Instant::now();
+        for _ in 0..200 {
+            voice.update(frame(true));
+        }
+        assert!(voice.mic.as_ref().is_some_and(|m| !m.is_paused()), "its device was asked for");
+        // turned off while the device opens, on again, then the viewer quits
+        voice.update(frame(false));
+        assert!(voice.mic.is_none());
+        voice.update(frame(true));
+        let _ = voice.close_for_exit();
+        assert!(start.elapsed() < Duration::from_secs(2), "the frames waited {:?}", start.elapsed());
+        aurora_audio::simulate_trouble(aurora_audio::AudioTrouble::NoAnswer, Duration::ZERO);
+    }
+
+    #[test]
+    fn the_microphone_is_opened_once_and_not_at_every_frame() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        // delivers nothing, as one whose device is missing
+        fn open(_: Option<String>, _: bool) -> MicCapture {
+            OPENED.fetch_add(1, Ordering::Relaxed);
+            MicCapture::virtual_input().1
+        }
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let mut voice = Voice::default();
+        let mut frames = |enabled, input_device| {
+            for _ in 0..100 {
+                voice.update_mic(
+                    &VoiceInputs {
+                        enabled,
+                        input_device,
+                        ..inputs(&http)
+                    },
+                    open,
+                );
+            }
+            (voice.mic.is_some(), OPENED.load(Ordering::Relaxed))
+        };
+        assert_eq!(frames(true, ""), (true, 1));
+        // the handle the voice session has takes the other device
+        assert_eq!(frames(true, "Headset"), (true, 1));
+        assert_eq!(frames(false, "Headset"), (false, 1));
+        assert_eq!(frames(true, "Headset"), (true, 2));
     }
 
     /// A teleport next to a border, as in the grid log: standing at x 5 in

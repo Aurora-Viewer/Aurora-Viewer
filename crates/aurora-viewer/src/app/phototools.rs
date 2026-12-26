@@ -55,7 +55,6 @@ impl App {
                 photo,
                 director_dof,
             },
-            self.snapshots.fov_before,
         );
         self.panels.phototools = open;
         // applied like a change of Preferences (draw distance, render
