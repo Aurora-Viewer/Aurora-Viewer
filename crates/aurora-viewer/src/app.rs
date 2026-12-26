@@ -30887,7 +30887,7 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
         crate::camera::VrView::Flycam => "flycam",
     };
     command.arg("--vr").arg(format!("--vr-mode={mode}"));
-    match command.spawn() {
+    match aurora_child::spawn(&mut command) {
         Ok(_) => log::info!("restarting into VR"),
         Err(e) => log::warn!("restart into VR failed: {e}"),
     }
@@ -30901,7 +30901,7 @@ pub fn restart_plain() {
         log::warn!("restart: the viewer's path is unknown");
         return;
     };
-    match command.spawn() {
+    match aurora_child::spawn(&mut command) {
         Ok(_) => log::info!("restarting"),
         Err(e) => log::warn!("restart failed: {e}"),
     }

@@ -221,7 +221,7 @@ fn spawn_helper(dir: &Path, mode: &str) -> std::io::Result<std::process::Child> 
         use std::os::windows::process::CommandExt;
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    command.spawn()
+    aurora_child::spawn(&mut command)
 }
 
 /// Best effort: failure to start crash recovery must not prevent startup.
