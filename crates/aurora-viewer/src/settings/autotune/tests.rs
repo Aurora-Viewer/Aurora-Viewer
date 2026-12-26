@@ -720,15 +720,103 @@ fn a_level_chosen_while_it_runs_is_the_users_even_at_the_tuned_values() {
     };
     h.write(&mut s, tuned);
     s.autotune_hold = Some(h);
-    // under the photo quality, nothing is taken
+    // under the photo quality, nothing of the photo's is taken: the hold rests
     let mut photo = s.clone();
     photo.photo_held = Some(crate::snapshot::quality::boost(&mut photo));
     Hold::chosen(&mut photo);
-    assert_eq!(photo.autotune_hold, Some(h));
+    let rests = Hold {
+        user: h.user,
+        applied: h.user,
+    };
+    assert_eq!(photo.autotune_hold, Some(rests));
     // a level whose values are the tuned ones: they are the user's now
     Hold::chosen(&mut s);
     let h = s.autotune_hold.take().expect("held");
     assert_eq!(h.user(&s), tuned);
     h.restore(&mut s);
     assert_eq!(Tuned::read(&s), tuned);
+}
+
+/// The user's 256 m and 30 avatars, tuned to `tuned`; under the photo
+/// quality too where `photo`.
+fn tuned_to(tuned: Tuned, photo: bool) -> Settings {
+    let mut s = Settings {
+        draw_distance: 256.0,
+        max_avatars: 30,
+        ..Settings::default()
+    };
+    let mut h = Hold::new(&s);
+    h.write(&mut s, tuned);
+    assert_eq!(Tuned::read(&s), tuned);
+    s.autotune_hold = Some(h);
+    if photo {
+        s.photo_held = Some(crate::snapshot::quality::boost(&mut s));
+    }
+    s
+}
+
+/// `choose` made at the tuned values: `chosen` is saved, and is what the
+/// photo quality and Autotune give back when they end.
+fn is_the_users(what: &str, tuned: Tuned, photo: bool, choose: impl Fn(&mut Settings), chosen: Tuned) {
+    let mut s = tuned_to(tuned, photo);
+    choose(&mut s);
+    assert_eq!(Tuned::read(&s.to_saved()), chosen, "{what}: in the file");
+    if let Some(mut held) = s.photo_held.take() {
+        held.sync(&s);
+        held.restore(&mut s);
+        assert_eq!(Tuned::read(&s), chosen, "{what}: after the photo");
+    }
+    s.autotune_hold.take().expect("held").restore(&mut s);
+    assert_eq!(Tuned::read(&s), chosen, "{what}: Autotune stopped");
+}
+
+/// The values typed in Debug Settings and the Graphics page's defaults, at
+/// the tuned values; the one of the two not chosen stays the user's.
+fn typed_or_reset(photo: bool) {
+    use crate::settings::registry::set;
+    use serde_json::json;
+    let tuned = Tuned {
+        draw_distance: 64.0,
+        max_avatars: 6,
+    };
+    let distance = |s: &mut Settings| set(s, "draw_distance", json!(64.0)).expect("set");
+    let chosen = Tuned { max_avatars: 30, ..tuned };
+    is_the_users("Debug Settings, distance", tuned, photo, distance, chosen);
+    let avatars = |s: &mut Settings| set(s, "max_avatars", json!(6)).expect("set");
+    let chosen = Tuned {
+        draw_distance: 256.0,
+        ..tuned
+    };
+    is_the_users("Debug Settings, avatars", tuned, photo, avatars, chosen);
+    let defaults = Tuned::read(&Settings::default());
+    let reset = |s: &mut Settings| crate::ui::options::reset_page_settings(crate::ui::options::Page::Graphics, s);
+    is_the_users("the page's defaults", defaults, photo, reset, defaults);
+}
+
+#[test]
+fn a_value_typed_or_reset_at_the_tuned_one_is_the_users() {
+    typed_or_reset(false);
+}
+
+/// Never the photo's own 512 m or 100 avatars, nor the user's from before.
+#[test]
+fn a_value_chosen_under_the_photo_quality_is_the_users_even_at_the_tuned_one() {
+    use crate::graphics_presets::{Preset, saved};
+    let mut level = Settings::default();
+    Preset::Potato.apply(&mut level);
+    let (potato, profile) = (Tuned::read(&level), saved::Saved::read(&level));
+    is_the_users("a level", potato, true, |s| Preset::Potato.apply(s), potato);
+    let select = |s: &mut Settings| {
+        s.graphics_saved.insert("Near".into(), profile.clone());
+        assert!(saved::select(s, "Near"));
+    };
+    is_the_users("a saved profile", potato, true, select, potato);
+    is_the_users(
+        "the sliders",
+        potato,
+        true,
+        |s| (s.draw_distance, s.max_avatars) = (potato.draw_distance, potato.max_avatars),
+        potato,
+    );
+    typed_or_reset(true);
 }

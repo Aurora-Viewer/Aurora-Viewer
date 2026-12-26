@@ -310,13 +310,41 @@ impl Hold {
     /// draw distance steps end on the distance chosen: one equal to the
     /// step's would not be told from it (`draw_stepping::tick`).
     pub fn chosen(s: &mut Settings) {
-        s.draw_stepping = None;
+        Self::chosen_values(s, true, true);
+    }
+
+    /// [`Hold::chosen`] for the `distance` or the `avatars` alone (Debug
+    /// Settings, the chat command). Under the photo quality the hold rests
+    /// already ([`Hold::rest`]).
+    pub(crate) fn chosen_values(s: &mut Settings, distance: bool, avatars: bool) {
+        if distance {
+            s.draw_stepping = None;
+        }
         if s.photo_held.is_some() {
             return;
         }
         let now = Tuned::read(s);
         if let Some(h) = &mut s.autotune_hold {
-            *h = Self { user: now, applied: now };
+            if distance {
+                h.user.draw_distance = now.draw_distance;
+                h.applied.draw_distance = now.draw_distance;
+            }
+            if avatars {
+                h.user.max_avatars = now.max_avatars;
+                h.applied.max_avatars = now.max_avatars;
+            }
+        }
+    }
+
+    /// The photo quality takes the live values over, and holds the user's
+    /// itself: none is a tuned one from here on, so that one the user sets
+    /// meanwhile, by whatever means, is theirs also where it equals the last
+    /// tuned value.
+    pub(crate) fn rest(s: &mut Settings) {
+        if let Some(mut h) = s.autotune_hold {
+            h.sync(s);
+            h.applied = h.user;
+            s.autotune_hold = Some(h);
         }
     }
 

@@ -250,10 +250,8 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
-    if key == "draw_distance" {
-        // the steps end on it, also where it is the step's own
-        next.draw_stepping = None;
-    }
+    // the user's, also where it is the step's own or a tuned value
+    super::autotune::Hold::chosen_values(&mut next, key == "draw_distance", key == "max_avatars");
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
