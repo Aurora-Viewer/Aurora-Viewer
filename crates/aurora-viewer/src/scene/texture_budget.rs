@@ -14,6 +14,11 @@
 //! Texture memory budget: how much video memory the streamed textures may
 //! hold now, and how hard to press on them when they hold more.
 //!
+//! How hard: only with `AURORA_TEXTURE_SHARE=steps` ([`Pressure`],
+//! [`Foreground`], [`lowering_goal`]). By default the textures share what they
+//! are left by what each byte shows (`texture_share.rs`, `texture_fit.rs`), and
+//! of this file only the target and the window in the background count.
+//!
 //! What Firestorm does (LLViewerTexture::updateClass and
 //! LLViewerTextureList::updateImageDecodePriority in
 //! indra/newview/llviewertexture.cpp and llviewertexturelist.cpp,
@@ -21,9 +26,9 @@
 //! 2.1), kept here:
 //! - without memory pressure nothing loaded is lowered (its virtual size is a
 //!   running maximum);
-//! - the target is the video memory budget less 512 MB, at most 80 % of it,
-//!   never under 768 MB; the pressure rises only after a second above it and
-//!   falls only under 90 % of it;
+//! - the target is the video memory budget less 512 MB (but see `steady` at
+//!   [`texture_target`]), at most 80 % of it, never under 768 MB; the pressure
+//!   rises only after a second above it and falls only under 90 % of it;
 //! - under pressure textures come down to the size they have on screen now,
 //!   then lose up to two more levels, those out of view first;
 //! - a loaded texture is lowered on the GPU from the levels it already
@@ -98,8 +103,14 @@ const RAISE_UNSETTLED_AFTER: Duration = Duration::from_secs(3);
 /// Under pressure, textures nothing uses are evicted after this long.
 pub const PRESSURE_EVICT: Duration = Duration::from_secs(5);
 
-/// The textures keep at least this much, whatever else fills the memory.
-const MIN_TEXTURE_BYTES: u64 = 256 * MB;
+/// The least that the textures are given of the card, whatever else fills it
+/// and with a smaller setting too: what those of a crowd take there for 256 MB
+/// of texels (aurora_render's texture_costs.rs). Less where the driver's
+/// budget, or the part of it that another viewer in front leaves
+/// (`instances::share_cap`), leaves less (`texture_share::under_budget`), and
+/// where the driver refuses pages. Where it gives no figures, the setting alone
+/// counts.
+const MIN_TEXTURE_BYTES: u64 = 384 * MB;
 
 /// What divides the size on screen of the textures at a pressure step: (in
 /// view, out of view), a factor of √2 per half level dropped.
@@ -131,8 +142,9 @@ pub fn below_estimate(bytes_below: u64, used: u64, live: u64) -> u64 {
 }
 
 /// AURORA_TEXTURE_BUDGET_MB: the texture memory target forced to this many
-/// megabytes, whatever the setting and the driver say (tests of the budget
-/// on any machine).
+/// megabytes, whatever the setting says (tests of the budget on any machine).
+/// With the share, what the driver leaves the viewer still bounds it
+/// (`texture_share::under_budget`).
 pub fn forced_target() -> Option<u64> {
     static FORCED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| {
@@ -156,12 +168,22 @@ pub fn forced_target() -> Option<u64> {
 /// hold memory of their own, given back to the driver as they shrink
 /// (aurora_render's dedicated.rs), and the room left belongs to the other
 /// resources.
-pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>) -> u64 {
+///
+/// `steady`: nothing of the rest takes a large amount at once, since the
+/// meshes' memory grows by blocks (aurora_render's geometry_memory.rs), and
+/// the textures are lowered as soon as they pass their target
+/// (texture_share.rs). A card of 2 GB then leaves a fifth of its budget, as
+/// the larger ones do. The reference viewers leave it half a gigabyte, for
+/// what they cannot count and for the other programs, which the driver's
+/// budget has already set aside: a third of what such a card gives us, that
+/// the textures stayed blurred for.
+pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>, steady: bool) -> u64 {
     let Some(v) = video else {
         return setting;
     };
     // target = max(min(budget - 512, budget * 0.8), MIN_VRAM_BUDGET)
-    let process = v.budget.saturating_sub(512 * MB).min(v.budget / 5 * 4).max(768 * MB);
+    let left = if steady { 0 } else { 512 * MB };
+    let process = v.budget.saturating_sub(left).min(v.budget / 5 * 4).max(768 * MB);
     let others = v.usage.max(v.allocated).saturating_sub(pages);
     let target = setting.min(process.saturating_sub(others)).max(MIN_TEXTURE_BYTES);
     if v.shared_budget > 0 && v.budget > v.shared_budget {
@@ -366,6 +388,10 @@ pub struct Reading {
 pub const BACKGROUNDED_AFTER: Duration = Duration::from_secs(60);
 pub const MINIMIZED_AFTER: Duration = Duration::from_secs(1);
 
+/// What divides the sizes on screen of a window behind that gave its textures
+/// back, with the share: two levels, as at the highest step.
+const BEHIND: f32 = 4.0;
+
 /// Why the highest step is held on purpose: the window stepped back and
 /// gives its textures' video memory back, the memory is not short (the
 /// resource monitor says so rather than warn, `ui/monitor/overview.rs`).
@@ -378,12 +404,12 @@ pub enum SteppedBack {
     Behind,
 }
 
-/// The step held for a window in the background ([`Pressure::held`]),
-/// and why; None when nothing holds it, or when the viewer is past the
-/// driver's budget now (`crowded`, the reading of this pass): the memory
+/// Why a window in the background gave its textures back
+/// ([`Background::away`]); None when it did not, or when the viewer is past
+/// the driver's budget now (`crowded`, the reading of this pass): the memory
 /// is short then, as the monitor's warning says.
-pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
-    if !held || crowded {
+pub fn stepped_back(away: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
+    if !away || crowded {
         return None;
     }
     Some(if gaming_mode {
@@ -436,6 +462,11 @@ impl Background {
         self.away
     }
 
+    /// The textures of the window went, since it is behind ([`Self::update`]).
+    pub fn away(&self) -> bool {
+        self.away
+    }
+
     /// The window is behind and was past the driver's budget there: it
     /// stops drawing its 3D scene and its 3D targets shrink until it is in
     /// front again (the app's frame, #1808). Its textures alone were not
@@ -459,6 +490,19 @@ impl Background {
     /// Legacy Viewer, which has no gaming mode.
     pub fn drops_all(&self, stepped_back: bool) -> bool {
         self.crowded || (stepped_back && self.away)
+    }
+
+    /// What divides the sizes on screen at least, whatever room there is
+    /// (`texture_share::Room::least`): infinity for every texture at its last
+    /// level.
+    pub fn least(&self, stepped_back: bool) -> f32 {
+        if self.drops_all(stepped_back) {
+            f32::INFINITY
+        } else if self.away {
+            BEHIND
+        } else {
+            1.0
+        }
     }
 }
 
@@ -638,9 +682,9 @@ mod tests {
     #[test]
     fn target_is_the_setting_while_the_card_has_room() {
         // 24 GB card, 16.8 GB for textures, 1 GB of render targets
-        assert_eq!(texture_target(16 * GB, 4 * GB, video(23 * GB, 5 * GB)), 16 * GB);
+        assert_eq!(texture_target(16 * GB, 4 * GB, video(23 * GB, 5 * GB), false), 16 * GB);
         // no figures from the driver: the setting alone
-        assert_eq!(texture_target(3 * GB, 9 * GB, None), 3 * GB);
+        assert_eq!(texture_target(3 * GB, 9 * GB, None, false), 3 * GB);
     }
 
     #[test]
@@ -648,25 +692,42 @@ mod tests {
         // a Radeon 610M under RADV: 21,982 MB of budget for 522 MB used
         // (the system's memory) leaves the 2 GB of auto_texture_budget
         let setting = 2 * GB;
-        assert_eq!(texture_target(setting, 4 * MB, video(21_982 * MB, 522 * MB)), setting);
+        assert_eq!(texture_target(setting, 4 * MB, video(21_982 * MB, 522 * MB), false), setting);
         // the other programs fill the memory: the budget says so
-        assert_eq!(texture_target(setting, GB, video(2 * GB, GB + GB / 2)), GB);
+        assert_eq!(texture_target(setting, GB, video(2 * GB, GB + GB / 2), false), GB);
     }
 
     #[test]
     fn target_leaves_room_for_the_rest_of_the_process() {
         // 8 GB card: the process may hold 80 % of the 7.5 GB it is given;
         // with 1.5 GB of render targets and geometry, textures get the rest
-        let t = texture_target(6 * GB, 4 * GB, video(7 * GB + GB / 2, 5 * GB + GB / 2));
+        let t = texture_target(6 * GB, 4 * GB, video(7 * GB + GB / 2, 5 * GB + GB / 2), false);
         assert_eq!(t, 6 * GB - GB / 2 - GB);
         // another program takes the card: the budget given to us falls,
         // the textures follow
-        let t = texture_target(6 * GB, 4 * GB, video(4 * GB, 5 * GB + GB / 2));
+        let t = texture_target(6 * GB, 4 * GB, video(4 * GB, 5 * GB + GB / 2), false);
         assert_eq!(t, (4 * GB / 5 * 4) - (GB + GB / 2));
         // small budgets: 512 MB are left free rather than 20 %, never
-        // under 768 MB for the process nor 256 MB for the textures
-        assert_eq!(texture_target(6 * GB, 0, video(2 * GB, 0)), 2 * GB - 512 * MB);
-        assert_eq!(texture_target(6 * GB, 100 * MB, video(GB, 900 * MB)), 256 * MB);
+        // under 768 MB for the process nor 384 MB for the textures
+        assert_eq!(texture_target(6 * GB, 0, video(2 * GB, 0), false), 2 * GB - 512 * MB);
+        assert_eq!(texture_target(6 * GB, 100 * MB, video(GB, 900 * MB), false), 384 * MB);
+    }
+
+    /// A GTX 660 on the grid: 1,640 MB for the viewer, 700 of them for the
+    /// meshes and the rest.
+    #[test]
+    fn a_small_card_leaves_a_fifth_once_nothing_grows_at_once() {
+        let card = video(1640 * MB, 1116 * MB);
+        assert_eq!(texture_target(6 * GB, 416 * MB, card, false), 1640 * MB - 512 * MB - 700 * MB);
+        assert_eq!(texture_target(6 * GB, 416 * MB, card, true), 1640 * MB / 5 * 4 - 700 * MB);
+        // the least of each stays, and a larger card has the same as before
+        assert_eq!(texture_target(6 * GB, 0, video(900 * MB, 300 * MB), true), 468 * MB);
+        assert_eq!(texture_target(6 * GB, 0, video(GB, GB), true), MIN_TEXTURE_BYTES);
+        for budget in [2560, 4000, 7000, 23_000] {
+            let card = video(budget * MB, 900 * MB);
+            let of = |steady| texture_target(16 * GB, 300 * MB, card, steady);
+            assert_eq!(of(true), of(false), "{budget} MB");
+        }
     }
 
     #[test]
@@ -722,11 +783,11 @@ mod tests {
             shared_budget: 7800 * MB,
             passing: 0,
         };
-        assert_eq!(texture_target(12 * GB, GB, Some(apu)), 3124 * MB);
+        assert_eq!(texture_target(12 * GB, GB, Some(apu), false), 3124 * MB);
 
         let discrete = VideoMemory { shared_budget: 0, ..apu };
         assert_eq!(
-            texture_target(12 * GB, GB, Some(discrete)),
+            texture_target(12 * GB, GB, Some(discrete), false),
             (apu.budget / 5 * 4).min(apu.budget.saturating_sub(512 * MB)) - (apu.usage - GB)
         );
 
@@ -738,7 +799,7 @@ mod tests {
             passing: 0,
         };
         // never under the minimum, however tight the shared heap
-        assert_eq!(texture_target(2 * GB, 0, Some(tight_shared)), MIN_TEXTURE_BYTES);
+        assert_eq!(texture_target(2 * GB, 0, Some(tight_shared), false), MIN_TEXTURE_BYTES);
 
         // a unified heap (Intel, RADV on APUs) is all "shared": it is the heap
         // the budget always counted, so the target stays as on main
@@ -754,8 +815,8 @@ mod tests {
             ..unified
         };
         assert_eq!(
-            texture_target(12 * GB, GB, Some(unified)),
-            texture_target(12 * GB, GB, Some(as_before))
+            texture_target(12 * GB, GB, Some(unified), false),
+            texture_target(12 * GB, GB, Some(as_before), false)
         );
     }
 
@@ -783,10 +844,10 @@ mod tests {
                 passing: 0,
             })
         };
-        assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2)), 6 * GB - GB / 2 - GB - GB);
+        assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2), false), 6 * GB - GB / 2 - GB - GB);
         // the driver behind the counters (a buffer just created): the live
         // resources at least
-        assert_eq!(texture_target(6 * GB, 3 * GB, v(4 * GB)), 6 * GB - GB / 2 - GB);
+        assert_eq!(texture_target(6 * GB, 3 * GB, v(4 * GB), false), 6 * GB - GB / 2 - GB);
     }
 
     #[test]
@@ -797,7 +858,7 @@ mod tests {
         // the target when it is lower already
         assert_eq!(relieve(2000 * MB, relief.update(3, 3000 * MB, 500 * MB)), 2000 * MB);
         // the minimum when little is left
-        assert_eq!(relieve(4000 * MB, relief.update(4, 300 * MB, 500 * MB)), 256 * MB);
+        assert_eq!(relieve(4000 * MB, relief.update(4, 300 * MB, 500 * MB)), MIN_TEXTURE_BYTES);
     }
 
     #[test]
@@ -1012,21 +1073,26 @@ mod tests {
         let mut g = Background::default();
         g.update(t0, true, true, false);
         assert!(!g.drops_all(true), "not before its textures go");
+        assert_eq!((g.away(), g.least(true)), (false, 1.0));
         g.update(t0 + MINIMIZED_AFTER, true, true, false);
         assert!(g.drops_all(true));
+        assert_eq!((g.away(), g.least(true)), (true, f32::INFINITY));
         assert!(!g.paused(), "gaming mode pauses the drawing itself, under budget");
         g.update(t0 + s(30), true, false, false);
         assert!(!g.drops_all(true), "it ended");
+        assert_eq!((g.away(), g.least(true)), (false, 1.0));
         // minimised alone: the objects' textures go, the bakes stay
         let mut m = Background::default();
         m.update(t0, false, true, false);
         assert!(m.update(t0 + MINIMIZED_AFTER, false, true, false));
         assert!(!m.drops_all(false));
+        assert_eq!(m.least(false), BEHIND);
         // past the driver's budget behind: everything goes, gaming mode or not
         let mut c = Background::default();
         c.update(t0, false, false, true);
         assert!(c.paused());
         assert!(c.drops_all(false) && c.drops_all(true));
+        assert_eq!(c.least(false), f32::INFINITY);
     }
 
     #[test]
