@@ -438,8 +438,25 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     Some((pebble_map().to_vec(), PEBBLE, PEBBLE))
 }
 
+/// The room's first local id, once its objects are made.
+static FIRST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// `projector`'s light turned by `angle` (radians) to the side along the red
+/// wall (demo_lamp.rs, AURORA_DEMO_LAMP_TURN); None in the other rooms.
+pub fn turned_projector(angle: f32) -> Option<ObjectUpdate> {
+    (variant() == Some(Variant::Projector)).then_some(())?;
+    turned(*FIRST.get()?, angle)
+}
+
+fn turned(first: u32, angle: f32) -> Option<ObjectUpdate> {
+    let mut light = objects_of(first, Variant::Projector).pop()?;
+    light.rotation = Quat::from_rotation_z(angle) * light.rotation;
+    Some(light)
+}
+
 /// The room, the porch and what stands in them, from local id `first`.
 pub fn objects(first: u32) -> Vec<ObjectUpdate> {
+    let _ = FIRST.set(first);
     let mut objects = objects_of(first, variant().unwrap_or(Variant::Open));
     if glitter() {
         objects.extend(glitter_objects(first + COUNT));
@@ -723,6 +740,11 @@ mod tests {
                 .count();
             assert_eq!(fullbright, if variant == Variant::Board { 2 } else { 0 });
         }
+        // turned to the side: the same prim, its beam level still
+        let aside = turned(1, 0.5).expect("the projector");
+        assert_eq!(Some(aside.local_id), objects_of(1, Variant::Projector).last().map(|o| o.local_id));
+        let beam = aside.rotation * Vec3::NEG_Z;
+        assert!((beam.dot(Vec3::Y) - 0.5f32.cos()).abs() < 1e-4 && beam.z.abs() < 1e-4, "{beam}");
         assert_eq!(Variant::parse(" closed "), Some(Variant::Closed));
         assert_eq!(Variant::parse("glass"), Some(Variant::Glass));
         assert_eq!(Variant::parse("0"), None);

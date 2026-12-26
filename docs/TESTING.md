@@ -6770,6 +6770,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
+| `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
@@ -7755,6 +7756,15 @@ both open states and the selection count. Capture at frame 620.
   it; with `AURORA_RT_GI=1` the glow on the walls must go with the lamp.
   The viewer smooths an object's movement, so the lamp drawn is about
   two frames behind the place sent.
+- **`AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]`** (with
+  `AURORA_DEMO_NEON_ROOM=projector`): the room's projector turned from one
+  side of the red wall to the other in `frames` frames (120 if the value is
+  not a number) and back, and so on; from the frame `stop` it stays as it
+  is (the log line `demo lamp: the projector stopped at frame`). For what
+  must follow a beam that turns: with `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`,
+  a capture a few frames after `stop` must show the light the wall bounces
+  where one taken 600 frames later does, not a trail of where the beam was
+  (rt_gi.wgsl `lamp_step`).
 - **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
   ahead of the start view, a pale plate level whatever the terrain, seven
   low walls (1.2 m high, 1 m apart) running away from the camera, and 64
@@ -18450,13 +18460,13 @@ What the inventory must show with these scenarios:
   that way, and what was left of its light showed as grain. Under such a
   sky (`AURORA_DEMO_TOD=0 AURORA_DEMO_SKY=1.5,0.8,0.4,2`, frame 4000, the
   picture's mean luminance): `AURORA_DEMO_NEON_ROOM=closed` reads 0.226
-  without the traced indirect light, 0.253 off (the neons' bounce over
-  it) and 0.052 on; `dark`, the room with no light of its own, 0.2225
-  without the traced indirect light and off alike (the kept ambient is
-  not bounced), 0.011 on; `1`, the room with its doorway, 0.322, 0.342
+  without the traced indirect light, 0.253 at 100 (the neons' bounce over
+  it) and 0.052 at 0; `dark`, the room with no light of its own, 0.2225
+  without the traced indirect light and at 100 alike (the kept ambient is
+  not bounced), 0.011 at 0; `1`, the room with its doorway, 0.322, 0.342
   and 0.237. The viewer reads the setting with the probes alone: without
   them (off in Preferences, or `AURORA_GI=0`) the closed room reads 0.244
-  with `0` and `1` alike. Before this setting it read 0.558 without the
+  at `0` and `100` alike. Before this setting it read 0.558 without the
   probes, the sky's ambient bounced from wall to wall. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
   for the launch without writing the shared settings (types.rs
   `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
@@ -18660,12 +18670,12 @@ What the inventory must show with these scenarios:
   AURORA_DEMO_SKY=1,0.8,0.0001,2,0`), with `AURORA_RT_SHADOWS=1
   AURORA_RT_GI=1` at frame 4000 the floor, the ball, the far wall and our
   avatar take the red the lit wall bounces, with `AURORA_RT_SKY_KEPT=100` as
-  with `1` (the picture's mean luminance 0.268 and 0.218, against 0.196
+  with `0` (the picture's mean luminance 0.268 and 0.218, against 0.196
   with `AURORA_RT_GI=0`; before rt_light.wgsl `projector_light`, 0.196
   with `AURORA_RT_SKY_KEPT=100`, the wall bouncing nothing where the pass
-  lights its hits itself, and 0.169 with `1`, the part of the wall the
+  lights its hits itself, and 0.169 with `0`, the part of the wall the
   view does not show bouncing nothing). With `AURORA_RT_SKY_KEPT=100` the
-  room is lighter than with `1`: a face keeps the ambient of the room's
+  room is lighter than with `0`: a face keeps the ambient of the room's
   reflection probe, which already holds the lit wall
   (`AURORA_PROBE_LEVEL=0` leaves it out: 0.236).
   The bounced light along a crease: with
@@ -18990,7 +19000,8 @@ What the inventory must show with these scenarios:
   measures (Preferences › Graphics › Exposure and glow, "Measure the light", an
   experiment, off by default). `light` divides each surface by its base colour
   and counts it as a mid grey, so that a black floor and a white wall lit alike
-  call for the same exposure; the sky and the water count as they are. It has
+  call for the same exposure; the sky and the open sea count as they are, and what is seen through
+  water or glass by the base colour of what lies behind. It has
   the scene's passes draw the base colour that otherwise only Ray
   Reconstruction asks for (the pipelines are compiled once when it is turned
   on); without the video memory for it, the picture is measured. The log line
