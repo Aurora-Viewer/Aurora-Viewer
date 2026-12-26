@@ -322,6 +322,44 @@ fn a_place_goes_with_its_button_and_a_button_without_one_is_no_button() {
     assert!(settings.item_places.is_empty() && settings.item_names.is_empty());
 }
 
+/// Only one Window tray placement item survives, on a top-level bar; copies
+/// in drawers or floating blocks go, so the above-dock fallback stands.
+#[test]
+fn window_tray_item_is_kept_once_on_a_bar_only() {
+    let tray = || ToolButton {
+        command: super::structure::WINDOW_TRAY.into(),
+        icon: String::new(),
+        tooltip: String::new(),
+    };
+    let other = || ToolButton {
+        command: "inventory".into(),
+        icon: String::new(),
+        tooltip: String::new(),
+    };
+    let drawer = crate::ui::toolbar::drawers::Drawer {
+        buttons: vec![tray(), other()],
+        ..Default::default()
+    };
+    let mut settings = ToolbarSettings {
+        composed: true,
+        buttons: Some(vec![other(), tray(), tray()]),
+        drawers: [(crate::ui::toolbar::drawers::INTERFACES.into(), drawer)].into_iter().collect(),
+        ..Default::default()
+    };
+    reconcile(&mut settings);
+    assert_eq!(
+        settings.buttons.as_deref(),
+        Some(&[other(), tray()][..]),
+        "one tray item stays on the bar"
+    );
+    assert!(
+        settings
+            .drawers
+            .values()
+            .all(|drawer| !drawer.buttons.iter().any(|b| structure::is_tray(&b.command)))
+    );
+}
+
 /// The bars dim the button whose item this account does not have at its
 /// place, and say where it was looked for.
 #[test]

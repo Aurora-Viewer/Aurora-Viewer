@@ -115,6 +115,87 @@ fn row_width(widths: &[f32], button: f32) -> f32 {
     PAD * 2.0 + widths.iter().sum::<f32>() + GAP * (widths.len() - 1) as f32
 }
 
+/// The Window tray placement item's rect and bar, recorded each time a bar
+/// lays it out; the dock reads it on the same or the next frame.
+#[derive(Clone, Copy)]
+pub(crate) struct TrayAnchor {
+    frame: u64,
+    bar: crate::ui::toolbar::Bar,
+    rect: Rect,
+}
+
+pub(crate) fn record_tray_anchor(ctx: &egui::Context, bar: crate::ui::toolbar::Bar, rect: Rect) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(Id::unique("window_tray_anchor"), TrayAnchor { frame, bar, rect }));
+}
+
+pub(crate) fn tray_anchor(ctx: &egui::Context) -> Option<(crate::ui::toolbar::Bar, Rect)> {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<TrayAnchor>(Id::unique("window_tray_anchor")))
+        .filter(|anchor| anchor.frame + 2 >= frame)
+        .map(|anchor| (anchor.bar, anchor.rect))
+}
+
+/// The tray next to the customize placement item, if it fits there; `None`
+/// keeps the above-dock fallback.
+pub(super) fn anchored_tray(
+    bar: crate::ui::toolbar::Bar,
+    anchor: Rect,
+    count: usize,
+    button: f32,
+    height: f32,
+    screen: Rect,
+) -> Option<Rect> {
+    use crate::ui::toolbar::Bar;
+    if count == 0 {
+        return None;
+    }
+    let left = screen.left() + MARGIN;
+    let right = screen.right() - MARGIN;
+    let bottom = screen.bottom() - MARGIN;
+    let full = tray_width(count, button, right - left);
+    if full <= 0.0 {
+        return None;
+    }
+    let row_y = bottom - height;
+    match bar {
+        Bar::Bottom => {
+            let after = tray_width(count, button, right - anchor.right() - TRAY_GAP);
+            if after > 0.0 {
+                return Some(Rect::from_min_size(
+                    Pos2::new(anchor.right() + TRAY_GAP, row_y),
+                    Vec2::new(after, height),
+                ));
+            }
+            let before = tray_width(count, button, anchor.left() - TRAY_GAP - left);
+            if before > 0.0 {
+                return Some(Rect::from_min_size(
+                    Pos2::new(anchor.left() - TRAY_GAP - before, row_y),
+                    Vec2::new(before, height),
+                ));
+            }
+            let x = (anchor.center().x - full / 2.0).clamp(left, (right - full).max(left));
+            let y = anchor.top() - TRAY_GAP - height;
+            (y >= screen.top()).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+        }
+        Bar::Top => {
+            let x = anchor.left().clamp(left, (right - full).max(left));
+            let y = anchor.bottom() + TRAY_GAP;
+            (y + height <= bottom).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+        }
+        Bar::Left => {
+            let x = anchor.right() + TRAY_GAP;
+            let y = anchor.top().clamp(screen.top(), (bottom - height).max(screen.top()));
+            (x + full <= right).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+        }
+        Bar::Right => {
+            let x = anchor.left() - TRAY_GAP - full;
+            let y = anchor.top().clamp(screen.top(), (bottom - height).max(screen.top()));
+            (x >= left).then(|| Rect::from_min_size(Pos2::new(x, y), Vec2::new(full, height)))
+        }
+    }
+}
+
 /// The dock of `buttons` icons (Speak among them when `mic`), centred with
 /// fixed buttons: the layout before PR 6, for the tests.
 #[cfg(test)]
@@ -169,6 +250,7 @@ pub fn geometry_styled(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn geometry_fixed(
     screen: Rect,
@@ -184,6 +266,41 @@ fn geometry_fixed(
     scopes: &[sizing::BlockSizing],
     chat_space: bool,
     tray_count: usize,
+) -> Geometry {
+    geometry_fixed_at(
+        screen,
+        chat_width,
+        style,
+        natural,
+        grow,
+        thumbs,
+        centred_gap,
+        fixed,
+        stretch,
+        blocks,
+        scopes,
+        chat_space,
+        tray_count,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn geometry_fixed_at(
+    screen: Rect,
+    chat_width: f32,
+    style: Style,
+    natural: impl Fn(f32) -> Vec<f32>,
+    grow: impl Fn(&mut [f32], f32),
+    thumbs: impl Fn(f32, f32, f32) -> f32,
+    centred_gap: impl Fn(f32, f32, f32) -> f32,
+    fixed: &[bool],
+    stretch: &[bool],
+    blocks: bool,
+    scopes: &[sizing::BlockSizing],
+    chat_space: bool,
+    tray_count: usize,
+    tray_anchor: Option<(crate::ui::toolbar::Bar, Rect)>,
 ) -> Geometry {
     let bottom = screen.bottom() - MARGIN;
     let left = screen.left() + MARGIN;
@@ -281,7 +398,9 @@ fn geometry_fixed(
     let tray_after = tray_width(tray_count, button, right - dock.right() - TRAY_GAP);
     let tray_before = tray_width(tray_count, button, dock.left() - TRAY_GAP - dock_start);
     let tray_above = tray_width(tray_count, button, right - left);
-    let tray = if tray_after > 0.0 {
+    let tray = if let Some(rect) = tray_anchor.and_then(|(bar, anchor)| anchored_tray(bar, anchor, tray_count, button, height, screen)) {
+        rect
+    } else if tray_after > 0.0 {
         Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(tray_after, height))
     } else if tray_before > 0.0 {
         Rect::from_min_size(
@@ -392,7 +511,7 @@ pub fn bottom(
     // the demo's forced preview (`traypreview`) stands in for a hovered
     // chicklet in captures, so it turns the previews on as the setting would
     let previews = window_previews || super::demo::get().tray_preview;
-    let mut geo = geometry_fixed(
+    let mut geo = geometry_fixed_at(
         screen,
         *chat_width,
         style,
@@ -411,6 +530,7 @@ pub fn bottom(
         &sizing::block_styles(&ctx, buttons, style.sizing, style.mode != ButtonMode::IconsOnly),
         chat_space,
         tray_count,
+        tray_anchor(&ctx),
     );
     let mut action = BarAction::None;
     let split = buttons
@@ -3935,5 +4055,33 @@ mod tests {
         click(&mut bench);
         assert!(bench.panels.chat);
         assert_eq!(bench.chat.selected, None, "the local chat");
+    }
+
+    /// The customize Window tray item anchors the tray on the bottom row
+    /// beside it, or under the top bar, or beside a side bar; a slot with no
+    /// room keeps the caller's fallback.
+    #[test]
+    fn anchored_tray_uses_the_item_slot_or_keeps_the_fallback() {
+        use crate::ui::toolbar::Bar;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let anchor = Rect::from_min_size(Pos2::new(560.0, 760.0), Vec2::new(34.0, 32.0));
+        let (button, height) = (28.0, 32.0);
+        let bottom = anchored_tray(Bar::Bottom, anchor, 2, button, height, screen).unwrap();
+        assert!((bottom.left() - (anchor.right() + TRAY_GAP)).abs() < 0.5);
+        assert!((bottom.bottom() - (screen.bottom() - MARGIN)).abs() < 0.5);
+        let top_anchor = Rect::from_min_size(Pos2::new(560.0, 8.0), Vec2::new(34.0, 32.0));
+        let top = anchored_tray(Bar::Top, top_anchor, 2, button, height, screen).unwrap();
+        assert!((top.top() - (top_anchor.bottom() + TRAY_GAP)).abs() < 0.5);
+        let side_anchor = Rect::from_min_size(Pos2::new(583.0, 384.0), Vec2::new(34.0, 32.0));
+        let left = anchored_tray(Bar::Left, side_anchor, 2, button, height, screen).unwrap();
+        assert!((left.left() - (side_anchor.right() + TRAY_GAP)).abs() < 0.5);
+        let right_anchor = Rect::from_min_size(Pos2::new(583.0, 384.0), Vec2::new(34.0, 32.0));
+        let right = anchored_tray(Bar::Right, right_anchor, 2, button, height, screen).unwrap();
+        assert!((right.right() - (right_anchor.left() - TRAY_GAP)).abs() < 0.5);
+        assert!(anchored_tray(Bar::Bottom, anchor, 0, button, height, screen).is_none());
+        let edge = Rect::from_min_size(Pos2::new(1100.0, 760.0), Vec2::new(100.0, 32.0));
+        assert!(anchored_tray(Bar::Left, edge, 4, button, height, screen).is_none());
+        let right_edge = Rect::from_min_size(Pos2::new(8.0, 384.0), Vec2::new(34.0, 32.0));
+        assert!(anchored_tray(Bar::Right, right_edge, 4, button, height, screen).is_none());
     }
 }

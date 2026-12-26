@@ -42,6 +42,7 @@ macro_rules! commands {
 /// label in the interface's language, like LLFloaterToybox::postBuild).
 pub const COMMANDS: &[Command] = commands![
     "toolbar_separator", "arrows-horizontal", "toolbar-spacer", true;
+    "window_tray", "layout-bottombar-filled", "toolbar-window-tray", true;
     "toolbar_divider", "separator-vertical", "toolbar-separator", true;
     // a new floating block (human request, 2026-11-25; ui/toolbar/floating.rs)
     "toolbar_floating", "app-window-filled", "toolbar-floating-new", true;

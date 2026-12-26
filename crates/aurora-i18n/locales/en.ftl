@@ -17257,6 +17257,7 @@ toolbar-shortcut-refused-system = The system keeps this shortcut.
 toolbar-shortcut-refused-window = This shortcut closes or switches windows.
 toolbar-shortcut-refused-zoom = This shortcut zooms the interface.
 toolbar-spacer = Block spacing
+toolbar-window-tray = Window tray
 toolbar-add-spacer = Add block spacing
 toolbar-button-settings = Button settings
 toolbar-button-edit = Edit button…

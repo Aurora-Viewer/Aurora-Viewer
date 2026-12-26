@@ -3546,6 +3546,9 @@ pub(crate) fn natural_width(
     icon: f32,
     mic: f32,
 ) -> f32 {
+    if super::toolbar::structure::is_tray(&b.command) {
+        return if super::toolbar::ToolbarUi::editing(ctx) { 34.0 } else { 0.0 };
+    }
     if super::toolbar::structure::is_divider(&b.command) {
         return super::toolbar::structure::DIVIDER_SIZE;
     }
@@ -4264,6 +4267,37 @@ fn toolbar_row_dyn(
         )
     });
     for b in buttons {
+        if super::toolbar::structure::is_tray(&b.command) {
+            let size = look(b).size;
+            let width = if row.editing { size.x.max(34.0) } else { 0.0 };
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, size.y), egui::Sense::hover());
+            let response = ui.interact(
+                rect,
+                tool_button_id(&b.command),
+                if row.editing {
+                    egui::Sense::click_and_drag()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            dock::record_tray_anchor(ui.ctx(), row.bar, rect);
+            if row.editing {
+                let painter = ui.painter();
+                painter.rect_stroke(
+                    rect,
+                    ui.visuals().widgets.inactive.corner_radius,
+                    egui::Stroke::new(1.0, p.violet_light),
+                    egui::StrokeKind::Inside,
+                );
+                super::widgets::paint_glyph(painter, "layout-bottombar-filled", rect.center(), 14.0, p.muted);
+                toolbar.button_in(&response, row.bar, row.style, b, p, row.locked, row.floating);
+                if !super::toolbar::ToolbarUi::dragging(ui.ctx()) {
+                    response.on_hover_text(super::toolbar::label(b));
+                }
+            }
+            rects.push(rect);
+            continue;
+        }
         if super::toolbar::structure::is_divider(&b.command) {
             let (rect, _) = ui.allocate_exact_size(look(b).size, egui::Sense::hover());
             let response = ui.interact(rect, tool_button_id(&b.command), egui::Sense::click_and_drag());
@@ -4942,11 +4976,16 @@ pub fn bottom_bar(
     // the dock does: a tray painting nothing leaves the title bars standing
     let mut painted = false;
     if width > 0.0 {
-        let x = (screen.center().x - width / 2.0).clamp(screen.left(), (screen.right() - width).max(screen.left()));
-        let tray = egui::Rect::from_min_size(
-            egui::Pos2::new(x, top - dock::TRAY_GAP - bar_height),
-            egui::Vec2::new(width, bar_height),
-        );
+        let anchor = dock::tray_anchor(ui.ctx());
+        let tray = anchor
+            .and_then(|(bar, at)| dock::anchored_tray(bar, at, entries.len(), button, bar_height, screen))
+            .unwrap_or_else(|| {
+                let x = (screen.center().x - width / 2.0).clamp(screen.left(), (screen.right() - width).max(screen.left()));
+                egui::Rect::from_min_size(
+                    egui::Pos2::new(x, top - dock::TRAY_GAP - bar_height),
+                    egui::Vec2::new(width, bar_height),
+                )
+            });
         let geo = dock::Geometry {
             chat: egui::Rect::ZERO,
             dock: resp.response.rect,

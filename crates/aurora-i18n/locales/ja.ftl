@@ -17001,6 +17001,7 @@ toolbar-shortcut-refused-system = システムが使うショートカットで�
 toolbar-shortcut-refused-window = ウィンドウを閉じたり切り替えたりするショートカットです。
 toolbar-shortcut-refused-zoom = インターフェースを拡大縮小するショートカットです。
 toolbar-spacer = ブロック間の余白
+toolbar-window-tray = ウィンドウトレイ
 toolbar-add-spacer = ブロック間に余白を追加
 toolbar-button-settings = ボタンの設定
 toolbar-button-edit = ボタンを編集…

@@ -17275,6 +17275,7 @@ toolbar-shortcut-refused-system = Le système garde ce raccourci.
 toolbar-shortcut-refused-window = Ce raccourci ferme ou change de fenêtre.
 toolbar-shortcut-refused-zoom = Ce raccourci zoome l'interface.
 toolbar-spacer = Espacement entre blocs
+toolbar-window-tray = Plateau des fenêtres
 toolbar-add-spacer = Ajouter un espacement entre blocs
 toolbar-button-settings = Réglages du bouton
 toolbar-button-edit = Modifier le bouton…
