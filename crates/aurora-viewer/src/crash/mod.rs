@@ -594,13 +594,24 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
 /// Writes `text` beside `name`, then renames it over it (as `save`): a
 /// failed write leaves the one before it whole. Not when `name` says the
 /// same already: every later loss saves them all again, and the time of the
-/// file is that of its own loss (gpu_pass_kept.rs).
+/// file is that of its own loss (gpu_pass_kept.rs), which the driver's
+/// report, added to the first one whenever the driver gives it, leaves too.
 fn write_loss(dir: &Path, pending: &str, name: &str, text: &str) {
     let (pending, path) = (dir.join(pending), dir.join(name));
-    if read_limited(&path, 256).is_ok_and(|written| written == text) {
+    let written = read_limited(&path, 256).ok();
+    if written.as_deref() == Some(text) {
         return;
     }
+    let lost_at = written
+        .and_then(|written| aurora_render::gpu_diagnostics::Report::decode_public(&written))
+        .filter(aurora_render::gpu_diagnostics::Report::after_loss)
+        .and_then(|_| std::fs::metadata(&path).ok()?.modified().ok());
     if std::fs::write(&pending, text).is_ok() {
+        if let Some(at) = lost_at
+            && let Ok(file) = std::fs::File::options().write(true).open(&pending)
+        {
+            let _ = file.set_modified(at);
+        }
         let _ = std::fs::rename(pending, path);
     }
 }
@@ -1221,6 +1232,9 @@ fn recover() {
 
 fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
+    // shown once all are looked at: a report names the pass of a session
+    // without one, which can come after it here
+    let mut reports = Vec::new();
     for entry in entries.flatten() {
         let dir = entry.path();
         if dir.join("acknowledged").exists() || dir.join("recovery-attempted").exists() {
@@ -1255,8 +1269,11 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             note_gpu_trouble(&dir);
             note_photo_quality(&dir);
             note_vr_start(&dir);
-            show(&dir);
+            reports.push(dir);
         }
+    }
+    for dir in &reports {
+        show(dir);
     }
 }
 
@@ -2268,6 +2285,29 @@ mod tests {
         assert!(body.contains("loss 2: the ray-traced passes [ray-traced] |"), "{body}");
         // not as a loss of its own: the crash triage groups by those rows
         assert!(!body.contains("GPU pass at"), "{body}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Whichever of them the folder lists first.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_report_is_shown_once_the_passes_of_all_sessions_are_kept() {
+        let root = scratch_root();
+        let mut quiet = Vec::new();
+        for _ in 0..8 {
+            test_session(&root, std::process::id(), 1, &["failed"]);
+            let dir = test_session(&root, std::process::id(), 1, &["normal"]);
+            std::fs::write(dir.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+            quiet.push(dir);
+        }
+        let mut shown = 0;
+        recover_in(&root, |dir| {
+            shown += 1;
+            assert!(quiet.iter().all(|quiet| !quiet.exists()));
+            let body = summary::build(&load(dir).unwrap(), dir).body;
+            assert!(body.contains("loss 2: the ray-traced passes [ray-traced] |"), "{body}");
+        });
+        assert_eq!(shown, 8);
         std::fs::remove_dir_all(root).unwrap();
     }
 

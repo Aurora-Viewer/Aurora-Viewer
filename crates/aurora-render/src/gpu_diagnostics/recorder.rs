@@ -1,5 +1,5 @@
-//! The first loss's fault report, and the pass markers of each loss, read
-//! on a thread of their own.
+//! The pass markers of each loss, read on a thread of their own, and the
+//! first loss's fault report, on another.
 use super::after_loss::{self, Remember};
 use super::model::{LaterLoss, MarkerStatus, PASSES, Report, pass_at_loss};
 use super::vulkan;
@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where a report goes: its public part and the private text
 /// (crash/mod.rs writes them into the session's folder). Called when a
-/// device opens and from the reader thread, never from wgpu's loss
-/// callback.
+/// device opens and from the threads that read a loss, never from wgpu's
+/// loss callback.
 type Sink = dyn Fn(&Report, &[u8]) + Send + Sync;
 static SINK: OnceLock<Box<Sink>> = OnceLock::new();
 
@@ -288,9 +288,8 @@ fn keep_later(held: Option<std::sync::MutexGuard<'_, Option<LaterLoss>>>, number
 /// session have in a few minutes (the third closes the viewer).
 const JOBS: usize = 4;
 
-/// The thread that reads the report, made with the first device. It is
-/// never joined: a driver stuck in the read leaves the report pending, and
-/// keeps alive only that device and those lost after it.
+/// The thread that reads the losses, made with the first device and never
+/// joined. The driver's own report is not asked for on it ([`apart`]).
 fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
     static READER: OnceLock<Option<std::sync::mpsc::SyncSender<Job>>> = OnceLock::new();
     READER
@@ -300,17 +299,18 @@ fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
                 .name("gpu-fault-report".into())
                 .spawn(move || {
                     while let Ok(job) = receive.recv() {
-                        read(job);
+                        read(job, driver_report);
                     }
                 })
-                .map_err(|e| log::warn!("Driver fault report: no thread to read it ({e})"))
+                .map_err(|e| log::warn!("Driver fault report and GPU pass markers: no thread to read a loss ({e})"))
                 .ok()
                 .map(|_| send)
         })
         .as_ref()
 }
 
-fn read(job: Job) {
+/// Reads a loss; `driver_report` at the first one alone, [`apart`].
+fn read(job: Job, driver_report: impl FnOnce(&Recorder, Option<bool>, &mut Report, &mut Vec<u8>) + Send + 'static) {
     let mut report = job.report;
     // wgpu calls a device lost for errors of its own too, the GPU still
     // running then: Vulkan's word settles it, asked once for both rows
@@ -338,8 +338,7 @@ fn read(job: Job) {
         }
         note(LossNote::Remember(loss));
     }
-    // the markers first, and saved before the driver's report is asked
-    // for: a driver stuck in that call leaves only its own row pending
+    // the markers first, and saved before the driver's report is asked for
     if job.confirmed && job.recorder.markers.is_some() {
         (report.markers, report.pass) = stopped.unwrap_or((MarkerStatus::Unconfirmed, 0));
         if let Some(pass) = report.pass_text() {
@@ -364,19 +363,43 @@ fn read(job: Job) {
         drop_recorder(job.recorder, job.confirmed);
         return;
     }
-    let mut private = Vec::new();
-    if job.confirmed
-        && let Some(native) = &job.recorder.native
-    {
-        native.collect(lost, &mut report, &mut private);
-    }
-    log::info!("Driver fault report after the loss: {}", report.text());
-    publish(&report, &private);
-    drop_recorder(job.recorder, job.confirmed);
+    apart(move || {
+        let mut private = Vec::new();
+        driver_report(&job.recorder, job.confirmed.then_some(lost), &mut report, &mut private);
+        log::info!("Driver fault report after the loss: {}", report.text());
+        publish(&report, &private);
+        drop_recorder(job.recorder, job.confirmed);
+    });
 }
 
-/// The lost device's last holder may be the reader's job, once the renderer
-/// is gone: dropped as a lost backend is (device_lost.rs, #3915).
+/// `lost` is Vulkan's word on the loss, `None` for a simulated one.
+fn driver_report(recorder: &Recorder, lost: Option<bool>, report: &mut Report, private: &mut Vec<u8>) {
+    if let (Some(native), Some(lost)) = (&recorder.native, lost) {
+        native.collect(lost, report, private);
+    }
+}
+
+/// Runs `work` on a thread of its own, never joined: a driver stuck in it
+/// leaves its own row pending and keeps its own device alive, and the
+/// reader goes on to the later losses. Here where no thread can be made.
+fn apart(work: impl FnOnce() + Send + 'static) {
+    fn run(work: &Mutex<Option<impl FnOnce()>>) {
+        let work = work.lock().ok().and_then(|mut work| work.take());
+        if let Some(work) = work {
+            work();
+        }
+    }
+    let work = Arc::new(Mutex::new(Some(work)));
+    let there = work.clone();
+    let thread = std::thread::Builder::new().name("gpu-driver-report".into());
+    if let Err(e) = thread.spawn(move || run(&there)) {
+        log::warn!("Driver fault report: no thread of its own to read it ({e})");
+        run(&work);
+    }
+}
+
+/// The lost device's last holder may be a job of the threads here, once the
+/// renderer is gone: dropped as a lost backend is (device_lost.rs, #3915).
 fn drop_recorder(recorder: Arc<Recorder>, confirmed: bool) {
     let read = confirmed && (recorder.native.is_some() || recorder.markers.is_some() || recorder.probe.is_some());
     crate::device_lost::drop_guarded(read, move || drop(recorder));
@@ -420,6 +443,30 @@ mod tests {
         assert!(loss_wait(false, false) <= std::time::Duration::from_millis(100));
         assert!(loss_wait(true, false) >= std::time::Duration::from_secs(1));
         assert!(loss_wait(false, true) >= std::time::Duration::from_secs(1));
+    }
+
+    /// A driver can stay in the call for its report for ever: the reader is
+    /// back for the later losses meanwhile.
+    #[test]
+    fn a_driver_stuck_in_its_report_does_not_keep_the_reader() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (done, seen) = std::sync::mpsc::channel();
+        let recorder = recorder();
+        let job = Job {
+            report: recorder.at_start.at_loss(false),
+            recorder,
+            // simulated: what the losses say is the process's
+            confirmed: false,
+            later: None,
+        };
+        let limit = std::time::Duration::from_secs(20);
+        read(job, move |_, _, _, _| {
+            let _ = wait.recv_timeout(limit);
+            let _ = done.send(());
+        });
+        assert!(seen.try_recv().is_err(), "the reader waited for the driver");
+        go.send(()).unwrap();
+        assert_eq!(seen.recv_timeout(limit), Ok(()));
     }
 
     /// The only test that loses a recorder's device: the counts, the

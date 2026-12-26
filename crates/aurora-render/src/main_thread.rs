@@ -1049,7 +1049,7 @@ impl Renderer {
         crate::start_progress::enter(crate::start_progress::Phase::Pipelines);
         // AURORA_DEMO_GPU_HANG: a real hang needs the queue on this thread
         // (one of the list for each renderer of the run, as `demo_lost`)
-        let demo_renderer = crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let demo_renderer = crate::device_lost::DEMO_RENDERERS.load(std::sync::atomic::Ordering::Relaxed);
         let demo_hang = crate::device_lost::demo_frame_of(
             std::env::var_os("AURORA_DEMO").is_some(),
             std::env::var("AURORA_DEMO_GPU_HANG").ok().as_deref(),
@@ -1099,6 +1099,8 @@ impl Renderer {
             anim_clock,
             lost: lost.clone(),
         })?;
+        // counted once made: a recovery's start that failed is tried again
+        crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let msaa_supported = backend.msaa_supported().to_vec();
         let blend_exact_supported = backend.blend_exact_supported();
         let can_capture = backend.can_capture();

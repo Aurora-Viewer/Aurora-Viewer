@@ -11,7 +11,7 @@ pub(super) enum FaultStatus {
     /// Offered, not asked for (`AURORA_GPU_DEVICE_FAULT=0`, or a device
     /// that did not open with it).
     Disabled,
-    /// Lost, the report not read yet (the reader thread has not finished).
+    /// Lost, the report not read yet (the driver has not given it).
     Pending,
     /// Read: the driver gave no address, no record and no text.
     NoDetail,

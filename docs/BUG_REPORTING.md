@@ -286,10 +286,13 @@ What each part tells the one who fixes it:
   never into the report. Shown when the card was lost, the report itself
   keeping that the loss happened.
 - **GPU pass at the first loss**: only when the viewer was asked to record its
-  passes at that loss: it asks by itself for seven days after a GPU loss (one
-  that Vulkan confirmed), until a loss recorded that way has named its pass, or
-  a second one has not, unless the PC is short of memory; or with
-  `AURORA_GPU_MARKERS=1`; never with `=0`. Off otherwise, as the markers cost
+  passes at that loss: it asks by itself after a GPU loss (one that Vulkan
+  confirmed), for the rest of that session, however long, and in those started
+  within seven days of the loss, until a loss recorded that way has named its
+  pass, or a second one has not, unless the PC is short of memory; or with
+  `AURORA_GPU_MARKERS=1`; never with `=0`. A loss that Vulkan did not confirm,
+  while it recorded by itself, ends that too, until the viewer is closed and
+  for the next starts. Off otherwise, as the markers cost
   a little every frame. The render pass the card stopped in at the first loss
   of the session, as for the driver's report (the GPU work row's loss can be a
   later one, after a recovery). It is
@@ -310,8 +313,10 @@ What each part tells the one who fixes it:
   recording at its first loss; with neither, it was not recording at all, or
   never lost its card again. Of several later losses it is the first whose
   markers say where the card stopped (a loss soon after it runs with the safe
-  graphics), else the newest. The number counts every loss since the viewer
-  started; the GPU work row's counts only losses less than five minutes apart.
+  graphics), else the newest whose device was asked for the markers: a loss of
+  one that was not takes no other's place. The number counts every loss since
+  the viewer started; the GPU work row's counts only losses less than five
+  minutes apart.
 - **GPU pass in another session**: the pass of a loss that had no report of
   its own, as the viewer recovered from it and was then closed normally: `3
   days before this report, Aurora 0.9.16, NVIDIA GeForce RTX 4080 (…), loss 2:

@@ -60,10 +60,12 @@ fn span(seconds: u64) -> String {
 /// pass kept first. `root` is the crash root as this process was given it:
 /// the watcher's `dir` is a canonical path (mod.rs `session_dir`), whose
 /// parent is spelled otherwise on Windows (`\\?\`), or is another folder in
-/// a packaged application.
+/// a packaged application. A folder whose pass could not be kept stays, for
+/// the next start to do this again; not where that start would take it for
+/// a crash (a session ended by an update).
 pub(super) fn remove_session(dir: &Path, root: &Path) {
-    if keeps(root) {
-        keep(dir, super::unix_now());
+    if keeps(root) && !keep(dir, super::unix_now()) && !super::should_report(dir, 0) {
+        return;
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -75,12 +77,13 @@ fn keeps(root: &Path) -> bool {
 }
 
 /// Keeps the pass of the session `dir`, unless a newer one is kept already
-/// (two viewers open at once).
-fn keep(dir: &Path, now: u64) {
-    let Some(root) = dir.parent() else { return };
+/// (two viewers open at once). False where it could not be written and a
+/// report could still name it.
+fn keep(dir: &Path, now: u64) -> bool {
+    let Some(root) = dir.parent() else { return true };
     let read = |name| super::read_limited(&dir.join(name), 256).ok();
     let Some(passes) = Passes::of(read(GPU_FAULT).as_deref(), read(GPU_FAULT_LATER).as_deref()) else {
-        return;
+        return true;
     };
     // when the file was written: at the loss, a later one leaves it alone
     // (mod.rs `write_loss`). On Linux the folder can wait for days for the
@@ -92,7 +95,7 @@ fn keep(dir: &Path, now: u64) {
     let name = if passes.later.is_some() { GPU_FAULT_LATER } else { GPU_FAULT };
     let at = written(name).unwrap_or(now).min(now);
     if held(root).is_some_and(|held| (at..=now).contains(&held.at)) {
-        return;
+        return true;
     }
     let earlier = written(GPU_FAULT)
         .filter(|_| passes.first.is_some())
@@ -105,9 +108,8 @@ fn keep(dir: &Path, now: u64) {
     text.extend(passes.later.map(|later| later.encode_public()));
     // written in the session's folder, then renamed: whole or not at all
     let pending = dir.join("gpu-pass-kept.pending");
-    if std::fs::write(&pending, text).is_ok() {
-        let _ = std::fs::rename(pending, root.join(FILE));
-    }
+    let kept = std::fs::write(&pending, text).and_then(|()| std::fs::rename(&pending, root.join(FILE)));
+    kept.is_ok() || now - at > super::gpu_lost_lately::KEPT_S
 }
 
 /// What the file holds.
@@ -228,6 +230,59 @@ mod tests {
             keep(&dir, now);
             let text = row(&dir, now).unwrap();
             assert!(text.starts_with("9 h before this report, loss "), "{text}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// The driver gives its report on the first loss hours after it, if at all.
+    #[test]
+    fn a_driver_s_late_report_leaves_the_loss_its_date() {
+        let now = super::super::unix_now();
+        let (root, dir) = session();
+        let save = |text| super::super::write_loss(&dir, "pending", GPU_FAULT, text);
+        save("f2 1 1 2 0 0 0 1 8 6\n");
+        let file = std::fs::File::options().write(true).open(dir.join(GPU_FAULT)).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - 9 * 3600))
+            .unwrap();
+        drop(file);
+        let whole = "f2 1 1 6 2 1 10 1 8 6\n";
+        save(whole);
+        assert_eq!(std::fs::read_to_string(dir.join(GPU_FAULT)).unwrap(), whole);
+        keep(&dir, now);
+        let text = row(&dir, now).unwrap();
+        assert!(text.starts_with("9 h before this report, loss 1: "), "{text}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_session_whose_pass_could_not_be_kept_waits_for_the_next_start() {
+        let now = super::super::unix_now();
+        for (closed, days_ago, waits) in [
+            (true, 0, true),
+            // no report would name it any more
+            (true, 8, false),
+            // ended by an update: the next start would report a crash
+            (false, 0, false),
+        ] {
+            let (root, dir) = session();
+            if closed {
+                std::fs::write(dir.join("normal"), []).unwrap();
+            }
+            std::fs::write(dir.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+            let file = std::fs::File::options().write(true).open(dir.join(GPU_FAULT_LATER)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - days_ago * 86_400))
+                .unwrap();
+            drop(file);
+            // in the way of the file, as a full disk is
+            std::fs::create_dir_all(root.join(FILE).join("full")).unwrap();
+            remove_session(&dir, &root);
+            assert_eq!(dir.exists(), waits, "closed: {closed}, {days_ago} days ago");
+            if waits {
+                std::fs::remove_dir_all(root.join(FILE)).unwrap();
+                remove_session(&dir, &root);
+                assert!(!dir.exists());
+                assert!(row(&dir, now).unwrap().contains("loss 2: "));
+            }
             std::fs::remove_dir_all(root).unwrap();
         }
     }
