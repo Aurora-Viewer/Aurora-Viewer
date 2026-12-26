@@ -1,19 +1,32 @@
 //! The notice of a new Aurora version found by a periodic check
-//! (`updater.rs`): a card of the notifications in the world, the update
-//! window on the other screens.
+//! (`updater.rs`), or by the check at launch once the login went on: a card
+//! of the notifications in the world, the update window on the login screen;
+//! while the world loads it waits.
 
 use super::*;
 use crate::world::notifications::{Data, Kind, Response};
 
 impl App {
     /// The new version a periodic check found: its notice in the world, the
-    /// update window elsewhere (the login screen has no notifications).
+    /// update window on the login screen (it has no notifications).
     pub(super) fn update_notice(&mut self) {
         // a probe that timed out when the card was raised, then a later
         // check that found the folder protected: the card's button says
         // so too, not only its action
         if self.updater.blocked.is_some() {
             mark_cards_blocked(&mut self.world.notifications.list);
+        }
+        // while the login runs and the world loads, the notice waits: a
+        // window opened now would stay over the world once it shows (#4168).
+        // A login only queued never starts while a required update blocks
+        // it: that update shows at once. An optional one also waits there
+        // when the user closed the window of its check
+        if notice_waits(
+            matches!(self.screen, Screen::Login),
+            login_going(self.login_form.busy, self.login_form.login_queued(), self.updater.required()) || self.updater.notice_held(),
+            matches!(self.screen, Screen::World),
+        ) {
+            return;
         }
         let Some(notice) = self.updater.take_notice().or_else(|| self.demo_update_notice()) else {
             return;
@@ -45,6 +58,7 @@ impl App {
             title,
             body,
             Data::Update {
+                version: notice.version,
                 ready: notice.ready,
                 blocked: self.updater.blocked.is_some(),
             },
@@ -70,8 +84,9 @@ impl App {
     /// close button leave it until the next launch. The card itself goes
     /// with the usual answer (`World::respond_notification`).
     pub(super) fn update_notice_answer(&mut self, id: u64, r: &Response) {
-        let Some((ready, blocked)) = self.world.notifications.list.iter().find_map(|n| match n.data {
-            Data::Update { ready, blocked } if n.id == id => Some((ready, blocked)),
+        let offered = self.updater.release.as_ref().map(|r| r.version.as_str());
+        let Some((ready, blocked, same)) = self.world.notifications.list.iter().find_map(|n| match &n.data {
+            Data::Update { version, ready, blocked } if n.id == id => Some((*ready, *blocked, Some(version.as_str()) == offered)),
             _ => None,
         }) else {
             return;
@@ -84,7 +99,7 @@ impl App {
             ready,
             blocked,
             self.updater.blocked.is_some(),
-            matches!(self.updater.state, crate::updater::State::Offer),
+            same && matches!(self.updater.state, crate::updater::State::Offer),
         ) {
             self.updater.open = true;
         } else {
@@ -96,7 +111,8 @@ impl App {
 /// Whether the notice's Update opens the update window instead of starting
 /// the download. A card raised while the folder could still be written
 /// (`card_blocked` false) checks the updater's own answer too: a slow probe
-/// may have found the folder protected since.
+/// may have found the folder protected since. `offer`: the version the card
+/// names is still the one offered; after a change of channel another may be.
 fn notice_opens_window(ready: bool, card_blocked: bool, updater_blocked: bool, offer: bool) -> bool {
     ready || card_blocked || updater_blocked || !offer
 }
@@ -106,15 +122,63 @@ fn notice_opens_window(ready: bool, card_blocked: bool, updater_blocked: bool, o
 /// install the release.
 fn mark_cards_blocked(list: &mut [crate::world::notifications::Notification]) {
     for n in list {
-        if let Data::Update { ready: false, blocked } = &mut n.data {
+        if let Data::Update { ready: false, blocked, .. } = &mut n.data {
             *blocked = true;
         }
     }
 }
 
+/// A notice waits from the login's start until the world shows (#4168):
+/// `login_screen` with `held` is a login under way (or the check's window
+/// closed by the user), neither screen the world loading. A login that
+/// fails brings the screen back, and the notice then opens the window there.
+fn notice_waits(login_screen: bool, held: bool, world: bool) -> bool {
+    if login_screen { held } else { !world }
+}
+
+/// A login runs, or one asked for is about to and nothing stops it.
+fn login_going(busy: bool, queued: bool, update_required: bool) -> bool {
+    busy || queued && !update_required
+}
+
+/// The check at launch answers on the login screen only while no login is
+/// under way: later, it answers as a periodic check does (a notice).
+pub(super) fn login_not_started(login_screen: bool, login_busy: bool) -> bool {
+    login_screen && !login_busy
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{mark_cards_blocked, notice_opens_window};
+    use super::{login_going, login_not_started, mark_cards_blocked, notice_opens_window, notice_waits};
+
+    /// A saved account's login counts from the click, through its animation
+    /// and the read of its password, unless a required update stops it.
+    #[test]
+    fn a_queued_login_holds_the_notice_unless_the_update_is_required() {
+        let mut form = crate::ui::login::LoginForm::default();
+        assert!(!form.login_queued());
+        form.pending_connect = Some(0);
+        assert!(form.login_queued());
+        form.pending_connect = None;
+        form.auto_login = Some(("grid".into(), "jane doe".into()));
+        assert!(form.login_queued());
+        form.auto_login_refused = true;
+        assert!(!form.login_queued(), "only Try again starts it now");
+
+        assert!(login_going(false, true, false) && !login_going(false, true, true));
+        assert!(login_going(true, false, true) && !login_going(false, false, false));
+    }
+
+    #[test]
+    fn a_late_notice_waits_from_the_login_to_the_world() {
+        // login screen, idle: the window opens there
+        assert!(!notice_waits(true, false, false) && login_not_started(true, false));
+        // login under way, then loading: it waits, and the check answers late
+        assert!(notice_waits(true, true, false) && !login_not_started(true, true));
+        assert!(notice_waits(false, false, false) && !login_not_started(false, false));
+        // the world: a card
+        assert!(!notice_waits(false, false, true));
+    }
     use crate::world::notifications::{Data, Kind, Notifications};
 
     #[test]
@@ -125,6 +189,7 @@ mod tests {
             "v9.9.9",
             "",
             Data::Update {
+                version: "9.9.9".into(),
                 ready: false,
                 blocked: false,
             },
@@ -134,6 +199,7 @@ mod tests {
             "v9.9.9",
             "",
             Data::Update {
+                version: "9.9.9".into(),
                 ready: true,
                 blocked: false,
             },
@@ -143,7 +209,7 @@ mod tests {
             .list
             .iter()
             .filter_map(|n| match n.data {
-                Data::Update { ready, blocked } => Some((ready, blocked)),
+                Data::Update { ready, blocked, .. } => Some((ready, blocked)),
                 _ => None,
             })
             .collect();

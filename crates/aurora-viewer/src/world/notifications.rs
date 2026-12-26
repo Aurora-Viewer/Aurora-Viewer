@@ -358,6 +358,8 @@ pub enum Data {
     /// installation cannot install it (`Updater::blocked`), the button only
     /// opens the window, which says how to update.
     Update {
+        /// The version the card names.
+        version: String,
         ready: bool,
         blocked: bool,
     },
@@ -1897,6 +1899,7 @@ mod tests {
             "New version",
             "",
             Data::Update {
+                version: "9.9.9".into(),
                 ready: true,
                 blocked: false,
             },

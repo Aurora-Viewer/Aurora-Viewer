@@ -32,6 +32,20 @@ impl App {
         login_wait::load(&self.login_key())
     }
 
+    /// Whether the updater refuses a login about to start: with what its
+    /// check has found up to now, read this frame or not (#4168), on the
+    /// channel chosen now.
+    pub(super) fn update_blocks_login(&mut self) -> bool {
+        update_blocks(&mut self.updater, &mut self.settings, self.net.runtime())
+    }
+
+    /// A login asked for from outside the form (`--login`, a card) whose
+    /// password was found.
+    pub(super) fn asked_login(&mut self) -> HeldLogin {
+        let update_blocks = self.update_blocks_login();
+        held_login(true, self.updater.required(), update_blocks)
+    }
+
     /// What the login server is told of that session.
     pub(super) fn last_exec(&self) -> LastExec {
         login_wait::last_exec(self.previous_session().as_ref())
@@ -78,6 +92,10 @@ impl App {
     /// Each frame of the login screen: the countdown, Escape to cancel it,
     /// and the login once it is over.
     pub(super) fn poll_login_wait(&mut self, ctx: &egui::Context) {
+        if self.relogin.pending.is_none() {
+            return;
+        }
+        let update_blocks = self.update_blocks_login();
         let Some(pending) = &self.relogin.pending else {
             return;
         };
@@ -86,15 +104,31 @@ impl App {
             self.cancel_login_wait();
             return;
         }
-        if now >= pending.until {
-            self.relogin.pending = None;
-            self.relogin.skip = true;
-            self.login_progress = None;
-            self.start_login();
-            return;
+        // a required update found while the login was held (its check may
+        // end after the login's own wait, #4168) stops it: the form is back,
+        // with the reason the update gives
+        match held_login(now >= pending.until, self.updater.required(), update_blocks) {
+            HeldLogin::Drop => {
+                log::info!("held login dropped: an update is required");
+                self.cancel_login_wait();
+            }
+            HeldLogin::Start => {
+                self.relogin.pending = None;
+                self.relogin.skip = true;
+                self.login_progress = None;
+                self.start_login();
+            }
+            HeldLogin::Wait => {
+                let (mut text, done) = pending.progress(now);
+                if now >= pending.until
+                    && let Some(reason) = self.updater.login_block_reason()
+                {
+                    text = reason.to_owned();
+                }
+                self.login_progress = Some((text, done));
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
-        self.login_progress = Some(pending.progress(now));
-        ctx.request_repaint_after(Duration::from_millis(250));
     }
 
     /// The login server is still logging out a previous session of this
@@ -171,6 +205,36 @@ impl App {
     }
 }
 
+fn update_blocks(
+    updater: &mut crate::updater::Updater,
+    settings: &mut crate::settings::Settings,
+    runtime: &tokio::runtime::Handle,
+) -> bool {
+    updater.read_required(settings);
+    updater.sync_channel(settings, runtime);
+    updater.blocks_login()
+}
+
+/// What becomes of a login held back.
+#[derive(Debug, PartialEq)]
+pub(super) enum HeldLogin {
+    Wait,
+    Start,
+    Drop,
+}
+
+/// `over`: its countdown has ended. It then starts as a click on Log In would:
+/// not while the update check holds logins (`Updater::blocks_login`).
+fn held_login(over: bool, update_required: bool, update_blocks: bool) -> HeldLogin {
+    if update_required {
+        HeldLogin::Drop
+    } else if over && !update_blocks {
+        HeldLogin::Start
+    } else {
+        HeldLogin::Wait
+    }
+}
+
 /// The login form's message once a countdown is cancelled: the grid's refusal
 /// that held the login, when there is one, since it says what the user needs
 /// next (the previous session is still on the grid, and a login now is
@@ -214,6 +278,51 @@ fn demo_session() -> Option<login_wait::Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4168: a held login starts at the end of its countdown, unless the
+    /// update check holds logins; a required update drops it at any time.
+    #[test]
+    fn a_held_login_waits_for_the_update_check_too() {
+        for over in [false, true] {
+            assert_eq!(held_login(over, true, true), HeldLogin::Drop);
+            assert_eq!(held_login(over, false, true), HeldLogin::Wait);
+        }
+        assert_eq!(held_login(false, false, false), HeldLogin::Wait);
+        assert_eq!(held_login(true, false, false), HeldLogin::Start);
+    }
+
+    /// The countdown over and the login's wait for the check too, with a
+    /// required update found that no frame has read: dropped, unless this
+    /// version may still sign in for a while.
+    #[test]
+    fn a_held_login_reads_the_required_update_just_found() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (grace, becomes) in [(0, HeldLogin::Drop), (3600, HeldLogin::Start)] {
+            let mut updater = crate::updater::Updater::new(rt.handle(), aurora_updater::feed::Channel::Stable);
+            updater.find_required_for_test(Duration::from_secs(grace));
+            let mut settings = crate::settings::Settings::default();
+            let blocks = update_blocks(&mut updater, &mut settings, rt.handle());
+            assert_eq!(held_login(true, updater.required(), blocks), becomes);
+        }
+    }
+
+    /// A channel changed in the frame of the click: the login waits for that
+    /// channel's check instead of leaving before it.
+    #[test]
+    fn a_login_waits_for_the_channel_just_chosen() {
+        use aurora_updater::feed::Channel;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = crate::updater::Updater::new(rt.handle(), Channel::Stable);
+        updater.end_check_for_test();
+        let mut settings = crate::settings::Settings {
+            update_channel: Channel::Stable,
+            ..Default::default()
+        };
+        assert!(!update_blocks(&mut updater, &mut settings, rt.handle()));
+        settings.update_channel = Channel::Beta;
+        assert!(update_blocks(&mut updater, &mut settings, rt.handle()));
+        assert_eq!(held_login(true, updater.required(), true), HeldLogin::Wait);
+    }
 
     /// #5035: a countdown cancelled before any refusal (the wait for a
     /// previous session not seen ending) says the login was cancelled; one

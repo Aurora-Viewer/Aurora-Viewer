@@ -37,6 +37,7 @@ use aurora_updater::{
     feed::{Channel, Release, Source},
     install::Workspace,
 };
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -138,6 +139,13 @@ enum Event {
         /// (`cannot_update_here`).
         blocked: Option<Failure>,
     },
+    /// The check numbered `generation` found a release this version needs,
+    /// told before the installation folder is asked: the login does not
+    /// wait for that answer to know it.
+    Required {
+        release: Release,
+        generation: u64,
+    },
     Progress(Progress),
     Prepared(Result<Workspace, Failure>),
     Handoff(Result<(), Failure>),
@@ -153,16 +161,33 @@ pub struct Updater {
     channel: Channel,
     tx: crossbeam_channel::Sender<Event>,
     rx: crossbeam_channel::Receiver<Event>,
+    /// The events read from `rx` before their turn (`read_required`).
+    unread: VecDeque<Event>,
     manual: bool,
+    /// The user closed the window while the check runs: an update that is
+    /// not required does not open it again.
+    closed: bool,
     rollback_notice: bool,
     /// Why the update that restored this version failed, from its helper
     /// (`install::failed_update`); none from an older helper.
     pub rollback_reason: Option<aurora_updater::install::FailedUpdate>,
     policy_pending: bool,
+    /// When that check started: the login waits for it [`LOGIN_WAIT`] at
+    /// most, while the check itself goes on up to [`CHECK_TIMEOUT`].
+    policy_since: Option<Instant>,
+    /// The login screen is shown, no login under way (the app sets it
+    /// before each `poll`, `update_notice::login_not_started`). A
+    /// check at launch that ends once the login has gone on answers like a
+    /// periodic one: a notice, never the update window over the world.
+    pub on_login_screen: bool,
     cancel: Cancel,
     prepared: Option<Workspace>,
     /// The number of the last check started (`Event::Checked`).
     generation: u64,
+    /// The checks changes of channel gave up for that one: a required update
+    /// they tell of a moment later counts as one read just before, until the
+    /// check of the channel followed has answered.
+    replaced: Vec<u64>,
     /// That check is a periodic one, still running.
     quiet_check: bool,
     /// The download running or prepared was started by a periodic check:
@@ -258,13 +283,18 @@ impl Updater {
             channel,
             tx,
             rx,
+            unread: VecDeque::new(),
             manual: false,
             rollback_notice: rollback,
             rollback_reason,
+            closed: false,
             policy_pending: false,
+            policy_since: None,
+            on_login_screen: true,
             cancel: Cancel::default(),
             prepared: None,
             generation: 0,
+            replaced: Vec::new(),
             quiet_check: false,
             quiet_download: false,
             last_check: None,
@@ -298,9 +328,41 @@ impl Updater {
         self.grace_left_at(SystemTime::now())
     }
 
+    /// An updater that checks, its last check answered: nothing to update.
+    #[cfg(test)]
+    pub(crate) fn end_check_for_test(&mut self) {
+        self.enabled = true;
+        self.state = State::Idle;
+        self.policy_pending = false;
+        self.release = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn start_grace_for_test(&mut self, left: Duration) {
         self.grace_until = Some(SystemTime::now() + left);
+    }
+
+    /// A check under way, past the login's wait, that has found the release
+    /// `v0.3.0` this version needs: not read yet.
+    #[cfg(test)]
+    pub(crate) fn find_required_for_test(&mut self, grace: Duration) {
+        self.state = State::Checking;
+        self.policy_pending = true;
+        self.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        let release = Release {
+            maintenance: Default::default(),
+            tag: "v0.3.0".into(),
+            version: "0.3.0".into(),
+            notes: String::new(),
+            url: aurora_updater::feed::RELEASE_PAGE.into(),
+            archive: None,
+            sha256: None,
+            required: true,
+            minimum: Some("0.3.0".into()),
+            grace,
+        };
+        let generation = self.generation;
+        self.tx.send(Event::Required { release, generation }).expect("event");
     }
 
     fn grace_left_at(&self, now: SystemTime) -> Option<Duration> {
@@ -343,13 +405,131 @@ impl Updater {
     }
 
     pub fn blocks_login(&self) -> bool {
-        self.required() || self.policy_pending || matches!(self.state, State::Handoff)
+        self.required() || self.policy_waits(Instant::now()) || matches!(self.state, State::Handoff)
+    }
+
+    /// The login still waits for the check under way: for [`LOGIN_WAIT`] at
+    /// most, as long as it waited before the check had more time (#4168). A
+    /// result that comes later still applies: a required update found then
+    /// blocks a login not started yet (`read_required`).
+    fn policy_waits(&self, now: Instant) -> bool {
+        self.policy_pending
+            && self
+                .policy_since
+                .is_none_or(|since| now.saturating_duration_since(since) < LOGIN_WAIT)
+    }
+
+    /// The required update the check under way has found counts from now on,
+    /// before the frame's `poll` reads the rest: called where a login starts,
+    /// and before another channel replaces that check. The other events keep
+    /// their turn: an optional update holds no login.
+    pub fn read_required(&mut self, settings: &mut Settings) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Required { release, generation } => self.require(release, generation, settings),
+                event => self.unread.push_back(event),
+            }
+        }
+    }
+
+    /// `Event::Required`. (A periodic check's answer is a notice in world:
+    /// it waits for the end of the check.)
+    fn require(&mut self, release: Release, generation: u64, settings: &mut Settings) {
+        let replaced = self.replaced.contains(&generation);
+        // what the check under way finds stands: one it replaced, told
+        // later, cannot put its own release back
+        if generation == self.generation {
+            self.replaced.clear();
+        } else if !replaced {
+            return;
+        }
+        let asking = matches!(self.state, State::Checking | State::Rollback);
+        // the check under way failed before the one it replaced has told
+        let failed = replaced && matches!(self.state, State::Error(_) | State::Idle);
+        if !self.quiet_check && (asking || failed) {
+            self.release = Some(release);
+            self.follow_grace(settings);
+            if failed && self.offer_again() {
+                self.open |= self.on_login_screen;
+            }
+        }
+    }
+
+    /// The channel chosen in Preferences, followed at once: each frame, and
+    /// where a login starts, since it may have changed earlier in that frame
+    /// and the login waits for the new channel's answer.
+    pub fn sync_channel(&mut self, settings: &Settings, runtime: &tokio::runtime::Handle) {
+        let channel = settings.update_channel;
+        // Joining the Beta channel shows its newest beta now; leaving it
+        // forgets an offered beta (a stable newer than the installed one
+        // comes at the next check). A check still under way, for up to
+        // CHECK_TIMEOUT, is for the channel just left: it is given up, or
+        // its answer could start a download the new one waits for. Either
+        // way the release of the channel left goes.
+        // What this version needs to sign in stays (`follow_channel`).
+        if channel != self.channel && matches!(self.state, State::Checking) {
+            self.follow_channel(channel);
+            let (manual, open, closed) = (self.manual, self.open, self.closed);
+            let left = self.generation;
+            self.state = State::Idle;
+            self.check(runtime, manual);
+            self.replaced.push(left);
+            self.open = open;
+            self.closed = closed;
+        }
+        if channel != self.channel && !self.busy() {
+            self.follow_channel(channel);
+            if matches!(self.state, State::Offer | State::Ready) {
+                self.prepared.take();
+                self.state = State::Idle;
+                self.open = false;
+            }
+            self.check(runtime, false);
+        }
+    }
+
+    /// Another channel is followed: the release of the one left goes, and so
+    /// does the notice that tells of it. Never shown, that notice may come
+    /// back with the other channel's answer. A release this version needs to
+    /// sign in stays, with its minimum, until that channel answers: a beta
+    /// has the stable releases' minimum (docs/UPDATES.md), so the need is the
+    /// same on both, also when the beta itself is no longer offered.
+    fn follow_channel(&mut self, channel: Channel) {
+        self.channel = channel;
+        self.release = self.release.take().filter(|r| r.required);
+        let kept = self.offered().map(|r| r.version.clone());
+        if self.notice.as_ref().is_some_and(|n| Some(&n.version) != kept.as_ref()) {
+            self.notice = None;
+            self.announced.clear();
+        }
+    }
+
+    /// The release found, when this channel offers it: a beta kept for its
+    /// minimum on the Stable channel (`follow_channel`) is neither named nor
+    /// linked there.
+    pub fn offered(&self) -> Option<&Release> {
+        self.release.as_ref().filter(|r| offered_on(r, self.channel))
+    }
+
+    /// A check has failed: a required update found before, still offered on
+    /// this channel, can be installed all the same.
+    fn offer_again(&mut self) -> bool {
+        let offered = self.offered().is_some_and(|r| r.required);
+        if offered {
+            self.state = State::Offer;
+            // read before the end of its check, which says what blocks it
+            self.blocked = self
+                .blocked
+                .or_else(|| blocked_without_probe(self.packaged, aurora_updater::installs_here()))
+                .or_else(|| PROBE.known());
+        }
+        offered
     }
 
     pub fn login_block_reason(&self) -> Option<&'static str> {
         if self.required() {
             Some(aurora_i18n::tr!("update-login-required"))
-        } else if self.policy_pending {
+        } else if self.policy_waits(Instant::now()) {
             Some(aurora_i18n::tr!("update-login-checking"))
         } else if matches!(self.state, State::Handoff) {
             Some(aurora_i18n::tr!("update-restarting"))
@@ -358,17 +538,45 @@ impl Updater {
         }
     }
 
+    /// The user closed the window of the check that found the update: on
+    /// the login screen, where a notice opens that window, it waits for the
+    /// world, unless the update is required.
+    pub fn notice_held(&self) -> bool {
+        self.closed && !self.release.as_ref().is_some_and(|r| r.required)
+    }
+
     /// The new version a periodic check found, once.
     pub fn take_notice(&mut self) -> Option<Notice> {
         self.notice.take()
     }
 
+    /// The user closes the window. Closed while the check still runs, its
+    /// answer is told as a launch check's: over the world, a notice
+    /// (#4168).
+    pub fn close(&mut self) {
+        self.open = false;
+        if matches!(self.state, State::Checking) {
+            self.manual = false;
+            self.closed = true;
+        }
+    }
+
     pub fn check(&mut self, runtime: &tokio::runtime::Handle, manual: bool) {
+        if self.enabled && manual && matches!(self.state, State::Checking) {
+            // the check at launch still runs, for up to CHECK_TIMEOUT: the
+            // window shows it, and its answer
+            self.manual = true;
+            self.closed = false;
+            self.open = true;
+            return;
+        }
         if !self.enabled || self.busy() {
             return;
         }
         self.manual = manual;
+        self.closed = false;
         self.policy_pending = true;
+        self.policy_since = Some(Instant::now());
         if manual {
             self.rollback_notice = false;
         }
@@ -388,13 +596,20 @@ impl Updater {
         let tx = self.tx.clone();
         let packaged = self.packaged;
         runtime.spawn(async move {
-            let result =
-                async { tokio::time::timeout(std::time::Duration::from_secs(8), source.check(aurora_version::version(), channel)).await? }
-                    .await
-                    .map_err(|e: anyhow::Error| {
-                        log::warn!("release check: {e:#}");
-                        Failure::Network
-                    });
+            let result = async { tokio::time::timeout(CHECK_TIMEOUT, source.check(aurora_version::version(), channel)).await? }
+                .await
+                .map_err(|e: anyhow::Error| {
+                    log::warn!("release check: {e:#}");
+                    Failure::Network
+                });
+            if let Ok(Some(release)) = &result
+                && release.required
+            {
+                let _ = tx.send(Event::Required {
+                    release: release.clone(),
+                    generation,
+                });
+            }
             // Only a release found needs the answer, and only Linux can
             // answer Protected: the probe writes beside the installation. A
             // package manager's viewer, or a system with no package to
@@ -403,34 +618,13 @@ impl Updater {
             // (dropping the runtime waits for its blocking tasks), so
             // quitting never waits for it, and sign-in waits at most
             // PROBE_TIMEOUT more; Update then shows and the click's own
-            // check decides. One probe at a time: later checks do not pile
-            // threads up behind a stuck one.
+            // check decides. One probe for all the checks: one that replaces
+            // another waits for the same answer.
             let blocked = match result {
                 Ok(Some(_)) if packaged || !aurora_updater::installs_here() => {
                     blocked_without_probe(packaged, aurora_updater::installs_here())
                 }
-                Ok(Some(_)) if cfg!(target_os = "linux") && !PROBING.swap(true, Ordering::AcqRel) => {
-                    let (answer, probed) = tokio::sync::oneshot::channel();
-                    let spawned = std::thread::Builder::new().name("update-probe".into()).spawn(move || {
-                        let _ = answer.send(cannot_update_here());
-                        PROBING.store(false, Ordering::Release);
-                    });
-                    if spawned.is_err() {
-                        PROBING.store(false, Ordering::Release);
-                    }
-                    match spawned {
-                        Ok(_) => tokio::time::timeout(PROBE_TIMEOUT, probed)
-                            .await
-                            .map_err(|_| log::warn!("update: the installation folder did not answer in time"))
-                            .ok()
-                            .and_then(Result::ok)
-                            .flatten(),
-                        Err(e) => {
-                            log::warn!("update probe: {e}");
-                            None
-                        }
-                    }
-                }
+                Ok(Some(_)) if cfg!(target_os = "linux") => PROBE.ask(cannot_update_here, PROBE_TIMEOUT).await,
                 _ => None,
             };
             let _ = tx.send(Event::Checked {
@@ -459,29 +653,51 @@ impl Updater {
 
     pub fn poll(&mut self, settings: &mut Settings, info: &mut LoginInfo, runtime: &tokio::runtime::Handle) -> bool {
         info.can_check_updates = self.enabled;
-        // Joining the Beta channel shows its newest beta now; leaving it
-        // forgets an offered beta (a stable newer than the installed one
-        // comes at the next check).
-        if settings.update_channel != self.channel && !self.busy() {
-            self.channel = settings.update_channel;
-            if matches!(self.state, State::Offer | State::Ready) {
-                self.prepared.take();
-                self.release = None;
-                self.state = State::Idle;
-                self.open = false;
-            }
-            self.check(runtime, false);
-        }
+        // (first: an update both channels require outlives the check that
+        // found it)
+        self.read_required(settings);
+        self.sync_channel(settings, runtime);
         if self.periodic_due(settings, Instant::now()) {
             self.quiet_check = true;
             self.spawn_check(runtime);
         }
-        while let Ok(event) = self.rx.try_recv() {
+        while let Some(event) = self.unread.pop_front().or_else(|| self.rx.try_recv().ok()) {
+            if matches!(&event, Event::Checked { result: Ok(_), generation, .. } if *generation == self.generation) {
+                self.replaced.clear();
+            }
             match event {
                 Event::Checked { generation, .. } if generation != self.generation => {}
+                Event::Required { release, generation } => self.require(release, generation, settings),
                 Event::Checked { result, blocked, .. } if self.quiet_check => {
                     self.quiet_check = false;
                     self.last_check = Some(Instant::now());
+                    self.quiet_result(result, blocked, settings, info, runtime);
+                }
+                // the check at launch ended after the login went on past its
+                // wait (#4168): no window over the world, a notice instead
+                // (after an update taken back too: its window showed on the
+                // login screen, and was closed for the login to start)
+                // On the login screen too when the user closed the window
+                // of that check, unless the update is required (the one
+                // found before, when the check fails).
+                Event::Checked { result, blocked, .. }
+                    if !self.manual
+                        && !self.open
+                        && (!self.on_login_screen
+                            || self.closed && !matches!(&result, Ok(Some(r)) if r.required) && !(result.is_err() && self.required())) =>
+                {
+                    self.last_check = Some(Instant::now());
+                    self.policy_pending = false;
+                    // (the update taken back was told on the login screen: its
+                    // state would refuse the answer, a required update's too;
+                    // `rollback_notice` stays, so nothing is downloaded alone.
+                    // A window open now takes the answer below, as before)
+                    if matches!(self.state, State::Checking | State::Rollback) {
+                        self.state = State::Idle;
+                    }
+                    if result.is_err() {
+                        info.version = VersionState::Failed;
+                    }
                     self.quiet_result(result, blocked, settings, info, runtime);
                 }
                 Event::Checked {
@@ -502,7 +718,9 @@ impl Updater {
                         };
                         self.open = should_offer(r.required, self.manual, self.mode(settings), &settings.ignored_update, &r.tag);
                         if self.open {
+                            // the window tells it: no notice after it
                             self.announced = r.tag.clone();
+                            self.notice = None;
                         }
                         if self.open
                             && !self.manual
@@ -528,8 +746,12 @@ impl Updater {
                     self.last_check = Some(Instant::now());
                     self.policy_pending = false;
                     info.version = VersionState::Failed;
-                    self.state = State::Error(error);
-                    self.open = self.manual;
+                    if self.offer_again() {
+                        self.open = true;
+                    } else {
+                        self.state = State::Error(error);
+                        self.open = self.manual;
+                    }
                     if self.rollback_notice {
                         self.state = State::Rollback;
                         self.open = true;
@@ -607,7 +829,10 @@ impl Updater {
         }
         let release = match result {
             Ok(release) => release,
-            Err(_) => return,
+            Err(_) => {
+                self.offer_again();
+                return;
+            }
         };
         let Some(r) = release else {
             self.release = None;
@@ -620,7 +845,10 @@ impl Updater {
             version: r.version.clone(),
             url: String::new(),
         };
-        let announce = announces(&r, &self.announced, &settings.ignored_update);
+        // "Required updates only" announces nothing else: a periodic check
+        // never runs in that mode, a late check at launch does (#4168)
+        let announce = announces(&r, &self.announced, &settings.ignored_update)
+            && should_offer(r.required, false, self.mode(settings), &settings.ignored_update, &r.tag);
         let (tag, version, required) = (r.tag.clone(), r.version.clone(), r.required);
         self.release = Some(r);
         self.follow_grace(settings);
@@ -630,7 +858,7 @@ impl Updater {
             return;
         }
         self.announced = tag;
-        if !required && self.blocked.is_none() && self.mode(settings) == Mode::Automatic {
+        if !required && self.blocked.is_none() && !self.rollback_notice && self.mode(settings) == Mode::Automatic {
             self.quiet_download = true;
             self.start_download(runtime, false);
         } else {
@@ -739,6 +967,19 @@ pub const PACKAGED_ENV: &str = "AURORA_PACKAGED";
 /// Update anyway.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// How long a check may take in all: the release list (about 170 KB on the
+/// wire, 1.2 MB unpacked, in December 2026), then the signature files
+/// of the newest release, each from a server of its own. It gave up after 8
+/// seconds, which a slow link, or an antivirus that reads HTTPS, often
+/// passes: every check then failed (#4168). The client's own limits still
+/// end a connection that does not open (8 s) or stops sending (20 s).
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the login waits for the check at launch (or one asked for on
+/// the login screen) before it may go on without its answer: the 8 seconds
+/// the whole check had before.
+const LOGIN_WAIT: Duration = Duration::from_secs(8);
+
 /// `AURORA_PACKAGED`, or `--packaged` (the link entry of a packaged
 /// viewer, `url_scheme.rs`). A test sees neither the shell's variable nor
 /// its arguments.
@@ -780,21 +1021,72 @@ fn install_folder() -> Result<std::path::PathBuf, Failure> {
     Ok(parent.to_owned())
 }
 
-/// A probe of the installation folder is running (`spawn_check`).
-static PROBING: AtomicBool = AtomicBool::new(false);
+/// The probe of the installation folder (`spawn_check`), once per run when it
+/// finds nothing against an update: it writes beside the installation, and
+/// periodic checks come every few minutes.
+static PROBE: std::sync::LazyLock<FolderProbe> = std::sync::LazyLock::new(FolderProbe::default);
+
+#[derive(Default)]
+struct FolderProbe {
+    started: AtomicBool,
+    /// Set once answered: why this installation cannot be updated, if so.
+    answer: tokio::sync::watch::Sender<Option<Option<Failure>>>,
+    /// The refusal a check was last given, if any.
+    refusal: parking_lot::Mutex<Option<Failure>>,
+}
+
+impl FolderProbe {
+    /// Its answer: `look` runs on a thread of its own for the first check that
+    /// asks, and the others wait for it too. None as well when it does not
+    /// come within `wait`. After a refusal the next check looks again (the
+    /// folder may have been made writable since); the refusal stands until
+    /// that answer comes.
+    async fn ask(&'static self, look: fn() -> Option<Failure>, wait: Duration) -> Option<Failure> {
+        let told = self.refusal.lock().is_some();
+        self.answer.send_if_modified(|answer| {
+            let again = told && matches!(answer, Some(Some(_)));
+            if again {
+                *answer = None;
+                self.started.store(false, Ordering::Release);
+            }
+            again
+        });
+        let mut answer = self.answer.subscribe();
+        if !self.started.swap(true, Ordering::AcqRel) {
+            let spawned = std::thread::Builder::new().name("update-probe".into()).spawn(move || {
+                self.answer.send_replace(Some(look()));
+            });
+            if let Err(e) = spawned {
+                log::warn!("update probe: {e}");
+                self.started.store(false, Ordering::Release);
+                return self.known();
+            }
+        }
+        if tokio::time::timeout(wait, answer.wait_for(Option::is_some)).await.is_err() {
+            log::warn!("update: the installation folder did not answer in time");
+        }
+        let found = self.known();
+        *self.refusal.lock() = found;
+        found
+    }
+
+    /// What is known now, without waiting: the last answer, or the refusal
+    /// before it while the folder is looked at again.
+    fn known(&self) -> Option<Failure> {
+        let answer = *self.answer.borrow();
+        answer.unwrap_or_else(|| *self.refusal.lock())
+    }
+}
 
 /// Whether this installation cannot replace itself because something else
 /// owns it (a system package, a sandbox: `Failure::Protected`), asked when
 /// a check finds a release, so that the window says so before Update is
-/// clicked (#4290). The other refusals keep coming from the click. Found
-/// once per run: the probe writes beside the installation, and periodic
-/// checks come every few minutes.
+/// clicked (#4290). The other refusals keep coming from the click.
 fn cannot_update_here() -> Option<Failure> {
-    static FOUND: std::sync::OnceLock<Option<Failure>> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| match install_folder() {
+    match install_folder() {
         Err(Failure::Protected) => Some(Failure::Protected),
         _ => None,
-    })
+    }
 }
 
 /// What a found release cannot be installed by, known without touching the
@@ -809,6 +1101,11 @@ fn blocked_without_probe(packaged: bool, installs_here: bool) -> Option<Failure>
     } else {
         None
     }
+}
+
+/// Whether `channel` offers this release: Beta has the stable ones too.
+fn offered_on(release: &Release, channel: Channel) -> bool {
+    channel == Channel::Beta || !release.version.contains('-')
 }
 
 fn should_offer(required: bool, manual: bool, mode: Mode, ignored: &str, tag: &str) -> bool {
@@ -985,6 +1282,540 @@ mod tests {
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.3.0"), rt.handle());
         assert!(!updater.blocks_login());
         assert!(updater.login_block_reason().is_none());
+    }
+
+    /// #4168: the check goes on past the login's wait, and its answer still
+    /// counts when it comes.
+    #[test]
+    fn a_slow_check_stops_blocking_login_after_the_wait_but_still_counts() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        let start = Instant::now();
+        updater.policy_pending = true;
+        updater.policy_since = Some(start);
+        assert!(updater.policy_waits(start + LOGIN_WAIT - Duration::from_millis(1)));
+        assert!(!updater.policy_waits(start + LOGIN_WAIT));
+        assert!(!updater.policy_waits(start + CHECK_TIMEOUT));
+        updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        assert!(!updater.blocks_login() && updater.login_block_reason().is_none());
+        updater.find_required_for_test(Duration::ZERO);
+        updater.read_required(&mut Settings::default());
+        assert!(updater.required() && updater.blocks_login(), "read where the login starts");
+        checked(&updater, Ok(Some(release("v0.3.0", true))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(updater.required() && updater.blocks_login(), "a late required update still blocks");
+    }
+
+    /// Past its wait, a login is held neither by an optional answer waiting
+    /// to be read, nor by a required one with grace left while the folder is
+    /// still asked, nor by the answer of a check another one replaced.
+    #[test]
+    fn an_answer_that_requires_nothing_now_does_not_hold_the_login() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (required, replaced) in [(false, false), (true, false), (true, true)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            if required {
+                updater.find_required_for_test(if replaced { Duration::ZERO } else { Duration::from_secs(3600) });
+            } else {
+                updater.state = State::Checking;
+                updater.policy_pending = true;
+                updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+                checked(&updater, Ok(Some(release("v0.3.0", false))));
+            }
+            updater.generation += u64::from(replaced);
+            assert!(!updater.blocks_login());
+            let mut settings = Settings::default();
+            updater.read_required(&mut settings);
+            assert!(!updater.blocks_login(), "required {required}, replaced {replaced}");
+            assert_eq!(updater.grace_left().is_some(), required && !replaced);
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert_eq!(updater.release.is_some(), !replaced, "the answer keeps its turn");
+        }
+    }
+
+    /// An update required on both channels, found but not read when the
+    /// channel changes, still blocks once the new channel's check fails.
+    #[test]
+    fn a_required_update_not_read_yet_outlives_a_channel_change() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.state = State::Idle;
+        updater.check(rt.handle(), false);
+        updater.find_required_for_test(Duration::ZERO);
+        let mut settings = Settings {
+            update_channel: Channel::Beta,
+            ..Settings::default()
+        };
+        let mut info = LoginInfo::preview_release("0.2.0");
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.channel == Channel::Beta && updater.required());
+        checked(&updater, Err(Failure::Network));
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.required() && updater.blocks_login());
+    }
+
+    /// The same when the check given up tells of it only after the change;
+    /// once the new channel has answered, that answer decides.
+    #[test]
+    fn a_required_update_told_after_a_channel_change_counts_until_the_new_answer() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for answered in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), false);
+            let left = updater.generation;
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            let mut info = LoginInfo::preview_release("0.2.0");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            if answered {
+                checked(&updater, Ok(None));
+                updater.poll(&mut settings, &mut info, rt.handle());
+            }
+            let release = release("v0.3.0", true);
+            updater.tx.send(Event::Required { release, generation: left }).expect("event");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert_eq!(updater.required(), !answered);
+            if !answered {
+                checked(&updater, Err(Failure::Network));
+                updater.poll(&mut settings, &mut info, rt.handle());
+                assert!(updater.required() && updater.blocks_login());
+            }
+        }
+    }
+
+    /// The channel changed twice during the checks: the first check's
+    /// required update still counts, told before or after the last one fails,
+    /// but not once the last one has answered, a rolled back update's too.
+    #[test]
+    fn a_required_update_outlives_two_channel_changes() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (answer, told_first, counts) in [
+            (Err(Failure::Network), true, true),
+            (Err(Failure::Network), false, true),
+            (Ok(None), true, false),
+            (Ok(None), false, false),
+        ] {
+            for rollback in [false, true] {
+                let mut updater = Updater::new(rt.handle(), Channel::Stable);
+                updater.enabled = true;
+                updater.on_login_screen = true;
+                updater.state = State::Idle;
+                updater.check(rt.handle(), false);
+                updater.rollback_notice = rollback;
+                let first = updater.generation;
+                let mut settings = Settings::default();
+                let mut info = LoginInfo::preview_release("0.2.0");
+                for channel in [Channel::Beta, Channel::Stable] {
+                    settings.update_channel = channel;
+                    updater.poll(&mut settings, &mut info, rt.handle());
+                }
+                assert_eq!(updater.generation, first + 2);
+                let release = release("v0.3.0", true);
+                let required = Event::Required {
+                    release,
+                    generation: first,
+                };
+                if told_first {
+                    updater.tx.send(required).expect("event");
+                    updater.poll(&mut settings, &mut info, rt.handle());
+                    assert!(updater.required());
+                    checked(&updater, answer.clone());
+                } else {
+                    checked(&updater, answer.clone());
+                    updater.poll(&mut settings, &mut info, rt.handle());
+                    updater.tx.send(required).expect("event");
+                }
+                updater.poll(&mut settings, &mut info, rt.handle());
+                assert_eq!(updater.required(), counts, "told first: {told_first}, rollback: {rollback}");
+                assert_eq!(updater.blocks_login(), counts);
+            }
+        }
+    }
+
+    /// The replaced check and the one under way both find a required update:
+    /// the newer check's release stands, whichever is told last.
+    #[test]
+    fn the_new_channels_required_update_stands_over_the_replaced_checks() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for newest_first in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), false);
+            let left = updater.generation;
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            let mut info = LoginInfo::preview_release("0.2.0");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            let mut told = [("v0.3.0", left), ("v0.4.0", updater.generation)];
+            if newest_first {
+                told.reverse();
+            }
+            for (tag, generation) in told {
+                let release = release(tag, true);
+                updater.tx.send(Event::Required { release, generation }).expect("event");
+            }
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert_eq!(updater.release.as_ref().map(|r| r.tag.as_str()), Some("v0.4.0"), "{newest_first}");
+            assert!(updater.required());
+        }
+    }
+
+    /// A notice still waiting for the world goes once the window of a check
+    /// the user asked for has told of the update.
+    #[test]
+    fn a_manual_checks_window_replaces_the_notice_waiting() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.state = State::Idle;
+        updater.notice = Some(Notice {
+            version: "0.3.0".into(),
+            ready: false,
+        });
+        updater.check(rt.handle(), true);
+        checked(&updater, Ok(Some(release("v0.3.0", false))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(updater.open && updater.take_notice().is_none());
+    }
+
+    /// #4168: a check at launch that ends once the session has started
+    /// gives a notice, never the update window over the world.
+    #[test]
+    fn a_late_launch_check_in_world_gives_a_notice_not_the_window() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.policy_pending = true;
+        updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        updater.state = State::Checking;
+        updater.on_login_screen = false;
+        checked(&updater, Ok(Some(release("v0.3.0", true))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(!updater.open, "no window over the world");
+        assert!(updater.take_notice().is_some(), "a notice instead");
+        assert!(!updater.policy_pending && matches!(updater.state, State::Offer));
+        // a failure in world says nothing
+        updater.state = State::Checking;
+        updater.policy_pending = true;
+        checked(&updater, Err(Failure::Network));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(!updater.open && !updater.policy_pending);
+    }
+
+    /// #4168: the window of a check the user started, closed while it runs,
+    /// does not open again over the world when the late answer comes.
+    #[test]
+    fn a_check_closed_before_the_login_answers_with_a_notice() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for result in [Err(Failure::Network), Ok(None), Ok(Some(release("v0.3.0", false)))] {
+            let found = matches!(&result, Ok(Some(_)));
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), true);
+            assert!(updater.open && matches!(updater.state, State::Checking));
+            updater.close();
+            updater.on_login_screen = false;
+            checked(&updater, result);
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(!updater.open, "nothing opens over the world");
+            assert_eq!(updater.take_notice().is_some(), found);
+        }
+    }
+
+    /// The same on the login screen, where only a required update opens it.
+    #[test]
+    fn a_check_closed_on_the_login_screen_opens_for_a_required_update_only() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for required in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), true);
+            updater.close();
+            checked(&updater, Ok(Some(release("v0.3.0", required))));
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert_eq!(updater.open, required);
+            assert!(matches!(updater.state, State::Offer) && !updater.policy_pending);
+            assert_eq!(updater.notice_held(), !required, "the notice does not open the window either");
+            assert_eq!(updater.take_notice().is_some(), !required, "told once in world");
+            // asked again, the window shows the answer
+            updater.check(rt.handle(), true);
+            checked(&updater, Ok(Some(release("v0.3.0", false))));
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(updater.open && !updater.notice_held());
+        }
+    }
+
+    /// A required update blocks the login as soon as it is known, before the
+    /// installation folder has answered.
+    #[test]
+    fn a_required_update_blocks_the_login_before_the_folder_answers() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.state = State::Idle;
+        updater.check(rt.handle(), false);
+        updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        assert!(!updater.blocks_login());
+        for (generation, blocks) in [(updater.generation - 1, false), (updater.generation, true)] {
+            let release = release("v0.3.0", true);
+            updater.tx.send(Event::Required { release, generation }).expect("event");
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert_eq!(updater.blocks_login(), blocks);
+        }
+        assert!(matches!(updater.state, State::Checking) && !updater.open, "the check goes on");
+        checked(&updater, Ok(Some(release("v0.3.0", true))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(updater.open && updater.blocks_login());
+    }
+
+    /// #4168: Stable or Beta chosen while a slow check still runs: its
+    /// answer, for the channel left, counts for nothing, and the new channel
+    /// is asked at once, for the user when they had asked.
+    #[test]
+    fn a_channel_changed_during_a_check_asks_the_new_one_at_once() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for manual in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), manual);
+            let left = updater.generation;
+            checked(&updater, Ok(Some(release("v0.3.0", false))));
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                update_mode: Mode::Automatic,
+                ..Settings::default()
+            };
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(matches!(updater.state, State::Checking), "no download from the channel left");
+            assert!(updater.channel == Channel::Beta && updater.release.is_none());
+            assert_eq!(updater.generation, left + 1);
+            assert_eq!((updater.manual, updater.open), (manual, manual));
+        }
+    }
+
+    /// A beta this version needs still blocks the login on the Stable channel
+    /// while its check fails, changed during a check or after a failed one:
+    /// a beta's minimum is the stable releases'. That beta is not offered
+    /// there, and Stable's own answer decides.
+    #[test]
+    fn a_minimum_found_on_beta_holds_until_stable_answers() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let failed = || Err(Failure::Network);
+        for during in [true, false] {
+            let mut updater = Updater::new(rt.handle(), Channel::Beta);
+            updater.enabled = true;
+            updater.state = State::Offer;
+            updater.release = Some(release("v0.3.0-beta.1", true));
+            updater.check(rt.handle(), true);
+            let mut info = LoginInfo::preview_release("0.2.0");
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            if !during {
+                checked(&updater, failed());
+                updater.poll(&mut settings, &mut info, rt.handle());
+                assert!(updater.required() && updater.open && matches!(updater.state, State::Offer));
+            }
+            settings.update_channel = Channel::Stable;
+            updater.poll(&mut settings, &mut info, rt.handle());
+            checked(&updater, failed());
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(
+                updater.blocks_login() && matches!(updater.state, State::Error(_)),
+                "during {during}"
+            );
+            updater.check(rt.handle(), true);
+            checked(&updater, Ok(None));
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(!updater.blocks_login() && updater.release.is_none(), "during {during}");
+        }
+    }
+
+    /// A stable release this version needs is offered on both channels:
+    /// changing it with no network does not let the login go on, and the
+    /// update can still be installed.
+    #[test]
+    fn a_stable_release_required_stays_so_on_the_other_channel() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (stable, beta) = (Channel::Stable, Channel::Beta);
+        for (from, to, during) in [
+            (stable, beta, true),
+            (stable, beta, false),
+            (beta, stable, true),
+            (beta, stable, false),
+        ] {
+            let mut updater = Updater::new(rt.handle(), from);
+            updater.enabled = true;
+            updater.state = State::Offer;
+            updater.release = Some(release("v0.3.0", true));
+            if during {
+                updater.check(rt.handle(), false);
+            }
+            let mut settings = Settings {
+                update_channel: to,
+                ..Settings::default()
+            };
+            let mut info = LoginInfo::preview_release("0.2.0");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(updater.channel == to && matches!(updater.state, State::Checking));
+            checked(&updater, Err(Failure::Network));
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(updater.blocks_login() && updater.open, "during {during}");
+            assert!(matches!(updater.state, State::Offer), "during {during}");
+        }
+    }
+
+    /// A notice held for later goes with the release of the channel left; one
+    /// of an update both channels require stays.
+    #[test]
+    fn a_channel_left_takes_its_notice_along() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (during, required) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Offer;
+            let found = release("v0.3.0", required);
+            updater.notice = Some(Notice {
+                version: found.version.clone(),
+                ready: false,
+            });
+            updater.announced = found.tag.clone();
+            updater.release = Some(found);
+            if during {
+                updater.check(rt.handle(), false);
+            }
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert_eq!(updater.take_notice().is_some(), required, "during {during}");
+            assert_eq!(updater.announced.is_empty(), !required, "never shown: told again, during {during}");
+        }
+    }
+
+    /// #4168: "Check for updates" while the check at launch still runs shows
+    /// that check, then its answer, without starting another.
+    #[test]
+    fn a_manual_check_shows_the_launch_check_under_way() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.state = State::Idle;
+        updater.check(rt.handle(), false);
+        assert!(!updater.open);
+        let generation = updater.generation;
+        updater.check(rt.handle(), true);
+        assert!(updater.open && matches!(updater.state, State::Checking));
+        assert_eq!(updater.generation, generation, "one check at a time");
+        checked(&updater, Ok(None));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(
+            updater.open && matches!(updater.state, State::Current),
+            "the user asked: the answer shows"
+        );
+    }
+
+    /// #4168: the window of an update taken back, closed before the login,
+    /// does not open again over the world, whatever the late answer; a
+    /// required update still applies.
+    #[test]
+    fn a_late_launch_check_does_not_reopen_the_rollback_window() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for result in [Err(Failure::Network), Ok(None), Ok(Some(release("v0.3.0", true)))] {
+            let required = matches!(&result, Ok(Some(_)));
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.rollback_notice = true;
+            updater.open = false;
+            updater.policy_pending = true;
+            updater.state = State::Rollback;
+            updater.on_login_screen = false;
+            checked(&updater, result);
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(!updater.open, "nothing opens over the world");
+            assert!(updater.rollback_notice, "no download on its own after an update taken back");
+            assert!(!updater.policy_pending);
+            assert_eq!(updater.required(), required);
+        }
+    }
+
+    /// #4168: after an update taken back, a late optional release is told and
+    /// not downloaded; with the window open, a late required one still counts.
+    #[test]
+    fn a_late_answer_downloads_nothing_after_a_rollback_and_counts_with_the_window_open() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings {
+            update_mode: Mode::Automatic,
+            ..Default::default()
+        };
+        let mut late = |rollback: bool, open: bool, required: bool| {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.rollback_notice = rollback;
+            updater.open = open;
+            updater.policy_pending = true;
+            updater.state = if rollback { State::Rollback } else { State::Checking };
+            updater.on_login_screen = false;
+            // (one that can be installed: only the guard keeps it from
+            // being downloaded; the address leads nowhere)
+            let found = Release {
+                archive: Some(aurora_updater::feed::Asset {
+                    name: "aurora-viewer.zip".into(),
+                    size: 1,
+                    browser_download_url: "https://download.invalid/aurora-viewer.zip".into(),
+                }),
+                sha256: Some([0; 32]),
+                ..release("v0.3.0", required)
+            };
+            checked(&updater, Ok(Some(found)));
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            updater
+        };
+        let otherwise = late(false, false, false);
+        if aurora_updater::installs_here() {
+            assert!(matches!(otherwise.state, State::Downloading(_)), "Automatic downloads otherwise");
+        } else {
+            // (macOS: no package to install here, the notice offers the version)
+            assert!(matches!(otherwise.state, State::Offer), "nothing to download here");
+            assert!(otherwise.notice.is_some_and(|notice| !notice.ready), "the version is offered");
+        }
+        let told = late(true, false, false);
+        assert!(!told.open && matches!(told.state, State::Offer), "told, not downloaded");
+        for rollback in [false, true] {
+            assert!(late(rollback, true, true).required(), "the window open, rollback {rollback}");
+        }
+    }
+
+    /// #4168: "Required updates only" still holds for a late check at launch.
+    #[test]
+    fn a_late_launch_check_keeps_required_updates_only() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let late = |required: bool| {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.policy_pending = true;
+            updater.state = State::Checking;
+            updater.on_login_screen = false;
+            checked(&updater, Ok(Some(release("v0.3.0", required))));
+            let mut settings = Settings {
+                update_mode: Mode::Disabled,
+                ..Default::default()
+            };
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(!updater.open);
+            updater.take_notice().is_some()
+        };
+        assert!(!late(false), "an optional release is not announced");
+        assert!(late(true), "a required one is");
     }
 
     #[test]
@@ -1194,6 +2025,91 @@ mod tests {
         ] {
             assert_eq!(packaged_value(value.map(std::ffi::OsStr::new)), set, "{value:?}");
         }
+    }
+
+    /// A check given up for another one leaves its probe running: the new
+    /// check gets that answer, and the folder is looked at once.
+    #[test]
+    fn a_check_that_replaces_another_gets_the_answer_of_its_probe() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        fn protected() -> Option<Failure> {
+            LOOKS.fetch_add(1, Ordering::AcqRel);
+            while !ANSWERS.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(Failure::Protected)
+        }
+        let probe: &'static FolderProbe = Box::leak(Box::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            assert!(
+                probe.ask(protected, Duration::from_millis(1)).await.is_none(),
+                "not answered in time"
+            );
+            ANSWERS.store(true, Ordering::Release);
+            let found = probe.ask(protected, Duration::from_secs(30)).await;
+            assert!(matches!(found, Some(Failure::Protected)));
+        });
+        assert_eq!(LOOKS.load(Ordering::Acquire), 1);
+    }
+
+    /// A folder made writable after a refusal is found so by the next check;
+    /// the refusal stands while that look has not answered. One that takes an
+    /// update is not looked at again.
+    #[test]
+    fn a_refused_folder_is_looked_at_again_by_the_next_check() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        fn look() -> Option<Failure> {
+            if LOOKS.fetch_add(1, Ordering::AcqRel) == 0 {
+                return Some(Failure::Protected);
+            }
+            while !ANSWERS.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None
+        }
+        let probe: &'static FolderProbe = Box::leak(Box::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            let wait = Duration::from_secs(30);
+            assert!(matches!(probe.ask(look, wait).await, Some(Failure::Protected)));
+            let slow = probe.ask(look, Duration::from_millis(1)).await;
+            assert!(matches!(slow, Some(Failure::Protected)), "not answered in time");
+            ANSWERS.store(true, Ordering::Release);
+            for _ in 0..2 {
+                assert!(probe.ask(look, wait).await.is_none());
+            }
+        });
+        assert_eq!(LOOKS.load(Ordering::Acquire), 2);
+    }
+
+    /// Two checks that wait together (a channel changed twice) share one
+    /// probe: both get its answer.
+    #[test]
+    fn checks_waiting_together_share_one_probe() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        fn protected() -> Option<Failure> {
+            LOOKS.fetch_add(1, Ordering::AcqRel);
+            while !ANSWERS.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(Failure::Protected)
+        }
+        let probe: &'static FolderProbe = Box::leak(Box::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            let wait = Duration::from_secs(30);
+            let (first, second, ()) = tokio::join!(probe.ask(protected, wait), probe.ask(protected, wait), async {
+                // both wait by now: `join!` polls them in order
+                assert_eq!(probe.answer.receiver_count(), 2);
+                ANSWERS.store(true, Ordering::Release);
+            });
+            assert!(matches!((first, second), (Some(Failure::Protected), Some(Failure::Protected))));
+        });
+        assert_eq!(LOOKS.load(Ordering::Acquire), 1);
     }
 
     #[test]

@@ -4285,7 +4285,8 @@ impl App {
             match login_start::start(&self.settings, location) {
                 Ok(start) => start,
                 Err(error) => {
-                    self.login_form.error = Some(error.text().to_owned());
+                    self.login_form.refuse(error.text().to_owned());
+                    self.login_progress = None;
                     return;
                 }
             }
@@ -12829,6 +12830,10 @@ impl App {
                 _ => {}
             }
         }
+        self.updater.on_login_screen = update_notice::login_not_started(
+            matches!(self.screen, Screen::Login),
+            self.login_form.busy || self.login_form.login_queued(),
+        );
         if self.updater.poll(&mut self.settings, &mut self.login_info, self.net.runtime()) {
             self.shutdown(event_loop);
             return;
@@ -19431,7 +19436,7 @@ impl App {
         // graphics' answers settle the card, before the next choice
         self.poll_safe_graphics();
         match a.login {
-            LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
+            LoginAction::Login if !self.update_blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
             LoginAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
             LoginAction::ReportBug => self.open_issue_chooser(),
             LoginAction::CopyVersion => self.copy_version(),
@@ -19459,7 +19464,9 @@ impl App {
                 ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
                 self.options_ui.open(ui::options::Page::Accessibility, 0);
             }
-            LoginAction::None | LoginAction::Login => {}
+            // refused since its button was drawn (a required update just read)
+            LoginAction::Login => self.login_form.reopen_add(),
+            LoginAction::None => {}
         }
         // the line first, then the typing stop it brings (sendChat, then
         // stopTyping)

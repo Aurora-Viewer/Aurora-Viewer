@@ -235,6 +235,31 @@ pub fn first_selection(settings: &mut Settings, form: &mut LoginForm) -> bool {
 }
 
 impl LoginForm {
+    /// A login was asked for and starts on its own, though none runs yet
+    /// (`busy`): the saved account's card about to play its animation,
+    /// playing it, or waiting for its password. A refused read is no longer
+    /// one: only Try again starts that login.
+    pub fn login_queued(&self) -> bool {
+        self.transition.is_some() || self.pending_connect.is_some() || (self.auto_login.is_some() && !self.auto_login_refused)
+    }
+
+    /// The login asked for is refused here, before anything is sent (a start
+    /// location this grid cannot use): the form comes back with the reason,
+    /// its animation over, since no answer will end it.
+    pub fn refuse(&mut self, reason: String) {
+        self.busy = false;
+        self.transition = None;
+        self.pending_connect = None;
+        self.error = Some(reason);
+    }
+
+    /// The login asked for does not start (an update is required): the Add
+    /// form, closed by its submit, comes back with what was typed. A saved
+    /// account has its card to log in from again.
+    pub fn reopen_add(&mut self) {
+        self.editing |= self.adding && !self.busy;
+    }
+
     /// Another account or grid: no other login server is agreed to any more,
     /// and the unencrypted login step of the previous one goes (the servers
     /// agreed to over plain http stay agreed to).
@@ -2755,6 +2780,10 @@ mod tests {
         form.stored = Some("$1$00000000000000000000000000000000".into());
         assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
         assert_eq!(form.auto_login_step(&alpha), None);
+        // held by the update check and asked again: it starts later
+        form.auto_login = Some(alpha.clone());
+        assert!(form.login_queued());
+        assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
         // not found: the account waits for a typed password
         form.stored = None;
         form.auto_login = Some(alpha.clone());
