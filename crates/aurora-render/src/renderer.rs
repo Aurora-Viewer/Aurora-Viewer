@@ -12972,9 +12972,14 @@ impl Backend {
             self.probes_wanted = None;
             false
         } else {
-            self.make_probes(slots)
+            // (refused before, and only another setting changed: left to the
+            // retry, which waits for the targets and for a photo,
+            // `render_view`)
+            self.probes_wanted != Some(slots) && self.make_probes(slots)
         };
-        let shadows_made = self.make_shadows(&s);
+        // (as for the probes)
+        let shadows_wait = self.shadows_refused.is_some() && s.asks_same_atlas(&self.settings);
+        let shadows_made = !shadows_wait && self.make_shadows(&s);
         // (the soft shadows' mask reads the atlas)
         targets_dirty |= shadows_made && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
@@ -15724,6 +15729,7 @@ impl Backend {
     }
 
     fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
+        let probe_set = self.probes.set;
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         // (the remake makes a whole renderer on this thread, pipelines
@@ -15955,6 +15961,12 @@ impl Backend {
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
         stats.probe_slots = self.probes.slots;
         stats.probe_set = self.probes.set;
+        // (a probe set made in this frame has none of the faces captured
+        // into the one before: the face asked would finish a capture from
+        // an empty cube. The viewer captures all again, `probe_set`)
+        if self.probes.set != probe_set {
+            params.probes.capture = None;
+        }
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that
