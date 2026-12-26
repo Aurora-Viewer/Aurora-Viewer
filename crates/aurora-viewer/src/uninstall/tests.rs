@@ -588,66 +588,62 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_chosen_chat_folder_is_never_offered_for_deletion_nor_hides_another_row() {
-    // the chat history in the folder that holds Aurora's own (the home
-    // folder, say): it would have taken every other row's place
-    let home = scratch("home");
-    let (config, cache) = (home.join("config"), home.join("cache"));
-    for dir in [&config, &cache] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    let own = vec![(Kind::Settings, config.clone()), (Kind::Cache, cache.clone())];
-    let left = remaining(own, Path::exists);
-    let kept = kept(vec![(Kind::Transcripts, home.clone(), false)], &left);
-    assert_eq!(left.iter().map(|r| &r.path).collect::<Vec<_>>(), [&config, &cache]);
-    assert_eq!(
-        kept,
-        [Kept {
-            kinds: vec![Kind::Transcripts],
-            path: home.clone(),
-            own: Vec::new(),
-            shared: false,
-            inside: false,
-        }]
-    );
-    // as printed: the folder comes after the text that says whose it is
-    let text = printed(&Report {
+fn the_users_own_folders_are_printed_after_the_list_to_delete() {
+    let (own, users) = (PathBuf::from("support"), PathBuf::from("Documents"));
+    let mut report = Report {
         steps: Vec::new(),
         blender: Vec::new(),
-        remaining: left,
-        kept,
+        remaining: vec![Remaining {
+            kinds: vec![Kind::Settings],
+            path: own.clone(),
+        }],
+        kept: vec![Kept {
+            kinds: vec![Kind::Transcripts],
+            path: users.clone(),
+            own: vec![users.join("id/chat_logs")],
+            shared: true,
+            inside: false,
+        }],
         dry_run: true,
-    });
+    };
+    let row = |kind: Kind, path: &Path| format!("  {}: {}", kind_label(kind), path.display());
+    let text = printed(&report);
     let (delete, yours) = text.split_once(aurora_i18n::tr!("uninstall-kept-text")).expect("the second list");
-    let row = format!("{}: {}", kind_label(Kind::Transcripts), home.display());
-    assert!(!delete.contains(&row), "{delete}");
-    assert!(yours.lines().any(|line| line.trim() == row), "{yours}");
-    let _ = std::fs::remove_dir_all(&home);
+    assert!(delete.contains(&row(Kind::Settings, &own)), "{delete}");
+    assert!(!delete.contains(&row(Kind::Transcripts, &users)), "{delete}");
+    assert!(yours.contains(&row(Kind::Transcripts, &users)), "{yours}");
+    assert!(yours.contains(aurora_i18n::tr!("uninstall-kept-shared")), "{yours}");
+    assert!(yours.contains(&users.join("id/chat_logs").display().to_string()), "{yours}");
+    // nothing of the user's: no second list
+    report.kept.clear();
+    assert!(!printed(&report).contains(aurora_i18n::tr!("uninstall-kept")));
 }
 
 #[test]
-fn what_the_settings_choose_is_left_apart_from_the_viewers_own_places() {
+fn a_chosen_chat_folder_is_never_offered_for_deletion_nor_hides_another_row() {
+    // the chat history in a folder that holds one of Aurora's own (the home
+    // folder, say): listed for deletion, it took that row's place
     let root = scratch("settings");
-    let (chat, photos, cache) = (root.join("chat"), root.join("photos"), root.join("big disk"));
+    let (photos, cache) = (root.join("photos"), root.join("big disk"));
     let own_cache = cache.join(crate::cache_location::ROOT_NAME);
-    for dir in [&chat, &photos, &own_cache] {
+    for dir in [&photos, &own_cache] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let mut settings = Settings {
-        chat_log_location: chat.to_string_lossy().into_owned(),
+        chat_log_location: root.to_string_lossy().into_owned(),
         log_legacy_layout: true,
         cache_location: cache.to_string_lossy().into_owned(),
         ..Default::default()
     };
     settings.snapshot.folder = Some(photos.clone());
     let (remaining, kept) = left(&settings, &[]);
-    let cache_rows: Vec<_> = remaining.iter().filter(|r| r.kinds.contains(&Kind::ChosenCache)).collect();
-    assert_eq!(cache_rows.iter().map(|r| &r.path).collect::<Vec<_>>(), [&own_cache]);
-    for users in [&chat, &photos, &cache] {
+    let own = remaining.iter().find(|r| r.path == own_cache).expect("Aurora's cache has its row");
+    assert_eq!(own.kinds, [Kind::ChosenCache]);
+    for users in [&root, &photos, &cache] {
         assert!(remaining.iter().all(|r| r.path != *users), "{} is not Aurora's", users.display());
     }
     let row = |path: &Path| kept.iter().find(|k| k.path == path).expect("a folder of the user's");
-    assert_eq!((row(&chat).kinds.as_slice(), row(&chat).shared), ([Kind::Transcripts].as_slice(), true));
+    assert_eq!((row(&root).kinds.as_slice(), row(&root).shared), ([Kind::Transcripts].as_slice(), true));
     assert_eq!((row(&photos).kinds.as_slice(), row(&photos).shared), ([Kind::Photos].as_slice(), false));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -775,9 +771,11 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
     }
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let this_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/uninstall/tests.rs");
+    // neither these tests nor the list itself: a folder is known by its writer
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ours = [source.join("uninstall/tests.rs"), source.join("uninstall.rs")];
     let mut written = std::collections::BTreeSet::new();
-    for file in files.iter().filter(|f| **f != this_file) {
+    for file in files.iter().filter(|f| !ours.contains(f)) {
         written.extend(data_folders_written(&std::fs::read_to_string(file).expect("source")));
     }
     let writers: [(&str, Kind, Option<PathBuf>); 6] = [

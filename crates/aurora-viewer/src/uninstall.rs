@@ -35,7 +35,7 @@
 //! whatever path the settings name. The user deletes them, from the list
 //! the result shows (`remaining`). A folder of the user's own (chosen for
 //! the chat history, or holding their photos and films) is never in that
-//! list: it is named apart, with what Aurora put in it (`kept`).
+//! list: it is named apart, with Aurora's own chat folders in it (`kept`).
 //!
 //! The rules are pure functions over [`System`]: the computer itself
 //! (`system::Computer`), or the demo's dry run (`system::DryRun`), which
@@ -146,7 +146,7 @@ pub struct Report {
     pub blender: Vec<AddonRemoval>,
     /// What stays for the user to delete.
     pub remaining: Vec<Remaining>,
-    /// The user's own folders Aurora saved files in, never to be deleted
+    /// The user's own folders Aurora saves files in, never to be deleted
     /// whole.
     pub kept: Vec<Kept>,
     pub dry_run: bool,
@@ -252,7 +252,7 @@ pub enum Kind {
     /// (`director_ffmpeg::pack_root`).
     FfmpegPack,
     /// The reports the built-in bug report form saved, with their logs and
-    /// screenshots (releases 0.3.1 to 0.5.1; the form is out of the build).
+    /// screenshots (versions before 0.5.2; the form is out of the build).
     BugReports,
     /// Chat history in a folder the user chose (`Kept` only, as the photos
     /// and the films).
@@ -289,7 +289,7 @@ impl Remaining {
     }
 }
 
-/// A folder of the user's own that Aurora saved files in. It may hold
+/// A folder of the user's own that Aurora saves files in. It may hold
 /// anything else (their documents, another viewer's whole profile): it is
 /// named for information, never offered for deletion.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,7 +398,7 @@ fn transcript_folders(settings: &Settings) -> Vec<(PathBuf, bool)> {
 }
 
 /// What stays on the computer: Aurora's own places, to delete, and the
-/// user's own folders it saved files in. It reads folders, some of them
+/// user's own folders it saves files in. It reads folders, some of them
 /// perhaps on a network share: never on the frame.
 pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, Vec<Kept>) {
     let chosen_cache = crate::cache_location::own_roots(&settings.cache_location);
