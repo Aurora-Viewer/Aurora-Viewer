@@ -333,7 +333,7 @@ impl MediaFilter {
             Ok(rules) => filter.rules = rules,
             Err(e) => {
                 log::warn!("media filter list unreadable: {e}");
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, bytes);
                 return filter;
             }
         }

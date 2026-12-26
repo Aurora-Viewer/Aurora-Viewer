@@ -83,7 +83,7 @@ impl Favorites {
             let order = file.bytes.map_or_else(HashMap::new, |bytes| {
                 serde_json::from_slice::<HashMap<Uuid, i32>>(&bytes).unwrap_or_else(|error| {
                     log::warn!("Cannot read the favourites' order: {error}");
-                    crate::tolerant::backup(&path);
+                    crate::tolerant::backup_bytes(&path, bytes);
                     HashMap::new()
                 })
             });

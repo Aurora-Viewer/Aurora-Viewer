@@ -181,7 +181,7 @@ impl ContactSets {
                 Ok(v) => cs.import(&v),
                 Err(e) => {
                     log::warn!("contact sets unreadable ({e}): {}", path.display());
-                    crate::tolerant::backup(&path);
+                    crate::tolerant::backup_bytes(&path, bytes);
                 }
             },
             None => log::info!("no contact sets read: {}", path.display()),

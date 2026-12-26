@@ -152,7 +152,7 @@ fn read(path: PathBuf) -> (Result<Option<Account>, String>, Option<PathBuf>) {
     let saved = match file.bytes {
         Some(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
             // the next save replaces it: what it held stays in a copy
-            crate::tolerant::backup(&path);
+            crate::tolerant::backup_bytes(&path, bytes);
             e.to_string()
         }),
         None if file.save_to.is_some() => Ok(None),

@@ -140,7 +140,7 @@ pub fn load() {
             Some(Ok(lists)) => *LISTS.write() = shared(lists),
             Some(Err(e)) => {
                 log::warn!("autoreplace: {}: {e}", path.display());
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, file.bytes.unwrap_or_default());
             }
             None => {}
         }

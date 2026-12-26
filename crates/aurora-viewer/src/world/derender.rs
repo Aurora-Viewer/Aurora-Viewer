@@ -294,7 +294,7 @@ impl Derender {
             }
             Err(e) => {
                 log::warn!("asset blacklist unreadable: {e}");
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, bytes);
                 return list;
             }
         }

@@ -114,16 +114,8 @@ enum Step {
 /// build's values stay on disk. Replaced at each repair, so it holds the
 /// latest file that needed one. A refused write keeps the bytes read: the
 /// next save may replace the file, the copy is written later from memory
-/// (`save_retry`) and once more at exit (`save_before_exit`).
-pub fn backup(path: &Path) {
-    match std::fs::read(path) {
-        Ok(bytes) => backup_bytes(path, bytes),
-        Err(error) => log::warn!("cannot keep a copy of {}: {error}", file_name(path)),
-    }
-}
-
-/// [`backup`] of the bytes already read from `path`: no second read of the
-/// file can fail.
+/// (`save_retry`) and once more at exit (`save_before_exit`). `bytes` are the
+/// ones already read from `path`: no second read of the file can fail.
 pub fn backup_bytes(path: &Path, bytes: Vec<u8>) {
     let target = backup_path(path);
     match OWED.write(&target, bytes) {
@@ -147,7 +139,7 @@ pub struct ListFile {
 }
 
 /// Reads such a file. A caller that cannot make sense of the bytes keeps a
-/// copy with [`backup`] before anything is saved over them.
+/// copy with [`backup_bytes`] before anything is saved over them.
 pub fn read_list(path: PathBuf) -> ListFile {
     use crate::atomic_file::Published;
     match crate::atomic_file::read_published(&path) {
@@ -342,7 +334,7 @@ mod tests {
         let path = root.join("settings.json");
         std::fs::write(&path, b"{\"from\":\"a newer build\"}").unwrap();
         std::fs::create_dir(backup_path(&path)).unwrap();
-        backup(&path);
+        backup_bytes(&path, std::fs::read(&path).unwrap());
         assert!(OWED.owed(&backup_path(&path)).is_some(), "kept");
         // the next save replaces the original
         std::fs::write(&path, b"{}").unwrap();

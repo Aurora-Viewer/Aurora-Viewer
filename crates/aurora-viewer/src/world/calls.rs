@@ -267,7 +267,7 @@ impl Calls {
             aurora_llsd::from_xml(&b)
                 .inspect_err(|e| {
                     log::warn!("voice volumes unreadable: {e}");
-                    crate::tolerant::backup(&path);
+                    crate::tolerant::backup_bytes(&path, b);
                 })
                 .ok()
         });

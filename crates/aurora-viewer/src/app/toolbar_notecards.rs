@@ -77,6 +77,11 @@ impl App {
         self.toolbar_ui.notecards.session(&self.world.inventory);
         // another viewer of the PC changed the list
         let mut check = self.toolbar_ui.notecards.library.refresh();
+        if self.toolbar_ui.notecards.library.take_refused() {
+            self.toolbar_ui
+                .notecards
+                .notify(aurora_i18n::tr!("toolbar-saved-not-written").to_owned());
+        }
         let mut changed = false;
         if self.interfaces_migrate() {
             if let Some(command) = self.toolbar_ui.notecards.migrate(&mut self.world.inventory, self.world.agent_id) {

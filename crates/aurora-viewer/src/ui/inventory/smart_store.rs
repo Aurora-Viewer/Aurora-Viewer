@@ -63,7 +63,7 @@ pub fn load(path: PathBuf) {
         let read = file.bytes.map_or_else(Vec::new, |bytes| {
             serde_json::from_slice::<Vec<Saved>>(&bytes).unwrap_or_else(|error| {
                 log::warn!("Cannot read the saved smart searches: {error}");
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, bytes);
                 Vec::new()
             })
         });

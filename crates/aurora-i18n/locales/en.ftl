@@ -17646,6 +17646,7 @@ toolbar-preset-save-replace = Replace this personal interface
 toolbar-preset-save-unavailable = This interface cannot be saved here. Choose another name or an available, editable personal interface.
 
 toolbar-saved-missing = This interface layout is no longer in the list.
+toolbar-saved-not-written = Your interface layouts could not be saved on this computer. Aurora keeps trying until you close it.
 toolbar-saved-delete-confirm = Delete the interface layout “{ $name }”? It is removed for every account of this computer. Notecards in your inventory are not changed.
 toolbar-import-notecard = Import from notecard
 toolbar-import-notecard-short = Import

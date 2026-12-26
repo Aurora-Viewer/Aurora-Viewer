@@ -17661,6 +17661,7 @@ toolbar-preset-save-replace = Remplacer cette interface personnelle
 toolbar-preset-save-unavailable = Cette interface ne peut pas être enregistrée ici. Choisissez un autre nom ou une interface personnelle disponible et modifiable.
 
 toolbar-saved-missing = Cette interface enregistrée n’est plus dans la liste.
+toolbar-saved-not-written = Vos interfaces enregistrées n’ont pas pu être écrites sur cet ordinateur. Aurora réessaie jusqu’à sa fermeture.
 toolbar-saved-delete-confirm = Supprimer l’interface enregistrée « { $name } » ? Elle est retirée pour tous les comptes de cet ordinateur. Les notecards de votre inventaire ne sont pas modifiées.
 toolbar-import-notecard = Importer depuis une notecard
 toolbar-import-notecard-short = Importer

@@ -85,7 +85,7 @@ pub(crate) struct Binding {
 /// The saved interface of an account, none when it has none yet or this
 /// build cannot use it, and the file to save to. A file this build cannot
 /// use (a newer build's) is copied before the next save replaces it
-/// (`tolerant::backup`); one that cannot be read at all is not saved to. A
+/// (`tolerant::backup_bytes`); one that cannot be read at all is not saved to. A
 /// save of the file still under way (a logout followed at once by a login)
 /// is waited for, as for the other files read back (saves.rs).
 fn read(path: PathBuf) -> (Option<Account>, Option<PathBuf>) {
@@ -95,7 +95,7 @@ fn read(path: PathBuf) -> (Option<Account>, Option<PathBuf>) {
         serde_json::from_slice::<Account>(&bytes)
             .inspect_err(|e| {
                 log::warn!("interface: {} is unreadable ({e}), the bars in place are kept", path.display());
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, bytes);
             })
             .ok()
     });

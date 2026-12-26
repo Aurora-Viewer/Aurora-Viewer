@@ -3954,7 +3954,7 @@ impl Settings {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&b) else {
                     // rewritten with the defaults at the next save: keep it
                     log::warn!("settings.json is not readable JSON, defaults used");
-                    crate::tolerant::backup(path);
+                    crate::tolerant::backup_bytes(path, b);
                     return None;
                 };
                 saved_window = saved_window_state(&value);
@@ -3963,7 +3963,7 @@ impl Settings {
                 let file = language_file_in(&value);
                 crate::language_file::start(file.as_deref());
                 crate::language_file::select(value["language"].as_str().unwrap_or("default"), file.is_some());
-                let (s, from_newer) = Self::read_document(value, path)?;
+                let (s, from_newer) = Self::read_document(value, path, &b)?;
                 newer = from_newer;
                 Some(s)
             })
@@ -3982,12 +3982,12 @@ impl Settings {
         s.finished(newer)
     }
 
-    /// Reads the parsed file, leaving out only what this build does not
+    /// Reads the parsed file (its `bytes`, for the copy kept of them), leaving out only what this build does not
     /// understand; for a newer build's file, also what to keep of it on save.
-    fn read_document(value: serde_json::Value, path: &Path) -> Option<(Settings, Option<(serde_json::Value, Vec<String>)>)> {
+    fn read_document(value: serde_json::Value, path: &Path, bytes: &[u8]) -> Option<(Settings, Option<(serde_json::Value, Vec<String>)>)> {
         let version = value["settings_version"].as_u64().unwrap_or(0);
         let Some(mut read) = crate::tolerant::from_value::<Settings>(value.clone(), "settings.json") else {
-            crate::tolerant::backup(path);
+            crate::tolerant::backup_bytes(path, bytes.to_vec());
             return None;
         };
         if version <= SETTINGS_VERSION as u64 && value.get("gamepad").is_none() && read.value.joystick.enabled {
@@ -4019,7 +4019,7 @@ impl Settings {
             newer = Some((value, kept));
         }
         if read.repaired() || newer.is_some() {
-            crate::tolerant::backup(path);
+            crate::tolerant::backup_bytes(path, bytes.to_vec());
         }
         Some((read.value, newer))
     }
@@ -5788,7 +5788,10 @@ mod tests {
     fn selection_detail_and_occlusion_persist_independently() {
         let load = |build| {
             let document = serde_json::json!({ "build": build });
-            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+            Settings::read_document(document, Path::new("settings.json"), b"{}")
+                .unwrap()
+                .0
+                .sanitized()
         };
         for build in [
             serde_json::json!({}),
@@ -6222,7 +6225,7 @@ mod tests {
         };
         old.raw_gamepad_preset();
         let document = serde_json::json!({"settings_version":30,"joystick":old});
-        let (loaded, newer) = super::Settings::read_document(document.clone(), &path).expect("legacy preset");
+        let (loaded, newer) = super::Settings::read_document(document.clone(), &path, b"{}").expect("legacy preset");
         let loaded = loaded.finished(newer);
         assert!(loaded.gamepad.enabled);
         assert!(!loaded.joystick.enabled);
@@ -6231,7 +6234,7 @@ mod tests {
         assert_eq!(loaded.gamepad.flycam, old.flycam);
         let mut explicit = document;
         explicit["gamepad"] = serde_json::to_value(crate::joystick::Settings::gamepad_defaults()).unwrap();
-        let (loaded, _) = super::Settings::read_document(explicit, &path).expect("existing profile");
+        let (loaded, _) = super::Settings::read_document(explicit, &path, b"{}").expect("existing profile");
         assert!(!loaded.gamepad.enabled);
         assert!(loaded.pending_legacy_gamepad.is_none());
     }
@@ -6240,7 +6243,7 @@ mod tests {
     fn legacy_raw_joystick_classification_preserves_the_original_input() {
         let path = scratch_settings_file();
         let document = serde_json::json!({"settings_version":30,"joystick":{"enabled":true,"device":"flight"}});
-        let (loaded, newer) = super::Settings::read_document(document, &path).expect("legacy flight stick");
+        let (loaded, newer) = super::Settings::read_document(document, &path, b"{}").expect("legacy flight stick");
         let mut loaded = loaded.finished(newer);
         let snapshot = crate::joystick::Snapshot {
             devices: vec![crate::joystick::Device::new("flight".into(), "Flight stick".into(), 6)],
@@ -6260,7 +6263,7 @@ mod tests {
             r#"{"settings_version":30,"joystick":{"enabled":true,"mapping":[2,1,0,3,5,4,6],"jump_button":1,"flycam_button":0}}"#,
         )
         .expect("write legacy settings");
-        let (loaded, newer) = super::Settings::read_document(read_back(&path), &path).expect("read legacy settings");
+        let (loaded, newer) = super::Settings::read_document(read_back(&path), &path, b"{}").expect("read legacy settings");
         let mut loaded = loaded.finished(newer);
         assert_eq!(loaded.gamepad, crate::joystick::Settings::gamepad_defaults());
         assert!(loaded.pending_legacy_gamepad.is_some(), "classification waits for the saved device");
@@ -7142,7 +7145,7 @@ mod tests {
             level(&mut s);
             let mut file = serde_json::to_value(s).expect("synthetic saved settings");
             file.as_object_mut().expect("settings object").remove("ray_tracing");
-            let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+            let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
             s.finished(newer)
         };
         let now = without(44, &|s| Preset::High.apply(s));
@@ -8569,7 +8572,7 @@ mod tests {
         .expect("synthetic settings");
         file["download_connections"] = serde_json::json!("SomethingLater");
         std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
         let s = s.finished(newer);
         assert_eq!(s.download_connections, DownloadConnections::Automatic);
         assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
@@ -8789,7 +8792,7 @@ mod tests {
         let path = scratch_settings_file();
         let file = file_from_a_newer_build();
         std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
         let s = s.finished(newer);
         // only what is not understood falls back to its default
         assert_eq!(s.draw_distance, 200.0);
@@ -8822,7 +8825,7 @@ mod tests {
         assert_eq!(written["chat_style"], "Legacy");
         assert_eq!(written["future_option"], serde_json::json!({ "x": 1 }));
         // read again here: the change stays, the newer values are still kept
-        let (again, newer) = Settings::read_document(written, &path).expect("readable settings");
+        let (again, newer) = Settings::read_document(written, &path, b"{}").expect("readable settings");
         assert_eq!(again.chat_style, ChatStyle::Legacy);
         assert_eq!(again.draw_distance, 128.0);
         assert!(newer.is_some());
@@ -8839,7 +8842,7 @@ mod tests {
         file["chat_style"] = serde_json::json!(42);
         file["former_key"] = serde_json::json!(true);
         std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
         assert!(newer.is_none(), "same version: nothing to keep on save");
         let s = s.finished(newer);
         assert_eq!(s.draw_distance, 180.0);

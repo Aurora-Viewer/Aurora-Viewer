@@ -245,7 +245,7 @@ impl GroupChats {
             Some(Ok(v)) => v.as_array().iter().map(|g| g.as_uuid()).filter(|g| !g.is_nil()).collect(),
             Some(Err(e)) => {
                 log::warn!("pinned groups unreadable ({e}): {}", path.display());
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, file.bytes.unwrap_or_default());
                 Default::default()
             }
             None => Default::default(),

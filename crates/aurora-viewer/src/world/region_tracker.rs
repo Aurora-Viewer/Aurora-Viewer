@@ -63,7 +63,7 @@ impl RegionTracker {
             Ok(entries) => entries,
             Err(error) => {
                 log::warn!("region tracker: {} unreadable ({error})", path.display());
-                crate::tolerant::backup(path);
+                crate::tolerant::backup_bytes(path, bytes.to_vec());
                 return Self::default();
             }
         };
