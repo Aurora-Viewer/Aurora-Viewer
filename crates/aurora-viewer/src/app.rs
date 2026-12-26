@@ -18757,7 +18757,7 @@ impl App {
                         self.flush_build();
                     }
                     crate::build::demo::Step::SelectMany(indices) => {
-                        let _ = self.build.select_many(&mut self.world, &self.settings.build, &indices);
+                        self.build.select_many(&mut self.world, &self.settings.build, &indices);
                         self.flush_build();
                     }
                     crate::build::demo::Step::RenameSelection(name) => {

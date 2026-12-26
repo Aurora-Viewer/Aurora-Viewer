@@ -2176,7 +2176,6 @@ impl BuildTool {
     /// none can be taken or while Replace holds the selection: it is still
     /// the object being replaced, and what was asked for `idxs` must not be
     /// done to it.
-    #[must_use]
     pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) -> bool {
         if self.replacement_active() {
             return false;
