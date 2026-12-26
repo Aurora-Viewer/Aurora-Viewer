@@ -70,6 +70,11 @@ pub(super) struct ObjectMenu {
 }
 
 impl ObjectMenu {
+    /// The question asked before an action goes, unanswered.
+    pub(super) fn drop_question(&mut self) {
+        self.confirm = None;
+    }
+
     pub(super) fn take_property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.confirm
             .iter()

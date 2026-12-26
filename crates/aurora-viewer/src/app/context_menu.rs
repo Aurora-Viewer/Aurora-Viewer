@@ -313,6 +313,7 @@ impl App {
                         if let Some(bounds) = self.build.bounds(&self.world, Instant::now()) {
                             self.turn_to_selection(idx, bounds.center);
                         }
+                        self.interactions.pick_again(&self.world, idx);
                         Target::Object { key, full_id, offset }
                     }
                 }
@@ -712,7 +713,7 @@ impl App {
         }
     }
 
-    fn release_object_profile_selection(&mut self, id: Uuid) {
+    pub(super) fn release_object_profile_selection(&mut self, id: Uuid) {
         if let Some(index) = self.world.objects.index_of_uuid(&id)
             && let Some(object) = self.world.objects.get(index)
             && !object.is_client_preview()

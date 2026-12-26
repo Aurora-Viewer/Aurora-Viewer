@@ -1497,7 +1497,7 @@ mod tests {
             let idx = world.objects.index_of_uuid(&crate::demo::action_id(972)).unwrap();
             let target = crate::interaction::menu_target(&world, idx, Action::Pay).unwrap();
             let mut state = Interactions::default();
-            state.open(target);
+            state.open_unchecked(target);
             state.on_properties(&[aurora_net::build::ObjectProps {
                 object_id: target.root,
                 name: "Vendor".into(),
@@ -1564,7 +1564,7 @@ mod tests {
                 assert_eq!(commands.borrow().len(), 1);
                 // a payment the terminal did not make (the demo's scripted
                 // one) shows nothing: its window is closed at once
-                state.open(target);
+                state.open_unchecked(target);
                 state.on_properties(&[aurora_net::build::ObjectProps {
                     object_id: target.root,
                     name: "Vendor".into(),
@@ -1646,7 +1646,7 @@ mod tests {
                 };
                 let target = crate::interaction::menu_target(&world, idx, Action::Pay).unwrap();
                 let mut state = Interactions::default();
-                state.open(target);
+                state.open_unchecked(target);
                 state.on_properties(&[aurora_net::build::ObjectProps {
                     object_id: target.root,
                     name: "Tip jar".into(),
@@ -1730,7 +1730,7 @@ mod tests {
         let mut pay = PayUi::default();
         let confirm = egui::Id::unique("pay_object_confirm");
         let asked = |ctx: &egui::Context| ctx.data(|data| data.get_temp::<i32>(confirm));
-        state.open(first);
+        state.open_unchecked(first);
         let mut draw = |frames: &mut widgets::elide_tests::Frames, state: &mut Interactions| {
             for _ in 0..3 {
                 frames.run(Vec::new(), |ui: &mut egui::Ui| {
@@ -1742,7 +1742,7 @@ mod tests {
         frames.ctx.data_mut(|data| data.insert_temp(confirm, 500));
         draw(&mut frames, &mut state);
         assert_eq!(asked(&frames.ctx), Some(500), "the question waits in its own window");
-        state.open(second);
+        state.open_unchecked(second);
         draw(&mut frames, &mut state);
         assert_eq!(asked(&frames.ctx), None);
     }
@@ -1766,7 +1766,7 @@ mod tests {
                 let mut state = Interactions::default();
                 if last > 0 {
                     // an earlier payment at another price (`last_amount`)
-                    state.open(target);
+                    state.open_unchecked(target);
                     state.on_properties(&[aurora_net::build::ObjectProps {
                         object_id: target.root,
                         ..Default::default()
@@ -1779,7 +1779,7 @@ mod tests {
                     rich.balance = Some(1000);
                     assert!(state.confirm(&rich, Some(last)).is_some());
                 }
-                state.open(target);
+                state.open_unchecked(target);
                 state.on_properties(&[aurora_net::build::ObjectProps {
                     object_id: target.root,
                     name: "Vendor".into(),

@@ -23,7 +23,9 @@
 //! `LLViewerObjectList::processCompressedObjectUpdate` (originally LGPL 2.1).
 
 use aurora_msg::msgs;
-use aurora_prim::params::{LL_PCODE_LEGACY_AVATAR, RawShape};
+use aurora_prim::params::{
+    LL_PCODE_LEGACY_AVATAR, LL_PCODE_LEGACY_GRASS, LL_PCODE_LEGACY_TREE, LL_PCODE_TREE_NEW, LL_PCODE_VOLUME, RawShape,
+};
 use aurora_prim::{ExtraParams, TextureEntry, VolumeParams, parse_extra_params, parse_texture_entry};
 use glam::{Quat, Vec3, Vec4};
 use std::sync::Arc;
@@ -146,6 +148,25 @@ pub struct ObjectUpdate {
 impl ObjectUpdate {
     pub fn is_avatar(&self) -> bool {
         self.pcode == LL_PCODE_LEGACY_AVATAR
+    }
+
+    /// Whether a face shows a media of its own (a web page, a video).
+    pub fn has_media(&self) -> bool {
+        let on_a_face = |te: &Arc<TextureEntry>| te.faces.iter().any(|f| f.has_media());
+        !self.media_url.is_empty() || self.texture_entry.as_ref().is_some_and(on_a_face)
+    }
+
+    /// A thing that stands in the region, or a part of one: no avatar (`me`:
+    /// the user's), and nothing an avatar wears. The state of a prim is its
+    /// attachment point, and only what is worn has name values (AttachItemID);
+    /// the state of a plant is its species, and plants are never linked.
+    pub fn stands_in_region(&self, me: Uuid) -> bool {
+        self.full_id != me
+            && match self.pcode {
+                LL_PCODE_VOLUME => self.state == 0 && self.name_values.is_empty(),
+                LL_PCODE_LEGACY_TREE | LL_PCODE_TREE_NEW | LL_PCODE_LEGACY_GRASS => self.parent_id == 0,
+                _ => false,
+            }
     }
 
     /// Parse "FirstName STRING RW SV Foo\nLastName STRING RW SV Bar" pairs.
@@ -761,6 +782,30 @@ pub fn listed_attachments(blocks: impl IntoIterator<Item = (Uuid, u8)>) -> Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_prims_and_plants_that_nobody_wears_stand_in_the_region() {
+        use aurora_prim::params::LL_PCODE_LEGACY_PART_SYS;
+        let me = Uuid::from_u128(1);
+        let of = |pcode: u8, parent_id: u32, state: u8| {
+            let mut u = parse_compressed(&[0; 200], 0).expect("decodes");
+            (u.pcode, u.parent_id, u.state) = (pcode, parent_id, state);
+            u
+        };
+        assert!(of(LL_PCODE_VOLUME, 0, 0).stands_in_region(me));
+        assert!(of(LL_PCODE_VOLUME, 7, 0).stands_in_region(me));
+        assert!(!of(LL_PCODE_VOLUME, 7, 0x32).stands_in_region(me));
+        for plant in [LL_PCODE_LEGACY_TREE, LL_PCODE_TREE_NEW, LL_PCODE_LEGACY_GRASS] {
+            assert!(of(plant, 0, 3).stands_in_region(me), "the state is the species");
+            assert!(!of(plant, 7, 3).stands_in_region(me));
+        }
+        for other in [LL_PCODE_LEGACY_AVATAR, LL_PCODE_LEGACY_PART_SYS, 0] {
+            assert!(!of(other, 0, 0).stands_in_region(me));
+        }
+        let mut u = of(LL_PCODE_VOLUME, 0, 0);
+        u.full_id = me;
+        assert!(!u.stands_in_region(me));
+    }
 
     #[test]
     fn an_encoded_object_reads_back_the_same() {

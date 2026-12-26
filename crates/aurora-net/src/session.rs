@@ -129,6 +129,7 @@ use crate::agent_update::{AgentUpdateRule, FarStep};
 use crate::caps::{self, EqEvent, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::{self, LoginError, LoginRequest, LoginResponse};
+use crate::objcache::Taken;
 use crate::objects;
 use crate::stats::NetStats;
 use crate::terrain;
@@ -273,6 +274,9 @@ struct Sim {
     /// This circuit's last RegionHandshake, published for the handle it
     /// holds; dropped when its host answers for another region.
     handshake: Option<Arc<crate::types::RegionInfo>>,
+    /// The last `NetCommand::CheckObjects` of this circuit, and the local
+    /// ids the region has not answered.
+    check: Option<(u64, Vec<u32>)>,
     /// The object capacity of this circuit's last SimStats, published again
     /// with its region info; dropped with it.
     max_tasks: Option<u32>,
@@ -340,6 +344,7 @@ impl Sim {
             features_owed: false,
             features_answered: Arc::new(AtomicBool::new(false)),
             handshake: None,
+            check: None,
             max_tasks: None,
             handshake_owed: false,
             last_ping: Instant::now(),
@@ -871,7 +876,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     let (notecard_copy_tx, mut notecard_copy_rx) = mpsc::unbounded_channel();
     let (inventory_move_tx, mut inventory_move_rx) = mpsc::unbounded_channel();
     let (inventory_udp_tx, mut inventory_udp_rx) = mpsc::unbounded_channel();
-    let (object_cache, mut object_cache_rx) = object_cache::ObjectCaches::new(sh.object_cache_dir.lock().clone());
+    let (object_cache, mut object_cache_rx) = object_cache::ObjectCaches::new(sh.object_cache_dir.lock().clone(), &req.login_uri);
     let mut s = Session {
         sh,
         sock: sock.clone(),
@@ -2130,6 +2135,7 @@ impl Session<'_> {
         // its handshake described the region it was; the region it is now
         // has its own
         sim.handshake = None;
+        sim.check = None;
         sim.max_tasks = None;
         let caps = sim.caps.clone();
         if shadows {
@@ -2273,6 +2279,9 @@ impl Session<'_> {
         self.send_queued_attachment(now);
         self.publish_motion();
         self.object_cache.save_when_due(now);
+        for (sim, taken) in self.object_cache.overdue(now) {
+            self.show_saved(sim, taken);
+        }
         let stats = self.sh.stats.clone();
         // Deferred CompleteAgentMovement once UseCircuitCode is acked. At
         // login it waits for the ack itself, as llstartup.cpp STATE_WORLD_WAIT
@@ -2618,6 +2627,14 @@ impl Session<'_> {
             NetCommand::RequestObjects { handle, local_ids } => {
                 if let Some(addr) = self.sim_for_handle(handle) {
                     self.request_objects(addr, &local_ids);
+                }
+            }
+            NetCommand::CheckObjects { handle, check, local_ids } => {
+                if let Some(addr) = self.sim_for_handle(handle) {
+                    self.request_objects(addr, &local_ids);
+                    if let Some(sim) = self.sims.get_mut(&addr) {
+                        sim.check = Some((check, local_ids));
+                    }
                 }
             }
             NetCommand::ChatReply { message, channel } => {
@@ -5521,6 +5538,7 @@ impl Session<'_> {
                 sim.cancel_features();
                 sim.owe_features();
                 sim.handshake = None;
+                sim.check = None;
                 sim.max_tasks = None;
                 sim.handshake_owed = false;
             }
@@ -5700,6 +5718,17 @@ impl Session<'_> {
             self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
             self.trace_read(from, crate::worn_trace::Form::Full, &objects);
+            let mut taken = Taken::default();
+            let me = self.agent_id();
+            if let Some(cache) = self.object_cache.get_mut(from) {
+                for o in &objects {
+                    cache.sent(o, me, &mut taken);
+                    // (only the compressed form is saved)
+                    cache.forget_saved(o.local_id);
+                }
+            }
+            self.hide_saved(from, &mut taken);
+            self.answer_check(from, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -5709,6 +5738,7 @@ impl Session<'_> {
                     },
                 );
             }
+            self.show_saved(from, taken);
         } else if id == ObjectUpdateCompressed::ID {
             let m: ObjectUpdateCompressed = pkt.decode()?;
             self.set_time_dilation(from, m.region_data.time_dilation);
@@ -5718,6 +5748,8 @@ impl Session<'_> {
                 });
             }
             let mut unread = Vec::new();
+            let mut taken = Taken::default();
+            let me = self.agent_id();
             let mut cache = self.object_cache.get_mut(from);
             let objects: Vec<_> = m
                 .object_data
@@ -5727,7 +5759,9 @@ impl Session<'_> {
                         unread.push(b);
                         return None;
                     };
-                    if let Some(c) = cache.as_mut() {
+                    if let Some(c) = cache.as_mut()
+                        && c.sent(&u, me, &mut taken)
+                    {
                         c.put(u.local_id, u.crc, b.update_flags, &b.data);
                     }
                     Some(u)
@@ -5741,6 +5775,8 @@ impl Session<'_> {
                 self.note_rejected_compressed(from, &b.data, b.update_flags);
             }
             self.trace_read(from, crate::worn_trace::Form::Compressed, &objects);
+            self.hide_saved(from, &mut taken);
+            self.answer_check(from, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -5750,6 +5786,7 @@ impl Session<'_> {
                     },
                 );
             }
+            self.show_saved(from, taken);
         } else if id == ImprovedTerseObjectUpdate::ID {
             let m: ImprovedTerseObjectUpdate = pkt.decode()?;
             self.set_time_dilation(from, m.region_data.time_dilation);
@@ -5776,58 +5813,18 @@ impl Session<'_> {
                     "first object update of the region (ObjectUpdateCached)".to_string()
                 });
             }
-            // cache hits (same CRC) are applied locally, misses requested
-            let mut hits = Vec::new();
-            let mut misses = Vec::new();
-            // the simulator does not resend the overrides of a cache hit
-            let mut overrides = Vec::new();
-            for o in &m.object_data {
-                let cache = self.object_cache.get(from);
-                let cached = cache
-                    .and_then(|c| c.get(o.id, o.crc))
-                    .and_then(|e| objects::parse_compressed(&e.data, o.update_flags));
-                match cached {
-                    Some(u) => {
-                        if let Some(ov) = cache.and_then(|c| c.gltf_override(o.id)).and_then(objects::parse_gltf_override) {
-                            overrides.push(ov);
-                        }
-                        hits.push(u)
-                    }
-                    None => misses.push(o.id),
-                }
-            }
-            self.sh.stats.object_cache_hits.fetch_add(hits.len() as u64, Ordering::Relaxed);
-            self.sh.stats.object_cache_misses.fetch_add(misses.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Cached, m.object_data.len());
-            crate::probe::objects(crate::probe::ObjectKind::CacheHit, hits.len());
-            self.attach_queue
-                .observe(hits.iter().map(|o| o.name_values.as_str()), Instant::now());
-            crate::probe::objects(crate::probe::ObjectKind::CacheMiss, misses.len());
-            self.trace_read(from, crate::worn_trace::Form::Cached, &hits);
-            if crate::worn_trace::enabled() {
-                let handle = self.handle_of(from);
-                self.sh.stats.worn.lock().asked(handle, &misses, Instant::now());
-            }
-            if !hits.is_empty() {
-                emit(
-                    self.sh,
-                    NetEvent::ObjectUpdates {
-                        handle: self.handle_of(from),
-                        objects: hits,
-                    },
-                );
-            }
-            for (local_id, sides) in overrides {
-                emit(
-                    self.sh,
-                    NetEvent::GltfOverrides {
-                        handle: self.handle_of(from),
-                        local_id,
-                        sides,
-                    },
-                );
-            }
-            self.request_objects(from, &misses);
+            // cache hits (same CRC) are applied locally, misses requested
+            let me = self.agent_id();
+            let named = m.object_data.iter().map(|o| (o.id, o.crc, o.update_flags));
+            let taken = match self.object_cache.get_mut(from) {
+                Some(cache) => cache.take(named, me, Instant::now()),
+                None => Taken {
+                    ask: named.map(|(id, ..)| id).collect(),
+                    ..Taken::default()
+                },
+            };
+            self.show_saved(from, taken);
         } else if id == GenericStreamingMessage::ID {
             let m: GenericStreamingMessage = pkt.decode()?;
             if m.method_data.method == objects::METHOD_GLTF_MATERIAL_OVERRIDE {
@@ -7227,7 +7224,7 @@ impl Session<'_> {
         // The region's object cache is loaded before the simulator starts
         // sending (LLViewerRegion::loadObjectCache): the reply tells it
         // whether there is one.
-        self.answer_region_handshake(from, m.region_info2.region_id);
+        self.answer_region_handshake(from, m.region_info2.region_id, r.cache_id);
         self.request_terrain_transforms(handle);
     }
 }
@@ -8845,7 +8842,7 @@ mod event_queue_tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: object_cache::ObjectCaches::new(None).0,
+            object_cache: object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
@@ -11143,7 +11140,7 @@ mod script_dialog_tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: super::object_cache::ObjectCaches::new(None).0,
+            object_cache: super::object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),

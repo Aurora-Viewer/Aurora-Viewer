@@ -274,6 +274,11 @@ pub struct Frame {
 }
 
 impl Timing {
+    /// What the tip on screen is about.
+    pub fn subject(&self) -> Option<Subject> {
+        self.shown.map(|s| s.subject)
+    }
+
     pub fn hide(&mut self) {
         self.shown = None;
         self.pending = None;
