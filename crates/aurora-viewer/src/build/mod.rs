@@ -2175,9 +2175,6 @@ impl BuildTool {
             .filter_map(|&i| Self::unit_of(world, i, false))
             .filter(|u| seen.insert(*u))
             .collect();
-        for &unit in &units {
-            self.forget_face_picks(world, unit);
-        }
         for id in units
             .iter()
             .filter_map(|key| world.objects.index_of(key))
@@ -2197,16 +2194,6 @@ impl BuildTool {
         }
         self.selection = units;
         true
-    }
-
-    /// A unit comes in with all its faces: the picks its prims kept from
-    /// an earlier selection would narrow the texture edits unseen.
-    fn forget_face_picks(&mut self, world: &World, unit: ObjKey) {
-        for (idx, _) in highlighted_of(world, &[unit], self.selection_linked) {
-            if let Some(o) = world.objects.get(idx) {
-                self.faces.remove(&o.key);
-            }
-        }
     }
 
     /// Right click on an object: select it like a click while the menu is
@@ -2288,8 +2275,14 @@ impl BuildTool {
         if self.is_selected(&unit) {
             return;
         }
-        // (the callers that pick faces do it after adding)
-        self.forget_face_picks(world, unit);
+        // A unit comes in with all its faces: the picks its prims kept from
+        // an earlier selection would narrow the texture edits unseen. The
+        // callers that pick faces do it after adding.
+        for (idx, _) in highlighted_of(world, &[unit], self.selection_linked) {
+            if let Some(o) = world.objects.get(idx) {
+                self.faces.remove(&o.key);
+            }
+        }
         self.selection.insert(0, unit);
         if let Some(id) = world
             .objects
