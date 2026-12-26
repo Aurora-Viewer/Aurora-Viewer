@@ -40,7 +40,7 @@
 
 use super::*;
 use crate::external_url::{Request, Throttle};
-use crate::ui::context::CtxAction;
+use crate::ui::context::{CtxAction, GridLinkAnswer};
 use crate::world::notifications::{Data, Kind};
 
 #[derive(Default)]
@@ -57,6 +57,59 @@ pub(super) struct ExternalLinks {
     /// A place link naming another grid than the login screen's, until the
     /// resident answers the question (`grid_link_question`).
     grid_ask: Option<GridAsk>,
+}
+
+/// The next action for a login requested by the CLI or an account card.
+#[derive(Debug, PartialEq)]
+enum StartupLoginAction {
+    Select(crate::cli::Login),
+    Step(ui::login::AutoLoginStep),
+}
+
+impl ExternalLinks {
+    fn cancel_startup_auto_login(&mut self, form: &mut ui::login::LoginForm) {
+        self.login = None;
+        form.cancel_pending_auto_login();
+    }
+
+    fn set_start_location(&mut self, form: &mut ui::login::LoginForm, location: crate::slurl::Location, handed_over: bool) {
+        // Any later place handoff supersedes automatic login, even if it
+        // repeats the destination. Only the URL supplied at launch is part
+        // of --login.
+        if handed_over {
+            self.cancel_startup_auto_login(form);
+        }
+        form.start_slurl = Some(location);
+    }
+
+    fn answer_grid_question(&mut self, form: &mut ui::login::LoginForm, answer: GridLinkAnswer) -> Option<GridAsk> {
+        let ask = self.grid_ask.take()?;
+        form.grid_question_open = false;
+        if matches!(answer, GridLinkAnswer::Switch | GridLinkAnswer::Add) {
+            self.cancel_startup_auto_login(form);
+        }
+        Some(ask)
+    }
+
+    fn poll_login(&mut self, form: &mut ui::login::LoginForm, shown: &(String, String)) -> Option<StartupLoginAction> {
+        form.grid_question_open = self.grid_ask.is_some();
+        if form.busy {
+            // Don't interrupt an in-progress login. A launch request the form
+            // hasn't taken yet can still be selected when it becomes idle.
+            form.auto_login = None;
+            return None;
+        }
+        // Neither select the CLI account nor consume the form's attempt
+        // before the resident answers the grid question.
+        if form.grid_question_open {
+            return None;
+        }
+        match form.auto_login_step(shown) {
+            Some(step) => Some(StartupLoginAction::Step(step)),
+            None if form.auto_login.is_some() => None,
+            None => self.login.take().map(StartupLoginAction::Select),
+        }
+    }
 }
 
 /// The question a place link from outside raises before it may change the
@@ -186,7 +239,7 @@ impl App {
                 match grid_switch(&self.settings, location.grid.as_deref()) {
                     GridSwitch::Same => {
                         log::info!("startup links: login start location set");
-                        self.login_form.start_slurl = Some(location);
+                        self.external.set_start_location(&mut self.login_form, location, raise);
                     }
                     GridSwitch::Ask { login, name } => {
                         log::info!("startup links: the link names another grid, asking before switching");
@@ -245,15 +298,16 @@ impl App {
         if self.login_form.busy {
             // a login started meanwhile: the link no longer applies
             self.external.grid_ask = None;
+            self.login_form.grid_question_open = false;
             return;
         }
         let Some(answer) = ui::context::grid_link_confirm(ctx, p, &ask.login, ask.name.as_deref()) else {
             return;
         };
-        let Some(ask) = self.external.grid_ask.take() else {
+        let Some(ask) = self.external.answer_grid_question(&mut self.login_form, answer) else {
             return;
         };
-        if answer == ui::context::GridLinkAnswer::Add {
+        if answer == GridLinkAnswer::Add {
             // the grid manager, its address typed: Retrieve reads its
             // get_grid_info, over plain http when no scheme is given
             log::info!("startup links: unknown grid opened in the grid manager");
@@ -261,7 +315,7 @@ impl App {
             self.grids_ui.open_new(&address);
             return;
         }
-        if answer == ui::context::GridLinkAnswer::Switch {
+        if answer == GridLinkAnswer::Switch {
             log::info!("startup links: grid switched at the resident's request");
             self.settings.custom_login_uri = ask.login;
             self.settings.grid = crate::settings::GridChoice::Custom;
@@ -280,27 +334,15 @@ impl App {
     /// on its unlock dialog). Without one, the screen stays on the account,
     /// waiting for the password to be typed.
     pub(super) fn command_line_login(&mut self) {
-        if self.login_form.busy {
-            // logged in by hand meanwhile
-            self.login_form.auto_login = None;
-            return;
-        }
         let shown = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-        match self.login_form.auto_login_step(&shown) {
-            Some(step) => return self.command_line_login_step(step),
-            None if self.login_form.auto_login.is_some() => return,
-            None => {}
-        }
-        if self.external.login.is_none() {
-            return;
-        }
-        let Some(login) = self.external.login.take() else {
-            return;
+        // Select the CLI account before the first interactive frame, even
+        // during an update, unless a grid question is open. From then on
+        // the form owns the attempt and can cancel it normally.
+        let login = match self.external.poll_login(&mut self.login_form, &shown) {
+            Some(StartupLoginAction::Select(login)) => login,
+            Some(StartupLoginAction::Step(step)) => return self.command_line_login_step(step),
+            None => return,
         };
-        if let Some(reason) = self.login_form.block_reason {
-            log::warn!("command line login: not possible ({reason})");
-            return;
-        }
         log::info!("command line login");
         // a single user name is "Name Resident" on the command line
         self.settings.username = if login.last.eq_ignore_ascii_case("resident") {
@@ -372,6 +414,158 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    fn grid_question() -> GridAsk {
+        GridAsk {
+            location: crate::slurl::Location {
+                region: "Test region".into(),
+                pos: glam::Vec3::ZERO,
+                grid: Some("grid.example:8002".into()),
+            },
+            login: "https://grid.example:8002/".into(),
+            name: None,
+        }
+    }
+
+    #[test]
+    fn a_startup_grid_question_holds_the_cli_request_until_answered() {
+        for answer in [GridLinkAnswer::Cancel, GridLinkAnswer::Switch, GridLinkAnswer::Add] {
+            let login = crate::cli::Login {
+                first: "synthetic".into(),
+                last: "resident".into(),
+            };
+            let mut external = ExternalLinks {
+                login: Some(login.clone()),
+                grid_ask: Some(grid_question()),
+                ..Default::default()
+            };
+            let shown = ("https://login.example/".into(), "synthetic".into());
+            let mut form = ui::login::LoginForm {
+                block_reason: Some("startup update"),
+                ..Default::default()
+            };
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            form.block_reason = None;
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            assert!(external.login.is_some());
+            assert!(external.answer_grid_question(&mut form, answer).is_some());
+            let expected = (answer == GridLinkAnswer::Cancel).then_some(StartupLoginAction::Select(login));
+            assert_eq!(external.poll_login(&mut form, &shown), expected);
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+        }
+    }
+
+    #[test]
+    fn an_external_grid_question_holds_the_selected_account_until_answered() {
+        for answer in [GridLinkAnswer::Cancel, GridLinkAnswer::Switch, GridLinkAnswer::Add] {
+            let mut external = ExternalLinks {
+                grid_ask: Some(grid_question()),
+                ..Default::default()
+            };
+            let shown = ("https://login.example/".into(), "synthetic".into());
+            let mut form = ui::login::LoginForm {
+                auto_login: Some(shown.clone()),
+                stored: Some("synthetic".into()),
+                block_reason: Some("startup update"),
+                ..Default::default()
+            };
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            form.block_reason = None;
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            assert_eq!(form.auto_login.as_ref(), Some(&shown));
+            assert!(external.answer_grid_question(&mut form, answer).is_some());
+            let expected = (answer == GridLinkAnswer::Cancel).then_some(StartupLoginAction::Step(ui::login::AutoLoginStep::Start));
+            assert_eq!(external.poll_login(&mut form, &shown), expected);
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            assert!(form.auto_login.is_none());
+        }
+    }
+
+    #[test]
+    fn a_later_place_handoff_cancels_a_queued_card_click() {
+        let mut external = ExternalLinks {
+            login: Some(crate::cli::Login {
+                first: "synthetic".into(),
+                last: "resident".into(),
+            }),
+            ..Default::default()
+        };
+        let shown = ("https://login.example/".into(), "synthetic".into());
+        let mut form = ui::login::LoginForm {
+            pending_connect: Some(0),
+            pending_since: Some(1.0),
+            auto_login: Some(shown.clone()),
+            auto_login_refused: true,
+            ..Default::default()
+        };
+        let location = grid_question().location;
+        external.set_start_location(&mut form, location.clone(), false);
+        assert!(external.login.is_some(), "the URL supplied at launch belongs to the login");
+        assert_eq!(form.pending_connect, Some(0));
+        assert_eq!(form.auto_login.as_ref(), Some(&shown));
+        external.set_start_location(&mut form, location.clone(), true);
+        assert_eq!(form.start_slurl.as_ref(), Some(&location));
+        assert!(external.login.is_none(), "even a repeated destination supersedes the login");
+        assert!(form.pending_connect.is_none());
+        assert!(form.pending_since.is_none());
+        assert!(form.auto_login.is_none());
+        assert!(!form.auto_login_refused);
+        form.stored = Some("synthetic".into());
+        assert_eq!(external.poll_login(&mut form, &shown), None);
+    }
+
+    #[test]
+    fn a_grid_question_holds_a_queued_card_click_and_only_declining_keeps_it() {
+        for answer in [GridLinkAnswer::Cancel, GridLinkAnswer::Switch, GridLinkAnswer::Add] {
+            let mut external = ExternalLinks {
+                grid_ask: Some(grid_question()),
+                ..Default::default()
+            };
+            let shown = ("https://login.example/".into(), "synthetic".into());
+            let mut form = ui::login::LoginForm {
+                pending_connect: Some(0),
+                pending_since: Some(1.0),
+                ..Default::default()
+            };
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            assert!(form.grid_question_open);
+            assert_eq!(form.pending_connect, Some(0));
+            assert_eq!(form.pending_since, Some(1.0));
+            assert!(external.answer_grid_question(&mut form, answer).is_some());
+            assert!(!form.grid_question_open);
+            assert_eq!(form.pending_connect, (answer == GridLinkAnswer::Cancel).then_some(0));
+            assert_eq!(form.pending_since, (answer == GridLinkAnswer::Cancel).then_some(1.0));
+        }
+    }
+
+    #[test]
+    fn a_cli_request_without_a_grid_question_is_selected_during_an_update() {
+        let login = crate::cli::Login {
+            first: "synthetic".into(),
+            last: "resident".into(),
+        };
+        let mut external = ExternalLinks {
+            login: Some(login.clone()),
+            ..Default::default()
+        };
+        let shown = ("https://login.example/".into(), "synthetic".into());
+        let mut form = ui::login::LoginForm {
+            block_reason: Some("startup update"),
+            ..Default::default()
+        };
+        assert_eq!(external.poll_login(&mut form, &shown), Some(StartupLoginAction::Select(login)));
+        // Selecting the CLI account transfers the attempt to the form.
+        form.auto_login = Some(shown.clone());
+        form.stored = Some("synthetic".into());
+        assert_eq!(external.poll_login(&mut form, &shown), None);
+        assert!(form.auto_login.is_some());
+        form.block_reason = None;
+        assert_eq!(
+            external.poll_login(&mut form, &shown),
+            Some(StartupLoginAction::Step(ui::login::AutoLoginStep::Start))
+        );
+        assert_eq!(external.poll_login(&mut form, &shown), None);
     }
 
     #[test]
