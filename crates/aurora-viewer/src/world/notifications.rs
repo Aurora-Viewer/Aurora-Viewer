@@ -664,6 +664,11 @@ pub enum Response {
     Button(usize),
     /// llTextBox: send the typed text.
     SendText,
+    /// llTextBox: drop the window and the typed text, without replying
+    /// (LLToastScriptTextbox::onClickIgnore, Second Life viewer,
+    /// indra/newview/lltoastscripttextbox.cpp). Not `Dismiss`: in the Legacy
+    /// style, a toast closed by its cross only hides and waits in the list.
+    Ignore,
     OpenUrl,
     /// The card itself was clicked: open what it is about (`Notification::opens`).
     Open,
@@ -1312,6 +1317,11 @@ impl Notifications {
                     });
                 }
             }
+            // onClickIgnore answers with the plain template: no button is
+            // chosen (option -1), so callback_script_dialog (Second Life
+            // viewer, indra/newview/llviewermessage.cpp) sends nothing,
+            // where an empty text submitted is an empty reply
+            (Data::TextBox { .. }, Response::Ignore) => {}
             (Data::TextBox { sender, object, channel }, Response::SendText) => {
                 let mut label = n.text.clone();
                 clamp_text_box_reply(&mut label);
@@ -1422,6 +1432,7 @@ pub(super) fn outcome_of(n: &Notification, r: &Response) -> Outcome {
             _ if n.close_declines() => Outcome::Declined,
             _ => Outcome::Read,
         },
+        Response::Ignore => Outcome::Ignored,
         Response::OpenExperience(_) => Outcome::Read,
     }
 }
@@ -1649,6 +1660,40 @@ mod tests {
         assert!(n.list.is_empty());
         assert!(n.take_departures().is_empty());
         assert!(n.outcomes.is_empty());
+    }
+
+    /// #6905: Ignore drops an llTextBox and the text typed in it and sends
+    /// nothing, where Send with nothing typed sends an empty reply.
+    #[test]
+    fn an_ignored_text_box_sends_nothing_even_with_text_typed() {
+        for typed in ["", "Rex"] {
+            let mut n = Notifications::default();
+            let mut text_box = || {
+                let id = n.push(
+                    Kind::Script,
+                    "Prompt",
+                    "Name your pet",
+                    Data::TextBox {
+                        sender: ([127, 0, 0, 1], 13000).into(),
+                        object: Uuid::from_u128(5),
+                        channel: 0,
+                    },
+                );
+                n.list.iter_mut().find(|x| x.id == id).expect("text box").text = typed.into();
+                id
+            };
+            let (ignored, sent) = (text_box(), text_box());
+            let (cmds, url) = n.respond(ignored, Response::Ignore, |_| Uuid::nil(), Uuid::nil());
+            assert!(cmds.is_empty() && url.is_none(), "{typed:?}: {cmds:?}");
+            assert_eq!(n.list.iter().map(|x| x.id).collect::<Vec<_>>(), vec![sent]);
+            let (cmds, _) = n.respond(sent, Response::SendText, |_| Uuid::nil(), Uuid::nil());
+            assert!(
+                matches!(&cmds[..], [NetCommand::ScriptDialogReply { label, .. }] if label == typed),
+                "{typed:?}: {cmds:?}"
+            );
+            assert!(n.list.is_empty() && n.outcomes.is_empty());
+            assert!(n.take_departures().is_empty());
+        }
     }
 
     /// #2832: an llTextBox reply keeps its lines, with `\n` line ends, and
