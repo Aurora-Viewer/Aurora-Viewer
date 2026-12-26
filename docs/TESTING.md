@@ -706,7 +706,7 @@ rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|texture\|texture-turned\|texture-blurred\|four\|spots[:panel\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel`, and the choice of a spot's texture with `picker` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel`, and the choice of a spot's texture with `picker` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1094,8 +1094,11 @@ camera's right, `spot` a round beam from higher up (its shadow behind the
 avatar, also with the projectors' shadows off in Preferences), `angled` the same
 spot pointed 20° down and 25° to its right of the head, `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb, `spots` four spots (the
-cost of four shadow maps); the log gives `studio
-lights demo: <n> placed` and `projector shadow maps active: <n>`.
+cost of four shadow maps), `eight` a ring of weak spots from warm to cool, the
+most lights there can be (eight shadow maps, and two rows of buttons with
+`:panel`; on a card whose textures stop at 8,192 pixels, four maps at the
+highest shadow quality and eight at the others); the log gives `studio lights
+demo: <n> placed` and `projector shadow maps active: <n>`.
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`
@@ -1136,7 +1139,8 @@ tile is drawn with a guard band of 128 pixels on the sides it shares with
 another, its edges on multiples of 64, then cropped, so a forced side gives
 more tiles than the photo divided by it: 15 tiles of 640 x 600 for
 3200 x 1800 with `AURORA_DEMO_SNAPSHOT_TILE=1024`. The bloom widens the band
-to 346 pixels, the depth of field to its largest blur and 66 pixels, and the
+to 346 pixels, the depth of field to its largest blur in the photo's pixels
+and 70 to 102 more (the tiles of 32 pixels its blur is looked for in), and the
 contact shadows to their rays and 3 pixels (60 pixels times the photo's
 height over the viewfinder's, at most 480), at
 most a quarter of the forced side: with `AURORA_BLOOM=1`, compare a
@@ -5683,7 +5687,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
-| `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
+| `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:debug]` | Depth of field at this aperture and focus distance, and with this largest blur |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
 | `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
@@ -6061,18 +6065,27 @@ both open states and the selection count. Capture at frame 620.
   missing groups do not match, and exceptions do not extend automatic discovery.
   Parcel isolation is local rendering; it does not stop simulator object updates.
 
-- **`AURORA_DEMO_DOF=<f-number>:<distance>[:debug]`**: the depth of field on
-  whatever Preferences say, at that aperture, focused at that distance (m,
-  along the view axis, no transition). At frame 600 the log gives the
-  scene's distances: `dof demo: … own avatar at 3.3 m, other avatars at
-  7.9 m` (the foreground, the subject with its panels; the sphere and the
-  hills are the background, 15 to 40 m). Compare `1.4:3.3` (the avatar
+- **`AURORA_DEMO_DOF=<f-number>:<distance>[:<largest blur>][:debug]`**: the
+  depth of field on whatever Preferences say, at that aperture, focused at
+  that distance (m, along the view axis, no transition), its largest blur
+  (pixels of the window, 1 to 64) Preferences' unless given. At frame 600
+  the log gives the scene's distances: `dof demo: … own avatar at 3.3 m, other
+  avatars at 7.9 m` (the foreground, the subject with its panels; the sphere
+  and the hills are the background, 15 to 40 m). Compare `1.4:3.3` (the avatar
   sharp, the rest blurred), `1.4:7.9` (the subject sharp, the avatar a soft
   blur that spreads over it) and `8:7.9` (barely any blur), under MSAA
   (`AURORA_AA=3`) and SMAA (`AURORA_AA=6`): no halo around a sharp edge in
   front of a blurred background, no staircase on a blurred foreground's
-  edge. `:debug` paints the circle of confusion: near red, far blue, sharp
-  grey.
+  edge. With `0.2:7.9:64` (a circle of about 60 pixels on the own avatar in
+  a view 1,022 pixels high, as wide open as no setting goes: a subject much
+  closer to the camera gets it), its soft edge fades out evenly all around
+  it, never cut or in steps of 32 pixels, in the view and in a
+  `save-quality:3840x2044` photo, and nothing of its sharp image or of its
+  outline shows inside it. With `0.2:14:64` the panels are in front of the
+  focus, and the floor behind them crosses it: no line along the panels, and
+  the holes of the green one are as soft below the horizon as above it.
+  `AURORA_DEMO_CAM=0,0.45,1.6` brings the avatar closer. `:debug` paints the
+  circle of confusion: near red, far blue, sharp grey.
 - **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy|…`**: wind streaks of the
   motorbike and parameters of the smoke script received through compressed
   updates, in front of a dark panel; extended glow format (`legacy`:

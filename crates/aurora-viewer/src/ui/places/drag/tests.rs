@@ -184,6 +184,7 @@ fn place_portal_drags_start_from_every_favorites_and_places_view_and_leave_reord
                         let env = aurora::Env {
                             sort: Default::default(),
                             favorites: &[favorite],
+                            can_delete: &|_| true,
                         };
                         let actions = places.show(
                             &ctx,

@@ -1434,6 +1434,91 @@ fn a_notice_draft_and_an_identity_edit_stay_with_their_group() {
     assert_eq!(draft.as_deref(), Some("Tonight"));
 }
 
+/// Another officer's change, met while the identity page is open: it shows,
+/// and Save does not undo it; what the user edited stays.
+#[test]
+fn an_open_identity_page_follows_another_officers_change() {
+    use aurora_net::groups::GroupInfo;
+    let was = GroupInfo {
+        charter: "Welcome".into(),
+        membership_fee: 10,
+        open_enrollment: true,
+        ..Default::default()
+    };
+    let now = GroupInfo {
+        charter: "Welcome back".into(),
+        membership_fee: 0,
+        ..was.clone()
+    };
+    // nothing edited: nothing to save
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.follow(&now);
+    assert!(draft.info == now);
+    // the fee and the enrollment edited: only the charter follows
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.info.membership_fee = 25;
+    draft.info.open_enrollment = false;
+    draft.follow(&now);
+    let shown = |draft: &administration::IdentityDraft| {
+        let info = &draft.info;
+        (info.charter.clone(), info.membership_fee, info.open_enrollment)
+    };
+    assert_eq!(shown(&draft), ("Welcome back".into(), 25, false));
+    // and stays through the next frames
+    draft.follow(&now);
+    assert_eq!(shown(&draft), ("Welcome back".into(), 25, false));
+    // the other officer chooses the same fee, then another one: still ours
+    for (membership_fee, charter) in [(25, "Hello"), (10, "Hello again")] {
+        draft.follow(&GroupInfo {
+            membership_fee,
+            charter: charter.into(),
+            ..now.clone()
+        });
+        assert_eq!(shown(&draft), (charter.into(), 25, false));
+    }
+}
+
+/// Cancel stays there for a field kept from following the saved identity,
+/// also while both are the same; the insignia picker's Cancel puts back what
+/// the user had chosen before it, else the saved insignia of now.
+#[test]
+fn an_identity_edit_can_always_be_cancelled() {
+    use aurora_net::groups::GroupInfo;
+    let was = GroupInfo {
+        membership_fee: 10,
+        insignia: Uuid::from_u128(1),
+        ..Default::default()
+    };
+    let now = GroupInfo {
+        membership_fee: 25,
+        insignia: Uuid::from_u128(2),
+        ..was.clone()
+    };
+    let mut draft = administration::IdentityDraft::new(&was);
+    assert!(!draft.edited());
+    draft.info.membership_fee = 25;
+    draft.info.insignia = now.insignia;
+    draft.follow(&now);
+    assert!(draft.info == now && draft.edited());
+    // nothing chosen before the picker: the saved one, followed again
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.picking();
+    draft.info.insignia = Uuid::from_u128(3);
+    draft.follow(&now);
+    draft.picking_cancelled();
+    assert!(draft.info == now && !draft.edited());
+    draft.follow(&was);
+    assert!(draft.info == was);
+    // one chosen before it: that one, still the user's
+    draft.info.insignia = Uuid::from_u128(4);
+    draft.picking();
+    draft.info.insignia = Uuid::from_u128(5);
+    draft.follow(&now);
+    draft.picking_cancelled();
+    assert_eq!(draft.info.insignia, Uuid::from_u128(4));
+    assert!(draft.edited());
+}
+
 #[test]
 fn the_group_data_keeps_the_groups_shown() {
     use crate::demo::DEMO_GROUP2;

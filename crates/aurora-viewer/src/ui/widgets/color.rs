@@ -740,6 +740,15 @@ fn palette_hint_id() -> egui::Id {
     egui::Id::unique("color_palette_hint")
 }
 
+/// Forget the state of a picker its caller shows in a menu, once that menu
+/// is closed: opened again, it starts from the color of then ("original
+/// color"), which may be another item's. Not while its eyedropper samples.
+pub fn forget(ctx: &egui::Context, id: egui::Id) {
+    if pipette::owner(ctx) != Some(id) {
+        ctx.data_mut(|d| d.remove::<ColorPickState>(id));
+    }
+}
+
 /// Forget the state of a closed picker, and its eyedropper with it.
 fn close(ctx: &egui::Context, id: egui::Id) {
     if pipette::owner(ctx) == Some(id) {
