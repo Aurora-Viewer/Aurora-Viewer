@@ -7,6 +7,8 @@
 //! grabbed without losing the framing. The light shown here also has the
 //! build tools' move handles while it is in view (`app::placed_lights`).
 
+mod head;
+
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
 use crate::ui::snapshot::{chip, row};
