@@ -29,11 +29,11 @@ const FAILED: u8 = 2;
 const POOL: usize = 4;
 
 /// The frames a live film has on their way at once. One comes back with the
-/// third frame of the window after it was asked, so two of them give the film
-/// a new picture in two of three frames: every one of a film at 24 to 30
-/// frames a second in a window at 60. With a single one it repeated every
-/// sixth picture there.
-pub const LIVE_FILM_FRAMES: usize = 2;
+/// third frame of the window after it was asked, so three of them let every
+/// frame of the window be one of the film's, and two of them two in three:
+/// enough at 24 to 30 frames a second in a window at 60, not at 60. With a
+/// single one a film at 24 repeated every sixth picture there.
+pub const LIVE_FILM_FRAMES: usize = 3;
 
 /// What a film asks of the renderer for one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,9 +389,9 @@ mod tests {
         assert_eq!((reads.to_make(layout, true), reads.to_make(layout, false)), (LIVE_FILM_FRAMES, 1));
     }
 
-    /// The live film's buffers: all made with its first frame, both of its
-    /// frames on their way at once and answered in their order, and none left
-    /// once it is over.
+    /// The live film's buffers: all made with its first frame, its frames on
+    /// their way at once and answered in their order, and none left once it is
+    /// over.
     #[test]
     #[ignore]
     fn a_live_films_buffers_are_made_with_its_first_frame_and_go_after_it() {
@@ -448,13 +448,14 @@ mod tests {
             reads.end_frame();
         };
         film_frame(&mut reads, 1, 1.0);
-        assert_eq!((reads.pending.len(), reads.pool.len()), (1, 1), "the second one is there already");
+        assert_eq!((reads.pending.len(), reads.pool.len()), (1, 2), "the others are there already");
         film_frame(&mut reads, 2, 0.0);
-        assert_eq!((reads.pending.len(), reads.pool.len()), (2, 0), "no other was made");
+        film_frame(&mut reads, 3, 1.0);
+        assert_eq!((reads.pending.len(), reads.pool.len()), (3, 0), "no other was made");
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         let films = reads.answers();
         let red: Vec<(u64, u8)> = films.iter().map(|f| (f.tag, f.pixels.as_ref().expect("pixels").2[0])).collect();
-        assert_eq!(red, [(1, 255), (2, 0)]);
+        assert_eq!(red, [(1, 255), (2, 0), (3, 255)]);
         assert_eq!(reads.pool.len(), LIVE_FILM_FRAMES);
         // between two frames of the film they stay; once it is over they go
         reads.let_go();

@@ -928,15 +928,17 @@ mod tests {
     }
 
     #[test]
-    fn a_live_film_repeats_no_picture_with_two_on_their_way() {
+    fn a_live_film_repeats_no_picture_with_three_on_their_way() {
         let at_once = aurora_render::LIVE_FILM_FRAMES;
-        for fps in [24, 25, 30] {
+        for fps in [24, 25, 30, 50, 60] {
             let (pictures, frames) = ten_seconds(fps, 60, at_once);
             assert!(frames >= u64::from(fps) * 10 - 3, "{fps}: {frames}");
             assert_eq!(u64::from(pictures), frames, "{fps} a second: a picture was repeated");
         }
         // a single one: twenty pictures a second, whatever the film's rate
         assert_eq!(ten_seconds(24, 60, 1).0, 200);
+        // two: forty at most, enough up to 30 a second
+        assert_eq!(ten_seconds(60, 60, 2).0, 400);
         // a faster window needs no more, and asks for no more than the film has
         let (pictures, frames) = ten_seconds(24, 300, at_once);
         assert_eq!(u64::from(pictures), frames);

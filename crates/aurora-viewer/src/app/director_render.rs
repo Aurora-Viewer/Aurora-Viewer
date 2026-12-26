@@ -1064,12 +1064,14 @@ mod tests {
         asked.ask(7, at(0));
         assert!(asked.room(), "a second one goes while the first is on its way");
         asked.ask(8, at(42));
-        assert!(!asked.room());
+        assert!(asked.room(), "and a third one");
         assert_eq!(asked.last(), Some(at(42)));
         // one that could not be drawn is answered before the older one
         assert_eq!(asked.answered(8), Some(at(42)));
         assert_eq!(asked.last(), Some(at(0)));
         asked.ask(9, at(84));
+        asked.ask(11, at(125));
+        assert!(!asked.room());
         assert_eq!(asked.answered(7), Some(at(0)));
         assert_eq!(asked.answered(7), None, "once");
         // the film ends, or the graphics card is lost: the one on its way is
