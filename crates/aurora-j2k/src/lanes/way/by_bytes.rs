@@ -1,6 +1,6 @@
 //! By whole bytes, then by a multiplication.
 
-use super::{Around, Way};
+use super::{Around, Way, neighbours_of_words, occupied_words};
 use crate::lanes::look::Look;
 use crate::lanes::registers::{Kind, Register, inlined};
 use crate::lanes::tables::Table;
@@ -95,7 +95,10 @@ impl<K: Kind<Way = ByBytes>> Way<K> for ByBytes {
         Place { bytes: zero, beyond: zero }
     }
 
-    const FROM_BIT_16: bool = true;
+    type Windows = [K::Lanes; 4];
+    fn no_windows(zero: K::Lanes) -> Self::Windows {
+        [zero; 4]
+    }
 
     #[inline(always)]
     fn look_around<const CLEANUP: bool, const SIGNS: bool>(unit: &Unit<K>, look: &Look<K>, around: &mut Around<K>) {
@@ -122,6 +125,19 @@ impl<K: Kind<Way = ByBytes>> Way<K> for ByBytes {
                 around.negative[g] = window(&unit.negative);
             }
         }
+    }
+
+    #[inline(always)]
+    fn neighbours<const CLEANUP: bool, const WORD: u32, const HALF: u16>(windows: &Self::Windows, look: &Look<K>) -> K::Lanes {
+        if CLEANUP {
+            neighbours_of_words::<K, false, WORD, HALF>(windows, look)
+        } else {
+            neighbours_of_words::<K, true, WORD, HALF>(windows, look)
+        }
+    }
+    #[inline(always)]
+    fn occupied(windows: &Self::Windows, look: &Look<K>) -> K::Lanes {
+        occupied_words(windows, look)
     }
 
     #[inline(always)]

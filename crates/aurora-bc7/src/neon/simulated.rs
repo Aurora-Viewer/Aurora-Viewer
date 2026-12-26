@@ -46,7 +46,20 @@ registers! {
 }
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
+pub struct uint8x16x2_t(pub uint8x16_t, pub uint8x16_t);
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct uint8x16x3_t(pub uint8x16_t, pub uint8x16_t, pub uint8x16_t);
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
 pub struct uint8x16x4_t(pub uint8x16_t, pub uint8x16_t, pub uint8x16_t, pub uint8x16_t);
+
+/// The byte at a place in some registers, one after the other, or zero past the last one.
+#[inline(always)]
+fn looked_up<const N: usize>(registers: [uint8x16_t; N], place: u8) -> u8 {
+    let place = usize::from(place);
+    if place < 16 * N { registers[place / 16][place % 16] } else { 0 }
+}
 
 /// The instructions between registers, one a line. A constant that an instruction has in it comes with the least it may be and the most,
 /// then those that the test tries.
@@ -89,6 +102,7 @@ instructions! {
     vmaxvq_u32(a: uint32x4_t) -> u32 { a.0.into_iter().fold(u32::MIN, u32::max) }
     vmaxvq_s32(a: int32x4_t) -> i32 { a.0.into_iter().fold(i32::MIN, i32::max) }
     vminvq_u8(a: uint8x16_t) -> u8 { a.0.into_iter().fold(u8::MAX, u8::min) }
+    vmaxvq_u8(a: uint8x16_t) -> u8 { a.0.into_iter().fold(u8::MIN, u8::max) }
     vaddvq_u16(a: uint16x8_t) -> u16 { a.0.into_iter().fold(0, u16::wrapping_add) }
     vaddvq_u32(a: uint32x4_t) -> u32 { a.0.into_iter().fold(0, u32::wrapping_add) }
     vaddlvq_u8(a: uint8x16_t) -> u16 { a.0.into_iter().map(u16::from).sum() }
@@ -103,6 +117,7 @@ instructions! {
     vbslq_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t { each(|i| a[i] & b[i] | !a[i] & c[i]) }
     vtstq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| if a[i] & b[i] != 0 { !0 } else { 0 }) }
     vclzq_u32(a: uint32x4_t) -> uint32x4_t { each(|i| a[i].leading_zeros()) }
+    vclsq_s32(a: int32x4_t) -> int32x4_t { each(|i| (a[i] ^ a[i] >> 31).leading_zeros() as i32 - 1) }
 
     // shifts, by a constant or by a signed byte at the bottom of each number: down when it is negative
     vshlq_n_s16<N of 0 15: 0 1 8 15>(a: int16x8_t) -> int16x8_t { each(|i| a[i] << N) }
@@ -112,9 +127,15 @@ instructions! {
     vshrq_n_s8<N of 1 8: 1 7 8>(a: int8x16_t) -> int8x16_t { each(|i| a[i] >> N.min(7)) }
     vshrq_n_s16<N of 1 16: 1 8 15 16>(a: int16x8_t) -> int16x8_t { each(|i| a[i] >> N.min(15)) }
     vshrq_n_s32<N of 1 32: 1 16 31 32>(a: int32x4_t) -> int32x4_t { each(|i| a[i] >> N.min(31)) }
+    vshrq_n_u8<N of 1 8: 1 2 7 8>(a: uint8x16_t) -> uint8x16_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
     vshrq_n_u16<N of 1 16: 1 8 15 16>(a: uint16x8_t) -> uint16x8_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
     vshrq_n_u32<N of 1 32: 1 16 31 32>(a: uint32x4_t) -> uint32x4_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
     vshrq_n_u64<N of 1 64: 1 32 63 64>(a: uint64x2_t) -> uint64x2_t { each(|i| a[i].checked_shr(N as u32).unwrap_or(0)) }
+    vsriq_n_u8<N of 1 8: 1 4 8>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+        each(|i| b[i].checked_shr(N as u32).unwrap_or(0) | a[i] & !(0xFF >> N) as u8)
+    }
+    vshll_n_u16<N of 0 15: 0 1 15>(a: uint16x4_t) -> uint32x4_t { each(|i| u32::from(a[i]) << N) }
+    vshll_high_n_u16<N of 0 15: 0 1 15>(a: uint16x8_t) -> uint32x4_t { each(|i| u32::from(a[4 + i]) << N) }
     vshlq_u32(a: uint32x4_t, b: int32x4_t) -> uint32x4_t {
         each(|i| {
             let (by, up) = ((b[i] as i8).unsigned_abs().into(), b[i] as i8 > 0);
@@ -155,9 +176,11 @@ instructions! {
     }
     vabsq_s16(a: int16x8_t) -> int16x8_t { each(|i| a[i].wrapping_abs()) }
     vabsq_s32(a: int32x4_t) -> int32x4_t { each(|i| a[i].wrapping_abs()) }
+    vnegq_s8(a: int8x16_t) -> int8x16_t { each(|i| a[i].wrapping_neg()) }
     vnegq_s32(a: int32x4_t) -> int32x4_t { each(|i| a[i].wrapping_neg()) }
 
     // products: the low part, both, or the top one of twice the product, to the nearest
+    vmlsq_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t { each(|i| a[i].wrapping_sub(b[i].wrapping_mul(c[i]))) }
     vmulq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t { each(|i| a[i].wrapping_mul(b[i])) }
     vmulq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t { each(|i| a[i].wrapping_mul(b[i])) }
     vmulq_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t { each(|i| a[i].wrapping_mul(b[i])) }
@@ -188,12 +211,16 @@ instructions! {
     vceqq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t { each(|i| if a[i] == b[i] { !0 } else { 0 }) }
     vceqzq_u32(a: uint32x4_t) -> uint32x4_t { each(|i| if a[i] == 0 { !0 } else { 0 }) }
     vcltq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| if a[i] < b[i] { !0 } else { 0 }) }
+    vcltzq_s8(a: int8x16_t) -> uint8x16_t { each(|i| if a[i] < 0 { !0 } else { 0 }) }
     vcgtq_s8(a: int8x16_t, b: int8x16_t) -> uint8x16_t { each(|i| if a[i] > b[i] { !0 } else { 0 }) }
     vcgtq_s16(a: int16x8_t, b: int16x8_t) -> uint16x8_t { each(|i| if a[i] > b[i] { !0 } else { 0 }) }
     vcgtq_s32(a: int32x4_t, b: int32x4_t) -> uint32x4_t { each(|i| if a[i] > b[i] { !0 } else { 0 }) }
 
     // order
-    vqtbl1q_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| if b[i] < 16 { a[b[i].into()] } else { 0 }) }
+    vqtbl1q_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| looked_up([a], b[i])) }
+    vqtbl2q_u8(a: uint8x16x2_t, b: uint8x16_t) -> uint8x16_t { each(|i| looked_up([a.0, a.1], b[i])) }
+    vqtbl3q_u8(a: uint8x16x3_t, b: uint8x16_t) -> uint8x16_t { each(|i| looked_up([a.0, a.1, a.2], b[i])) }
+    vqtbl4q_u8(a: uint8x16x4_t, b: uint8x16_t) -> uint8x16_t { each(|i| looked_up([a.0, a.1, a.2, a.3], b[i])) }
     vget_low_u8(a: uint8x16_t) -> uint8x8_t { each(|i| a[i]) }
     vget_high_u8(a: uint8x16_t) -> uint8x8_t { each(|i| a[8 + i]) }
     vget_low_u16(a: uint16x8_t) -> uint16x4_t { each(|i| a[i]) }
@@ -223,6 +250,7 @@ instructions! {
     vuzp1q_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| [a, b][i / 8][2 * (i % 8)]) }
     vuzp1q_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t { each(|i| [a, b][i / 4][2 * (i % 4)]) }
     vuzp1q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t { each(|i| [a, b][i / 2][2 * (i % 2)]) }
+    vuzp2q_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| [a, b][i / 8][2 * (i % 8) + 1]) }
     vuzp2q_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t { each(|i| [a, b][i / 4][2 * (i % 4) + 1]) }
     vuzp2q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t { each(|i| [a, b][i / 2][2 * (i % 2) + 1]) }
 
@@ -305,9 +333,9 @@ mod real {
         }
         /// An argument, whatever its type: every bit of it is a number.
         pub fn any<T: Copy>(&mut self) -> T {
-            const { assert!(size_of::<T>() <= 16) }
+            const { assert!(size_of::<T>() <= 64) }
             let kind = self.next() % 4;
-            let bytes: [u8; 16] = std::array::from_fn(|i| {
+            let bytes: [u8; 64] = std::array::from_fn(|i| {
                 let byte = (self.next() >> 24) as u8;
                 match kind {
                     0 => [0, 1, 0x7F, 0x80, 0xFF][usize::from(byte % 5)],

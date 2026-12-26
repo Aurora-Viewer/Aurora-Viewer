@@ -121,6 +121,11 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
 
     /// The bits that `others` does not have.
     fn without(self, others: Self) -> Self;
+    /// What `other` has where `mask` is all ones, bytes that are zero in `self`, and `self` elsewhere, where `mask` is zero.
+    #[inline(always)]
+    fn or_where(self, mask: Self, other: Self) -> Self {
+        self | mask & other
+    }
     fn is_zero(self) -> bool;
     /// Whether a bit is in both.
     fn meets(self, other: Self) -> bool;
@@ -156,6 +161,11 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     fn add_signed_capped_8(self, other: Self) -> Self;
     /// Half of the sum and one more, in full.
     fn mean_8(self, other: Self) -> Self;
+    /// The sum where `mask` is all ones, and `self` where it is zero.
+    #[inline(always)]
+    fn add_8_where(self, mask: Self, other: Self) -> Self {
+        self.add_8(mask & other)
+    }
     /// The low half of the product, then the high one.
     fn mul_16(self, other: Self) -> Self;
     fn mul_top_16(self, other: Self) -> Self;
@@ -182,6 +192,11 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
 
     /// The bytes of `self` at some places: the low four bits of each of these, and zero where its top bit is set.
     fn look_up(self, places: Self) -> Self;
+    /// The same at places that are all below 16, or have their top bit set.
+    #[inline(always)]
+    fn pick(self, places: Self) -> Self {
+        self.look_up(places)
+    }
     /// The first bytes of both, in turn; then the last ones. The same for halves, words, pairs of words.
     fn zip_low_8(self, other: Self) -> Self;
     fn zip_high_8(self, other: Self) -> Self;
@@ -199,6 +214,11 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     fn pack_16(self, other: Self) -> Self;
     fn pack_unsigned_32(self, other: Self) -> Self;
     fn pack_unsigned_16(self, other: Self) -> Self;
+    /// A byte for each word, in the order of [`Register::pack_16`], that has its top bit; the others may be anything.
+    #[inline(always)]
+    fn tops_of_words([a, b, c, d]: [Self; 4]) -> Self {
+        a.pack_32(b).pack_16(c.pack_32(d))
+    }
     /// All words but the last, after the last one of `before`; all but the first, before the first one of `after`. Across the sides.
     fn after_word(self, before: Self) -> Self;
     fn before_word(self, after: Self) -> Self;

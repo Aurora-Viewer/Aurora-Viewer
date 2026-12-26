@@ -1,10 +1,12 @@
 //! ARM processors of 64 bits: registers of 16 bytes ([`N16`]), with NEON, that all of them have.
 
+mod by_tables;
+
 use super::pair::Pair;
 use super::{Kind, Register};
-use crate::lanes::way::ByBytes;
 use crate::neon::*;
 use crate::processor::Processor;
+use by_tables::ByTables;
 use std::ops::{BitAnd, BitOr, BitXor};
 
 /// With NEON.
@@ -14,7 +16,7 @@ impl Kind for Neon {
     type Lanes = N16;
     type Stripe = Pair<N16>;
     type Words = N16;
-    type Way = ByBytes;
+    type Way = ByTables;
     fn is_here() -> bool {
         Processor::best() >= Processor::Neon
     }
@@ -213,6 +215,7 @@ unsafe impl Register for N16 {
         where_some_8 where_some
         weigh weigh
         look_up look_up
+        pick vqtbl1q_u8
         zip_low_8 vzip1q_u8
         zip_high_8 vzip2q_u8
         zip_low_16 vzip1q_u16
@@ -227,6 +230,27 @@ unsafe impl Register for N16 {
         pack_16 pack_16
         pack_unsigned_32 pack_unsigned_32
         pack_unsigned_16 pack_unsigned_16
+    }
+    #[inline(always)]
+    fn or_where(self, mask: Self, other: Self) -> Self {
+        // SAFETY: the same.
+        unsafe { N16(vbslq_u8(mask.0, other.0, self.0)) }
+    }
+    #[inline(always)]
+    fn add_8_where(self, mask: Self, other: Self) -> Self {
+        // (less -1 times that)
+        // SAFETY: the same.
+        unsafe { N16(vmlsq_u8(self.0, mask.0, other.0)) }
+    }
+    #[inline(always)]
+    fn tops_of_words([a, b, c, d]: [Self; 4]) -> Self {
+        // SAFETY: the same.
+        unsafe {
+            N16(vuzp2q_u8(
+                cast(vuzp2q_u16(cast(a.0), cast(b.0))),
+                cast(vuzp2q_u16(cast(c.0), cast(d.0))),
+            ))
+        }
     }
     #[inline(always)]
     fn after_word(self, before: Self) -> Self {
@@ -256,8 +280,9 @@ unsafe impl Register for N16 {
         // SAFETY: the same.
         unsafe {
             let (a, b) = (cast(self.0), cast(other.0));
-            let count = vsubq_u32(vclzq_u32(vaddq_u32(a, b)), vdupq_n_u32(1));
-            [vshlq_u32(a, cast(count)), vshlq_u32(b, cast(count)), count].map(|words| N16(cast(words)))
+            // (how many of the bits below the top one are zeros, as it is)
+            let count = vclsq_s32(cast(vaddq_u32(a, b)));
+            [cast(vshlq_u32(a, count)), cast(vshlq_u32(b, count)), cast(count)].map(N16)
         }
     }
     #[inline(always)]
