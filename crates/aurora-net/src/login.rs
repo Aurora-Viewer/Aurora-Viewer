@@ -264,6 +264,14 @@ pub enum LoginError {
     /// never the parser's words; the parser's error goes to the log.
     #[error("{}", aurora_i18n::tr!("login-not-a-login-server"))]
     NotALoginServer,
+    /// An `https://` login reached a port that answered the TLS hello in
+    /// plain http (the grid's usual `http://host:8002/` written with
+    /// `https://`): the handshake fails before any request, which reqwest
+    /// only calls "error sending request". Told only for the first request
+    /// of the login, before any redirect, so nothing was sent. The cause goes
+    /// to the log.
+    #[error("{}", aurora_i18n::tr!("login-not-https"))]
+    NotHttps,
     #[error("login refused ({reason}): {message}")]
     Refused {
         reason: String,
@@ -675,6 +683,80 @@ fn read_failure(error: &http_body::BodyError, limit: usize) -> String {
     }
 }
 
+/// A transport failure with every cause under it ("error sending request:
+/// client error (Connect): invalid peer certificate: UnknownIssuer"):
+/// reqwest's own text alone does not tell a refused connection from a
+/// certificate or a proxy failure. A cause that repeats the text before it
+/// is left out, and addresses keep only their host (`fetch::redact_urls`).
+///
+/// A plain-http answer to the TLS hello is told as [`LoginError::NotHttps`]
+/// only when it is certain that nothing was sent: the login's first request
+/// (`first`: no login-level redirect before it), failing at the `https://`
+/// address asked (no redirect of the client's own before it either). A
+/// connection dropped or reset during the hello is not told that way: a
+/// firewall or a TLS server can do it too, so its cause is shown like any
+/// other failure's.
+///
+/// Firestorm shows its own texts for a few curl codes, a host it cannot
+/// resolve and certificate or SSL failures (`couldnt_resolve_host`,
+/// `ssl_peer_certificate`, `ssl_connect_error`), and `server_is_down` for
+/// anything else, the curl code going to the log
+/// (LLXMLRPCTransaction::Impl::setHttpStatus and setStatus,
+/// indra/newview/llxmlrpctransaction.cpp). Showing the cause itself, and
+/// naming the https-on-a-plain-port mistake, is a deliberate difference: a
+/// grid owner or a user can tell the failures apart.
+fn transport_error(uri: &str, first: bool, e: reqwest::Error) -> LoginError {
+    let asked = reqwest::Url::parse(uri).ok().filter(|url| url.scheme() == "https");
+    let at_asked = first && asked.is_some() && e.url() == asked.as_ref();
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut plain_http = false;
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        plain_http |= answered_in_plain_http(cause);
+        let cause_text = cause.to_string();
+        if !text.ends_with(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    let text = crate::fetch::redact_urls(&text);
+    if plain_http && at_asked {
+        log::warn!("login: the server answered the TLS hello in plain http, nothing sent ({text})");
+        return LoginError::NotHttps;
+    }
+    LoginError::Http(text)
+}
+
+/// rustls' error when the first bytes back are not a TLS record (an HTTP
+/// reply, `HTTP/1.1 400`): `InvalidContentType`.
+fn answered_in_plain_http(cause: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(
+        wrapped::<rustls::Error>(cause),
+        Some(rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType))
+    )
+}
+
+/// `cause` as a `T`, also inside `io::Error`s (the connector nests them:
+/// `Other` around `InvalidData` around rustls' error), whose `source()`
+/// skips the error they wrap.
+fn wrapped<'a, T: std::error::Error + 'static>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a T> {
+    let mut current = cause;
+    for _ in 0..4 {
+        if let Some(found) = current.downcast_ref::<T>() {
+            // an io::Error searched for: the innermost one tells the cause
+            let deeper = current
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .and_then(|inner| wrapped::<T>(inner));
+            return deeper.or(Some(found));
+        }
+        current = current.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref)?;
+    }
+    None
+}
+
 /// Perform the login exchange, following "indeterminate" redirects where
 /// `next_server` allows. `http` follows its HTTP redirects with
 /// `redirect_policy`.
@@ -688,7 +770,8 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
     let mut uri = req.login_uri.clone();
     let mut method = "login_to_simulator".to_owned();
     let accepted = &req.accepted_next_servers;
-    for _attempt in 0..5 {
+    for attempt in 0..5 {
+        let first = attempt == 0;
         // the first request as the next ones: nothing goes out over plain
         // http to a server the user has not agreed to (the client's own
         // redirects stay on this server, or move to https)
@@ -706,7 +789,7 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
         let exchange = async {
             let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
                 .await
-                .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
+                .map_err(|e| transport_error(&uri, first, e))?;
             let status = resp.status();
             // where the client's own redirects (same server) ended
             let at = resp.url().clone();
@@ -1215,6 +1298,71 @@ mod tests {
             Some("localhost.grid.example".into())
         );
         assert_eq!(unencrypted_server("not an address"), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_is_told_with_its_cause() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        // a port nothing listens on: reqwest's own text is only "error
+        // sending request"; the cause under it says why
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let grid = format!("http://{}/", listener.local_addr().expect("address"));
+        drop(listener);
+        let failed = login(&http, &synthetic_request(&grid, &[])).await;
+        let Err(LoginError::Http(text)) = &failed else {
+            panic!("{failed:?}")
+        };
+        assert!(text.starts_with("error sending request: "), "{text}");
+        assert!(text.len() > "error sending request: ".len() + 5, "{text}");
+        assert!(!text.contains(&grid), "the address stays out: {text}");
+    }
+
+    /// A plain-http port asked with https://: it reads the TLS hello, then
+    /// answers with an HTTP error page and waits (`answer`), or drops the
+    /// connection at once.
+    async fn plain_http_port(answer: bool) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("port");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut hello = [0u8; 512];
+                let _ = socket.read(&mut hello).await;
+                if answer {
+                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
+                    // until the client gives up
+                    while matches!(socket.read(&mut hello).await, Ok(n) if n > 0) {}
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn https_to_a_plain_http_port_is_told_as_such() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        for answer in [true, false] {
+            let port = plain_http_port(answer).await;
+            let failed = login(&http, &synthetic_request(&format!("https://127.0.0.1:{port}/"), &[])).await;
+            if answer {
+                assert!(matches!(failed, Err(LoginError::NotHttps)), "{failed:?}");
+            } else {
+                // a dropped hello may be a firewall or a TLS server: its cause
+                // is shown, not "does not use https"
+                let Err(LoginError::Http(text)) = &failed else {
+                    panic!("{failed:?}")
+                };
+                assert!(text.starts_with("error sending request: "), "{text}");
+            }
+        }
     }
 
     #[tokio::test]
