@@ -587,6 +587,8 @@ impl Effects {
             self.sea_waiting = None;
             self.sea_baking = None;
             self.bed = Default::default();
+            // (what was sampled there goes at once, not at the next look)
+            self.ground_at = f32::NEG_INFINITY;
             self.land.arrive(time);
         }
     }
@@ -1096,7 +1098,7 @@ impl Effects {
                 (std::sync::Arc::from(Vec::new()), std::sync::Arc::from(Vec::new()), Vec2::ZERO)
             };
             if looked {
-                land.looked = land.saved.len();
+                land.look();
             }
             self.land = land;
             self.ground = WaterGround {
@@ -1594,6 +1596,7 @@ mod tests {
         world.apply(arrival(east, 100.0));
         effects.follow_region(&world, focus, 5.0);
         assert!(effects.sea_grid.is_none() && effects.land.calm(), "placed");
+        assert!(6.0 - effects.ground_at > 0.5, "sampled again at once");
         effects.install_sea_grid(Vec2::ZERO, 3, cells(|_| [10.0; 8]), Vec2::splat(200.0), 6.0);
         effects.follow_region(&world, focus, 6.0);
         assert!(effects.sea_grid.is_some(), "once");

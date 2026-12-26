@@ -39,9 +39,9 @@ pub(super) struct Land {
     arrived: Option<f32>,
     /// A teleport changed our region and has not placed us in it yet.
     pub unplaced: bool,
-    /// How many of `saved` the calm sea was made with: they are read from
+    /// The regions of `saved` the calm sea was made with: they are read from
     /// the disk in the background, after the arrival.
-    pub looked: usize,
+    looked: Vec<Cell>,
 }
 
 /// Whether what happened at `since` is less than `wait` s old at `time`.
@@ -54,13 +54,18 @@ impl Land {
     /// our region's land has come.
     pub fn arrive(&mut self, time: f32) {
         self.arrived = Some(time);
-        self.looked = 0;
+        self.looked.clear();
     }
 
     /// Whether the calm sea has nothing more to take in until our region's
     /// land has come.
     pub fn settled(&self) -> bool {
-        self.calm() && self.saved.len() <= self.looked
+        self.calm() && self.saved.iter().all(|(cell, _)| self.looked.contains(cell))
+    }
+
+    /// The sea was made with what is kept now.
+    pub fn look(&mut self) {
+        self.looked = self.saved.iter().map(|(cell, _)| *cell).collect();
     }
 
     /// Whether the sea is calm for want of our region's land.
@@ -286,8 +291,10 @@ mod tests {
         assert!(land.settled(), "none kept");
         land.saved = hill();
         assert!(!land.settled(), "read since");
-        land.looked = land.saved.len();
+        land.look();
         assert!(land.settled());
+        land.saved[0].0 = (1001, 1000);
+        assert!(!land.settled(), "another region's, as many");
     }
 
     /// A region to the west (its places below zero) finds its own heights.

@@ -667,8 +667,13 @@ impl FarTerrain {
     }
 
     /// The heights kept of the regions within two of `at` (m, on the grid),
-    /// as they are read, for the sea around (scene/water_land.rs).
-    pub fn heights_around(&mut self, at: (f64, f64)) -> Vec<(Cell, Arc<heights::RegionHeights>)> {
+    /// as they are read, for the sea around (scene/water_land.rs). None
+    /// while they are another grid's: `update`, which changes the grid, runs
+    /// later in the frame, and not at all while the terrain is hidden.
+    pub fn heights_around(&mut self, grid: &str, at: (f64, f64)) -> Vec<(Cell, Arc<heights::RegionHeights>)> {
+        if !self.store.on_grid(grid) {
+            return Vec::new();
+        }
         let (x, y) = ((at.0.max(0.0) / 256.0) as u32, (at.1.max(0.0) / 256.0) as u32);
         (y.saturating_sub(2)..=y + 2)
             .flat_map(|y| (x.saturating_sub(2)..=x + 2).map(move |x| (x, y)))

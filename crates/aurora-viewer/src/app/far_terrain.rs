@@ -73,12 +73,14 @@ impl App {
         else {
             return Vec::new();
         };
+        let grid = self.far_grid();
+        let grid = grid.as_deref().unwrap_or_default();
         let Some(far) = &mut self.far_terrain else {
             return Vec::new();
         };
         let at = |p: glam::Vec3| (f64::from(x) + f64::from(p.x), f64::from(y) + f64::from(p.y));
-        let mut saved = far.heights_around(at(self.camera.target));
-        for one in far.heights_around(at(self.camera.position)) {
+        let mut saved = far.heights_around(grid, at(self.camera.target));
+        for one in far.heights_around(grid, at(self.camera.position)) {
             if !saved.iter().any(|(cell, _)| *cell == one.0) {
                 saved.push(one);
             }
