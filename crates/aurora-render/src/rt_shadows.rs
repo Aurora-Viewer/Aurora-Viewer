@@ -2945,6 +2945,11 @@ const RETIRE_FRAMES: u64 = 8;
 /// of it (on an RTX 4080 SUPER about one was freed a frame, and they piled up
 /// without a bound).
 const RELEASE_TIME: std::time::Duration = std::time::Duration::from_micros(250);
+/// The time a frame gives to releasing the skeletons' levels the card is done
+/// with, each over [`RELEASE_TIME`] on its own: a few of them, so that a
+/// crowd that leaves does not make one long frame. A quarter of those due go
+/// whatever it takes ([`Retired::release_done`]).
+const SKELETON_RELEASE_TIME: std::time::Duration = std::time::Duration::from_millis(1);
 /// Frames between two builds of the scene's top level while bottom levels
 /// of its faces still wait for the frames' budget: it is built once more
 /// when the last one is, and now and then on the way so that a region
@@ -3183,7 +3188,7 @@ struct Bottom<T> {
 /// So it is stamped with the frame of the build without it, however late
 /// that comes, not the frame it was let go of on: the placed faces' are held
 /// [`RETIRE_FRAMES`] from there ([`Self::due`]), a skeleton's until the card
-/// has finished that frame or a later one ([`Self::done`]).
+/// has finished that frame or a later one ([`Self::release_done`]).
 struct Retired<T> {
     /// Those the top level still names.
     leaving: Vec<T>,
@@ -3228,11 +3233,26 @@ impl<T> Retired<T> {
             .map(|(_, blas)| blas)
     }
 
-    /// One the card is done with: the frame of the build without it, or a
-    /// later one, is finished, and so every submit that could trace it.
-    fn done(&mut self, finished: &Finished) -> Option<T> {
+    /// Hands `free` those the card is done with, the oldest first: the frame
+    /// of the build without them, or a later one, is finished, and so every
+    /// submit that could trace them. It goes on until `time_up`, and in any
+    /// case through a quarter of those due (rounded up): however many are let
+    /// go of a frame, what waits stays under a few frames' worth. Returns how
+    /// many went.
+    fn release_done(&mut self, finished: &Finished, mut time_up: impl FnMut() -> bool, mut free: impl FnMut(T)) -> u64 {
         let finished = finished.frame();
-        self.gone.pop_front_if(|&mut (at, _)| at <= finished).map(|(_, blas)| blas)
+        // (the stamps only grow)
+        let due = self.gone.partition_point(|&(at, _)| at <= finished);
+        let least = due.div_ceil(4);
+        let mut released = 0;
+        while released < due && (released < least || !time_up()) {
+            let Some((_, blas)) = self.gone.pop_front() else {
+                break;
+            };
+            free(blas);
+            released += 1;
+        }
+        released as u64
     }
 }
 
@@ -4877,8 +4897,11 @@ pub(crate) struct RtShadows {
     /// (rt_levels.rs).
     making: crate::rt_levels::Making,
     /// Which of its frames the card is done with: the skeletons' levels let
-    /// go of wait for it ([`Retired::done`]).
+    /// go of wait for it ([`Retired::release_done`]).
     finished: Finished,
+    /// This frame has no level to trace and can make none
+    /// ([`Self::start_frame`]).
+    idle: bool,
     /// The arena buffers the bottom levels are built from. A new one (the
     /// arena grew) keeps the levels built: it holds the old one's vertices
     /// and indices where they were (arena.rs `grow_vertices_to`), and a
@@ -5451,6 +5474,7 @@ impl RtShadows {
             levels: StillLevels::new(),
             making: crate::rt_levels::Making::new(),
             finished: Finished::default(),
+            idle: false,
             arena: None,
             tlas: None,
             still: Arc::default(),
@@ -5938,12 +5962,12 @@ impl Poser {
         self.tlas.as_ref().filter(|_| !self.placed.is_empty() || self.movers > 0)
     }
 
-    /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
-    fn start_afresh(&mut self) {
-        let now = self.now;
+    /// Every level let go of, to be made again ([`RtShadows::start_afresh`]),
+    /// as of the last frame encoded, `last`.
+    fn start_afresh(&mut self, last: u64) {
         self.retired.leave(self.levels.drain().flat_map(|(_, l)| l.blases()));
         self.tlas = None;
-        self.retired.built(now);
+        self.retired.built(last);
         self.placed.clear();
         self.movers = 0;
         self.filled = 0;
@@ -6513,6 +6537,22 @@ impl RtShadows {
         self.trace(device, encoder, t, depth, contact, scene, round);
     }
 
+    /// Before the renderer decides how this frame is shaded. After a frame
+    /// that was rejected or not submitted, every level is let go of here
+    /// ([`Self::start_afresh`]). Whether the frame can trace: not with no top
+    /// level while a refusal is waited out (rt_levels.rs), seconds in which
+    /// nothing is made. It is then shaded from the shadow maps, and
+    /// [`Self::encode`], still called, only releases and clears.
+    pub(crate) fn start_frame(&mut self, queue: &wgpu::Queue) -> bool {
+        // (the last frame's refusals, and what it booked as built and is not:
+        // one rejected for a level never built would be followed by more)
+        if self.making.reset_due() {
+            self.start_afresh(queue);
+        }
+        self.idle = self.tlas.is_none() && self.making.waiting(std::time::Instant::now());
+        !self.idle
+    }
+
     /// Poses the posed faces, builds what is missing of the bottom levels
     /// (within a budget), the scene's top level when the still faces' set
     /// changed, and the top level of the skeletons and of the moving faces,
@@ -6683,12 +6723,6 @@ impl RtShadows {
                 g.probes.rebase();
             }
         }
-        // the last frame's refusals, and a frame that was rejected or not
-        // submitted: what it booked as built is not, and one rejected for a
-        // level never built would be followed by more (rt_levels.rs)
-        if self.making.reset_due() {
-            self.start_afresh();
-        }
         let new_set = self.set != Some(faces.set);
         if new_set {
             self.still = faces.still.clone();
@@ -6738,7 +6772,7 @@ impl RtShadows {
         // level can be made this frame, so nothing is posed for one; the
         // cells stay queued and the skeletons are handed back, as when the
         // top level is refused below
-        if self.tlas.is_none() && self.making.waiting(started) {
+        if self.idle {
             faces.hand_back();
             self.trace_nothing(encoder, t);
             return;
@@ -7162,7 +7196,8 @@ impl RtShadows {
         }
     }
 
-    /// For a frame that ends with no top level: it traces nothing, and the
+    /// For a frame that ends with no top level, or has none to begin with
+    /// ([`Self::start_frame`]): it traces nothing, and the
     /// targets the shading reads still hold the last traced picture. Each is
     /// cleared to what reads as nothing traced (the contact shadows are in
     /// the mask, so such a frame has none either), and the histories that
@@ -7236,7 +7271,9 @@ impl RtShadows {
     /// number and every one before ([`Finished`]). Also for a frame that
     /// traced nothing: it carries the last encoded frame's number, and what
     /// came before is ahead of it in the queue. Never for a frame rejected or
-    /// not submitted: a later one carries its number or a higher one.
+    /// not submitted: a later one carries its number or a higher one. Also
+    /// asked by a fresh start ([`Self::start_afresh`]), with no submit after
+    /// it needed: the queue then answers once what it holds is done.
     pub(crate) fn submitted(&self, queue: &wgpu::Queue) {
         let (finished, frame) = (self.finished.clone(), self.frame);
         queue.on_submitted_work_done(move || finished.reach(frame));
@@ -7247,25 +7284,25 @@ impl RtShadows {
     /// the old ones, which would be released as if that frame had built
     /// without them, and traced again by the frames that follow. wgpu may
     /// not say so itself (it marks levels built as it validates, before a
-    /// later command buffer of the submit is refused). The next traced frame
-    /// makes them all again ([`Self::start_afresh`]).
+    /// later command buffer of the submit is refused). The next frame lets go
+    /// of them all, to be made again ([`Self::start_frame`]).
     pub(crate) fn frame_lost(&mut self) {
         self.making.frame_lost();
     }
 
-    /// Releases the bottom levels let go of: every skeleton's the card is
-    /// done with ([`Retired::done`]; 100 MB or more each, so none may wait
-    /// for the time of a later frame), then those of the placed faces
-    /// retired a while ago ([`RETIRE_FRAMES`]), within the frame's time for
+    /// Releases the bottom levels let go of: the skeletons' the card is done
+    /// with ([`Retired::release_done`]; 100 MB or more each, so only as many
+    /// wait for a later frame as [`SKELETON_RELEASE_TIME`] tells), then those
+    /// of the placed faces retired a while ago ([`RETIRE_FRAMES`]), within the frame's time for
     /// them ([`RELEASE_TIME`]). First thing in a frame: one that stops early,
     /// its top level refused for want of memory (rt_levels.rs), may need
     /// what they hold.
     fn release(&mut self, frame: u64) {
         let started = std::time::Instant::now();
-        let mut released = 0;
-        while self.poser.retired.done(&self.finished).is_some() {
-            released += 1;
-        }
+        let released = self
+            .poser
+            .retired
+            .release_done(&self.finished, || started.elapsed() >= SKELETON_RELEASE_TIME, drop);
         if let Some(m) = &mut self.poser.memory {
             let took = started.elapsed();
             (m.released, m.releasing, m.releasing_most) = (m.released + released, m.releasing + took, m.releasing_most.max(took));
@@ -7278,15 +7315,20 @@ impl RtShadows {
     /// Every level let go of, for the frames to make them again as the
     /// budgets allow, as for a region that comes: a frame was rejected or
     /// not submitted, and the top levels would place levels never built.
-    fn start_afresh(&mut self) {
-        let frame = self.frame;
+    fn start_afresh(&mut self, queue: &wgpu::Queue) {
+        // (the placed faces' are counted from the frame to come)
+        let frame = self.frame + 1;
         self.levels.retired.leave(self.merged.drain().map(|(_, m)| m.blas));
         self.levels.start_afresh(frame);
         self.tlas = None;
         // (a new set for the frame: the cells and the faces queued again)
         self.set = None;
         self.cell_queue.clear();
-        self.poser.start_afresh();
+        // (the skeletons' wait for the submits made before now alone: every
+        // one that traced them is in the queue, and with every later one
+        // rejected no higher number would ever come)
+        self.poser.start_afresh(self.frame);
+        self.submitted(queue);
     }
 
     /// The trace of the mask through the top level as it stands.
@@ -12441,13 +12483,18 @@ fn rule(v: vec4<f32>) -> f32 {{
     /// that built the posed top level without it, or a later one. The card
     /// here runs the accepted submits in order, up to four behind, and its
     /// top level names what the last accepted build gave it. Every order of
-    /// four frames: none, one or two levels replaced in a frame accepted,
-    /// rejected, never submitted or refused its top level; a frame that
-    /// traces nothing; one skipped. Told one submit too early, a level goes
-    /// before the build without it is done (the rule's one submit of margin:
-    /// only the submits before that one traced it); told two too early, it
-    /// goes under a submit that traces it. (The rule's own types; the order
-    /// of the steps is a copy of [`RtShadows::encode`]'s.)
+    /// three frames: none, one or two levels replaced in a frame accepted,
+    /// rejected, never submitted or refused its top level (that frame also
+    /// rejected), or a top level made anew; a frame of the wait after a lost
+    /// one, with no top level; a frame that traces nothing; one skipped. Each
+    /// order ends with every submit rejected for a while: a fresh start's own
+    /// report keeps what waits from piling up. Told one submit too early, a
+    /// level goes before the build without it is done (the rule's one submit
+    /// of margin: only the submits before that one traced it); told two too
+    /// early, it goes under a submit that traces it. A fresh start's report
+    /// has no margin: one submit too early is under it. (The rule's own types;
+    /// the order of the steps is a copy of [`RtShadows::start_frame`]'s and
+    /// [`RtShadows::encode`]'s.)
     #[test]
     fn rt_shadows_a_skeleton_s_level_waits_for_the_card() {
         const SLOTS: usize = 2;
@@ -12457,6 +12504,10 @@ fn rule(v: vec4<f32>) -> f32 {{
             Rejected,
             Unsubmitted,
             Refused,
+            RefusedRejected,
+            Regrown,
+            Waiting,
+            WaitingRejected,
             Untraced,
             Skipped,
         }
@@ -12466,6 +12517,18 @@ fn rule(v: vec4<f32>) -> f32 {{
             traced: Vec<usize>,
             /// The frame it is told finished as ([`RtShadows::submitted`]).
             frame: Option<u64>,
+            /// What a fresh start asked to be told once it is finished.
+            fresh: Option<u64>,
+        }
+
+        /// What must be finished before a level let go of may go.
+        #[derive(Clone, Copy)]
+        enum Without {
+            /// The build without it, of this frame.
+            Frame(u64),
+            /// The submits up to the last that traced before a fresh start,
+            /// this many.
+            Submits(usize),
         }
 
         struct Card {
@@ -12482,15 +12545,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             submits: Vec<Submit>,
             done: usize,
             lost: bool,
-            /// Of each level let go of, the frame of the build without it.
-            without: HashMap<usize, u64>,
+            without: HashMap<usize, Without>,
             freed: Vec<usize>,
             /// Levels booked by a frame the card never ran.
             unbuilt: Vec<usize>,
             /// A level went under a submit that traces it, or was traced
             /// after it went.
             under: bool,
-            /// One went before the build without it was done.
+            /// One went before what it waits for was done.
             before: bool,
         }
 
@@ -12498,43 +12560,80 @@ fn rule(v: vec4<f32>) -> f32 {{
             /// The top level is built, or dropped, without those that left.
             fn built(&mut self) {
                 for &level in &self.retired.leaving {
-                    self.without.insert(level, self.frame);
+                    self.without.insert(level, Without::Frame(self.frame));
                 }
                 self.retired.built(self.frame);
             }
 
-            /// One frame, then the card `lag` submits behind, its news
-            /// `early` submits ahead of it.
-            fn step(&mut self, (event, replaced): (Event, usize), lag: usize, early: usize) {
+            /// One frame, then the card `lag` submits behind (one more done
+            /// after a frame that submits nothing), its news `early` submits
+            /// ahead of it, a fresh start's `fresh_early`.
+            fn step(&mut self, (event, replaced): (Event, usize), lag: usize, early: usize, fresh_early: usize) {
+                let sent = self.submits.len();
                 match event {
                     Event::Skipped => self.submits.push(Submit::default()),
-                    Event::Untraced => self.submits.push(Submit {
-                        traced: Vec::new(),
-                        frame: Some(self.frame),
-                    }),
+                    Event::Untraced => self.submit(Vec::new()),
                     _ => self.encode(event, replaced),
                 }
-                self.done = self.done.max(self.submits.len().saturating_sub(lag));
-                let told = (self.done + early).min(self.submits.len());
-                for frame in self.submits[..told].iter().filter_map(|s| s.frame) {
+                let len = self.submits.len();
+                let on = if len == sent { self.done + 1 } else { self.done };
+                self.done = on.max(len.saturating_sub(lag)).min(len);
+                for frame in self.submits[..(self.done + early).min(len)].iter().filter_map(|s| s.frame) {
+                    self.finished.reach(frame);
+                }
+                for frame in self.submits[..(self.done + fresh_early).min(len)].iter().filter_map(|s| s.fresh) {
                     self.finished.reach(frame);
                 }
             }
 
-            /// A traced frame, in [`RtShadows::encode`]'s order.
+            /// An accepted submit ([`RtShadows::submitted`]).
+            fn submit(&mut self, traced: Vec<usize>) {
+                self.submits.push(Submit {
+                    traced,
+                    frame: Some(self.frame),
+                    fresh: None,
+                });
+            }
+
+            /// A frame the tracer hears of, in the order of
+            /// [`RtShadows::start_frame`] and [`RtShadows::encode`].
             fn encode(&mut self, event: Event, replaced: usize) {
-                self.frame += 1;
-                while let Some(level) = self.retired.done(&self.finished) {
-                    self.under |= self.submits[self.done..].iter().any(|s| s.traced.contains(&level));
-                    let built = self.without[&level];
-                    self.before |= !self.submits[..self.done].iter().any(|s| s.frame.is_some_and(|f| f >= built));
-                    self.freed.push(level);
-                }
-                // ([`RtShadows::start_afresh`])
                 if std::mem::take(&mut self.lost) {
                     self.retired.leave(self.live.iter_mut().filter_map(Option::take));
                     self.top = false;
-                    self.built();
+                    let traced = self.submits.iter().rposition(|s| !s.traced.is_empty()).map_or(0, |at| at + 1);
+                    for &level in &self.retired.leaving {
+                        self.without.insert(level, Without::Submits(traced));
+                    }
+                    self.retired.built(self.frame);
+                    if let Some(last) = self.submits.last_mut() {
+                        last.fresh = last.fresh.max(Some(self.frame));
+                    }
+                }
+                // a wait, with no top level: nothing is made or traced, and a
+                // rejected one is not noted (the renderer's `rt_now`)
+                let idle = matches!(event, Event::Waiting | Event::WaitingRejected) && !self.top;
+                let rejected = matches!(
+                    event,
+                    Event::Rejected | Event::Unsubmitted | Event::RefusedRejected | Event::WaitingRejected
+                );
+                self.frame += 1;
+                let mut gone = Vec::new();
+                self.retired.release_done(&self.finished, || false, |level| gone.push(level));
+                for level in gone {
+                    self.under |= self.submits[self.done..].iter().any(|s| s.traced.contains(&level));
+                    let done = &self.submits[..self.done];
+                    self.before |= match self.without[&level] {
+                        Without::Frame(built) => !done.iter().any(|s| s.frame.max(s.fresh).is_some_and(|f| f >= built)),
+                        Without::Submits(n) => self.done < n,
+                    };
+                    self.freed.push(level);
+                }
+                if idle {
+                    if !rejected {
+                        self.submit(Vec::new());
+                    }
+                    return;
                 }
                 let first = self.made;
                 for (slot, level) in self.live.iter_mut().enumerate() {
@@ -12543,8 +12642,8 @@ fn rule(v: vec4<f32>) -> f32 {{
                         self.made += 1;
                     }
                 }
-                let stands = self.top && self.made == first && self.retired.leaving.is_empty();
-                if !stands && event == Event::Refused {
+                let stands = self.top && self.made == first && self.retired.leaving.is_empty() && event != Event::Regrown;
+                if !stands && matches!(event, Event::Refused | Event::RefusedRejected) {
                     // the levels of this frame's poses go unbuilt
                     for level in &mut self.live {
                         if level.is_some_and(|l| l >= first) {
@@ -12553,17 +12652,18 @@ fn rule(v: vec4<f32>) -> f32 {{
                     }
                     self.top = false;
                     self.built();
-                    self.submits.push(Submit {
-                        traced: Vec::new(),
-                        frame: Some(self.frame),
-                    });
+                    if rejected {
+                        self.lost = true;
+                    } else {
+                        self.submit(Vec::new());
+                    }
                     return;
                 }
                 if !stands {
                     self.top = true;
                     self.built();
                 }
-                if matches!(event, Event::Rejected | Event::Unsubmitted) {
+                if rejected {
                     self.unbuilt.extend(first..self.made);
                     self.lost = true;
                     return;
@@ -12576,22 +12676,31 @@ fn rule(v: vec4<f32>) -> f32 {{
                     "a level never built is traced"
                 );
                 self.under |= self.names.iter().any(|l| self.freed.contains(l));
-                self.submits.push(Submit {
-                    traced: self.names.clone(),
-                    frame: Some(self.frame),
-                });
+                self.submit(self.names.clone());
             }
         }
 
-        let mut events = vec![(Event::Untraced, 0), (Event::Skipped, 0)];
-        for event in [Event::Accepted, Event::Rejected, Event::Unsubmitted, Event::Refused] {
+        let mut events = vec![
+            (Event::Untraced, 0),
+            (Event::Skipped, 0),
+            (Event::Waiting, 0),
+            (Event::WaitingRejected, 0),
+        ];
+        for event in [
+            Event::Accepted,
+            Event::Rejected,
+            Event::Unsubmitted,
+            Event::Refused,
+            Event::RefusedRejected,
+            Event::Regrown,
+        ] {
             events.extend((0..=SLOTS).map(|replaced| (event, replaced)));
         }
         // (under a submit, before the build), over every order
-        let walk = |early: usize| {
+        let walk = |early: usize, fresh_early: usize| {
             let mut wrong = (false, false);
             let n = events.len();
-            for order in 0..n.pow(4) {
+            for order in 0..n.pow(3) {
                 for lag in 0..=4 {
                     let mut card = Card {
                         frame: 0,
@@ -12601,7 +12710,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                         names: Vec::new(),
                         retired: Retired::new(),
                         finished: Finished::default(),
-                        submits: Vec::with_capacity(8),
+                        submits: Vec::with_capacity(16),
                         done: 0,
                         lost: false,
                         without: HashMap::new(),
@@ -12610,15 +12719,21 @@ fn rule(v: vec4<f32>) -> f32 {{
                         under: false,
                         before: false,
                     };
-                    card.step((Event::Accepted, 0), lag, early);
+                    card.step((Event::Accepted, 0), lag, early, fresh_early);
                     let mut rest = order;
-                    for _ in 0..4 {
-                        card.step(events[rest % n], lag, early);
+                    for _ in 0..3 {
+                        card.step(events[rest % n], lag, early, fresh_early);
                         rest /= n;
                     }
+                    // every submit rejected: each fresh start's levels go once
+                    // the submits before it are done, however long it lasts
+                    for _ in 0..6 {
+                        card.step((Event::Rejected, SLOTS), lag, early, fresh_early);
+                    }
+                    assert!(card.retired.gone.len() <= 2 * SLOTS, "{} wait", card.retired.gone.len());
                     // all finished, then two quiet frames: nothing is held
                     for _ in 0..3 {
-                        card.step((Event::Accepted, 0), 0, early);
+                        card.step((Event::Accepted, 0), 0, early, fresh_early);
                     }
                     assert!(card.retired.leaving.is_empty() && card.retired.gone.is_empty());
                     assert_eq!(card.freed.len() + SLOTS, card.made);
@@ -12627,9 +12742,48 @@ fn rule(v: vec4<f32>) -> f32 {{
             }
             wrong
         };
-        assert_eq!(walk(0), (false, false));
-        assert_eq!(walk(1), (false, true), "one submit too early");
-        assert_eq!(walk(2), (true, true), "two submits too early");
+        assert_eq!(walk(0, 0), (false, false));
+        assert_eq!(walk(1, 0), (false, true), "one submit too early");
+        assert_eq!(walk(2, 0), (true, true), "two submits too early");
+        assert_eq!(walk(0, 1), (true, true), "a fresh start told too early");
+    }
+
+    /// Levels that cost more than a frame's time each: what waits stays under
+    /// a few frames' worth of them, and a burst is gone in a few frames.
+    #[test]
+    fn rt_shadows_skeletons_levels_due_at_once_are_released_over_frames() {
+        for k in [1usize, 7, 12] {
+            let mut retired = Retired::new();
+            let finished = Finished::default();
+            for frame in 1..=200u64 {
+                finished.reach(frame - 1);
+                retired.release_done(&finished, || true, drop);
+                assert!(retired.gone.len() <= 3 * k, "{} wait, {k} a frame", retired.gone.len());
+                for level in 0..k {
+                    retired.retire(level, false, frame);
+                }
+            }
+        }
+        let mut retired = Retired::new();
+        let finished = Finished::default();
+        for level in 0..100 {
+            retired.retire(level, false, 1);
+        }
+        // (none before the card is done)
+        assert_eq!(retired.release_done(&finished, || false, drop), 0);
+        finished.reach(1);
+        assert_eq!(retired.release_done(&finished, || true, drop), 25);
+        let mut frames = 1;
+        while !retired.gone.is_empty() {
+            retired.release_done(&finished, || true, drop);
+            frames += 1;
+        }
+        assert_eq!(frames, 14);
+        // with time to spare, all at once
+        for level in 0..100 {
+            retired.retire(level, false, 1);
+        }
+        assert_eq!(retired.release_done(&finished, || false, drop), 100);
     }
 
     /// An avatar that moves while its new faces settle is traced in the
