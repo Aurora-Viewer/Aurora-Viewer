@@ -528,6 +528,7 @@ mod tests {
             social: Default::default(),
             tasks: Default::default(),
             login_tasks: Default::default(),
+            ending: None,
             land: Default::default(),
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
