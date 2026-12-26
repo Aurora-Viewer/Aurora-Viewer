@@ -637,17 +637,25 @@ pub(super) fn tray_island(
             return;
         }
         painted = true;
-        // the chicklet of one window: its icon, its state, its click
-        let mut chicklet = |ui: &mut egui::Ui, entry: &crate::ui::widgets::tray::Entry, at: f32| {
+        let groups = crate::ui::widgets::tray::grouped(entries.to_vec());
+        let mut more_rect: Option<Rect> = None;
+        // the chicklet of one window or one group of the same kind: its icon,
+        // its state, its click
+        let mut chicklet = |ui: &mut egui::Ui, group: &[&crate::ui::widgets::tray::Entry], at: f32| {
+            let entry = group[0];
+            let grouped = group.len() > 1;
             let rect = Rect::from_min_size(Pos2::new(at, inner.top()), Vec2::new(slot, h));
-            let resp = ui.interact(rect, Id::unique(("window_tray", &entry.id)), Sense::click_and_drag());
+            let sense = if grouped { Sense::click() } else { Sense::click_and_drag() };
+            let resp = ui.interact(rect, Id::unique(("window_tray", &entry.id)), sense);
             slot_rects.push((entry.id.clone(), rect));
-            if resp.dragged() {
-                dragging = Some(entry.id.clone());
-            }
-            if resp.drag_stopped() {
-                let at = resp.interact_pointer_pos().or(resp.hover_pos()).unwrap_or(rect.center());
-                drag_done = Some((entry.id.clone(), at));
+            if !grouped {
+                if resp.dragged() {
+                    dragging = Some(entry.id.clone());
+                }
+                if resp.drag_stopped() {
+                    let at = resp.interact_pointer_pos().or(resp.hover_pos()).unwrap_or(rect.center());
+                    drag_done = Some((entry.id.clone(), at));
+                }
             }
             let first_slot = slot_ids.is_empty();
             slot_ids.push(resp.id);
@@ -662,7 +670,10 @@ pub(super) fn tray_island(
                 hovered_popup = Some(egui::Popup::default_response_id(&resp));
             }
             let open_menu = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-            let is_front = front.as_deref() == Some(entry.id.as_str());
+            let is_front = group.iter().any(|member| front.as_deref() == Some(member.id.as_str()));
+            let minimized = group.iter().all(|member| member.minimized);
+            let badge = group.iter().any(|member| member.badge);
+            let attention = group.iter().any(|member| member.attention);
             let hot = resp.hovered() || resp.has_focus() || open_menu;
             // filled like a dock button whose window is shown: every open
             // window, not only the frontmost, so several can stand filled
@@ -670,8 +681,8 @@ pub(super) fn tray_island(
             // A minimized one rests on a faint white-grey ground instead:
             // the selection wash at a lower opacity, apart from both the
             // open windows' violet and the empty slots.
-            let open = !entry.minimized;
-            if entry.minimized {
+            let open = !minimized;
+            if minimized {
                 let ground = p.ink.gamma_multiply(if hot { 0.20 } else { 0.11 });
                 ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, ground);
             } else {
@@ -679,7 +690,7 @@ pub(super) fn tray_island(
             }
             let tint = if is_front {
                 p.on_accent
-            } else if entry.minimized {
+            } else if minimized {
                 if hot { p.ink } else { p.muted }
             } else {
                 slot_ink(p, hot || open, true)
@@ -694,14 +705,28 @@ pub(super) fn tray_island(
                     egui::Stroke::new(2.0, p.violet_light),
                 );
             }
+            // a group carries the count of its windows in the corner
+            if grouped {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap((group.len()).to_string(), egui::FontId::proportional(10.0), tint);
+                let at = Pos2::new(rect.right() - 4.0 - galley.size().x, rect.top() + 2.0);
+                ui.painter().galley(at, galley, tint);
+            }
             // two different waits, two different marks: an unsaved script
             // editor's dirty badge in amber, something new arrived in violet
-            if entry.badge {
-                ui.painter()
-                    .circle_filled(Pos2::new(rect.right() - 5.0, rect.top() + 5.0), 3.0, p.amber);
+            if badge {
+                let x = if grouped { rect.left() + 5.0 } else { rect.right() - 5.0 };
+                ui.painter().circle_filled(Pos2::new(x, rect.top() + 5.0), 3.0, p.amber);
             }
-            if entry.attention {
-                let x = if entry.badge { rect.right() - 13.0 } else { rect.right() - 5.0 };
+            if attention {
+                let x = if grouped {
+                    rect.left() + if badge { 13.0 } else { 5.0 }
+                } else if badge {
+                    rect.right() - 13.0
+                } else {
+                    rect.right() - 5.0
+                };
                 ui.painter().circle_filled(Pos2::new(x, rect.top() + 5.0), 3.0, p.violet_light);
             }
             // the keyboard focus ring, in the palette like every face here
@@ -713,14 +738,18 @@ pub(super) fn tray_island(
                     egui::StrokeKind::Inside,
                 );
             }
-            let state = if entry.minimized {
+            let state = if minimized {
                 aurora_i18n::tr!("window-tray-minimized")
             } else if is_front {
                 aurora_i18n::tr!("window-tray-active")
             } else {
                 aurora_i18n::tr!("window-tray-open")
             };
-            let tip = format!("{} — {}", entry.title, state);
+            let tip = if grouped {
+                format!("{} — {}", aurora_i18n::tr!("window-tray-group", count = group.len() as i64), state)
+            } else {
+                format!("{} — {}", entry.title, state)
+            };
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip.clone()));
             if resp.has_focus() {
                 let tip = tip.clone();
@@ -729,25 +758,53 @@ pub(super) fn tray_island(
                 });
             }
             let resp = resp.on_hover_text(tip);
-            if resp.clicked() {
-                crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
+            if grouped {
+                crate::ui::menu::dropdown_placed(
+                    &resp,
+                    p,
+                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                    Some((egui::RectAlign::TOP, 10.0)),
+                    |ui| {
+                        for member in group {
+                            tray_window_row(ui, &ctx, p, member, front.as_deref());
+                        }
+                    },
+                );
+                crate::ui::menu::context_menu_of_button(&resp, p, |ui| {
+                    tray_global_menu(&ctx, ui, p, entries);
+                });
+            } else {
+                if resp.clicked() {
+                    crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
+                }
+                crate::ui::menu::context_menu(&resp, p, |ui| {
+                    tray_entry_menu(&ctx, ui, p, entry, entries, front.as_deref());
+                });
             }
-            crate::ui::menu::context_menu(&resp, p, |ui| {
-                tray_entry_menu(&ctx, ui, p, entry, entries, front.as_deref());
-            });
+            // middle click closes the window, as the menu's Close and the
+            // preview card's cross do, with the window's own close cross
+            if resp.middle_clicked() {
+                for member in group {
+                    if member.closable {
+                        crate::ui::widgets::close_floater_of(&ctx, &member.id, member.instance);
+                    }
+                }
+            }
         };
-        if entries.len() <= fits {
-            for (i, entry) in entries.iter().enumerate() {
-                chicklet(ui, entry, inner.left() + i as f32 * (slot + GAP));
+        if groups.len() <= fits {
+            for (i, group) in groups.iter().enumerate() {
+                chicklet(ui, group, inner.left() + i as f32 * (slot + GAP));
             }
         } else {
             let shown = fits - 1;
-            for (i, entry) in entries[..shown].iter().enumerate() {
-                chicklet(ui, entry, inner.left() + i as f32 * (slot + GAP));
+            for (i, group) in groups[..shown].iter().enumerate() {
+                chicklet(ui, group, inner.left() + i as f32 * (slot + GAP));
             }
+            let hidden = entries.len() - groups[..shown].iter().map(|group| group.len()).sum::<usize>();
             let at = inner.left() + shown as f32 * (slot + GAP);
             let rect = Rect::from_min_size(Pos2::new(at, inner.top()), Vec2::new(slot, h));
             let resp = ui.interact(rect, Id::unique("window_tray_more"), Sense::click());
+            more_rect = Some(rect);
             slot_ids.push(resp.id);
             if resp.has_focus() {
                 focused_slot = Some(slot_ids.len() - 1);
@@ -763,13 +820,18 @@ pub(super) fn tray_island(
                 );
             }
             let ink = slot_ink(p, resp.hovered() || open, true);
-            let label = aurora_i18n::tr!("window-tray-more", n = (entries.len() - shown) as i64).to_string();
+            let label = aurora_i18n::tr!("window-tray-more", n = hidden as i64).to_string();
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
             let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(12.0), ink);
-            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
-            // what waits hidden shows here too: the same marks as the
-            // chicklets, dirty ahead of an arrived flash
-            if let Some(mark) = crate::ui::widgets::tray::overflow_mark(&entries[shown..]) {
+            ui.painter().galley(
+                crate::ui::widgets::row_text_origin(ui.painter(), &galley, rect.left(), rect.center().y),
+                galley,
+                ink,
+            );
+            // the overflow slot carries the waits of every window it hides
+            let hidden_entries: Vec<&crate::ui::widgets::tray::Entry> =
+                groups[shown..].iter().flat_map(|group| group.iter().copied()).collect();
+            if let Some(mark) = crate::ui::widgets::tray::overflow_mark(&hidden_entries) {
                 let color = match mark {
                     crate::ui::widgets::tray::Mark::Dirty => p.amber,
                     crate::ui::widgets::tray::Mark::Attention => p.violet_light,
@@ -777,12 +839,19 @@ pub(super) fn tray_island(
                 ui.painter()
                     .circle_filled(Pos2::new(rect.right() - 5.0, rect.top() + 5.0), 3.0, color);
             }
+            let _ = &hidden_entries;
+            crate::ui::menu::context_menu_of_button(&resp, p, |ui| {
+                tray_global_menu(&ctx, ui, p, entries);
+            });
             crate::ui::menu::dropdown_placed(
                 &resp,
                 p,
                 egui::PopupCloseBehavior::CloseOnClickOutside,
                 Some((egui::RectAlign::TOP, 10.0)),
                 |ui| {
+                    // the tray's own actions at the top of the overflow list
+                    tray_global_menu(&ctx, ui, p, entries);
+                    crate::ui::menu::separator(ui, p);
                     // more windows than fit: the rows scroll in the room
                     // above the tray, so none is cut off while its title
                     // bar is suppressed
@@ -791,43 +860,26 @@ pub(super) fn tray_island(
                         .id_salt("window_tray_overflow")
                         .max_height(room)
                         .show(ui, |ui| {
-                            for entry in &entries[shown..] {
-                                let state = if entry.minimized {
-                                    aurora_i18n::tr!("window-tray-minimized")
-                                } else if front.as_deref() == Some(entry.id.as_str()) {
-                                    aurora_i18n::tr!("window-tray-active")
-                                } else {
-                                    aurora_i18n::tr!("window-tray-open")
-                                };
-                                let label = format!("{} — {}", entry.title, state);
-                                let row = crate::ui::menu::item_row(ui, p, entry.icon(), &label);
-                                if row.clicked() {
-                                    crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
-                                    ui.close();
-                                }
-                                // the chicklet's menu on an overflow row too:
-                                // the list closes and the menu opens at the
-                                // pointer on the next frame (egui keeps one
-                                // popup open at a time)
-                                if row.secondary_clicked() {
-                                    let at = row.interact_pointer_pos().or(row.hover_pos()).unwrap_or(row.rect.center());
-                                    ctx.data_mut(|d| {
-                                        d.insert_temp(
-                                            Id::unique("window_tray_row_menu"),
-                                            RowMenu {
-                                                id: entry.id.clone(),
-                                                instance: entry.instance,
-                                                pos: at,
-                                                open: true,
-                                            },
-                                        );
-                                    });
-                                    ui.close();
+                            for group in &groups[shown..] {
+                                for member in group {
+                                    tray_window_row(ui, &ctx, p, member, front.as_deref());
                                 }
                             }
                         });
                 },
             );
+        }
+        // the tray's own menu on its free face: right click anywhere on
+        // the island that is not a chicklet or the overflow slot
+        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            && geo.tray.contains(pos)
+            && !slot_rects.iter().any(|(_, rect)| rect.contains(pos))
+            && more_rect.is_none_or(|rect| !rect.contains(pos))
+            && ctx.input(|i| i.pointer.secondary_clicked())
+        {
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::unique("window_tray_menu"), TrayMenu { pos, open: true });
+            });
         }
         // while a chicklet is dragged, the slot it would land in is lit
         if let Some(_id) = &dragging
@@ -846,6 +898,26 @@ pub(super) fn tray_island(
             );
         }
     });
+    // the tray's own right-click menu, at the pointer on its free face
+    let tray_menu_id = Id::unique("window_tray_menu");
+    let mut tray_menu = ctx.data(|d| d.get_temp::<TrayMenu>(tray_menu_id)).unwrap_or_default();
+    if tray_menu.open {
+        crate::ui::menu::popup_at(
+            &ctx,
+            Id::unique("window_tray_menu_popup"),
+            tray_menu.pos,
+            &mut tray_menu.open,
+            p,
+            |ui| {
+                tray_global_menu(&ctx, ui, p, entries);
+            },
+        );
+    }
+    if tray_menu.open {
+        ctx.data_mut(|d| d.insert_temp(tray_menu_id, tray_menu));
+    } else {
+        ctx.data_mut(|d| d.remove_temp::<TrayMenu>(tray_menu_id));
+    }
     // the overflow rows' right-click menu, at the pointer: the list closed
     // itself on the row's right click, since egui keeps one popup open at a
     // time. The row's window instance is checked, so a replacement window
@@ -1010,6 +1082,23 @@ impl Default for RowMenu {
     }
 }
 
+/// The tray's own right-click menu: where the pointer asked for it and
+/// whether it still shows.
+#[derive(Clone, Copy)]
+struct TrayMenu {
+    pos: Pos2,
+    open: bool,
+}
+
+impl Default for TrayMenu {
+    fn default() -> Self {
+        TrayMenu {
+            pos: Pos2::ZERO,
+            open: false,
+        }
+    }
+}
+
 /// The preview card last shown: its window, the chicklet it hangs on, its
 /// rect, and when the pointer left it (to cross the gap to the card).
 #[derive(Clone)]
@@ -1064,6 +1153,54 @@ fn tray_entry_menu(
         for other in others {
             crate::ui::widgets::close_floater_of(ctx, &other.id, other.instance);
         }
+    }
+}
+
+/// The tray's own menu: every orphan window at once, each through its own
+/// window instance. Right click on the tray, the top of the overflow list,
+/// or a grouped chicklet.
+fn tray_global_menu(ctx: &egui::Context, ui: &mut egui::Ui, p: &Palette, entries: &[&crate::ui::widgets::tray::Entry]) {
+    let any_open = entries.iter().any(|entry| !entry.minimized);
+    let any_minimized = entries.iter().any(|entry| entry.minimized);
+    if crate::ui::menu::item_if(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize-all"), any_open) {
+        crate::ui::widgets::tray::minimize_all(ctx, entries);
+    }
+    if crate::ui::menu::item_if(ui, p, "restore", aurora_i18n::tr!("window-tray-restore-all"), any_minimized) {
+        crate::ui::widgets::tray::restore_all(ctx, entries);
+    }
+}
+
+/// One window row of a tray list (the overflow list or a grouped chicklet):
+/// a click follows the chicklet rule, and a right click stores the window's
+/// menu for the next frame, when the list has closed.
+fn tray_window_row(ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette, entry: &crate::ui::widgets::tray::Entry, front: Option<&str>) {
+    let state = if entry.minimized {
+        aurora_i18n::tr!("window-tray-minimized")
+    } else if front == Some(entry.id.as_str()) {
+        aurora_i18n::tr!("window-tray-active")
+    } else {
+        aurora_i18n::tr!("window-tray-open")
+    };
+    let label = format!("{} — {}", entry.title, state);
+    let row = crate::ui::menu::item_row(ui, p, entry.icon(), &label);
+    if row.clicked() {
+        crate::ui::widgets::tray::click(ctx, &entry.id, entry.instance);
+        ui.close();
+    }
+    if row.secondary_clicked() {
+        let at = row.interact_pointer_pos().or(row.hover_pos()).unwrap_or(row.rect.center());
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::unique("window_tray_row_menu"),
+                RowMenu {
+                    id: entry.id.clone(),
+                    instance: entry.instance,
+                    pos: at,
+                    open: true,
+                },
+            );
+        });
+        ui.close();
     }
 }
 
@@ -2096,6 +2233,217 @@ mod tests {
         );
         assert!(!open_a, "Close others from the overflow row closed the other closable window");
         assert!(open_c, "the window without a close cross stays open");
+    }
+
+    /// Middle click closes a chicklet with the window's own close cross;
+    /// windows of one kind share a chicklet counted in the corner whose
+    /// click lists them; a right click on the tray's free face offers
+    /// Minimize all and Restore all for every orphan window.
+    #[test]
+    fn middle_click_closes_a_chicklet_and_groups_open_their_list() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut open_a = true;
+        let mut open_b = true;
+        let mut open_c = true;
+        let geo = Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(500.0, 500.0), Vec2::new(PAD * 2.0 + 4.0 * 34.0 + 3.0 * GAP, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+        let slot_at = |i: usize| Pos2::new(inner.left() + i as f32 * (34.0 + GAP) + 17.0, inner.top() + 17.0);
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let make = |id: &str, title: &str| tray::Entry {
+                        id: id.into(),
+                        title: title.into(),
+                        minimized: false,
+                        compact: false,
+                        headless: false,
+                        closable: true,
+                        attention: false,
+                        badge: false,
+                        instance: tray::instance_of(ui.ctx(), id).unwrap_or(0),
+                    };
+                    let entry_a = make("script_one", "Script One");
+                    let entry_b = make("script_two", "Script Two");
+                    let entry_c = make("other_window", "Other Window");
+                    let entries = tray::ordered(ui.ctx(), vec![&entry_a, &entry_b, &entry_c]);
+                    tray::publish(
+                        ui.ctx(),
+                        ["script_one", "script_two", "other_window"]
+                            .into_iter()
+                            .map(egui::Id::unique)
+                            .collect(),
+                        false,
+                    );
+                    tray_island(ui, &p, &icons, &geo, &entries, false);
+                    Floater::new("script_one", "Script One", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(
+                        ui.ctx(),
+                        &p,
+                        open_a,
+                        |_| {},
+                    );
+                    Floater::new("script_two", "Script Two", Pos2::new(280.0, 40.0), Vec2::new(200.0, 120.0)).show(
+                        ui.ctx(),
+                        &p,
+                        open_b,
+                        |_| {},
+                    );
+                    Floater::new("other_window", "Other Window", Pos2::new(40.0, 200.0), Vec2::new(200.0, 120.0)).show(
+                        ui.ctx(),
+                        &p,
+                        open_c,
+                        |_| {},
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let pointer = |pos: Pos2, button: egui::PointerButton, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let find = |out: &egui::FullOutput, text: &str| {
+            out.shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+        };
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        // two script editors share the first chicklet with a count, the
+        // other window stands alone in the second slot
+        let out = frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        assert!(find(&out, "2").is_some(), "grouped chicklet shows its count");
+        // a click on the group opens the list of those two windows
+        frame(
+            pointer(slot_at(0), egui::PointerButton::Primary, true),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        frame(
+            pointer(slot_at(0), egui::PointerButton::Primary, false),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        let mut out = frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        for _ in 0..2 {
+            out = frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        let row_b = out
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Script Two — ") => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+            .expect("group list shows Script Two");
+        assert!(
+            out.shapes
+                .iter()
+                .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Script One — "))),
+            "group list shows both script editors"
+        );
+        frame(
+            pointer(row_b, egui::PointerButton::Primary, true),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        frame(
+            pointer(row_b, egui::PointerButton::Primary, false),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        for _ in 0..2 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("script_two"),
+            "the list brings its window to the front"
+        );
+        // middle click on the single chicklet closes its window
+        frame(
+            pointer(slot_at(1), egui::PointerButton::Middle, true),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        frame(
+            pointer(slot_at(1), egui::PointerButton::Middle, false),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        assert!(!open_c, "middle click closed the window");
+        assert!(open_a && open_b, "the script editors stay open");
+        // right click on the tray's free face: Minimize all and Restore all
+        let free = Pos2::new(inner.right() - 8.0, inner.center().y);
+        frame(
+            pointer(free, egui::PointerButton::Secondary, true),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        frame(
+            pointer(free, egui::PointerButton::Secondary, false),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        let out = frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        let minimize = find(&out, aurora_i18n::tr!("window-tray-minimize-all")).expect("Minimize all on the tray menu");
+        assert!(
+            find(&out, aurora_i18n::tr!("window-tray-restore-all")).is_some(),
+            "Restore all on the tray menu"
+        );
+        frame(
+            pointer(minimize, egui::PointerButton::Primary, true),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        frame(
+            pointer(minimize, egui::PointerButton::Primary, false),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        assert!(crate::ui::widgets::floater_minimized(&ctx, "script_one"));
+        assert!(crate::ui::widgets::floater_minimized(&ctx, "script_two"));
     }
 
     /// Dragging a chicklet to another slot reorders the tray and remembers

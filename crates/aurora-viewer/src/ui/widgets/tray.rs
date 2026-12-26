@@ -46,6 +46,54 @@ impl Entry {
     pub fn icon(&self) -> &'static str {
         super::workspace::window_icon(&self.id)
     }
+
+    /// The window's kind, for grouping the tray: several script editors or
+    /// notecards share one chicklet. A window whose icon is the generic
+    /// fallback keeps a kind of its own, so unknown windows never group.
+    pub fn kind(&self) -> &str {
+        if self.id.starts_with("script_editor_") {
+            "script_editor"
+        } else if self.icon() == "layout-grid-filled" {
+            &self.id
+        } else {
+            self.icon()
+        }
+    }
+}
+
+/// The tray's chicklets in order: a window of a kind already shown joins
+/// that kind's group, and a new kind opens a group where it first stands.
+/// A group of one is an ordinary chicklet.
+pub fn grouped<'a>(entries: Vec<&'a Entry>) -> Vec<Vec<&'a Entry>> {
+    let mut groups: Vec<Vec<&'a Entry>> = Vec::new();
+    for entry in entries {
+        if let Some(group) = groups.iter_mut().find(|group| group[0].kind() == entry.kind()) {
+            group.push(entry);
+        } else {
+            groups.push(vec![entry]);
+        }
+    }
+    groups
+}
+
+/// Minimize every expanded window `entries` (the tray's Minimize all), each
+/// through its own window instance.
+pub fn minimize_all(ctx: &Context, entries: &[&Entry]) {
+    for entry in entries {
+        if !entry.minimized {
+            super::minimize_floater_of(ctx, &entry.id, entry.instance);
+        }
+    }
+}
+
+/// Restore every minimized window `entries` (the tray's Restore all), each
+/// through its own window instance.
+pub fn restore_all(ctx: &Context, entries: &[&Entry]) {
+    for entry in entries {
+        if entry.minimized {
+            super::expand_floater_of(ctx, &entry.id, entry.instance);
+        }
+    }
 }
 
 /// The windows recorded this frame and the frame before, shared so a
@@ -831,6 +879,50 @@ mod tests {
         ctx.data(|d| d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")))
             .map(|snap| snap.known.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn windows_of_one_kind_share_a_group_in_first_seen_order() {
+        let a = entry("script_one");
+        let b = entry("notecard_one");
+        let c = entry("script_two");
+        let d = entry("notecard_two");
+        let groups = grouped(vec![&a, &b, &c, &d]);
+        let ids: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|group| group.iter().map(|entry| entry.id.as_str()).collect())
+            .collect();
+        assert_eq!(ids, vec![vec!["script_one", "script_two"], vec!["notecard_one", "notecard_two"]]);
+    }
+
+    #[test]
+    fn minimize_all_and_restore_all_skip_replaced_window_instances() {
+        let ctx = egui::Context::default();
+        let mut one = entry("script_one");
+        let mut two = entry("script_two");
+        for _ in 0..2 {
+            run_frame(&ctx);
+        }
+        record(&ctx, one.clone());
+        record(&ctx, two.clone());
+        run_frame(&ctx);
+        one.instance = instance_of(&ctx, "script_one").expect("recorded");
+        two.instance = instance_of(&ctx, "script_two").expect("recorded");
+        minimize_all(&ctx, &[&one, &two]);
+        assert!(super::super::floater_minimized(&ctx, "script_one"));
+        assert!(super::super::floater_minimized(&ctx, "script_two"));
+        one.minimized = true;
+        two.minimized = true;
+        let entries: Vec<&Entry> = vec![&one, &two];
+        restore_all(&ctx, &entries);
+        assert!(super::super::floater_expand_pending(&ctx, "script_one"));
+        assert!(super::super::floater_expand_pending(&ctx, "script_two"));
+        // an old window's instance never touches the window that took its id
+        one.instance += 100;
+        let stale: Vec<&Entry> = vec![&one];
+        super::super::expand_floater(&ctx, "script_two");
+        restore_all(&ctx, &stale);
+        assert!(super::super::floater_expand_pending(&ctx, "script_one"));
     }
 
     #[test]

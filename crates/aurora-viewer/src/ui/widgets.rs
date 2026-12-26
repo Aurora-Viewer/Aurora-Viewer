@@ -3462,6 +3462,15 @@ pub fn minimize_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
     minimize_floater(ctx, id);
 }
 
+/// Expand `id`'s window instance `instance` (the tray's Restore all):
+/// dropped when that window has closed and its id now belongs to another.
+pub fn expand_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    expand_floater(ctx, id);
+}
+
 /// Undoes `minimize_floater` at once, for a window without a title bar that
 /// an older layout left minimized (the mini AO strip).
 pub fn unminimize_floater(ctx: &egui::Context, id: &str) {
