@@ -1849,6 +1849,10 @@ fn select_many_takes_each_linkset_once_in_one_message_and_leaves_attachments_out
     tool.click_select(&mut world, &settings, Some(other), false);
     tool.out.clear();
     assert!(tool.select_many(&mut world, &settings, &[child, other, root, attachment]));
+    // what the Delete question is about: no object that is left out
+    assert_eq!(selected_together(&world, &settings, &[child, attachment, other]), [child, other]);
+    assert_eq!(selected_together(&world, &settings, &[attachment, child]), [attachment]);
+    assert!(selected_together(&world, &settings, &[]).is_empty());
     let keys = |idxs: &[usize]| idxs.iter().map(|&i| world.objects.get(i).unwrap().key).collect::<Vec<_>>();
     assert_eq!(
         tool.selection,
