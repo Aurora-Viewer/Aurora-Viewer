@@ -568,6 +568,11 @@ struct Entry {
     /// BC7 would harm this texture (known from the transcoded cache).
     keep_rgba: bool,
     failures: u32,
+    /// Times its bytes were rejected since it was last decoded as fine as
+    /// wanted: a download that succeeds clears `failures`, not this. From
+    /// the first on, the whole file is asked for (`bytes_needed`), and only
+    /// a whole file counts further.
+    rejected: u8,
     retry_at: Option<Instant>,
     keep_pixels: bool,
     sculpt: Option<Arc<SculptMap>>,
@@ -673,6 +678,7 @@ impl Entry {
             transcoded: None,
             keep_rgba: false,
             failures: 0,
+            rejected: 0,
             retry_at: None,
             keep_pixels: false,
             sculpt: None,
@@ -937,6 +943,7 @@ impl Entry {
         self.keep_rgba = false;
         self.decode_attempt = DecodeAttempt::First;
         self.failures = 0;
+        self.rejected = 0;
         self.retry_at = None;
         self.last_error = None;
         self.error_logged = false;
@@ -2859,7 +2866,10 @@ impl TextureStreamer {
                 Self::settle(&mut self.todo, &mut self.counts, *id, e);
             }
             // not held: only its files, as removeFromCache
-            None => self.forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone()))),
+            None => {
+                self.evicted_gone.remove(id);
+                self.forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone())));
+            }
         }
         true
     }
@@ -4159,6 +4169,9 @@ impl TextureStreamer {
             // full resolution: the whole file (LLTextureFetch::createRequest),
             // the size estimate would miss the last quality layers
             Some(_) if e.want == 0 => usize::MAX,
+            // the start of the file did not decode: the same start again
+            // would not either, its rest may be what it lacks
+            _ if e.rejected > 0 => usize::MAX,
             Some(info) => aurora_assets::bytes_for_discard(info, e.want),
             None => first_bytes(e.px_now().min(e.loading_limit.map_or(f32::INFINITY, |side| side as f32))),
         }
@@ -4823,6 +4836,9 @@ impl TextureStreamer {
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
                     return;
                 }
+                if discard <= e.want {
+                    e.rejected = 0;
+                }
                 if sculpt.is_some() {
                     e.sculpt = sculpt;
                     self.generation += 1;
@@ -4867,11 +4883,29 @@ impl TextureStreamer {
                     }
                     let was_unavailable = e.unavailable();
                     e.failures += 1;
-                    if !was_unavailable && e.unavailable() {
-                        self.unavailable.push(id);
-                    }
+                    let mut wait = Duration::from_secs(2u64.pow(e.failures.min(6)));
                     // Corrupt cached data: drop it and refetch.
                     if let Some(record) = rejection {
+                        // Once only: what the server sends then does not
+                        // decode either, and it is given up as a missing
+                        // asset (LLTextureFetchWorker::doWork,
+                        // DECODE_IMAGE_UPDATE, Second Life viewer, retries
+                        // the cached file alone). The start of a file proves
+                        // nothing, whether its rest was not asked for or
+                        // could not be downloaded: the whole file is next.
+                        if !e.complete {
+                            e.rejected = e.rejected.max(1);
+                        } else if e.last_error.is_none() {
+                            e.rejected = e.rejected.saturating_add(1);
+                            if e.rejected > 1 {
+                                if e.rejected == 2 {
+                                    log::info!("texture {id}: what the server sends does not decode");
+                                }
+                                // (a coarser level already shown stays)
+                                e.gone = e.decoded.is_none();
+                                wait = Duration::from_secs(600);
+                            }
+                        }
                         e.decode_attempt = DecodeAttempt::First;
                         e.data = Arc::default();
                         e.complete = false;
@@ -4884,7 +4918,10 @@ impl TextureStreamer {
                     } else if !e.data.is_empty() {
                         e.decode_attempt = DecodeAttempt::Retry;
                     }
-                    e.retry_at = Some(Instant::now() + Duration::from_secs(2u64.pow(e.failures.min(6))));
+                    if !was_unavailable && e.unavailable() {
+                        self.unavailable.push(id);
+                    }
+                    e.retry_at = Some(Instant::now() + wait);
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
                 }
             }
@@ -7384,6 +7421,7 @@ mod tests {
             transcoded: None,
             keep_rgba: false,
             failures: 0,
+            rejected: 0,
             retry_at: None,
             keep_pixels: false,
             sculpt: None,
@@ -11270,6 +11308,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A file the server sends damaged is downloaded twice, then waits like
+    /// a missing one, each later download too; one cut by the network is not
+    /// taken for damaged, and a decode that succeeds starts the count again.
+    #[test]
+    fn a_texture_that_never_decodes_is_given_up_as_missing() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(17);
+        b.s.entries.insert(id, entry(None, 200.0));
+        let round = |b: &mut RefreshBench, cut: bool| {
+            b.s.by_fetch_key.insert(1, id);
+            b.s.on_fetch(FetchResult {
+                key: 1,
+                status: 200,
+                offset: 0,
+                complete: true,
+                total: None,
+                data: Ok(vec![1, 2, 3]),
+                cancelled: false,
+            });
+            assert!(!b.s.entries[&id].gone && b.s.entries[&id].failures == 0);
+            if cut {
+                b.s.entries.get_mut(&id).unwrap().last_error = Some("cut".into());
+            }
+            b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+            let record = CacheWrites::record_rejection(&b.dir, id, &[1, 2, 3]);
+            b.s.on_job(JobResult::TextureFailed {
+                id,
+                rejection: Some(record),
+            });
+            let e = &b.s.entries[&id];
+            assert!(e.data.is_empty());
+            let waits = e.retry_at.is_some_and(|t| t > Instant::now() + Duration::from_secs(500));
+            assert_eq!(waits, e.gone);
+            e.gone
+        };
+        assert!(!round(&mut b, true), "cut by the network");
+        assert!(!round(&mut b, false), "downloaded once more");
+        assert!(b.s.unavailable.is_empty());
+        assert!(round(&mut b, false));
+        assert!(b.s.is_unavailable(&id) && b.s.unavailable == [id]);
+        assert!(round(&mut b, false), "once each ten minutes from then on");
+        b.s.on_job(JobResult::Texture {
+            id,
+            discard: 0,
+            mips: Vec::new(),
+            staged: None,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+            pick_mask: None,
+            sculpt: None,
+        });
+        assert!(!round(&mut b, false), "it decoded since");
+    }
+
+    /// The start of a file that does not decode proves nothing: the whole
+    /// file is asked for next. Nor is a texture already shown coarser given
+    /// up for its finer levels.
+    #[test]
+    fn a_partial_texture_that_does_not_decode_is_asked_whole() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(18);
+        b.s.entries.insert(id, entry(None, 200.0));
+        assert!(TextureStreamer::bytes_needed(&b.s.entries[&id]) < usize::MAX);
+        let reject = |b: &mut RefreshBench, complete: bool| {
+            let e = b.s.entries.get_mut(&id).unwrap();
+            e.data = Arc::new(vec![1, 2, 3]);
+            e.complete = complete;
+            let record = CacheWrites::record_rejection(&b.dir, id, &[1, 2, 3]);
+            b.s.on_job(JobResult::TextureFailed {
+                id,
+                rejection: Some(record),
+            });
+        };
+        for _ in 0..3 {
+            reject(&mut b, false);
+            let e = &b.s.entries[&id];
+            assert!(e.rejected == 1 && !e.gone);
+            assert_eq!(TextureStreamer::bytes_needed(e), usize::MAX);
+        }
+        b.s.entries.get_mut(&id).unwrap().decoded = Some(3);
+        reject(&mut b, true);
+        let e = &b.s.entries[&id];
+        assert!(!e.gone && e.retry_at.is_some_and(|t| t > Instant::now() + Duration::from_secs(500)));
+        b.s.entries.get_mut(&id).unwrap().decoded = None;
+        reject(&mut b, true);
+        assert!(b.s.entries[&id].gone && b.s.is_unavailable(&id));
     }
 
     #[test]
