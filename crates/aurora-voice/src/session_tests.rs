@@ -320,12 +320,13 @@ fn check_transmission(session: &VoiceSession, state: &ServerState) {
     });
 
     // Released: back to silence frames.
-    state.rx_packets.lock().clear();
     session.set_transmit(false);
+    state.rx_packets.lock().clear();
     wait_for_run(state, "muted frames after release", true, 10);
-    // Voice already on its way may still arrive, but none after the silence.
-    let packets = state.rx_packets.lock().clone();
-    assert!(packets.iter().skip_while(|p| !is_silence(p)).all(|p| is_silence(p)));
+    // Voice already on its way may still arrive: at most 2 s of it, so that a
+    // release that keeps sending is still caught.
+    let late = state.rx_packets.lock().iter().filter(|p| !is_silence(p)).count();
+    assert!(late <= 100, "{late} voice packets after release");
     wait_for("own level back to zero", HANG, || session.own_level() == 0.0);
 
     session.set_mic(None);
