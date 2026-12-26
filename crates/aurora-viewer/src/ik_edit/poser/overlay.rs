@@ -89,12 +89,13 @@ impl Editor {
             self.poser.gesture = None;
             self.poser.move_shift = None;
         }
-        let Some(frame) = self.editor_frame(world) else {
+        let Some(mut frame) = self.editor_frame(world) else {
             self.poser.ctrl_hint = false;
             return;
         };
         let rig = &world.avatar_lib.rig;
         self.refresh_other_bones(rig);
+        self.settle_typed(ctx, rig, &mut frame);
         self.poser.camera = gizmo::camera(proj);
         if (self.selected.is_none() && !self.poser.unselected) || self.refresh {
             if let Some(bone) = self.selected.or((!self.poser.unselected).then_some(rig.pelvis)) {

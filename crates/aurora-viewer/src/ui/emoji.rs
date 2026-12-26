@@ -1,20 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm and Alchemy sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/lltoastnotifypanel.cpp, llrender/llfontfreetype.cpp,
 //   llcommon/llstring.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Henri Beauchamp (the text fonts before the emoji font,
+//     Second Life viewer commit 2f452d06e6)
 //   [Firestorm] llui/lltextbase.cpp
 //     Copyright (C) 2009-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] llui/llemojidictionary.cpp
 //     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Alchemy] newview/skins/default/xui/en/fonts.xml (release 7.1.9.2516-beta)
-//     no copyright line
+//   [Firestorm] newview/skins/default/xui/en/fonts.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
-// Viewer Project. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -229,21 +231,23 @@ const JUMBO_SCALE: f32 = 2.4;
 /// bitmap (136 × 128) instead of an enlarged blur.
 const DECODED: u32 = 64;
 
-/// The emoji below U+1F000 that no text font of Alchemy's chain has: its
+/// The emoji below U+1F000 that no text font of Firestorm's chain has: its
 /// script dialogs draw them with the emoji font, in colour ([`Emoji::has`]).
-/// Read on 2026-12-17 from the fonts of Alchemy 7.1.9.2516-beta and Windows
-/// that its fonts.xml names before the emoji font (DejaVu Sans, Arial, Noto
-/// Sans, Noto Sans Symbols, Symbols 2, Math, CJK and the other scripts, Yu
-/// Gothic): every other emoji of Noto Color Emoji below U+1F000 is text in its
-/// dialogs (▶ ◀ ✔ ♥ ☺ ⌚ ⭐ ☕ ⚡ ❤ ©). Firestorm's fewer text fonts leave a
-/// few more to its emoji font; the human compared both on the grid on
-/// 2026-12-17 and chose Alchemy's list.
-const SCRIPT_PICTURES: [char; 15] = [
-    '⏫', '⏬', '⏰', '✅', '✊', '✨', '❌', '❎', '❔', '❕', '➕', '➖', '➗', '➰', '➿',
+/// Read on 2026-12-23 from the text fonts its fonts.xml names (Inter, DejaVu
+/// Sans, Arial) and the fallbacks every Windows has (MS Gothic, Microsoft
+/// YaHei, Cambria, Malgun Gothic, Microsoft Sans Serif): every other emoji
+/// below U+1F000 is text in its dialogs (▶ ◀ ✔ ♥ ☺ ⌚ ☕ ⚡ ❤ ©). The first
+/// list came from Alchemy 7.1.9, whose symbol fonts left it fifteen of these;
+/// the human chose Firestorm's on 2026-12-23, as the feedback board asked for
+/// ⭐ and ⏱ in colour and Alchemy's newest release no longer has those fonts.
+const SCRIPT_PICTURES: [char; 55] = [
+    '⏩', '⏪', '⏫', '⏬', '⏭', '⏮', '⏯', '⏰', '⏱', '⏲', '⏳', '⏸', '⏹', '⏺', '⚽', '⚾', '⛄', '⛅', '⛈', '⛎', '⛏', '⛑', '⛓', '⛔',
+    '⛩', '⛪', '⛰', '⛱', '⛲', '⛳', '⛴', '⛵', '⛷', '⛸', '⛹', '⛺', '⛽', '✅', '✊', '✋', '✨', '❌', '❎', '❓', '❔', '❕', '❗',
+    '➕', '➖', '➗', '➰', '➿', '⬛', '⭐', '⭕',
 ];
 
-/// The emoji of `listed` a script's dialog draws as pictures: those the
-/// reference viewers' text fonts leave to the emoji font
+/// The emoji of `listed` a script's dialog draws as pictures: those
+/// Firestorm's text fonts leave to the emoji font
 /// ([`SCRIPT_PICTURES`]), and those no text face of every Aurora install
 /// has (Noto Sans and egui's own fonts: ⏯ ❣ ✍ ⛰…). Firestorm's
 /// `LLFontFreetype::addGlyph` takes those from its emoji font as its last
@@ -1067,18 +1071,20 @@ mod tests {
     }
 
     /// #6686: a script's dialog draws the symbols its text fonts have as
-    /// text, as Firestorm and Alchemy 7.1.9 do (▶ and ◀ as "next" / "back"
-    /// buttons), where chat draws them as pictures; the variation selectors
-    /// change nothing, as there.
+    /// text, as Firestorm does (▶ and ◀ as "next" / "back" buttons), where
+    /// chat draws them as pictures; the variation selectors change nothing,
+    /// as there.
     #[test]
     fn a_script_dialog_draws_text_symbols_as_text() {
         let mut emoji = Emoji::load();
-        for c in ['▶', '◀', '✔', '♥', '☺', '↔', '⌚', '⭐', '☕', '⚡', '❤', '⏩'] {
+        for c in ['▶', '◀', '✔', '✖', '♥', '☺', '↔', '⌚', '☕', '⚡', '❤'] {
             assert!(emoji.has(c), "{c} is a picture in chat");
             assert!(!emoji.script_dialog(|e| e.has(c)), "{c} is text in a script's dialog");
         }
-        // no text font of Alchemy has them, or from U+1F000: pictures in both
-        for c in ['✅', '✨', '❌', '➕', '⏰', '😀', '🔥', '🕊', '🌡'] {
+        // no text font of Firestorm has them, or from U+1F000: pictures in both
+        for c in [
+            '⭐', '⏱', '⏩', '❓', '❗', '⚽', '⛔', '✅', '✨', '❌', '➕', '⏰', '😀', '🔥', '🕊', '🌡',
+        ] {
             assert!(emoji.has(c), "{c} is a picture in chat");
             assert!(emoji.script_dialog(|e| e.has(c)), "{c} is a picture in a script's dialog");
         }
@@ -1091,6 +1097,29 @@ mod tests {
         assert_eq!(painted("✅\u{FE0E} 😀\u{FE0E}", true).0, 2, "nor does U+FE0E");
         assert_eq!(painted("▶ ◀", false).0, 2, "pictures in chat");
         assert!(emoji.only_emoji("▶\u{FE0E}"), "U+FE0E is no character of its own");
+    }
+
+    /// The dialog of a hunting game's HUD, asked for on the feedback board with
+    /// a picture of it: the emoji of each line is in colour, its stars and
+    /// arrows are text.
+    #[test]
+    fn a_hud_dialog_shows_each_of_its_emoji_in_colour() {
+        for line in [
+            "🔰 Net",
+            "🔆 Mode",
+            "🍯 Nectar",
+            "🧪 Potion",
+            "🦋 Companion",
+            "⏱\u{FE0F} Hunt Time",
+            "⭐ XP",
+            "💎 Value",
+            "🔺 Don't Click",
+            "🐝",
+            "🔧 Net Options",
+        ] {
+            assert_eq!(painted(line, true).0, 1, "{line}");
+        }
+        assert_eq!(painted("☆ Next Hunt ☆ → ←", true).0, 0, "text symbols");
     }
 
     /// A script's dialog draws no emoji as a missing glyph: one that no text

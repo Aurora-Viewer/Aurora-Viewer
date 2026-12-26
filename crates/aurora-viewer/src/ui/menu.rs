@@ -165,6 +165,107 @@ fn window_room(ctx: &egui::Context) -> Vec2 {
     room.max(Vec2::new(MIN_FIT_W, ROW_H))
 }
 
+/// Tag of a menu opened from a widget ([`placed`]): its [`Side`].
+const SIDE_TAG: &str = "aurora_menu_side";
+
+/// The side of its widget a menu opens on, and the height it has there
+/// ([`side_room`]).
+#[derive(Clone, Copy)]
+struct Side {
+    align: egui::RectAlign,
+    room: f32,
+}
+
+/// Where the side of a menu filtered by a search is kept, with the frame.
+fn searched_side_id(popup: Id) -> Id {
+    popup.with("aurora_menu_searched_side")
+}
+
+/// The side the menu `popup` was on a frame ago, if a search filtered it.
+fn searched_side(ctx: &egui::Context, popup: Id) -> Option<egui::RectAlign> {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<(u64, egui::RectAlign)>(searched_side_id(popup)))
+        .filter(|(last, _)| last + 1 >= frame)
+        .map(|(_, align)| align)
+}
+
+/// Above or below its widget, not beside it.
+fn above_or_below(align: egui::RectAlign) -> bool {
+    align.parent().y() != align.child().y()
+}
+
+/// The places beside its widget of a menu asked for there (`asked`: the side
+/// bars, the vertical blocks), in order; `None` for one asked for above or
+/// below, or `width` wide on the screen with no room for it on that side.
+fn beside(asked: egui::RectAlign, anchor: egui::Rect, width: f32, gap: f32, screen: egui::Rect) -> Option<&'static [egui::RectAlign; 3]> {
+    use egui::RectAlign as At;
+    const RIGHT: [At; 3] = [At::RIGHT, At::RIGHT_END, At::RIGHT_START];
+    const LEFT: [At; 3] = [At::LEFT, At::LEFT_END, At::LEFT_START];
+    match asked {
+        At::RIGHT => (anchor.right() + gap + width <= screen.right()).then_some(&RIGHT),
+        At::LEFT => (anchor.left() - gap - width >= screen.left()).then_some(&LEFT),
+        _ => None,
+    }
+}
+
+/// [`beside`] for a menu a search filtered: on the side it was on a frame ago
+/// (`kept`) as long as it has room there, rather than cross its button when
+/// the width of the results lets it back to the side asked for; then on that
+/// one, then on the other.
+fn searched_beside(
+    asked: egui::RectAlign,
+    kept: Option<egui::RectAlign>,
+    anchor: egui::Rect,
+    width: f32,
+    gap: f32,
+    screen: egui::Rect,
+) -> Option<&'static [egui::RectAlign; 3]> {
+    if above_or_below(asked) {
+        return None;
+    }
+    let kept = kept.filter(|align| !above_or_below(*align)).map(|align| match align.parent().x() {
+        egui::Align::Max => egui::RectAlign::RIGHT,
+        _ => egui::RectAlign::LEFT,
+    });
+    [kept, Some(asked), Some(asked.flipped_x())]
+        .into_iter()
+        .flatten()
+        .find_map(|at| beside(at, anchor, width, gap, screen))
+}
+
+/// The height a menu has on the screen at `align` of its widget `anchor`,
+/// for a list that scrolls in it. Read from the widget, which stands still,
+/// never from the menu's own place: egui places a menu from its size of the
+/// last frame, so that a menu opened upwards, its list as tall as the room
+/// under its top, climbed a little each frame until egui moved it to another
+/// side, and started again (#6968). A menu this tall fits at `align`: egui,
+/// which takes the first place it fits at (`find_best_align`), never leaves
+/// it for a later one.
+fn side_room(anchor: egui::Rect, align: egui::RectAlign, gap: f32, screen: egui::Rect) -> f32 {
+    let from = align.anchor(&anchor, gap).y;
+    match align.child().y() {
+        egui::Align::Min => screen.bottom() - from,
+        egui::Align::Max => from - screen.top(),
+        egui::Align::Center => 2.0 * (screen.bottom() - from).min(from - screen.top()),
+    }
+}
+
+/// The side of the menu `ui` is in ([`SIDE_TAG`]).
+fn menu_side(ui: &Ui) -> Option<Side> {
+    ui.stack()
+        .iter()
+        .find_map(|level| level.tags().get_downcast::<Side>(SIDE_TAG).copied())
+}
+
+/// The height left in the menu for a list from `ui`'s cursor on, and the
+/// menu's bottom edge ([`side_room`]).
+fn list_room(ui: &Ui) -> f32 {
+    let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().height(), |side| side.room);
+    // (what stands above the list in the menu, wherever the menu is)
+    let above = ui.cursor().top() - ui.max_rect().top();
+    (room - FRAME_ROOM - above - 2.0).max(3.0 * ROW_H)
+}
+
 /// Least width a row is cut to: its icon, a few letters and its right end.
 const MIN_FIT_W: f32 = 96.0;
 
@@ -611,13 +712,62 @@ fn placed(
     // the tag hands the same style and rule to the sub-menus
     let config = MenuConfig::new().close_behavior(close).style(style(p));
     let mut popup = popup;
-    if let Some((align, gap)) = place {
-        popup = popup.align(align).gap(gap);
+    // (`Popup::menu`'s own without a place)
+    let (asked, gap) = place.unwrap_or((egui::RectAlign::BOTTOM_START, 0.0));
+    popup = popup.align(asked).gap(gap);
+    let ctx = popup.ctx().clone();
+    let screen = ctx.content_rect();
+    // a menu of the bars is laid out in the screen's points, then scaled by
+    // their ratio from its widget (`bar_scale`); one made smaller still has
+    // to fit before it is, or egui would move it to another side
+    let ratio = if crate::ui::bar_scale::inside(&ctx) {
+        crate::ui::bar_scale::ratio(&ctx).max(1.0)
+    } else {
+        1.0
+    };
+    let mut side = Side {
+        align: asked,
+        room: screen.height() / ratio,
+    };
+    if let Some(anchor) = popup.get_anchor_rect() {
+        let width = popup.get_expected_size().map_or(0.0, |size| size.x * ratio);
+        let searched = searched_side(&ctx, popup.get_id());
+        if let Some(kept) = searched.filter(|align| above_or_below(*align)) {
+            // it keeps its side as its results come and go, rather than cross
+            // its button to the side asked for once they fit there
+            popup = popup.align(kept);
+            side.align = popup.get_best_align();
+            side.room = side_room(anchor, side.align, gap, screen) / ratio;
+        } else if searched.is_some()
+            && let Some([first, others @ ..]) = searched_beside(asked, searched, anchor, width, gap, screen)
+        {
+            // beside its button it takes the window's whole height, the same
+            // at each of these places, and egui moves it back on the screen
+            popup = popup.align(*first).align_alternatives(others);
+            side.align = popup.get_best_align();
+        } else {
+            // results too wide for both sides of the button go below or
+            // above it, where there is more room: egui, which measures them
+            // before the bars' scale, would leave them at a side, over it
+            // (`searched_beside` found neither wide enough)
+            if searched.is_some() && !above_or_below(asked) {
+                let room = |align| side_room(anchor, align, gap, screen);
+                let (below, above) = (egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_START);
+                popup = popup
+                    .align(if room(above) > room(below) { above } else { below })
+                    .align_alternatives(&[]);
+            }
+            side.align = popup.get_best_align();
+            side.room = side_room(anchor, side.align, gap, screen) / ratio;
+        }
     }
+    let info = egui::UiStackInfo::new(egui::UiKind::Menu)
+        .with_tag_value(MenuConfig::MENU_CONFIG_TAG, config)
+        .with_tag_value(SIDE_TAG, side);
     popup
         .close_behavior(close)
         .style(style(p))
-        .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
+        .info(info)
         .show(noted(&mut *body))
         .is_some()
 }
@@ -769,7 +919,11 @@ fn row_presented(
             End::Check(value) | End::CheckKeys(value, _) => Some(value),
             _ => None,
         };
-        return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked);
+        let keys = match end {
+            End::Keys(keys) | End::CheckKeys(_, keys) => keys,
+            _ => "",
+        };
+        return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked, keys);
     }
     if !filter_row(ui, p, label) {
         return hidden(ui);
@@ -951,7 +1105,9 @@ pub(crate) fn editable_row(
 }
 
 /// A catalogue menu row: always its icon and its label, so it needs no
-/// tooltip repeating the label.
+/// tooltip repeating the label, and the keys of its shortcut (an empty
+/// `keys` shows none).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn command_row(
     ui: &mut Ui,
     p: &Palette,
@@ -960,6 +1116,7 @@ pub(crate) fn command_row(
     enabled: bool,
     checked: Option<bool>,
     editable: bool,
+    keys: &str,
 ) -> egui::Response {
     let sense = if editable {
         Sense::click_and_drag()
@@ -968,7 +1125,12 @@ pub(crate) fn command_row(
     } else {
         Sense::hover()
     };
-    let end = checked.map_or(End::None, End::Check);
+    let end = match checked {
+        Some(on) if keys.is_empty() => End::Check(on),
+        Some(on) => End::CheckKeys(on, keys),
+        None if keys.is_empty() => End::None,
+        None => End::Keys(keys),
+    };
     row_presented(ui, p, Lead::Icon(icon), label, label, enabled, end, false, sense)
 }
 
@@ -1439,7 +1601,7 @@ pub(crate) fn command_submenu(
 /// `command_submenu`, one copy for every body (`widgets::dyn_body`).
 fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: &mut dyn FnMut(&mut Ui)) -> egui::Response {
     if super::toolbar::commands::scanning() {
-        let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None);
+        let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None, "");
         super::toolbar::commands::descend(ui, enabled, &mut *body);
         return response;
     }
@@ -2042,7 +2204,11 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     // a broad query lists more entries than the window holds: they scroll
     // and the field stays in place (the popup, sized on the last frame,
     // would otherwise hold them to the height of the unfiltered menu)
-    let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
+    let room = list_room(ui);
+    if let Some(side) = menu_side(ui) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(searched_side_id(ui.layer_id().id), (frame, side.align)));
+    }
     crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
@@ -2060,15 +2226,28 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     }
 }
 
-/// `AURORA_DEMO_MENU_SEARCH=<query>`: the wolf menu of the islands (the
-/// default bars) clicked at frames 540–541 and `query` typed in its search
-/// field at 560; capture frame 620.
-pub fn search_demo_events(frame: u64) -> Vec<egui::Event> {
+/// `AURORA_DEMO_MENU_SEARCH=<query>`: the wolf menu, wherever its button is
+/// (`AURORA_DEMO_TOOLBAR=aurora-menu-bottom` puts it in the bottom bar),
+/// clicked at frames 540–541 and `query` typed in its search field at 560;
+/// capture frame 620.
+pub fn search_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     static QUERY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let Some(query) = QUERY.get_or_init(|| std::env::var("AURORA_DEMO_MENU_SEARCH").ok()) else {
         return Vec::new();
     };
-    let wolf = egui::pos2(30.0, 30.0);
+    if !matches!(frame, 540 | 541 | 550 | 560) {
+        return Vec::new();
+    }
+    let wolf = [
+        Id::unique("bars_island_menu"),
+        Id::unique("classic_main_menu"),
+        super::bars::tool_button_id("aurora_menu"),
+    ]
+    .into_iter()
+    .find_map(|id| ctx.read_response(id))
+    .map_or(egui::pos2(30.0, 30.0), |button| {
+        crate::ui::bar_scale::layer_rect_on_screen(ctx, button.layer_id, button.rect).center()
+    });
     let click = |pressed| egui::Event::PointerButton {
         pos: wolf,
         button: egui::PointerButton::Primary,
@@ -2084,6 +2263,9 @@ pub fn search_demo_events(frame: u64) -> Vec<egui::Event> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod search_tests;
 
 #[cfg(test)]
 mod tests {

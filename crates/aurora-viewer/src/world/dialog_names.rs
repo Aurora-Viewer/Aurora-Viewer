@@ -43,6 +43,21 @@ fn breaks_line(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
+/// The text of a script's card, menu or link offer, under a line that names
+/// the owner of its object (`owner` as `shown` gives it, none when empty).
+/// The card's title is one line and names the object. The Second Life viewer,
+/// Firestorm and Alchemy name both in the notice's text (ScriptDialog and
+/// LoadWebPage, indra/newview/skins/default/xui/en/notifications.xml).
+pub fn owned(owner: &str, text: &str) -> String {
+    if owner.is_empty() {
+        return text.to_owned();
+    }
+    format!(
+        "{}\n{text}",
+        aurora_i18n::tr!("world-notifications-object-owner", name = owner.to_owned())
+    )
+}
+
 /// `name` as a dialog shows it: on one line, in its own order. A run of
 /// line breaks and controls is one space, none at the ends nor next to a
 /// space already there.

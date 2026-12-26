@@ -53,15 +53,10 @@ impl App {
         if !fresh {
             return;
         }
-        let hud = self
-            .settings
-            .show_huds
-            .then_some(self.scene.lists.hud_view)
-            .flatten()
-            .and_then(|view| {
-                self.scene
-                    .color_at_ray(&self.world, view.ray(self.cursor_pos.0, self.cursor_pos.1), true, f32::INFINITY)
-            });
+        let hud = self.huds_shown().then_some(self.scene.lists.hud_view).flatten().and_then(|view| {
+            self.scene
+                .color_at_ray(&self.world, view.ray(self.cursor_pos.0, self.cursor_pos.1), true, f32::INFINITY)
+        });
         let color = hud.or_else(|| {
             self.gfx
                 .as_ref()

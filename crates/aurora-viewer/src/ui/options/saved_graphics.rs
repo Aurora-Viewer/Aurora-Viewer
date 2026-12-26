@@ -25,7 +25,7 @@ impl Editor {
     fn request_save_as(&mut self, s: &Settings) {
         self.name.clear();
         self.focus_name = true;
-        self.pending = Some(Pending::Save(Box::new(Saved::capture(s))));
+        self.pending = Some(Pending::Save(Box::new(Saved::capture_own(s))));
     }
 }
 
@@ -55,7 +55,7 @@ pub(super) fn controls(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mu
     let current = saved::choices(s);
     let selected = saved::selected(s).map(str::to_owned);
     let label = match selected.as_deref() {
-        Some(name) if s.graphics_saved[name] != Saved::capture(s) => tr!("graphics-saved-modified", name = name.to_owned()),
+        Some(name) if saved::modified(s) => tr!("graphics-saved-modified", name = name.to_owned()),
         Some(name) => name.to_owned(),
         None => tr!("ui-options-preset-custom").to_owned(),
     };
@@ -189,10 +189,11 @@ pub(super) fn confirm(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &m
                 s.graphics_saved.insert(name.clone(), *values);
                 s.graphics_saved_active = Some(name);
             }
-            Some(Pending::Replace(name, values)) => {
-                s.graphics_saved.insert(name.clone(), *values);
-                s.graphics_saved_active = Some(name);
-            }
+            // (chosen: also the profile the demo had selected)
+            Some(Pending::Replace(name, values)) => s.choose(|s| {
+                s.graphics_saved.insert(name.clone(), (*values).clone());
+                s.graphics_saved_active = Some(name.clone());
+            }),
             Some(Pending::Delete(name)) => {
                 s.graphics_saved.remove(&name);
                 if s.graphics_saved_active.as_ref() == Some(&name) {
@@ -311,6 +312,65 @@ mod tests {
         button(&mut frames, &mut s, &mut st, tr!("common-save"));
         button(&mut frames, &mut s, &mut st, tr!("common-save"));
         assert_eq!(s.graphics_saved["Night"].quality.draw_distance, 224.0);
+    }
+
+    /// A launch with `AURORA_SHADOWS=0`: the mark says whether Save would
+    /// change the profile, not whether the variable changed what is drawn.
+    #[test]
+    fn graphics_saved_modified_follows_the_users_own_values_under_a_test_variable() {
+        let modified = |frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi, name: &str| {
+            let mark = tr!("graphics-saved-modified", name = name.to_owned());
+            let texts = frame(frames, s, st, vec![]);
+            let marked = texts.iter().any(|t| t.source == mark);
+            assert!(marked || texts.iter().any(|t| t.source == name), "{name} is the profile shown");
+            marked
+        };
+        let mut frames = Frames::new();
+        let mut st = OptionsUi::default();
+        let mut s = Settings {
+            shadows: true,
+            shadow_quality: 2,
+            ..Settings::default()
+        };
+        s.graphics_saved.insert("Night".into(), Saved::capture(&s));
+        s.graphics_saved_active = Some("Night".into());
+        s.hold_over(|s| (s.shadows, s.shadow_quality) = (false, 0));
+        assert!(!modified(&mut frames, &mut s, &mut st, "Night"), "the user changed nothing");
+        s.draw_distance = 192.0;
+        assert!(modified(&mut frames, &mut s, &mut st, "Night"), "changed by hand");
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert_eq!(s.graphics_saved["Night"].quality.draw_distance, 192.0);
+        assert!(!modified(&mut frames, &mut s, &mut st, "Night"), "Save clears it");
+        button(&mut frames, &mut s, &mut st, tr!("graphics-saved-save-as"));
+        frame(&mut frames, &mut s, &mut st, vec![egui::Event::Text("Dusk".into())]);
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(!modified(&mut frames, &mut s, &mut st, "Dusk"), "nor right after Save as");
+        // the variable's value is the profile's, the user's is not
+        s.graphics_saved.get_mut("Dusk").unwrap().quality.shadow_quality = 0;
+        s.graphics_saved.get_mut("Dusk").unwrap().shadows = false;
+        assert!(modified(&mut frames, &mut s, &mut st, "Dusk"), "Save would change it");
+    }
+
+    #[test]
+    fn graphics_saved_replacing_the_demos_selected_profile_makes_it_the_users() {
+        let mut frames = Frames::new();
+        let mut st = OptionsUi::default();
+        let mut s = Settings::default();
+        let own = Saved::capture(&s);
+        s.hold_over(saved::demo);
+        let name = "My photo profile";
+        assert_eq!(saved::selected(&s), Some(name));
+        button(&mut frames, &mut s, &mut st, tr!("graphics-saved-save-as"));
+        frame(&mut frames, &mut s, &mut st, vec![egui::Event::Text(name.into())]);
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(matches!(st.saved_graphics.pending, Some(Pending::Replace(..))));
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(st.saved_graphics.pending.is_none(), "replaced");
+        assert!(s.graphics_saved[name] == own, "the user's own values");
+        assert!(!saved::modified(&s), "no mark right after it");
+        let file = s.to_saved();
+        assert_eq!(saved::selected(&file), Some(name));
+        assert!(file.graphics_saved[name] == own);
     }
 
     #[test]

@@ -40,7 +40,7 @@ mod state;
 mod transmit;
 mod transport;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -120,6 +120,22 @@ impl Closing {
     /// The session's thread has ended: nothing is left to wait for.
     pub fn is_finished(&self) -> bool {
         self.thread.as_ref().is_none_or(|thread| thread.is_finished())
+    }
+}
+
+/// What the viewer asks of each of the voice's threads as it starts: its
+/// priority. They must be on time every 10 ms, whatever the workers of the
+/// textures and of the meshes do.
+static THREAD_START: OnceLock<fn()> = OnceLock::new();
+
+/// Set once, before the first session.
+pub fn set_thread_start(start: fn()) {
+    let _ = THREAD_START.set(start);
+}
+
+fn thread_starts() {
+    if let Some(start) = THREAD_START.get() {
+        start();
     }
 }
 
@@ -237,9 +253,11 @@ impl VoiceSession {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let thread_shared = shared.clone();
         let spawned = thread::Builder::new().name("aurora-voice".into()).spawn(move || {
+            thread_starts();
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .thread_name("aurora-voice-rt")
+                .on_thread_start(thread_starts)
                 .enable_all()
                 .build()
             {
