@@ -21,6 +21,15 @@ impl App {
         self.build.ui.color_picker.pipette || self.script_editors.color_pipette() || shared::armed(&self.egui_ctx)
     }
 
+    /// After the windows: the slots a compact picker saved this pass go to
+    /// the build color picker's palette, which they share, and the settings
+    /// are saved at once (not in demo mode), as the script editor does.
+    pub(super) fn keep_saved_colors(&mut self, ctx: &egui::Context) {
+        if crate::ui::widgets::color::saved::keep(ctx, &mut self.settings.build.color_picker) && !self.demo {
+            self.settings.save();
+        }
+    }
+
     /// The mouse button that sampled is released: the eyedropper is put down.
     pub(super) fn release_color_pipette(&mut self) {
         if shared::armed(&self.egui_ctx) {

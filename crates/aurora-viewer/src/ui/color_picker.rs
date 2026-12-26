@@ -24,8 +24,8 @@ mod tests;
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use model::{Draft, bytes, hex, hsl_to_rgb, lsl, parse_hex};
-pub use model::{Preferences, Rgb};
+use model::{Draft, hsl_to_rgb, lsl, parse_hex};
+pub use model::{Preferences, Rgb, bytes, hex};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -614,7 +614,12 @@ impl ColorPicker {
                     ui.painter().rect_stroke(
                         rect,
                         ui.visuals().window_corner_radius,
-                        Stroke::new(if dropping { 2.0 } else { 1.0 }, if dropping { p.violet } else { p.raised }),
+                        if dropping {
+                            Stroke::new(2.0, p.violet)
+                        } else {
+                            // high contrast: the shared outline, as in the compact pickers
+                            super::widgets::border_stroke(p, Stroke::new(1.0, p.raised))
+                        },
                         egui::StrokeKind::Inside,
                     );
                     if let Some(rgb) = response.dnd_release_payload::<Rgb>() {
