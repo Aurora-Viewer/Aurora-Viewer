@@ -4498,6 +4498,7 @@ dev-toolbox-preview-nobody = Personne n'est en vue pour recevoir la lumière.
 dev-toolbox-shader-reload-started = Rechargement des shaders depuis les sources…
 dev-toolbox-shader-reload-done = Shaders rechargés en { $ms } ms. Modifiés : { $files }
 dev-toolbox-shader-reload-failed = Échec du rechargement des shaders, les shaders actuels sont conservés : { $error }
+dev-toolbox-shader-reload-no-checkout = aucun dossier des sources pour cette version
 dev-toolbox-live = En direct
 dev-toolbox-see-warnings = Voir et copier (J3)
 dev-toolbox-no-warning = Aucun avertissement depuis le lancement

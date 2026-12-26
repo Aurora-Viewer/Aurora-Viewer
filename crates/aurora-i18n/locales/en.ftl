@@ -4492,6 +4492,7 @@ dev-toolbox-preview-nobody = No one is in view to receive the light.
 dev-toolbox-shader-reload-started = Reloading the shaders from the source checkout…
 dev-toolbox-shader-reload-done = Shaders reloaded in { $ms } ms. Changed: { $files }
 dev-toolbox-shader-reload-failed = Shader reload failed, the current shaders are kept: { $error }
+dev-toolbox-shader-reload-no-checkout = no source checkout for this build
 dev-toolbox-live = Live
 dev-toolbox-see-warnings = View and copy (J3)
 dev-toolbox-no-warning = No warning since the start
