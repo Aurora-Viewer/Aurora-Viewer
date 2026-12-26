@@ -4138,6 +4138,21 @@ fn navigate_transcript(
                     drafting = true;
                     return true;
                 }
+                // typed on the lines, it goes to the field (`select_lines`),
+                // and the keys after it are the field's
+                Event::Text(t) if focused == Some(false) && !t.chars().any(char::is_control) => {
+                    focused = Some(true);
+                    drafting = true;
+                    return true;
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                } if focused == Some(false) => {
+                    focused = Some(true);
+                    return true;
+                }
                 Event::Key {
                     key: Key::Home | Key::End, ..
                 } if focused == Some(true) && drafting => return true,
@@ -6599,8 +6614,7 @@ mod tests {
         let composer = Id::unique(("conv_input", Option::<uuid::Uuid>::None));
         let elsewhere = Id::unique(("conv_input", Some(uuid::Uuid::from_u128(1))));
         let drafting = std::cell::Cell::new(false);
-        let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32, height| {
-            let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
+        let frame_with_events = |focus, events: Vec<egui::Event>, focused, correction: f32, height| {
             let mut offset = 0.0;
             let mut output = ctx.run_ui(
                 RawInput {
@@ -6633,6 +6647,10 @@ mod tests {
             output.textures_delta.clear();
             offset
         };
+        let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32, height| {
+            let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
+            frame_with_events(focus, events, focused, correction, height)
+        };
         let frame = |focus, keys: &[Key], modifiers, focused| frame_with_correction(focus, keys, modifiers, focused, 0.0, 100.0);
         let end = frame(transcript, &[], Modifiers::NONE, true);
         assert!(end > 100.0);
@@ -6653,7 +6671,16 @@ mod tests {
         assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), older);
         assert_eq!(frame(transcript, &[Key::Home], Modifiers::NONE, true), 0.0);
         assert_eq!(frame(composer, &[Key::PageDown], Modifiers::NONE, true), 90.0);
+        // Enter on the lines hands the keyboard to the field, draft and all
+        let key = |key| transcript_key(key, Modifiers::NONE);
+        let entered = vec![key(Key::Enter), key(Key::Home)];
+        let kept = frame(composer, &[], Modifiers::NONE, true);
+        assert_eq!(frame_with_events(transcript, entered, true, 0.0, 100.0), kept);
         drafting.set(false);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        // so does text typed on them, which starts a draft
+        let typed = vec![key(Key::PageUp), egui::Event::Text("x".into()), key(Key::Home)];
+        assert_eq!(frame_with_events(transcript, typed, true, 0.0, 100.0), older);
         assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
         // Page Up bound to a chat shortcut stays the field's, and still
         // scrolls from the lines

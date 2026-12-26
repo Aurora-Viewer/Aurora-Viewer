@@ -458,7 +458,7 @@ are planned or in progress: they are not in the viewer yet.
   to left, in name tags, bubbles, floating text and conversations. A long
   IM goes out as several messages instead of being cut off. With the messages
   or message field focused, Page Up and Page Down scroll with a small overlap.
-  Home jumps to the oldest message and End returns to the latest; in a
+  Home jumps to the oldest loaded message and End returns to the latest; in a
   message being typed, Home and End keep moving the text cursor.
 - **Messages that matter, in front of you**: a message an estate manager
   sends to the region shows as a card in the middle of the screen, like a
