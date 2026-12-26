@@ -310,6 +310,10 @@ impl BuyLandUi {
         self.error = None;
         self.processing = false;
         self.agreed = false;
+        // the confirmation was asked for the offer before: its OK would buy
+        // at a price the user was not asked about (the Second Life viewer's
+        // keeps its text, and the price it read at the selection)
+        self.confirm = None;
         self.remove_contribution = false;
         // setAmount(cashBuy, true): the shortfall, estimated by the preflight
         let shortfall = self.funds(world).shortfall();
@@ -1237,7 +1241,9 @@ impl BuyLandUi {
             answer = answer.or(Some(false));
         }
         match answer {
-            Some(true) => self.start_buy(world, Password(password)),
+            // (what the Purchase button asks may have changed meanwhile)
+            Some(true) if self.buy_enabled(world) => self.start_buy(world, Password(password)),
+            Some(true) => Vec::new(),
             Some(false) => Vec::new(),
             None => {
                 self.confirm = Some(password);
@@ -1441,6 +1447,41 @@ mod tests {
             })]
         ));
         assert!(ui.bought);
+    }
+
+    /// The owner changes the price while the confirmation is open: it closes,
+    /// and the covenant must be agreed to again.
+    #[test]
+    fn a_changed_offer_closes_the_confirmation() {
+        let offer = |price: i32, prims: i32| {
+            Selection::Ready(Target {
+                handle: 7,
+                parcel: Arc::new(ParcelInfo {
+                    local_id: 3,
+                    sale_price: price,
+                    area: 512,
+                    total_prims: prims,
+                    ..Default::default()
+                }),
+                multiple: false,
+                rect: (0.0, 0.0, 16.0, 16.0),
+                spans_regions: false,
+            })
+        };
+        let mut ui = BuyLandUi {
+            open: true,
+            ..Default::default()
+        };
+        let mut world = test_world();
+        let now = Instant::now();
+        ui.sync(&mut world, offer(10, 0), now);
+        ui.agreed = true;
+        ui.confirm = Some("typed".into());
+        // newer figures of the same offer leave it open
+        ui.sync(&mut world, offer(10, 5), now);
+        assert!(ui.agreed && ui.confirm.is_some());
+        ui.sync(&mut world, offer(99, 5), now);
+        assert!(!ui.agreed && ui.confirm.is_none());
     }
 
     #[test]
