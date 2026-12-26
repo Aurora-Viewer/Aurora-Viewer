@@ -413,7 +413,9 @@ struct Network {
     back: Vec<FetchResult>,
     /// The lengths at which the first bytes of each file were ever held.
     lengths: BTreeMap<(usize, usize), BTreeSet<usize>>,
-    /// The textures whose line broke behind some bytes, which are lost.
+    /// The textures whose line broke behind some bytes, which are lost, and
+    /// those of which a request failed while nothing of them was shown yet
+    /// (`Storm::frame`).
     broke: BTreeSet<usize>,
 }
 
@@ -990,7 +992,7 @@ impl Storm {
             adaptive,
             ..
         } = self;
-        std::thread::scope(|scope| {
+        let make_do = std::thread::scope(|scope| {
             if let Some(shop) = shop.filter(|_| together) {
                 scope.spawn(move || network.goes_on(&shop));
             }
@@ -1004,6 +1006,13 @@ impl Storm {
             s.take_finished(Duration::from_millis(if late { 0 } else { 50 }));
             s.adaptive.tick(now, *adaptive && !s.full_resolution, moving);
             s.update(jobs, &b.fetcher, ONLINE);
+            // (after a failure, the first picture is made of the bytes held, by
+            // the usual rule, and no more of them are asked for at that size)
+            let makes_do = |texture: &usize| {
+                let e = s.entries.get(&WORLD[*texture].id);
+                e.is_some_and(|e| e.failures > 0 && e.info.is_some() && e.decoded.is_none() && !e.data.is_empty())
+            };
+            let make_do: Vec<usize> = (0..WORLD.len()).filter(makes_do).collect();
             s.reduce(frame, |slot, levels, waited| card.shrink(slot, levels, waited));
             card.frame();
             s.upload_in(card, jobs, UploadBudget::for_frame(frame));
@@ -1045,7 +1054,9 @@ impl Storm {
                 bytes: live,
             };
             s.travel_on(card, jobs, room, now);
+            make_do
         });
+        self.network.broke.extend(make_do);
         let silent = self.b.s.silent.is_some_and(|until| Instant::now() < until);
         self.met[0] += u64::from(silent);
         // (by what was known of them before this frame: see above)
@@ -1278,7 +1289,7 @@ impl Storm {
         (self.card.full, self.card.crowded, self.hidden) = (None, false, false);
         self.target = 1 << 30;
         self.b.s.full_resolution = false;
-        let until = Instant::now() + Duration::from_secs(60);
+        let mut until = Instant::now() + Duration::from_secs(60);
         let (began, mut quiet, mut steps) = (self.pictures, 0, 0u32);
         loop {
             // (the clock waits for the disk, which writes the list of a visit
@@ -1306,6 +1317,14 @@ impl Storm {
                 self.network.answers(&shop);
             }
             let restless = self.restless();
+            if restless.is_none() {
+                // (the workers are waited for without one more frame: at each,
+                // a disk that takes nothing is given everything again, and a
+                // full machine has little time for them)
+                let since = Instant::now();
+                self.waits_for_jobs();
+                until += since.elapsed();
+            }
             quiet = match &restless {
                 Some(_) => 0,
                 None => quiet + u32::from(free == workers),
@@ -1315,7 +1334,7 @@ impl Storm {
             }
             let what = restless.unwrap_or_default();
             assert!(Instant::now() < until, "never at rest ({free} of {workers} workers free): {what}");
-            if quiet == 0 || free < workers {
+            if quiet == 0 {
                 std::thread::sleep(Duration::from_micros(300));
             }
         }
@@ -1469,8 +1488,9 @@ impl Storm {
             })
             .collect();
         // (the line of these broke once what had come made their picture: those
-        // bytes are lost, and nothing was left to ask for; a shorter reply may
-        // have come since)
+        // bytes are lost, and nothing was left to ask for. Or a request failed
+        // before their first picture, and what was held had to do. A shorter
+        // reply may have come since)
         let broke = |&texture: &usize| {
             let failed = self.b.s.entries[&WORLD[texture].id].failures > 0;
             failed || (self.network.broke.contains(&texture) && self.lacks_bytes(texture))
