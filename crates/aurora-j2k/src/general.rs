@@ -102,8 +102,9 @@ pub struct Made {
     pub has_enough: bool,
     /// The proof that the file is an encoder's whole work, asked by `Want::proof` and false without it: every tile, every part of a tile
     /// (as long as it says, in order, as many as announced), every packet of every layer, resolution and component, nothing left between
-    /// them, no marker in the bytes of a block, the numbers and the symbols that the encoder put there to be checked, and the end marker at
-    /// the very end.
+    /// them, no marker in the bytes of a block, the numbers that the encoder put there to be checked, and the end marker at the very end.
+    /// The symbols that it may have put in the blocks, to be checked as well, are looked at in those that this picture is made of: a
+    /// picture halved some times leaves the others alone.
     pub is_complete: bool,
 }
 

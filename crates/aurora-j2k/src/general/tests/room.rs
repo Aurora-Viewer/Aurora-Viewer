@@ -427,6 +427,47 @@ fn what_a_single_block_takes_counts_as_well() {
     }
 }
 
+/// The same decoder has several of them, which want something else each: the first one here has the most pieces to put together, the other
+/// one the most planes and the longest segment. Each of its lists stays as long as one of them needed it.
+#[test]
+fn what_blocks_of_two_kinds_take_adds_up() {
+    let layers = 33;
+    let header = Header {
+        components: 1,
+        levels: 0,
+        layers,
+        guard_bits: 7,
+        exponent: Some(31),
+        ..Header::of_one_tile(128, 64)
+    };
+    let mut file = header.start();
+    // a region of interest, 255 planes above the rest
+    segment(&mut file, 0xFF5E, &[0, 0, 255]);
+    let (many, long) = (vec![0x35; 150_000], vec![0x35; 266_000]);
+    let mut row = RowOfBlocks::new(&[(0, 272), (0, 0)]);
+    let packets = (0..layers).flat_map(|layer| {
+        let of_second = if layer < 6 { vec![(145, &long[..])] } else { vec![] };
+        let (packet, body) = row.packet(&[vec![(1, &many)], of_second]);
+        [packet, body].concat()
+    });
+    part(&mut file, 0, 0, &[], &packets.collect::<Vec<u8>>());
+    file.extend(EOC);
+    for (megabytes, expected) in [(16, Err(Error::TooLarge)), (20, Err(Error::TooLarge)), (32, Ok(true))] {
+        let limits = Limits {
+            bytes: (megabytes << 20) + 4 * 128 * 64,
+            ..Limits::default()
+        };
+        let (read, taken) = cost(|| {
+            Reader::default()
+                .read_within(&limits, &file, 0, PROOF)
+                .map(|(made, _)| made.has_enough)
+        });
+        println!("{megabytes} MB: {read:?}, {} bytes", taken.bytes);
+        assert_eq!(read, expected, "{megabytes} MB");
+        assert!(taken.bytes <= limits.bytes as isize, "{} bytes", taken.bytes);
+    }
+}
+
 /// Nothing is kept from other files beside one that asks for all the memory, not even while its headers are in doubt.
 #[test]
 fn what_was_kept_goes_before_all_the_memory_is_asked_for() {

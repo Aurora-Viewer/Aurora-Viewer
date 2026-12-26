@@ -219,7 +219,8 @@ impl Part {
             segment(&mut self.segments, 0xFF58, &[&[0], &self.lengths[..]].concat());
         }
         if options.packed_headers == Place::Tiles {
-            // 255 pieces at most, short ones if they can be
+            // 255 pieces at most, short ones if they can be. They end anywhere, where the standard has a piece end with a packet header:
+            // a decoder that puts them together has no need of that
             let length = (within(dice, 5..=400) as usize).max(self.headers.len().div_ceil(255));
             let mut pieces: Vec<&[u8]> = self.headers.chunks(length).collect();
             if pieces.is_empty() {
@@ -304,7 +305,7 @@ impl Options {
         }
     }
 
-    /// PPM: the packet headers of all the parts, each with its length before it, in pieces that end anywhere.
+    /// PPM: the packet headers of all the parts, each with its length before it, in pieces that end anywhere, like those of PPT.
     fn pack_headers(&self, file: &mut Vec<u8>, parts: &[Part], dice: &mut Dice) {
         let with_length = |part: &Part| [&(part.headers.len() as u32).to_be_bytes()[..], &part.headers].concat();
         let all: Vec<u8> = parts.iter().flat_map(with_length).collect();

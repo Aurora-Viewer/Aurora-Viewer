@@ -41,6 +41,7 @@ fn headers(dice: &mut Dice, (across, down): (u32, u32), layers: u32) -> Vec<Vec<
     }
     let empty_planes: Vec<u32> = (0..count).map(|_| dice.below(12) as u32).collect();
     let mut trees = [&first_layers, &empty_planes].map(|values| Writer::new(across as usize, values));
+    let mut length_bits = vec![3; count];
     let of_layer = |layer: u32| {
         let mut bits = BitWriter::default();
         for (index, &first) in first_layers.iter().enumerate() {
@@ -57,11 +58,12 @@ fn headers(dice: &mut Dice, (across, down): (u32, u32), layers: u32) -> Vec<Vec<
                 first == layer
             };
             if is_there {
-                // one pass, sometimes a longer length, and a few bytes
+                // one pass, sometimes a longer length, from there on, and a few bytes
                 bits.put(0);
                 let more = u32::from(dice.one_in(20));
                 bits.number(0b10 * more, 1 + more);
-                bits.number(dice.below(8) as u32, 3);
+                length_bits[index] += more;
+                bits.number(dice.below(8) as u32, length_bits[index]);
             }
         }
         bits.end_header()

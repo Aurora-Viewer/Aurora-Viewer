@@ -6,7 +6,7 @@
 
 use super::states::NONE;
 use crate::codestream::BlockStyle;
-use crate::general::memory::{Full, copy_lists, pay};
+use crate::general::memory::{Full, copy_lists, grow, held, pay};
 use std::ops::Range;
 
 /// The bits of a place that say where it is in its chunk, and the bytes of a chunk.
@@ -14,6 +14,8 @@ const CHUNK_BITS: u32 = 18;
 const CHUNK: usize = 1 << CHUNK_BITS;
 /// Bytes of the longest contribution, and a few more: 164 passes that are a segment each, whose lengths have 31 bits at most.
 const LONGEST: usize = 1024;
+/// Those of a length that is written as a number, at most: its 31 bits, seven a byte.
+pub const LONGEST_LENGTH: usize = 5;
 /// The first bytes of a contribution: the place of the next one of the same block; after its last one, that of its first one.
 const LINK: usize = 4;
 
@@ -78,7 +80,7 @@ impl Contributions {
     }
 
     pub fn held(&self) -> usize {
-        self.chunks.iter().map(Vec::capacity).sum()
+        held(&self.chunks) + self.chunks.iter().map(held).sum::<usize>()
     }
 
     /// After all those that there are, and before those that come.
@@ -95,6 +97,7 @@ impl Contributions {
             if self.current >> (32 - CHUNK_BITS) > 0 {
                 return Err(Full::now());
             }
+            grow(&mut self.chunks, free)?;
             // most tiles have few: only the first chunk starts small
             let bytes = if self.current == 0 { 4 * LONGEST } else { CHUNK };
             pay(free, bytes)?;
