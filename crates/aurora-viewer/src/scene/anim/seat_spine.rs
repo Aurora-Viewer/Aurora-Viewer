@@ -335,32 +335,37 @@ mod tests {
 
     #[test]
     fn a_leaning_stand_that_ends_on_the_seat_keeps_its_bend() {
-        let mut avatar = Avatar::standing();
-        let lean = fading(&avatar.rig, &["mSpine2"], 0.3, 0.5);
-        avatar.loaded.push((LEAN, lean));
-        avatar.load(STAND, &["mHipLeft"], 0.1);
-        let chair = Uuid::from_u128(6);
-        avatar.load(chair, &["mHipLeft"], 1.0);
-        for t in [0.0, 5.0, 10.0] {
-            avatar.frame(t, &[LEAN]);
+        // an AO usually plays another stand after the seat, at times the same
+        for same_stand_first in [false, true] {
+            let mut avatar = Avatar::standing();
+            let lean = fading(&avatar.rig, &["mSpine2"], 0.3, 0.5);
+            avatar.loaded.push((LEAN, lean));
+            avatar.load(STAND, &["mHipLeft"], 0.1);
+            let chair = Uuid::from_u128(6);
+            avatar.load(chair, &["mHipLeft"], 1.0);
+            for t in [0.0, 5.0, 10.0] {
+                avatar.frame(t, &[LEAN]);
+            }
+            // the sit leaves the spine alone; the stand eases out on the
+            // seat, its stop a little late
+            avatar.c.sitting = true;
+            avatar.frame(10.1, &[LEAN, chair]);
+            for t in [10.2, 10.4, 12.0] {
+                avatar.frame(t, &[chair]);
+            }
+            avatar.c.sitting = false;
+            if same_stand_first {
+                for t in [12.1, 30.0, 47.0] {
+                    avatar.frame(t, &[LEAN]);
+                }
+            }
+            // a stand that leaves the spine alone
+            for t in [47.1, 48.0, 50.0] {
+                avatar.frame(t, &[STAND]);
+            }
+            let bend = avatar.bend("mSpine2");
+            assert!((bend - 0.3).abs() < 1e-2, "held, same stand first {same_stand_first}: {bend}");
         }
-        // the sit leaves the spine alone; the stand eases out on the seat,
-        // its stop a little late
-        avatar.c.sitting = true;
-        avatar.frame(10.1, &[LEAN, chair]);
-        for t in [10.2, 10.4, 12.0] {
-            avatar.frame(t, &[chair]);
-        }
-        avatar.c.sitting = false;
-        // the same stand again, then one that leaves the spine alone
-        for t in [12.1, 30.0, 47.0] {
-            avatar.frame(t, &[LEAN]);
-        }
-        for t in [47.1, 48.0, 50.0] {
-            avatar.frame(t, &[STAND]);
-        }
-        let bend = avatar.bend("mSpine2");
-        assert!((bend - 0.3).abs() < 1e-2, "held, as in the reference viewers: {bend}");
     }
 
     #[test]
