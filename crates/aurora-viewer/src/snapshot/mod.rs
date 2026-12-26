@@ -153,22 +153,33 @@ impl Resolution {
     }
 }
 
-/// File format on disk (SnapshotFormat: PNG, JPEG, BMP).
+/// File format on disk (SnapshotFormat: PNG, JPEG, BMP, WEBP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileFormat {
     Png,
     Jpeg,
     Bmp,
+    WebP,
 }
 
 impl FileFormat {
-    pub const ALL: [FileFormat; 3] = [FileFormat::Png, FileFormat::Jpeg, FileFormat::Bmp];
+    pub const ALL: [FileFormat; 4] = [FileFormat::Png, FileFormat::Jpeg, FileFormat::Bmp, FileFormat::WebP];
 
     pub fn extension(self) -> &'static str {
         match self {
             FileFormat::Png => "png",
             FileFormat::Jpeg => "jpg",
             FileFormat::Bmp => "bmp",
+            FileFormat::WebP => "webp",
+        }
+    }
+
+    pub fn alpha_support(self) -> bool {
+        match self {
+            FileFormat::Png => true,
+            FileFormat::Jpeg => false,
+            FileFormat::Bmp => false,
+            FileFormat::WebP => true,
         }
     }
 
@@ -177,6 +188,7 @@ impl FileFormat {
             FileFormat::Png => "PNG",
             FileFormat::Jpeg => "JPEG",
             FileFormat::Bmp => "BMP",
+            FileFormat::WebP => "Web P Lossless",
         }
     }
 
@@ -187,6 +199,7 @@ impl FileFormat {
             "png" => Some(FileFormat::Png),
             "jpg" | "jpeg" => Some(FileFormat::Jpeg),
             "bmp" => Some(FileFormat::Bmp),
+            "webp" => Some(FileFormat::WebP),
             _ => None,
         }
     }

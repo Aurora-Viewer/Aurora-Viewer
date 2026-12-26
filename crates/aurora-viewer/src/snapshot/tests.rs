@@ -521,7 +521,7 @@ fn saved_photos_read_back_in_every_format() {
         assert_eq!(saved.thumb.2.len(), (saved.thumb.0 * saved.thumb.1 * 4) as usize);
     }
     let recent = gallery::recent(&dir, 10);
-    assert_eq!(recent.len(), 3);
+    assert_eq!(recent.len(), 4);
     assert!(gallery::load_thumbnail(&recent[0]).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -579,6 +579,38 @@ fn a_cut_out_photo_keeps_its_alpha_in_the_png_and_its_colour_when_reduced() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_cut_out_photo_keeps_its_alpha_in_the_webp_and_its_colour_when_reduced() {
+    let dir = std::env::temp_dir().join(format!("aurora-photo-cutout-{}", std::process::id()));
+    let path = dir.join("cutout.webp");
+    // left half a red subject, a half covered column, the rest empty
+    let (w, h) = (4u32, 2u32);
+    let mut rgba = Vec::new();
+    for _ in 0..h {
+        rgba.extend_from_slice(&[255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 128, 0, 0, 0, 0]);
+    }
+    save::save(
+        save::Job {
+            width: w,
+            height: h,
+            rgba: rgba.clone(),
+            format: FileFormat::WebP,
+            jpeg_quality: 75,
+            path: path.clone(),
+            alpha: true,
+        },
+        &AtomicU32::new(0),
+    )
+    .unwrap();
+    let back = image::open(&path).unwrap().to_rgba8();
+    assert_eq!(back.get_pixel(2, 1).0, [255, 0, 0, 128]);
+    assert_eq!(back.get_pixel(3, 0).0, [0, 0, 0, 0]);
+    // halved: the empty pixels take nothing from the subject's colour
+    let (_, _, half) = save::downscale(w, h, &rgba, 2);
+    assert_eq!(&half[..4], &[255, 0, 0, 255]);
+    assert_eq!(&half[4..8], &[255, 0, 0, 64]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 #[test]
 fn guides_draw_inside_the_frame() {
     for g in Guide::ALL {
