@@ -4376,9 +4376,12 @@ impl App {
         self.region_ui = Default::default();
         self.panels.region_estate = false;
         self.sim_console_input = Default::default();
+        self.panels.sim_console = false;
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
         self.build.session_ended();
+        // (LLFloaterTools::onClose, like `BuildTool::close`)
+        self.settings.build.edit_linked = false;
     }
 
     fn back_to_login(&mut self, error: Option<String>) {

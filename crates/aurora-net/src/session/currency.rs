@@ -14,22 +14,51 @@
 //! helper pages (`crate::currency`, `crate::land_tool`), answered as an
 //! event.
 
-use super::Session;
+use super::{EqMessage, Session};
+use crate::EventSender;
 use crate::currency::{self, CurrencyQuote, Password};
 use crate::land_tool::{self, LandToolBuy};
 use crate::types::NetEvent;
+use tokio::sync::mpsc;
+
+/// Where a helper's answer goes: to the session that asked. The events are
+/// shared by every session of the viewer, and an answer names no purchase: a
+/// late one would release what the next login, of another account maybe, has
+/// pending.
+struct Answers {
+    events: EventSender,
+    /// Closed once that session is over.
+    session: mpsc::UnboundedSender<EqMessage>,
+}
+
+impl Answers {
+    fn send(&self, answer: NetEvent) {
+        if self.session.is_closed() {
+            log::info!("the answer of a purchase helper came after its session: dropped");
+            return;
+        }
+        let _ = self.events.send(answer);
+    }
+}
 
 impl Session<'_> {
+    fn answers(&self) -> Answers {
+        Answers {
+            events: self.sh.events.clone(),
+            session: self.eq_tx.clone(),
+        }
+    }
+
     /// LLCurrencyUIManager::Impl::updateCurrencyInfo.
     pub(super) fn currency_quote(&mut self, helper: String, amount: i32) {
         let params = currency::quote_params(self.login.agent_id, self.login.secure_session_id, amount);
         let http = self.sh.http.clone();
-        let events = self.sh.events.clone();
+        let answers = self.answers();
         tokio::spawn(async move {
             let result = currency::call(&http, &helper, currency::PAGE, "getCurrencyQuote", params)
                 .await
                 .and_then(|r| currency::parse_quote(&r));
-            let _ = events.send(NetEvent::CurrencyQuote { amount, result });
+            answers.send(NetEvent::CurrencyQuote { amount, result });
         });
     }
 
@@ -43,7 +72,7 @@ impl Session<'_> {
         }
         let params = currency::buy_params(self.login.agent_id, self.login.secure_session_id, &quote, &password);
         let http = self.sh.http.clone();
-        let events = self.sh.events.clone();
+        let answers = self.answers();
         tokio::spawn(async move {
             let result = currency::call(&http, &helper, currency::PAGE, "buyCurrency", params)
                 .await
@@ -52,7 +81,7 @@ impl Session<'_> {
                 Ok(()) => log::info!("buyCurrency: accepted"),
                 Err(e) => log::warn!("buyCurrency: refused ({})", e.message),
             }
-            let _ = events.send(NetEvent::CurrencyBought(result));
+            answers.send(NetEvent::CurrencyBought(result));
         });
     }
 
@@ -60,12 +89,12 @@ impl Session<'_> {
     pub(super) fn land_tool_preflight(&mut self, helper: String, billable_area: i32, currency_buy: i32) {
         let params = land_tool::preflight_params(self.login.agent_id, self.login.secure_session_id, billable_area, currency_buy);
         let http = self.sh.http.clone();
-        let events = self.sh.events.clone();
+        let answers = self.answers();
         tokio::spawn(async move {
             let result = currency::call(&http, &helper, land_tool::PAGE, "preflightBuyLandPrep", params)
                 .await
                 .and_then(|r| land_tool::parse_preflight(&r));
-            let _ = events.send(NetEvent::LandToolPreflight {
+            answers.send(NetEvent::LandToolPreflight {
                 billable_area,
                 currency_buy,
                 result,
@@ -83,7 +112,7 @@ impl Session<'_> {
         }
         let params = land_tool::buy_params(self.login.agent_id, self.login.secure_session_id, &request);
         let http = self.sh.http.clone();
-        let events = self.sh.events.clone();
+        let answers = self.answers();
         tokio::spawn(async move {
             let result = currency::call(&http, &helper, land_tool::PAGE, "buyLandPrep", params)
                 .await
@@ -92,7 +121,29 @@ impl Session<'_> {
                 Ok(()) => log::info!("buyLandPrep: accepted"),
                 Err(e) => log::warn!("buyLandPrep: refused ({})", e.message),
             }
-            let _ = events.send(NetEvent::LandToolPrepared(result));
+            answers.send(NetEvent::LandToolPrepared(result));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A purchase accepted after the logout is not told to the next session.
+    #[test]
+    fn a_helper_s_answer_ends_with_its_session() {
+        let (tx, received) = crossbeam_channel::unbounded();
+        let (session, session_rx) = mpsc::unbounded_channel();
+        let answers = Answers {
+            events: EventSender(tx),
+            session,
+        };
+        answers.send(NetEvent::LandToolPrepared(Ok(())));
+        assert!(matches!(received.try_recv(), Ok((_, NetEvent::LandToolPrepared(Ok(()))))));
+        drop(session_rx);
+        answers.send(NetEvent::LandToolPrepared(Ok(())));
+        answers.send(NetEvent::CurrencyBought(Ok(())));
+        assert!(received.try_recv().is_err());
     }
 }

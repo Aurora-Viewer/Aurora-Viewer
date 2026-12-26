@@ -519,10 +519,14 @@ mod tests {
         tool.ui.edits.insert("name", "typed".into());
         tool.ui.confirm = Some(super::super::Confirm::DeleteMedia);
         tool.ui.tex_tab = 1;
+        tool.open_build(crate::build::Tool::Create);
+        tool.open = true;
+        tool.main_open = true;
         tool.session_ended();
+        assert!(!tool.open && !tool.main_open && tool.tool_windows().is_empty());
         assert!(tool.ui.color_edit.is_none() && !tool.ui.color_picker.is_open());
         assert!(tool.ui.edits.is_empty() && tool.ui.confirm.is_none() && tool.selection.is_empty());
-        assert_eq!(tool.ui.tex_tab, 1, "what the window shows stays");
+        assert_eq!(tool.ui.tex_tab, 1, "the tab shown last stays");
         tool.cancel_color_picker(&mut world);
         tool.commit_color_edit();
         assert!(tool.color_preview.is_empty() && tool.out.is_empty());

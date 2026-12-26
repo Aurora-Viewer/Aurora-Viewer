@@ -1581,20 +1581,19 @@ impl BuildTool {
     /// awaited in it reaches the next one, which may be another account's,
     /// in the same region with the same objects. A colour being tried is
     /// dropped as it is: putting the old one back would send it to the next
-    /// session. The tool in use and the windows stay; a field added to the
-    /// struct is not carried over unless it is named below.
+    /// session. The windows close, as `close` leaves them; a field added to
+    /// the struct is not carried over unless it is named below.
     pub fn session_ended(&mut self) {
+        if self.replacement_busy() {
+            // what it already sent stays done: nobody is left to finish it
+            log::warn!("object replacement interrupted by the end of the session: the objects may be partly changed");
+        }
         let mut old = std::mem::take(self);
         old.ui.session_ended();
         *self = BuildTool {
             wireframe_supported: old.wireframe_supported,
-            open: old.open,
             tool: old.tool,
-            main_open: old.main_open,
-            tool_windows: old.tool_windows,
             edit_mode: old.edit_mode,
-            focus_mode: old.focus_mode,
-            grab_mode: old.grab_mode,
             // (the view's zoom on a HUD is put back once it is not selected)
             hud_editing: old.hud_editing,
             confirm_contents_delete: old.confirm_contents_delete,
