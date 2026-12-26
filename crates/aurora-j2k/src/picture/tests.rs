@@ -22,7 +22,7 @@ fn each_limit_counts_by_itself() {
     };
     let any_size = Limits {
         side: u64::MAX,
-        pixels: u64::MAX - 1,
+        pixels: u64::MAX,
         bytes: u64::MAX,
     };
     // whether it is allowed; if not, whether larger limits are worth a try

@@ -9,6 +9,7 @@ use super::settings::Coding;
 use super::*;
 use crate::file::tests::writer::{File, Header, write};
 use crate::file::tests::{any_file, plain_file, segment_at};
+use crate::picture::Error::TooLarge;
 use crate::witness::blocks::Dice;
 
 /// The first box of a JP2 file.
@@ -432,6 +433,20 @@ fn a_part_with_an_impossible_tile_finds_its_place() {
     assert_eq!(places(&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)]), [(0, 1), (1, 1), (2, 1), (3, 2)]);
 }
 
+/// `file` with other components, of three bytes each: the samples of one, and its steps.
+fn with_components(file: &[u8], components: &[[u8; 3]]) -> Vec<u8> {
+    let (siz, count) = (segment_at(file, 0x51), components.len() as u16);
+    [
+        &file[..siz - 2],
+        &(38 + 3 * count).to_be_bytes(),
+        &file[siz..siz + 34],
+        &count.to_be_bytes(),
+        components.as_flattened(),
+        &file[siz + 45..],
+    ]
+    .concat()
+}
+
 /// The tile-parts mean the same with another main header, unless there are other tiles, or as many components as make their numbers longer.
 #[test]
 fn the_tile_parts_stay_where_another_main_header_leaves_them() {
@@ -442,19 +457,7 @@ fn the_tile_parts_stay_where_another_main_header_leaves_them() {
         other[place] = value;
         other
     };
-    let with_components = |count: u16| {
-        let length = (38 + 3 * count).to_be_bytes();
-        let components = [7, 1, 1].repeat(count.into());
-        [
-            &file[..siz - 2],
-            &length,
-            &file[siz..siz + 34],
-            &count.to_be_bytes(),
-            &components,
-            &file[siz + 45..],
-        ]
-        .concat()
-    };
+    let with_components = |count: usize| with_components(&file, &vec![[7, 1, 1]; count]);
     let mut stream = Codestream::read(&file).expect("a sound file");
     let mut change = |other: &[u8]| {
         let is_changed = stream.change_main_header(other, usize::MAX);
@@ -475,6 +478,76 @@ fn the_tile_parts_stay_where_another_main_header_leaves_them() {
     let marker = segment_at(&file, 0x5C) - 3;
     let mut stream = Codestream::read(&with(marker, 0x60)).expect("a main header without a quantiser");
     assert_eq!(stream.change_main_header(&file, usize::MAX), Ok(false));
+}
+
+/// With another main header a file says of itself what it would say if it were read again; but what was wrong before is not forgotten.
+#[test]
+fn a_file_is_as_sound_as_its_other_main_header() {
+    let plain = four_tiles(&[(0, 0), (1, 0), (2, 0), (3, 0)]);
+    let (siz, qcd) = (segment_at(&plain, 0x51), segment_at(&plain, 0x5C));
+    let with = |place: usize, value: u8| {
+        let mut other = plain.clone();
+        other[place] = value;
+        other
+    };
+    let boxed = |more: u32| {
+        let length = plain.len() as u32 + 8 + more;
+        [SIGNATURE, &length.to_be_bytes()[..], b"jp2c", &plain].concat()
+    };
+    let changes = [
+        ("another depth", plain.clone(), with(siz + 36, 11), true),
+        ("more components", plain.clone(), with_components(&plain, &[[7, 1, 1]; 200]), true),
+        ("a quantiser of the wrong kind", plain.clone(), with(qcd, plain[qcd] ^ 2), false),
+        ("a box of the wrong length", boxed(0), boxed(1), false),
+    ];
+    for (what, file, other, is_sound) in changes {
+        let mut stream = Codestream::read(&file).expect("a sound file");
+        assert!(stream.is_exact);
+        for file in [&other, &file] {
+            assert_eq!(stream.change_main_header(file, usize::MAX), Ok(true), "{what}");
+            let says = [stream.is_sound, stream.is_whole, stream.is_exact];
+            assert_eq!(says, [is_sound, true, is_sound], "{what}");
+            assert_eq!(stream.held, Codestream::read(file).expect(what).held, "{what}");
+        }
+    }
+}
+
+/// Thousands of components, each with other steps than the one before: they count among what is held, before they are there.
+#[test]
+fn the_components_take_no_more_than_is_said() {
+    let components: Vec<[u8; 3]> = (0..16_384).map(|number| [7, 1 + number as u8 % 2, 1]).collect();
+    let file = with_components(&four_tiles(&[(0, 0)]), &components);
+    let stream = Codestream::read(&file).expect("a sound file");
+    let Grid { components, runs, .. } = &stream.grid;
+    assert_eq!((components.len(), runs.len()), (16_384, 16_384));
+    let taken = components.capacity() * size_of_val(&components[0]) + runs.capacity() * size_of_val(&runs[0]);
+    assert!(taken <= stream.held, "{taken} bytes taken, {} said", stream.held);
+    let less = Codestream::read_within(&file, taken - 1).map(|stream| stream.held);
+    assert_eq!(less, Err(TooLarge));
+}
+
+/// A segment says with its length as well what it holds: one that has a byte more, or that no quantiser may have, is not sound.
+#[test]
+fn a_segment_is_as_long_as_what_it_says() {
+    let (_, file) = plain_file(false);
+    let segments: [(&str, u8, &[u8]); 7] = [
+        ("COD", 0x52, &[0, 0, 0, 1, 0, 1, 4, 4, 0, 1]),
+        ("COD with precincts", 0x52, &[1, 0, 0, 1, 0, 1, 4, 4, 0, 1, 0x88, 0x88]),
+        ("COC", 0x53, &[1, 0, 1, 4, 4, 0, 1]),
+        ("QCC, lossless", 0x5D, &[1, 0x40, 0x48, 0x48, 0x48, 0x48]),
+        ("QCC, one step", 0x5D, &[1, 0x41, 0x48, 1]),
+        ("RGN", 0x5E, &[1, 0, 7]),
+        ("QCC, a step a band", 0x5D, &[1, 0x42, 0x48, 1, 0x48, 2, 0x48, 3, 0x48, 4]),
+    ];
+    for (name, marker, body) in segments {
+        let with = |more: &[u8]| {
+            let length = (2 + body.len() + more.len()) as u16;
+            let segment = [&[0xFF, marker], &length.to_be_bytes()[..], body, more].concat();
+            verdict(&with_segments(&file.bytes, &segment))
+        };
+        assert_eq!(with(&[]), EXACT, "{name}");
+        assert_eq!(with(&[0]), [false, true, false], "{name}, and one byte more");
+    }
 }
 
 /// A box that says that the file goes on after its end, and one that is right.

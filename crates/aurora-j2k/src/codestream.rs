@@ -71,6 +71,8 @@ pub struct Codestream {
     pub own_segments: (usize, usize),
     /// Bytes of memory that all this takes, at most.
     pub held: usize,
+    /// Those of the main header, among them.
+    main_held: usize,
 }
 
 /// A tile, all its parts together.
@@ -155,9 +157,10 @@ impl Codestream {
     }
 
     /// Takes the main header of `file`, which has the same tile-parts as the file that was read, if it holds no more than `memory` bytes.
-    /// False, and nothing changes, when they are to be read again, for they do not mean the same with these headers.
+    /// False, and nothing changes, when they are to be read again, for they do not mean the same with these headers. A file that was not
+    /// sound stays so: what was wrong may have been in its tile-parts.
     pub fn change_main_header(&mut self, file: &[u8], memory: usize) -> Result<bool, Error> {
-        let place = boxes::codestream(file)?.0;
+        let (place, box_is_right) = boxes::codestream(file)?;
         let start = place.start;
         let other = Codestream::main_header(&file[place], start, memory)?.stream;
         let has_wide_numbers = |stream: &Codestream| stream.grid.components.len() >= WIDE_COMPONENTS;
@@ -167,6 +170,10 @@ impl Codestream {
             && has_wide_numbers(&other) == has_wide_numbers(self);
         if is_alike {
             (self.grid, self.main) = (other.grid, other.main);
+            self.is_sound &= box_is_right && other.is_sound;
+            self.is_exact &= self.is_sound;
+            self.held = self.held - self.main_held + other.held;
+            self.main_held = other.held;
         }
         Ok(is_alike)
     }
@@ -186,9 +193,11 @@ impl Codestream {
         } else {
             stated
         };
-        let grid = Grid::read(bytes.get(SIZ_BODY..after(count)).ok_or(CUT)?, count)?;
+        let picture = bytes.get(SIZ_BODY..after(count)).ok_or(CUT)?;
+        let mut held = 0;
+        hold(&mut held, Grid::memory(count), memory)?;
+        let grid = Grid::read(picture, count)?;
         let mut is_sound = length == SIZ_FIXED + 3 * stated;
-        let mut held = grid.components.capacity() * size_of_val(&grid.components[0]);
 
         // A file of another part says so in its profile, or with the marker of its capabilities. Only then is it no damage when something
         // cannot be understood.
@@ -228,6 +237,7 @@ impl Codestream {
                 // (each piece has its number in a byte of its own)
                 packed_bytes: packed.iter().map(|piece| 1 + piece.1.len()).sum(),
                 held,
+                main_held: held,
                 ..Codestream::default()
             },
             end: at,
