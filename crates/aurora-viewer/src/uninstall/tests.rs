@@ -713,7 +713,8 @@ fn a_chosen_folder_is_told_once_whatever_it_is() {
     let root = scratch("kept-odd");
     let (settings, logs, replaced) = (root.join("settings"), root.join("logs"), root.join("replaced"));
     let (photos, viewer) = (logs.join("photos"), root.join(".firestorm_x64"));
-    for dir in [&settings, &photos, &viewer] {
+    let linked = root.join(".alchemy");
+    for dir in [&settings, &photos, &viewer, &linked] {
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::write(&replaced, b"not a folder").unwrap();
@@ -725,9 +726,11 @@ fn a_chosen_folder_is_told_once_whatever_it_is() {
     ];
     #[cfg(unix)]
     {
-        // the link comes first: the folder is told by the name it was
-        // chosen by, and as another viewer's all the same
+        // a folder chosen through a link alone, and one chosen through a
+        // link, then by its own name: both are another viewer's
+        std::os::unix::fs::symlink(&linked, root.join("Old chat")).unwrap();
         std::os::unix::fs::symlink(&viewer, root.join("Chat")).unwrap();
+        folders.push((Kind::Transcripts, root.join("Old chat"), false));
         folders.push((Kind::Transcripts, root.join("Chat"), false));
     }
     folders.push((Kind::Transcripts, viewer.clone(), false));
@@ -735,15 +738,19 @@ fn a_chosen_folder_is_told_once_whatever_it_is() {
     // the logs are the user's choice now: no longer to delete, still named
     // with what Aurora keeps there
     assert_eq!(left.iter().map(|place| &place.path).collect::<Vec<_>>(), [&settings]);
-    let told: Vec<_> = kept.iter().map(|k| (k.kinds.as_slice(), k.shared, k.inside)).collect();
-    assert_eq!(
-        told,
-        [
-            ([Kind::Transcripts, Kind::Logs].as_slice(), false, false),
-            ([Kind::Photos].as_slice(), false, false),
-            ([Kind::Transcripts].as_slice(), true, false),
-        ]
-    );
+    let mut expected = vec![
+        (vec![Kind::Transcripts, Kind::Logs], logs, false, false),
+        (vec![Kind::Photos], photos, false, false),
+    ];
+    // each by the name it was first chosen by
+    if cfg!(unix) {
+        expected.push((vec![Kind::Transcripts], root.join("Old chat"), true, false));
+        expected.push((vec![Kind::Transcripts], root.join("Chat"), true, false));
+    } else {
+        expected.push((vec![Kind::Transcripts], viewer, true, false));
+    }
+    let told: Vec<_> = kept.into_iter().map(|k| (k.kinds, k.path, k.shared, k.inside)).collect();
+    assert_eq!(told, expected);
     let _ = std::fs::remove_dir_all(&root);
 }
 
