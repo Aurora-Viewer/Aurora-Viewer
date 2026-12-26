@@ -17,6 +17,9 @@ impl Kind for Neon {
     type Stripe = Pair<N16>;
     type Words = N16;
     type Way = ByTables;
+    /// Measured in December 2026 on a virtual M1, by lists of 24 to 128 blocks at six sizes: 12 to 16 are the best, 1 % apart. 24 take 4 %
+    /// more time from 48 blocks on, and 12 % for 24 to 40.
+    const LAST: usize = 16;
     const COUNTS: bool = true;
     #[inline(always)]
     unsafe fn ones(word: u64) -> u64 {

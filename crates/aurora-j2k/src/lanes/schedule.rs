@@ -29,13 +29,6 @@ pub const LONGEST: usize = 16 << 10;
 const fn tiny(lanes: usize) -> usize {
     if lanes > 16 { 16 } else { 64 }
 }
-/// Once nothing is left to start and so few blocks are in flight, `single` ends them. A round of the two units takes the time of some
-/// thirty decisions made one by one, however few it brings. Measured in December 2026 by lists of 32 to 512 blocks at three sizes: with 32
-/// lanes, the same time from 24 to 40, within 2 %; with 16, 24 are the best or within 2 % of it, but for lists of 48 blocks of 190 bytes,
-/// which would rather have 32 (5 %).
-const fn last(lanes: usize) -> usize {
-    if lanes > 16 { 32 } else { 24 }
-}
 
 /// The blocks in flight, by number. The memory of one is made when it is first needed.
 #[derive(Default)]
@@ -101,7 +94,6 @@ impl<'f, 'a> Batch<'f, 'a> {
 
 impl<K: Kind> Schedule<K> {
     const SLOTS: usize = slots(K::LANES);
-    const LAST: usize = last(K::LANES);
     const TINY: usize = tiny(K::LANES);
 
     /// For these units, whose lanes have no block.
@@ -138,7 +130,7 @@ impl<K: Kind> Schedule<K> {
             }
             if batch.dry {
                 let shared = batch.feed.share();
-                if shared || significance + cleanup + self.refiner.len() <= Self::LAST {
+                if shared || significance + cleanup + self.refiner.len() <= K::LAST {
                     // SAFETY: asked of the caller.
                     unsafe { self.leave(units, batch, shared) }
                     continue;

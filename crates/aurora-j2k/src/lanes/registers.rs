@@ -43,6 +43,11 @@ pub trait Kind: Sized + 'static {
     /// How the lanes do what takes a shift of its own in each of them.
     type Way: Way<Self>;
     const LANES: usize = <Self::Lanes as Register>::BYTES;
+    /// Once nothing is left to start and so few blocks are in flight, `single` ends them. A round of the two units takes the time of some
+    /// thirty decisions made one by one, however few it brings. Measured in December 2026 by lists of 32 to 512 blocks at three sizes: with
+    /// 32 lanes, the same time from 24 to 40, within 2 %; with 16, 24 are the best or within 2 % of it, but for lists of 48 blocks of 190
+    /// bytes, which would rather have 32 (5 %).
+    const LAST: usize = if Self::LANES > 16 { 32 } else { 24 };
 
     /// Whether [`Kind::together`] and [`Kind::apart`] are operations like the others. If not, nothing asks for them.
     const PEXT: bool = false;
