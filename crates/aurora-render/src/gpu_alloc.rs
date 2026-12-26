@@ -921,9 +921,20 @@ impl Refusals {
 
     /// No render target or required target refused for `quiet`: a large
     /// extra that may be what left them no room waits that long after
-    /// (`Targets::water_copy`), so they are made first.
+    /// (`Targets::water_copy`, [`Self::late_sets_ready`]), so they are made
+    /// first.
     pub fn required_quiet(&self, now: Instant, quiet: std::time::Duration) -> bool {
         self.required_refused.is_none_or(|at| now.duration_since(at) >= quiet)
+    }
+
+    /// A shadow atlas or a set of reflection probes refused earlier may be
+    /// asked for again, once its own wait is over too: not for `quiet` after
+    /// a required target was refused, since it would take the room the
+    /// targets need and nothing gives it back, and not while a photo or a
+    /// film is drawn (`capturing`), which would restart the probes in the
+    /// middle of it. Nothing is forgotten meanwhile: it is asked for after.
+    pub fn late_sets_ready(&self, now: Instant, quiet: std::time::Duration, capturing: bool) -> bool {
+        !capturing && self.required_quiet(now, quiet)
     }
 
     /// The last refusal of a render target or required target `old` knew
@@ -1464,6 +1475,29 @@ pub(crate) mod tests {
         fresh.keep_required(&r);
         assert!(!fresh.required_quiet(t0 + s(100), s(60)));
         assert!(fresh.required_quiet(t0 + s(130), s(60)));
+    }
+
+    #[test]
+    fn the_atlas_and_the_probes_let_the_targets_and_a_capture_go_first() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // both refused, their waits over
+        r.shadow_atlas(true, t0);
+        r.probes(true, t0);
+        assert!(r.shadow_atlas_ready(t0 + s(5)) && r.probes_ready(t0 + s(5)));
+        assert!(r.late_sets_ready(t0 + s(5), s(60), false));
+        // a resize whose targets are refused, then made in the room the old
+        // ones left: that room stays theirs for the whole quiet
+        r.targets_failed(t0 + s(5));
+        assert!(!r.late_sets_ready(t0 + s(5), s(60), false));
+        r.targets_made();
+        assert!(!r.late_sets_ready(t0 + s(64), s(60), false));
+        assert!(r.late_sets_ready(t0 + s(65), s(60), false));
+        // a long film holds them, and they are due at once after it
+        assert!(!r.late_sets_ready(t0 + s(3600), s(60), true));
+        assert!(r.late_sets_ready(t0 + s(3600), s(60), false));
+        assert!(r.shadow_atlas_ready(t0 + s(3600)) && r.probes_ready(t0 + s(3600)));
     }
 
     #[test]

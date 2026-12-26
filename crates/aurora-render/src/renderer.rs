@@ -56,7 +56,7 @@ use crate::gpu_cull::{
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
-use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
+use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
@@ -3485,8 +3485,8 @@ pub(crate) struct Backend {
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
     /// Probe slots the video memory refused (`make_probes`): `probes` keeps
-    /// the set made before, and these are asked again once an extra may be
-    /// made.
+    /// the set made before, and these are asked again after a wait of their
+    /// own (`Refusals::probes_ready`, `Refusals::late_sets_ready`).
     probes_wanted: Option<u32>,
     /// The video memory refused the shadow atlas the settings ask for: the
     /// one made before is drawn in until it can be made (`make_shadows`).
@@ -5978,8 +5978,15 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     refused
 }
 
+/// The frame belongs to a photo drawn in parts (`FrameParams::photo_job`).
+fn in_parts(params: &FrameParams) -> bool {
+    params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
+}
+
 /// How long `Targets::water_copy` is kept unused before it is let go: a
-/// shower that stops and starts again does not make it anew each time.
+/// shower that stops and starts again does not make it anew each time. Also
+/// how long the large sets that can wait do so after a required target was
+/// refused (`Refusals::required_quiet`).
 const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
@@ -11694,8 +11701,8 @@ impl Backend {
 
     /// The reflection probes for `slots` (`Probes::new`), in an error scope.
     /// Refused by a full card, the set made before stays (valid, of its
-    /// own slot count) and `slots` is asked again once an extra may be
-    /// made (`render_view`). Made unscoped, a refusal after the start left
+    /// own slot count) and `slots` is asked again after a wait of its
+    /// own (`render_view`). Made unscoped, a refusal after the start left
     /// an invalid probe array bound to every frame: each frame's bind groups
     /// were refused and the world stayed black for the session, the memory
     /// freed or not (#3016 covers the start only). True when made.
@@ -11728,7 +11735,7 @@ impl Backend {
     /// The shadow atlas and the merge's scratch map for `s`, where they
     /// differ from those made, in an error scope. Refused by a full card,
     /// the set made before stays (valid, of its own size and maps) and is
-    /// asked again once an extra may be made (`render_view`). Made unscoped,
+    /// asked again after a wait of its own (`render_view`). Made unscoped,
     /// a refusal after the start left an invalid atlas in every frame group:
     /// the world stayed black, and each remake of the render targets was
     /// refused for it, until another change of the shadows made a new one.
@@ -15728,10 +15735,17 @@ impl Backend {
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
         }
+        // (this frame's own capture: `capturing` is still the last frame's
+        // here. The window's frames between a film's belong to it too)
+        let capturing = draws_capture(packet.capture.as_ref(), in_parts(&packet.params))
+            || self.snapshot_window.is_some()
+            || packet.params.film_job.is_some();
+        let late_sets = self.oom.late_sets_ready(Instant::now(), WATER_COPY_IDLE, capturing);
         // a shadow atlas the memory refused, asked again (`make_shadows`), but
         // not one this frame's settings no longer ask for: they are applied
         // below, and making the old one first would only fill the card
         if self.shadows_refused
+            && late_sets
             && !self.remake
             && packet.settings.asks_same_atlas(&self.settings)
             && self.oom.shadow_atlas_ready(Instant::now())
@@ -15748,6 +15762,7 @@ impl Backend {
         // probes the memory refused, asked again (`make_probes`), as long as
         // this frame's settings still ask for them
         if let Some(slots) = self.probes_wanted
+            && late_sets
             && !self.remake
             && slots == crate::probes::Probes::fitted_slots(&self.device, packet.settings.probe_slots)
             && self.oom.probes_ready(Instant::now())
@@ -15868,10 +15883,7 @@ impl Backend {
         // `rr_wanted` either way)
         self.end_snapshot_rr_off();
         let was_held = self.capturing || self.snapshot_window.is_some();
-        self.capturing = cube_face
-            || params.photo_job.is_some()
-            || params.photo_context != crate::types::PhotoContext::None
-            || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
+        self.capturing = draws_capture(wanted.as_ref(), in_parts(&params));
         let held = self.capturing || self.snapshot_window.is_some();
         // a capture's first frame decides for all of it whether a refused
         // Ray Reconstruction is tried again (an external renderer has none)
