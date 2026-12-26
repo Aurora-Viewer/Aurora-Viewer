@@ -1487,10 +1487,25 @@ impl WaterGpu {
         self.ocean_gpu = Some(made);
     }
 
-    /// Returns whether the sampled view changed (the frame groups then rebind it).
+    /// Resize before the renderer checks whether the world can draw. A changed
+    /// atlas requires new frame groups even when the fine sea is off.
+    pub(crate) fn resize(&mut self, device: &wgpu::Device, settings: WaterEffects, ground: &WaterGround) -> Result<bool, ()> {
+        let resolution = if valid_ground(ground) { settings.resolution() } else { 1 };
+        let sea_rows = settings.flags() != 0;
+        if self.size == resolution && self.sea_rows == sea_rows {
+            return Ok(false);
+        }
+        let (made, refused) = crate::gpu_alloc::scoped(device, || Self::new(device, resolution, sea_rows));
+        if refused {
+            return Err(());
+        }
+        let old = std::mem::replace(self, made);
+        self.keep_from(old, sea_rows);
+        Ok(true)
+    }
+
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         settings: WaterEffects,
         time: f32,
@@ -1500,16 +1515,8 @@ impl WaterGpu {
         spray: f32,
         events: &[WaterEvent],
         contacts: &[WaterEvent],
-    ) -> bool {
+    ) {
         let valid_ground = valid_ground(ground);
-        let resolution = if valid_ground { settings.resolution() } else { 1 };
-        // (the sea's rows of the bathymetry texture while it is on: `new`)
-        let sea_rows = settings.flags() != 0;
-        let resized = self.size != resolution || self.sea_rows != sea_rows;
-        if resized {
-            let old = std::mem::replace(self, Self::new(device, resolution, sea_rows));
-            self.keep_from(old, sea_rows);
-        }
         let origin = Vec2::from_array(ground.origin);
         let extent = ground.extent.max(1.0);
         let reset = self.region != ground.region
@@ -1843,7 +1850,6 @@ impl WaterGpu {
         self.region = ground.region;
         self.origin = origin;
         self.last_time = Some(time);
-        resized
     }
 
     /// The wind sea's finer maps (frame group binding 45), or their
@@ -2172,7 +2178,9 @@ mod tests {
         };
         let settings = WaterEffects::default();
         assert_ne!(settings.resolution(), 1);
-        gpu.prepare(&device, &queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &[], &[]);
+        assert_eq!(gpu.resize(&device, settings, &ground), Ok(true));
+        assert_eq!(gpu.resize(&device, settings, &ground), Ok(false));
+        gpu.prepare(&queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &[], &[]);
         assert_eq!(gpu.size, settings.resolution(), "made again");
         assert_eq!(gpu.snow_trail_size, SNOW_TRAIL_SIZE);
         assert_eq!(gpu.snow_trail.width(), SNOW_TRAIL_SIZE);
@@ -2287,18 +2295,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
             };
             settings.interactions = enabled;
             settings.shore_foam = !enabled; // Keep the same atlas allocation while disabling interactions.
-            gpu.prepare(
-                &device,
-                &queue,
-                settings,
-                10.0,
-                Vec2::ZERO,
-                &ground,
-                &Sea::default(),
-                1.0,
-                &events,
-                &[],
-            );
+            gpu.resize(&device, settings, &ground).expect("water atlas");
+            gpu.prepare(&queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &events, &[]);
             assert_eq!(gpu.particles, 0);
             let mut encoder = device.create_command_encoder(&Default::default());
             gpu.encode(&mut encoder);

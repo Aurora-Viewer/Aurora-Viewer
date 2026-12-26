@@ -476,9 +476,16 @@ impl RenderJob {
     }
 
     /// A frame back from the renderer (a render's: `RENDER_TAG`): to the
-    /// writer, in order. An error when it could not be drawn.
+    /// writer, in order. An error when it could not be drawn, whichever of
+    /// the frames asked it is: a frame refused is answered at once, before
+    /// an older one still read back (`FilmReads::end_frame`), and would
+    /// otherwise be waited for without end.
     pub fn answer(&mut self, tag: u64, pixels: Option<(u32, u32, Vec<u8>)>) -> Result<(), Stopped> {
         let n = tag & !RENDER_TAG;
+        if pixels.is_none() && self.asked.contains(&n) {
+            self.asked.retain(|asked| *asked != n);
+            return Err(Stopped::Draw);
+        }
         if self.asked.front() != Some(&n) {
             // (an answer of another render, cancelled)
             return Ok(());
@@ -659,6 +666,23 @@ mod tests {
         let image = image::open(root.join("f_00001.png")).expect("a PNG").to_rgba8();
         assert_eq!((image.width(), image.height()), (2, 2));
         assert!(image.pixels().all(|p| p.0 == [2, 2, 2, 2]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_frame_refused_while_an_older_one_is_on_its_way_stops_the_render() {
+        let root = std::env::temp_dir().join(format!("aurora-render-refused-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        for n in 0..2 {
+            assert!(matches!(job.plan(job.started), Step::Film { .. }));
+            job.asked(n);
+        }
+        // (the renderer answers a frame it could not draw at once, before
+        // the older one is read back: `FilmReads::end_frame`)
+        assert_eq!(job.answer(RENDER_TAG | 1, None), Err(Stopped::Draw));
+        // its picture may still come after: the render's own, no error
+        assert_eq!(job.answer(RENDER_TAG, Some((2, 2, vec![1; 16]))), Ok(()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

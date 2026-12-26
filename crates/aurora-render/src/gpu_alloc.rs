@@ -492,7 +492,7 @@ fn reason(text: &str) -> String {
 /// for the whole run or, with a duration, that long after the first
 /// allocation checked: the memory then comes back, as when another program
 /// that held it closes.
-fn injected_failure(bytes: u64) -> Option<String> {
+pub(crate) fn injected_failure(bytes: u64) -> Option<String> {
     static LIMIT: OnceLock<Option<InjectedOom>> = OnceLock::new();
     let limit = *LIMIT.get_or_init(|| std::env::var("AURORA_GPU_OOM").ok().and_then(|v| parse_oom(&v, Instant::now())));
     let refused = limit
@@ -780,6 +780,8 @@ pub struct Refusals {
     /// of its own: a full-size texture, tried before the others in a
     /// frame, it would keep them waiting on its refusals while they fit.
     water_copy: Backoff,
+    /// Optional fine waves must not delay the film shutter or the scene copy.
+    fine_ocean: Backoff,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
@@ -859,6 +861,14 @@ impl Refusals {
     /// is refused (to say so).
     pub fn extra(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.extras, refused, now)
+    }
+
+    pub fn fine_ocean_ready(&self, now: Instant) -> bool {
+        self.fine_ocean.ready(now)
+    }
+
+    pub fn fine_ocean(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.fine_ocean, refused, now)
     }
 
     /// The water's scene copy may be made now (`Self::water_copy`).
@@ -1293,6 +1303,22 @@ pub(crate) mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    #[test]
+    fn fine_ocean_refusal_leaves_the_world_and_film_shutter_available() {
+        let now = Instant::now();
+        let mut r = Refusals::default();
+        assert!(r.fine_ocean(true, now));
+        assert!(!r.targets);
+        assert!(!r.fine_ocean_ready(now));
+        assert!(r.extras_ready(now));
+        assert!(r.water_copy_ready(now));
+        let retry = now + Duration::from_secs(2);
+        assert!(r.extra(true, retry));
+        assert!(r.fine_ocean_ready(retry));
+        assert!(!r.fine_ocean(false, retry));
+        assert!(!r.extras_ready(retry));
     }
 
     #[test]

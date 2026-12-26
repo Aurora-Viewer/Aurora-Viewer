@@ -271,3 +271,19 @@ fn the_torn_off_window_keeps_its_size() {
         );
     }
 }
+
+/// Put back into Conversations by the user, the window outside is forgotten:
+/// torn off again, it opens inside.
+#[test]
+fn docked_back_it_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("contacts");
+    let mut settings = ContactsSettings {
+        torn_off: true,
+        ..Default::default()
+    };
+    crate::outside::want(&ctx, id, true);
+    super::dock_back(&ctx, &mut settings);
+    assert!(!settings.torn_off);
+    assert!(!crate::outside::wanted(&ctx, id));
+}

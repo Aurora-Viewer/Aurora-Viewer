@@ -65,10 +65,10 @@ pub enum CapPurpose {
     SelectionCost,
     /// GetObjectPhysicsData for these objects.
     PhysicsData(Vec<Uuid>),
-    /// ObjectMedia GET of an object.
-    MediaGet(Uuid),
-    /// ObjectMedia UPDATE.
-    MediaUpdate,
+    /// ObjectMedia GET of an object, and the media version it announced then.
+    MediaGet(Uuid, u32),
+    /// ObjectMedia UPDATE of an object, and the version we gave the change.
+    MediaUpdate(Uuid, u32),
     /// ModifyMaterialParams (GLTF materials and overrides).
     GltfMaterials,
     /// RenderMaterials PUT (normal / specular maps).

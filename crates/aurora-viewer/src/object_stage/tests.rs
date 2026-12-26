@@ -1,6 +1,7 @@
 use super::layout::{self, Bounds};
 use super::{Group, Input, Place, Standing, Steady};
 use glam::{Mat4, Vec3};
+use std::sync::Arc;
 
 fn cube(center: Vec3, size: f32) -> Bounds {
     let h = Vec3::splat(size / 2.0);
@@ -53,8 +54,8 @@ fn a_ray_finds_a_box_in_front_of_it_only() {
     assert!(Bounds::default().empty());
 }
 
-/// What an avatar of the demo wears, as a model.
-fn worn_model() -> (crate::world::World, super::StageModel) {
+/// The wolf's outfit to show, before it is made.
+fn worn_input() -> (crate::world::World, Input) {
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     for event in crate::demo::events() {
         world.apply(event);
@@ -77,8 +78,100 @@ fn worn_model() -> (crate::world::World, super::StageModel) {
         world.avatar_lib.clone(),
     );
     let input = Input::capture(&world, &scene, &groups, Place::Worn(wearer));
+    (world, input)
+}
+
+/// What an avatar of the demo wears, as a model.
+fn worn_model() -> (crate::world::World, super::StageModel) {
+    let (world, input) = worn_input();
     let model = input.prepare(&world.avatar_lib, None).expect("something worn");
     (world, model)
+}
+
+/// The import window's rigged mesh, worn on the stage after the outfit
+/// (`Extra`): a group of its own that follows the wearer's joints its skin
+/// names, its guides left out.
+#[test]
+fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
+    use aurora_render::preview::{Guide, Material, Model, Part, Skin, Vertex};
+    let (world, mut input) = worn_input();
+    let rig = &world.avatar_lib.rig;
+    let head = rig.names["mHead"];
+    let vertex = |x: f32, y: f32, z: f32| Vertex {
+        position: [x, y, z],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.0; 2],
+        joints: [0; 4],
+        weights: [1.0, 0.0, 0.0, 0.0],
+    };
+    let skin = Arc::new(Skin {
+        joints: vec![head],
+        inverse_bind: vec![rig.default_world_inv[head]],
+        rest: vec![Mat4::IDENTITY],
+    });
+    let at = rig.default_world_inv[head].inverse().w_axis.truncate();
+    let part = |guide: Option<Guide>| Part {
+        diagnostic: false,
+        guide,
+        vertices: vec![
+            vertex(at.x - 0.1, at.y, at.z),
+            vertex(at.x + 0.1, at.y, at.z),
+            vertex(at.x, at.y + 0.1, at.z),
+        ]
+        .into(),
+        indices: vec![0, 1, 2].into(),
+        textures: std::array::from_fn(|_| None),
+        material: Material::default(),
+        skin: Some(skin.clone()),
+    };
+    let guide = Guide {
+        color: 0,
+        lines: true,
+        on_top: true,
+    };
+    let id = uuid::Uuid::new_v4();
+    input.extra = Some(super::Extra {
+        id,
+        model: Arc::new(Model {
+            parts: vec![part(None), part(Some(guide))],
+            center: Vec3::ZERO,
+            radius: 1.0,
+        }),
+    });
+    let model = input.prepare(&world.avatar_lib, None).expect("worn");
+    let group = model.groups.iter().position(|g| g.root == id).expect("a group of its own");
+    // a piece the file left unrigged stands still, where it is drawn
+    let (_, mut loose) = worn_input();
+    let mut unrigged = part(None);
+    unrigged.skin = None;
+    loose.extra = Some(super::Extra {
+        id,
+        model: Arc::new(Model {
+            parts: vec![part(None), unrigged],
+            center: Vec3::ZERO,
+            radius: 1.0,
+        }),
+    });
+    let both = loose.prepare(&world.avatar_lib, None).expect("worn");
+    let unit = both.units.iter().find(|u| u.id == id).expect("the mesh");
+    let drawn = both.model.parts.len() - model.model.parts.len();
+    assert_eq!(drawn, 1, "the unrigged piece too: {unit:?}", unit = unit.id);
+    assert_eq!(group, model.groups.len() - 1, "after the outfit");
+    let units: Vec<_> = model.units.iter().filter(|u| u.group == group).collect();
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].id, id);
+    let drawn = model.model.parts.iter().filter(|p| p.guide.is_some()).count();
+    assert_eq!(drawn, 0, "its guides stay the import preview's own");
+    // it follows the head as the wearer moves it, and only the head
+    let rest = super::build::rest(&world.avatar_lib, &[], None);
+    let center = |joints: &[Mat4]| model.frame(Some((group, 1.0)), &model.bones(joints)).center;
+    let still = center(&rest);
+    let mut moved = rest.clone();
+    moved[head] = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * moved[head];
+    assert!((center(&moved) - still - Vec3::new(0.0, 0.0, 0.5)).length() < 0.001);
+    let mut other = rest.clone();
+    other[rig.pelvis] = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * other[rig.pelvis];
+    assert!((center(&other) - still).length() < 0.001, "the pelvis alone does not move it");
 }
 
 /// Limbs, tails and small sways never move the picture; a body that leaves its
@@ -112,6 +205,50 @@ fn a_moving_avatar_does_not_glide_in_the_view() {
     steady.follow(&bounds(&joints), model.body(&joints), 1.0);
     let away = steady.frame.center.y - start.frame.center.y;
     assert!(away > 3.0 && away < 5.0, "a body elsewhere is followed: {away}");
+}
+
+/// An upright figure's frame stays still while it sits or walks, and goes with
+/// a body an animation moved away: the view would turn about an empty spot and
+/// its reset show nothing (the import window's preview, 2026-12-21).
+#[test]
+fn an_upright_figure_moved_away_is_framed_again() {
+    let (world, model) = worn_model();
+    let rest: Vec<Mat4> = world.avatar_lib.rig.default_world_inv.iter().map(|m| m.inverse()).collect();
+    let shown = |by: Vec3| {
+        let joints: Vec<Mat4> = rest.iter().map(|m| Mat4::from_translation(by) * *m).collect();
+        (model.bounds(&model.bones(&joints)), model.body(&joints))
+    };
+    let (bounds, body) = shown(Vec3::ZERO);
+    let start = Steady::upright(None, &bounds, body, 1.0);
+    let radius = start.frame.radius;
+    let (bounds, body) = shown(Vec3::NEG_Z * radius * 0.45);
+    assert_eq!(
+        Steady::upright(Some(start), &bounds, body, 1.0),
+        start,
+        "a lowered hip: the picture holds still"
+    );
+    for away in [Vec3::NEG_Z, Vec3::Z, Vec3::X] {
+        let by = away * radius * 3.0;
+        let (bounds, body) = shown(by);
+        let frame = Steady::upright(Some(start), &bounds, body, 1.0).frame;
+        assert!(
+            frame.center.distance(start.frame.center + by) < 1e-3,
+            "moved by {by}: in the middle again, not {}",
+            frame.center
+        );
+    }
+    // it glides there, and holds still again once there
+    let by = Vec3::X * radius * 3.0;
+    let (bounds, body) = shown(by);
+    let first = Steady::upright(Some(start), &bounds, body, 0.1);
+    let moved = first.frame.center.distance(start.frame.center);
+    assert!(first.gliding() && moved > 0.0 && moved < radius, "no jump: {moved}");
+    let mut steady = first;
+    for _ in 0..80 {
+        steady = Steady::upright(Some(steady), &bounds, body, 0.1);
+    }
+    assert!(!steady.gliding());
+    assert!(steady.frame.center.distance(start.frame.center + by) < radius * 0.1);
 }
 
 /// A worn animesh follows the joints of its own skeleton, from the place of its
@@ -234,4 +371,28 @@ fn picking_follows_the_bones() {
                 .is_none()
         );
     }
+}
+
+/// A stage made with one import row's mesh is shown for that row alone.
+#[test]
+fn a_stage_is_shown_only_for_the_extra_it_was_made_with() {
+    let (world, model) = worn_model();
+    let scene = crate::scene::Scene::new(
+        std::env::temp_dir().join(format!("aurora-stage-{}", uuid::Uuid::new_v4())),
+        world.avatar_lib.clone(),
+    );
+    let (row, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let mut stage = super::Stage::default();
+    (stage.asked, stage.extra_asked) = (Some(5), Some(row));
+    stage.tx.send((5, Some(model))).expect("the stage listens");
+    assert!(!stage.shows(Some(row)), "still being made");
+    let now = std::time::Instant::now();
+    stage.update(&world, &scene, &[], |_| None, Place::World, &egui::Context::default(), now);
+    assert!(stage.shows(Some(row)));
+    assert!(
+        !stage.shows(Some(other)) && !stage.shows(None),
+        "not for another row nor an animation"
+    );
+    stage.clear(&scene);
+    assert!(!stage.shows(Some(row)) && !stage.shows(None));
 }

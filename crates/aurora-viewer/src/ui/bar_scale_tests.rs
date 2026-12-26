@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::login::test_output;
-use egui::{Event, PointerButton, RawInput, Vec2, pos2, vec2};
+use egui::{Event, PointerButton, RawInput, pos2, vec2};
 
 fn input(events: Vec<Event>) -> RawInput {
     RawInput {
@@ -431,6 +431,260 @@ fn a_sub_menu_entered_with_the_keyboard_ignores_a_resting_pointer() {
                 shown = draw(Vec::new()).1;
             }
             assert_eq!(shown, vec![2], "the pointer moved after {key:?} at {ratio}");
+        }
+    }
+}
+
+/// The ratios the reports and the settings give: smaller bars, bars barely
+/// larger (the smallest step), larger ones; and the same scale.
+const RATIOS: [f32; 4] = [0.8, 1.0, 1.01, 1.25];
+
+/// Which bars show in a frame of [`bars_frame`]: the interface hidden and
+/// mouselook take them all away, the settings one of them.
+#[derive(Clone, Copy)]
+struct Shown {
+    bottom: bool,
+    sides: bool,
+}
+
+const ALL: Shown = Shown { bottom: true, sides: true };
+const NONE: Shown = Shown {
+    bottom: false,
+    sides: false,
+};
+
+#[derive(Default)]
+struct Buttons {
+    clicked: Vec<&'static str>,
+    hovered: Vec<&'static str>,
+    /// Those whose rect egui finds under the pointer, asked by layer
+    /// (`Context::layer_id_at`).
+    under: Vec<&'static str>,
+    /// Each button, on the screen.
+    placed: HashMap<&'static str, Rect>,
+}
+
+impl Buttons {
+    fn add(&mut self, ui: &mut Ui, name: &'static str) {
+        let button = ui.add_sized(vec2(40.0, 24.0), egui::Button::new(name));
+        self.placed
+            .insert(name, layer_rect_on_screen(ui.ctx(), button.layer_id, button.rect));
+        if button.clicked() {
+            self.clicked.push(name);
+        }
+        if button.contains_pointer() {
+            self.hovered.push(name);
+        }
+        if ui.rect_contains_pointer(button.rect) {
+            self.under.push(name);
+        }
+    }
+}
+
+/// A frame of the bars in the order the viewer draws them (`app.rs`): the
+/// bottom bar in its group, or an island drawn from it (`islands`), then the
+/// side toolbars in theirs. A bar's group is given the whole room left.
+fn bars_frame(ctx: &Context, ratio: f32, islands: bool, bars: Shown, events: Vec<Event>) -> Buttons {
+    let mut buttons = Buttons::default();
+    set_ratio(ctx, ratio);
+    let _ = test_output(ctx.run_ui(input(events), |ui| {
+        buttons = Buttons::default();
+        if bars.bottom {
+            show(ui, Id::unique("bars_scaled_bottom"), |ui| {
+                if islands {
+                    egui::Area::new(Id::unique("test_dock"))
+                        .order(Order::Middle)
+                        .fixed_pos(pos2(300.0, 300.0))
+                        .constrain(false)
+                        .show(ui.ctx(), |ui| buttons.add(ui, "bottom"));
+                    return;
+                }
+                egui::Panel::bottom("test_bottom")
+                    .exact_size(30.0)
+                    .resizable(false)
+                    .show(ui, |ui| ui.horizontal(|ui| buttons.add(ui, "bottom")));
+            });
+        }
+        // the viewer runs this group whether or not a side bar shows
+        show(ui, Id::unique("bars_scaled_sides"), |ui| {
+            if bars.sides {
+                egui::Panel::left("test_left")
+                    .exact_size(50.0)
+                    .resizable(false)
+                    .show(ui, |ui| buttons.add(ui, "left"));
+                egui::Panel::right("test_right")
+                    .exact_size(50.0)
+                    .resizable(false)
+                    .show(ui, |ui| buttons.add(ui, "right"));
+            }
+        });
+        end_frame(ui.ctx());
+    }));
+    buttons
+}
+
+fn press(at: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(at),
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        },
+    ]
+}
+
+/// Every button of the bars answers the pointer where it is shown.
+fn every_button_answers(ctx: &Context, ratio: f32, islands: bool, when: &str) {
+    for name in ["left", "right", "bottom"] {
+        for _ in 0..3 {
+            bars_frame(ctx, ratio, islands, ALL, Vec::new());
+        }
+        let at = bars_frame(ctx, ratio, islands, ALL, Vec::new()).placed[name].center();
+        bars_frame(ctx, ratio, islands, ALL, vec![Event::PointerMoved(at)]);
+        let over = bars_frame(ctx, ratio, islands, ALL, Vec::new());
+        assert_eq!(
+            over.hovered,
+            [name],
+            "{when}, at {ratio}, islands {islands}: the pointer over {name}"
+        );
+        let mut clicked = bars_frame(ctx, ratio, islands, ALL, press(at, true)).clicked;
+        clicked.extend(bars_frame(ctx, ratio, islands, ALL, press(at, false)).clicked);
+        assert_eq!(clicked, [name], "{when}, at {ratio}, islands {islands}: a click on {name}");
+    }
+}
+
+/// The memory as `ui_layout.ron` keeps it (`ui::layout`), in a new viewer.
+fn restarted(ctx: &Context) -> Context {
+    let saved = ron::to_string(&ctx.memory(|m| m.clone())).expect("the memory is saved");
+    let ctx = Context::default();
+    ctx.memory_mut(|m| *m = ron::from_str(&saved).expect("the memory is read"));
+    ctx
+}
+
+/// The side toolbars answer after the bars were hidden and shown again
+/// (mouselook, the interface hidden, the bottom bar alone), and in the next
+/// session (#7004).
+#[test]
+fn the_side_bars_answer_after_the_bars_were_hidden() {
+    for islands in [false, true] {
+        for ratio in RATIOS {
+            for (hidden, when) in [
+                (NONE, "all the bars hidden, then shown"),
+                (Shown { bottom: false, ..ALL }, "the bottom bar hidden, then shown"),
+                (Shown { sides: false, ..ALL }, "the side bars hidden, then shown"),
+            ] {
+                let ctx = Context::default();
+                every_button_answers(&ctx, ratio, islands, "fresh");
+                for _ in 0..3 {
+                    bars_frame(&ctx, ratio, islands, hidden, Vec::new());
+                }
+                every_button_answers(&ctx, ratio, islands, when);
+                every_button_answers(&restarted(&ctx), ratio, islands, &format!("{when}, after a restart"));
+            }
+        }
+    }
+}
+
+/// A floating block of the bars (`widgets::toolstrip`) opens in the middle of
+/// the screen, stays on it wherever it is put, and is recorded where it is
+/// shown, whatever the bars' scale.
+#[test]
+fn a_floating_block_is_placed_on_the_screen() {
+    const BLOCK: &str = "test_block";
+    let id = Id::unique(BLOCK);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    for ratio in RATIOS {
+        let ctx = Context::default();
+        set_ratio(&ctx, ratio);
+        let frame = |events: Vec<Event>| {
+            let _ = test_output(ctx.run_ui(input(events), |ui| {
+                scope(ui.ctx(), || {
+                    crate::ui::widgets::toolstrip(ui.ctx(), BLOCK, egui::Align2::CENTER_CENTER, screen.center(), |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(200.0, 40.0), egui::Sense::hover());
+                        ui.put(rect, egui::Label::new("Block"));
+                    });
+                });
+                end_frame(ui.ctx());
+            }));
+            let rect = ctx.memory(|m| m.area_rect(id)).expect("the block");
+            layer_rect_on_screen(&ctx, LayerId::new(Order::Middle, id), rect)
+        };
+        for _ in 0..4 {
+            frame(Vec::new());
+        }
+        let shown = frame(Vec::new());
+        assert!((shown.size() - vec2(200.0, 40.0) * ratio).length() < 1.0, "{shown:?} at {ratio}");
+        assert!(
+            (shown.center() - screen.center()).length() < 2.0,
+            "{shown:?} in the middle at {ratio}"
+        );
+        for corner in [pos2(4000.0, 4000.0), pos2(-4000.0, -4000.0)] {
+            crate::ui::widgets::move_floater(&ctx, BLOCK, corner);
+            for _ in 0..3 {
+                frame(Vec::new());
+            }
+            let shown = frame(Vec::new());
+            let room = crate::ui::layout::move_area(&ctx);
+            assert!(room.expand(1.0).contains_rect(shown), "{shown:?} on the screen at {ratio}");
+            let end = if corner.x > 0.0 {
+                room.max - shown.max
+            } else {
+                shown.min - room.min
+            };
+            assert!(end.length() < 2.0, "{shown:?} reaches the corner at {ratio}");
+            let recorded = crate::ui::layout::placed_rect(&ctx, id).expect("recorded");
+            assert!(
+                (recorded.min - shown.min).length() < 1.0 && (recorded.max - shown.max).length() < 1.0,
+                "recorded {recorded:?}, shown {shown:?} at {ratio}"
+            );
+        }
+    }
+}
+
+/// What the bars anchor by hand is found on the screen from the first frame,
+/// before their layers have their transform.
+#[test]
+fn a_rect_of_the_bars_layers_is_known_on_the_screen_from_their_first_frame() {
+    for ratio in RATIOS {
+        let ctx = Context::default();
+        set_ratio(&ctx, ratio);
+        let rect = Rect::from_min_size(pos2(100.0, 40.0), vec2(30.0, 20.0));
+        let _ = test_output(ctx.run_ui(input(Vec::new()), |ui| {
+            show(ui, Id::unique("bars_scaled_top"), |ui| {
+                let shown = layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
+                assert_eq!(shown, scaled(rect, ratio), "a classic bar's at {ratio}");
+            });
+            scope(ui.ctx(), || {
+                let shown = layer_rect_on_screen(ui.ctx(), island_layer(), rect);
+                assert_eq!(shown, scaled(rect, ratio), "an island's at {ratio}");
+                let popup = LayerId::new(Order::Foreground, Id::unique("test_popup"));
+                assert_eq!(layer_rect_on_screen(ui.ctx(), popup, rect), rect, "a popup's at {ratio}");
+            });
+            assert_eq!(
+                layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect),
+                rect,
+                "outside the bars at {ratio}"
+            );
+            end_frame(ui.ctx());
+        }));
+    }
+}
+
+/// The bars find the pointer over their rects by layer (the chat bar's
+/// "shown when typing", the scrolling of a toolbar, the favourites).
+#[test]
+fn the_layer_of_the_bars_is_found_under_the_pointer() {
+    for ratio in RATIOS {
+        for name in ["left", "right", "bottom"] {
+            let ctx = Context::default();
+            for _ in 0..3 {
+                bars_frame(&ctx, ratio, false, ALL, Vec::new());
+            }
+            let at = bars_frame(&ctx, ratio, false, ALL, Vec::new()).placed[name].center();
+            bars_frame(&ctx, ratio, false, ALL, vec![Event::PointerMoved(at)]);
+            assert_eq!(bars_frame(&ctx, ratio, false, ALL, Vec::new()).under, [name], "at {ratio}");
         }
     }
 }

@@ -48,6 +48,55 @@ fn menu_catalogue_collection_has_no_actions_and_contains_stable_distinct_command
     assert_eq!(ids, next_ids, "flight changes a label, never a saved command identity");
 }
 
+/// The main menu is drawn from the entries: they carry the keys of the rows
+/// that show a shortcut, and the menu writes them (it showed none from the
+/// customizable interface, #3737, until 2026-12-24).
+#[test]
+fn the_main_menu_shows_the_keys_of_its_rows() {
+    const HUDS: &str = "menu:common-world/-HUDs-";
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    let mut painted = |keys: &str| {
+        st.hud_keys = keys.to_owned();
+        st.ui_feature_keys = "Ctrl+Alt+F1".to_owned();
+        let mut toolbar = ToolbarUi::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            collect_menu(ui, &p, &mut panels, &st);
+            commands::show(ui, &p, &mut toolbar, &ToolbarSettings::default(), HUDS);
+        });
+        output.textures_delta.clear();
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        (commands::catalogue(&ctx), texts)
+    };
+    let (catalogue, texts) = painted("Alt+Shift+H");
+    let huds = catalogue.find("menu:common-world/-HUDs-/ui-bars-show-huds").expect("Show HUDs");
+    assert_eq!((huds.keys.as_str(), huds.checked), ("Alt+Shift+H", Some(true)));
+    let ui_feature = "menu:common-advanced/render-features-menu/render-features-ui";
+    assert_eq!(catalogue.find(ui_feature).expect("UI").keys, "Ctrl+Alt+F1");
+    assert!(catalogue.find(HUDS).expect("HUDs").keys.is_empty(), "a sub-menu has none");
+    assert!(texts.iter().any(|text| text == "Alt+Shift+H"), "{texts:?}");
+    // rebound, then without a key
+    assert!(painted("F7").1.iter().any(|text| text == "F7"));
+    let (catalogue, texts) = painted("");
+    assert!(
+        catalogue
+            .find("menu:common-world/-HUDs-/ui-bars-show-huds")
+            .expect("Show HUDs")
+            .keys
+            .is_empty()
+    );
+    assert!(!texts.iter().any(|text| text.contains("Alt") || text == "F7"), "{texts:?}");
+}
+
 #[test]
 fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     let ctx = egui::Context::default();

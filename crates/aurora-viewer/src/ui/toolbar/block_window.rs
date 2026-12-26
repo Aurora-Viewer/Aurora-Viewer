@@ -200,8 +200,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
 /// The window's fields in the human's order (2026-11-26): name, icon,
 /// closing, shortcut, the button's and the buttons' displays, then the
 /// options of the fixed and the floating modes, always shown. A floating
-/// block has no Delete: emptied, it goes as any block (human request,
-/// 2026-11-26; `drawers::remove_emptied`).
+/// block has no Delete in this window (human request, 2026-11-26): its
+/// right click removes it while customizing, and emptied, it goes as any
+/// block (`drawers::remove_emptied`).
 fn fields(ui: &mut egui::Ui, p: &Palette, toolbar: &mut ToolbarUi, settings: &ToolbarSettings, view: &View, options: &mut Options) {
     let key = view.key.as_str();
     ui.horizontal(|ui| {

@@ -143,7 +143,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // Legacy Viewer)
                 cx.toggle(
                     tr!("ui-options-compact-automated-chat"),
-                    tr!("ui-options-compact-automated-chat-hint"),
+                    tr!("ui-options-compact-automated-chat-quiet-hint"),
                     &field!(compact_automated_chat),
                 );
                 // the conversations' system lines too, off (greyed without
@@ -154,6 +154,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-compact-im-system-lines"),
                         tr!("ui-options-compact-im-system-lines-hint"),
                         &field!(compact_im_system_lines),
+                    );
+                    // #6291: their keywords still alert, off (#741's quiet
+                    // stays the default)
+                    cx.toggle(
+                        tr!("ui-options-compact-keyword-alerts"),
+                        tr!("ui-options-compact-keyword-alerts-hint"),
+                        &field!(compact_keyword_alerts),
                     );
                 });
                 // FSShowMutedChatHistory (off: Hidden); Folded is Aurora's
@@ -1097,13 +1104,7 @@ fn notifications(cx: &mut Cx) {
                 |ui, s| threshold(ui, s.notify_money_above, &mut s.notify_money_threshold),
             );
         });
-        // #465: an offer of friendship in the middle of the screen
-        cx.toggle(
-            tr!("ui-options-friend-request-prompt"),
-            tr!("ui-options-friend-request-prompt-hint"),
-            &field!(friend_request_prompt),
-        );
-        // #1404: a message to the whole region there too
+        // #1404: a message to the whole region in the middle of the screen
         cx.toggle(
             tr!("ui-options-region-message-prompt"),
             tr!("ui-options-region-message-prompt-hint"),
@@ -1121,6 +1122,60 @@ fn notifications(cx: &mut Cx) {
             |ui, s| ui.add_enabled_ui(any, |ui| toggle(ui, &p, &mut s.ims_in_notification_center)).inner,
         );
         cx.slider(tr!("ui-options-toast-duration"), "", &field!(im_toast_seconds), 3.0..=60.0, " s");
+    });
+    // what residents offer in the middle of the view (`ui::gift_moment`,
+    // `ui::teleport_moment`, `ui::friend_moment`)
+    cx.group(tr!("ui-options-prompts"), |cx| {
+        use crate::settings::MomentsFrom;
+        cx.toggle(
+            tr!("ui-options-prompts-gifts"),
+            tr!("ui-options-prompts-gifts-hint"),
+            &field!(gift_moment),
+        );
+        let off = !cx.s.gift_moment;
+        cx.subs(off, |cx| {
+            cx.toggle(
+                tr!("ui-options-prompts-colors"),
+                tr!("ui-options-prompts-colors-hint"),
+                &field!(gift_moment_colours),
+            );
+        });
+        cx.toggle(
+            tr!("ui-options-prompts-teleports"),
+            tr!("ui-options-prompts-teleports-hint"),
+            &field!(teleport_moment),
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-requests"),
+            tr!("ui-options-prompts-requests-hint"),
+            &field!(request_moment),
+        );
+        // #465: whoever it comes from: they are not friends yet
+        cx.toggle(
+            tr!("ui-options-prompts-friends"),
+            tr!("ui-options-prompts-friends-hint"),
+            &field!(friend_request_prompt),
+        );
+        cx.combo(
+            tr!("ui-options-prompts-from"),
+            tr!("ui-options-prompts-from-hint"),
+            &field!(moments_from),
+            &[
+                (MomentsFrom::Everyone, tr!("common-everyone")),
+                (MomentsFrom::Friends, tr!("common-friends")),
+                (MomentsFrom::Partner, tr!("ui-profile-partner")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-sent"),
+            tr!("ui-options-prompts-sent-hint"),
+            &field!(moment_sent),
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-light"),
+            tr!("ui-options-prompts-light-hint"),
+            &field!(moment_light),
+        );
     });
     // ScriptDialogLimitations, the Legacy Viewer's User Interface › 2D
     // Overlay › "Script Dialogs per Object" (panel_preferences_UI.xml)

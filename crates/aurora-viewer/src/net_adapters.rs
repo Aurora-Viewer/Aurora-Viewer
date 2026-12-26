@@ -6,14 +6,16 @@
 //! asset pace had up to 192 requests under way (#1545, #1546). With such an
 //! adapter connected the downloads always keep the Legacy Viewer's bounded
 //! connections (`aurora_net::AssetConnections::Limited`): Automatic means
-//! limited, and "Follow the connection" cannot be picked (a choice saved
-//! before stays in the settings but is not applied). An adapter whose link is
+//! limited, "Follow the connection" cannot be picked (a choice saved
+//! before stays in the settings but is not applied), and a custom number
+//! goes no higher than those connections. An adapter whose link is
 //! down carries no download and cannot lose it: one that sits unplugged next
 //! to the adapter in use (a second port of the motherboard) no longer holds
 //! every download back. Read once at startup, before the network starts.
 
-use crate::settings::DownloadConnections;
+use crate::settings::{DownloadConnections, Settings};
 use aurora_net::AssetConnections;
+use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
 /// Words of an adapter's description that name a driver known to drop.
@@ -44,26 +46,54 @@ pub fn needs_limited<'a>(adapters: impl IntoIterator<Item = &'a Adapter>) -> Opt
         .map(|a| a.description.as_str())
 }
 
-/// The download mode for a setting and the adapter found, if any: with
-/// such an adapter, always limited, whatever was chosen.
-pub fn resolve(choice: DownloadConnections, detected: Option<&str>) -> AssetConnections {
+/// The custom numbers of downloads at once that apply on this computer: with
+/// such an adapter, up to the limited mode's.
+pub fn custom_range(detected: Option<&str>) -> RangeInclusive<u32> {
+    let all = aurora_net::CUSTOM_FETCH_SLOTS;
+    let most = match detected {
+        Some(_) => aurora_net::LIMITED_FETCH_SLOTS,
+        None => *all.end(),
+    };
+    *all.start() as u32..=most as u32
+}
+
+/// The download mode for a setting, its custom number and the adapter found,
+/// if any: with such an adapter, never more than the limited mode's
+/// downloads, whatever was chosen.
+pub fn resolve(choice: DownloadConnections, at_once: u32, detected: Option<&str>) -> AssetConnections {
     match choice {
+        DownloadConnections::Custom => {
+            let range = custom_range(detected);
+            AssetConnections::Custom(at_once.clamp(*range.start(), *range.end()) as usize)
+        }
         _ if detected.is_some() => AssetConnections::Limited,
         DownloadConnections::Limited => AssetConnections::Limited,
         DownloadConnections::Automatic | DownloadConnections::Adaptive => AssetConnections::Adaptive,
     }
 }
 
+/// The mode of the settings on this computer.
+pub fn mode(settings: &Settings) -> AssetConnections {
+    resolve(settings.download_connections, settings.downloads_at_once, detected())
+}
+
 /// The mode the network starts with, telling once in the log when a saved
-/// "Follow the connection" is not applied because of the adapter.
-pub fn startup_mode(choice: DownloadConnections) -> AssetConnections {
-    let detected = detected();
-    if choice == DownloadConnections::Adaptive
-        && let Some(name) = detected
-    {
-        log::info!("download connections: \"follow the connection\" is saved, limited instead for {name:?} (#1545)");
+/// choice is not applied as it is because of the adapter.
+pub fn startup_mode(settings: &Settings) -> AssetConnections {
+    let mode = mode(settings);
+    if let Some(name) = detected() {
+        let saved = settings.downloads_at_once;
+        match (settings.download_connections, mode) {
+            (DownloadConnections::Adaptive, _) => {
+                log::info!("download connections: \"follow the connection\" is saved, limited instead for {name:?} (#1545)");
+            }
+            (DownloadConnections::Custom, AssetConnections::Custom(n)) if n < saved as usize => {
+                log::info!("download connections: {saved} at once is saved, {n} instead for {name:?} (#1545)");
+            }
+            _ => {}
+        }
     }
-    resolve(choice, detected)
+    mode
 }
 
 static DETECTED: OnceLock<Option<String>> = OnceLock::new();
@@ -185,7 +215,7 @@ mod tests {
         adapters[1].may_carry = false;
         assert_eq!(needs_limited(&adapters), None);
         assert_eq!(
-            resolve(DownloadConnections::Automatic, needs_limited(&adapters)),
+            resolve(DownloadConnections::Automatic, 24, needs_limited(&adapters)),
             AssetConnections::Adaptive
         );
         adapters[1].may_carry = true;
@@ -211,19 +241,26 @@ mod tests {
     #[test]
     fn without_the_adapter_each_choice_keeps_its_mode() {
         use DownloadConnections::*;
-        assert_eq!(resolve(Automatic, None), AssetConnections::Adaptive);
-        assert_eq!(resolve(Adaptive, None), AssetConnections::Adaptive);
-        assert_eq!(resolve(Limited, None), AssetConnections::Limited);
+        assert_eq!(resolve(Automatic, 60, None), AssetConnections::Adaptive);
+        assert_eq!(resolve(Adaptive, 60, None), AssetConnections::Adaptive);
+        assert_eq!(resolve(Limited, 60, None), AssetConnections::Limited);
+        for n in [2, 18, 60, 192] {
+            assert_eq!(resolve(Custom, n, None), AssetConnections::Custom(n as usize));
+        }
     }
 
     #[test]
-    fn with_the_adapter_every_choice_is_limited() {
+    fn with_the_adapter_no_choice_goes_past_the_limited_one() {
         use DownloadConnections::*;
         let aqtion = Some("Marvell AQtion 10Gbit Network Adapter");
-        assert_eq!(resolve(Automatic, aqtion), AssetConnections::Limited);
-        assert_eq!(resolve(Limited, aqtion), AssetConnections::Limited);
+        assert_eq!(resolve(Automatic, 60, aqtion), AssetConnections::Limited);
+        assert_eq!(resolve(Limited, 60, aqtion), AssetConnections::Limited);
         // "follow the connection" saved before: limited, the setting itself
         // is left as it was
-        assert_eq!(resolve(Adaptive, aqtion), AssetConnections::Limited);
+        assert_eq!(resolve(Adaptive, 60, aqtion), AssetConnections::Limited);
+        // a custom number: 24 at most, a lower one as it is
+        assert_eq!(custom_range(aqtion), 2..=24);
+        assert_eq!(resolve(Custom, 192, aqtion), AssetConnections::Custom(24));
+        assert_eq!(resolve(Custom, 6, aqtion), AssetConnections::Custom(6));
     }
 }
