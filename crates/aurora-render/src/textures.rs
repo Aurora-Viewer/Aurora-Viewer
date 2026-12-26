@@ -1329,7 +1329,7 @@ impl PageStore {
         };
         if !old.shared {
             self.release(old.page, old.layer);
-            self.bytes = self.bytes.saturating_sub(old.key.layer_bytes());
+            self.bytes = self.bytes.saturating_sub(self.takes(old.key));
         }
         self.set_loc(slot, pack(page, layer));
         true
@@ -3308,6 +3308,8 @@ mod tests {
     #[test]
     fn a_slot_shown_as_loading_gives_its_layer_back_and_keeps_its_owner() {
         let mut store = bare_store(64, page_capacity(64, true));
+        // (a small chain takes more of the card than its texels)
+        store.costs = &NVIDIA;
         for (slot, layer) in [(PLACEHOLDER, 4), (FLAT_NORMAL, 1), (MISSING, 6)] {
             if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
                 s.layer = layer;
@@ -3315,6 +3317,7 @@ mod tests {
             store.set_loc(slot, pack(0, layer));
         }
         let key = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        assert!(store.takes(key) > key.layer_bytes());
         let bytes = store.bytes;
         for back in [PLACEHOLDER, FLAT_NORMAL] {
             let slot = store.create_shared(back).expect("slot");
@@ -3322,7 +3325,7 @@ mod tests {
                 (s.key, s.layer, s.shared) = (key, 20, false);
             }
             store.set_loc(slot, pack(0, 20));
-            store.bytes += key.layer_bytes();
+            store.bytes += store.takes(key);
             let (live, before) = (store.live, store.stamp());
             assert!(store.show_loading(slot));
             assert_eq!(store.loc[slot as usize], store.loc[back as usize]);

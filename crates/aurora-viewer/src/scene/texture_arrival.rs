@@ -284,7 +284,6 @@ pub(super) struct Shop {
     reading: Mean,
     jobs: Jobs,
     meter: Arc<DecodeMeter>,
-    dir: Arc<PathBuf>,
     /// (never the last to hold it: jobs.rs, `finish_with_mesh_saves`)
     pool: Mutex<Weak<StagingPool>>,
     /// How many times it was given another one.
@@ -311,7 +310,7 @@ struct Making {
 
 impl Shop {
     /// And the frame's end of what its workers finish.
-    pub fn new(jobs: &Jobs, meter: &Arc<DecodeMeter>, dir: &Arc<PathBuf>) -> (Arc<Self>, Receiver<JobResult>) {
+    pub fn new(jobs: &Jobs, meter: &Arc<DecodeMeter>) -> (Arc<Self>, Receiver<JobResult>) {
         let (finished, results) = crossbeam_channel::unbounded();
         let shop = Self {
             queue: DecodeQueue::default(),
@@ -324,7 +323,6 @@ impl Shop {
             reading: Mean::new(0.0),
             jobs: jobs.clone(),
             meter: meter.clone(),
-            dir: dir.clone(),
             pool: Mutex::default(),
             pools: AtomicU64::new(0),
             workshop: workshop::Workshop::new(),
@@ -573,7 +571,7 @@ impl Shop {
                 },
                 source: DecodeSource::File(data),
                 epoch: ticket.epoch,
-                retry: false,
+                retry: None,
                 number,
                 way,
             },
@@ -711,8 +709,9 @@ impl Shop {
                 match &source {
                     // Only a failed retry confirms a rejection. A range error
                     // before or during a first decode cannot count as a decode.
-                    DecodeSource::File(data) if retry => *rejection = Some(CacheWrites::record_rejection(&self.dir, id, data)),
-                    DecodeSource::File(_) => {}
+                    DecodeSource::File(data) => {
+                        *rejection = retry.as_ref().map(|dir| CacheWrites::record_rejection(dir, id, data));
+                    }
                     DecodeSource::Record(kept) => {
                         kept.lose();
                         let why = Missed::Damaged;
@@ -1203,7 +1202,7 @@ mod tests {
             let file = aurora_assets::j2k::encode_texture_j2k(512, 512, 3, &pixels, false).expect("a texture");
             let dir = std::env::temp_dir().join(format!("aurora-arrival-{}", Uuid::new_v4()));
             let mut s = TextureStreamer::new(dir.clone());
-            let (shop, finished) = Shop::new(&jobs, &s.meter, &s.cache_dir);
+            let (shop, finished) = Shop::new(&jobs, &s.meter);
             // (a slow line: whatever is missing is late)
             shop.on_a_line(1e-4, 60.0);
             s.shop = Some(shop.clone());
@@ -1387,7 +1386,7 @@ mod tests {
                     },
                     source: DecodeSource::File(Arc::new(self.file.clone())),
                     epoch: 0,
-                    retry: false,
+                    retry: None,
                     number: 0,
                     way: None,
                 },

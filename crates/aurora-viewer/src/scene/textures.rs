@@ -5177,7 +5177,7 @@ impl TextureStreamer {
         let bc7 = *bc7;
         let pack = cache_writes.pack.clone().filter(|_| *uses_pack);
         let shop = &*shop.get_or_insert_with(|| {
-            let (shop, results) = Shop::new(jobs, meter, cache_dir);
+            let (shop, results) = Shop::new(jobs, meter);
             shop.stage_in(staging.as_ref());
             // (not those of a test for the other tests)
             if !cfg!(test) {
@@ -5600,7 +5600,7 @@ impl TextureStreamer {
                 .filter(|_| kept.is_none() && !small && !cache_writes.invalidating.contains_key(&id))
                 .filter(|info| early::enough(info, &e.data, e.complete, discard))
                 .zip(pack.clone());
-            let retry = kept.is_none() && e.decode_attempt == DecodeAttempt::Retry;
+            let retry = (kept.is_none() && e.decode_attempt == DecodeAttempt::Retry).then(|| cache_dir.clone());
             let source = kept.map_or_else(|| DecodeSource::File(e.data.clone()), DecodeSource::Record);
             let job = DecodeJob {
                 id,
@@ -8068,8 +8068,9 @@ struct DecodeWork {
     source: DecodeSource,
     /// `Entry::epoch`.
     epoch: u32,
-    /// Decoded once already without success: a second failure condemns the data.
-    retry: bool,
+    /// Decoded once already without success: a second failure condemns the data,
+    /// in this store (that of the grid it was filed on, #7068).
+    retry: Option<Arc<PathBuf>>,
     /// `Entry::filed`.
     number: u64,
     /// Made of a part of a download on its way.
@@ -14906,6 +14907,31 @@ mod tests {
         b.update();
         let e = &b.s.entries[&id];
         assert!(!e.other_grid && e.sculpt.is_none() && e.data.is_empty());
+    }
+
+    /// The workers outlive a change of grid.
+    #[test]
+    fn a_file_that_cannot_be_decoded_is_rejected_in_the_store_of_its_grid() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e64);
+        b.loaded(id);
+        b.update();
+        assert!(b.s.shop.is_some(), "made on the first grid");
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        b.update();
+        // the bytes of this grid fail twice
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        // (its file is read: what comes back is the decode)
+        (e.cache_state, e.decoding, e.failures) = (2, true, 0);
+        b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+        b.s.entries.get_mut(&id).expect("entry").retry_at = None;
+        b.s.update(&b.jobs, &b.fetcher, None);
+        let retry = b.finished();
+        let record = rejection_of(&retry).expect("a second failure");
+        assert!(record.published && record.marker.path.starts_with(&next));
+        assert!(!b.dir.join(CacheWrites::REJECTED).exists(), "nothing for the grid left");
     }
 
     #[test]
