@@ -338,6 +338,8 @@ pub struct RenderJob {
     writer: Writer,
     started: Instant,
     last_window: Instant,
+    /// The interface has had a frame since the film was last asked for one.
+    window_drawn: bool,
     /// The first frame waits for its titles, until then at the latest
     /// (`wait_for_titles`).
     titles_until: Option<Instant>,
@@ -375,6 +377,7 @@ impl RenderJob {
             writer,
             started: now,
             last_window: now,
+            window_drawn: false,
             titles_until: None,
             step: None,
             shown: 0.0,
@@ -438,7 +441,7 @@ impl RenderJob {
             && self.next < self.schedule.count()
             && self.asked.len() < IN_FLIGHT
             && self.backlog.is_empty()
-            && (now.saturating_duration_since(self.last_window) < WINDOW_EVERY || matches!(self.step, Some(Step::Window { .. })))
+            && (now.saturating_duration_since(self.last_window) < WINDOW_EVERY || self.window_drawn)
             && at <= now;
         let step = if film {
             Step::Film {
@@ -448,6 +451,7 @@ impl RenderJob {
             }
         } else {
             self.last_window = self.last_window.max(now);
+            self.window_drawn = true;
             Step::Window { time: self.shown }
         };
         self.step = Some(step);
@@ -484,6 +488,7 @@ impl RenderJob {
     /// nothing: the frame is waited for once its last is asked.
     pub fn asked(&mut self, n: u64) -> u64 {
         self.shown = self.film_time(n, self.sub);
+        self.window_drawn = false;
         match self.sub_frame(self.sub) {
             Some(s) if !s.last() => self.sub += 1,
             _ => {
@@ -499,6 +504,7 @@ impl RenderJob {
     /// frame is a window's.
     pub fn not_asked(&mut self) {
         self.step = Some(Step::Window { time: self.shown });
+        self.window_drawn = true;
     }
 
     /// A frame back from the renderer (a render's: `RENDER_TAG`): to the
