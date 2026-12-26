@@ -144,6 +144,14 @@ impl ImageView {
     pub(super) fn export_finished(&self) -> bool {
         self.export.is_none() && self.export_reply.is_none() && !self.message.is_empty()
     }
+    /// An export waits for its image or for its file.
+    pub(crate) fn exporting(&self) -> bool {
+        self.export.is_some() || self.export_reply.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.pending.is_some() || self.export_reply.is_some()
+    }
     pub fn prepare(&mut self, ctx: &egui::Context, asset: Uuid, scene: &mut Scene) {
         if let Some(rx) = &self.pending
             && let Ok(decoded) = rx.try_recv()

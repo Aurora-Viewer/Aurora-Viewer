@@ -112,7 +112,7 @@ enum Command {
     ExpandAll,
 }
 
-fn visible_id(id: Id, processed: bool) -> Id {
+pub(super) fn visible_id(id: Id, processed: bool) -> Id {
     if processed { id.with("processed") } else { id }
 }
 
@@ -888,6 +888,8 @@ pub(super) fn dialogs(
                     editing::select(ctx, id, at..at, true);
                     e.tools.goto = false;
                     e.tools.scroll_to_cursor = true;
+                    // asked from a tab in the back: it comes forward
+                    e.raise |= e.host_window.is_some() && !e.host_active;
                 }
             });
         });

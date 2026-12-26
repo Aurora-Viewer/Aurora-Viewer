@@ -45,6 +45,34 @@ pub(super) fn claim(ctx: &egui::Context, layer: LayerId, owner: Id) {
     });
 }
 
+/// A tab activation changes the editor within the same window layer. The
+/// pointer claim from the click still belongs to the previous tab that frame.
+pub(super) fn activate(ctx: &egui::Context, owner: Id) {
+    let keyboard = ctx.memory(|memory| memory.focused());
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<State>(state_id());
+        state.active = Some(owner);
+        state.keyboard = keyboard;
+        state.frame = frame;
+    });
+}
+
+/// Whether the field that has the keyboard is in the window or the find bar
+/// of one of the editors `owners` accepts. One not drawn yet is in none.
+pub(super) fn typing_in(ctx: &egui::Context, owners: impl Fn(Id) -> bool) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let Some(field) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else {
+        return false;
+    };
+    ctx.data(|d| d.get_temp::<State>(state_id())).is_some_and(|state| {
+        state
+            .claims
+            .iter()
+            .any(|c| c.layer == field.layer_id && c.frame + 1 >= frame && owners(c.owner))
+    })
+}
+
 fn resolve(ctx: &egui::Context, state: &State) -> Option<Id> {
     if ctx.memory(|m| m.top_modal_layer()).is_some() {
         return None;
@@ -85,7 +113,7 @@ pub(super) fn find(ctx: &egui::Context, editors: &mut [Editor], search: &mut Sea
         .map(|e| {
             let window = format!("script_editor_{}_{}", e.target.object, e.target.item);
             let owner = Id::unique((&window, "source_text"));
-            (window, owner)
+            (e.host_window.clone().unwrap_or(window), owner)
         })
         .collect();
     let mut state = ctx.data(|d| d.get_temp::<State>(state_id())).unwrap_or_default();

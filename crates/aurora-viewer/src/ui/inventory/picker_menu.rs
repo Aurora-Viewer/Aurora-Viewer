@@ -372,7 +372,9 @@ pub(crate) fn menu_rect(ctx: &egui::Context, key: &str) -> Option<egui::Rect> {
     rect
 }
 
-/// The item whose Properties the hosted panel shows, wherever the host is.
+/// The item whose Properties the hosted panel asked for, wherever it is
+/// shown: the host's own dialog, or the window the main inventory opened for
+/// it (`InventoryUi::properties_asked`).
 #[cfg(test)]
 pub(crate) fn properties(ctx: &egui::Context, st: &InventoryUi) -> Option<Uuid> {
     let of = |state: &InventoryUi| match state.dialog {
@@ -384,5 +386,5 @@ pub(crate) fn properties(ctx: &egui::Context, st: &InventoryUi) -> Option<Uuid> 
     if let Some(host) = lent {
         put(ctx, host);
     }
-    shown.or_else(|| st.windows.iter().filter(|w| w.id == PICKER).find_map(|w| of(&w.state)))
+    shown.or_else(|| st.windows.iter().find_map(|w| of(&w.state)))
 }

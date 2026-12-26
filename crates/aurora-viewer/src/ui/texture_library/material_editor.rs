@@ -96,7 +96,12 @@ impl Editor {
         for (slot, asset) in std::mem::take(&mut self.deferred_maps) {
             self.set_map(slot, asset);
         }
-        self.close_ready &= !self.dirty();
+        // a map that arrived during the save is a new edit: the close is over
+        // here, and its tab group asks about it (`preview_window`)
+        if self.dirty() {
+            self.close_after_save = false;
+            self.close_ready = false;
+        }
     }
     pub fn show(
         &mut self,
@@ -935,5 +940,7 @@ mod tests {
         assert_eq!(editor.draft.normal_texture, Some(Uuid::from_u128(3)));
         assert!(editor.dirty());
         assert!(!editor.close_ready);
+        // the close asked with the save does not stay half done
+        assert!(!editor.close_after_save);
     }
 }

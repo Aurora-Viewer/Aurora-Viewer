@@ -8229,7 +8229,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
 | `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|place\|missing` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `place` one held without full permissions, `missing` shows the button of an item the inventory does not have. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
-| `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
+| `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails; `tabs` opens a material batch. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
 
 `AURORA_DEMO_UNINSTALL` opens Preferences › Language and updates on the
@@ -8710,6 +8710,17 @@ an explicit Drag handle. `material-preview-rotate` left-drags the scene at frame
 handle onto the surface at frame 760. Check that rotation changes only the
 preview camera, that the handle does not rotate the scene, and that dropping
 it applies the material. Its permission/retention checks match other sources.
+`tabs` opens six material items in one scrollable tabbed preview at frame 620.
+Switch tabs and edit each material independently; an asterisk marks unsaved edits.
+`tabs-textures`, `tabs-properties`, `tabs-notecards`, `tabs-scripts`,
+`tabs-animations` and `tabs-sounds` exercise bulk opening for textures, object
+properties, editable notecards, inventory scripts and media previews. Each
+compatible editor family has its own host. Objects use bulk Properties;
+wearing/attachment actions and environment editors retain their existing paths. Script tabs keep their source
+identity and cursor; Ctrl+F follows the active tab.
+The tab strip’s close button closes the current item. Closing the whole host
+checks each material for unsaved edits before removing it; Cancel keeps the
+remaining tabs open. Capture at frame 850. A single-item Open stays independent.
 `multi-preview` opens two textures and two materials in separate resizable
 windows at frames 620–680, then reopens the first texture at frame 720: four
 windows remain, with no replacement or duplicate. `multi-preview-closed` also
