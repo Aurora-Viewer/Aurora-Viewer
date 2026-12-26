@@ -672,7 +672,7 @@ fn a_folder_of_the_users_says_what_is_auroras_and_who_else_uses_it() {
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let left = remaining(vec![(Kind::Settings, settings.clone())], Path::exists);
+    let mut left = remaining(vec![(Kind::Settings, settings.clone())], Path::exists);
     let kept = kept(
         vec![
             (Kind::Transcripts, documents.clone(), false),
@@ -682,7 +682,7 @@ fn a_folder_of_the_users_says_what_is_auroras_and_who_else_uses_it() {
             // the same folder, spelled another way
             (Kind::Films, documents.join("../Documents"), false),
         ],
-        &left,
+        &mut left,
     );
     let told: Vec<_> = kept.iter().map(|k| (k.kinds.as_slice(), &k.path, k.shared, k.inside)).collect();
     assert_eq!(
@@ -703,6 +703,47 @@ fn a_folder_of_the_users_says_what_is_auroras_and_who_else_uses_it() {
     assert!(notes(&kept[0])[0].contains(&own.display().to_string()));
     assert_eq!(notes(&kept[1]), [aurora_i18n::tr!("uninstall-kept-shared")]);
     assert_eq!(notes(&kept[2]), [aurora_i18n::tr!("uninstall-kept-inside")]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The user can choose one of Aurora's own places, a folder that a file has
+/// replaced since, and another viewer's folder through a link.
+#[test]
+fn a_chosen_folder_is_told_once_whatever_it_is() {
+    let root = scratch("kept-odd");
+    let (settings, logs, replaced) = (root.join("settings"), root.join("logs"), root.join("replaced"));
+    let (photos, viewer) = (logs.join("photos"), root.join(".firestorm_x64"));
+    for dir in [&settings, &photos, &viewer] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(&replaced, b"not a folder").unwrap();
+    let mut left = remaining(vec![(Kind::Settings, settings.clone()), (Kind::Logs, logs.clone())], Path::exists);
+    let mut folders = vec![
+        (Kind::Transcripts, logs.clone(), false),
+        (Kind::Photos, photos.clone(), false),
+        (Kind::Films, replaced, false),
+    ];
+    #[cfg(unix)]
+    {
+        // the link comes first: the folder is told by the name it was
+        // chosen by, and as another viewer's all the same
+        std::os::unix::fs::symlink(&viewer, root.join("Chat")).unwrap();
+        folders.push((Kind::Transcripts, root.join("Chat"), false));
+    }
+    folders.push((Kind::Transcripts, viewer.clone(), false));
+    let kept = kept(folders, &mut left);
+    // the logs are the user's choice now: no longer to delete, still named
+    // with what Aurora keeps there
+    assert_eq!(left.iter().map(|place| &place.path).collect::<Vec<_>>(), [&settings]);
+    let told: Vec<_> = kept.iter().map(|k| (k.kinds.as_slice(), k.shared, k.inside)).collect();
+    assert_eq!(
+        told,
+        [
+            ([Kind::Transcripts, Kind::Logs].as_slice(), false, false),
+            ([Kind::Photos].as_slice(), false, false),
+            ([Kind::Transcripts].as_slice(), true, false),
+        ]
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

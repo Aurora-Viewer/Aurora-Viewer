@@ -402,7 +402,7 @@ fn transcript_folders(settings: &Settings) -> Vec<(PathBuf, bool)> {
 /// perhaps on a network share: never on the frame.
 pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, Vec<Kept>) {
     let chosen_cache = crate::cache_location::own_roots(&settings.cache_location);
-    let remaining = remaining(folder_candidates(&chosen_cache, blender), Path::exists);
+    let mut remaining = remaining(folder_candidates(&chosen_cache, blender), Path::exists);
     let mut users: Vec<(Kind, PathBuf, bool)> = transcript_folders(settings)
         .into_iter()
         .map(|(dir, shared)| (Kind::Transcripts, dir, shared))
@@ -410,7 +410,7 @@ pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, V
     users.push((Kind::Photos, settings.snapshot.folder(), false));
     users.push((Kind::Photos, crate::snapshot::default_folder(), false));
     users.push((Kind::Films, crate::recorder::default_folder(), false));
-    let kept = kept(users, &remaining);
+    let kept = kept(users, &mut remaining);
     (remaining, kept)
 }
 
@@ -418,27 +418,28 @@ pub fn left(settings: &Settings, blender: &[AddonRemoval]) -> (Vec<Remaining>, V
 /// each holds, whether it is shared (`true` in `folders`, or another
 /// viewer's folder by its name), and whether it is in a place of
 /// `remaining`. Two spellings of a folder, or a link to it, are that folder.
-pub fn kept(folders: Vec<(Kind, PathBuf, bool)>, remaining: &[Remaining]) -> Vec<Kept> {
+/// A place of `remaining` the user chose as such a folder leaves that list:
+/// it is named here, with what Aurora keeps in it.
+pub fn kept(folders: Vec<(Kind, PathBuf, bool)>, remaining: &mut Vec<Remaining>) -> Vec<Kept> {
     // (a drive that cannot resolve a path still says that it exists)
     let resolved = |path: &Path| {
         std::fs::canonicalize(path)
             .ok()
             .or_else(|| path.exists().then(|| path.to_path_buf()))
     };
-    let listed: Vec<PathBuf> = remaining.iter().filter_map(|place| resolved(&place.path)).collect();
     let mut out: Vec<(PathBuf, Kept)> = Vec::new();
     for (kind, path, shared) in folders {
-        let Some(resolved) = resolved(&path) else {
+        let Some(resolved) = resolved(&path).filter(|dir| dir.is_dir()) else {
             continue;
         };
+        let viewer_root = [&path, &resolved].into_iter().any(|dir| crate::legacy_profile::is_viewer_root(dir));
         let at = out.iter().position(|(known, _)| *known == resolved).unwrap_or_else(|| {
-            let inside = listed.iter().any(|place| resolved.starts_with(place));
             let kept = Kept {
                 kinds: Vec::new(),
                 path,
                 own: Vec::new(),
                 shared: false,
-                inside,
+                inside: false,
             };
             out.push((resolved, kept));
             out.len() - 1
@@ -449,10 +450,27 @@ pub fn kept(folders: Vec<(Kind, PathBuf, bool)>, remaining: &[Remaining]) -> Vec
         }
         if kind == Kind::Transcripts {
             kept.own = own_chat_folders(&kept.path);
-            kept.shared |= shared || crate::legacy_profile::is_viewer_root(&kept.path);
+            kept.shared |= shared || viewer_root;
         }
     }
-    out.into_iter().map(|(_, kept)| kept).collect()
+    let mut listed: Vec<PathBuf> = Vec::new();
+    remaining.retain(|place| {
+        let Some(place_resolved) = resolved(&place.path) else {
+            return true;
+        };
+        let Some((_, kept)) = out.iter_mut().find(|(known, _)| *known == place_resolved) else {
+            listed.push(place_resolved);
+            return true;
+        };
+        kept.kinds.extend(&place.kinds);
+        false
+    });
+    out.into_iter()
+        .map(|(resolved, mut kept)| {
+            kept.inside = listed.iter().any(|place| resolved.starts_with(place));
+            kept
+        })
+        .collect()
 }
 
 /// Aurora's own folders in a chat history folder, `<account id>/chat_logs`
