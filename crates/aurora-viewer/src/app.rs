@@ -13538,6 +13538,10 @@ impl App {
                 // no simulator offline: move the avatar locally
                 let p = self.world.agent.position;
                 let floor = crate::demo::floor_at(p.x, p.y);
+                // (AURORA_DEMO_MAP=mini,skybox: the skybox's deck holds us
+                // while we are on it or over it, not once teleported under
+                // it or flown off it)
+                let floor = crate::demo::minimap_skybox_floor(p).unwrap_or(floor);
                 let floor = std::env::var("AURORA_DEMO_GROUNDING")
                     .ok()
                     .filter(|_| self.frame_count >= 600)
@@ -15326,7 +15330,7 @@ impl App {
                 }
             }
         }
-        let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
+        let far = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
@@ -15592,7 +15596,9 @@ impl App {
             hide_sky: self.settings.debug.hidden_types.sky,
             hide_water: self.settings.debug.hidden_types.water,
             curvature: self.settings.planet_radius(),
-            far_terrain,
+            far_terrain: far.frame,
+            survey: far.survey,
+            surveying: far.surveying,
             look: None,
             look_thumbs: None,
             gift_lights: self.gift_lights(),
@@ -27182,7 +27188,9 @@ impl ApplicationHandler for App {
                 // mini,prims: a small estate around the same place, with
                 // every kind of prim the maps tell apart
                 if mode == "mini" && scenario.split(',').any(|word| word.trim() == "prims") {
-                    let start = crate::demo::action_avatar(false).position;
+                    // (on the ground, also when `skybox` lifts our avatar)
+                    let mut start = crate::demo::action_avatar(false).position;
+                    start.z = crate::demo::floor_at(start.x, start.y) + 0.84;
                     self.world.apply(crate::demo::minimap_prim_event(start));
                     // and two meshes, drawn as the ground they cover
                     for event in crate::demo::map_meshes::events(&mut self.scene, start) {
@@ -27194,6 +27202,14 @@ impl ApplicationHandler for App {
                         self.world.apply(crate::demo::minimap_surround_event(start));
                     }
                 }
+                // mini,skybox[:<m>]: a skybox around the same place, high
+                // over the ground, our avatar in it
+                if mode == "mini"
+                    && let Some(height) = crate::demo::minimap_skybox()
+                {
+                    let start = crate::demo::action_avatar(false).position;
+                    self.world.apply(crate::demo::minimap_skybox_event(start, height));
+                }
                 // mini,zoom:<px>: both mini-maps at that many pixels per
                 // region for this launch, the saved zoom left alone
                 if mode == "mini" {
@@ -27201,6 +27217,13 @@ impl ApplicationHandler for App {
                         .split(',')
                         .find_map(|word| word.trim().strip_prefix("zoom:")?.parse::<f32>().ok());
                     self.minimap_ui.demo_zoom = zoom;
+                    // mini,show-menu[:no-objects]: the Show rows open
+                    // beside the mini-map, "Objects" on or off
+                    self.minimap_ui.demo_show = scenario.split(',').find_map(|word| match word.trim() {
+                        "show-menu" => Some(true),
+                        "show-menu:no-objects" => Some(false),
+                        _ => None,
+                    });
                     self.people_map_ui.demo_zoom = zoom;
                 }
                 self.panels.perf = false;

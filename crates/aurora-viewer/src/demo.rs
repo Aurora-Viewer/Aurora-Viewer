@@ -707,6 +707,27 @@ fn glass_patch_spec(value: Option<&str>) -> Option<(f32, f32)> {
     Some((percent, alpha))
 }
 
+/// `AURORA_DEMO_POND=<percent>[,metal]`: the pond's opacity (30 % by
+/// default, from 1 to 100) and whether it is grey blended metal (a glTF
+/// material, metallic 1, roughness 1), or `None` without the variable.
+fn pond_spec(value: Option<&str>) -> Option<(f32, bool)> {
+    let mut parts = value?.split(',');
+    let percent = parts
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('%')
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(30.0);
+    let metal = parts.any(|p| p.trim().eq_ignore_ascii_case("metal"));
+    Some((percent.clamp(1.0, 100.0) / 100.0, metal))
+}
+
+/// The demo pond's material when it is metal (`pond_spec`).
+const MAT_PBR_POND: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0080);
+
 fn te(color: [f32; 4], shiny: u8, fullbright: bool, glow: f32) -> Arc<TextureEntry> {
     let mut t = TextureEntry::default();
     for f in t.faces.iter_mut() {
@@ -3504,6 +3525,82 @@ fn lowest_ground() -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// AURORA_DEMO_MAP=mini,skybox[:<m>]: the height (m) of a skybox our avatar
+/// stands in, 1000 m unless said, for the maps' pictures of the sky
+/// (far_terrain/sky.rs). The ground and what stands on it stay where they
+/// are, unlike with AURORA_DEMO_ALTITUDE.
+pub fn minimap_skybox() -> Option<f32> {
+    static HEIGHT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *HEIGHT.get_or_init(|| {
+        let words = std::env::var("AURORA_DEMO_MAP").ok()?;
+        // (the skybox stands in the mode `mini` alone)
+        words.split(',').map(str::trim).find(|w| *w == "mini")?;
+        let word = words
+            .split(',')
+            .map(str::trim)
+            .find(|w| *w == "skybox" || w.starts_with("skybox:"))?;
+        let height = word.strip_prefix("skybox:").and_then(|m| m.parse::<f32>().ok());
+        Some(height.filter(|m| m.is_finite()).map_or(1000.0, |m| m.clamp(150.0, 4000.0)))
+    })
+}
+
+/// The floor that skybox gives an avatar at `p`: its deck, 40 m around
+/// the demo's start, for one on it or over it; None under it or off it.
+pub fn minimap_skybox_floor(p: Vec3) -> Option<f32> {
+    minimap_skybox()
+        .filter(|z| p.z >= *z && (p.x - 132.0).abs() <= 20.0 && (p.y - 126.0).abs() <= 20.0)
+        .map(|z| z + 0.1)
+}
+
+/// The skybox of `minimap_skybox`, its floor at `height` around `center`:
+/// a floor of 40 m, a house on it (walls, a red roof), a pool of a blue
+/// slab, and a landing pad 30 m higher to the north-east, on the same
+/// floor of the sky.
+pub fn minimap_skybox_event(center: Vec3, height: f32) -> NetEvent {
+    use crate::ui::context::flags::OBJECT_YOU_OWNER;
+    let cube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let drum = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
+    let mut objects = Vec::new();
+    let mut add = |volume: aurora_prim::VolumeParams, at: (f32, f32), base: f32, size: Vec3, color: [f32; 4]| {
+        let pos = Vec3::new(center.x + at.0, center.y + at.1, height + base + size.z * 0.5);
+        let mut o = prim(
+            MINIMAP_SKYBOX_IDS.start + objects.len() as u32,
+            pos,
+            Quat::IDENTITY,
+            size,
+            volume,
+            te(color, 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        );
+        o.update_flags &= !OBJECT_YOU_OWNER;
+        objects.push(o);
+    };
+    let (deck, wall, roof, water) = (
+        [0.55, 0.5, 0.45, 1.0],
+        [0.9, 0.88, 0.82, 1.0],
+        [0.75, 0.25, 0.2, 1.0],
+        [0.2, 0.5, 0.85, 1.0],
+    );
+    add(cube, (0.0, 0.0), -0.4, Vec3::new(40.0, 40.0, 0.5), deck);
+    // the house, west of where we stand
+    for (at, size) in [
+        ((-12.0, 5.9), Vec3::new(12.0, 0.2, 3.0)),
+        ((-12.0, -5.9), Vec3::new(12.0, 0.2, 3.0)),
+        ((-17.9, 0.0), Vec3::new(0.2, 12.0, 3.0)),
+        ((-6.1, 2.0), Vec3::new(0.2, 8.0, 3.0)),
+    ] {
+        add(cube, at, 0.1, size, wall);
+    }
+    add(cube, (-12.0, 0.0), 3.1, Vec3::new(13.0, 13.0, 0.3), roof);
+    add(cube, (10.0, -10.0), 0.1, Vec3::new(12.0, 8.0, 0.1), water);
+    add(drum, (26.0, 26.0), 30.0, Vec3::new(14.0, 14.0, 0.4), wall);
+    NetEvent::ObjectUpdates { handle: HANDLE, objects }
+}
+
+/// The local ids of `minimap_skybox_event`'s objects.
+const MINIMAP_SKYBOX_IDS: std::ops::Range<u32> = 9840..9850;
+
 #[cfg(test)]
 mod minimap_prim_tests {
     use super::*;
@@ -5076,7 +5173,9 @@ pub fn action_avatar(seated: bool) -> ObjectUpdate {
         if seated {
             Vec3::new(0.0, 0.0, 1.2)
         } else {
-            Vec3::new(132.0, 126.0, floor_at(132.0, 126.0) + 0.84)
+            // (AURORA_DEMO_MAP=mini,skybox: on the skybox's floor)
+            let floor = minimap_skybox().map_or(floor_at(132.0, 126.0), |z| z + 0.1);
+            Vec3::new(132.0, 126.0, floor + 0.84)
         },
         Quat::from_rotation_z(0.3),
         Vec3::new(0.45, 0.6, 1.9),
@@ -7865,6 +7964,37 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
     }
+    // AURORA_DEMO_POND=<percent>[,metal]: a flat blue pane lying 0.3 m over
+    // the land north-east of the start position, that much opaque (30 by
+    // default, from 1 to 100), or with `metal` a grey blended glTF metal: a
+    // lake's water made of an object, for the maps' pictures (far_survey.rs's
+    // see-through faces)
+    if let Some((alpha, metal)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        let (px, py) = (146.0, 140.0);
+        // (over the highest land under it: flat, it would dip under a slope)
+        let top = (0..=16)
+            .flat_map(|i| (0..=12).map(move |j| (px - 8.0 + i as f32, py - 6.0 + j as f32)))
+            .map(|(x, y)| g(x, y))
+            .fold(g(px, py), f32::max);
+        add(prim(
+            id,
+            Vec3::new(px, py, top + 0.3),
+            Quat::IDENTITY,
+            Vec3::new(16.0, 12.0, 0.1),
+            boxp,
+            te([0.15, 0.35, 0.8, alpha], 0, false, 0.0),
+            ExtraParams {
+                render_materials: if metal {
+                    (0..6).map(|f| (f, MAT_PBR_POND)).collect()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
+            "",
+        ));
+        id += 1;
+    }
     // AURORA_DEMO_BLEND_AO: a face ahead of the start position, its left
     // and right halves alike but one blended (alpha 0.99, opaque to the
     // eye), with a nose across the middle, under a wide hat brim and
@@ -8081,6 +8211,8 @@ pub fn events() -> Vec<NetEvent> {
         }
     }
     let start = Vec3::new(132.0, 126.0, height(140.0, 130.0) + 0.35 + 0.84);
+    // AURORA_DEMO_MAP=mini,skybox: on the skybox's floor
+    let start = minimap_skybox().map_or(start, |z| Vec3::new(start.x, start.y, z + 0.1 + 0.84));
     if market::enabled() {
         avatars.extend(market::objects(start, &height));
     }
@@ -10874,6 +11006,17 @@ mod sun_tests {
     }
 
     #[test]
+    fn the_pond_reads_its_opacity() {
+        assert_eq!(pond_spec(None), None);
+        assert_eq!(pond_spec(Some("on")), Some((0.3, false)));
+        assert_eq!(pond_spec(Some("45%")), Some((0.45, false)));
+        assert_eq!(pond_spec(Some("0")), Some((0.01, false)));
+        assert_eq!(pond_spec(Some("nan")), Some((0.3, false)));
+        assert_eq!(pond_spec(Some("70, Metal")), Some((0.7, true)));
+        assert_eq!(pond_spec(Some("metal")), Some((0.3, false)));
+    }
+
+    #[test]
     fn the_glass_patch_reads_its_share_and_opacity() {
         assert_eq!(glass_patch_spec(None), None);
         assert_eq!(glass_patch_spec(Some("25")), Some((25.0, 0.5)));
@@ -11876,6 +12019,18 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     ));
     if bom_rezzed::pbr() {
         list.push((bom_rezzed::MATERIAL, bom_rezzed::material()));
+    }
+    if let Some((alpha, true)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        list.push((
+            MAT_PBR_POND,
+            aurora_assets::PbrMaterial {
+                base_color_factor: [0.32, 0.3, 0.27, alpha],
+                metallic_factor: 1.0,
+                roughness_factor: 1.0,
+                alpha_mode: aurora_assets::AlphaMode::Blend,
+                ..Default::default()
+            },
+        ));
     }
     list
 }

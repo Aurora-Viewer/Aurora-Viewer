@@ -1137,6 +1137,12 @@ impl WorldMapUi {
                         t.push('\n');
                         t.push_str(f);
                     }
+                    // how much of it the detailed map has pictured so far
+                    // (of the whole region: an OpenSim one can span several cells)
+                    if let Some(percent) = tiles.surveys.pictured_over(key, (s.size_x / 256, s.size_y / 256)) {
+                        t.push('\n');
+                        t.push_str(&aurora_i18n::tr!("ui-map-detail-pictured", percent = percent));
+                    }
                     t
                 });
                 match (region, sector) {
@@ -1909,6 +1915,13 @@ fn draw_level(
                     }
                 }
                 Err(missing) => complete &= missing,
+            }
+            // the viewer's own picture over the region's tile, where it
+            // surveyed (MapSettings::mini_surveyed)
+            if level == 1
+                && let Some(t) = tiles.surveys.get((gx, gy))
+            {
+                proj.paint_tile(painter, t, x, y, tile_m);
             }
             x += tile_m;
         }

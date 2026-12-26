@@ -122,6 +122,12 @@ const RIM_WIDTH: f32 = 1.0;
 /// here, so that the map stays the background of its marks.
 const TILE_TINT: Color32 = Color32::from_gray(204);
 const NEIGHBOUR_TINT: Color32 = Color32::from_gray(163);
+/// How long the picture of a floor of the sky takes to give way to the
+/// next one's (s), and how much darker the ground is under one: a little,
+/// so that what is on the floor stands out and what a region shows on the
+/// map from lower down (a logo) still reads.
+const FLOOR_FADE: f32 = 0.3;
+const GROUND_DIMMED: f32 = 0.25;
 /// The minor directions (NE, SE…) show on a map at least this wide and
 /// high. Deliberate difference: LLFloaterMap::updateMinorDirections shows
 /// them from about 171 px, where they crowd the corners of the default
@@ -208,6 +214,10 @@ pub struct MiniMap {
     /// What the map is centred on: 0 our avatar, 1 the camera once it has
     /// left the avatar, gliding between the two.
     follow: f32,
+    /// The floor of the sky whose picture is shown (`far_terrain::sky`) and
+    /// since when, and the one shown before it while it fades out.
+    floor: Option<(crate::far_terrain::sky::Floor, Instant)>,
+    floor_before: Option<crate::far_terrain::sky::Floor>,
     prims: prims::Prims,
     parcels: Option<Raster>,
     /// What `parcels` was drawn with: Show › Land for sale, Banned parcels.
@@ -236,6 +246,11 @@ pub struct MiniMap {
     /// per region. The wheel and the buttons change it; the saved zoom,
     /// which every viewer of the PC shares, is left alone.
     pub demo_zoom: Option<f32>,
+    /// AURORA_DEMO_MAP's `show-menu` (true) or `show-menu:no-objects`
+    /// (false): the rows of the menu's Show sub-menu kept open beside the
+    /// map for a capture, drawn from a copy of the options with "Objects"
+    /// that way: nothing of it is saved.
+    pub demo_show: Option<bool>,
 }
 
 /// Where the mark of the collision parcel goes (global metres), and its
@@ -1555,6 +1570,32 @@ impl MiniMap {
             sin: rot.sin(),
         };
 
+        // the floor of what the map is centred on: over the ground's own
+        // picture, the viewer's pictures of the sky show that floor, the
+        // ground dimmed under it (Aurora's own, far_terrain/sky.rs)
+        let floors = {
+            use crate::far_terrain::sky;
+            let at = if self.follow > 0.5 { cam.pos } else { world.agent.position };
+            let top = sky::ground_top(world.main_water_height(), world.ground_height(at));
+            let floor = sky::shown(at.z, top, self.floor.map(|f| f.0));
+            if self.floor.map(|f| f.0) != Some(floor) {
+                self.floor_before = self.floor.map(|f| f.0);
+                self.floor = Some((floor, now));
+            }
+            let since = self.floor.map_or(now, |f| f.1);
+            let fade = match self.floor_before {
+                Some(_) => (now.duration_since(since).as_secs_f32() / FLOOR_FADE).min(1.0),
+                None => 1.0,
+            };
+            if fade < 1.0 {
+                ui.ctx().request_repaint();
+            } else {
+                self.floor_before = None;
+            }
+            let shown = [(Some(floor), fade), (self.floor_before, 1.0 - fade)];
+            shown.map(|(f, a)| f.filter(|f| *f != sky::GROUND && tiles.surveys.on()).map(|f| (f, a)))
+        };
+
         // --- region tiles (the floater's background shows elsewhere) ---
         let main = world.main_region;
         let mut regions: Vec<_> = world.regions.values().collect();
@@ -1563,6 +1604,15 @@ impl MiniMap {
             let (ox, oy) = aurora_net::handle_to_origin(r.handle);
             let (w, h) = (r.heightmap.size_x.max(256), r.heightmap.size_y.max(256));
             let tint = if Some(r.handle) == main { TILE_TINT } else { NEIGHBOUR_TINT };
+            let over = tint;
+            // (a region's ground is dimmed only once a picture of that
+            // floor shows over it: with none yet, or nothing built up
+            // there, it stays as it is)
+            let cells = |f: crate::far_terrain::sky::Floor| {
+                (0..h / 256).any(|ty| (0..w / 256).any(|tx| tiles.surveys.has_sky((ox / 256 + tx, oy / 256 + ty), f)))
+            };
+            let in_sky: f32 = floors.iter().flatten().filter(|(f, _)| cells(*f)).map(|(_, a)| a).sum();
+            let tint = tint.lerp_to_gamma(Color32::BLACK, GROUND_DIMMED * in_sky);
             let corners = |x0: f64, y0: f64, sx: f64, sy: f64| {
                 [
                     view.to_screen(x0, y0 + sy),
@@ -1592,11 +1642,33 @@ impl MiniMap {
             for (t, gx, gy) in ready {
                 textured_quad(&painter, t.id(), corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
             }
+            // the viewer's own pictures over them, where it surveyed
+            for ty in 0..h / 256 {
+                for tx in 0..w / 256 {
+                    let (gx, gy) = (ox / 256 + tx, oy / 256 + ty);
+                    if let Some(t) = tiles.surveys.get((gx, gy)) {
+                        textured_quad(&painter, t, corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
+                    }
+                    for (floor, alpha) in floors.iter().flatten() {
+                        if let Some(t) = tiles.surveys.get_sky((gx, gy), *floor) {
+                            let tint = over.gamma_multiply(*alpha);
+                            textured_quad(&painter, t, corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
+                        }
+                    }
+                }
+            }
         }
 
         // --- the prims, as the ground they cover ---
         if opts.mini_objects {
-            self.prims.draw(ui, rect, &view, world, opts, now);
+            // as see-through as asked for the map shown: the viewer's own
+            // pictures show the objects themselves (ui/map_surveys.rs)
+            let see_through = marks_see_through_forced().unwrap_or(if tiles.surveys.on() {
+                opts.mini_marks_see_through_pictures
+            } else {
+                opts.mini_marks_see_through
+            });
+            self.prims.draw(ui, rect, &view, world, opts, see_through, now);
         } else {
             self.prims = prims::Prims::default();
         }
@@ -1920,6 +1992,17 @@ impl MiniMap {
         {
             self.popup = Some((view.to_global(m), under.clone()));
         }
+        // AURORA_DEMO_MAP's `show-menu`: the Show rows, kept open under the
+        // map's corner (a copy of the options: a capture saves nothing)
+        if let Some(objects) = self.demo_show {
+            let id = egui::Id::unique("minimap_demo_show");
+            egui::Popup::open_id(ui.ctx(), id);
+            let mut shown = MapSettings {
+                mini_objects: objects,
+                ..opts.clone()
+            };
+            menu::context_menu_at(ui, id, rect.left_bottom(), p, |ui| show_rows(ui, p, &mut shown));
+        }
         menu::context_menu(&resp, p, |ui| {
             let Some(((px, py), mut avs)) = self.popup.clone() else {
                 ui.close();
@@ -1996,50 +2079,7 @@ impl MiniMap {
                 }
             });
             menu::submenu(ui, p, "eye-filled", aurora_i18n::tr!("common-show"), true, |ui| {
-                menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
-                menu::toggle(
-                    ui,
-                    p,
-                    "box",
-                    aurora_i18n::tr!("ui-minimap-physical-objects"),
-                    &mut opts.mini_physical,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "code",
-                    aurora_i18n::tr!("ui-minimap-scripted-objects"),
-                    &mut opts.mini_scripted,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "hourglass-filled",
-                    aurora_i18n::tr!("ui-minimap-temporary-objects"),
-                    &mut opts.mini_temp_on_rez,
-                );
-                menu::separator(ui, p);
-                menu::toggle(
-                    ui,
-                    p,
-                    "layout-grid-filled",
-                    aurora_i18n::tr!("ui-minimap-land-boundaries"),
-                    &mut opts.mini_property_lines,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "tag-filled",
-                    aurora_i18n::tr!("common-land-for-sale"),
-                    &mut opts.mini_for_sale,
-                );
-                menu::toggle(
-                    ui,
-                    p,
-                    "forbid-filled",
-                    aurora_i18n::tr!("ui-minimap-banned-parcels"),
-                    &mut opts.mini_collision,
-                );
+                show_rows(ui, p, opts)
             });
             menu::submenu(ui, p, "id-filled", aurora_i18n::tr!("radar-opt-name-format"), true, |ui| {
                 for (label, icon, choice) in [
@@ -3132,5 +3172,143 @@ mod mark_tests {
             map.draw(ui, &p, &world, &mut tiles, &cam, &mut options, vec2(200.0, 200.0), true);
         });
         assert_eq!((options.mini_scale, map.demo_zoom), (MAP_SCALE_MAX, None));
+    }
+}
+
+/// The rows of the menu's Show sub-menu: the map shown, the object marks
+/// and how see-through they are, then the land's.
+fn show_rows(ui: &mut egui::Ui, p: &Palette, opts: &mut MapSettings) {
+    // AURORA_MAP_SURVEYS set: the switch changes this launch only
+    let forced = super::map_surveys::forced();
+    let mut on = forced.unwrap_or(opts.mini_surveyed);
+    if menu::toggle_tip(
+        ui,
+        p,
+        "satellite-filled",
+        aurora_i18n::tr!("ui-minimap-own-pictures"),
+        &mut on,
+        aurora_i18n::tr!("ui-minimap-own-pictures-tip"),
+    ) {
+        match forced {
+            Some(_) => super::map_surveys::set_forced(on),
+            None => opts.mini_surveyed = on,
+        }
+    }
+    menu::separator(ui, p);
+    menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
+    menu::toggle(
+        ui,
+        p,
+        "box",
+        aurora_i18n::tr!("ui-minimap-physical-objects"),
+        &mut opts.mini_physical,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "code",
+        aurora_i18n::tr!("ui-minimap-scripted-objects"),
+        &mut opts.mini_scripted,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "hourglass-filled",
+        aurora_i18n::tr!("ui-minimap-temporary-objects"),
+        &mut opts.mini_temp_on_rez,
+    );
+    // how see-through the object marks are, over the map shown, after
+    // the switches of what is marked (greyed out with Objects off);
+    // AURORA_MAP_MARKS_SEE_THROUGH set: this launch's value, the
+    // saved ones untouched
+    let mut launch = marks_see_through_forced();
+    let see_through = match launch.as_mut() {
+        Some(value) => value,
+        None if on => &mut opts.mini_marks_see_through_pictures,
+        None => &mut opts.mini_marks_see_through,
+    };
+    if menu::percent_slider(
+        ui,
+        p,
+        "contrast-filled",
+        // (two values, one slider: its tip says which map's)
+        if on {
+            aurora_i18n::tr!("ui-minimap-marks-see-through-pictures")
+        } else {
+            aurora_i18n::tr!("ui-minimap-marks-see-through-tiles")
+        },
+        see_through,
+        opts.mini_objects,
+    ) && let Some(value) = launch
+    {
+        set_marks_see_through_forced(value);
+    }
+    menu::separator(ui, p);
+    menu::toggle(
+        ui,
+        p,
+        "layout-grid-filled",
+        aurora_i18n::tr!("ui-minimap-land-boundaries"),
+        &mut opts.mini_property_lines,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "tag-filled",
+        aurora_i18n::tr!("common-land-for-sale"),
+        &mut opts.mini_for_sale,
+    );
+    menu::toggle(
+        ui,
+        p,
+        "forbid-filled",
+        aurora_i18n::tr!("ui-minimap-banned-parcels"),
+        &mut opts.mini_collision,
+    );
+}
+
+/// `AURORA_MAP_MARKS_SEE_THROUGH=<0..100>`: how see-through the object marks
+/// are for this launch, over both maps, the saved values untouched (a test
+/// never leaves them changed for the next viewers); the menu's slider then
+/// moves this launch's value.
+fn marks_see_through_forced() -> Option<f32> {
+    *marks_see_through_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The menu's slider while `AURORA_MAP_MARKS_SEE_THROUGH` is set.
+fn set_marks_see_through_forced(value: f32) {
+    *marks_see_through_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+}
+
+fn marks_see_through_slot() -> &'static std::sync::Mutex<Option<f32>> {
+    static FORCED: std::sync::OnceLock<std::sync::Mutex<Option<f32>>> = std::sync::OnceLock::new();
+    FORCED.get_or_init(|| {
+        let parsed = std::env::var("AURORA_MAP_MARKS_SEE_THROUGH").ok().and_then(|value| {
+            let parsed = parse_see_through(&value);
+            if parsed.is_none() {
+                log::warn!("AURORA_MAP_MARKS_SEE_THROUGH={value}: a percentage from 0 to 100, the menu's values kept");
+            }
+            parsed
+        });
+        std::sync::Mutex::new(parsed)
+    })
+}
+
+/// A percentage from 0 to 100 as a fraction.
+fn parse_see_through(value: &str) -> Option<f32> {
+    let percent: f32 = value.trim().trim_end_matches('%').trim().parse().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+}
+
+#[cfg(test)]
+mod see_through_tests {
+    #[test]
+    fn the_marks_see_through_of_a_launch_is_a_percentage() {
+        assert_eq!(super::parse_see_through("0"), Some(0.0));
+        assert_eq!(super::parse_see_through(" 50 "), Some(0.5));
+        assert_eq!(super::parse_see_through("100%"), Some(1.0));
+        assert_eq!(super::parse_see_through("101"), None);
+        assert_eq!(super::parse_see_through("-1"), None);
+        assert_eq!(super::parse_see_through("half"), None);
     }
 }
