@@ -57,11 +57,15 @@ fn search_top_id(editor: Uuid) -> egui::Id {
 }
 
 fn active(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.pointer.primary_down() || i.pointer.secondary_down())
-        && (egui::DragAndDrop::has_payload_of_type::<InvDrag>(ctx)
-            || egui::DragAndDrop::has_payload_of_type::<FolderDrag>(ctx)
-            || egui::DragAndDrop::has_payload_of_type::<SelectionDrag>(ctx)
-            || egui::DragAndDrop::has_payload_of_type::<super::super::task_drop::TaskDrag>(ctx))
+    ctx.input(|i| i.pointer.primary_down() || i.pointer.secondary_down()) && carrying(ctx)
+}
+
+/// Whether a drag carries inventory, the frame it is dropped included.
+pub(in crate::ui::inventory) fn carrying(ctx: &egui::Context) -> bool {
+    egui::DragAndDrop::has_payload_of_type::<InvDrag>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<FolderDrag>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<SelectionDrag>(ctx)
+        || egui::DragAndDrop::has_payload_of_type::<super::super::task_drop::TaskDrag>(ctx)
 }
 
 #[derive(Clone)]
