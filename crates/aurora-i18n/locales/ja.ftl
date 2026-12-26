@@ -9240,6 +9240,7 @@ photo-vf-hud-tip = 画面上と写真のＨＵＤ（クリックで切り替え�
 photo-vf-poser-tip = ポーザー：構図を保ったままアバターにポーズを付けます
 photo-vf-inventory-tip = インベントリ：構図を保ったまま着替えやアイテムの追加ができます
 photo-vf-inventory-blocked-tip = インベントリは制限（RLVa）によりロックされています
+photo-vf-window-waits = 写真モードの後ろで開きました。終了すると表示されます
 photo-vf-time-tip = 写真の時刻：クリックで次へ
 photo-vf-dof-off-tip = 被写界深度はオフです：クリックでオンにします
 photo-vf-dof-on = 被写界深度オン

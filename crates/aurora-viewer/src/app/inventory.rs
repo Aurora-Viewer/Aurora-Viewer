@@ -693,7 +693,9 @@ impl App {
                 },
             )
         );
+        let marketplace_asked = self.listings_ui.asking();
         for ia in inventory_actions {
+            self.photo_inventory_says(&ia);
             match ia {
                 ui::inventory::InvAction::TeleportLandmark(asset) => *landmark = Some(asset),
                 ui::inventory::InvAction::Panel { editor, action } => match *action {
@@ -703,6 +705,7 @@ impl App {
                 other => timed!("apply_inventory_action", self.apply_inventory_action(other)),
             }
         }
+        self.photo_marketplace_asks(marketplace_asked);
         ui::inventory::default_permissions::show(
             ctx,
             p,

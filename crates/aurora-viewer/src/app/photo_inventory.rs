@@ -10,6 +10,7 @@
 //! of the picture: it stays live.
 
 use super::*;
+use crate::ui::inventory::InvAction;
 use crate::ui::viewfinder::InventoryButton;
 use crate::ui::widgets::PhotoWindows;
 use uuid::Uuid;
@@ -98,6 +99,36 @@ impl PhotoInventory {
     }
 }
 
+/// What `InvAction::Preview` opens, as `apply_inventory_action_from` decides.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PreviewKind {
+    /// A texture or a material of the library's window.
+    Library,
+    Gesture,
+    WornShape,
+    WornPhysics,
+    Script,
+    /// A notecard, a sound, an animation…: a window of the inventory's own.
+    Document,
+}
+
+/// The action opens a window which is not the inventory's: it waits behind
+/// the photo mode, and nothing would show for the click. `preview`: what a
+/// `Preview` opens, None when it opens nothing (a folder, @viewnote…).
+pub(super) fn waits_behind(action: &InvAction, preview: Option<PreviewKind>) -> bool {
+    match action {
+        InvAction::Panel { action, .. } => waits_behind(action, preview),
+        InvAction::Preview(..) => preview.is_some_and(|kind| kind != PreviewKind::Document),
+        InvAction::Profile(_)
+        | InvAction::AboutLandmark(..)
+        | InvAction::ShowLandmarkOnMap(_)
+        | InvAction::EditEnvironment(_)
+        | InvAction::Marketplace(..)
+        | InvAction::Gesture(ui::gestures::Action::Open(_)) => true,
+        _ => false,
+    }
+}
+
 /// The viewfinder reads a key of the keyboard (Enter is its shutter): not one
 /// typed in a field, nor in a window outside the viewer's.
 pub(super) fn viewfinder_hears(from_outside: bool, typing: bool) -> bool {
@@ -140,6 +171,64 @@ impl App {
             &mut self.snapshots.inventory_over.over
         };
         ui::widgets::toggle_floater(&self.egui_ctx, WINDOW, open);
+    }
+
+    /// What `InvAction::Preview` of `id` opens (`PreviewKind`).
+    fn preview_kind(&self, id: Uuid) -> Option<PreviewKind> {
+        let inventory = &self.world.inventory;
+        let kind = inventory.items.get(&id)?.asset_type;
+        if !inventory.can_preview(kind) {
+            None
+        } else if ui::texture_library::catalogue::resource(inventory, id).is_some() {
+            Some(PreviewKind::Library)
+        } else if kind == 21 {
+            Some(PreviewKind::Gesture)
+        } else if Some(id) == crate::shape_editor::worn_shape(&self.world) {
+            Some(PreviewKind::WornShape)
+        } else if Some(id) == crate::physics_editor::worn_physics(&self.world) {
+            Some(PreviewKind::WornPhysics)
+        } else if kind == 10 {
+            Some(PreviewKind::Script)
+        } else {
+            Some(PreviewKind::Document)
+        }
+    }
+
+    /// An action of the inventory's, before it is applied: what the photo
+    /// mode would leave unseen is said on the viewfinder's line, a window
+    /// waiting behind it, or what goes to the chat and the notifications.
+    pub(super) fn photo_inventory_says(&mut self, action: &InvAction) {
+        if !self.photo_full_frame() {
+            return;
+        }
+        let asked = match action {
+            InvAction::Panel { action, .. } => action.as_ref(),
+            action => action,
+        };
+        let line = match asked {
+            InvAction::Notice(text) => Some(text.clone()),
+            InvAction::Preview(id, _) => match self.world.inventory.items.get(id).map(|it| it.asset_type) {
+                Some(kind) if !self.world.inventory.can_preview(kind) => Some(rlva::view_blocked_notice(kind)),
+                _ => waits_behind(asked, self.preview_kind(*id)).then(|| aurora_i18n::tr!("photo-vf-window-waits").to_owned()),
+            },
+            _ => waits_behind(asked, None).then(|| aurora_i18n::tr!("photo-vf-window-waits").to_owned()),
+        };
+        if let Some(line) = line {
+            self.photo_inventory_line(line);
+        }
+    }
+
+    /// The Marketplace listings ask before a change of the inventory
+    /// (`asked`: they already did before it), in a window of their own.
+    pub(super) fn photo_marketplace_asks(&mut self, asked: bool) {
+        if !asked && self.listings_ui.asking() && self.photo_full_frame() {
+            self.photo_inventory_line(aurora_i18n::tr!("photo-vf-window-waits").to_owned());
+        }
+    }
+
+    fn photo_inventory_line(&mut self, text: String) {
+        let now = self.egui_ctx.input(|i| i.time);
+        self.snapshots.vf.say(text, false, now);
     }
 
     /// The photo mode's frame: the inventory over the picture, or its windows
@@ -291,6 +380,54 @@ mod tests {
             state.take_main(kept, &mut panel);
             assert!(!state.over, "nothing asked");
             assert_eq!(panel, kept);
+        }
+    }
+
+    #[test]
+    fn only_windows_that_are_not_the_inventorys_wait() {
+        use crate::ui::gestures::Action as Gesture;
+        use crate::world::appearance::Action as Appearance;
+        let id = Uuid::from_u128(1);
+        let preview = || InvAction::Preview(id, None);
+        for kind in [
+            PreviewKind::Library,
+            PreviewKind::Gesture,
+            PreviewKind::WornShape,
+            PreviewKind::WornPhysics,
+            PreviewKind::Script,
+        ] {
+            assert!(waits_behind(&preview(), Some(kind)), "{kind:?}");
+        }
+        assert!(!waits_behind(&preview(), Some(PreviewKind::Document)), "shown over the picture");
+        assert!(!waits_behind(&preview(), None), "nothing opens");
+
+        let elsewhere = [
+            InvAction::Profile(id),
+            InvAction::AboutLandmark(id, id),
+            InvAction::ShowLandmarkOnMap(id),
+            InvAction::EditEnvironment(id),
+            InvAction::Gesture(Gesture::Open(id)),
+        ];
+        for action in elsewhere {
+            assert!(waits_behind(&action, None));
+            let from_a_pane = InvAction::Panel {
+                editor: id,
+                action: Box::new(action),
+            };
+            assert!(waits_behind(&from_a_pane, None), "from another inventory window");
+        }
+        let here = [
+            InvAction::Appearance(Appearance::WearItem {
+                item: id,
+                replace: false,
+                point: 0,
+            }),
+            InvAction::Gesture(Gesture::Play(id)),
+            InvAction::Sound(id),
+            InvAction::ShowMain(id),
+        ];
+        for action in here {
+            assert!(!waits_behind(&action, None));
         }
     }
 

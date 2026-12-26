@@ -9370,6 +9370,7 @@ photo-vf-hud-tip = Les HUD à l'écran et sur la photo (un clic pour basculer)
 photo-vf-poser-tip = Poseur : poser l'avatar sans quitter le cadrage
 photo-vf-inventory-tip = Inventaire : changer de tenue ou ajouter un objet sans quitter le cadrage
 photo-vf-inventory-blocked-tip = Votre inventaire est verrouillé par une restriction (RLVa)
+photo-vf-window-waits = Ouvert derrière le mode photo : visible quand vous le quitterez
 photo-vf-time-tip = Moment de la journée pour la photo : un clic pour le suivant
 photo-vf-dof-off-tip = La profondeur de champ est désactivée : un clic l'active
 photo-vf-dof-on = Profondeur de champ activée
