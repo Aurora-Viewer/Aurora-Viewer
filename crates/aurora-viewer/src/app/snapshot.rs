@@ -162,6 +162,9 @@ enum ProfileStep {
 
 struct Job {
     purpose: Purpose,
+    /// The portrait session that asked for it (`outfit_portrait_stamp`): a
+    /// job outlives its session, and its picture is no other session's.
+    portrait: Option<Uuid>,
     size: (u32, u32),
     tiles: Vec<TilePass>,
     next: usize,
@@ -273,6 +276,9 @@ pub(super) struct PhotoFrame {
     /// How many times taller it is than the viewfinder's view of it
     /// (`snapshot::viewfinder_scale`).
     pub scale: f32,
+    /// How many times its size it is drawn, to be reduced once complete
+    /// (`Job::supersample`).
+    pub reduced: u32,
     /// Its look, placed for the part drawn.
     pub look: Option<aurora_render::looks::PhotoLook>,
     pub context: aurora_render::PhotoContext,
@@ -1217,6 +1223,7 @@ impl App {
                 // (the tiles' levels of detail: the same depth)
                 height: job.size.1,
                 scale,
+                reduced: job.supersample,
                 look: None,
                 context: aurora_render::PhotoContext::Record,
                 cube_face: false,
@@ -1259,6 +1266,7 @@ impl App {
             },
             height: job.size.1,
             scale,
+            reduced: job.supersample,
             look,
             context: if job.context == ContextPass::Drawn {
                 aurora_render::PhotoContext::Use
@@ -1429,7 +1437,7 @@ impl App {
                 self.inventory_images.photo = None;
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
-            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.portrait, job.size, job.pixels, job.cutout),
         }
     }
 
@@ -1820,6 +1828,7 @@ impl App {
             known: false,
             first: true,
             purpose,
+            portrait: self.outfit_portrait_stamp(),
             size,
             tiles,
             next: 0,

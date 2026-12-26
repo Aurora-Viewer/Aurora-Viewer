@@ -3982,7 +3982,6 @@ demo-aurora-viewer-developer = Aurora Viewer-utvikler.
 common-water = Vann
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Vann\u000A\u000ADisetetthet: " }{ $value0 }{ "\u000ABrytning: " }{ $value1 }{ "\u000ABølgeskala: " }{ $value2 }{ "\u000ANormaltekstur: " }{ $value3 }
 demo-env-turquoise-water = Turkis vann
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Fjern varsler som ikke venter på svar
 common-clear = Tøm
 ui-places-clear-teleport-history = Tøm teleportloggen
 ui-places-history-time-zone = Tidssone
