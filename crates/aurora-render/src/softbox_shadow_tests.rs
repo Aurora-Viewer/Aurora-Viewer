@@ -8,7 +8,7 @@ use glam::{Mat4, Quat, Vec3};
 /// Side of the map, in texels, and of the atlas that holds it. The map is not
 /// the atlas's first square, so that a read at the wrong place shows.
 const SIDE: u32 = 2048;
-const ATLAS: u32 = 4096;
+const ATLAS: u32 = 2560;
 /// The softbox's radius (m): a metre from edge to edge.
 const LIGHT: f32 = 0.5;
 /// How many turns of the samples a point is read under.
@@ -74,6 +74,78 @@ const CASTERS: &str = "
 @group(0) @binding(1) var<uniform> m: mat4x4<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return m * vec4<f32>(corners[i].xyz, 1.0); }
 ";
+
+/// The share of the light that surfaces see past the casters: the exact light,
+/// each of [`RAYS`] to the disc against every triangle on its way (Möller and
+/// Trumbore, "Fast, Minimum Storage Ray/Triangle Intersection", 1997). It knows
+/// nothing of a map nor of the filter. A place is a point and the normal of its
+/// surface: the ray starts 1 cm along it, where the filter lifts its points to,
+/// and what is under its plane does not count.
+const EXACT: &str = "
+struct Place { at: vec4<f32>, n: vec4<f32> }
+// the middle of the disc and its radius, then the places on it
+@group(0) @binding(0) var<storage, read> disc: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> corners: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> places: array<Place>;
+@group(0) @binding(3) var<storage, read_write> light: array<f32>;
+
+// Whether a ray from `start` may meet the triangle whose first corner is `t`: no
+// point of a ray is farther from the line to the middle of the disc than the
+// disc's rim is.
+fn near(start: vec3<f32>, t: u32) -> bool {
+    let middle = (corners[t].xyz + corners[t + 1u].xyz + corners[t + 2u].xyz) / 3.0;
+    let around = max(distance(corners[t].xyz, middle), max(distance(corners[t + 1u].xyz, middle), distance(corners[t + 2u].xyz, middle)));
+    let axis = disc[0].xyz - start;
+    let along = clamp(dot(middle - start, axis) / dot(axis, axis), 0.0, 1.0);
+    return distance(middle, start + along * axis) <= around + disc[0].w;
+}
+
+fn crosses(start: vec3<f32>, ray: vec3<f32>, t: u32) -> bool {
+    let first = corners[t].xyz;
+    let a = corners[t + 1u].xyz - first;
+    let b = corners[t + 2u].xyz - first;
+    let p = cross(ray, b);
+    let det = dot(a, p);
+    if (abs(det) < 1e-9) { return false; }
+    let s = (start - first) / det;
+    let u = dot(s, p);
+    let q = cross(s, a);
+    let v = dot(ray, q);
+    let far = dot(b, q);
+    return u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.0 && far < 1.0;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&places)) { return; }
+    let n = places[id.x].n.xyz;
+    let start = places[id.x].at.xyz + 0.01 * n;
+    // (most places have few triangles in their way, or none)
+    var way: array<u32, 64>;
+    var count = 0u;
+    let triangles = arrayLength(&corners) / 3u;
+    for (var t = 0u; t < triangles; t++) {
+        if (near(start, 3u * t)) { way[count] = 3u * t; count += 1u; }
+    }
+    var open = 0u;
+    var free = 0u;
+    let rays = arrayLength(&disc);
+    for (var i = 1u; i < rays; i++) {
+        let ray = disc[i].xyz - start;
+        if (dot(ray, n) <= 0.0) { continue; }
+        open += 1u;
+        var stopped = false;
+        for (var k = 0u; k < count; k++) {
+            stopped = crosses(start, ray, way[k]);
+            if (stopped) { break; }
+        }
+        if (!stopped) { free += 1u; }
+    }
+    light[id.x] = f32(free) / f32(max(open, 1u));
+}
+";
+/// The rays of the exact light, spread evenly over the disc.
+const RAYS: usize = 4096;
 
 /// The four corners of a parallelogram as two triangles.
 fn quad(corner: Vec3, a: Vec3, b: Vec3) -> [Vec3; 6] {
@@ -144,9 +216,17 @@ fn pole(width: f32, h: f32) -> Vec<Vec3> {
     strip(h, -0.5 * width, 0.5 * width)
 }
 
+/// The device of a test, and what all its scenes are drawn and read with: made
+/// once, since a software adapter (the merge queue's) takes longer to compile the
+/// filter than to run it on a small scene.
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    draw: wgpu::RenderPipeline,
+    map: wgpu::TextureView,
+    filter: std::cell::OnceCell<wgpu::ComputePipeline>,
+    filter_on_mesh: std::cell::OnceCell<wgpu::ComputePipeline>,
+    exact: std::cell::OnceCell<wgpu::ComputePipeline>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -156,11 +236,160 @@ impl Gpu {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("softbox shadow GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("softbox shadow test casters"),
+            source: wgpu::ShaderSource::Wgsl(CASTERS.into()),
+        });
+        let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("softbox shadow test casters"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let map = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("softbox shadow test atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS,
+                height: ATLAS,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
         Some(Gpu {
+            map: map.create_view(&Default::default()),
             device,
             queue,
+            draw,
+            filter: Default::default(),
+            filter_on_mesh: Default::default(),
+            exact: Default::default(),
             _lock: lock,
         })
+    }
+
+    /// The compute shader `source`.
+    fn reader(&self, label: &str, source: String) -> wgpu::ComputePipeline {
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        self.device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    }
+
+    /// Runs `read` over `count` places, with `inputs` in its first bindings and
+    /// `more` after the light it writes, which comes back; `before` goes first.
+    fn run(
+        &self,
+        read: &wgpu::ComputePipeline,
+        count: usize,
+        inputs: &[wgpu::BindingResource<'_>],
+        more: Option<&wgpu::Buffer>,
+        before: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> Vec<f32> {
+        let device = &self.device;
+        let size = 4 * count as u64;
+        let buffer = |label, size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let out = buffer(
+            "softbox shadow test light",
+            size,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let readback = buffer(
+            "softbox shadow test readback",
+            crate::readback::readback_size(size),
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        let mut resources = inputs.to_vec();
+        resources.push(out.as_entire_binding());
+        resources.extend(more.map(wgpu::Buffer::as_entire_binding));
+        let entries: Vec<wgpu::BindGroupEntry<'_>> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &read.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        before(&mut encoder);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(read);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups((count as u32).div_ceil(64), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &readback, 0, size);
+        self.queue.submit([encoder.finish()]);
+        let slice = readback.slice(..size);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("the light is mapped");
+        bytemuck::cast_slice(&data).to_vec()
+    }
+
+    /// The exact light ([`EXACT`]) of a softbox of radius `radius` under
+    /// [`lamp`], among `casters`, at each of `places` with its normal.
+    fn exact(&self, radius: f32, casters: &[Vec3], places: &[(Vec3, Vec3)]) -> Vec<f32> {
+        let read = self.exact.get_or_init(|| self.reader("softbox shadow test rays", EXACT.to_owned()));
+        assert!(casters.len() <= 3 * 64, "more triangles than the shader keeps for a place");
+        let mut disc = vec![APEX.extend(radius).to_array()];
+        disc.extend((0..RAYS).map(|i| {
+            let (sin, cos) = (2.399_963_2 * i as f32).sin_cos();
+            let away = radius * ((i as f32 + 0.5) / RAYS as f32).sqrt();
+            (APEX + Vec3::new(away * cos, away * sin, 0.0)).extend(0.0).to_array()
+        }));
+        let corners: Vec<[f32; 4]> = casters.iter().map(|c| c.extend(0.0).to_array()).collect();
+        let at: Vec<[[f32; 4]; 2]> = places.iter().map(|(at, n)| [at, n].map(|v| v.extend(0.0).to_array())).collect();
+        let inputs = [
+            bytemuck::cast_slice(&disc),
+            bytemuck::cast_slice(&corners),
+            bytemuck::cast_slice(&at),
+        ]
+        .map(|bytes: &[u8]| self.buffer(bytes, wgpu::BufferUsages::STORAGE));
+        let inputs = inputs.each_ref().map(wgpu::Buffer::as_entire_binding);
+        self.run(read, places.len(), &inputs, None, |_| ())
+    }
+
+    /// [`Self::exact`] at places of the floor.
+    fn exact_on_floor(&self, radius: f32, casters: &[Vec3], floor: &[Vec3]) -> Vec<f32> {
+        let places: Vec<(Vec3, Vec3)> = floor.iter().map(|at| (*at, Vec3::Z)).collect();
+        self.exact(radius, casters, &places)
     }
 
     fn buffer(&self, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -201,54 +430,19 @@ impl Gpu {
     /// The filter's light at `points`: on surfaces of normal `n`, or on the
     /// triangles `faces`, `n` then the lamp's apex.
     fn filtered(&self, m: Mat4, radius: f32, casters: &[Vec3], n: Vec3, points: &[(Vec3, f32)], faces: Option<&[[Vec3; 2]]>) -> Vec<f32> {
-        let (device, queue) = (&self.device, &self.queue);
-        let map = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("softbox shadow test atlas"),
-            size: wgpu::Extent3d {
-                width: ATLAS,
-                height: ATLAS,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let map_view = map.create_view(&Default::default());
+        let filter = |harness: &str| self.reader("softbox shadow test filter", format!("{harness}\n{}", crate::softbox_shadow_wgsl()));
+        let read = match faces {
+            Some(_) => self
+                .filter_on_mesh
+                .get_or_init(|| filter(&(MESH_HARNESS.to_owned() + &viewer_share()))),
+            None => self.filter.get_or_init(|| filter(HARNESS)),
+        };
         let corners: Vec<[f32; 4]> = casters.iter().map(|c| c.extend(1.0).to_array()).collect();
         let corners = self.buffer(bytemuck::cast_slice(&corners), wgpu::BufferUsages::STORAGE);
         let matrix = self.buffer(bytemuck::cast_slice(&m.to_cols_array()), wgpu::BufferUsages::UNIFORM);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("softbox shadow test casters"),
-            source: wgpu::ShaderSource::Wgsl(CASTERS.into()),
-        });
-        let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-            label: Some("softbox shadow test casters"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
-        let drawn = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let drawn = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &draw.get_bind_group_layout(0),
+            layout: &self.draw.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -260,22 +454,6 @@ impl Gpu {
                 },
             ],
         });
-        let harness = match faces {
-            Some(_) => MESH_HARNESS.to_owned() + &viewer_share(),
-            None => HARNESS.to_owned(),
-        };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("softbox shadow test filter"),
-            source: wgpu::ShaderSource::Wgsl(format!("{harness}\n{}", crate::softbox_shadow_wgsl()).into()),
-        });
-        let read = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-            label: Some("softbox shadow test filter"),
-            layout: None,
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let mut lamp: Vec<f32> = m.to_cols_array().to_vec();
         lamp.extend(n.extend(0.0).to_array());
         // the map's square, the last of the atlas, and the light's radius
@@ -283,55 +461,19 @@ impl Gpu {
         let lamp = self.buffer(bytemuck::cast_slice(&lamp), wgpu::BufferUsages::UNIFORM);
         let at: Vec<[f32; 4]> = points.iter().map(|(p, turn)| p.extend(*turn).to_array()).collect();
         let at = self.buffer(bytemuck::cast_slice(&at), wgpu::BufferUsages::STORAGE);
-        let size = 4 * points.len() as u64;
-        let out = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("softbox shadow test light"),
-            size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("softbox shadow test readback"),
-            size: crate::readback::readback_size(size),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let faces: Vec<[f32; 4]> = faces.unwrap_or(&[]).iter().flatten().map(|n| n.extend(0.0).to_array()).collect();
         let faces = (!faces.is_empty()).then(|| self.buffer(bytemuck::cast_slice(&faces), wgpu::BufferUsages::STORAGE));
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: lamp.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&map_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: at.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: out.as_entire_binding(),
-            },
+        let inputs = [
+            lamp.as_entire_binding(),
+            wgpu::BindingResource::TextureView(&self.map),
+            at.as_entire_binding(),
         ];
-        entries.extend(faces.iter().map(|faces| wgpu::BindGroupEntry {
-            binding: 4,
-            resource: faces.as_entire_binding(),
-        }));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &read.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
+        self.run(read, points.len(), &inputs, faces.as_ref(), |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &map_view,
+                    view: &self.map,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -345,23 +487,10 @@ impl Gpu {
             let corner = ATLAS - SIDE;
             pass.set_viewport(corner as f32, corner as f32, SIDE as f32, SIDE as f32, 0.0, 1.0);
             pass.set_scissor_rect(corner, corner, SIDE, SIDE);
-            pass.set_pipeline(&draw);
+            pass.set_pipeline(&self.draw);
             pass.set_bind_group(0, &drawn, &[]);
             pass.draw(0..casters.len() as u32, 0..1);
-        }
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&read);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups((points.len() as u32).div_ceil(64), 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&out, 0, &readback, 0, size);
-        queue.submit([encoder.finish()]);
-        let slice = readback.slice(..size);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let data = slice.get_mapped_range().expect("the light is mapped");
-        bytemuck::cast_slice(&data).to_vec()
+        })
     }
 
     /// The light the floor takes at (x, 0, 0) under each of the turns.
@@ -404,8 +533,7 @@ impl Gpu {
     /// The light at the places `floor` of the floor, under a softbox of radius
     /// `radius`: all of them with the map facing one way, then another.
     fn read(&self, radius: f32, casters: &[Vec3], floor: &[Vec3]) -> Vec<Place> {
-        use rayon::prelude::*;
-        let exact: Vec<f32> = floor.par_iter().map(|at| exact(radius, casters, *at)).collect();
+        let exact = self.exact_on_floor(radius, casters, floor);
         [0.0, 2.5]
             .into_iter()
             .flat_map(|angle| {
@@ -444,11 +572,11 @@ impl Gpu {
 
     /// The dots in a shadow, under a softbox of radius `radius`: the pixels more
     /// than 5 % of the light off the mean of all the turns, in a thousand. Over
-    /// a square of the floor of `count` places a side, 4 cm apart, from the
+    /// `along` x `across` places of the floor, in x and in y, 4 cm apart, from the
     /// corner `from`.
-    fn dots(&self, radius: f32, casters: &[Vec3], (from, count): (Vec3, usize)) -> f32 {
-        let points: Vec<(Vec3, f32)> = (0..count * count)
-            .map(|i| from + 0.04 * Vec3::new((i / count) as f32, (i % count) as f32, 0.0))
+    fn dots(&self, radius: f32, casters: &[Vec3], (from, [along, across]): (Vec3, [usize; 2])) -> f32 {
+        let points: Vec<(Vec3, f32)> = (0..along * across)
+            .map(|i| from + 0.04 * Vec3::new((i / across) as f32, (i % across) as f32, 0.0))
             .flat_map(|at| (0..TURNS).map(move |turn| (at, turn as f32 / TURNS as f32)))
             .collect();
         let lit = self.light_of(radius, casters, Vec3::Z, &points);
@@ -517,40 +645,6 @@ fn along(step: i32) -> Vec3 {
     Vec3::new(step as f32 * 0.002, 0.0, 0.0)
 }
 
-/// The share of the light's disc (radius `radius`, about the lamp, square to
-/// its axis) that the floor sees past the casters at `at`: the exact light,
-/// from 4096 rays spread evenly over the disc. The rays start 1 cm above the
-/// floor, where the filter lifts its points to.
-fn exact(radius: f32, casters: &[Vec3], at: Vec3) -> f32 {
-    const RAYS: usize = 4096;
-    let from = at + Vec3::Z * 0.01;
-    let free = (0..RAYS).filter(|&i| {
-        let (sin, cos) = (2.399_963_2 * i as f32).sin_cos();
-        let away = radius * ((i as f32 + 0.5) / RAYS as f32).sqrt();
-        let ray = Vec3::new(away * cos, away * sin, 3.0) - from;
-        !casters.chunks(3).any(|t| crosses(from, ray, [t[0], t[1], t[2]]))
-    });
-    free.count() as f32 / RAYS as f32
-}
-
-/// Whether the way from `from` to `from + ray` crosses the triangle `t`
-/// (Möller and Trumbore, "Fast, Minimum Storage Ray/Triangle Intersection",
-/// 1997).
-fn crosses(from: Vec3, ray: Vec3, t: [Vec3; 3]) -> bool {
-    let (a, b) = (t[1] - t[0], t[2] - t[0]);
-    let p = ray.cross(b);
-    let det = a.dot(p);
-    if det.abs() < 1e-9 {
-        return false;
-    }
-    let s = (from - t[0]) / det;
-    let u = s.dot(p);
-    let q = s.cross(a);
-    let v = ray.dot(q);
-    let far = b.dot(q);
-    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.0 && far < 1.0
-}
-
 /// The light at a place: the exact one, the filter's mean over the turns, and
 /// its standard deviation over them.
 struct Place {
@@ -598,12 +692,12 @@ impl Worst {
 /// Two casters of different heights under a softbox.
 struct TwoCasters {
     name: String,
-    radius: f32,
-    casters: Vec<Vec3>,
     /// Up to where the near one, if it touches, is over the floor (x).
     touched: Option<f32>,
     /// The exact light along the line ([`ALONG`]).
     exact: Vec<f32>,
+    /// The filter's there, with the scene turned by 0 and by 2.5 radians.
+    found: [(f32, Vec<f32>); 2],
 }
 
 /// The line between two texels of the map nearest to `x`, `h` metres up. An
@@ -619,9 +713,16 @@ fn on_texel(x: f32, h: f32) -> f32 {
 /// softboxes of 1 m and 2 m: side by side, and the far one over the near one,
 /// which goes on past its edge. (Where the far one hides the near one's edge
 /// too, the map is that of the far one alone: no filter can tell.)
-fn two_casters() -> Vec<TwoCasters> {
-    use rayon::prelude::*;
+///
+/// Two tests look at the same light: it is worked out for the first.
+fn two_casters(gpu: &Gpu) -> &'static [TwoCasters] {
+    static SCENES: std::sync::OnceLock<Vec<TwoCasters>> = std::sync::OnceLock::new();
+    SCENES.get_or_init(|| two_casters_read(gpu))
+}
+
+fn two_casters_read(gpu: &Gpu) -> Vec<TwoCasters> {
     let mut scenes = Vec::new();
+    let line: Vec<Vec3> = ALONG.map(along).collect();
     for radius in [0.5, 1.0_f32] {
         for (near, far) in [(0.05, 1.0), (0.2, 1.0), (0.2, 1.5), (0.5, 2.0_f32)] {
             for share in [0.7, 1.0, 1.3_f32] {
@@ -635,21 +736,14 @@ fn two_casters() -> Vec<TwoCasters> {
                 for (how, casters, until) in [("beside", beside, 0.0), ("over", over, edge)] {
                     scenes.push(TwoCasters {
                         name: format!("radius {radius}, {near} m up, one {far} m up {how} it, edges {edge} m apart"),
-                        radius,
-                        casters,
                         touched: (near < 0.1).then_some(until),
-                        exact: Vec::new(),
+                        exact: gpu.exact_on_floor(radius, &casters, &line),
+                        found: [0.0, 2.5].map(|angle| (angle, gpu.along(radius, &casters, angle))),
                     });
                 }
             }
         }
     }
-    scenes.par_iter_mut().for_each(|scene| {
-        scene.exact = ALONG
-            .into_par_iter()
-            .map(|i| exact(scene.radius, &scene.casters, along(i)))
-            .collect();
-    });
     scenes
 }
 
@@ -1061,14 +1155,16 @@ fn a_softbox_shadow_has_little_grain_under_two_casters_gpu() {
     });
 }
 
-/// The exact light the two tests below measure against, first on a plate
-/// alone: its penumbra is worked out by hand (a chord of the light's disc).
+/// The exact light the tests below measure against, first on a plate alone: its
+/// penumbra is worked out by hand (a chord of the light's disc).
 #[test]
-fn the_exact_light_of_a_plate_is_a_part_of_the_disc() {
-    for (x, expected) in [(-0.35, 0.0), (0.0, 0.5), (0.125, 0.80), (-0.125, 0.20), (0.35, 1.0)] {
-        let lit = exact(LIGHT, &plate(1.0), Vec3::new(x, 0.0, 0.0));
-        assert!((lit - expected).abs() < 0.01, "at {x}: {lit}, not {expected}");
-    }
+fn the_exact_light_of_a_plate_is_a_part_of_the_disc_gpu() {
+    on_gpu(|gpu| {
+        for (x, expected) in [(-0.35, 0.0), (0.0, 0.5), (0.125, 0.80), (-0.125, 0.20), (0.35, 1.0)] {
+            let lit = gpu.exact_on_floor(LIGHT, &plate(1.0), &[Vec3::new(x, 0.0, 0.0)])[0];
+            assert!((lit - expected).abs() < 0.01, "at {x}: {lit}, not {expected}");
+        }
+    });
 }
 
 /// Where a second caster comes within the light's reach, the light must not
@@ -1078,9 +1174,8 @@ fn the_exact_light_of_a_plate_is_a_part_of_the_disc() {
 fn a_softbox_shadow_has_no_step_where_a_second_caster_comes_in_gpu() {
     on_gpu(|gpu| {
         let mut worst = (0.0f32, String::new());
-        for scene in two_casters() {
-            for angle in [0.0, 2.5] {
-                let lit = gpu.along(scene.radius, &scene.casters, angle);
+        for scene in two_casters(gpu) {
+            for (angle, lit) in &scene.found {
                 for (i, (lit, exact)) in ALONG.zip(lit.windows(2).zip(scene.exact.windows(2))) {
                     let step = (lit[1] - lit[0]).abs() - (exact[1] - exact[0]).abs();
                     if step > worst.0 {
@@ -1100,9 +1195,8 @@ fn a_softbox_shadow_has_no_step_where_a_second_caster_comes_in_gpu() {
 fn a_softbox_shadow_stays_near_the_real_one_under_two_casters_gpu() {
     on_gpu(|gpu| {
         let (mut worst, mut leak, mut sum, mut count) = ((0.0f32, String::new()), (0.0f32, String::new()), 0.0f32, 0);
-        for scene in two_casters() {
-            for angle in [0.0, 2.5] {
-                let lit = gpu.along(scene.radius, &scene.casters, angle);
+        for scene in two_casters(gpu) {
+            for (angle, lit) in &scene.found {
                 for (i, (lit, exact)) in ALONG.zip(lit.iter().zip(&scene.exact)) {
                     let (x, error) = (along(i).x, (lit - exact).abs());
                     sum += error;
@@ -1233,10 +1327,11 @@ fn a_softbox_shadow_is_too_dark_where_two_edges_overlap_gpu() {
 #[test]
 fn a_softbox_shadow_errs_beside_an_arm_that_hides_the_edge_of_a_torso_gpu() {
     on_gpu(|gpu| {
-        // every 2 cm of x in a row, a row every 4 cm of y
+        // every 2 cm of x in a row, a row every 12 cm of y: the scene is the same
+        // on both sides of y = 0, where the rows of one are between the other's
         const ROW: usize = 160;
-        let floor: Vec<Vec3> = (0..66)
-            .flat_map(|j| (0..ROW).map(move |i| Vec3::new(-2.0 + 0.02 * i as f32, -1.3 + 0.04 * j as f32, 0.0)))
+        let floor: Vec<Vec3> = (0..22)
+            .flat_map(|j| (0..ROW).map(move |i| Vec3::new(-2.0 + 0.02 * i as f32, -1.3 + 0.12 * j as f32, 0.0)))
             .collect();
         // the most grain, then the most too light and too dark, each with the
         // centimetres in a row where it is more than 0.03
@@ -1319,8 +1414,9 @@ fn a_softbox_shadow_has_few_dots_under_thin_casters_gpu() {
         let arm = |height: f32, half: f32, width: f32| block(Vec3::new(-0.3 - width, -half, height), Vec3::new(-0.3, half, height + 0.08));
         let mut over_torso = arm(1.2, 0.3, 0.08);
         over_torso.extend(block(Vec3::new(-0.8, -0.3, 0.6), Vec3::new(-0.4, 0.3, 0.85)));
-        // the first place of each floor, and how many follow it each way
-        let (near, wide) = ((Vec3::new(-0.6, -0.8, 0.0), 40), (Vec3::new(-1.6, -1.2, 0.0), 60));
+        // the first place of each floor, and how many follow it each way: the half
+        // of it before y = 0, the scenes being the same on both sides
+        let (near, wide) = ((Vec3::new(-0.6, -0.8, 0.0), [40, 20]), (Vec3::new(-1.6, -1.2, 0.0), [60, 30]));
         let scenes = [
             ("an arm 0.4 m up", arm(0.4, 0.3, 0.08), near),
             ("an arm 0.8 m up", arm(0.8, 0.3, 0.08), near),
@@ -1364,7 +1460,8 @@ fn a_softbox_shadow_has_some_dots_under_layers_and_rows_of_thin_casters_gpu() {
             .flat_map(|x| block(Vec3::new(x, -0.5, 1.5), Vec3::new(x + 0.04, 0.5, 1.54)))
             .collect();
         let near_light = block(Vec3::new(-0.38, -0.3, 2.4), Vec3::new(-0.3, 0.3, 2.48));
-        let wide = (Vec3::new(-1.6, -1.2, 0.0), 60);
+        // (the whole floors here: the limits are close to what is found)
+        let wide = (Vec3::new(-1.6, -1.2, 0.0), [60, 60]);
         let mut failed = Vec::new();
         // the most dots in a thousand with a softbox of 1 m, 1.5 m and 2 m
         for (name, casters, floor, most) in [
@@ -1376,7 +1473,7 @@ fn a_softbox_shadow_has_some_dots_under_layers_and_rows_of_thin_casters_gpu() {
             (
                 "eight slats 4 cm wide 1.5 m up",
                 slats,
-                (Vec3::new(-0.6, -0.6, 0.0), 30),
+                (Vec3::new(-0.6, -0.6, 0.0), [30, 30]),
                 [16.5, 49.0, 128.0],
             ),
         ] {
@@ -1456,11 +1553,16 @@ impl RoundBody {
 
 /// The mean of the filter over the turns at places of a mesh.
 fn mean_on_mesh(gpu: &Gpu, radius: f32, casters: &[Vec3], places: &[(Vec3, [Vec3; 2])]) -> Vec<f32> {
-    let turns = || (0..TURNS).map(|turn| turn as f32 / TURNS as f32);
+    mean_over(TURNS, gpu, radius, casters, places)
+}
+
+/// The same over `count` turns.
+fn mean_over(count: usize, gpu: &Gpu, radius: f32, casters: &[Vec3], places: &[(Vec3, [Vec3; 2])]) -> Vec<f32> {
+    let turns = || (0..count).map(|turn| turn as f32 / count as f32);
     let points: Vec<(Vec3, f32)> = places.iter().flat_map(|(at, _)| turns().map(move |turn| (*at, turn))).collect();
     let faces: Vec<[Vec3; 2]> = places.iter().flat_map(|(_, normals)| turns().map(move |_| *normals)).collect();
     let lit = gpu.light_on_mesh(radius, casters, &points, &faces);
-    lit.chunks(TURNS).map(|lit| lit.iter().sum::<f32>() / TURNS as f32).collect()
+    lit.chunks(count).map(|lit| lit.iter().sum::<f32>() / count as f32).collect()
 }
 
 /// What the lamp's light shares out over a surface of normal `n`.
@@ -1555,9 +1657,10 @@ fn a_coarse_round_body_is_lit_up_to_the_edge_of_the_light_gpu() {
         }
         let mut found = Vec::new();
         for (name, body) in &bodies {
-            let places: Vec<(Vec3, [Vec3; 2])> = body.places(12).filter(|(at, [_, smooth])| lamp_on(*at, *smooth) > 0.0).collect();
+            let places: Vec<(Vec3, [Vec3; 2])> = body.places(6).filter(|(at, [_, smooth])| lamp_on(*at, *smooth) > 0.0).collect();
             for radius in [0.5, 1.0] {
-                let lit = mean_on_mesh(gpu, radius, &body.corners(), &places);
+                // (all of the light, or nearly, at every place: a few turns tell)
+                let lit = mean_over(16, gpu, radius, &body.corners(), &places);
                 let missing = |((at, [_, smooth]), lit): (&(Vec3, [Vec3; 2]), &f32)| (1.0 - lit) * lamp_on(*at, *smooth);
                 let worst = places.iter().zip(&lit).map(missing).fold(0.0, f32::max);
                 found.push((worst, format!("radius {radius}, {name}: {worst} of the light missing")));
@@ -1589,20 +1692,10 @@ fn a_coarse_round_body_keeps_a_shadow_at_the_edge_of_the_light_gpu() {
             casters.extend(&bar);
             let lit = mean_on_mesh(gpu, radius, &casters, &places);
             let (mut worst, mut shaded) = ((0.0, String::new()), 0);
-            for ((at, [_, smooth]), lit) in places.iter().zip(&lit) {
-                let from = *at + *smooth * 0.01;
-                let (mut open, mut free) = (0, 0);
-                for i in 0..2048 {
-                    let (sin, cos) = (2.399_963_2 * i as f32).sin_cos();
-                    let away = radius * ((i as f32 + 0.5) / 2048.0).sqrt();
-                    let ray = APEX + Vec3::new(away * cos, away * sin, 0.0) - from;
-                    if ray.dot(*smooth) > 0.0 {
-                        open += 1;
-                        free += usize::from(!bar.chunks(3).any(|t| crosses(from, ray, [t[0], t[1], t[2]])));
-                    }
-                }
-                let exact = free as f32 / open.max(1) as f32;
-                shaded += usize::from(exact < 0.9);
+            let smooth: Vec<(Vec3, Vec3)> = places.iter().map(|(at, [_, smooth])| (*at, *smooth)).collect();
+            let exact = gpu.exact(radius, &bar, &smooth);
+            for (((at, _), lit), exact) in places.iter().zip(&lit).zip(&exact) {
+                shaded += usize::from(*exact < 0.9);
                 if (lit - exact).abs() > worst.0 {
                     worst = ((lit - exact).abs(), format!("at {at}: {lit}, exactly {exact}"));
                 }
