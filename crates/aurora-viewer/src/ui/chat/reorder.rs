@@ -333,6 +333,11 @@ impl State {
         self.grab.is_some_and(|g| g.conversation == conversation)
     }
 
+    /// An entry is being dragged, whichever it is.
+    pub fn carrying(&self) -> bool {
+        self.grab.is_some()
+    }
+
     /// The ghost of the entry dragged, under the pointer where it took it.
     pub fn ghost(&self, ctx: &egui::Context) -> Option<Ghost> {
         let grab = self.grab?;
