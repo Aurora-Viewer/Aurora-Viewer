@@ -31,7 +31,14 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, width: f32) -> Option
             );
         });
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("login-photo-quality-off")).size(12.5).color(p.ink)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(aurora_i18n::tr!("login-photo-quality-off-raised-settings"))
+                    .size(12.5)
+                    .color(p.ink),
+            )
+            .wrap(),
+        );
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             let size = Vec2::new(0.0, 30.0);
