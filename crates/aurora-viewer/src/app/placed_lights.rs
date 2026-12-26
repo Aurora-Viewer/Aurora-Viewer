@@ -217,7 +217,7 @@ impl App {
         }
     }
 
-    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:picker]`, with the
+    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:folded|:picker]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
     /// front light on our avatar (`bulb`, `spot`, `angled`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,

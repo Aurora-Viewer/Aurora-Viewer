@@ -233,6 +233,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, open: bool, body: impl FnOnce(&mut egui:
 
 /// A group of rows in a well (`widgets::recess`), under its title.
 pub(crate) fn group(ui: &mut egui::Ui, p: &Palette, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    group_dyn(ui, p, title, &mut widgets::dyn_once(body));
+}
+
+fn group_dyn(ui: &mut egui::Ui, p: &Palette, title: &str, body: &mut dyn FnMut(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(widgets::recess(p, p.panel))
         .stroke(widgets::border_stroke(p, Stroke::NONE))
@@ -269,7 +273,7 @@ fn opened(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Placed
 
 /// Bring it to the camera, aim it, take it away (true).
 fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) -> bool {
-    ui.horizontal_wrapped(|ui| {
+    let buttons = |ui: &mut egui::Ui| {
         if widgets::flat_button(ui, p, tr!("photo-placed-to-camera"))
             .on_hover_text(tr!("photo-placed-to-camera-tip"))
             .clicked()
@@ -285,7 +289,15 @@ fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: 
         {
             light.aim_at(view.subject);
         }
-        widgets::icon_button(ui, p, "trash-filled", tr!("photo-placed-remove"), true)
+    };
+    ui.horizontal(|ui| {
+        // (the bin alone at the right: there is no undo)
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let remove = widgets::icon_button(ui, p, "trash-filled", tr!("photo-placed-remove"), true);
+            ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), buttons);
+            remove
+        })
+        .inner
     })
     .inner
 }
@@ -672,7 +684,10 @@ mod tests {
         fn press(&mut self, id: egui::Id) {
             self.frame(&VIEW, Vec::new());
             self.frame(&VIEW, Vec::new());
-            let pos = self.at(id).center();
+            self.press_at(self.at(id).center());
+        }
+
+        fn press_at(&mut self, pos: egui::Pos2) {
             self.frame(&VIEW, vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 let button = egui::PointerButton::Primary;
@@ -724,6 +739,26 @@ mod tests {
             let mut page = three();
             page.press(id);
             assert_eq!(page.ctx.memory(|m| m.focused()), None);
+        }
+    }
+
+    /// The bin is at the right edge, away from "Aim at subject": a light
+    /// removed by a slip does not come back.
+    #[test]
+    fn the_bin_stands_alone_at_the_right() {
+        for text in [1.0, 1.5] {
+            let mut page = Page::new(three().lights, text);
+            page.frame(&VIEW, Vec::new());
+            page.frame(&VIEW, Vec::new());
+            let (x, mut y) = (page.at(head::head_id(2)).right() - 26.0, page.at(head::head_id(2)).bottom() + 4.0);
+            while page.lights.lights.len() == 3 && y < 1000.0 {
+                page.press_at(egui::pos2(x, y));
+                if let Some(l) = page.lights.lights.get_mut(2) {
+                    l.kind = Kind::Bulb;
+                }
+                y += 5.0;
+            }
+            assert_eq!(page.lights.lights.len(), 2, "text {text}");
         }
     }
 
