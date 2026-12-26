@@ -474,7 +474,7 @@ impl Background {
     /// its textures a minute in. Not past the driver's budget, nor once the
     /// textures went for it: the card is then as short as without a film.
     /// Asked anew each time: the minute behind begins when the film ends.
-    /// Not in the Legacy Viewer, which makes no film.
+    /// Neither the Second Life viewer nor Firestorm records films.
     pub fn filmed(&self, in_front: bool, minimized: bool, filming: bool, crowded: bool) -> (bool, bool) {
         if filming && !crowded && !self.crowded {
             (true, false)
