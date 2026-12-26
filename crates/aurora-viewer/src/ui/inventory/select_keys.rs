@@ -184,14 +184,21 @@ pub(super) fn adopt_focus(st: &mut InventoryUi) {
     }
 }
 
+/// Whether Esc has something to deselect. The current row counts without a
+/// selection too: Ctrl+click on the last selected row leaves it, and New
+/// folder goes there. With a cut pending, Esc cancels the cut (clipboard.rs)
+/// and keeps the selection.
+pub(super) fn escape_deselects(st: &InventoryUi) -> bool {
+    !(st.cut || st.cut_cancelled) && (!st.selection.is_empty() || st.selected.is_some() || st.focus.is_some())
+}
+
 /// Handles this frame's selection keys and typed letters for the focused
 /// list; true when the selected row changed (the list then scrolls to it).
 pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explorer: bool) -> bool {
     let commands = shortcuts::take(ui, |c| {
         matches!(c, Command::SelectAll | Command::InvertSelection) || (explorer && c == Command::ToggleSelection)
     });
-    let cut = st.cut || st.cut_cancelled;
-    let anything = !st.selection.is_empty() || st.focus.is_some();
+    let deselects = escape_deselects(st);
     let mut moves = Vec::new();
     let mut typed = String::new();
     ui.input_mut(|input| {
@@ -219,9 +226,7 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
                     egui::Key::PageDown if plain => Some(Move::PageDown),
                     egui::Key::ArrowUp if explorer && ctrl => Some(Move::Focus(false)),
                     egui::Key::ArrowDown if explorer && ctrl => Some(Move::Focus(true)),
-                    // a cut pending: Esc cancels the cut (clipboard.rs) and
-                    // keeps the selection
-                    egui::Key::Escape if modifiers.is_none() && !cut && anything => Some(Move::Clear),
+                    egui::Key::Escape if modifiers.is_none() && deselects => Some(Move::Clear),
                     _ => None,
                 };
                 match step {
@@ -269,6 +274,8 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
             st.selection.clear();
             st.selected = None;
             st.focus = None;
+            st.anchor = None;
+            clipboard::release_focus(ui, st);
             continue;
         }
         let here = st.focus.or(st.selected).and_then(|id| order.iter().position(|row| *row == id));
