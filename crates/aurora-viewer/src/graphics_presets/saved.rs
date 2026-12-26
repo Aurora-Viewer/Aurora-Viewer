@@ -83,7 +83,7 @@ impl Saved {
     }
 
     /// What a profile saved now holds: the user's own values, never a test
-    /// variable's, which are this launch's alone.
+    /// variable's, which are this launch's alone, nor the draw distance steps'.
     pub fn capture_own(s: &Settings) -> Self {
         Self::capture(&s.own())
     }
@@ -363,5 +363,19 @@ mod tests {
         s.graphics_saved.insert("My quality".into(), user);
         s.graphics_saved_active = Some("My quality".into());
         assert!(choices(&s)[0].1);
+    }
+
+    #[test]
+    fn graphics_saved_captures_the_users_draw_distance_during_its_steps() {
+        use std::time::{Duration, Instant};
+        let mut s = Settings {
+            draw_distance: 256.0,
+            ..Settings::default()
+        };
+        let user = Saved::read(&s);
+        let (steps, first) = crate::settings::draw_stepping::start(None, s.draw_distance, Duration::from_secs(20), Instant::now());
+        (s.draw_stepping, s.draw_distance) = (Some(steps), first);
+        assert_ne!(Saved::read(&s), user);
+        assert_eq!(Saved::capture_own(&s), user);
     }
 }

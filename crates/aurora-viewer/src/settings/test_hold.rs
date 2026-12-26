@@ -383,13 +383,14 @@ impl Settings {
     }
 
     /// The settings with the user's own values, as the file has them, where
-    /// the live ones are a test variable's: for what keeps settings somewhere
-    /// else than in the file.
+    /// the live ones are a test variable's or held for a while (a photo's
+    /// quality, the draw distance steps, Autotune): for what keeps settings
+    /// somewhere else than in the file.
     pub(crate) fn own(&self) -> Cow<'_, Settings> {
         if self.test_hold.is_some() {
             Cow::Owned(self.to_saved())
         } else {
-            Cow::Borrowed(self)
+            at_rest(self)
         }
     }
 
