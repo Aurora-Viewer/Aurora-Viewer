@@ -1477,113 +1477,113 @@ fn light_rows(
     out: &mut Vec<Action>,
 ) {
     use crate::snapshot::light::{EXPOSURE, SHADOW_INTENSITY, SHADOW_SOFTNESS};
-    ui.add_enabled_ui(!env.locked, |ui| env_rows(ui, p, l, env))
+    ui.add_enabled_ui(!env.locked, |ui| env_rows(ui, p, l, env, true))
         .response
         .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"));
-    if let Some(view) = quality {
-        use aurora_i18n::tr;
-        ui.add_enabled_ui(view.busy.is_none(), |ui| {
-            row(ui, p, tr!("ui-options-shadow-quality"), None, |ui| {
-                quality_slider(
-                    ui,
-                    p,
-                    &mut l.shadow_quality,
-                    view.shadow_quality,
-                    view.quality_boost,
-                    &[
-                        tr!("ui-options-disabled-2"),
-                        tr!("ui-options-low"),
-                        tr!("common-medium"),
-                        tr!("ui-options-high"),
-                        tr!("ui-options-ultra"),
-                    ],
-                );
+    light_group(ui, p, aurora_i18n::tr!("photo-light-group-shadows"), |ui| {
+        if let Some(view) = quality {
+            use aurora_i18n::tr;
+            ui.add_enabled_ui(view.busy.is_none(), |ui| {
+                level_row(ui, p, tr!("ui-options-shadow-quality"), None, |ui| {
+                    quality_slider(
+                        ui,
+                        p,
+                        &mut l.shadow_quality,
+                        view.shadow_quality,
+                        view.quality_boost,
+                        &[
+                            tr!("ui-options-disabled-2"),
+                            tr!("ui-options-low"),
+                            tr!("common-medium"),
+                            tr!("ui-options-high"),
+                            tr!("ui-options-ultra"),
+                        ],
+                    );
+                });
+                level_row(ui, p, tr!("ui-options-ambient-occlusion"), None, |ui| {
+                    quality_slider(
+                        ui,
+                        p,
+                        &mut l.ambient_occlusion,
+                        view.ambient_occlusion,
+                        view.quality_boost,
+                        &[tr!("ui-options-disabled"), tr!("ui-options-low"), tr!("ui-options-high")],
+                    );
+                });
             });
-            row(ui, p, tr!("ui-options-ambient-occlusion"), None, |ui| {
-                quality_slider(
-                    ui,
-                    p,
-                    &mut l.ambient_occlusion,
-                    view.ambient_occlusion,
-                    view.quality_boost,
-                    &[tr!("ui-options-disabled"), tr!("ui-options-low"), tr!("ui-options-high")],
-                );
-            });
-        });
-    }
-    row(ui, p, aurora_i18n::tr!("photo-light-exposure"), None, |ui| {
-        // (no exposure without HDR: LLPipeline::gammaCorrect)
-        ui.add_enabled_ui(hdr, |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                // (the value and the reset button after it)
-                ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(40.0);
-                let mut value = l.exposure.unwrap_or(exposure);
-                // (shown, the sky's exposure must not turn into a fixed one)
-                let slider = egui::Slider::new(&mut value, EXPOSURE)
-                    .logarithmic(true)
-                    .fixed_decimals(2)
-                    .clamping(egui::SliderClamping::Edits)
-                    .custom_parser(aurora_i18n::parse_number);
-                if ui.add(slider).changed() {
-                    l.exposure = Some(value);
-                }
-                if widgets::icon_button(
-                    ui,
-                    p,
-                    "restore",
-                    aurora_i18n::tr!("photo-light-exposure-reset"),
-                    l.exposure.is_some(),
-                ) {
-                    l.exposure = None;
-                }
+        }
+        level_row(ui, p, aurora_i18n::tr!("photo-light-exposure"), None, |ui| {
+            // (no exposure without HDR: LLPipeline::gammaCorrect)
+            ui.add_enabled_ui(hdr, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // (the value and the reset button after it)
+                    ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(40.0);
+                    let mut value = l.exposure.unwrap_or(exposure);
+                    // (shown, the sky's exposure must not turn into a fixed one)
+                    let slider = egui::Slider::new(&mut value, EXPOSURE)
+                        .logarithmic(true)
+                        .fixed_decimals(2)
+                        .clamping(egui::SliderClamping::Edits)
+                        .custom_parser(aurora_i18n::parse_number);
+                    if ui.add(slider).changed() {
+                        l.exposure = Some(value);
+                    }
+                    if widgets::icon_button(
+                        ui,
+                        p,
+                        "restore",
+                        aurora_i18n::tr!("photo-light-exposure-reset"),
+                        l.exposure.is_some(),
+                    ) {
+                        l.exposure = None;
+                    }
+                })
             })
-        })
-        .response
-        .on_disabled_hover_text(aurora_i18n::tr!("ui-options-needs-hdr-emissive"));
-    });
-    // (the softness acts with the soft shadows only: greyed otherwise)
-    row(ui, p, aurora_i18n::tr!("photo-light-shadow-softness"), None, |ui| {
-        ui.add_enabled_ui(shadows.soft, |ui| {
+            .response
+            .on_disabled_hover_text(aurora_i18n::tr!("ui-options-needs-hdr-emissive"));
+        });
+        // (the softness acts with the soft shadows only: greyed otherwise)
+        level_row(ui, p, aurora_i18n::tr!("photo-light-shadow-softness"), None, |ui| {
+            ui.add_enabled_ui(shadows.soft, |ui| {
+                shadow_slider(
+                    ui,
+                    p,
+                    &mut l.shadow_softness,
+                    shadows.softness,
+                    SHADOW_SOFTNESS,
+                    aurora_i18n::tr!("photo-light-shadow-reset"),
+                )
+            })
+            .response
+            .on_disabled_hover_text(aurora_i18n::tr!("ui-options-shadow-softness-needs-soft"));
+        });
+        level_row(ui, p, aurora_i18n::tr!("photo-light-shadow-intensity"), None, |ui| {
             shadow_slider(
                 ui,
                 p,
-                &mut l.shadow_softness,
-                shadows.softness,
-                SHADOW_SOFTNESS,
+                &mut l.shadow_intensity,
+                shadows.intensity,
+                SHADOW_INTENSITY,
                 aurora_i18n::tr!("photo-light-shadow-reset"),
-            )
-        })
-        .response
-        .on_disabled_hover_text(aurora_i18n::tr!("ui-options-shadow-softness-needs-soft"));
+            );
+        });
     });
-    row(ui, p, aurora_i18n::tr!("photo-light-shadow-intensity"), None, |ui| {
-        shadow_slider(
+    light_group(ui, p, aurora_i18n::tr!("photo-light-group-scene"), |ui| {
+        level_switch(
             ui,
             p,
-            &mut l.shadow_intensity,
-            shadows.intensity,
-            SHADOW_INTENSITY,
-            aurora_i18n::tr!("photo-light-shadow-reset"),
+            aurora_i18n::tr!("photo-light-pause-clouds"),
+            aurora_i18n::tr!("photo-light-pause-clouds-hint"),
+            &mut l.clouds_paused,
+        );
+        level_switch(
+            ui,
+            p,
+            aurora_i18n::tr!("photo-light-attached"),
+            aurora_i18n::tr!("photo-light-attached-hint"),
+            &mut l.attached_lights,
         );
     });
-    row(
-        ui,
-        p,
-        aurora_i18n::tr!("photo-light-pause-clouds"),
-        Some(aurora_i18n::tr!("photo-light-pause-clouds-hint")),
-        |ui| {
-            widgets::switch(ui, p, &mut l.clouds_paused);
-        },
-    );
-    row(
-        ui,
-        p,
-        aurora_i18n::tr!("photo-light-attached"),
-        Some(aurora_i18n::tr!("photo-light-attached-hint")),
-        |ui| {
-            widgets::switch(ui, p, &mut l.attached_lights);
-        },
-    );
     ui.horizontal(|ui| {
         let keep = !l.env.is_empty() && !env.loading && !env.locked;
         if ui
@@ -1616,15 +1616,36 @@ fn shadow_slider(ui: &mut egui::Ui, p: &Palette, own: &mut Option<f32>, base: f3
     });
 }
 
+/// A group of rows of the Light panel, as the studio lights' (`placed_lights`).
+fn light_group(ui: &mut egui::Ui, p: &Palette, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    super::viewfinder::placed_lights::group(ui, p, title, body);
+}
+
 /// Width of a list's label in the Light section.
 const ENV_LABEL_W: f32 = 86.0;
 
 /// The photo's time of day, sky, water, day cycle and sun over the
 /// environment shown (`world::eep_photo`); each row's restore button gives
-/// the user's own back.
-pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView) {
-    use crate::world::env_select::SettingsKind;
-    ui.label(RichText::new(aurora_i18n::tr!("photo-light-time")).color(p.ink));
+/// the user's own back. `grouped`: in titled wells, the labels level with
+/// their controls, as the viewfinder shows them; Phototools does not.
+pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView, grouped: bool) {
+    let time = aurora_i18n::tr!("photo-light-time");
+    if grouped {
+        light_group(ui, p, time, |ui| time_chips(ui, p, l));
+        light_group(ui, p, aurora_i18n::tr!("photo-light-group-environment"), |ui| {
+            env_lists(ui, p, l, env)
+        });
+        light_group(ui, p, aurora_i18n::tr!("photo-light-group-sun"), |ui| sun_rows(ui, p, l, env, true));
+    } else {
+        ui.label(RichText::new(time).color(p.ink));
+        time_chips(ui, p, l);
+        ui.add_space(2.0);
+        env_lists(ui, p, l, env);
+        sun_rows(ui, p, l, env, false);
+    }
+}
+
+fn time_chips(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let times = [
@@ -1640,7 +1661,11 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             }
         }
     });
-    ui.add_space(2.0);
+}
+
+/// The photo's sky, water and day cycle.
+fn env_lists(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView) {
+    use crate::world::env_select::SettingsKind;
     let shown = l.env.shown(env.own);
     let lists = [
         (
@@ -1694,6 +1719,9 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             }
         });
     }
+}
+
+fn sun_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView, level: bool) {
     // the sun: LLFloaterEnvironmentAdjust's azimuth and elevation, over any
     // sky; each row's restore button gives back the sky's own value of its
     // slider and keeps the other's
@@ -1718,7 +1746,7 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             false,
         ),
     ] {
-        row(ui, p, label, None, |ui| {
+        let control = |ui: &mut egui::Ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().slider_width = (ui.available_width() - 100.0).max(40.0);
                 // (shown, the sky's sun must not turn into a fixed one)
@@ -1734,7 +1762,12 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
                     restored = true;
                 }
             });
-        });
+        };
+        if level {
+            level_row(ui, p, label, None, control);
+        } else {
+            row(ui, p, label, None, control);
+        }
     }
     if restored {
         // both back: the sky's own sun again, moving with its day
@@ -2159,6 +2192,88 @@ pub(crate) fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str
         let align = if hint.is_some() { egui::Align::Min } else { egui::Align::Center };
         ui.with_layout(egui::Layout::right_to_left(align), control);
     });
+}
+
+/// The part of a `level_row` its label takes.
+const LEVEL_LABEL: f32 = 0.42;
+
+/// A row of the viewfinder's Light panel: its label (and a hint under it),
+/// level with its control on the right. `row`, which other windows share,
+/// hangs its label from the top instead. Where the label and the control are.
+pub(crate) fn level_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (Rect, Rect) {
+    level_row_dyn(ui, p, label, hint, LEVEL_LABEL, &mut widgets::dyn_once(control))
+}
+
+/// A `level_row` whose control is `tall` points high, past a line of text.
+pub(crate) fn tall_level_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    tall: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (Rect, Rect) {
+    ui.scope(|ui| {
+        let line = &mut ui.spacing_mut().interact_size.y;
+        *line = line.max(tall);
+        level_row(ui, p, label, hint, control)
+    })
+    .inner
+}
+
+/// A `level_row` of a switch, small enough to leave its hint most of the row.
+fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
+    level_row_dyn(ui, p, label, Some(hint), 0.8, &mut |ui| {
+        widgets::switch(ui, p, on);
+    });
+}
+
+fn level_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    share: f32,
+    control: &mut dyn FnMut(&mut egui::Ui),
+) -> (Rect, Rect) {
+    let width = ui.available_width();
+    let label_w = width * share;
+    let hint = hint.map(|h| {
+        ui.painter()
+            .layout(h.to_owned(), egui::FontId::proportional(11.0), p.muted, label_w)
+    });
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    // egui lines up what follows with the row's height, not what is laid
+    // already: the row is as tall as its tallest part from the start
+    let button = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let block = line + hint.as_ref().map_or(0.0, |g| g.size().y);
+    let height = block.max(button).max(ui.spacing().interact_size.y).max(24.0);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(width, height), layout, |ui| {
+        ui.set_min_height(height);
+        let block = Vec2::new(label_w, block);
+        let shown = ui.allocate_ui_with_layout(block, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(block);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let text = widgets::elided_label(ui, RichText::new(label).color(p.ink), label_w);
+            ui.add(text);
+            if let Some(hint) = hint {
+                ui.label(hint);
+            }
+        });
+        // (with larger text a slider's value is taller than its rail: they
+        // share the line from the start, or the value hangs under it)
+        ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(button);
+        let control = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
+        (shown.response.rect, control.response.rect)
+    })
+    .inner
 }
 
 /// A choice among several shown side by side: the accent when chosen.
@@ -2660,5 +2775,143 @@ mod tests {
         assert_eq!(light.exposure, None);
         assert_eq!((light.shadow_softness, light.shadow_intensity), (None, None));
         assert!(light.env.is_empty(), "showing the Light section picked {:?}", light.env);
+    }
+
+    /// The label of a row of the Light panel stands level with its control,
+    /// whatever the control and the text size, and nothing leaves the row.
+    #[test]
+    fn a_level_rows_label_is_level_with_its_control() {
+        for text in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, text);
+            let p = theme.palette();
+            let mut rows: Vec<(&str, Rect, Rect, Rect)> = Vec::new();
+            for _ in 0..2 {
+                rows.clear();
+                crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_max_width(328.0);
+                    let room = ui.max_rect();
+                    let (mut value, mut on) = (0.5_f32, true);
+                    let (label, control) = level_row(ui, &p, "Brightness", None, |ui| {
+                        ui.spacing_mut().slider_width = 60.0;
+                        ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
+                    });
+                    rows.push(("slider", label, control, room));
+                    let (label, control) = level_row(ui, &p, "On", None, |ui| {
+                        widgets::switch(ui, &p, &mut on);
+                    });
+                    rows.push(("switch", label, control, room));
+                    let (label, control) = level_row(ui, &p, "Type", Some("A hint long enough to take two lines"), |ui| {
+                        chip(ui, &p, "Spot", None, true, true);
+                    });
+                    rows.push(("chips", label, control, room));
+                    let (label, control) = tall_level_row(ui, &p, "Texture", Some("Blinds"), 40.0, |ui| {
+                        ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+                    });
+                    rows.push(("swatch", label, control, room));
+                }));
+            }
+            for (what, label, control, room) in &rows {
+                let off = (label.center().y - control.center().y).abs();
+                assert!(off <= 1.0, "{what}, text {text}: {label:?} {control:?}");
+                assert!(control.right() <= room.right() + 0.5, "{what}, text {text}: {control:?}");
+            }
+        }
+    }
+
+    /// The texts `draw` paints, in a panel as wide as the Light panel.
+    fn texts_of(mut draw: impl FnMut(&mut egui::Ui, &Palette)) -> Vec<String> {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 2000.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.set_width(360.0);
+            draw(ui, &p);
+            assert!(ui.min_rect().width() <= 360.5, "{}", ui.min_rect().width());
+        });
+        output.textures_delta.clear();
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        out
+    }
+
+    fn sky_titles() -> [&'static str; 4] {
+        use aurora_i18n::tr;
+        [
+            tr!("photo-light-group-environment"),
+            tr!("photo-light-group-sun"),
+            tr!("photo-light-group-shadows"),
+            tr!("photo-light-group-scene"),
+        ]
+    }
+
+    /// Grouped, the Sky page has every row it had, and its titles.
+    #[test]
+    fn the_sky_page_keeps_every_row() {
+        use aurora_i18n::tr;
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = test_view(&catalog);
+        let mut panel = SnapshotUi::default();
+        let drawn = texts_of(|ui, p| panel.light_only(ui, p, &view, &mut Vec::new()));
+        let rows = [
+            tr!("photo-light-time"),
+            tr!("photo-light-time-current"),
+            tr!("photo-light-sky"),
+            tr!("common-water"),
+            tr!("photo-light-day"),
+            tr!("photo-light-sun-azimuth"),
+            tr!("photo-light-sun-elevation"),
+            tr!("ui-options-shadow-quality"),
+            tr!("ui-options-ambient-occlusion"),
+            tr!("photo-light-exposure"),
+            tr!("photo-light-shadow-softness"),
+            tr!("photo-light-shadow-intensity"),
+            tr!("photo-light-pause-clouds"),
+            tr!("photo-light-attached"),
+            tr!("photo-light-keep"),
+            tr!("common-personal-lighting"),
+        ];
+        for text in rows.into_iter().chain(sky_titles()) {
+            assert!(drawn.iter().any(|t| t == text), "{text} is missing: {drawn:?}");
+        }
+    }
+
+    /// Phototools shares the environment's rows, without the groups.
+    #[test]
+    fn phototools_keeps_its_environment_rows() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = test_view(&catalog);
+        let mut light = crate::snapshot::light::PhotoLight::default();
+        let drawn = texts_of(|ui, p| env_rows(ui, p, &mut light, &view.env, false));
+        assert!(drawn.iter().any(|t| t == aurora_i18n::tr!("photo-light-sky")));
+        for title in sky_titles() {
+            assert!(!drawn.iter().any(|t| t == title), "{title}");
+        }
+    }
+
+    /// The hint of a switch has the width the switch leaves: in the labels'
+    /// column it stood four lines high, and the panel with it.
+    #[test]
+    fn a_switchs_hint_takes_the_width_it_leaves() {
+        let mut height = 0.0;
+        texts_of(|ui, p| {
+            let top = ui.cursor().top();
+            level_switch(ui, p, "Clouds", aurora_i18n::tr!("photo-light-pause-clouds-hint"), &mut false);
+            height = ui.min_rect().bottom() - top;
+        });
+        assert!(height < 54.0, "{height}");
     }
 }
