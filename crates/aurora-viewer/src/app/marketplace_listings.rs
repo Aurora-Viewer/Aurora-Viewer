@@ -71,7 +71,7 @@ impl App {
                 Action::Edit(change) => self.apply_inventory_action(InvAction::Edit(change)),
                 Action::Delete(deletion) => self.submit_inventory_delete(*deletion),
                 Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
-                Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceWindow)),
+                Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceLink)),
                 Action::OpenExternal(url) => self.on_ctx_action(ui::context::CtxAction::OpenUrlExternal(url)),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
                 Action::CreateRoot => self.open_marketplace_listings(),
@@ -219,7 +219,7 @@ impl App {
                 Action::Edit(change) => self.submit_inventory_change(change),
                 Action::Delete(deletion) => self.submit_inventory_delete(*deletion),
                 Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
-                Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceWindow)),
+                Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceLink)),
                 Action::OpenExternal(url) => self.on_ctx_action(ui::context::CtxAction::OpenUrlExternal(url)),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
             }
