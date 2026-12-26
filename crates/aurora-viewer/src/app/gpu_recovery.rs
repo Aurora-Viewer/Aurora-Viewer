@@ -396,6 +396,7 @@ impl App {
     /// stays on screen until the new one has presented (`retired_window`).
     /// False when no new renderer could be made: the caller closes as before.
     pub(super) fn recover_from_gpu_loss(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> bool {
+        let photo_quality = self.settings.snapshot.quality;
         let Some(started) = self.replace_renderer(event_loop, safe) else {
             return false;
         };
@@ -408,15 +409,21 @@ impl App {
             started.elapsed().as_millis(),
             if safe { ", with the safe graphics level" } else { "" }
         );
+        let mut text = if safe {
+            aurora_i18n::tr!("app-gpu-recovered-safe")
+        } else {
+            aurora_i18n::tr!("app-gpu-recovered")
+        }
+        .to_owned();
+        // (`safe_graphics_after_losses`)
+        if photo_quality && !self.settings.snapshot.quality {
+            text.push('\n');
+            text.push_str(aurora_i18n::tr!("app-gpu-recovered-photo-quality-off"));
+        }
         self.world.notifications.push(
             crate::world::notifications::Kind::Alert,
             aurora_i18n::tr!("app-gpu-recovered-title"),
-            if safe {
-                aurora_i18n::tr!("app-gpu-recovered-safe")
-            } else {
-                aurora_i18n::tr!("app-gpu-recovered")
-            }
-            .to_owned(),
+            text,
             crate::world::notifications::Data::None,
         );
         true
