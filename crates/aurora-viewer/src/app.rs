@@ -15485,6 +15485,7 @@ impl App {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
+        self.options_ui.screen_hz = self.screen_rate.reported_hz();
         // DLSS that Streamline refused after the device opened for it: FSR draws,
         // and Preferences says so (the other states are fixed at the start)
         if matches!(

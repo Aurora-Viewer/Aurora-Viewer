@@ -431,7 +431,11 @@ line under the list then says why (`crates/aurora-render/src/fg_count.rs`):
   count is the largest that leaves about 30 (29.5) drawn a second under
   those two; 2x is never refused. A limit of 60 therefore gives 2x whatever
   is chosen. The rate the card reaches plays no part: a heavy place does not
-  change the count;
+  change the count. Where the limit is what holds the count and the screen's
+  rate leaves room for more, a button under the line, *Set the limit to
+  240*, sets the limit to that rate, rounded (119.88 Hz: 120) and at most
+  the 360 the setting goes to. It is not there where the screen holds the
+  count too, or where the system does not say the screen's rate;
 - on Linux, no video memory for the images: each generated frame has one of
   the window's size in each of the ring's three slots (at 3840 x 2160,
   32 MiB each: 95 MiB at 2x, 475 MiB at 6x).

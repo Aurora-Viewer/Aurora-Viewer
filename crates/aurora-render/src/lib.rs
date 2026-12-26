@@ -403,8 +403,8 @@ pub use dlss_fg::{
 /// How many frames DLSS frame generation makes for each one drawn, and why
 /// fewer than chosen (fg_count.rs).
 pub use fg_count::{
-    FG_FRAMES_MOST as DLSS_FG_FRAMES_MOST, FgCount as DlssFgCount, FgFewer as DlssFgFewer, dlss_fg_count, dlss_fg_frames_blocked,
-    dlss_fg_frames_wanted,
+    FG_FRAMES_MOST as DLSS_FG_FRAMES_MOST, FgCount as DlssFgCount, FgFewer as DlssFgFewer, FgLimit as DlssFgLimit, dlss_fg_count,
+    dlss_fg_frames_blocked, dlss_fg_frames_wanted, dlss_fg_limit_offered,
 };
 
 /// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one

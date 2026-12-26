@@ -12,6 +12,7 @@
 //! rate measured: a scene the card draws slowly keeps the user's choice, and
 //! the count does not change with every heavy corner.
 
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The most frames generated for one drawn that DLSS makes (6x).
@@ -171,6 +172,43 @@ pub fn dlss_fg_count() -> Option<FgCount> {
     *RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The user's frame rate limit, and what else has a say in the rate shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FgLimit {
+    /// the setting (None: off), and what it can be set to
+    pub set: Option<u32>,
+    pub range: RangeInclusive<u32>,
+    /// a limit of this launch alone (the command line's), which stands
+    /// whatever the setting
+    pub launch: Option<u32>,
+    /// the rate the system reports for the window's screen, None where it
+    /// gives none
+    pub screen_hz: Option<f32>,
+}
+
+/// The frame rate limit Preferences offers in one click where the user's is
+/// what holds the `running` count under the `chosen` one: the screen's own
+/// rate, None where that shows no more frames for each one drawn (the screen
+/// holds the count too, or the limit is there already).
+pub fn dlss_fg_limit_offered(chosen: u32, running: Option<FgCount>, limit: &FgLimit) -> Option<u32> {
+    let (card, presenter) = most();
+    offered(chosen, running?, (card, presenter), limit, cfg!(target_os = "linux"))
+}
+
+fn offered(chosen: u32, running: FgCount, (card, presenter): (Option<u32>, u32), limit: &FgLimit, vsync: bool) -> Option<u32> {
+    let (set, screen_hz) = (limit.set?, limit.screen_hz?);
+    // (119.88 Hz: a limit of 120, whose count is the same: `FLOOR_SLACK`)
+    let to = (screen_hz.round() as u32).clamp(*limit.range.start(), *limit.range.end());
+    if running.fewer != Some(FgFewer::Rate) || to <= set {
+        return None;
+    }
+    let rate = FgRate {
+        limit: limit.launch.map_or(to, |launch| to.min(launch)) as f32,
+        screen_hz,
+    };
+    (count(chosen, card, presenter, rate.ceiling(vsync)).frames > running.frames).then_some(to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +272,93 @@ mod tests {
         assert_eq!(at(200.0, 120.0).ceiling(false), 200.0);
         assert_eq!(at(0.0, 120.0).ceiling(false), 0.0, "none");
         assert_eq!(FgRate::default().ceiling(true), 0.0, "not told yet");
+    }
+
+    /// The limit offered for a card that makes `card`, with the count that
+    /// runs under `set` on this screen; and the count under the one offered.
+    fn offer_on(card: u32, set: Option<u32>, screen_hz: Option<f32>, times: u32, vsync: bool) -> Option<(u32, u32)> {
+        let limit = FgLimit {
+            set,
+            range: 10..=360,
+            launch: None,
+            screen_hz,
+        };
+        let runs = |set: Option<u32>| {
+            let rate = FgRate {
+                limit: set.unwrap_or(0) as f32,
+                screen_hz: screen_hz.unwrap_or(60.0),
+            };
+            count(times - 1, Some(card), ALL, rate.ceiling(vsync))
+        };
+        let to = offered(times - 1, runs(set), (Some(card), ALL), &limit, vsync)?;
+        // (set, it is not offered again, whether the choice is reached or not)
+        let after = FgLimit {
+            set: Some(to),
+            ..limit.clone()
+        };
+        assert_eq!(offered(times - 1, runs(Some(to)), (Some(card), ALL), &after, vsync), None);
+        Some((to, runs(Some(to)).frames + 1))
+    }
+
+    #[test]
+    fn the_screens_rate_is_offered_where_the_limit_holds_the_count() {
+        // Linux and Windows alike
+        for vsync in [true, false] {
+            let offer = |set, screen_hz, times| offer_on(FG_FRAMES_MOST, set, screen_hz, times, vsync);
+            assert_eq!(offer(Some(60), Some(240.0), 4), Some((240, 4)));
+            assert_eq!(offer(Some(60), Some(120.0), 4), Some((120, 4)));
+            assert_eq!(offer(Some(60), Some(119.88), 4), Some((120, 4)));
+            // more, though not all that was chosen
+            assert_eq!(offer(Some(60), Some(120.0), 6), Some((120, 4)));
+            assert_eq!(offer(Some(60), Some(144.0), 6), Some((144, 4)));
+            // a screen that shows no more
+            assert_eq!(offer(Some(60), Some(60.0), 4), None);
+            assert_eq!(offer(Some(60), Some(75.0), 4), None, "2x at 75 too");
+            // the limit there already, or above
+            assert_eq!(offer(Some(120), Some(120.0), 6), None);
+            assert_eq!(offer(Some(120), Some(119.88), 6), None);
+            assert_eq!(offer(Some(144), Some(120.0), 6), None);
+            // no limit, a screen that says nothing, the choice running
+            assert_eq!(offer(None, Some(120.0), 6), None);
+            assert_eq!(offer(Some(60), None, 4), None);
+            assert_eq!(offer(Some(60), Some(240.0), 2), None);
+            // a screen faster than the setting goes
+            assert_eq!(offer(Some(60), Some(500.0), 6), Some((360, 6)));
+        }
+    }
+
+    #[test]
+    fn no_limit_is_offered_for_what_a_limit_does_not_hold() {
+        assert_eq!(offer_on(1, Some(60), Some(240.0), 4, false), None, "an RTX 40");
+        let limit = FgLimit {
+            set: Some(60),
+            range: 10..=360,
+            launch: None,
+            screen_hz: Some(240.0),
+        };
+        let at = |frames, fewer, limit: &FgLimit| offered(5, FgCount { frames, fewer }, (ANY, ALL), limit, true);
+        assert_eq!(at(1, Some(FgFewer::Rate), &limit), Some(240));
+        for fewer in [None, Some(FgFewer::Card), Some(FgFewer::Presenter), Some(FgFewer::Memory)] {
+            assert_eq!(at(1, fewer, &limit), None, "{fewer:?}");
+        }
+        // the command line's limit stands whatever the setting
+        let launch = |fps| FgLimit {
+            launch: Some(fps),
+            ..limit.clone()
+        };
+        assert_eq!(at(1, Some(FgFewer::Rate), &launch(60)), None);
+        assert_eq!(at(1, Some(FgFewer::Rate), &launch(120)), Some(240));
+    }
+
+    #[test]
+    fn a_screens_rate_and_the_limit_rounded_from_it_give_one_count() {
+        for hz in [
+            59.94, 74.97, 99.9, 119.88, 120.08, 143.86, 143.99, 144.05, 164.8, 165.08, 174.96, 179.82, 199.8, 239.76, 240.08, 359.98,
+        ] {
+            for chosen in 1..=FG_FRAMES_MOST {
+                assert_eq!(at(chosen, hz), at(chosen, hz.round()), "{chosen} at {hz}");
+            }
+        }
     }
 
     #[test]

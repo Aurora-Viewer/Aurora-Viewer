@@ -1897,8 +1897,18 @@ fn image(cx: &mut Cx) {
             // what runs once it is on, in a line (`fg_status_line`)
             if on && ready && !restart {
                 cx.note(&fg_status_line(&aurora_render::dlss_fg_status()));
-                if let Some(line) = fg_count_line(chosen, aurora_render::dlss_fg_count()) {
+                let count = aurora_render::dlss_fg_count();
+                if let Some(line) = fg_count_line(chosen, count) {
                     cx.note(&line);
+                }
+                let limit = aurora_render::DlssFgLimit {
+                    set: cx.s.fps_cap.then_some(cx.s.fps_limit),
+                    range: crate::settings::FPS_LIMIT_MIN..=crate::settings::FPS_LIMIT_MAX,
+                    launch: crate::cli::get().fps_limit,
+                    screen_hz: cx.st.screen_hz,
+                };
+                if let Some(fps) = aurora_render::dlss_fg_limit_offered(chosen, count, &limit) {
+                    fg_limit_row(cx, fps);
                 }
                 cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
@@ -2648,6 +2658,28 @@ fn fg_count_line(chosen: u32, count: Option<aurora_render::DlssFgCount>) -> Opti
         F::Memory => tr!("ui-options-dlss-fg-count-memory", now = now, chosen = chosen),
         F::Rate => tr!("ui-options-dlss-fg-count-rate", now = now, chosen = chosen),
     })
+}
+
+/// Under that line, where the frame rate limit is what holds the count: a
+/// button that sets it to `fps`, the screen's rate
+/// (`aurora_render::dlss_fg_limit_offered`). The limit stays on.
+pub(in crate::ui::options) fn fg_limit_row(cx: &mut Cx, fps: u32) {
+    use aurora_i18n::tr;
+    let p = cx.p;
+    cx.row_with(
+        tr!("ui-options-dlss-fg-limit"),
+        tr!("ui-options-dlss-fg-limit-help"),
+        &Nothing,
+        |ui, s, _, _| {
+            use crate::ui::widgets::{ActionKind, action_button};
+            let label = tr!("ui-options-dlss-fg-limit-button", fps = fps);
+            let clicked = action_button(ui, &p, "gauge-filled", &label, ActionKind::Flat, egui::Vec2::new(0.0, 24.0)).clicked();
+            if clicked {
+                s.fps_limit = fps;
+            }
+            clicked
+        },
+    );
 }
 
 /// Preferences' line on sl-ngx's update for this viewer

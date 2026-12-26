@@ -633,6 +633,9 @@ pub struct OptionsUi {
     /// Whether direct presentation is offered on this card; set by the app
     /// with the GPUs.
     pub direct_present: bool,
+    /// The rate the system reports for the window's screen (Hz), None while
+    /// it gives none; set by the app each frame.
+    pub screen_hz: Option<f32>,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
