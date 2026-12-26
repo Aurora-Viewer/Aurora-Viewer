@@ -762,7 +762,15 @@ impl MediaManager {
             let mut close = false;
             for ev in p.take_events() {
                 if let Some(url) = ev.clicked_url() {
-                    links.push(url.to_owned());
+                    let object = match m.key {
+                        MediaKey::Prim { object, .. } => Some(object),
+                        _ => None,
+                    };
+                    links.push(super::PageLink {
+                        object,
+                        page: m.location.clone(),
+                        url: url.to_owned(),
+                    });
                 }
                 let complete = matches!(ev, MediaEvent::NavigateComplete { .. });
                 match ev {

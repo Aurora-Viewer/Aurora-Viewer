@@ -239,6 +239,7 @@ mod busy_pause;
 mod gaming_mode;
 mod movelock;
 mod object_export;
+mod partial_blocks;
 mod particle_editor;
 mod portals;
 mod poser;
@@ -783,6 +784,8 @@ pub struct App {
     interface: ui::interface::Interface,
     /// AURORA_PROFILE: frame laps and the summary line in the log.
     frame_profile: FrameProfile,
+    /// The parts of the time between two frames, for its lines.
+    between: crate::frame_profile::Loop,
     /// What the network did each second: Performance window, and the
     /// "net summary" line in the log with AURORA_PROFILE.
     net_profile: crate::net_profile::NetProfile,
@@ -1054,6 +1057,10 @@ pub struct App {
     group_chat_confirm: Option<ui::chat::moderation::Confirm>,
     /// An `unmute` or `unblock` link, asked first (app/app_links.rs).
     unblock_link_ask: Option<app_links::UnblockAsk>,
+    /// A web page's line on a channel, asked first, and until when such lines
+    /// are dropped after a no (app/app_links.rs).
+    page_chat_ask: Option<app_links::PageChatAsk>,
+    page_chat_quiet: Option<Instant>,
     /// The object menus' questions and script queue (app/object_menu.rs).
     object_menu: object_menu::ObjectMenu,
     /// Teleport asked by a place link, waiting for a yes (TeleportViaSLAPP),
@@ -1327,6 +1334,7 @@ pub struct App {
     friend_moment: ui::friend_moment::FriendMomentUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
+    gift_sight: gift_moment::Sight,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
     moment_turns: ui::moment::Turns,
     /// Those the Dev Toolbox asked to see.
@@ -2301,6 +2309,7 @@ fn restore_suppressed_sounds(
     suppressed: &mut std::collections::HashSet<uuid::Uuid>,
     sounds: &mut crate::scene::sounds::SoundManager,
     engine: Option<&aurora_audio::AudioEngine>,
+    now: std::time::Instant,
 ) {
     if suppressed.is_empty() {
         return;
@@ -2322,7 +2331,8 @@ fn restore_suppressed_sounds(
             continue;
         }
         suppressed.remove(&id);
-        sounds.apply_object_sound(engine, id, o.sound);
+        // Restore the radius even when the sound manager rejects a stale one-shot.
+        sounds.apply_object_sound_at(engine, id, o.sound, o.sound_asked.unwrap_or(now));
     }
 }
 
@@ -2577,6 +2587,7 @@ impl App {
             monitor_feed: monitor::MonitorFeed::default(),
             interface: Default::default(),
             frame_profile: FrameProfile::default(),
+            between: Default::default(),
             net_profile: crate::net_profile::NetProfile::default(),
             deep_profile: crate::deep_profile::DeepProfile::default(),
             sync_alt: 0,
@@ -2707,6 +2718,8 @@ impl App {
             god_kick_ask: None,
             group_chat_confirm: None,
             unblock_link_ask: None,
+            page_chat_ask: None,
+            page_chat_quiet: None,
             object_menu: Default::default(),
             place_confirm: None,
             suitcase_ask: None,
@@ -2872,6 +2885,7 @@ impl App {
             friend_moment: Default::default(),
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
+            gift_sight: Default::default(),
             teleport_moment: Default::default(),
             moment_turns: Default::default(),
             previews: Default::default(),
@@ -4078,6 +4092,11 @@ impl App {
         matches!(self.screen, Screen::World | Screen::Loading { .. })
     }
 
+    /// What the textures may take of this card (`Settings::texture_budget`).
+    fn texture_budget_bytes(&self, card: &aurora_render::GpuInfo) -> u64 {
+        self.settings.texture_budget(card.dedicated_mb, card.shared_mb, card.integrated) << 20
+    }
+
     /// The interface's windows are drawn at this frame of the world
     /// (`draw_ui`): not where it shows the world alone, with "UI off", the
     /// Director's playback or the full-frame photo view.
@@ -4462,10 +4481,13 @@ impl App {
         // a question left open belongs to its session: a yes in the next one
         // would act on another session's objects
         self.delete_confirm = None;
+        self.build.ui.object_delete = None;
         self.moderation_ask = None;
         self.god_kick_ask = None;
         self.group_chat_confirm = None;
         self.unblock_link_ask = None;
+        self.page_chat_ask = None;
+        self.page_chat_quiet = None;
         self.object_menu = Default::default();
         self.place_confirm = None;
         self.places_ui.forget_question();
@@ -5124,6 +5146,13 @@ impl App {
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
+                // every answer, an error's too: another change may have
+                // moved the Current Outfit under the outfit batch's wear (one
+                // that edits saved outfits only moves nothing)
+                if !std::mem::take(&mut self.appearance_ui.pending_keeps_worn) {
+                    self.outfit_batch_answered(request, result.is_ok());
+                    self.outfit_portrait_answered(request, result.is_ok());
+                }
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
@@ -5762,7 +5791,9 @@ impl App {
             } => {
                 if self.world.sound_blocked(&object, &owner)
                     || self.world.sound_blacklisted(sound, object, owner)
-                    || (!parent.is_nil() && self.world.sound_blocked(&parent, &uuid::Uuid::nil()))
+                    // (with the owner: a resident as the parent is read
+                    // for their sounds part, as an emitter is)
+                    || (!parent.is_nil() && self.world.sound_blocked(&parent, &owner))
                 {
                     return;
                 }
@@ -5805,9 +5836,14 @@ impl App {
                 // update's -- a stop packet cancels that restore, and a
                 // replacement while blocked is what later restores
                 let mut retained = false;
+                // every packet is its own request: a repeated honk
+                // with the same sound and flags restamps the deadline,
+                // unlike a full object update re-sending the snapshot
+                let packet_asked = std::time::Instant::now();
                 if let Some(idx) = self.world.objects.index_of_uuid(&object)
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
+                    o.sound_asked = Some(packet_asked);
                     o.sound.id = sound;
                     o.sound.gain = gain;
                     o.sound.flags = flags;
@@ -5827,7 +5863,7 @@ impl App {
                 self.sound_blocks.1.remove(&object);
                 self.scene
                     .sounds
-                    .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
+                    .set_attached_at(self.audio_engine.as_ref(), object, sound, gain, flags, packet_asked, true);
                 self.scene.sounds.set_owner(object, owner);
             }
             NetEvent::AttachedSoundGain { object, gain } => {
@@ -7564,6 +7600,7 @@ impl App {
     /// Sound changes carried by object updates, applied before a later
     /// sound message (the order LL handles them in).
     fn flush_object_sounds(&mut self) {
+        let now = std::time::Instant::now();
         let engine = self.audio_engine.as_ref();
         // the block list changed: silence / restore the sounds it covers
         let version = self
@@ -7598,11 +7635,13 @@ impl App {
                         );
                     }
                 } else if self.sound_blocks.1.remove(&o.full_id) {
-                    self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                    self.scene
+                        .sounds
+                        .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
                 }
             }
         }
-        restore_suppressed_sounds(&self.world, &mut self.sound_blocks.1, &mut self.scene.sounds, engine);
+        restore_suppressed_sounds(&self.world, &mut self.sound_blocks.1, &mut self.scene.sounds, engine, now);
         // the objects that got a full update, listed by the store (no walk
         // over every object each frame and before each sound message), in
         // slot order as a walk would take them
@@ -7631,7 +7670,9 @@ impl App {
                 );
             } else {
                 self.sound_blocks.1.remove(&o.full_id);
-                self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                self.scene
+                    .sounds
+                    .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
             }
         }
         changed.clear();
@@ -7719,9 +7760,6 @@ impl App {
         // conversations by their IM mode (LLIMMgr::addMessage), never in
         // do not disturb; "in front" = shown in the focused window
         let dnd = w.status.dnd;
-        // only people's lines count and alert (#741; AURORA_DEMO_OBJECT_CHAT=…:on
-        // for the run)
-        w.quiet_automated_chat = self.settings.compact_automated_chat || (self.demo && crate::demo::object_chat::on());
         // FSShowMutedChatHistory (AURORA_DEMO_MUTED_CHAT=…:<mode>: for the run)
         w.blocked_chat = match crate::demo::muted_chat::scene() {
             Some((_, Some(mode))) if self.demo => mode,
@@ -8802,7 +8840,9 @@ impl App {
         self.world.chat_log.settle(Duration::from_secs(2));
         self.world.chat_log.save_conversations(true);
         self.world.chat_log.flush(Duration::from_secs(2));
-        self.world.flush_social_history();
+        // the recent people and the open tabs: written by their own thread,
+        // which the wait below covers (social_history.rs)
+        self.world.finish_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the
@@ -11549,11 +11589,12 @@ impl App {
             .main()
             .filter(|r| !r.caps.is_empty())
             .map(|r| r.caps.contains_key("GetDisplayNames"));
-        // a change of the name settings relabels the offers' givers at once:
+        // a change of the name settings relabels the offers' givers and owners at once:
         // the refresh after a name packet reads only the givers it names
         if self.world.social.avatar_names.options != options {
             self.world.social.avatar_names.options = options;
             self.world.refresh_all_inventory_offer_names();
+            self.world.refresh_link_offer_owners(None);
         }
         let s = &self.settings;
         let names = &mut self.world.social.avatar_names;
@@ -12458,6 +12499,7 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.between.turn("loop_events");
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
         {
@@ -12513,6 +12555,7 @@ impl App {
         self.scene.textures.set_peers(&self.instances.peers());
         aurora_render::frame_priority::apply();
         aurora_render::frame_priority::frame_thread_turn();
+        self.between.turn("loop_window");
         self.world.anti_spam.configure(self.settings.anti_spam);
         self.update_rlva();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
@@ -12756,6 +12799,7 @@ impl App {
         // a click whose depth is back already (the render thread finished
         // the last frame while this thread waited for its next one)
         self.resolve_clicks();
+        self.between.turn("loop_polls");
         self.frame_profile.lap(Lap::Between);
         let now = Instant::now();
         if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
@@ -12805,6 +12849,8 @@ impl App {
         if let Some(t) = self.quit_at
             && now >= t
         {
+            // before the wait for the saves as the viewer ends (main.rs)
+            self.world.finish_social_history();
             event_loop.exit();
             return;
         }
@@ -12889,6 +12935,19 @@ impl App {
         self.world.payments.direct_above = self.settings.notify_direct_above.then_some(self.settings.notify_direct_threshold);
         self.world.payments.received_above = self.settings.notify_money_above.then_some(self.settings.notify_money_threshold);
         self.world.received_items.enabled_since = self.settings.received_items_since;
+        // given before the network events below, which read them: a line
+        // that arrives the frame after an option is switched follows the new
+        // choice. Only people's lines count and alert (#741;
+        // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet for the run)
+        self.world.quiet_automated_chat =
+            self.settings.compact_automated_chat || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
+        // a keyword in those lines still alerts (#6291); AURORA_DEMO_KEYWORDS=
+        // quiet and quiet-alerts force it off and on for the run, nothing saved
+        self.world.compact_keyword_alerts = if self.demo {
+            crate::demo::keywords::compact_keyword_alerts(self.settings.compact_keyword_alerts)
+        } else {
+            self.settings.compact_keyword_alerts
+        };
         if self.demo
             && self.frame_count == 700
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode.ends_with("received-filing"))
@@ -13049,6 +13108,12 @@ impl App {
         // every frame, not in the social poll: a changed limit applies to
         // the next block at once
         self.world.mutes.set_limit(self.settings.mute_list_limit);
+        // the residents whose particles a local filter hides, for the
+        // world to list them with the block list
+        self.world.follow_local_blocks(&self.settings.particle_filters);
+        if self.demo {
+            self.demo_local_blocks();
+        }
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -13099,6 +13164,7 @@ impl App {
                     // Serialize COF writes with the same guard as interactive
                     // outfit changes, including inventory link replacement.
                     self.appearance_ui.pending = Some((*request, false));
+                    self.appearance_ui.pending_keeps_worn = false;
                 }
                 self.send(command);
             }
@@ -13339,6 +13405,7 @@ impl App {
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
         let photo_scale = photo.as_ref().map_or(1.0, |f| f.scale);
+        let photo_reduced = photo.as_ref().map_or(1, |f| f.reduced);
         let photo_context = photo.as_ref().map_or(aurora_render::PhotoContext::None, |f| f.context);
         let photo_job = self.photo_job_open();
         let lod_height = photo.as_ref().map_or(h, |f| f.height);
@@ -14155,15 +14222,14 @@ impl App {
             self.build.wireframe_supported = gfx.renderer.supports_selection_wireframe();
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
+                // the object of the open Pay, Buy or Open window
+                let window = || self.interactions.outline(&self.world, self.camera.mouselook());
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection, when the menu could not
                 // select it
                 let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
-                for (idx, current) in menu.chain(self.inspect_outline()) {
-                    if !highlights.contours.contains_key(&idx) {
-                        highlights.wire.entry(idx).or_insert(current);
-                    }
-                }
+                let marked = menu.chain(self.inspect_outline());
+                self.build.add_outlines(&mut highlights, &self.settings.build, marked, window);
             }
             if !self.build.wireframe_supported {
                 highlights.contours.extend(highlights.wire.drain());
@@ -14331,8 +14397,17 @@ impl App {
                     language: aurora_i18n::grid_language(),
                 };
                 self.media.update(&mut self.world, &mut self.scene, &mut gfx.renderer, &frame);
-                for url in std::mem::take(&mut self.media.links) {
-                    self.on_ctx_action(crate::ui::web_view::clicked_link_action(&url));
+                for link in std::mem::take(&mut self.media.links) {
+                    use ui::context::CtxAction;
+                    let act = match ui::web_view::page_action(&link.url, &link.page) {
+                        // the page of the resident's own object: a HUD's
+                        // buttons talk to its scripts on a channel this way
+                        CtxAction::PageChat { channel, text } if link.object.is_some_and(|id| self.world.owns_object(&id)) => {
+                            CtxAction::AppLink(crate::slapp::AppLink::Chat { channel, text })
+                        }
+                        act => act,
+                    };
+                    self.on_ctx_action(act);
                 }
                 self.options_ui.media_plugins = self
                     .media
@@ -14630,14 +14705,13 @@ impl App {
                 self.scene.log_attachments_near(&self.world, 10.0, &gfx.renderer, &ids);
             }
             self.finish_describe(&gfx.renderer);
-            let texture_budget = self.settings.texture_budget(
-                gfx.renderer.info.dedicated_mb,
-                gfx.renderer.info.shared_mb,
-                gfx.renderer.info.integrated,
-            );
+            let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
             self.scene
-                .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget * 1024 * 1024, frame_time);
+                .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget, frame_time);
             texture_frame = Some(frame_time);
+        } else {
+            let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
+            self.scene.rest(&mut gfx.renderer, texture_budget);
         }
         self.perf.update_ms = t_up.elapsed().as_secs_f32() * 1000.0;
         self.frame_profile.lap(Lap::Stream);
@@ -15316,6 +15390,7 @@ impl App {
             proj,
             photo_tile,
             photo_scale,
+            photo_reduced,
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
@@ -17042,7 +17117,17 @@ impl App {
                     }
                 }
             }
-            if self.frame_count == crate::demo::notifs::LIST_AT && matches!(mode.as_str(), "list" | "history" | "dnd" | "legacy-history") {
+            // "Clear all" of the Firestorm-style list (#6326): what the
+            // notification well holds leaves for the history
+            if self.frame_count == crate::demo::notifs::ANSWER_AT && mode == "legacy-cleared" {
+                self.world.notifications.clear_all();
+            }
+            if self.frame_count == crate::demo::notifs::LIST_AT
+                && matches!(
+                    mode.as_str(),
+                    "list" | "history" | "dnd" | "legacy-history" | "legacy-list" | "legacy-cleared"
+                )
+            {
                 self.notif_ui.open = true;
                 if mode.ends_with("history") {
                     self.notif_ui.center.tab = ui::notification_center::Tab::History;
@@ -17424,6 +17509,7 @@ impl App {
         self.perf
             .frame(paced.as_secs_f32().min(0.1) * 1000.0, net, &self.last_render, &self.scene.stats);
         self.frame_profile.lap(Lap::Tail);
+        self.between.start();
         self.end_profile_frame(w, h);
         // before the deep profile, which takes the frame's upload bytes
         self.crash_frame();
@@ -19089,11 +19175,10 @@ impl App {
             skeletons_rebuilt: if in_world { st.skeletons_rebuilt } else { 0 },
         };
         let (scene, render, net) = (&self.scene, &self.last_render, &self.net);
+        let mut summed_up = false;
         self.deep_profile.end_frame(frame, || {
+            summed_up = true;
             let tex = &scene.textures.stats;
-            let geometry_used = render.vertex_used
-                * (std::mem::size_of::<aurora_render::Vertex>() + std::mem::size_of::<aurora_render::SkinVertex>()) as u64
-                + render.index_used * 2;
             crate::deep_profile::PeriodSample {
                 avatars: scene.avatar_sample(),
                 added: self.world.objects.take_additions(),
@@ -19101,6 +19186,7 @@ impl App {
                 missing_roots: self.worn_complete.missing_roots,
                 sync_wait: st.sync_backlog,
                 visible: st.visible_objects,
+                mesh_files: scene.meshes.held_counted(),
                 gpu: crate::deep_profile::GpuMemory {
                     video: renderer.video_memory.read(&renderer.device),
                     textures: render.textures,
@@ -19108,7 +19194,7 @@ impl App {
                     pages: render.texture_pages,
                     page_bytes: render.texture_page_bytes,
                     geometry_bytes: render.geometry_bytes,
-                    geometry_used,
+                    geometry_used: render.geometry_used,
                     texture_target: tex.target_bytes,
                     pressure: tex.pressure,
                 },
@@ -19118,6 +19204,15 @@ impl App {
                 http_queued: net.stats.http_queued.load(std::sync::atomic::Ordering::Relaxed),
             }
         });
+        if summed_up {
+            let device = renderer.device.clone();
+            // (a list of every texture and buffer: not in the frame)
+            let _ = std::thread::Builder::new().name("aurora-memory-report".into()).spawn(move || {
+                if let Some(largest) = aurora_render::vram::largest(&device, 16) {
+                    log::info!("memory largest: {largest}");
+                }
+            });
+        }
     }
 
     /// The rewrites a typed line takes before it is sent (AutoCloseOOC,
@@ -19131,7 +19226,13 @@ impl App {
 
     /// Local chat from the chat bar or the conversations window: a chat bar
     /// command (FSCmdLine) or a line sent on its channel.
-    fn send_local_chat(&mut self, mut c: ui::chat::OutgoingChat) {
+    fn send_local_chat(&mut self, c: ui::chat::OutgoingChat) {
+        self.send_chat_line(c, true);
+    }
+
+    /// `send_local_chat`; without `shortcodes`, a line the user agreed to is
+    /// said as they read it.
+    fn send_chat_line(&mut self, mut c: ui::chat::OutgoingChat, shortcodes: bool) {
         if c.channel == 0 {
             // the OOC close and the MU* pose first, then the gesture
             // (FSNearbyChat::sendChat), the "/whisper" or "/shout" trigger,
@@ -19161,7 +19262,11 @@ impl App {
             self.send(NetCommand::AgentAnimation { anim, start: true });
         }
         // :shortcode: emoji
-        let message = ui::emoji::expand_shortcodes(&c.message);
+        let message = if shortcodes {
+            ui::emoji::expand_shortcodes(&c.message)
+        } else {
+            c.message
+        };
         self.chat_ui.recent_emojis.note(&message);
         self.send(NetCommand::Chat {
             message,
@@ -19337,6 +19442,9 @@ impl App {
             if self.world.mutes.is_muted_id(&to) {
                 let name = self.world.legacy_name(&to).unwrap_or_else(|| self.world.social.name_of(&to));
                 self.world.unblock(to, &name, 0);
+                // the blocks kept on this PC go too, as after any other
+                // Unblock: the notice says that they are unblocked
+                self.clear_local_blocks(to);
                 self.world.system_notice(
                     aurora_i18n::tr!("app-was-unblocked-because-you-sent-them-an-im", name = name.to_string()),
                     crate::world::notice_topics::Topic::People,
@@ -21815,8 +21923,10 @@ impl App {
                     // the exit's question still shows: closing the window
                     // must not wait behind an interface nobody sees
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-                    // (the windows outside the viewer's stay as they are)
+                    // (the windows outside the viewer's stay as they are, and
+                    // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
+                    ui::widgets::floaters_held(&ctx);
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -21829,8 +21939,10 @@ impl App {
                     self.director_playing_ui(&ctx, &p);
                     // the exit's question still shows over it
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-                    // (the windows outside the viewer's stay as they are)
+                    // (the windows outside the viewer's stay as they are, and
+                    // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
+                    ui::widgets::floaters_held(&ctx);
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -21874,8 +21986,10 @@ impl App {
                     }
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-                    // (the windows outside the viewer's stay as they are)
+                    // (the windows outside the viewer's stay as they are, and
+                    // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
+                    ui::widgets::floaters_held(&ctx);
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows
@@ -23381,8 +23495,10 @@ impl App {
                 }
                 self.chat_ui.timestamps_nearby = self.settings.chat_timestamps_nearby;
                 self.chat_ui.timestamps_im = self.settings.chat_timestamps_im;
-                // AURORA_DEMO_OBJECT_CHAT=…:on: for the run, nothing saved
-                self.chat_ui.compact_automated = self.settings.compact_automated_chat || (self.demo && crate::demo::object_chat::on());
+                // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet:
+                // for the run, nothing saved
+                self.chat_ui.compact_automated = self.settings.compact_automated_chat
+                    || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
                 self.chat_ui.compact_im_notices =
                     self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
                 // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
@@ -23854,6 +23970,7 @@ impl App {
                 // the preferences at once
                 self.settings.radar.alert_sounds = self.settings.audio.ui.radar_sounds();
                 let people_before = (self.settings.radar.clone(), self.settings.friends_list.clone());
+                let colorize_before = self.settings.contacts.colorize_friends;
                 let mut radar = ui::people::RadarData {
                     radar: &self.radar,
                     settings: &mut self.settings.radar,
@@ -23873,6 +23990,7 @@ impl App {
                     &mut self.settings.friends_list,
                     ui::people::ContactsParts {
                         ui: &mut self.contacts_ui,
+                        settings: &mut self.settings.contacts,
                         images: &self.ui_images,
                     },
                     &mut people_map,
@@ -23881,7 +23999,9 @@ impl App {
                 if self.settings.radar.alert_sounds != people_before.0.alert_sounds {
                     self.settings.audio.ui.set_radar_sounds(self.settings.radar.alert_sounds);
                 }
-                if people_before != (self.settings.radar.clone(), self.settings.friends_list.clone()) {
+                if people_before != (self.settings.radar.clone(), self.settings.friends_list.clone())
+                    || colorize_before != self.settings.contacts.colorize_friends
+                {
                     self.settings.save();
                 }
                 // (and those of Conversations › Contacts, the same tab)
@@ -23891,6 +24011,7 @@ impl App {
                             self.open_conversation_to_type(id);
                         }
                         ui::people::PeopleAction::OfferTeleport(id) => a.offer_tp.push(id),
+                        ui::people::PeopleAction::Contacts(c) => self.on_contacts_action(c, &mut a),
                         ui::people::PeopleAction::Profile(id) => self.profile_ui.open(&mut self.world, id),
                         ui::people::PeopleAction::RosterProfile(id) => {
                             self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id);
@@ -23921,7 +24042,11 @@ impl App {
                         ui::people::PeopleAction::ConversationLog => {
                             ui::widgets::toggle_floater(&ctx, ui::conversation_log::WINDOW, &mut self.panels.conversation_log)
                         }
-                        ui::people::PeopleAction::Unblock(id, name) => self.world.unblock(id, &name, 0),
+                        ui::people::PeopleAction::Unblock(id, name) => {
+                            self.world.unblock_row(id, &name);
+                            self.clear_local_blocks(id);
+                        }
+                        ui::people::PeopleAction::PartBlock { id, part, on } => self.set_partial_block(id, part, on),
                         ui::people::PeopleAction::BlockByName(name) => {
                             if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {
                                 self.world.system_message(e);
@@ -24046,7 +24171,7 @@ impl App {
                 let complexity = self.scene.avatar_complexity.get(&self.world.agent_id).copied().unwrap_or_default();
                 let mut open = self.panels.appearance;
                 self.appearance_ui.fill_previews = self.settings.appearance_fill_previews;
-                self.appearance_ui.showcase = !self.settings.classic_outfit_gallery;
+                self.appearance_ui.showcase = !ui::appearance::classic_gallery_override().unwrap_or(self.settings.classic_outfit_gallery);
                 self.appearance_ui.sort = self.settings.appearance_outfit_sort;
                 let appearance_actions = timed!(
                     "appearance::show",
@@ -24180,6 +24305,7 @@ impl App {
                 }
                 self.group_chat_moderation_ui(&ctx, &p);
                 self.unblock_link_question(&ctx, &p);
+                self.page_chat_question(&ctx, &p);
                 if let Some((ids, text)) = self.delete_confirm.clone()
                     && let Some(yes) = ui::context::delete_confirm(&ctx, &p, &text)
                 {
@@ -24256,7 +24382,15 @@ impl App {
                     self.tp_failure_popup = None;
                 }
                 if let Some(ask) = self.url_confirm.as_mut()
-                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, &ask.url, &mut ask.dont_warn, ask.danger, ask.launch)
+                    && let Some(yes) = ui::context::external_link_confirm(
+                        &ctx,
+                        &p,
+                        &ask.url,
+                        &mut ask.dont_warn,
+                        ask.danger,
+                        ask.launch,
+                        ask.says.as_deref(),
+                    )
                     && let Some(ask) = self.url_confirm.take()
                 {
                     let context_menu::UrlConfirm {
@@ -26613,7 +26747,7 @@ impl ApplicationHandler for App {
             if std::env::var_os("AURORA_DEMO_PLACE_WINDOW").is_some() {
                 self.settings.standalone_place_details = true;
             }
-            // AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact]:
+            // AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack]:
             // a profile window
             if let Ok(v) = std::env::var("AURORA_DEMO_PROFILE") {
                 let (who, option) = v.split_once(':').unwrap_or((v.as_str(), "0"));
@@ -26628,6 +26762,16 @@ impl ApplicationHandler for App {
                 };
                 self.profile_ui.open(&mut self.world, id);
                 self.profile_ui.demo(&self.egui_ctx, id, option);
+                // `:stack`: two more residents' profiles, which cascade a
+                // step down and right from the first (#6658)
+                if option.split(':').any(|part| part == "stack") {
+                    for other in [crate::demo::DEMO_LOUP, crate::demo::DEMO_NOVA, crate::demo::DEMO_FRIEND]
+                        .into_iter()
+                        .filter(|o| *o != id)
+                    {
+                        self.profile_ui.open(&mut self.world, other);
+                    }
+                }
                 self.panels.perf = false;
             }
             // AURORA_DEMO_REGION=overview[:owner|:manager|:resident]: Region /
@@ -27721,6 +27865,9 @@ impl ApplicationHandler for App {
                 if view == "take-off-folder" {
                     crate::world::appearance::seed_demo_take_off(&mut self.world.inventory, self.world.agent_id);
                 }
+                if view.starts_with("old-style") {
+                    crate::world::outfit_folders::seed_demo_old_style(&mut self.world.inventory, self.world.agent_id);
+                }
                 if matches!(view.as_str(), "gallery-fit" | "gallery-fill") {
                     ui::appearance::demo_previews(&self.egui_ctx, &mut self.world.inventory, &mut self.ui_images);
                     self.settings.appearance_fill_previews = view == "gallery-fill";
@@ -27757,6 +27904,7 @@ impl ApplicationHandler for App {
                         | "folders-many-outfits"
                         | "folders-deep-outfits"
                         | "wearables-outfits"
+                        | "old-style-outfits"
                         | "broken" => 1,
                         "worn" | "multi-worn" | "save" | "wearables" | "take-off-folder" => 2,
                         _ => 0,
@@ -29538,7 +29686,10 @@ impl ApplicationHandler for App {
                 ui::menu::window_geometry_changed(&self.egui_ctx);
                 self.geom_changed = Some(Instant::now());
             }
-            WindowEvent::RedrawRequested if !self.exit_windows_hidden => self.frame(event_loop),
+            WindowEvent::RedrawRequested if !self.exit_windows_hidden => {
+                self.frame(event_loop);
+                self.between.turn("loop_end");
+            }
             WindowEvent::ModifiersChanged(m) => {
                 if !from_outside {
                     self.own_modifiers = m.state();
@@ -30100,7 +30251,13 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// The system gave the thread back, with or without events.
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, _cause: winit::event::StartCause) {
+        self.between.turn("loop_wait");
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.between.turn("loop_events");
         crate::crash::pumped();
         if self.start_waits {
             self.resumed(event_loop);
@@ -30146,7 +30303,9 @@ impl ApplicationHandler for App {
             // Hidden windows may receive no RedrawRequested event. Keep
             // producing frames until a real presentation makes it visible,
             // including when the render thread returns the previous frame.
+            self.between.turn("loop_calls");
             self.frame(event_loop);
+            self.between.turn("loop_end");
             if let Some(g) = &mut self.gfx
                 && !g.shown
             {
@@ -30156,6 +30315,7 @@ impl ApplicationHandler for App {
         } else if let Some(g) = &self.gfx {
             g.window.request_redraw();
         }
+        self.between.turn("loop_calls");
     }
 }
 
@@ -30630,11 +30790,11 @@ mod tests {
         let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-restore-tests"));
         sounds.insert(asset, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
         let mut suppressed: HashSet<Uuid> = HashSet::from([child]);
-        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, std::time::Instant::now());
         assert!(suppressed.contains(&child), "still suppressed while unresolved");
         // the parent arrives: rezzed, the worn-only block no longer matches
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
-        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, std::time::Instant::now());
         assert!(suppressed.is_empty(), "restored once the ancestry resolves");
         let listener = Listener {
             pos: Vec3::ZERO,
@@ -30653,10 +30813,10 @@ mod tests {
         world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
         world.objects.get_mut_untracked(idx).unwrap().sound.id = Uuid::nil();
         suppressed.insert(child);
-        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, std::time::Instant::now());
         assert!(suppressed.contains(&child), "still suppressed while unresolved");
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
-        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, std::time::Instant::now());
         assert!(suppressed.is_empty(), "the stop intent is consumed by the restore");
         sounds.update(
             None,
@@ -30665,6 +30825,64 @@ mod tests {
             std::time::Instant::now() + std::time::Duration::from_millis(10),
         );
         assert_eq!(sounds.voices(), 0, "the stopped loop is not resurrected");
+        // a one-shot suppressed past its patience is stale: the restore
+        // consumes the suppression without playing it late
+        let now = std::time::Instant::now();
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        {
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            o.sound.id = asset;
+            o.sound.flags = 0;
+            o.sound_asked = Some(now - crate::scene::sounds::ONE_SHOT_PATIENCE - std::time::Duration::from_secs(1));
+        }
+        suppressed.insert(child);
+        world.objects.get_mut_untracked(idx).unwrap().sound.radius = 10.0;
+        sounds.set_radius(child, 0.0);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.is_empty(), "the stale one-shot is consumed by the restore");
+        assert_eq!(sounds.test_radius(child), Some(10.0), "the stale sound still restores its radius");
+        sounds.update(None, &world, &listener, now + std::time::Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0, "the stale one-shot is not played late");
+        // the same one-shot asked within its patience still restores
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        world.objects.get_mut_untracked(idx).unwrap().sound_asked = Some(now);
+        suppressed.insert(child);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.is_empty(), "the fresh one-shot is restored");
+        sounds.update(None, &world, &listener, now + std::time::Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 1, "the fresh one-shot plays");
+        // restored just before its deadline, with its asset still
+        // missing: the deadline counts from the original ask, so when
+        // the asset arrives after it, the one-shot does not play late
+        let late_asset = Uuid::from_u128(81);
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        {
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            o.sound.id = late_asset;
+            o.sound.flags = 0;
+            o.sound_asked = Some(now - crate::scene::sounds::ONE_SHOT_PATIENCE + std::time::Duration::from_secs(1));
+        }
+        suppressed.insert(child);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.is_empty(), "restored inside its patience, carrying its original ask");
+        sounds.update(None, &world, &listener, now + std::time::Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0, "its asset has not arrived yet");
+        sounds.insert(late_asset, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.update(None, &world, &listener, now + std::time::Duration::from_secs(2));
+        assert_eq!(
+            sounds.voices(),
+            0,
+            "past the original deadline when the asset arrives: no late play"
+        );
     }
 
     #[test]
