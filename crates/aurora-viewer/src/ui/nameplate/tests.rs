@@ -16,6 +16,7 @@ fn content() -> Content {
         too_complex: false,
         render_never: false,
         blocked: false,
+        avatar_mark: None,
         mark: None,
         distance: None,
     }
@@ -424,6 +425,38 @@ fn a_stranger_s_plate_stays_compact_close_up_with_friends_only() {
     let level = |id: u128| plates.entries.get(&Uuid::from_u128(id)).map(|e| e.level);
     assert_eq!(level(1), Some(Level::Compact));
     assert_eq!(level(2), Some(Level::Full));
+}
+
+#[test]
+fn a_mark_colors_the_name_over_contact_set_distance_and_relation() {
+    use crate::world::contact_sets::Appearance;
+    let p = Theme::default().palette();
+    let colors = crate::settings::ColorSettings {
+        relation_names: true,
+        ..Default::default()
+    };
+    let band = Some(Color32::from_rgb(1, 2, 3));
+    let mark = Color32::from_rgb(9, 8, 7);
+    let name = |c: &Content| paint::name_color(&p, &colors, c, band);
+    let mut c = content();
+    c.role = Role::Friend;
+    // without a mark: the role's, then the distance's for a resident, then
+    // the contact set's
+    assert_eq!(name(&c), Role::Friend.name_color(&p, &colors));
+    c.role = Role::Resident;
+    c.distance = Distance::of(12.0, false, true, true);
+    assert_eq!(Some(name(&c)), band);
+    c.appearance = std::sync::Arc::new(Appearance {
+        nameplate_name: Some([1.0, 0.0, 0.0, 1.0]),
+        ..Default::default()
+    });
+    let set = name(&c);
+    assert_eq!(set, crate::ui::colors::set_color([1.0, 0.0, 0.0, 1.0]));
+    c.avatar_mark = Some(mark);
+    assert_eq!(name(&c), mark);
+    // cleared: back to the contact set's
+    c.avatar_mark = None;
+    assert_eq!(name(&c), set);
 }
 
 #[test]
@@ -1409,6 +1442,55 @@ fn a_friend_s_plate_takes_the_friends_color_unless_a_set_colors_it() {
             set,
             "the set's background alone, no mix"
         );
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn a_dark_mark_is_made_readable_on_the_plain_plate() {
+    let ctx = egui::Context::default();
+    let p = Theme::default().palette();
+    let icons = crate::ui::icons::Icons::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let env = paint::Env::new(&painter, &p, &icons, 0.0);
+        // the menu's blue and red
+        for mark in [Color32::from_rgb(0, 0, 255), Color32::from_rgb(186, 0, 31)] {
+            let marked = Content {
+                avatar_mark: Some(mark),
+                ..content()
+            };
+            let drawn = paint::readable_display_name(&env, &marked, mark);
+            assert!(paint::contrast(drawn, env.tint) >= 4.5);
+            // without a mark the plain plate keeps the color it was given
+            assert_eq!(paint::readable_display_name(&env, &content(), mark), mark);
+        }
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn a_marked_friend_s_plate_stays_plain_so_the_mark_shows() {
+    let ctx = egui::Context::default();
+    let p = Theme::default().palette();
+    let icons = crate::ui::icons::Icons::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let mut env = paint::Env::new(&painter, &p, &icons, 0.0);
+        env.friend = Some(Color32::from_rgb(0x81, 0x8C, 0xF8));
+        let friend = Content { friend: true, ..content() };
+        assert!(paint::surface_tint(&env, &friend).is_some());
+        let blue = Color32::from_rgb(0, 0, 255);
+        let marked = Content {
+            avatar_mark: Some(blue),
+            ..friend
+        };
+        assert_eq!(paint::surface_tint(&env, &marked), None);
+        assert_eq!(paint::surface_border(&env, &marked), None);
+        // drawn as on a stranger's plate: readable, and still blue
+        let drawn = paint::readable_display_name(&env, &marked, blue);
+        assert!(paint::contrast(drawn, env.tint) >= 4.5);
+        assert!(drawn.b() > drawn.r() && drawn.b() > drawn.g());
     });
     output.textures_delta.clear();
 }

@@ -441,6 +441,9 @@ fn plate_content(
     });
     Content {
         appearance: world.rlva_contact_appearance(&id).clone(),
+        // not under `named`: the classic tag keeps the mark of a resident
+        // whose name RLVa hides too (`colors::tag_color`)
+        avatar_mark: super::colors::tag_mark_color(world, &id),
         name,
         username,
         title: o.group_title().filter(|_| named && world.group_titles.shows(own)),
@@ -1282,7 +1285,12 @@ mod tests {
             let avatar = world.objects.get(idx).expect("the demo avatar");
             plate_content(world, idx, avatar, false, None, false, &settings, false, 5.0)
         };
+        assert_eq!(content(&world).avatar_mark, None);
+        let blue = [0, 0, 255];
+        world.avatar_marks.set(&[id], blue);
+        let marked = Some(crate::ui::colors::text([0, 0, 255, 255]));
         let shown = content(&world);
+        assert_eq!(shown.avatar_mark, marked);
         assert!(shown.friend && shown.title.is_some());
         assert_ne!(*shown.appearance, Appearance::default());
         assert!(world.rlva.receive(&aurora_net::ChatMessage {
@@ -1303,6 +1311,11 @@ mod tests {
             (None, false, Role::Resident, None)
         );
         assert_eq!(*hidden.appearance, Appearance::default());
+        // the mark stays on the tag of a hidden name (`colors::tag_color`),
+        // and goes when cleared
+        assert_eq!(hidden.avatar_mark, marked);
+        world.avatar_marks.clear(&[id]);
+        assert_eq!(content(&world).avatar_mark, None);
         // ours is never hidden
         let (idx, avatar) = world
             .objects

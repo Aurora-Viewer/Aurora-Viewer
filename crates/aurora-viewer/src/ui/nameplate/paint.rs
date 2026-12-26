@@ -19,6 +19,7 @@ use super::aurora;
 use super::mark::Look;
 use super::mesh::{self, Border, Glow, Outline, Ring};
 use super::{Badge, Badges, Content, Halo, Layout, Level, Metrics, Picture, Presence, Role, SCALE, SubLine, Tag, TextSize};
+use crate::settings::ColorSettings;
 use crate::theme::Palette;
 use egui::epaint::TextShape;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -237,6 +238,17 @@ fn line(env: &Env<'_>, text: &str, format: TextFormat, max_width: f32) -> Arc<Ga
     crate::ui::bidi::galley(env.painter.ctx(), job, crate::ui::bidi::Base::Auto)
 }
 
+/// Color of the display name: the resident's mark over everything, as the
+/// last word of LLVOAvatar::getNameTagColor, then the contact set's name
+/// color, the distance `band` (FSTagShowDistanceColors) and the role's.
+pub(super) fn name_color(p: &Palette, colors: &ColorSettings, c: &Content, band: Option<Color32>) -> Color32 {
+    let by_distance = band.filter(|_| c.distance.is_some_and(|d| d.color_name) && (!colors.relation_names || c.role == Role::Resident));
+    c.avatar_mark
+        .or_else(|| c.appearance.nameplate_name.map(crate::ui::colors::set_color))
+        .or(by_distance)
+        .unwrap_or_else(|| c.role.name_color(p, colors))
+}
+
 pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     let _timed = crate::frame_profile::Scope::new("plates_face");
     let p = env.p;
@@ -245,19 +257,8 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     // FSTagShowDistanceColors: unless a contact set or the relation colors
     // the name (the Legacy Viewer's special_color_override)
     let band = c.distance.map(|d| crate::ui::colors::range_color(p, Some(d.meters)));
-    let by_distance = band.filter(|_| {
-        c.distance.is_some_and(|d| d.color_name)
-            && c.appearance.nameplate_name.is_none()
-            && (!colors.relation_names || c.role == Role::Resident)
-    });
-    let color = c
-        .appearance
-        .nameplate_name
-        .map(crate::ui::colors::set_color)
-        .or(by_distance)
-        .unwrap_or_else(|| c.role.name_color(p, &colors));
+    let color = readable_display_name(env, c, name_color(p, &colors, c, band));
     let readable = |color: Color32| surface_tint(env, c).map(|bg| readable_name(color, bg, p.ink)).unwrap_or(color);
-    let color = readable(color);
     let mut format = match level {
         // the far pill's name is a regular weight
         Level::Far => TextFormat::simple(FontId::proportional(m.name_pt), color),
@@ -318,21 +319,32 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     }
 }
 
+/// The display name's `color` moved until it reads on the plate: on a
+/// tinted surface, and a mark's color on the plain one too (the menu's blue
+/// and red are too dark for it).
+pub(super) fn readable_display_name(env: &Env<'_>, c: &Content, color: Color32) -> Color32 {
+    surface_tint(env, c)
+        .or_else(|| c.avatar_mark.map(|_| env.tint))
+        .map_or(color, |background| readable_name(color, background, env.p.ink))
+}
+
 fn luminance(c: Color32) -> f32 {
     let v = egui::Rgba::from(c).to_array();
     0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
 }
 
-fn contrast(a: Color32, b: Color32) -> f32 {
+pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// The friends' color, for a friend's plate that no contact set colors:
 /// the set wins outright (the human's choice of 2026-10-28), never a mix
-/// of the two. A blocked friend's plate stays plain.
+/// of the two. A blocked friend's plate stays plain, and so does a marked
+/// one: on the tint a blue or red mark turns into the name's usual shade.
 fn friend_color(env: &Env<'_>, c: &Content) -> Option<Color32> {
-    env.friend.filter(|_| c.friend && !c.blocked && c.appearance.background.is_none())
+    env.friend
+        .filter(|_| c.friend && !c.blocked && c.avatar_mark.is_none() && c.appearance.background.is_none())
 }
 
 /// The surface's color when it is not the plate's own: a contact set's
