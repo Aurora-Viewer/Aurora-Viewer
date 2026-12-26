@@ -99,6 +99,7 @@ fn frame() -> Frame {
         ground: Some(10.0),
         flying: false,
         can_fly: true,
+        fly_locked: false,
         seated: false,
         suspended: false,
         locked: false,
@@ -2004,6 +2005,36 @@ fn an_unreachable_water_target_expires_and_opposite_controls_can_cancel_takeoff(
     let reversed = runtime.update(&prefs, &f, &down, now + Duration::from_millis(11700));
     assert_eq!(reversed.motion.mode, 7);
     assert_eq!(reversed.flying, Some(false));
+}
+
+/// `@fly=n` refuses the flight given back on leaving the water, and the state
+/// says so at once; a flight under way keeps its assist.
+#[test]
+fn rlva_fly_stops_a_flight_from_starting_not_its_assist() {
+    let now = Instant::now();
+    for locked in [false, true] {
+        let mut runtime = Runtime {
+            previous_flight: Some(true),
+            ..Default::default()
+        };
+        let mut f = frame();
+        f.water = None;
+        f.on_ground = false;
+        f.fly_locked = locked;
+        let step = runtime.update(&prefs(), &f, &MoveInput::default(), now);
+        assert_eq!(step.flying, Some(!locked));
+        assert_eq!(runtime.state, if locked { State::Ground } else { State::Flight });
+        assert_eq!(f.can_take_off(), !locked);
+
+        let prefs = Preferences {
+            fly_assist: true,
+            fly_multiplier: 2.0,
+            ..prefs()
+        };
+        f.flying = true;
+        let step = Runtime::default().update(&prefs, &f, &MoveInput::default(), now);
+        assert_eq!(step.motion.mode, 2, "locked: {locked}");
+    }
 }
 
 #[test]

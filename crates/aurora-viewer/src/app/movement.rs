@@ -286,7 +286,8 @@ impl App {
         } else if !near_water || !prefs.swimming {
             self.movement_probe = (None, false, None);
         }
-        // LLAgent::canFly: the parcel owner and the fly override count too
+        // LLAgent::canFly: RLVa (`fly_locked`), then the parcel owner and the
+        // fly override count too
         let can_fly = crate::autopilot::land_allows_flight(&self.world, false, true);
         let mut frame = Frame {
             position,
@@ -297,6 +298,7 @@ impl App {
             ground: self.world.ground_height(position),
             flying: self.world.agent.flying,
             can_fly,
+            fly_locked: self.world.rlva.has("fly"),
             seated: self.world.agent.is_sitting(),
             suspended: crate::movement::aids_suspended(
                 self.world.teleporting,
@@ -486,7 +488,7 @@ impl App {
         if cannonball {
             self.world.agent.flying = false;
         } else if let Some(flying) = step.flying {
-            self.world.agent.flying = flying;
+            self.world.set_flying(flying);
         }
         // Resolve the same explicit swim intent as the AO before the camera
         // reads the new visual offset. The last AO state also covers poses

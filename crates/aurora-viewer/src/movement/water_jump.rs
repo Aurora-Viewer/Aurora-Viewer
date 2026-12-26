@@ -405,6 +405,7 @@ mod tests {
             ground: Some(16.0),
             flying: false,
             can_fly: true,
+            fly_locked: false,
             seated: false,
             suspended: false,
             locked: false,
