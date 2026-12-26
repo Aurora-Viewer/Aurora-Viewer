@@ -711,7 +711,7 @@ rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:folded\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), and the choice of a spot's texture with `picker` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:folded\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), and the choice of a spot's texture with `picker` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1101,13 +1101,19 @@ panel for the run.
 frame 605, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
 avatar, also with the projectors' shadows off in Preferences), `angled` the same
-spot pointed 20° down and 25° to its right of the head, `four` a spot, a
+spot pointed 20° down and 25° to its right of the head, `softbox` a softbox of
+1 m where `spot` stands (its shadow crisp at the feet and softer further away),
+`softbox-far` the same 12 m away and 45° up, with a longer reach, for a wide
+floor under it (in a skybox with `AURORA_DEMO_ALTITUDE=2500`, the lit floor
+stays clean), `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb, `spots` four spots (the
 cost of four shadow maps), `eight` a ring of weak spots from warm to cool, the
 most lights there can be (eight shadow maps, and eight rows with
 `:folded`; on a card whose textures stop at 8,192 pixels, four maps at the
 highest shadow quality and eight at the others); the log gives `studio lights
-demo: <n> placed` and `projector shadow maps active: <n>`.
+demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
+`AURORA_PROJECTOR_SIZE=1` gives eight softboxes, to measure the most they can
+cost.
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`

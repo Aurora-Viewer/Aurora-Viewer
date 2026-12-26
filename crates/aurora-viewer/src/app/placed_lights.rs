@@ -219,7 +219,8 @@ impl App {
 
     /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:folded|:picker]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
-    /// front light on our avatar (`bulb`, `spot`, `angled`), a spot through a
+    /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
+    /// softbox far from it over a wide floor (`softbox-far`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
     /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
     /// spots and two bulbs, `spots`: spots alone), or eight spots, the most
@@ -275,6 +276,11 @@ impl App {
             beam: 40.0,
             ..front
         };
+        let softbox = PlacedLight {
+            kind: Kind::Softbox,
+            brightness: 1.0,
+            ..front
+        };
         // on the avatar and the wall behind it (demo.rs)
         let textured = PlacedLight {
             beam: 60.0,
@@ -284,6 +290,16 @@ impl App {
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
+            "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
+            // as far as it reaches, for a wide floor under it
+            "softbox-far" => vec![(
+                PlacedLight {
+                    brightness: 2.0,
+                    reach: 20.0,
+                    ..softbox
+                },
+                [40.0, 45.0, 12.0],
+            )],
             "angled" => vec![(
                 PlacedLight {
                     tilt: -20.0,
@@ -342,7 +358,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded or :picker"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded or :picker"
                 );
                 return;
             }
