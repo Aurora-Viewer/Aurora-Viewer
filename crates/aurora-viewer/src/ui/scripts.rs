@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 mod arg_pills;
 pub mod backup;
+mod breadcrumb;
 mod colors;
 mod completion;
 mod debug;
@@ -4333,6 +4334,45 @@ print(\"bye\")"
         assert_eq!(editors.windows.len(), 1, "the emptied window went away");
         assert_eq!(editors.windows[0].tabs, [beta, alpha, gamma]);
         assert_eq!(editors.windows[0].selected, Some(beta));
+    }
+
+    #[test]
+    fn detached_window_path_row_follows_its_documents_caret() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        let alpha = target(181);
+        let beta = ScriptTarget {
+            object: Uuid::from_u128(8),
+            item: Uuid::from_u128(182),
+        };
+        open_loaded(
+            &mut editors,
+            alpha,
+            "Alpha",
+            "default\n{\n    if (alpha_only) {\n        code;\n    }\n}\n",
+        );
+        let beta_source = "default\n{\n    if (beta_only) {\n        code;\n    }\n}\n";
+        open_loaded(&mut editors, beta, "Beta", beta_source);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        editors.select_tab(beta);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        // Beta's caret stands inside its if block.
+        let caret = beta_source.find("code").expect("beta code");
+        editing::select(&ctx, source_id(beta), caret..caret, false);
+        editors.detach_tab(&ctx, beta, None);
+        settle_settings(&ctx, &mut editors, &mut settings);
+        assert_eq!(editors.windows.len(), 2, "the detached tab has its own window");
+        assert_eq!(editors.windows[1].selected, Some(beta), "Beta shows in its window");
+        let beta_doc = doc(&editors, beta);
+        assert_eq!(beta_doc.tools.position.0, 3, "the caret line followed the tab");
+        let row = beta_doc.tools.path_rect.expect("Beta's path row shows");
+        let output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        let centre = text_center(&output, "if (beta_only)");
+        assert!(
+            row.contains(centre),
+            "Beta's row carries its innermost header: {centre:?} in {row:?}"
+        );
     }
 
     #[test]

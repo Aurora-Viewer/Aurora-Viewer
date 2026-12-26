@@ -265,6 +265,13 @@ pub(super) struct Tools {
     /// per edit instead of once per subsystem (highlighter,
     /// completion index, pills, folding, minimap).
     lex_cache: Option<(String, bool, std::sync::Arc<Vec<super::syntax::Token>>)>,
+    /// The caret-path analysis of the shown text (see
+    /// `scripts::breadcrumb`), rebuilt only when the text, the
+    /// processed flag or the language changes.
+    breadcrumb_cache: Option<super::breadcrumb::Cache>,
+    /// Rect of the caret-path row as last drawn (`None` when the
+    /// window was too short for it): consulted by tests.
+    pub(super) path_rect: Option<egui::Rect>,
     /// The background index worker state (see `spawn_index_worker`).
     index: IndexState,
     pub focus_start: bool,
@@ -305,7 +312,7 @@ pub(super) struct Tools {
     pub position: (usize, usize),
     pub scroll_to_cursor: bool,
     /// The minimap's rect as drawn this frame (`None` when it does
-    /// not show): the Source/Preprocessed chooser sits left of it.
+    /// not show).
     pub(super) overview_rect: Option<egui::Rect>,
     minimap_cache: Option<(String, bool, u64, usize, Vec<(Option<(usize, usize)>, ColorRole)>)>,
     /// The open completion list, its per-word dismissal, and the source
@@ -750,15 +757,33 @@ pub(super) fn body(
     // The output console, when open, takes its height (and its
     // handle's) out of the source, like the footer does: the handle
     // hugs the text box above and the panel below, the status bar
-    // pinned at the bottom. The Source/Preprocessed chooser rides
-    // over the source's bottom-right corner (see
-    // source_tabs_overlay), so it reserves nothing.
+    // pinned at the bottom.
     let row_reserved = if console.open { CONSOLE_HANDLE_H } else { 0.0 };
     // With the console open the panel nests flush into the status
     // bar (no layout spacing between them, see below), so its
     // height reserves no trailing spacing either.
     let spacing_y = ui.spacing().item_spacing.y;
     let tail_spacing = if console.open { 0.0 } else { spacing_y };
+    // The caret-path row under the source takes its height (and the
+    // layout spacing above it) out of the source the same way, so
+    // showing it, opening the console or switching the view never
+    // grows or shrinks the window. It shows only when the source
+    // keeps its 48pt minimum after the reservation; below that the
+    // row is dropped and the source takes the full height.
+    if !view_switch_applies(e, settings) {
+        e.tools.processed = false;
+    }
+    let breadcrumb_reserve = PATH_ROW_H + spacing_y;
+    let max_console_row =
+        (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0 - breadcrumb_reserve).max(36.0);
+    let console_reserved_row = if console.open {
+        settings.console_height_px().min(max_console_row) + 2.0
+    } else {
+        0.0
+    };
+    let source_with_row =
+        ui.available_height() - footer_height - row_reserved - console_reserved_row - tail_spacing - 8.0 - breadcrumb_reserve;
+    let show_path = source_with_row >= 48.0;
     // The source keeps at least 48pt under the open console: the
     // same floor in the console's maximum and in the source's own,
     // so the two reservations always add up to the space there is.
@@ -766,17 +791,20 @@ pub(super) fn body(
     // the panel draws to, so it is reserved with the panel as well.
     // Down to 36pt in a tiny window: below the dragged minimum,
     // but the panel giving way beats the window growing to fit it.
-    let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0).max(36.0);
-    let console_reserved = if console.open {
-        settings.console_height_px().min(max_console) + 2.0
-    } else {
-        0.0
-    };
-    let height = (ui.available_height() - footer_height - row_reserved - console_reserved - tail_spacing - 8.0).max(if console.open {
-        48.0
-    } else {
-        120.0
-    });
+    let (max_console, height) =
+        if show_path {
+            (max_console_row, source_with_row.max(48.0))
+        } else {
+            let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0).max(36.0);
+            let console_reserved = if console.open {
+                settings.console_height_px().min(max_console) + 2.0
+            } else {
+                0.0
+            };
+            let height = (ui.available_height() - footer_height - row_reserved - console_reserved - tail_spacing - 8.0)
+                .max(if console.open { 48.0 } else { 120.0 });
+            (max_console, height)
+        };
     // egui advances past a widget by the spacing in force when it
     // was laid out: with the console open that advance after the
     // source frame must be nil too, or every frame's content is a
@@ -790,7 +818,11 @@ pub(super) fn body(
     // Over the source's top, below the toolbar: painting it last over the
     // source frame leaves its layout, scroll and caret where they were.
     top_strip(ui, p, e, id, actions);
-    source_tabs_overlay(ui, p, e, settings);
+    if show_path {
+        path_row(ui, p, e, id, settings);
+    } else {
+        e.tools.path_rect = None;
+    }
     let mut console_pick = None;
     if console.open {
         console_pick = console_panel(ui, p, e, id, settings, actions, console, console_lines, max_console);
@@ -1170,78 +1202,289 @@ fn word_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x) + 22.0
 }
 
-/// The Source/Preprocessed chooser over the source's bottom-right
-/// corner, where the strip words already ride over the source: it
-/// takes no layout room of its own, so neither the console nor the
-/// status bar under it moves whether it shows or not. It sits over
-/// the source's bottom-right padding, left of the minimap when the
-/// map shows, so its words never ride over the map.
-fn source_tabs_overlay(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &ScriptSettings) {
-    let tabs = settings.preprocessor || e.tools.has_processed || e.tools.processed;
-    if !tabs {
-        e.tools.processed = false;
-        return;
-    }
-    let Some(source_rect) = e.tools.source_rect else { return };
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let names = [aurora_i18n::tr!("script-tab-processed"), aurora_i18n::tr!("script-tab-source")];
-    let labels_w: f32 = ui.fonts_mut(|fonts| {
-        names
-            .iter()
-            .map(|n| {
-                fonts
-                    .layout_no_wrap(n.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
-                    .size()
-                    .x
-            })
-            .sum()
-    });
-    // The chooser ends where its buttons do: the buttons' own right
-    // space, the gap between them, and the labels. Its right edge is
-    // the source's right padding, or just left of the minimap when
-    // the map shows this frame (`overview_rect`, set by `source`).
-    let w = labels_w + 16.0 + ui.spacing().item_spacing.x;
-    let right_edge = match e.tools.overview_rect {
-        Some(map) => (map.left() - ui.spacing().item_spacing.x).max(source_rect.left() + 4.0),
-        None => source_rect.right() - 8.0,
-    };
-    let rect = egui::Rect::from_min_max(
-        egui::pos2((right_edge - w).max(source_rect.left() + 4.0), source_rect.bottom() - 24.0),
-        egui::pos2(right_edge, source_rect.bottom() - 6.0),
-    );
-    let mut overlay = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("script_source_tabs")
-            .max_rect(rect)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    source_tabs(&mut overlay, p, e);
+/// Whether the Source/Preprocessed view switch applies: LSL scripts
+/// only (a Lua script is never preprocessed), and only when the
+/// preprocessor is on or a preprocessed text is at hand.
+fn view_switch_applies(e: &Editor, settings: &ScriptSettings) -> bool {
+    !e.lua() && (settings.preprocessor || e.tools.has_processed || e.tools.processed)
 }
 
-/// The Source/Preprocessed chooser itself, floated right in its
-/// overlay over the source's bottom-right corner.
-fn source_tabs(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.add_space(8.0);
-        // Right to left, so Source stays left of Preprocessed.
-        ui.spacing_mut().interact_size.y = 18.0;
-        for (value, label) in [
-            (true, aurora_i18n::tr!("script-tab-processed")),
-            (false, aurora_i18n::tr!("script-tab-source")),
-        ] {
-            let color = if e.tools.processed == value {
-                p.ink
-            } else {
-                p.ink.gamma_multiply(0.75)
-            };
-            if ui
-                .add(egui::Button::new(egui::RichText::new(label).small().color(color)).frame(false))
-                .clicked()
-            {
-                e.tools.processed = value;
+/// Height of the caret-path row under the source.
+const PATH_ROW_H: f32 = 22.0;
+/// Room inside one path step on each side of its text.
+const PATH_PAD: f32 = 6.0;
+/// Room one separating chevron takes between steps (the glyph is 9pt).
+const PATH_SEP_W: f32 = 15.0;
+
+/// The caret-path row under the source: the script's name, then the
+/// header of each block enclosing the caret (the top-level function
+/// enclosing it for SLua), outermost first — plus, at the right end,
+/// the Source/Preprocessed switch and the read-only lock. The right
+/// controls are measured first; the path is then planned against the
+/// width they leave, keeping the name (truncated last, with the
+/// innermost blocks) and folding dropped outer blocks into a "…"
+/// dropdown. The row has no face of its own: its height is reserved
+/// by `body`, so it never moves the window.
+fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings) {
+    let ctx = ui.ctx().clone();
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PATH_ROW_H), egui::Sense::hover());
+    e.tools.path_rect = Some(row);
+    if row.width() < 48.0 {
+        return;
+    }
+    let font = crate::ui::widgets::control_font(ui, 12.0);
+    let measure = |ui: &mut egui::Ui, text: &str| {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+    };
+
+    // The analysis of the shown text, rebuilt only when the text, the
+    // processed flag or the language changed (see `Tools`).
+    let processed = e.tools.processed;
+    let lua = e.lua();
+    let fresh = e
+        .tools
+        .breadcrumb_cache
+        .as_ref()
+        .is_some_and(|cache| cache.is_fresh(if processed { &e.tools.processed_source } else { &e.source }, processed, lua));
+    if !fresh {
+        let shown = if processed { &e.tools.processed_source } else { &e.source };
+        e.tools.breadcrumb_cache = Some(super::breadcrumb::Cache::build(shown, processed, lua));
+    }
+    let steps = e.tools.breadcrumb_cache.as_ref().expect("just rebuilt").path(e.tools.position.0);
+
+    // The right-hand controls first: the view switch (both words, or
+    // one dropdown reading the current view when the row is too
+    // narrow for both) and the read-only lock.
+    let gap_x = ui.spacing().item_spacing.x;
+    let edge_pad = 8.0;
+    let lock_applies = e.loaded && !e.can_edit;
+    let lock_w = if lock_applies { 18.0 } else { 0.0 };
+    let switch_applies = view_switch_applies(e, settings);
+    let source_word = aurora_i18n::tr!("script-tab-source");
+    let processed_word = aurora_i18n::tr!("script-tab-processed");
+    let word_room = |width: f32| width + 2.0 * PATH_PAD;
+    let source_word_w = measure(ui, source_word);
+    let processed_word_w = measure(ui, processed_word);
+    let both_w = word_room(source_word_w) + gap_x + word_room(processed_word_w);
+    let current_word_w = if processed { processed_word_w } else { source_word_w };
+    let caret_w = 16.0;
+    let dropdown_w = word_room(current_word_w) + caret_w;
+    let right_total = |switch_w: f32| -> f32 { switch_w + lock_w + if switch_w > 0.0 && lock_applies { gap_x } else { 0.0 } };
+    // The tightest room the path plans with: the script name's icon
+    // and at least 48pt of its text.
+    let min_name_step_w = 2.0 * PATH_PAD + 12.0 + 4.0 + 48.0;
+    let use_both = switch_applies && row.width() - 2.0 * edge_pad - right_total(both_w) - gap_x >= min_name_step_w;
+    let switch_w = if !switch_applies {
+        0.0
+    } else if use_both {
+        both_w
+    } else {
+        dropdown_w
+    };
+    let right_w = right_total(switch_w);
+    let path_avail = (row.width() - 2.0 * edge_pad - right_w - if right_w > 0.0 { gap_x } else { 0.0 }).max(0.0);
+
+    // Plan the path against what the right end left: the innermost
+    // blocks that fit whole, the dropped outer ones under the "…"
+    // chip, and the name truncated last (to no less than 48pt of text
+    // while anything else shares the row).
+    let name_text_w = measure(ui, &e.name);
+    let name_step_w = |text_w: f32| 2.0 * PATH_PAD + 12.0 + 4.0 + text_w;
+    let step_text_ws: Vec<f32> = steps.iter().map(|step| measure(ui, &step.text)).collect();
+    let chip_w = 2.0 * PATH_PAD + measure(ui, "…");
+    let plan_total = |keep_from: usize, chip: bool, name_tw: f32| -> f32 {
+        let elements = 1 + usize::from(chip) + (steps.len() - keep_from);
+        let kept: f32 = step_text_ws[keep_from..].iter().map(|w| 2.0 * PATH_PAD + w).sum();
+        name_step_w(name_tw) + kept + if chip { chip_w } else { 0.0 } + PATH_SEP_W * elements.saturating_sub(1) as f32
+    };
+    let mut planned: Option<(usize, bool, f32)> = None;
+    for name_tw in [name_text_w, 48.0] {
+        for keep_from in 0..=steps.len() {
+            let chip = keep_from > 0;
+            if plan_total(keep_from, chip, name_tw) <= path_avail + 0.5 {
+                planned = Some((keep_from, chip, name_tw));
+                break;
             }
         }
+        if planned.is_some() {
+            break;
+        }
+    }
+    let (keep_from, chip_shown, name_text_w) = planned.unwrap_or_else(|| {
+        // Even the name at its least room and the chip do not fit:
+        // the name alone, cut to what there is.
+        let room = (path_avail - (2.0 * PATH_PAD + 12.0 + 4.0)).max(0.0);
+        (steps.len(), false, room.min(48.0))
     });
+
+    // What is drawn, left to right: the name (never a jump target),
+    // the folded chip holding the dropped outer blocks, then each
+    // kept block. The innermost block reads lit, the rest muted.
+    enum Crumb {
+        Name,
+        Chip,
+        Block,
+    }
+    let mut crumbs: Vec<(Crumb, f32, String, egui::Color32, Option<usize>)> = Vec::new();
+    let name_icon = if e.target.object.is_nil() { "folder-filled" } else { "cube" };
+    let name_tint = if e.running == Some(true) { p.teal } else { p.muted };
+    let name_color = if steps.is_empty() { p.ink } else { p.muted };
+    crumbs.push((Crumb::Name, name_step_w(name_text_w), e.name.clone(), name_color, None));
+    if chip_shown {
+        crumbs.push((Crumb::Chip, chip_w, "…".to_string(), p.muted, None));
+    }
+    for index in keep_from..steps.len() {
+        let step = &steps[index];
+        let color = if index + 1 == steps.len() { p.ink } else { p.muted };
+        crumbs.push((
+            Crumb::Block,
+            2.0 * PATH_PAD + step_text_ws[index],
+            step.text.clone(),
+            color,
+            Some(step.line),
+        ));
+    }
+
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let painter = ui.painter().clone();
+    let mut jump_to: Option<usize> = None;
+    let mut x = row.left() + edge_pad;
+    let cy = row.center().y;
+    let crumbs_len = crumbs.len();
+    for (at, (crumb, width, text, color, line)) in crumbs.into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(width, PATH_ROW_H));
+        let clickable = line.is_some() || matches!(crumb, Crumb::Chip);
+        let resp = ui.interact(
+            rect,
+            id.with(("path_step", at, line.unwrap_or(usize::MAX))),
+            if clickable { egui::Sense::click() } else { egui::Sense::hover() },
+        );
+        if resp.hovered() && clickable {
+            painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let mut text_from = rect.left() + PATH_PAD;
+        if matches!(crumb, Crumb::Name) {
+            crate::ui::sheet::icon_at(ui, name_icon, egui::pos2(text_from + 6.0, cy), 12.0, name_tint);
+            text_from += 16.0;
+            if name_text_w < measure(ui, &e.name) - 0.5 {
+                resp.clone().on_hover_text(text.clone());
+            }
+        }
+        let text_room = (rect.right() - text_from - PATH_PAD).max(0.0);
+        let galley = egui::WidgetText::from(RichText::new(text.as_str()).color(color)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            text_room,
+            font.clone(),
+        );
+        crate::ui::widgets::paint_row_text(&painter, galley, text_from, cy, color);
+        match &crumb {
+            Crumb::Block => {
+                if resp.clicked() {
+                    jump_to = line;
+                }
+            }
+            Crumb::Chip => {
+                let folded: Vec<&super::breadcrumb::Step> = steps[..keep_from].iter().collect();
+                let tip = folded.iter().map(|step| step.text.as_str()).collect::<Vec<_>>().join(" › ");
+                resp.clone().on_hover_text(tip);
+                let mut picked: Option<usize> = None;
+                menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                    for step in &folded {
+                        if menu::item(ui, p, "code", &step.text) {
+                            picked = Some(step.line);
+                        }
+                    }
+                });
+                if picked.is_some() {
+                    jump_to = picked;
+                }
+            }
+            Crumb::Name => {}
+        }
+        x += width;
+        if at + 1 < crumbs_len {
+            crate::ui::sheet::icon_at(ui, "chevron-right", egui::pos2(x + PATH_SEP_W / 2.0, cy), 9.0, p.muted_dim);
+            x += PATH_SEP_W;
+        }
+    }
+
+    // The view switch and the lock at the right end, the lock last.
+    let mut view_pick: Option<bool> = None;
+    let mut sx = row.right() - edge_pad - right_w;
+    if switch_applies {
+        if use_both {
+            for (value, word, word_w) in [(false, source_word, source_word_w), (true, processed_word, processed_word_w)] {
+                let width = word_room(word_w);
+                let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(width, PATH_ROW_H));
+                let resp = ui.interact(rect, id.with(("path_view", value)), egui::Sense::click());
+                if resp.hovered() {
+                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let color = if processed == value { p.ink } else { p.muted };
+                let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), color);
+                let left = rect.center().x - word_w / 2.0;
+                crate::ui::widgets::paint_row_text(&painter, galley, left, cy, color);
+                if resp.clicked() {
+                    view_pick = Some(value);
+                }
+                sx += width + gap_x;
+            }
+        } else {
+            let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(switch_w, PATH_ROW_H));
+            let resp = ui.interact(rect, id.with("path_view"), egui::Sense::click());
+            if resp.hovered() {
+                painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let word = if processed { processed_word } else { source_word };
+            let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), p.ink);
+            let text_area = (switch_w - caret_w).max(0.0);
+            let left = rect.left() + (text_area - current_word_w).max(0.0) / 2.0;
+            crate::ui::widgets::paint_row_text(&painter, galley, left, cy, p.ink);
+            crate::ui::sheet::icon_at(
+                ui,
+                "chevron-down",
+                egui::pos2(rect.right() - caret_w / 2.0 - 1.0, cy),
+                10.0,
+                p.muted,
+            );
+            menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                if menu::check(ui, p, "code", source_word, !processed, true) {
+                    view_pick = Some(false);
+                }
+                if menu::check(ui, p, "code", processed_word, processed, true) {
+                    view_pick = Some(true);
+                }
+            });
+            sx += switch_w + if lock_applies { gap_x } else { 0.0 };
+        }
+    }
+    if lock_applies {
+        let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(lock_w, PATH_ROW_H));
+        let resp = ui.interact(rect, id.with("path_lock"), egui::Sense::hover());
+        crate::ui::sheet::icon_at(ui, "lock-filled", rect.center(), 14.0, p.warn);
+        resp.on_hover_text(aurora_i18n::tr!("script-read-only"));
+    }
+
+    if let Some(value) = view_pick {
+        e.tools.processed = value;
+    }
+    if let Some(line) = jump_to {
+        // The goto-line dialog's plumbing: caret to the start of the
+        // step's header line, in this editor's own text field only.
+        let shown = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+        let at = editing::line_cursor(shown, line, 0);
+        editing::select(&ctx, visible_id(id, e.tools.processed), at..at, true);
+        e.tools.scroll_to_cursor = true;
+    }
 }
 
 /// Height of the document tab bar over the editor toolbar.
@@ -5373,6 +5616,328 @@ mod tests {
             &mut ConsolePanelState::default(),
             &std::collections::VecDeque::new(),
         );
+    }
+
+    /// One `body` frame at `size` over a caller-kept console state:
+    /// the frame output (the caller clears its texture delta), the
+    /// bottom content reached, and the room there was before `body`.
+    #[allow(clippy::too_many_arguments)]
+    fn body_frame(
+        ctx: &egui::Context,
+        p: &Palette,
+        e: &mut Editor,
+        id: Id,
+        settings: &mut ScriptSettings,
+        prefs: &mut Panels,
+        size: Vec2,
+        events: Vec<egui::Event>,
+        console: &mut ConsolePanelState,
+    ) -> (egui::FullOutput, f32, egui::Rect) {
+        let mut bottom = 0.0;
+        let mut bounds = egui::Rect::NOTHING;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                bounds = ui.available_rect_before_wrap();
+                let selected = None;
+                let mut tabs_state = TabBarState::default();
+                let mut actions = Vec::new();
+                let _ = body(
+                    ui,
+                    p,
+                    e,
+                    id,
+                    settings,
+                    prefs,
+                    &mut actions,
+                    &[],
+                    &selected,
+                    &mut tabs_state,
+                    &mut None,
+                    0,
+                    console,
+                    &std::collections::VecDeque::new(),
+                );
+                bottom = ui.min_rect().bottom();
+            },
+        );
+        (output, bottom, bounds)
+    }
+
+    /// Press and release the pointer at `pos` over `body` frames.
+    #[allow(clippy::too_many_arguments)]
+    fn click_step(
+        ctx: &egui::Context,
+        p: &Palette,
+        e: &mut Editor,
+        id: Id,
+        settings: &mut ScriptSettings,
+        prefs: &mut Panels,
+        size: Vec2,
+        pos: egui::Pos2,
+        console: &mut ConsolePanelState,
+    ) {
+        for pressed in [true, false] {
+            let (mut out, _, _) = body_frame(
+                ctx,
+                p,
+                e,
+                id,
+                settings,
+                prefs,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                console,
+            );
+            out.textures_delta.clear();
+        }
+    }
+
+    /// A loaded editor of its own to drive `body` frames over.
+    fn path_editor(name: &str, source: &str, compile: aurora_net::scripts::CompileTarget) -> Editor {
+        let target = aurora_net::scripts::ScriptTarget {
+            object: uuid::Uuid::nil(),
+            item: uuid::Uuid::from_u128(77),
+        };
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, name.into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok(source.into()));
+        let mut e = editors.documents.into_iter().next().expect("the editor");
+        e.compile = compile;
+        e.tools.focus_start = false;
+        e
+    }
+
+    /// Centre and colour of the painted text exactly `label` inside
+    /// `row`, through nested shape layers.
+    fn path_text(shapes: &[egui::epaint::ClippedShape], label: &str, row: egui::Rect) -> Option<(egui::Pos2, egui::Color32)> {
+        fn find(shape: &egui::Shape, label: &str, row: egui::Rect) -> Option<(egui::Pos2, egui::Color32)> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    let center = t.pos + t.galley.size() / 2.0;
+                    if row.contains(center) {
+                        // Match egui's text paint order: override, then section colour, then fallback.
+                        let color = t.override_text_color.unwrap_or_else(|| {
+                            t.galley
+                                .job
+                                .sections
+                                .first()
+                                .map(|section| section.format.color)
+                                .filter(|&c| c != egui::Color32::PLACEHOLDER)
+                                .unwrap_or(t.fallback_color)
+                        });
+                        Some((center, color))
+                    } else {
+                        None
+                    }
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label, row)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|s| find(&s.shape, label, row))
+    }
+
+    /// Char index of the start of 0-based line `line` of `source`.
+    fn line_start(source: &str, line: usize) -> usize {
+        source.split('\n').take(line).map(|text| text.chars().count() + 1).sum()
+    }
+
+    #[test]
+    fn path_row_shows_the_caret_path_and_jumps_by_clicking_a_step() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "default {\n    touch_start(integer n) {\n        if (n > 0) {\n            llSay(0, \"hi\");\n        }\n    }\n}\n";
+        let mut e = path_editor("CrumbScript", source, aurora_net::scripts::CompileTarget::Mono);
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("path_click");
+        let deep = line_start(source, 3);
+        let size = Vec2::new(800.0, 600.0);
+        // One warmup frame first: the text field exists and can
+        // take the caret the select below gives it.
+        let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+        warmup.textures_delta.clear();
+        editing::select(&ctx, id, deep..deep, true);
+        let mut output = {
+            let mut last = None;
+            for _ in 0..3 {
+                let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+                out.textures_delta.clear();
+                last = Some(out);
+            }
+            last.expect("frames")
+        };
+        let row = e.tools.path_rect.expect("the path row shows");
+        assert!(path_text(&output.shapes, "CrumbScript", row).is_some(), "the script name shows");
+        let (inner_pos, inner_color) = path_text(&output.shapes, "if (n > 0)", row).expect("the innermost header shows");
+        assert_eq!(inner_color, p.ink, "the innermost header is lit");
+        let (_, outer_color) = path_text(&output.shapes, "touch_start(integer n)", row).expect("the outer header shows");
+        assert_eq!(outer_color, p.muted, "outer headers are muted");
+        output.textures_delta.clear();
+
+        click_step(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, inner_pos, &mut console);
+        let (out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+        output = out;
+        assert_eq!(
+            editing::cursor(&ctx, id).primary.index.0,
+            line_start(source, 2),
+            "clicking the if step lands the caret on its line"
+        );
+        // The caret now stands on the if's line, so the touch block is
+        // the innermost step: clicking it lands on its own line.
+        let row = e.tools.path_rect.expect("the path row still shows");
+        let (outer_pos, _) = path_text(&output.shapes, "touch_start(integer n)", row).expect("the touch header shows");
+        click_step(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, outer_pos, &mut console);
+        assert_eq!(
+            editing::cursor(&ctx, id).primary.index.0,
+            line_start(source, 1),
+            "clicking the touch step lands the caret on its line"
+        );
+    }
+
+    #[test]
+    fn path_row_reserves_its_height_and_gives_way_in_a_short_window() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "default {\n    touch_start(integer n) {\n        if (n > 0) {\n            llSay(0, \"hi\");\n        }\n    }\n}\n";
+        let mut e = path_editor("CrumbScript", source, aurora_net::scripts::CompileTarget::Mono);
+        let mut settings = ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        e.tools.has_processed = true;
+        e.tools.processed_source = source.into();
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("path_height");
+        let deep = line_start(source, 3);
+        editing::select(&ctx, id, deep..deep, true);
+        let size = Vec2::new(800.0, 600.0);
+        // Every combination of console and view fills the window
+        // exactly and keeps its row: nothing grows or shrinks.
+        for (open, processed) in [(true, false), (false, false), (false, true), (true, true)] {
+            console.open = open;
+            e.tools.processed = processed;
+            let mut output = None;
+            let mut bottom = 0.0;
+            let mut bounds = egui::Rect::NOTHING;
+            for _ in 0..3 {
+                let (mut out, reached, room) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+                out.textures_delta.clear();
+                output = Some(out);
+                bottom = reached;
+                bounds = room;
+            }
+            let output = output.expect("frames");
+            assert!(
+                (bounds.bottom() - bottom).abs() < 1.0,
+                "console={open} processed={processed}: {bounds:?} / {bottom}"
+            );
+            let row = e.tools.path_rect.expect("the path row shows");
+            assert_eq!(row.height(), PATH_ROW_H);
+            assert!(
+                path_text(&output.shapes, aurora_i18n::tr!("script-tab-source"), row).is_some(),
+                "the Source word shows at the right end"
+            );
+            assert!(
+                path_text(&output.shapes, aurora_i18n::tr!("script-tab-processed"), row).is_some(),
+                "the Preprocessed word shows at the right end"
+            );
+        }
+        // Too short for the row over the source minimum: the row is
+        // absent, and what is drawn stops creeping frame over frame.
+        console.open = false;
+        e.tools.processed = false;
+        let tiny = Vec2::new(800.0, 160.0);
+        let mut bottoms = Vec::new();
+        let mut output = None;
+        for _ in 0..4 {
+            let (mut out, reached, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, tiny, Vec::new(), &mut console);
+            out.textures_delta.clear();
+            output = Some(out);
+            bottoms.push(reached);
+            assert!(e.tools.path_rect.is_none(), "the row gives way in a short window");
+        }
+        let kept = bottoms.len();
+        assert!(
+            (bottoms[kept - 1] - bottoms[kept - 2]).abs() < 1.0,
+            "the drawn bottom stops growing: {bottoms:?}"
+        );
+        let output = output.expect("frames");
+        let under_source = e.tools.source_rect.expect("the source frame");
+        let band = egui::Rect::from_min_size(
+            egui::pos2(under_source.left(), under_source.bottom()),
+            Vec2::new(under_source.width(), PATH_ROW_H + 4.0),
+        );
+        assert!(
+            path_text(&output.shapes, "if (n > 0)", band).is_none(),
+            "no path step is drawn under the source"
+        );
+    }
+
+    #[test]
+    fn lua_path_row_shows_the_function_without_a_view_switch() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let source = "local x = 1\nlocal function spin(dur)\n    if dur then\n        tick();\n    end\nend\n";
+        let mut e = path_editor("LuaScript", source, aurora_net::scripts::CompileTarget::Luau);
+        let mut settings = ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        e.tools.has_processed = true;
+        e.tools.processed_source = "generated\n".into();
+        e.tools.processed = true;
+        let mut prefs = Panels::default();
+        let mut console = ConsolePanelState::default();
+        let id = Id::unique("path_lua");
+        let deep = line_start(source, 3);
+        let size = Vec2::new(800.0, 600.0);
+        let (mut warmup, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+        warmup.textures_delta.clear();
+        editing::select(&ctx, id, deep..deep, true);
+        let mut output = None;
+        for _ in 0..3 {
+            let (mut out, _, _) = body_frame(&ctx, &p, &mut e, id, &mut settings, &mut prefs, size, Vec::new(), &mut console);
+            out.textures_delta.clear();
+            output = Some(out);
+        }
+        let output = output.expect("frames");
+        let row = e.tools.path_rect.expect("the path row shows");
+        assert!(path_text(&output.shapes, "spin", row).is_some(), "the function step shows");
+        assert!(
+            path_text(&output.shapes, aurora_i18n::tr!("script-tab-source"), row).is_none(),
+            "a Lua script has no Source word"
+        );
+        assert!(
+            path_text(&output.shapes, aurora_i18n::tr!("script-tab-processed"), row).is_none(),
+            "a Lua script has no Preprocessed word"
+        );
+        assert!(!e.tools.processed, "the processed view is cleared for Lua");
     }
 
     /// One toolbar frame over `controls`: the shapes it paints and the

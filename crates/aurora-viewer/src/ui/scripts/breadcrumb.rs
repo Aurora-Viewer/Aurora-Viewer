@@ -1,0 +1,563 @@
+//! The caret's path through a script: the enclosing block headers for
+//! LSL, the enclosing top-level function for SLua. Pure text analysis,
+//! kept apart from the editor so it can be tested without a frame; the
+//! editor caches one [`Cache`] per shown text and asks it for the path
+//! of the caret line.
+
+use std::ops::Range;
+
+/// One step of the path: a header (or a function name) and the 0-based
+/// line it starts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) text: String,
+    pub(super) line: usize,
+}
+
+/// An LSL `{ … }` block: its header, the line the header starts on, and
+/// the char positions of its braces (`close` is the text length when the
+/// block was never closed).
+#[derive(Clone, Debug)]
+struct Block {
+    text: String,
+    line: usize,
+    open: usize,
+    close: usize,
+}
+
+/// A top-level SLua function and the lines it spans, both included.
+#[derive(Clone, Debug)]
+struct LuaFunction {
+    name: String,
+    start_line: usize,
+    end_line: usize,
+}
+
+/// Everything the path of a text needs, built once and rebuilt only
+/// when the shown text, its view (source or preprocessed) or its
+/// language changes. The stored text is the key: two versions count as
+/// the same only when every character matches.
+pub(super) struct Cache {
+    source: String,
+    processed: bool,
+    lua: bool,
+    chars: Vec<char>,
+    /// Per character: belongs to a code token (a word, a number, or
+    /// punctuation), as opposed to whitespace, a comment, a string or
+    /// a directive.
+    code: Vec<bool>,
+    /// Char index at which each line starts, in `position` numbering:
+    /// line 0 at 0, each line after a `\n`.
+    line_starts: Vec<usize>,
+    blocks: Vec<Block>,
+    functions: Vec<LuaFunction>,
+}
+
+impl Cache {
+    pub(super) fn build(source: &str, processed: bool, lua: bool) -> Self {
+        let chars: Vec<char> = source.chars().collect();
+        let lexed = super::syntax::lexed(source, lua);
+        let mut code = vec![false; chars.len()];
+        let mut at = 0usize;
+        for token in &lexed {
+            let text = &source[token.bytes.clone()];
+            let token_code = match token.kind {
+                super::syntax::Lex::Word | super::syntax::Lex::Punct => true,
+                // A number is an atom of digits; a string is an atom of
+                // quotes. Only the number's characters are code.
+                super::syntax::Lex::Atom => text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.'),
+                super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive => false,
+            };
+            let count = text.chars().count();
+            for slot in code.iter_mut().skip(at).take(count) {
+                *slot = token_code;
+            }
+            at += count;
+        }
+        let mut line_starts = vec![0usize];
+        for (index, c) in chars.iter().enumerate() {
+            if *c == '\n' {
+                line_starts.push(index + 1);
+            }
+        }
+        let mut cache = Cache {
+            source: source.to_owned(),
+            processed,
+            lua,
+            chars,
+            code,
+            line_starts,
+            blocks: Vec::new(),
+            functions: Vec::new(),
+        };
+        if lua {
+            cache.functions = lua_functions(&cache, &lexed);
+        } else {
+            cache.blocks = lsl_blocks(&cache);
+        }
+        cache
+    }
+
+    /// Whether this cache already holds `source` in the given view and
+    /// language.
+    pub(super) fn is_fresh(&self, source: &str, processed: bool, lua: bool) -> bool {
+        self.source == source && self.processed == processed && self.lua == lua
+    }
+
+    /// The 0-based line holding char index `at`.
+    fn line_of(&self, at: usize) -> usize {
+        match self.line_starts.binary_search(&at) {
+            Ok(line) => line,
+            Err(line) => line.saturating_sub(1),
+        }
+    }
+
+    /// The path of caret line `caret_line` (0-based): enclosing steps,
+    /// outermost first.
+    pub(super) fn path(&self, caret_line: usize) -> Vec<Step> {
+        if self.lua {
+            return self
+                .functions
+                .iter()
+                .filter(|f| f.start_line <= caret_line && caret_line <= f.end_line)
+                .map(|f| Step {
+                    text: f.name.clone(),
+                    line: f.start_line,
+                })
+                .collect();
+        }
+        // The char index where the caret line starts (the text length
+        // past the last line). A block belongs to the path when the
+        // caret line starts after its `{` and at or before its `}`:
+        // the line of the `{` itself is not inside the block yet, the
+        // line of the `}` still is.
+        let end = self.line_starts.get(caret_line).copied().unwrap_or(self.chars.len());
+        self.blocks
+            .iter()
+            .filter(|block| block.open < end && end <= block.close)
+            .map(|block| Step {
+                text: block.text.clone(),
+                line: block.line,
+            })
+            .collect()
+    }
+}
+
+/// The path of `caret_line` in `source`, building the analysis on the
+/// spot: for tests and one-off callers.
+#[cfg(test)]
+pub(super) fn path(source: &str, lua: bool, caret_line: usize) -> Vec<Step> {
+    Cache::build(source, false, lua).path(caret_line)
+}
+
+/// The header of the block opening at `open`: the text back to just
+/// after the last `;`, `{` or `}` code character before it, where a
+/// `;` inside parentheses (a `for` header) does not cut it. Returns
+/// the header text (non-code characters dropped, whitespace runs
+/// collapsed to single spaces, trimmed) and the char index of its
+/// first word. A header of nothing but whitespace or dropped text
+/// yields no first word and an empty text.
+fn block_header(chars: &[char], code: &[bool], open: usize) -> (String, Option<usize>) {
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for index in (0..open).rev() {
+        if !code[index] {
+            continue;
+        }
+        match chars[index] {
+            ')' => depth += 1,
+            '(' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => {
+                start = index + 1;
+                break;
+            }
+            '{' | '}' => {
+                start = index + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let mut text = String::new();
+    let mut first_word = None;
+    let mut spaced = false;
+    for index in start..open {
+        let c = chars[index];
+        if code[index] && !c.is_whitespace() {
+            if first_word.is_none() {
+                first_word = Some(index);
+            }
+            if spaced && !text.is_empty() {
+                text.push(' ');
+            }
+            spaced = false;
+            text.push(c);
+        } else {
+            // Whitespace and dropped non-code runs (comments, strings,
+            // directives) both separate the words around them.
+            spaced = true;
+        }
+    }
+    (text, first_word)
+}
+
+/// Every LSL block of the text, outermost order (by opening brace),
+/// skipping blocks whose header text is empty. A `}` with no open
+/// block is ignored; blocks still open at the end run to the end of
+/// the text.
+fn lsl_blocks(cache: &Cache) -> Vec<Block> {
+    let mut stack: Vec<usize> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
+    let record = |open: usize, close: usize, blocks: &mut Vec<Block>| {
+        let (text, first_word) = block_header(&cache.chars, &cache.code, open);
+        if let Some(first) = first_word
+            && !text.is_empty()
+        {
+            blocks.push(Block {
+                text,
+                line: cache.line_of(first),
+                open,
+                close,
+            });
+        }
+    };
+    for index in 0..cache.chars.len() {
+        if !cache.code[index] {
+            continue;
+        }
+        match cache.chars[index] {
+            '{' => stack.push(index),
+            '}' => {
+                if let Some(open) = stack.pop() {
+                    record(open, index, &mut blocks);
+                }
+            }
+            _ => {}
+        }
+    }
+    for open in stack {
+        record(open, cache.chars.len(), &mut blocks);
+    }
+    blocks.sort_by_key(|block| block.open);
+    blocks
+}
+
+/// The name a `function` token at `cp` in the code tokens declares, in
+/// any of the spellings a top-level declaration takes:
+/// `function name(`, `function M.name(`, `function M:name(` (with
+/// `local` before `function`, too), or `local name = function(`.
+/// The name is returned as written, from the source between the first
+/// name token and the token before the `(`.
+fn declared_name(source: &str, code: &[(Range<usize>, super::syntax::Lex, Range<usize>)], cp: usize) -> Option<String> {
+    let text = |index: usize| source[code[index].2.clone()].to_owned();
+    let word = |index: usize| index < code.len() && code[index].1 == super::syntax::Lex::Word;
+    let punct = |index: usize, want: &str| index < code.len() && code[index].1 == super::syntax::Lex::Punct && text(index) == want;
+    let collapse = |raw: &str| raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    // `function <name>(`: one name token, then any `.name` / `:name`
+    // pairs, then the opening parenthesis.
+    if word(cp + 1) {
+        let first = cp + 1;
+        let mut last = first;
+        let mut next = first + 1;
+        while (punct(next, ".") || punct(next, ":")) && word(next + 1) {
+            last = next + 1;
+            next += 2;
+        }
+        if punct(next, "(") {
+            let raw = &source[code[first].2.start..code[last].2.end];
+            let name = collapse(raw);
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    // `local <name> = function(`.
+    if cp >= 3
+        && code[cp - 3].1 == super::syntax::Lex::Word
+        && text(cp - 3) == "local"
+        && word(cp - 2)
+        && punct(cp - 1, "=")
+        && punct(cp + 1, "(")
+    {
+        return Some(text(cp - 2));
+    }
+    None
+}
+
+/// Every top-level SLua function of the text and the lines it spans.
+/// The scan walks the whole file once, classifying words with the same
+/// rules as block matching (`editing::lua_block_match_tokens` keeps the
+/// classification in `editing::lua_if_is_statement`): an if-expression
+/// opens no span, and a loop's own `do` rides on its `for`/`while`
+/// span, so an `end` pairs with the opener the matcher would pair it
+/// with. Only a `function` seen at nesting depth zero and spelled as
+/// a declaration ([`declared_name`]) becomes a step; nested and
+/// anonymous functions still open spans, so their `end`s nest right.
+fn lua_functions(cache: &Cache, lexed: &[super::syntax::Lexed]) -> Vec<LuaFunction> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Span {
+        Function,
+        Plain,
+        If,
+        ExprIf,
+        ForWhile,
+        Repeat,
+    }
+    #[derive(Clone)]
+    struct Open {
+        kind: Span,
+        do_range: Option<Range<usize>>,
+        saw_else: bool,
+        /// Index into the result, when this span is a top-level
+        /// declaration.
+        function: Option<usize>,
+    }
+    let source = &cache.source;
+    let code: Vec<(Range<usize>, super::syntax::Lex, Range<usize>)> = super::editing::lex_chars_from(lexed, source)
+        .into_iter()
+        .filter(|(_, kind, _)| {
+            !matches!(
+                kind,
+                super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive
+            )
+        })
+        .collect();
+    let text = |tok: &(Range<usize>, super::syntax::Lex, Range<usize>)| source[tok.2.clone()].to_owned();
+    let mut functions: Vec<LuaFunction> = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
+    for (cp, tok) in code.iter().enumerate() {
+        if tok.1 != super::syntax::Lex::Word {
+            continue;
+        }
+        let range = tok.0.clone();
+        match text(tok).as_str() {
+            "function" => {
+                let function = if open.is_empty() {
+                    declared_name(source, &code, cp).map(|name| {
+                        functions.push(LuaFunction {
+                            name,
+                            start_line: cache.line_of(range.start),
+                            end_line: cache.line_of(cache.chars.len()),
+                        });
+                        functions.len() - 1
+                    })
+                } else {
+                    None
+                };
+                open.push(Open {
+                    kind: Span::Function,
+                    do_range: None,
+                    saw_else: false,
+                    function,
+                });
+            }
+            "if" => {
+                let prev = cp.checked_sub(1).map(|prev| (code[prev].1, text(&code[prev])));
+                let enclosing_expr = open.last().is_some_and(|o| o.kind == Span::ExprIf);
+                let kind = if super::editing::lua_if_is_statement(prev.as_ref().map(|(k, t)| (*k, t.as_str())), enclosing_expr) {
+                    Span::If
+                } else {
+                    Span::ExprIf
+                };
+                open.push(Open {
+                    kind,
+                    do_range: None,
+                    saw_else: false,
+                    function: None,
+                });
+            }
+            "for" | "while" => open.push(Open {
+                kind: Span::ForWhile,
+                do_range: None,
+                saw_else: false,
+                function: None,
+            }),
+            "do" => {
+                if open.last().is_some_and(|o| o.kind == Span::ForWhile && o.do_range.is_none()) {
+                    open.last_mut().expect("loop open").do_range = Some(range);
+                } else {
+                    open.push(Open {
+                        kind: Span::Plain,
+                        do_range: None,
+                        saw_else: false,
+                        function: None,
+                    });
+                }
+            }
+            "repeat" => open.push(Open {
+                kind: Span::Repeat,
+                do_range: None,
+                saw_else: false,
+                function: None,
+            }),
+            "else" | "elseif" => {
+                while open.last().is_some_and(|o| o.kind == Span::ExprIf && o.saw_else) {
+                    open.pop();
+                }
+                if text(tok) == "else"
+                    && let Some(top) = open.last_mut()
+                    && top.kind == Span::ExprIf
+                {
+                    top.saw_else = true;
+                }
+            }
+            "end" | "until" => {
+                let repeat = text(tok) == "until";
+                let found = open.iter().rposition(|o| {
+                    if repeat {
+                        o.kind == Span::Repeat
+                    } else {
+                        o.kind != Span::Repeat && o.kind != Span::ExprIf
+                    }
+                });
+                if let Some(pos) = found {
+                    let opened = open[pos].clone();
+                    open.truncate(pos);
+                    if let Some(index) = opened.function {
+                        functions[index].end_line = cache.line_of(range.start);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    functions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps(source: &str, lua: bool, caret_line: usize) -> Vec<(String, usize)> {
+        path(source, lua, caret_line)
+            .into_iter()
+            .map(|step| (step.text, step.line))
+            .collect()
+    }
+
+    #[test]
+    fn lsl_nesting_yields_every_header_outermost_first() {
+        let source = "default {\n    touch_start(integer n) {\n        if (n > 0) {\n            llSay(0, \"hi\");\n        }\n    }\n}\n";
+        assert_eq!(
+            steps(source, false, 3),
+            [
+                ("default".to_string(), 0),
+                ("touch_start(integer n)".to_string(), 1),
+                ("if (n > 0)".to_string(), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn lsl_opening_line_is_outside_its_block_and_closing_line_inside() {
+        let source = "default {\n    touch_start(integer n) {\n        if (n > 0) {\n            llSay(0, \"hi\");\n        }\n    }\n}\n";
+        // On the line of touch_start's `{`: only `default` encloses it.
+        assert_eq!(
+            steps(source, false, 1),
+            [("default".to_string(), 0)],
+            "the {{ line is outside its own block"
+        );
+        // On the line of if's `{`: the touch block, not the if.
+        assert_eq!(
+            steps(source, false, 2),
+            [("default".to_string(), 0), ("touch_start(integer n)".to_string(), 1)]
+        );
+        // On if's closing line: still inside the if.
+        assert_eq!(steps(source, false, 4).len(), 3, "the closing line still counts");
+        assert_eq!(steps(source, false, 4)[2].0, "if (n > 0)");
+        // Below the if, on the touch block's closing line: no if any more.
+        assert_eq!(
+            steps(source, false, 5),
+            [("default".to_string(), 0), ("touch_start(integer n)".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn lsl_braces_in_comments_and_strings_open_nothing() {
+        let source =
+            "// { ignored\ndefault {\n    llSay(0, \"{\");\n    /* } more { */\n    if (true) /* a { note */ {\n        code;\n    }\n}\n";
+        // Caret inside the if: the comment braces around it open
+        // nothing, and the note drops out of the if's header text.
+        assert_eq!(steps(source, false, 5), [("default".to_string(), 1), ("if (true)".to_string(), 4)]);
+    }
+
+    #[test]
+    fn lsl_for_header_keeps_its_semicolons() {
+        let source = "default {\n    for (integer i = 0; i < 3; ++i) {\n        code;\n    }\n}\n";
+        assert_eq!(
+            steps(source, false, 2),
+            [("default".to_string(), 0), ("for (integer i = 0; i < 3; ++i)".to_string(), 1),]
+        );
+    }
+
+    #[test]
+    fn lsl_wrapped_header_reports_its_first_line() {
+        let source = "default\n{\n    if (a > 0 &&\n            b > 0) {\n        code;\n    }\n}\n";
+        assert_eq!(
+            steps(source, false, 4),
+            [("default".to_string(), 0), ("if (a > 0 && b > 0)".to_string(), 2),]
+        );
+    }
+
+    #[test]
+    fn lsl_unclosed_block_runs_to_the_end_and_empty_headers_are_skipped() {
+        let unclosed = "default {\n    if (x) {\n        code;\n";
+        assert_eq!(steps(unclosed, false, 2), [("default".to_string(), 0), ("if (x)".to_string(), 1)]);
+        let anonymous = "default {\n    {\n        code;\n    }\n}\n";
+        assert_eq!(steps(anonymous, false, 2), [("default".to_string(), 0)]);
+        let stray_close = "}\ndefault {\n    code;\n}\n";
+        assert_eq!(steps(stray_close, false, 2), [("default".to_string(), 1)]);
+    }
+
+    #[test]
+    fn lua_top_level_functions_are_the_steps() {
+        let source = concat!(
+            "local x = 1\n",
+            "local function spin(dur)\n",
+            "    local s = \"end function\"\n",
+            "    -- end\n",
+            "    if dur then\n",
+            "        tick();\n",
+            "    end\n",
+            "end\n",
+            "function M:run()\n",
+            "    local function helper()\n",
+            "    end\n",
+            "end\n",
+        );
+        // Above every function: no step (only the script name shows).
+        assert!(steps(source, true, 0).is_empty(), "a caret on the global has no step");
+        // Inside spin: one step, even past the `end`s in its string and
+        // its comment, which must not close it early.
+        assert_eq!(steps(source, true, 5), [("spin".to_string(), 1)]);
+        // On helper's own line: still M:run's step, not helper's.
+        assert_eq!(steps(source, true, 9), [("M:run".to_string(), 8)]);
+        // After both have ended: nothing.
+        let after = format!("{source}local y = 2\n");
+        assert!(steps(&after, true, 12).is_empty());
+    }
+
+    #[test]
+    fn lua_declaration_spellings_name_the_step() {
+        let dotted = "function M.name()\n    go();\nend\n";
+        assert_eq!(steps(dotted, true, 1), [("M.name".to_string(), 0)]);
+        let assigned = "local tick = function()\n    go();\nend\n";
+        assert_eq!(steps(assigned, true, 1), [("tick".to_string(), 0)]);
+        let plain = "function run()\n    go();\nend\n";
+        assert_eq!(steps(plain, true, 1), [("run".to_string(), 0)]);
+        // An anonymous function handed to a call is no declaration.
+        let callback = "register(function()\n    go();\nend)\n";
+        assert!(steps(callback, true, 1).is_empty());
+    }
+
+    #[test]
+    fn cache_rebuilds_only_for_a_new_text_view_or_language() {
+        let mut cache = Cache::build("default {\n}\n", false, false);
+        assert!(cache.is_fresh("default {\n}\n", false, false));
+        assert!(!cache.is_fresh("default {\n    x;\n}\n", false, false));
+        assert!(!cache.is_fresh("default {\n}\n", true, false));
+        assert!(!cache.is_fresh("default {\n}\n", false, true));
+        cache = Cache::build("default {\n    x;\n}\n", false, false);
+        assert!(cache.is_fresh("default {\n    x;\n}\n", false, false));
+    }
+}
