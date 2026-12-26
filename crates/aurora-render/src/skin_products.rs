@@ -14,13 +14,15 @@ use std::collections::HashMap;
 
 // Bound the extra storage to 24 MiB for the current, previous and shadow
 // products and 1 MiB of jobs. A face without room still takes the original
-// vertex path. In identity.z, bit zero is the foliage marker, bits 1..19
-// hold the one-based offset and the high bits hold the joint count.
+// vertex path. In identity.z, bit zero is the foliage marker, bits 1..18
+// hold the one-based offset, bit 19 is the mark of a face that is not rigged
+// (`DrawRecord::OWN_NORMALS`) and the high bits hold the joint count.
 const CAPACITY: u32 = 1 << 17;
 const JOBS_PER_GROUP: usize = 64 / 4;
 const PRODUCT_PLANES: u64 = 3;
 const JOINT_BYTES: u64 = PRODUCT_PLANES * 64;
 const COUNT_SHIFT: u32 = 20;
+const _: () = assert!(CAPACITY << 1 < DrawRecord::OWN_NORMALS && DrawRecord::MARKS >> COUNT_SHIFT == 0);
 // Group 1 already uses six vertex storage buffers, with a seventh in
 // group 0. Keep one binding for the two avatar tables. Only the fixed
 // prefix persists between frames, and the compute pass binds the tail.
@@ -214,7 +216,7 @@ impl Products {
                 self.dispatch.update(&r, false);
                 self.jobs.rewrite_unwatched(r).fill([0; 2]);
             });
-            rec.identity[2] &= DrawRecord::FOLIAGE;
+            rec.identity[2] &= DrawRecord::MARKS;
         }
     }
 

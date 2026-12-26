@@ -112,6 +112,7 @@ mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
 pub mod mesh_inspection;
+mod mesh_pack;
 pub mod meshes;
 pub mod morph;
 pub mod particles;
@@ -5913,6 +5914,12 @@ impl Scene {
                     repeats = r;
                 }
             }
+            // (a flexible prim bends without its records being written again)
+            rec.set_own_normals(
+                !rigged
+                    && !matches!(g.geom, Some(GeomKey::Flexible { .. }))
+                    && geom.pick_faces.get(fi).and_then(Option::as_ref).is_some_and(|f| f.own_normals),
+            );
             rec.set_hud_zoom(hud_zoom);
             rec.set_ignore_object_pick(ignored);
             if !g.hud {
