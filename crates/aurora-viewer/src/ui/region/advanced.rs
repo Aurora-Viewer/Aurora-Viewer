@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterregioninfo.cpp, newview/llfloatertelehub.cpp,
+//   [Firestorm] newview/llfloaterregioninfo.cpp, newview/llfloatertelehub.cpp,
 //   newview/llfloatertelehub.h, newview/llpbrterrainfeatures.cpp,
 //   newview/llvlcomposition.cpp, newview/llvlcomposition.h
 //     Copyright (C) 2010-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llui/llspinctrl.cpp
+//   [Firestorm] llui/llspinctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

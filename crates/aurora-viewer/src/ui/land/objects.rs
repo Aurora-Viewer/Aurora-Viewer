@@ -165,6 +165,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                     .land
                     .parcel_command(|handle, local_id| LandCommand::SetOtherCleanTime { handle, local_id, minutes });
                 world.land.update(|_| {});
+            } else {
+                // (refused, or the same: what the parcel has, at once)
+                s.clean_time.reset(&minutes.to_string());
             }
         }
     });

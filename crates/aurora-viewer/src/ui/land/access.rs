@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterland.cpp, newview/llfloaterland.h
+//   [Firestorm] newview/llfloaterland.cpp, newview/llfloaterland.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, group access kept) and
 //     PanteraPolnocy (FS:PP, ban and access lists to CSV)
-//   llui/llspinctrl.cpp
+//   [Firestorm] llui/llspinctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -594,7 +594,18 @@ fn csv_line(line: &str) -> Vec<String> {
             c => field.push(c),
         }
     }
+    if quoted {
+        // never closed: a quote of the name, in a file written without any
+        return line.split(',').map(str::to_owned).collect();
+    }
     fields
+}
+
+/// An id as the viewers write it. The bare 32 digits would fit in a group's
+/// name (35 characters), which could then pass for the row's id.
+fn csv_id(field: &str) -> Option<Uuid> {
+    let field = field.trim();
+    (field.len() == 36).then(|| Uuid::parse_str(field).ok()).flatten()
 }
 
 /// ll_sd_from_csv + the "UUID" column of each row. In a row whose name has
@@ -613,12 +624,9 @@ pub(crate) fn import_csv(text: &str) -> Vec<Uuid> {
     lines
         .filter_map(|l| {
             let fields = csv_line(l);
-            let id = |field: &String| Uuid::parse_str(field.trim()).ok();
-            fields.get(at).and_then(id).or_else(|| {
-                let shift = fields.len().saturating_sub(header.len());
-                let mut moved = fields.iter().skip(at + 1).take(shift).filter_map(id);
-                moved.next().filter(|_| moved.next().is_none())
-            })
+            let extra = fields.len().saturating_sub(header.len());
+            let mut ids = fields.iter().skip(at).take(extra + 1).filter_map(|f| csv_id(f));
+            ids.next().filter(|_| ids.next().is_none())
         })
         .filter(|id| !id.is_nil())
         .collect()
@@ -709,5 +717,13 @@ mod tests {
         assert_eq!(import_csv(&format!("{bans}Example, Inc.,{id},a,b,{other}\n")), vec![id]);
         assert!(import_csv(&format!("{bans}{other},damaged,a,b,{other}\n")).is_empty());
         assert!(import_csv(&format!("Name,UUID\na,b,{other},{id}\n")).is_empty());
+        // a name that holds an id: whose row it is cannot be told
+        assert!(import_csv(&format!("Name,UUID\na,{other},{id}\n")).is_empty());
+        // the bare digits, which fit in a group's name, are never one
+        assert_eq!(import_csv(&format!("Name,UUID\na,{},{id}\n", other.simple())), vec![id]);
+        // quotes in a name of a file that quotes nothing
+        for name in ["\"Best\" of all", "\"Never closed", "\"Never, closed", "6\" heels"] {
+            assert_eq!(import_csv(&format!("Name,UUID\n{name},{id}\n")), vec![id], "{name}");
+        }
     }
 }
