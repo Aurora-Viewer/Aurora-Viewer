@@ -148,8 +148,13 @@ pub(super) fn new_classified(world: &World) -> ClassifiedEdit {
 }
 
 /// LLPanelProfileClassified::onSetLocationClick: our position, parcel and
-/// region now; the simulator finds the parcel once it is saved.
+/// region now; the simulator finds the parcel once it is saved. Nothing under
+/// @showloc: a new classified has no place then, and it would empty the one of
+/// a published classified.
 pub(super) fn set_here(world: &World, e: &mut ClassifiedEdit) {
+    if world.rlva.has("showloc") {
+        return;
+    }
     let n = new_classified(world);
     e.pos = n.pos;
     e.sim_name = n.sim_name;

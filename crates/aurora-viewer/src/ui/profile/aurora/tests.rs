@@ -1314,6 +1314,31 @@ fn a_classic_classified_hides_our_place_under_showloc() {
     assert!(f.profiles.windows[0].classified_edit.is_some());
 }
 
+/// "My position here" under @showloc would empty the place of a published
+/// classified, and Save would send it so.
+#[test]
+fn an_aurora_classified_keeps_its_place_under_showloc() {
+    let here = aurora_i18n::tr!("ui-profile-aurora-here");
+    let (mut f, id) = classic_classifieds();
+    f.classic = false;
+    f.world.profiles.classifieds.get_mut(&id).unwrap().sim_name = "Harbour".into();
+    let base = super::super::classifieds::edit_of(&f.world.profiles.classifieds[&id]);
+    let w = &mut f.profiles.windows[0];
+    w.classified_edit = Some((base.clone(), base));
+    w.editing = true;
+    let place = |f: &PhotoFixture| {
+        let e = &f.profiles.windows[0].classified_edit.as_ref().unwrap().0;
+        (e.sim_name.clone(), e.location.clone())
+    };
+    f.world.rlva.configure(true);
+    f.world.rlva_console_input("@showloc=n");
+    classified_click(&mut f, here);
+    assert_eq!(place(&f), ("Harbour".into(), None), "the place of the classified stays");
+    f.world.rlva_console_input("@showloc=y");
+    classified_click(&mut f, here);
+    assert!(place(&f).1.is_some(), "the button works again");
+}
+
 #[test]
 fn a_new_classic_classified_is_deleted_without_a_word_to_the_server() {
     let (mut f, id) = classic_classifieds();

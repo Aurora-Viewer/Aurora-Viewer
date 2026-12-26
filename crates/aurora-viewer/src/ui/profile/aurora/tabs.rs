@@ -1371,15 +1371,17 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                     ui.add(egui::Label::new(RichText::new(place.as_str()).size(12.0).color(p.muted)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // LLPanelProfileClassified::onSetLocationClick
-                        // (llpanelprofileclassifieds.cpp): no RLVa test, under
-                        // @showloc too (a pick's is greyed under it)
-                        here = widgets::action_button(
+                        // (llpanelprofileclassifieds.cpp), greyed under
+                        // @showloc like a pick's and like the Legacy look's,
+                        // stricter than the reference viewers
+                        here = widgets::action_button_if(
                             ui,
                             p,
                             "current-location-filled",
                             aurora_i18n::tr!("ui-profile-aurora-here"),
                             ActionKind::Flat,
                             Vec2::new(0.0, 24.0),
+                            !world.rlva.has("showloc"),
                         )
                         .clicked();
                     });
