@@ -269,7 +269,7 @@ impl Editor {
             menu::separator(ui, p);
             menu::section(ui, p, aurora_i18n::text("poser-options-markers"));
             // greyed while the eye hides them, as in the full window's settings
-            let shown = self.poser.markers;
+            let shown = self.poser.armature_shown();
             menu::toggle_if(
                 ui,
                 p,
@@ -784,14 +784,14 @@ impl Editor {
                 // the full window's eye (`poser_ui`): the bones, the joints
                 // and the handles go in one click, to judge the pose or a
                 // photo without them; the hover choice is in the gear's menu
-                let shown = self.poser.markers;
+                let shown = self.poser.armature_shown();
                 let (icon, tip) = if shown {
                     ("eye-filled", aurora_i18n::text("poser-markers-hide"))
                 } else {
                     ("eye-off", aurora_i18n::text("poser-markers"))
                 };
                 if square(ui, p, icon, (tip, ""), shown, true).clicked() {
-                    self.poser.markers = !shown;
+                    self.poser.toggle_armature();
                 }
                 let on = self.poser.part_hints;
                 let tag = (aurora_i18n::text("poser-tip-parts"), aurora_i18n::text("poser-tip-parts-detail"));

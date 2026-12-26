@@ -195,3 +195,17 @@ fn the_ctrl_click_choices_wait_while_the_armature_is_hidden() {
     bench.press("poser-tip-parts");
     assert!(!bench.editor.poser.part_hints, "shown, they answer again");
 }
+
+/// AURORA_DEMO_POSER=compact-hidden: every viewer of the PC reads the same
+/// saved settings, so a demo never changes them.
+#[test]
+fn the_hidden_demo_leaves_the_saved_choice_alone() {
+    let mut bench = Bench::new();
+    bench.editor.poser_demo(&bench.world, 420, "poser-compact-hidden");
+    bench.idle();
+    assert_eq!(bench.armature(), 0);
+    assert!(bench.editor.poser.config.markers, "the setting stays as saved");
+    bench.press("poser-markers");
+    assert!(bench.armature() > 0, "the eye brings it back");
+    assert!(bench.editor.poser.config.markers);
+}

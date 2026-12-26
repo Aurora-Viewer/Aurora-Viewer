@@ -69,8 +69,8 @@ impl Editor {
             // away while posing, as the Legacy Viewer's toggleVisualManipulators
             // button (FSFloaterPoser::onToggleVisualManipulators,
             // indra/newview/fsfloaterposer.cpp); the eye says what is on screen.
-            // The compact window has its own markers button in its last row.
-            let (markers_icon, markers_tip) = if self.poser.markers {
+            // The compact window has the same eye in its last row.
+            let (markers_icon, markers_tip) = if self.poser.armature_shown() {
                 ("eye-filled", aurora_i18n::text("poser-markers-hide"))
             } else {
                 ("eye-off", aurora_i18n::text("poser-markers"))
@@ -106,7 +106,7 @@ impl Editor {
             self.poser.options_open = false;
         }
         if markers {
-            self.poser.markers = !self.poser.markers;
+            self.poser.toggle_armature();
         }
         if let Some(history) = self.history_key(ctx) {
             undo |= history == EditHistory::Undo;
