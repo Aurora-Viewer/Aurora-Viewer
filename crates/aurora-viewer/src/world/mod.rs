@@ -5391,10 +5391,6 @@ impl World {
                 self.profiles.insert(*p);
                 None
             }
-            NetEvent::AvatarProfileFailed(id) => {
-                self.profiles.failed(&id);
-                None
-            }
             NetEvent::PickInfo(p) => {
                 self.profiles.pick_received(self.agent_id, *p, std::time::Instant::now());
                 None

@@ -253,9 +253,9 @@ struct Sim {
     eq_task: Option<JoinHandle<()>>,
     /// The number of that event queue (`caps::next_queue`), 0 before the first.
     eq_queue: u64,
-    /// It gave up while the region was a neighbour: started again if the
-    /// agent enters it.
-    eq_lost: bool,
+    /// That queue gave up, set before its news is sent: if the region was a
+    /// neighbour, it is started again as the agent enters, read or not.
+    eq_lost: Arc<AtomicBool>,
     /// The request of the seed capability, while it is asked for.
     caps_task: Option<JoinHandle<()>>,
     /// The same seed asked again (the region sent it twice), while asked.
@@ -339,7 +339,7 @@ impl Sim {
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_queue: 0,
-            eq_lost: false,
+            eq_lost: Arc::default(),
             caps_task: None,
             caps_again_task: None,
             features_task: None,
@@ -407,11 +407,11 @@ impl Sim {
             t.abort();
         }
         self.eq_queue = caps::next_queue();
-        self.eq_lost = false;
+        self.eq_lost = Arc::default();
         self.eq_task = Some(tokio::spawn(caps::event_queue_loop(
             sh.caps_http.clone(),
             url,
-            (addr, self.eq_queue),
+            (addr, self.eq_queue, self.eq_lost.clone()),
             tx.clone(),
             sh.stats.clone(),
         )));
@@ -1289,8 +1289,9 @@ impl Session<'_> {
         // session goes on without teleports nor IM sessions; one that gives
         // up again ends the session (on_eq_lost). (A new seed has cleared the
         // capabilities: theirs starts one.)
-        if let Some(sim) = self.sims.get_mut(&addr)
-            && sim.eq_lost
+        if changed
+            && let Some(sim) = self.sims.get_mut(&addr)
+            && sim.eq_lost.load(Ordering::Acquire)
             && let Some(url) = sim.caps.get("EventQueueGet").cloned()
         {
             sim.start_event_queue(addr, url, self.sh, &self.eq_tx);
@@ -1367,6 +1368,9 @@ impl Session<'_> {
             sim.seed = Some(seed);
             sim.caps_requested = false;
             sim.caps = Arc::default();
+            // the queue of the old seed runs until the new one's answer
+            // starts another: that it gives up meanwhile is not a loss
+            sim.eq_queue = caps::next_queue();
             if let Some(old) = sim.caps_again_task.take() {
                 old.abort();
             }
@@ -3009,24 +3013,24 @@ impl Session<'_> {
                         let events = self.sh.events.clone();
                         tokio::spawn(async move {
                             let url = format!("{}/{id}", url.trim_end_matches('/'));
-                            let reply = match caps::get_xml(&http, &url).send().await {
-                                Ok(resp) if resp.status().is_success() => crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
-                                    .await
-                                    .map_err(|e| e.to_string())
-                                    .and_then(|b| aurora_llsd::from_xml(&b).map_err(|_| "unreadable".to_owned()))
-                                    .and_then(|v| {
-                                        crate::profile::parse_agent_profile(id, &v).ok_or_else(|| "reply about another avatar".to_owned())
-                                    }),
-                                Ok(resp) => Err(format!("HTTP {}", resp.status())),
-                                Err(e) => Err(e.without_url().to_string()),
-                            };
-                            let _ = events.send(match reply {
-                                Ok(p) => NetEvent::AvatarProfile(Box::new(p)),
-                                Err(e) => {
-                                    log::debug!("AgentProfile {id}: {e}");
-                                    NetEvent::AvatarProfileFailed(id)
+                            match caps::get_xml(&http, &url).send().await {
+                                Ok(resp) if resp.status().is_success() => {
+                                    if let Ok(v) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
+                                        .await
+                                        .map_err(|_| ())
+                                        .and_then(|b| aurora_llsd::from_xml(&b).map_err(|_| ()))
+                                    {
+                                        match crate::profile::parse_agent_profile(id, &v) {
+                                            Some(p) => {
+                                                let _ = events.send(NetEvent::AvatarProfile(Box::new(p)));
+                                            }
+                                            None => log::debug!("AgentProfile {id}: reply about another avatar"),
+                                        }
+                                    }
                                 }
-                            });
+                                Ok(resp) => log::debug!("AgentProfile {id}: HTTP {}", resp.status()),
+                                Err(e) => log::debug!("AgentProfile {id}: {}", e.without_url()),
+                            }
                         });
                     }
                     None => {
@@ -5222,9 +5226,6 @@ impl Session<'_> {
         }
         if self.main != Some(addr) {
             log::warn!("event queue of neighbour {addr} lost: it stays without its events until the agent enters it");
-            if let Some(sim) = self.sims.get_mut(&addr) {
-                sim.eq_lost = true;
-            }
             return;
         }
         log::warn!("event queue of the agent's region {addr} lost: disconnecting");
@@ -9149,20 +9150,30 @@ mod event_queue_tests {
         sim.caps = Arc::new(HashMap::from([("EventQueueGet".to_owned(), "http://127.0.0.1:9/queue".to_owned())]));
         sim.eq_queue = lost;
         sim.eq_task = Some(finished_task().await);
-        session.on_eq_lost(neighbour_addr, lost);
-        assert!(!session.finished && session.sims[&neighbour_addr].eq_lost);
+        // (as the loop does before it sends its news)
+        sim.eq_lost.store(true, Ordering::Release);
 
+        // the crossing is read before that news
         session.set_main(neighbour_addr, seed.into());
         let started = session.sims[&neighbour_addr].eq_queue;
-        assert!(started != lost && !session.sims[&neighbour_addr].eq_lost);
-        // the news of the old one, late: not a loss
+        assert!(started != lost && !session.sims[&neighbour_addr].eq_lost.load(Ordering::Acquire));
+        // then the news of the old one: not a loss
         session.on_eq_lost(neighbour_addr, lost);
         assert!(!session.finished);
 
         session.set_main(main_addr, "https://sim.example/main".into());
         session.set_main(neighbour_addr, seed.into());
         assert_eq!(session.sims[&neighbour_addr].eq_queue, started);
+        // a new seed: the queue of the old one may give up before the new
+        // seed's answer starts another
+        session.set_main(neighbour_addr, "https://sim.example/other".into());
         session.on_eq_lost(neighbour_addr, started);
+        assert!(!session.finished);
+        let sim = session.sims.get_mut(&neighbour_addr).expect("simulator");
+        let url = "http://127.0.0.1:9/queue".to_owned();
+        sim.start_event_queue(neighbour_addr, url, session.sh, &session.eq_tx);
+        let current = sim.eq_queue;
+        session.on_eq_lost(neighbour_addr, current);
         assert!(session.finished, "given up again, in the agent's region");
     }
 

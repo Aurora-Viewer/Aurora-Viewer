@@ -1206,8 +1206,6 @@ pub enum NetEvent {
     MeanCollisions(Vec<MeanCollision>),
     /// Avatar profile data (AgentProfile / AvatarPropertiesReply).
     AvatarProfile(Box<crate::profile::AvatarProfile>),
-    /// No profile came for this avatar: an error, or no answer in time.
-    AvatarProfileFailed(Uuid),
     /// A profile's picks, where `AgentProfile` is missing (AvatarPicksReply,
     /// to the generic "avatarpicksrequest").
     AvatarPicks {

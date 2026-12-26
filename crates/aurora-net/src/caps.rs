@@ -1076,7 +1076,7 @@ fn is_llsd(content_type: &[u8]) -> bool {
 pub async fn event_queue_loop(
     http: reqwest::Client,
     url: String,
-    (sim, queue): (std::net::SocketAddr, u64),
+    (sim, queue, lost): (std::net::SocketAddr, u64, std::sync::Arc<std::sync::atomic::AtomicBool>),
     tx: mpsc::UnboundedSender<EqMessage>,
     stats: std::sync::Arc<crate::NetStats>,
 ) {
@@ -1164,6 +1164,8 @@ pub async fn event_queue_loop(
             Next::GiveUp => {
                 stats.eq_errors.fetch_add(1, Ordering::Relaxed);
                 log::warn!("event queue for {sim}: {why}, giving up after {MAX_ERRORS} errors in a row");
+                // (seen at once by a session that reads a crossing first)
+                lost.store(true, Ordering::Release);
                 let _ = tx.send(EqMessage::Lost(sim, queue));
                 return;
             }
@@ -1353,7 +1355,7 @@ mod tests {
         let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
         let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
         let stats = std::sync::Arc::new(crate::NetStats::default());
-        event_queue_loop(http, url, (sim, 1), tx, stats.clone()).await;
+        event_queue_loop(http, url, (sim, 1, Default::default()), tx, stats.clone()).await;
         let snap = stats.snapshot();
         assert_eq!((snap.eq_errors, snap.eq_idle_polls), (1, 0));
         let Some(EqMessage::Event(e)) = rx.recv().await else {
@@ -1395,7 +1397,14 @@ mod tests {
             let (tx, _rx) = mpsc::unbounded_channel();
             let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
             let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
-            event_queue_loop(http, url, (sim, 1), tx, std::sync::Arc::new(crate::NetStats::default())).await;
+            event_queue_loop(
+                http,
+                url,
+                (sim, 1, Default::default()),
+                tx,
+                std::sync::Arc::new(crate::NetStats::default()),
+            )
+            .await;
             server.await.expect("server");
         };
         let now = Duration::ZERO;
