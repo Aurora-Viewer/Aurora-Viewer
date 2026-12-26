@@ -118,6 +118,18 @@ pub fn try_texture(
     bytes: u64,
     integrated: bool,
 ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+    try_sized_texture(device, desc, view, bytes, integrated).map(|(texture, view, _)| (texture, view))
+}
+
+/// As [`try_texture`], with what it takes on the card: `bytes`, unless the
+/// driver has told better.
+pub fn try_sized_texture(
+    device: &wgpu::Device,
+    desc: &wgpu::TextureDescriptor,
+    view: &wgpu::TextureViewDescriptor,
+    mut bytes: u64,
+    integrated: bool,
+) -> Result<(wgpu::Texture, wgpu::TextureView, u64), String> {
     if let Some(e) = injected_failure(bytes) {
         return Err(e);
     }
@@ -127,7 +139,10 @@ pub fn try_texture(
     // wgpu's blocks, as when the driver refuses it there (the blocks may
     // still have room)
     let texture = match crate::dedicated::texture(device, desc, integrated) {
-        Some(Ok(texture)) => texture,
+        Some(Ok((texture, size))) => {
+            bytes = size;
+            texture
+        }
         Some(Err(e)) => {
             log::debug!("texture '{}' in wgpu's memory blocks: {e}", desc.label.unwrap_or("?"));
             device.create_texture(desc)
@@ -138,7 +153,7 @@ pub fn try_texture(
     let view = texture.create_view(view);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
-    refused(oom, invalid).map(|()| (texture, view))
+    refused(oom, invalid).map(|()| (texture, view, bytes))
 }
 
 /// A bottom-level acceleration structure of the ray tracer, or why it could
