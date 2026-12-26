@@ -3870,8 +3870,7 @@ pub(crate) struct Backend {
 }
 
 /// Drops `held` once the GPU is through everything submitted to `queue` so
-/// far, where the device is next polled or submitted to (at the latest as
-/// the queue goes).
+/// far: the next poll or submission of the device after that drops it.
 ///
 /// For the ray tracer. A frame in flight keeps alive the top level it traces
 /// and the bottom levels that top level names *now*, not those a later build
@@ -3935,9 +3934,7 @@ impl Drop for Backend {
         // (a renderer made again leaves its device, and often its surface,
         // to the new one: nothing below then waits for the frames that still
         // trace this one's ray tracer)
-        if let Some(rt) = self.rt.take() {
-            drop_after_submitted(&self.queue, rt);
-        }
+        let traced = self.rt.take().map(|rt| drop_after_submitted(&self.queue, rt)).is_some();
         // (the image the present gate kept, before the surface)
         self.present_gate.release();
         self.pipeline_build = None;
@@ -3971,10 +3968,17 @@ impl Drop for Backend {
             // still pass through its interposer on Windows
             drop(std::mem::take(&mut self.outside));
         }
-        // the ray tracer now, where the surface's drop has waited for the
-        // device: a callback left unrun would hold its queue (Metal's ray
-        // tracer keeps a clone of it) past the renderer
-        self.lost.poll(&self.device);
+        // the ray tracer now: a callback never run would hold the queue it
+        // waits in (Metal's ray tracer keeps a clone of it), and nothing
+        // may poll a device whose renderer is gone. Bounded, as a card that
+        // hangs must not hold the exit
+        if traced {
+            let wait = wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(2)),
+            };
+            let _ = self.lost.poll_with(&self.device, wait);
+        }
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
