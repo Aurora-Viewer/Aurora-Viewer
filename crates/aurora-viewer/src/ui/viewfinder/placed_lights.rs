@@ -750,13 +750,19 @@ mod tests {
             let mut page = Page::new(three().lights, text);
             page.frame(&VIEW, Vec::new());
             page.frame(&VIEW, Vec::new());
-            let (x, mut y) = (page.at(head::head_id(2)).right() - 26.0, page.at(head::head_id(2)).bottom() + 4.0);
-            while page.lights.lights.len() == 3 && y < 1000.0 {
-                page.press_at(egui::pos2(x, y));
-                if let Some(l) = page.lights.lights.get_mut(2) {
-                    l.kind = Kind::Bulb;
-                }
-                y += 5.0;
+            // (from the bottom: the buttons are the last row, and nothing
+            // else is pressed on the way, such as the colour, whose picker
+            // would cover them)
+            let head = page.at(head::head_id(2));
+            let mut y = page.sight.bottom();
+            while page.lights.lights.len() == 3 && y > head.bottom() {
+                let before = page.lights.clone();
+                page.press_at(egui::pos2(head.right() - 26.0, y));
+                assert!(
+                    page.lights == before || page.lights.lights.len() == 2,
+                    "text {text}: something else at {y}"
+                );
+                y -= 4.0;
             }
             assert_eq!(page.lights.lights.len(), 2, "text {text}");
         }
