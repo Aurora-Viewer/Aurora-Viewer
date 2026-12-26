@@ -4957,7 +4957,7 @@ pub fn bottom_bar(
     // only when a chicklet fits this frame and the bars are not edited
     let mut top = resp.response.rect.top();
     let previews = window_previews || demo::get().tray_preview;
-    let snapshot = if window_tray && !editing {
+    let snapshot = if window_tray {
         Some(crate::ui::widgets::tray::entries(ui.ctx()))
     } else {
         None
@@ -4977,27 +4977,31 @@ pub fn bottom_bar(
     let mut painted = false;
     if width > 0.0 {
         let anchor = dock::tray_anchor(ui.ctx());
-        let tray = anchor
-            .and_then(|(bar, at)| dock::anchored_tray(bar, at, entries.len(), button, bar_height, screen))
-            .unwrap_or_else(|| {
+        let anchored = anchor.and_then(|(bar, at)| dock::anchored_tray(bar, at, entries.len(), button, bar_height, screen));
+        if editing && let Some(tray) = anchored {
+            // the tray hides while editing; only its placement shows
+            dock::paint_tray_preview(ui.ctx(), p, tray);
+        } else if !editing {
+            let tray = anchored.unwrap_or_else(|| {
                 let x = (screen.center().x - width / 2.0).clamp(screen.left(), (screen.right() - width).max(screen.left()));
                 egui::Rect::from_min_size(
                     egui::Pos2::new(x, top - dock::TRAY_GAP - bar_height),
                     egui::Vec2::new(width, bar_height),
                 )
             });
-        let geo = dock::Geometry {
-            chat: egui::Rect::ZERO,
-            dock: resp.response.rect,
-            thumbs: egui::Rect::ZERO,
-            tray,
-            button,
-            height: bar_height,
-            widths: Vec::new(),
-        };
-        painted = dock::tray_island(ui, p, icons, &geo, &entries, previews);
-        if painted {
-            top = tray.top();
+            let geo = dock::Geometry {
+                chat: egui::Rect::ZERO,
+                dock: resp.response.rect,
+                thumbs: egui::Rect::ZERO,
+                tray,
+                button,
+                height: bar_height,
+                widths: Vec::new(),
+            };
+            painted = dock::tray_island(ui, p, icons, &geo, &entries, previews);
+            if painted {
+                top = tray.top();
+            }
         }
     }
     crate::ui::widgets::tray::publish(

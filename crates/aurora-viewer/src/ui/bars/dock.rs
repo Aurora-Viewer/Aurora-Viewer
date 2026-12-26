@@ -136,6 +136,36 @@ pub(crate) fn tray_anchor(ctx: &egui::Context) -> Option<(crate::ui::toolbar::Ba
         .map(|anchor| (anchor.bar, anchor.rect))
 }
 
+/// A light dashed outline at the place the tray will take while the bars
+/// are edited; drawn only when the placement item has room there.
+pub(super) fn paint_tray_preview(ctx: &egui::Context, p: &Palette, rect: Rect) {
+    crate::ui::bar_scale::mark_local(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("window_tray_place_preview")),
+    );
+    egui::Area::new(Id::unique("window_tray_place_preview"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .interactable(false)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let painter = ui.painter();
+            painter.rect_filled(rect, ui.visuals().window_corner_radius, p.violet_light.gamma_multiply(0.08));
+            painter.extend(egui::Shape::dashed_line(
+                &[
+                    rect.left_top(),
+                    rect.right_top(),
+                    rect.right_bottom(),
+                    rect.left_bottom(),
+                    rect.left_top(),
+                ],
+                egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.45)),
+                6.0,
+                5.0,
+            ));
+        });
+}
+
 /// The tray next to the customize placement item, if it fits there; `None`
 /// keeps the above-dock fallback.
 pub(super) fn anchored_tray(
@@ -495,7 +525,7 @@ pub fn bottom(
     // lists the rest) fits this frame: a window with no reachable
     // chicklet keeps its floating title bar (none while the toolbars are
     // edited, so their bars show then, and none with the setting off).
-    let tray_snapshot = if window_tray && !row.editing {
+    let tray_snapshot = if window_tray {
         Some(crate::ui::widgets::tray::entries(&ctx))
     } else {
         None
@@ -507,7 +537,9 @@ pub fn bottom(
         }
         None => Vec::new(),
     };
-    let tray_count = tray_entries.len();
+    // while editing, the tray is hidden and its entries only size the
+    // placement preview; the dock keeps its normal room
+    let tray_count = if row.editing { 0 } else { tray_entries.len() };
     // the demo's forced preview (`traypreview`) stands in for a hovered
     // chicklet in captures, so it turns the previews on as the setting would
     let previews = window_previews || super::demo::get().tray_preview;
@@ -640,7 +672,7 @@ pub fn bottom(
     // (LLToolBarView::draw), just like the side islands.
     if buttons.is_empty() && !crate::ui::toolbar::ToolbarUi::editing(&ctx) && (!crate::ui::toolbar::ToolbarUi::dragging(&ctx) || row.locked)
     {
-        publish_tray(tray_island(ui, p, icons, &geo, &tray_entries, previews));
+        publish_tray(tray_island(ui, p, icons, &geo, &[], previews));
         return (out, action, screen.bottom() - geo.reserved(), committed);
     }
     let contents = geo.dock;
@@ -703,7 +735,14 @@ pub fn bottom(
         let full = display.full_rects(&rects);
         toolbar.drop_bar(&drop, row.bar, display.original(), &full, row.locked);
     });
-    publish_tray(tray_island(ui, p, icons, &geo, &tray_entries, previews));
+    if row.editing
+        && window_tray
+        && let Some(rect) =
+            tray_anchor(&ctx).and_then(|(bar, anchor)| anchored_tray(bar, anchor, tray_entries.len(), geo.button, geo.height, screen))
+    {
+        paint_tray_preview(&ctx, p, rect);
+    }
+    publish_tray(tray_island(ui, p, icons, &geo, &[], previews));
     (out, action, screen.bottom() - geo.reserved(), committed)
 }
 
