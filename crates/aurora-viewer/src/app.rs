@@ -22785,6 +22785,16 @@ impl App {
                             self.settings.chat_island_width
                         },
                     );
+                    // "Beside the chat bar" follows the composed chat block onto
+                    // whichever bar holds it (#5555). The legacy island still
+                    // reserves the row itself.
+                    if toolbar_settings.chat_composed {
+                        ui::bars::chrome::attach_chat_thumbnails(
+                            &ctx,
+                            &self.chat_ui,
+                            ui::bars::chrome::chat_thumbnail_axis_vertical(toolbar_settings, bar_layout),
+                        );
+                    }
                 });
                 tb = crate::frame_profile::step("bars_prepare", tb);
                 if chrome.top && !toolbar_settings.composed {

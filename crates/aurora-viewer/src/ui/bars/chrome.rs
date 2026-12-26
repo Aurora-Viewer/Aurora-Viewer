@@ -44,6 +44,13 @@ struct Metrics {
     /// is raised by. The dock says so (`raise_chat`), for the side bars
     /// (`side_room`).
     chat_raised: Option<(egui::Rangef, f32)>,
+    /// Room the composed chat block keeps beside its field for the
+    /// conversation thumbnails (`ChatThumbnails::ChatBar`, #5555): the gap
+    /// and the row, 0 while the legacy chat island still owns that row.
+    /// `chat_thumbs_vertical`: the block stacks down a side bar or a drawer,
+    /// so the room is added to its height and the squares run under the field.
+    chat_thumbs: f32,
+    chat_thumbs_vertical: bool,
     /// The place island's natural width (`place::natural_width`), 0 while
     /// the address is hidden.
     place_natural: f32,
@@ -201,6 +208,8 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
                 chat_field: false,
                 chat_lift: None,
                 chat_raised: None,
+                chat_thumbs: 0.0,
+                chat_thumbs_vertical: false,
                 place_natural,
             },
         );
@@ -222,7 +231,7 @@ pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
             220.0, 112.0, 360.0, 28.0, 0.0, 42.0, 80.0, 110.0, 70.0, 50.0, 80.0, 36.0, 36.0, 36.0, 380.0,
         ][i],
         |metrics| {
-            if metrics.editing && metrics.widths[i] == 0.0 {
+            let width = if metrics.editing && metrics.widths[i] == 0.0 {
                 if i == 4 && metrics.conversations_vertical {
                     islands::HEIGHT
                 } else {
@@ -230,6 +239,13 @@ pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
                 }
             } else {
                 metrics.widths[i]
+            };
+            // The thumbnail row rides in the chat block, to the right of the
+            // field, once the field has left the bottom island (#5555).
+            if index("bar_chat") == Some(i) && !metrics.chat_thumbs_vertical {
+                width + metrics.chat_thumbs
+            } else {
+                width
             }
         },
     ))
@@ -242,10 +258,16 @@ pub fn height(ctx: &egui::Context, command: &str) -> f32 {
         // went under the bar. A bar
         // that raises the block's island instead keeps its height
         // (`lift_chat`)
-        let (recent, lift) = ctx
+        let (recent, lift, thumbs) = ctx
             .data(|data| data.get_temp::<Metrics>(metrics_id()))
-            .map_or((0.0, 0.0), |metrics| (metrics.chat_recent, metrics.chat_lift.unwrap_or(0.0)));
-        return chat_editor(ctx) + 8.0 + recent - lift;
+            .map_or((0.0, 0.0, 0.0), |metrics| {
+                (
+                    metrics.chat_recent,
+                    metrics.chat_lift.unwrap_or(0.0),
+                    if metrics.chat_thumbs_vertical { metrics.chat_thumbs } else { 0.0 },
+                )
+            });
+        return chat_editor(ctx) + 8.0 + recent - lift + thumbs;
     }
     if command == "bar_conversations"
         && let Some(metrics) = ctx.data(|data| data.get_temp::<Metrics>(metrics_id()))
@@ -281,6 +303,9 @@ pub fn register(ui: &mut egui::Ui, button: &ToolButton, row: &super::Row, size: 
         },
     );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if button.command == "bar_chat" {
+        reserve_chat_thumbnails(ui, rect);
+    }
     register_at(ui, button, row, rect);
     Some(rect)
 }
@@ -325,7 +350,109 @@ pub fn prepare_chat(ctx: &egui::Context, chat: &crate::ui::chat::ChatUi, width: 
         metrics.chat_field = field;
         metrics.chat_lift = None;
         metrics.chat_raised = None;
+        // The legacy chat island owns the thumbnail row until the app asks
+        // the block to carry it (`attach_chat_thumbnails`).
+        metrics.chat_thumbs = 0.0;
+        metrics.chat_thumbs_vertical = false;
     });
+}
+
+/// The conversation thumbnails set to "Beside the chat bar" stand in the
+/// composed chat block, beside the field (#5555). `vertical` is a side bar
+/// or a drawer that stacks downward: the squares run under the field and
+/// the column keeps the field's width. A horizontal bar grows the block to
+/// the right of the field instead.
+pub(crate) fn attach_chat_thumbnails(ctx: &egui::Context, chat: &crate::ui::chat::ChatUi, vertical: bool) {
+    let screen = ctx.content_rect();
+    let room = if vertical { screen.height() / 2.0 } else { screen.width() / 3.0 };
+    let row = chat.thumbnails.bar_width(islands::SLOT, islands::PAD, room);
+    let extra = if row > 0.0 { islands::GAP + row } else { 0.0 };
+    ctx.data_mut(|data| {
+        let metrics = data.get_temp_mut_or_default::<Metrics>(metrics_id());
+        metrics.chat_thumbs = extra;
+        metrics.chat_thumbs_vertical = vertical && extra > 0.0;
+    });
+}
+
+/// Whether the chat block's thumbnail row runs down the bar rather than
+/// along it: a side bar, or a drawer or floating block that stacks downward.
+pub(crate) fn chat_thumbnail_axis_vertical(settings: &ToolbarSettings, layout: &crate::ui::skin::Layout) -> bool {
+    if let Some((bar, Some(id), _)) = settings.command_placement("bar_chat", layout)
+        && let Some(drawer) = settings.drawers.get(&id)
+    {
+        return crate::ui::toolbar::drawers::vertical(bar, &drawer.buttons, drawer.mode, settings);
+    }
+    if let Some(id) = settings.drawer_of("bar_chat")
+        && let Some(floating) = settings.drawers.get(id).and_then(|drawer| drawer.floating.as_ref())
+    {
+        return floating.vertical;
+    }
+    settings.location("bar_chat", layout).is_some_and(Bar::vertical)
+}
+
+/// The field, and the thumbnail row beside it when the block reserved one.
+/// The row keeps `chat_thumbs` at the end of `rect` (the gap, then the
+/// squares). A bar that had to shrink the block below the field plus that
+/// row leaves the whole rect to the field: the thumbnails then stand at
+/// the top right, as they do when the chat island has no room.
+fn chat_parts(rect: Rect, metrics: &Metrics) -> (Rect, Option<Rect>) {
+    let extra = metrics.chat_thumbs;
+    if extra <= islands::GAP || !rect.is_positive() {
+        return (rect, None);
+    }
+    let vertical = metrics.chat_thumbs_vertical;
+    let along = if vertical { rect.height() } else { rect.width() };
+    let field_min = if vertical {
+        islands::HEIGHT
+    } else {
+        index("bar_chat").map(|i| metrics.widths[i]).unwrap_or(0.0).max(islands::SLOT)
+    };
+    if along + 0.5 < field_min + extra {
+        return (rect, None);
+    }
+    let gap = islands::GAP;
+    if vertical {
+        let field = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - extra));
+        let thumbs = Rect::from_min_max(egui::pos2(rect.left(), field.bottom() + gap), rect.max);
+        if thumbs.height() <= 1.0 {
+            (rect, None)
+        } else {
+            (field, Some(thumbs))
+        }
+    } else {
+        let field = Rect::from_min_max(rect.min, egui::pos2(rect.right() - extra, rect.bottom()));
+        let thumbs = Rect::from_min_max(egui::pos2(field.right() + gap, rect.top()), rect.max);
+        if thumbs.width() <= 1.0 {
+            (rect, None)
+        } else {
+            (field, Some(thumbs))
+        }
+    }
+}
+
+fn reserve_chat_thumbnails(ui: &egui::Ui, rect: Rect) {
+    let Some(metrics) = ui.ctx().data(|data| data.get_temp::<Metrics>(metrics_id())) else {
+        return;
+    };
+    let Some(thumbs) = chat_parts(rect, &metrics).1 else {
+        return;
+    };
+    crate::ui::chat::thumbnails::reserve_beside(
+        ui.ctx(),
+        thumbs,
+        islands::SLOT,
+        ui.layer_id(),
+        ui.clip_rect(),
+        metrics.chat_thumbs_vertical,
+    );
+}
+
+/// The field's part of a chat block that also holds the thumbnail row.
+fn chat_block_field(ctx: &egui::Context, mut slot: Slot) -> Slot {
+    if let Some(metrics) = ctx.data(|data| data.get_temp::<Metrics>(metrics_id())) {
+        slot.rect = chat_parts(slot.rect, &metrics).0;
+    }
+    slot
 }
 
 /// The bottom dock's chat island stands `by` over the dock's row this
@@ -425,6 +552,9 @@ pub fn show_chat(
         .into_iter()
         .filter(|slot| slot.button.command == "bar_chat" && !slot.placeholder)
     {
+        // The block's rect includes the thumbnail row. The field, its
+        // resize handle and the chat lines stay on the field's part (#5555).
+        let slot = chat_block_field(ui.ctx(), slot);
         let _context = crate::ui::toolbar::native_context::Scope::new(ui.ctx(), "bar_chat");
         let lift = if matches!(slot.bar, Bar::Bottom | Bar::Top) {
             chat_lift(ui.ctx())

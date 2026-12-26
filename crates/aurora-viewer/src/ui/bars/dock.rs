@@ -310,8 +310,23 @@ pub fn bottom(
                 .collect()
         },
         |natural, room| sizing::grow_navigation(&ctx, buttons, natural, room, GAP),
-        |room, button, height| chat.thumbnails.bar_width(thumb(button), (height - thumb(button)) / 2.0, room),
-        |room, button, height| chat.thumbnails.dock_gap_width(thumb(button), (height - thumb(button)) / 2.0, room),
+        |room, button, height| {
+            // The row belongs to this island only. Once the chat field is a
+            // toolbar block, that block reserves it beside the field, on
+            // whichever bar holds the block (#5555).
+            if chat_space {
+                chat.thumbnails.bar_width(thumb(button), (height - thumb(button)) / 2.0, room)
+            } else {
+                0.0
+            }
+        },
+        |room, button, height| {
+            if chat_space {
+                chat.thumbnails.dock_gap_width(thumb(button), (height - thumb(button)) / 2.0, room)
+            } else {
+                0.0
+            }
+        },
         &fixed,
         &crate::ui::toolbar::structure::stretch(&ctx, buttons),
         blocks,
