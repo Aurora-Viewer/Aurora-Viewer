@@ -251,9 +251,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         ui.spacing_mut().item_spacing.y = spacing * 0.5;
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.add_space(lead + 2.0);
-            let col = super::super::colors::contact_sender_color(line, world)
-                .or(tone)
-                .unwrap_or_else(|| super::super::colors::sender_color(line));
+            let col = super::super::colors::name_color(line, world, tone);
             // a moderator's name style (`conversation_options::moderator`)
             let emphasis = super::moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
             let behind = super::select::head_begin(ui);

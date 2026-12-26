@@ -177,7 +177,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("ui-options-name-tag-color"), |cx| {
                 cx.note(tr!("ui-options-names-by-relation-note"));
                 cx.toggle(tr!("ui-options-names-by-relation"), "", &field!(colors.relation_names));
-                let off = !cx.s.colors.relation_names;
+                // (the chat's names take these colours too, by their own switch)
+                let off = !cx.s.colors.relation_names && !cx.s.colors.relation_chat_names;
                 let classic = cx.s.classic_name_tags;
                 // the friends' color also tints their plates
                 let tint = cx.s.plates_friend_tint && !classic;

@@ -262,6 +262,10 @@ ui-options-name-tag-color = Name colours
 
 ui-options-names-by-relation = Colour the names by relation
 
+ui-options-chat-names-by-relation = Colour the names in chat by relation
+
+ui-options-chat-names-by-relation-help = In nearby chat and IMs, your name and the names of your friends, blocked residents, and Linden Lab staff take the colours of Avatars › Name tags › Name colours. A contact set's colour comes first.
+
 ui-contacts-default-color = Default colour
 
 ui-options-colors = Colours

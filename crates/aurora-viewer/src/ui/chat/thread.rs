@@ -262,13 +262,13 @@ impl Who {
 /// history line's greyed, any other in the senders' colour of Preferences ›
 /// Emitter (Avatars, ours included, or Objects), as FSChatHistory::appendMessage
 /// (indra/newview/fschathistory.cpp) gives every resident ChatNameColor.
+/// A contact set's colour and, with the option, the relation's (ours, a
+/// friend's, a blocked resident's, Linden Lab's) come before the moderators'
+/// violet: the MOD tag still tells the moderator.
 fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32 {
     let p = env.p;
-    if let Some(color) = crate::ui::colors::contact_sender_color(line, env.world) {
+    if let Some(color) = crate::ui::colors::special_name_color(line, env.world, history_tone(p, line.origin)) {
         return color;
-    }
-    if let Some(tone) = history_tone(p, line.origin) {
-        return tone;
     }
     if !who.object && th.moderators.is_some_and(|m| m.contains(&line.source)) {
         return p.violet_light;
