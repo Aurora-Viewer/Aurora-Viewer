@@ -289,6 +289,7 @@ impl TextureStreamer {
             discard,
             mips,
             staged,
+            compressed: None,
             alpha: AlphaKind::Opaque,
             alpha_channel: false,
             pick_mask: None,

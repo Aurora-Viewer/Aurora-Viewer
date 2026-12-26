@@ -231,6 +231,16 @@ const EVICT_LOOKS_PER_FRAME: usize = 512;
 /// allocate (video memory full, #4612) would otherwise hold back for that
 /// long the sizes whose pages have room.
 const PAGE_WAITS: usize = 16;
+/// Deferred compressed uploads (BC7 blocks waiting for staging room) looked
+/// at in one frame, so that a full pool costs bounded work, not one pass over
+/// the whole queue.
+const DEFERRED_WALK: usize = 16;
+/// Byte budget for BC7 blocks held in the deferred queue while staging is
+/// full. Matches the small staging pool total so a long stall cannot grow
+/// without bound; over budget, lower-priority deferred entries are dropped.
+const DEFERRED_BYTES_CAP: u64 = 64 << 20;
+/// Entry cap alongside the byte budget (tiny chains would otherwise pile up).
+const DEFERRED_ENTRIES_CAP: usize = 256;
 /// Time a frame spends at most setting aside uploads whose page is not
 /// there, from the first one: thousands may wait for the same page, and a
 /// count would stop the frame in front of them (a frame that has uploaded
@@ -996,8 +1006,10 @@ struct PendingUpload {
     discard: u8,
     /// Staged by the decode job: only the copies are left to record.
     staged: Option<StagedTexture>,
-    /// The levels in memory: the whole chain when not staged (written by
-    /// the main thread), else only those up to 256 px (UI copies).
+    /// BC7 blocks waiting for room in staging memory.
+    compressed: Option<aurora_render::bc7::Chain>,
+    /// RGBA levels: the whole chain for direct uploads, otherwise only
+    /// those up to 256 px (UI copies and foliage classification).
     mips: Vec<(u32, u32, Vec<u8>)>,
     alpha: AlphaKind,
     alpha_channel: bool,
@@ -1299,6 +1311,8 @@ impl PendingUpload {
     /// head of the queue. Use the existing mip tail before asking again.
     /// This runs *after* pop, so requeue counts the new chain and discard.
     /// The offsets of staged copies stay relative to the original buffer.
+    /// Retained BC7 (empty `mips`, blocks in `compressed`) trims that chain
+    /// the same way: draining `mips` would panic on an empty RGBA vector.
     fn fit_memory(&mut self, side: u32, max_discard: u8, trash: &mut Trash<Vec<u8>>) {
         let Some((format, w, h, levels)) = self.chain() else { return };
         let desired = texture_cache::limited_discard(0, w, h, max_discard.saturating_sub(self.discard), side);
@@ -1310,6 +1324,10 @@ impl PendingUpload {
         };
         if let Some(staged) = &mut self.staged {
             staged.levels.drain(..usize::from(skip));
+        } else if let Some(blocks) = &mut self.compressed {
+            for (_, _, pixels) in blocks.drain(..usize::from(skip)) {
+                trash.push(pixels);
+            }
         } else {
             for (_, _, pixels) in self.mips.drain(..usize::from(skip)) {
                 trash.push(pixels);
@@ -1335,6 +1353,10 @@ impl PendingUpload {
                 .levels
                 .first()
                 .map(|l| (staged.format, l.width, l.height, staged.levels.len() as u32)),
+            None if self.compressed.is_some() => self
+                .compressed
+                .as_ref()
+                .and_then(|chain| chain.first().map(|m| (TexelFormat::Bc7, m.0, m.1, chain.len() as u32))),
             None => self.mips.first().map(|m| (TexelFormat::Rgba8, m.0, m.1, self.mips.len() as u32)),
         }
     }
@@ -1348,7 +1370,7 @@ impl PendingUpload {
         if let Some(mask) = self.pick_mask {
             trash.push(mask.bits);
         }
-        for (_, _, pixels) in self.mips {
+        for (_, _, pixels) in self.mips.into_iter().chain(self.compressed.into_iter().flatten()) {
             if !pixels.is_empty() {
                 trash.push(pixels);
             }
@@ -1364,6 +1386,12 @@ struct PendingUploads {
     /// of the heap, so a frame does not pop and push back each of them on
     /// its way to the uploads that can go.
     unready: Vec<PendingUpload>,
+    /// BC7 blocks still waiting for staging room. Only a bounded number
+    /// joins the heap each frame ([`Self::promote_deferred`]). Bounded in
+    /// bytes and entries ([`DEFERRED_BYTES_CAP`], [`DEFERRED_ENTRIES_CAP`]).
+    deferred: std::collections::VecDeque<PendingUpload>,
+    /// Payload bytes of BC7 blocks in [`Self::deferred`].
+    deferred_bytes: u64,
     /// Finest discard level waiting, per texture: a coarser one still in
     /// the queue is dropped when its turn comes (the finer one replaces it).
     finest: HashMap<Uuid, (u32, u8)>,
@@ -1376,11 +1404,11 @@ struct PendingUploads {
 
 impl PendingUploads {
     fn rerank(&mut self, entries: &HashMap<Uuid, Entry>, now: Instant) {
-        if self.heap.is_empty() && self.unready.is_empty() {
+        if self.heap.is_empty() && self.unready.is_empty() && self.deferred.is_empty() {
             return;
         }
         let mut queued = std::mem::take(&mut self.heap).into_vec();
-        for upload in queued.iter_mut().chain(&mut self.unready) {
+        for upload in queued.iter_mut().chain(&mut self.unready).chain(&mut self.deferred) {
             if let Some(e) = entries.get(&upload.id) {
                 upload.priority.pixels = e.priority_pixels(upload.original_pixels, now);
             }
@@ -1389,7 +1417,7 @@ impl PendingUploads {
     }
 
     fn len(&self) -> usize {
-        self.heap.len() + self.unready.len()
+        self.heap.len() + self.unready.len() + self.deferred.len()
     }
 
     /// An upload of `id` at `discard` or finer is waiting.
@@ -1399,18 +1427,22 @@ impl PendingUploads {
 
     /// Queue an upload; `first`: the texture still shows its placeholder,
     /// `pixels`: its size on screen.
-    fn push(&mut self, mut u: PendingUpload, first: bool, pixels: f32) {
+    fn push(&mut self, mut u: PendingUpload, first: bool, pixels: f32, trash: &mut Trash<Vec<u8>>) {
         self.seq += 1;
         u.priority = UploadPriority {
             first,
             pixels,
             seq: self.seq,
         };
-        self.requeue(u);
+        self.requeue(u, trash);
     }
 
-    /// Put back an upload that cannot go yet, at its place.
-    fn requeue(&mut self, u: PendingUpload) {
+    fn compressed_bytes(u: &PendingUpload) -> u64 {
+        u.compressed.as_ref().map_or(0, |c| c.iter().map(|(_, _, d)| d.len() as u64).sum())
+    }
+
+    /// Bookkeeping shared by heap, unready and deferred.
+    fn account(&mut self, u: &PendingUpload) {
         self.derived += usize::from(u.derived);
         let finest = self.finest.entry(u.id).or_insert((u.epoch, u.discard));
         if finest.0 == u.epoch {
@@ -1421,10 +1453,90 @@ impl PendingUploads {
         if let Some(chain) = u.chain() {
             *self.chains.entry(chain).or_default() += 1;
         }
+    }
+
+    /// Undo [`Self::account`] for an upload leaving the queues without a pop.
+    fn forget(&mut self, u: &PendingUpload) {
+        self.derived = self.derived.saturating_sub(usize::from(u.derived));
+        if let Some(chain) = u.chain()
+            && let std::collections::hash_map::Entry::Occupied(mut n) = self.chains.entry(chain)
+        {
+            *n.get_mut() -= 1;
+            if *n.get() == 0 {
+                n.remove();
+            }
+        }
+        let still = self
+            .heap
+            .iter()
+            .chain(self.unready.iter())
+            .chain(self.deferred.iter())
+            .filter(|x| x.id == u.id && x.epoch == u.epoch)
+            .map(|x| x.discard)
+            .min();
+        match still {
+            Some(d) => {
+                self.finest.insert(u.id, (u.epoch, d));
+            }
+            None => {
+                self.finest.remove(&u.id);
+            }
+        }
+    }
+
+    /// Put back an upload that cannot go yet, at its place. Deferred BC7
+    /// waits are capped: when over budget, lower-priority deferred entries
+    /// are dropped so the more urgent one can wait; if none are lower, the
+    /// new upload is retired instead of growing without bound.
+    fn requeue(&mut self, u: PendingUpload, trash: &mut Trash<Vec<u8>>) {
+        if u.compressed.is_some() && u.staged.is_none() {
+            let add = Self::compressed_bytes(&u);
+            if add > DEFERRED_BYTES_CAP {
+                // A single chain larger than the budget cannot wait here.
+                u.retire(trash);
+                return;
+            }
+            while self.deferred_bytes + add > DEFERRED_BYTES_CAP || self.deferred.len() >= DEFERRED_ENTRIES_CAP {
+                let Some(idx) = self
+                    .deferred
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| a.priority.cmp(&b.priority))
+                    .map(|(i, _)| i)
+                else {
+                    break;
+                };
+                if self.deferred[idx].priority >= u.priority {
+                    // Existing deferred work is at least as urgent: reject.
+                    u.retire(trash);
+                    return;
+                }
+                let victim = self.deferred.remove(idx).expect("index from enumerate");
+                self.deferred_bytes -= Self::compressed_bytes(&victim);
+                self.forget(&victim);
+                victim.retire(trash);
+            }
+            self.account(&u);
+            self.deferred_bytes += add;
+            self.deferred.push_back(u);
+            return;
+        }
+        self.account(&u);
         if u.ready() {
             self.heap.push(u);
         } else {
             self.unready.push(u);
+        }
+    }
+
+    /// Once a frame: the oldest deferred uploads (at most `limit`) join the
+    /// heap for a staging attempt; the others are not touched.
+    fn promote_deferred(&mut self, limit: usize) {
+        for _ in 0..limit.min(self.deferred.len()) {
+            if let Some(u) = self.deferred.pop_front() {
+                self.deferred_bytes -= Self::compressed_bytes(&u);
+                self.heap.push(u);
+            }
         }
     }
 
@@ -4799,17 +4911,19 @@ impl TextureStreamer {
                 discard,
                 mips,
                 staged,
+                compressed,
                 alpha,
                 alpha_channel,
                 pick_mask,
                 sculpt,
             } => {
                 self.decodes = self.decodes.saturating_sub(1);
-                // staged in the pool of a GPU device lost since (`gpu_reset`):
-                // decoded again into the new one
+                // Staged in a lost device's pool, or deferred for a larger
+                // pool than the replacement device has: prepare again.
                 let stale = staged
                     .as_ref()
-                    .is_some_and(|s| self.staging.as_ref().is_none_or(|pool| !s.data.is_from(pool)));
+                    .is_some_and(|s| self.staging.as_ref().is_none_or(|pool| !s.data.is_from(pool)))
+                    || retained_bc7_stale(compressed.as_ref(), self.staging.as_deref(), self.bc7);
                 let Some(e) = self.entries.get_mut(&id) else {
                     return;
                 };
@@ -4838,6 +4952,7 @@ impl TextureStreamer {
                         id,
                         discard,
                         staged,
+                        compressed,
                         mips,
                         alpha,
                         alpha_channel,
@@ -4851,6 +4966,7 @@ impl TextureStreamer {
                     },
                     e.decoded.is_none(),
                     pixels,
+                    &mut self.trash,
                 );
                 Self::settle(&mut self.todo, &mut self.counts, id, e);
             }
@@ -4966,6 +5082,7 @@ impl TextureStreamer {
             pick_mask: PickMask::from_rgba(32, 32, &rgba),
             mips: vec![(32, 32, rgba)],
             staged: None,
+            compressed: None,
             alpha: AlphaKind::Blend,
             alpha_channel: true,
             sculpt: None,
@@ -5113,12 +5230,15 @@ impl TextureStreamer {
         let t0 = Instant::now();
         let mut spent = 0u64;
         let mut done = 0usize;
+        let mut stage_attempts = 0usize;
+        let mut staged_bytes = 0u64;
         // uploads whose texture page is not there yet, put back at the end,
         // and their sizes
         let mut waiting: Vec<PendingUpload> = Vec::new();
         let mut waiting_sizes: HashSet<ChainSize> = HashSet::new();
         let mut walk_started: Option<Instant> = None;
         self.uploads.promote_ready();
+        self.uploads.promote_deferred(DEFERRED_WALK);
         while budget.allows(done, spent, t0.elapsed()) {
             let Some(mut u) = self.uploads.pop(&mut self.trash) else {
                 break;
@@ -5139,9 +5259,45 @@ impl TextureStreamer {
                 Self::settle(&mut self.todo, &mut self.counts, id, e);
                 continue;
             }
+            if e.slot != NO_SLOT
+                && let Some(blocks) = &u.compressed
+            {
+                // Staging permanently lost capacity (remap failures): fall
+                // back like a stale retained chain instead of deferring forever.
+                if retained_bc7_stale(Some(blocks), self.staging.as_deref(), self.bc7) {
+                    if e.cache_state == 3 {
+                        e.cache_state = 0;
+                    }
+                    let id = u.id;
+                    u.retire(&mut self.trash);
+                    Self::settle(&mut self.todo, &mut self.counts, id, e);
+                    continue;
+                }
+                // No pool wait on the frame thread. Keep failures aside until
+                // the walk ends so lower-priority staged uploads can drain the
+                // pool. Each compressed chain is tried at most once this frame.
+                if !budget.allows(stage_attempts, staged_bytes, t0.elapsed()) {
+                    waiting.push(u);
+                    continue;
+                }
+                stage_attempts += 1;
+                let levels: Vec<_> = blocks.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
+                u.staged = self
+                    .staging
+                    .as_deref()
+                    .and_then(|pool| StagedTexture::try_with_format(pool, TexelFormat::Bc7, &levels));
+                if u.staged.is_none() {
+                    waiting.push(u);
+                    continue;
+                }
+                staged_bytes += u.staged.as_ref().map_or(0, StagedTexture::bytes);
+                for (_, _, pixels) in u.compressed.take().into_iter().flatten() {
+                    self.trash.push(pixels);
+                }
+            }
             if !u.ready() {
-                // (never expected: only copyable uploads are in the heap)
-                self.uploads.requeue(u);
+                // A retry just staged into a chunk still open for writing.
+                self.uploads.requeue(u, &mut self.trash);
                 continue;
             }
             if self.foreground.stage != Recovery::Normal
@@ -5333,7 +5489,7 @@ impl TextureStreamer {
             u.retire(&mut self.trash);
         }
         for u in waiting {
-            self.uploads.requeue(u);
+            self.uploads.requeue(u, &mut self.trash);
         }
         self.trash.empty(jobs);
         self.stats.uploaded_bytes_frame = spent;
@@ -6000,7 +6156,64 @@ struct CacheWrite<'a> {
     tried: bool,
 }
 
+/// Full pools are retryable; chains larger than a chunk are not.
+///
+/// Without a pool nothing can ever be staged: the chain is not retained, and
+/// the RGBA levels go straight to the GPU. A chain whose base level staging
+/// refuses for good (sizes that are not multiples of 4) is not retained
+/// either.
+fn bc7_fits_pool(chain: &aurora_render::bc7::Chain, pool: Option<&StagingPool>) -> bool {
+    bc7_fits_capacity(chain, pool.map(StagingPool::max_region_bytes))
+}
+
+fn bc7_fits_capacity(chain: &aurora_render::bc7::Chain, max_region_bytes: Option<u64>) -> bool {
+    let (Some(max), Some(base)) = (max_region_bytes, chain.first()) else {
+        return false;
+    };
+    if !TexelFormat::Bc7.fits(base.0, base.1) {
+        return false;
+    }
+    let (_, bytes) = aurora_render::upload::level_layout(TexelFormat::Bc7, chain.iter().map(|m| (m.0, m.1)));
+    bytes <= max
+}
+
+/// A decoded result whose BC7 blocks cannot be used any more: the pool they
+/// were made for is gone or too small, or the current device has no BC7.
+fn retained_bc7_stale(compressed: Option<&aurora_render::bc7::Chain>, pool: Option<&StagingPool>, bc7: bool) -> bool {
+    retained_bc7_stale_in(compressed, pool.map(StagingPool::max_region_bytes), bc7)
+}
+
+fn retained_bc7_stale_in(compressed: Option<&aurora_render::bc7::Chain>, max_region_bytes: Option<u64>, bc7: bool) -> bool {
+    compressed.is_some_and(|chain| !bc7 || !bc7_fits_capacity(chain, max_region_bytes))
+}
+
 fn texture_result_from(
+    id: Uuid,
+    discard: u8,
+    mips: Vec<(u32, u32, Vec<u8>)>,
+    compressed: Option<aurora_render::bc7::Chain>,
+    (alpha, alpha_channel): (AlphaKind, bool),
+    sculpt: Option<Arc<SculptMap>>,
+    pool: Option<&StagingPool>,
+    cache: Option<CacheWrite>,
+    nonblocking_rgba: bool,
+) -> JobResult {
+    texture_result_with_capacity(
+        id,
+        discard,
+        mips,
+        compressed,
+        (alpha, alpha_channel),
+        sculpt,
+        pool,
+        pool.map(StagingPool::max_region_bytes),
+        cache,
+        nonblocking_rgba,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn texture_result_with_capacity(
     id: Uuid,
     discard: u8,
     mut mips: Vec<(u32, u32, Vec<u8>)>,
@@ -6008,6 +6221,7 @@ fn texture_result_from(
     (alpha, alpha_channel): (AlphaKind, bool),
     sculpt: Option<Arc<SculptMap>>,
     pool: Option<&StagingPool>,
+    capacity: Option<u64>,
     cache: Option<CacheWrite>,
     nonblocking_rgba: bool,
 ) -> JobResult {
@@ -6037,6 +6251,9 @@ fn texture_result_from(
             cache.writer.write(cache.path.to_path_buf(), texture_cache::encode_keep_rgba(&meta));
         }
     }
+    // A chain larger than a pool chunk can never be staged, even in an
+    // empty pool. Preserve the existing direct path for that case only.
+    let compressed = compressed.filter(|chain| bc7_fits_capacity(chain, capacity));
     let staged = pool.and_then(|pool| {
         let (format, chain) = match &compressed {
             Some(blocks) => (TexelFormat::Bc7, blocks),
@@ -6050,13 +6267,14 @@ fn texture_result_from(
             StagedTexture::with_format(pool, format, chain)
         }
     });
-    if staged.is_some() {
+    if staged.is_some() || compressed.is_some() {
         mips.retain(|m| m.0.max(m.1) <= 256);
     }
     JobResult::Texture {
         id,
         discard,
         mips,
+        compressed: if staged.is_none() { compressed } else { None },
         staged,
         alpha,
         alpha_channel,
@@ -6698,14 +6916,25 @@ struct DecodeJob {
 fn cached_texture_result(id: Uuid, cached: texture_cache::Cached, pool: Option<&StagingPool>) -> Option<JobResult> {
     let mut mips = cached.levels;
     let &(w, h, _) = mips.first()?;
-    let staged = if TexelFormat::Bc7.fits(w, h) {
-        Some(StagedTexture::with_format(pool?, TexelFormat::Bc7, &mips)?)
+    // A chain that cannot fit a pool chunk is not retained: fall through
+    // to the JPEG 2000 path like a cache miss.
+    if !bc7_fits_pool(&mips, pool) && TexelFormat::Bc7.fits(w, h) {
+        return None;
+    }
+    let (staged, compressed, mips) = if TexelFormat::Bc7.fits(w, h) {
+        let levels: Vec<(u32, u32, &[u8])> = mips.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
+        // Non-waiting: a full pool keeps the BC7 chain for a later frame.
+        let staged = pool.and_then(|pool| StagedTexture::try_with_format(pool, TexelFormat::Bc7, &levels));
+        let compressed = if staged.is_none() { Some(mips) } else { None };
+        (staged, compressed, Vec::new())
     } else {
         for (width, height, data) in &mut mips {
             *data = aurora_render::bc7::decode_level(data, *width, *height)?;
         }
         // RGBA can also use the direct upload path if staging is busy.
-        pool.and_then(|pool| StagedTexture::try_new(pool, &mips))
+        let staged = pool.and_then(|pool| StagedTexture::try_new(pool, &mips));
+        let mips = if staged.is_some() { Vec::new() } else { mips };
+        (staged, None, mips)
     };
     Some(JobResult::TextureTranscoded {
         id,
@@ -6714,7 +6943,8 @@ fn cached_texture_result(id: Uuid, cached: texture_cache::Cached, pool: Option<&
         texture: Box::new(JobResult::Texture {
             id,
             discard: cached.discard,
-            mips: if staged.is_some() { Vec::new() } else { mips },
+            mips,
+            compressed,
             staged,
             alpha: cached.alpha,
             alpha_channel: cached.alpha_channel,
@@ -6725,7 +6955,7 @@ fn cached_texture_result(id: Uuid, cached: texture_cache::Cached, pool: Option<&
 }
 
 /// A texture from the disk cache: its transcoded chain at `want` when
-/// `blocks` allows it and the file is there (staged, ready for the GPU),
+/// `blocks` allows it and the file is there (staged or waiting for room),
 /// else its JPEG 2000 data.
 fn read_job(dir: &std::path::Path, request: &CacheRead, pool: Option<&StagingPool>) -> JobResult {
     use sha2::{Digest, Sha256};
@@ -6840,7 +7070,8 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
                 cache,
                 nonblocking_rgba,
             );
-            let as_blocks = matches!(&result, JobResult::Texture { staged: Some(s), .. } if s.format == TexelFormat::Bc7);
+            let as_blocks = matches!(&result, JobResult::Texture { compressed: Some(_), .. })
+                || matches!(&result, JobResult::Texture { staged: Some(s), .. } if s.format == TexelFormat::Bc7);
             let stages = [rgba_done, mips_done - before_mips, bc7_done - mips_done, start.elapsed() - bc7_done];
             meter.add(img.discard, pixels as u64, decode, stages, as_blocks);
             crate::deep_profile::texture_decoded(timer, tried.then_some(stages[2]));
@@ -6856,6 +7087,166 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bc7_result(capacity: Option<u64>) -> JobResult {
+        let blocks = vec![(512, 512, vec![7; 512 * 512]), (256, 256, vec![9; 256 * 256])];
+        texture_result_with_capacity(
+            Uuid::from_u128(1),
+            0,
+            vec![(512, 512, vec![255; 512 * 512 * 4]), (256, 256, vec![255; 256 * 256 * 4])],
+            Some(blocks),
+            (AlphaKind::Opaque, false),
+            None,
+            None,
+            capacity,
+            None,
+            false,
+        )
+    }
+
+    #[test]
+    fn full_staging_pool_keeps_blocks_and_small_rgba_copies() {
+        let blocks = vec![(512, 512, vec![7; 512 * 512]), (256, 256, vec![9; 256 * 256])];
+        let JobResult::Texture {
+            compressed, staged, mips, ..
+        } = bc7_result(Some(64 << 20))
+        else {
+            panic!("expected texture");
+        };
+        assert!(staged.is_none());
+        assert_eq!(compressed, Some(blocks));
+        assert_eq!(mips.len(), 1);
+        assert_eq!((mips[0].0, mips[0].1), (256, 256));
+    }
+
+    #[test]
+    fn no_staging_pool_uses_the_full_rgba_chain() {
+        let JobResult::Texture {
+            compressed, staged, mips, ..
+        } = bc7_result(None)
+        else {
+            panic!("expected texture");
+        };
+        assert!(staged.is_none());
+        assert!(compressed.is_none());
+        assert_eq!(mips.len(), 2);
+        assert_eq!((mips[0].0, mips[0].1), (512, 512));
+    }
+
+    #[test]
+    fn cached_chain_with_a_base_staging_refuses_is_not_retained() {
+        // a 64x64 chain read at want=5 starts at 2x2
+        let tiny = vec![(2, 2, vec![0; 16])];
+        assert!(!bc7_fits_capacity(&tiny, Some(64 << 20)));
+        let ok = vec![(4, 4, vec![0; 16])];
+        assert!(bc7_fits_capacity(&ok, Some(64 << 20)));
+        assert!(!bc7_fits_capacity(&ok, None));
+        assert!(!bc7_fits_capacity(&ok, Some(8)));
+    }
+
+    #[test]
+    fn retained_blocks_are_stale_on_a_device_without_bc7() {
+        let chain = vec![(256, 256, vec![9; 256 * 256])];
+        assert!(!retained_bc7_stale_in(Some(&chain), Some(64 << 20), true));
+        assert!(retained_bc7_stale_in(Some(&chain), Some(64 << 20), false));
+        assert!(retained_bc7_stale_in(Some(&chain), None, true));
+        assert!(!retained_bc7_stale_in(None, None, false));
+    }
+
+    #[test]
+    fn deferred_uploads_join_the_walk_a_few_at_a_time() {
+        let mut q = PendingUploads::default();
+        let mut trash = Trash::default();
+        for id in 0..40 {
+            let mut u = pending(id, 0);
+            u.compressed = Some(vec![(4, 4, vec![0; 16])]);
+            q.push(u, false, 1.0, &mut trash);
+        }
+        q.push(pending(100, 0), false, 1.0, &mut trash);
+        assert_eq!(q.len(), 41);
+        q.promote_deferred(DEFERRED_WALK);
+        let walked = std::iter::from_fn(|| q.pop(&mut trash)).count();
+        assert_eq!(walked, DEFERRED_WALK + 1, "the copyable one and a bounded number of deferred ones");
+        assert_eq!(q.len(), 40 - DEFERRED_WALK);
+        // the ones left over are the oldest still waiting: a retry goes to the back
+        let mut retried = pending(0, 0);
+        retried.compressed = Some(vec![(4, 4, vec![0; 16])]);
+        q.requeue(retried, &mut trash);
+        q.promote_deferred(DEFERRED_WALK);
+        assert_eq!(q.pop(&mut trash).map(|u| u.id.as_u128()), Some(16));
+    }
+
+    /// `rerank` must refresh deferred priorities too: a remote avatar that
+    /// drops under scene priority (800 -> 200) must yield to scenery (600)
+    /// when deferred uploads are promoted. Empty heap/unready must not skip
+    /// the deferred queue.
+    #[test]
+    fn rerank_reorders_deferred_uploads_by_priority() {
+        let mut q = PendingUploads::default();
+        let mut trash = Trash::default();
+        let mut remote = pending(1, 0);
+        remote.compressed = Some(vec![(4, 4, vec![0; 16])]);
+        remote.original_pixels = 800.0;
+        q.push(remote, false, 800.0, &mut trash);
+        let mut scenery = pending(2, 0);
+        scenery.compressed = Some(vec![(4, 4, vec![0; 16])]);
+        scenery.original_pixels = 600.0;
+        q.push(scenery, false, 600.0, &mut trash);
+        assert_eq!(q.deferred.len(), 2);
+        assert!(q.heap.is_empty() && q.unready.is_empty());
+
+        let now = Instant::now();
+        let mut entries = HashMap::new();
+        // Waiting set: scene-priority ageing quarters remote demand (800 -> 200).
+        let mut remote_e = entry(None, 800.0);
+        remote_e.users.waiting = Some(now);
+        entries.insert(id(1), remote_e);
+        // Scenery is not aged: full 600.
+        entries.insert(id(2), entry(None, 600.0));
+
+        q.rerank(&entries, now);
+        assert_eq!(q.deferred.iter().find(|u| u.id == id(1)).unwrap().priority.pixels, 200.0);
+        assert_eq!(q.deferred.iter().find(|u| u.id == id(2)).unwrap().priority.pixels, 600.0);
+        q.promote_deferred(2);
+        let order: Vec<u128> = std::iter::from_fn(|| q.pop(&mut trash)).map(|u| u.id.as_u128()).collect();
+        assert_eq!(order, [2, 1], "scenery at 600 before remote discounted to 200");
+    }
+
+    #[test]
+    fn deferred_bc7_queue_stays_within_byte_budget() {
+        let mut q = PendingUploads::default();
+        let mut trash = Trash::default();
+        // Each chain is 8 MiB; nine of them exceed DEFERRED_BYTES_CAP (64 MiB).
+        let chunk = 8 << 20;
+        for n in 0..9u128 {
+            let mut u = pending(n, 0);
+            u.compressed = Some(vec![(64, 64, vec![0u8; chunk])]);
+            u.priority.pixels = 100.0 - n as f32; // earlier = slightly higher
+            q.push(u, false, 100.0 - n as f32, &mut trash);
+        }
+        assert!(q.deferred_bytes <= DEFERRED_BYTES_CAP);
+        assert!(q.deferred.len() <= DEFERRED_ENTRIES_CAP);
+        assert!(q.deferred.len() <= 8, "ninth must drop or displace within the 64 MiB cap");
+        assert_eq!(q.deferred_bytes, 8 * chunk as u64);
+    }
+
+    #[test]
+    fn unstaged_rgba_keeps_the_full_chain() {
+        let mips = vec![(512, 512, vec![255; 512 * 512 * 4]), (256, 256, vec![255; 256 * 256 * 4])];
+        let result = texture_result(Uuid::from_u128(2), 0, mips.clone(), (AlphaKind::Opaque, false), None, None);
+        let JobResult::Texture {
+            compressed,
+            staged,
+            mips: kept,
+            ..
+        } = result
+        else {
+            panic!("expected texture");
+        };
+        assert!(compressed.is_none());
+        assert!(staged.is_none());
+        assert_eq!(kept, mips);
+    }
 
     #[test]
     fn only_a_sculpt_needs_a_second_copy_of_decoded_rgba() {
@@ -8970,6 +9361,7 @@ mod tests {
             id: Uuid::from_u128(id),
             discard,
             staged: None,
+            compressed: None,
             mips: vec![(1, 1, vec![0; 4])],
             alpha: AlphaKind::Opaque,
             alpha_channel: false,
@@ -9122,12 +9514,12 @@ mod tests {
         let mut trash = Trash::default();
         let mut u = pending(42, 1);
         u.mips = [512, 256, 128, 64].map(|n| (n, n / 2, vec![1])).into();
-        q.push(u, true, 512.0);
+        q.push(u, true, 512.0, &mut trash);
         let mut u = q.pop(&mut trash).unwrap();
         u.fit_memory(128, 5, &mut trash);
         assert_eq!(u.discard, 3);
         assert_eq!(u.chain(), Some((TexelFormat::Rgba8, 128, 64, 2)));
-        q.requeue(u);
+        q.requeue(u, &mut trash);
         assert_eq!(q.queued((TexelFormat::Rgba8, 512, 256, 4)), 0);
         assert_eq!(q.queued((TexelFormat::Rgba8, 128, 64, 2)), 1);
         assert!(q.covers(&id(42), 0, 3));
@@ -9140,6 +9532,30 @@ mod tests {
         assert_eq!(u.mips.len(), 1);
     }
 
+    /// Slotless retained BC7: empty `mips`, blocks only in `compressed`.
+    /// Recovery trimming must drain the BC7 chain, not panic on RGBA.
+    #[test]
+    fn retained_bc7_fit_memory_trims_without_panic() {
+        let mut trash = Trash::default();
+        let mut u = pending(7, 0);
+        u.mips.clear();
+        u.compressed = Some(
+            [256, 128, 64, 32, 16, 8, 4]
+                .into_iter()
+                .map(|n| (n, n, vec![0u8; (n as usize / 4).max(1).pow(2) * 16]))
+                .collect(),
+        );
+        assert_eq!(u.chain().map(|c| (c.0, c.1, c.3)), Some((TexelFormat::Bc7, 256, 7)));
+        u.fit_memory(64, 6, &mut trash);
+        assert_eq!(u.discard, 2);
+        assert!(u.mips.is_empty());
+        assert_eq!(u.compressed.as_ref().map(|c| c.len()), Some(5));
+        assert_eq!(u.chain().map(|c| (c.0, c.1, c.3)), Some((TexelFormat::Bc7, 64, 5)));
+        u.fit_memory(16, 6, &mut trash);
+        assert_eq!(u.discard, 4);
+        assert_eq!(u.compressed.as_ref().map(|c| (c[0].0, c.len())), Some((16, 3)));
+    }
+
     #[test]
     fn uploads_not_copyable_yet_wait_apart() {
         let mut q = PendingUploads::default();
@@ -9147,9 +9563,9 @@ mod tests {
         // texture 1 is the most urgent, but a job still writes in its chunk
         let mut held = pending(1, 0);
         held.held = true;
-        q.push(held, true, 900.0);
-        q.push(pending(2, 0), true, 50.0);
-        q.push(pending(3, 0), false, 400.0);
+        q.push(held, true, 900.0, &mut trash);
+        q.push(pending(2, 0), true, 50.0, &mut trash);
+        q.push(pending(3, 0), false, 400.0, &mut trash);
         assert_eq!(q.len(), 3);
         q.promote_ready();
         // the copyable ones go, in their order, without meeting the other
@@ -9158,7 +9574,7 @@ mod tests {
         assert!(q.pop(&mut trash).is_none());
         assert_eq!(q.len(), 1);
         // its chunk is closed: it takes its place among the newer ones
-        q.push(pending(4, 0), true, 100.0);
+        q.push(pending(4, 0), true, 100.0, &mut trash);
         q.unready[0].held = false;
         q.promote_ready();
         assert!(q.unready.is_empty());
@@ -9167,8 +9583,8 @@ mod tests {
         // a coarser level waiting apart is dropped for a finer one in the heap
         let mut coarse = pending(5, 2);
         coarse.held = true;
-        q.push(coarse, true, 10.0);
-        q.push(pending(5, 0), true, 10.0);
+        q.push(coarse, true, 10.0, &mut trash);
+        q.push(pending(5, 0), true, 10.0, &mut trash);
         q.unready[0].held = false;
         q.promote_ready();
         let got: Vec<u8> = std::iter::from_fn(|| q.pop(&mut trash)).map(|u| u.discard).collect();
@@ -9189,9 +9605,9 @@ mod tests {
         // copyable or not, both wait for a layer of their size
         let mut held = sized(1, 0, &big);
         held.held = true;
-        q.push(held, true, 10.0);
-        q.push(sized(2, 0, &big), true, 20.0);
-        q.push(sized(3, 0, &small), true, 30.0);
+        q.push(held, true, 10.0, &mut trash);
+        q.push(sized(2, 0, &big), true, 20.0, &mut trash);
+        q.push(sized(3, 0, &small), true, 30.0, &mut trash);
         assert_eq!(
             (q.queued(rgba(4, 4, 3)), q.queued(rgba(2, 2, 2)), q.queued(rgba(8, 8, 4))),
             (2, 1, 0)
@@ -9199,11 +9615,11 @@ mod tests {
         // the one popped no longer counts; put back, it does again
         let u = q.pop(&mut trash).expect("upload");
         assert_eq!((u.id.as_u128(), q.queued(rgba(2, 2, 2))), (3, 0));
-        q.requeue(u);
+        q.requeue(u, &mut trash);
         assert_eq!(q.queued(rgba(2, 2, 2)), 1);
         // a coarser level retired on the way is forgotten too
-        q.push(sized(4, 2, &small), true, 90.0);
-        q.push(sized(4, 0, &big), true, 90.0);
+        q.push(sized(4, 2, &small), true, 90.0, &mut trash);
+        q.push(sized(4, 0, &big), true, 90.0, &mut trash);
         assert_eq!((q.queued(rgba(4, 4, 3)), q.queued(rgba(2, 2, 2))), (3, 2));
         q.unready[0].held = false;
         q.promote_ready();
@@ -9714,7 +10130,7 @@ mod tests {
         e.epoch = next_asset_epoch(&mut s.asset_epoch);
         let mut stale = pending(1, 0);
         stale.epoch = e.epoch;
-        s.uploads.push(stale, true, 10.0);
+        s.uploads.push(stale, true, 10.0, &mut s.trash);
         e.refresh = true;
         assert!(matches!(evictable(&s.entries, &id, since), Evictable::Busy));
         let e = s.entries.get_mut(&id).unwrap();
@@ -9725,7 +10141,7 @@ mod tests {
         assert!(!s.uploads.covers(&id, fresh, 0));
         let mut current = pending(1, 3);
         current.epoch = fresh;
-        s.uploads.push(current, true, 1.0);
+        s.uploads.push(current, true, 1.0, &mut s.trash);
         assert_eq!(s.uploads.pop(&mut s.trash).unwrap().epoch, fresh);
     }
 
@@ -9923,13 +10339,13 @@ mod tests {
     #[test]
     fn placeholders_then_largest_on_screen_then_oldest() {
         let mut q = PendingUploads::default();
-        q.push(pending(1, 0), false, 900.0); // upgrade, large
-        q.push(pending(2, 2), true, 10.0); // first texels, small
-        q.push(pending(3, 2), true, 400.0); // first texels, large
-        q.push(pending(4, 0), false, 50.0); // upgrade, small
-        q.push(pending(5, 2), true, 400.0); // same as 3, queued later
-        assert_eq!(q.len(), 5);
         let mut trash = Trash::default();
+        q.push(pending(1, 0), false, 900.0, &mut trash); // upgrade, large
+        q.push(pending(2, 2), true, 10.0, &mut trash); // first texels, small
+        q.push(pending(3, 2), true, 400.0, &mut trash); // first texels, large
+        q.push(pending(4, 0), false, 50.0, &mut trash); // upgrade, small
+        q.push(pending(5, 2), true, 400.0, &mut trash); // same as 3, queued later
+        assert_eq!(q.len(), 5);
         let order: Vec<u128> = std::iter::from_fn(|| q.pop(&mut trash)).map(|u| u.id.as_u128()).collect();
         assert_eq!(order, [3, 5, 2, 1, 4]);
     }
@@ -9937,11 +10353,11 @@ mod tests {
     #[test]
     fn coarser_level_is_dropped_when_a_finer_one_waits() {
         let mut q = PendingUploads::default();
-        q.push(pending(1, 2), true, 100.0);
-        q.push(pending(2, 2), true, 50.0);
-        // the full resolution of texture 1 arrives before its level 2 went
-        q.push(pending(1, 0), true, 100.0);
         let mut trash = Trash::default();
+        q.push(pending(1, 2), true, 100.0, &mut trash);
+        q.push(pending(2, 2), true, 50.0, &mut trash);
+        // the full resolution of texture 1 arrives before its level 2 went
+        q.push(pending(1, 0), true, 100.0, &mut trash);
         let got: Vec<(u128, u8)> = std::iter::from_fn(|| q.pop(&mut trash))
             .map(|u| (u.id.as_u128(), u.discard))
             .collect();
@@ -9951,8 +10367,8 @@ mod tests {
         assert_eq!(trash.len(), 1);
         // a coarser level queued after a finer one comes after it (the
         // caller drops it: the texture is finer by then)
-        q.push(pending(3, 0), true, 1.0);
-        q.push(pending(3, 2), true, 1.0);
+        q.push(pending(3, 0), true, 1.0, &mut trash);
+        q.push(pending(3, 2), true, 1.0, &mut trash);
         assert_eq!(q.pop(&mut trash).map(|u| u.discard), Some(0));
         assert_eq!(q.pop(&mut trash).map(|u| u.discard), Some(2));
         assert!(q.pop(&mut trash).is_none() && q.finest.is_empty());
@@ -9963,7 +10379,7 @@ mod tests {
         let mut q = PendingUploads::default();
         let mut trash = Trash::default();
         assert!(!q.covers(&id(1), 0, 5));
-        q.push(pending(1, 2), true, 100.0);
+        q.push(pending(1, 2), true, 100.0, &mut trash);
         // no decode again at 2 or coarser while it waits; a finer one may go
         assert!(q.covers(&id(1), 0, 2) && q.covers(&id(1), 0, 5));
         assert!(!q.covers(&id(1), 0, 1) && !q.covers(&id(2), 0, 5));
@@ -9978,11 +10394,11 @@ mod tests {
         let mut trash = Trash::default();
         let mut old = pending(1, 0);
         old.derived = true;
-        q.push(old, true, 100.0);
+        q.push(old, true, 100.0, &mut trash);
         let mut current = pending(1, 3);
         current.epoch = 1;
         current.derived = true;
-        q.push(current, true, 100.0);
+        q.push(current, true, 100.0, &mut trash);
         assert_eq!(q.derived, 2);
         assert!(!q.covers(&id(1), 0, 0));
         assert!(q.covers(&id(1), 1, 3));
@@ -9995,14 +10411,14 @@ mod tests {
     #[test]
     fn requeued_upload_keeps_its_place() {
         let mut q = PendingUploads::default();
-        q.push(pending(1, 0), true, 100.0);
-        q.push(pending(2, 0), true, 50.0);
-        // texture 1 is not ready (its staging chunk is still written)
         let mut trash = Trash::default();
+        q.push(pending(1, 0), true, 100.0, &mut trash);
+        q.push(pending(2, 0), true, 50.0, &mut trash);
+        // texture 1 is not ready (its staging chunk is still written)
         let first = q.pop(&mut trash).expect("upload");
         assert_eq!(first.id.as_u128(), 1);
-        q.requeue(first);
-        q.push(pending(3, 0), true, 75.0);
+        q.requeue(first, &mut trash);
+        q.push(pending(3, 0), true, 75.0, &mut trash);
         let order: Vec<u128> = std::iter::from_fn(|| q.pop(&mut trash)).map(|u| u.id.as_u128()).collect();
         assert_eq!(order, [1, 3, 2]);
     }
