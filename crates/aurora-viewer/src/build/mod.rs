@@ -4471,6 +4471,7 @@ impl BuildTool {
                 o.scale = sc;
             }
             o.velocity = Vec3::ZERO;
+            o.acceleration = Vec3::ZERO;
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
