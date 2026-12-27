@@ -5765,6 +5765,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
+| `AURORA_LIGHT_PILLARS=off\|<0..1>[,<height>]` | The light pillars off, or at this brightness (and height, 0..1), until the Aurora Weather window is used |
+| `AURORA_DEMO_LIGHT_PILLARS=street\|day\|walk` | A street of lamps under a fixed night or day sky, the light pillars on, a placed camera; `walk`: at night, nothing held (demo only) |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
@@ -5793,6 +5795,23 @@ both open states and the selection count. Capture at frame 620.
   soon as the avatar turns back (the trees keep the Second Life viewer's
   thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
   once, as in Firestorm.
+- **Light pillars (`AURORA_LIGHT_PILLARS`, `AURORA_DEMO_LIGHT_PILLARS`)**:
+  the Light pillars card of the Aurora Weather window, for this viewer only.
+  `AURORA_DEMO_LIGHT_PILLARS=street` (demo mode) answers the region's
+  environment with a fixed night, builds a street of lamps and houses with
+  more lamps on the hill behind, turns the pillars on at the sliders'
+  defaults and places the camera. Look for an upright beam over each street
+  lamp, each porch light and each far lamp, in the lamp's colour, about as
+  tall in the view near and far, hidden by the houses in front; none over
+  the lamp under the bus shelter's roof (right) nor over the pink sign
+  (left), which glows and gives no light. `day` is the same street in the
+  afternoon: no pillar. `walk` is the street at night to walk in: the
+  camera and the weather are left to you (turn the card on in the Aurora
+  Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
+  is the brightest and tallest. `AURORA_SNOW=0 AURORA_SNOW_LYING=1` puts
+  snow on it, with the pillars off too. A
+  capture needs the default 620 frames or so: the lamps' roofs are looked
+  for a few a frame, then the pillars fade in.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
@@ -6723,7 +6742,7 @@ both open states and the selection count. Capture at frame 620.
   lights chips), `snow` a snowfall that settles, with footprints (the
   ground card lists the snow's rows, the thunder card is greyed), `night`
   a clear sky with green northern lights (their preview shows the curtain
-  a little east of north). Click or drag on the wind's compass: the dot
+  a little east of north) and the light pillars on. Click or drag on the wind's compass: the dot
   goes where the pointer is, the arrow the other way, and "Wind from"
   follows in steps of 5°. Its switches are on (Precipitation off in
   `night`): turn the main switch on the summary's right off and every card

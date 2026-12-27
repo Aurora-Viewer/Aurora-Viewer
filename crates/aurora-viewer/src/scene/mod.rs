@@ -103,6 +103,7 @@ pub mod legacy_bump;
 pub mod legacy_mat;
 mod level_cache;
 pub mod light_beam;
+pub mod light_pillars;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
@@ -1211,6 +1212,8 @@ pub struct Scene {
     pub studio_stage: avatar_studio::Stage,
     /// Aurora Weather's tumbleweeds (their own meshes and records).
     pub tumbleweeds: tumbleweeds::Tumbleweeds,
+    /// Aurora Weather's light pillars: the lamps that have one.
+    pub light_pillars: light_pillars::LightPillars,
     /// Aurora Weather's wind at the camera (m/s, as sheltered as we are),
     /// None without it: the flexis feel it instead of the region's.
     pub weather_wind: Option<Vec3>,
@@ -2499,6 +2502,7 @@ impl Scene {
             studio_roots: Vec::new(),
             studio_stage: Default::default(),
             tumbleweeds: Default::default(),
+            light_pillars: Default::default(),
             weather_wind: None,
             debris_textures: Default::default(),
             studio_pose: Default::default(),

@@ -5826,6 +5826,7 @@ const PART_AXIS: u32 = 4u;
 const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
 const PART_RIBBON: u32 = 32u;
+const PART_PILLAR: u32 = 64u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -5936,6 +5937,17 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         // along (vs_particle); faded by u, each segment was a bead.
         let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    } else if ((in.flags & PART_PILLAR) != 0u) {
+        // Aurora Weather's light pillar, an axis quad too: u runs from its
+        // top (0) to the lamp (1), v across. A thin core in a wide soft
+        // halo; over the lamp's own light it comes in within a few
+        // hundredths of its height, then fades all the way up.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
+        let a2 = a * a;
+        let across = 0.35 * a2 + 0.65 * a2 * a2 * a2 * a2;
+        let up = clamp(1.0 - in.uv.x, 0.0, 1.0);
+        let along = smoothstep(0.0, 0.04, up) * (1.0 - up) * (1.0 - up);
+        tex = vec4<f32>(1.0, 1.0, 1.0, across * along);
     } else if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);

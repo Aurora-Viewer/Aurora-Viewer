@@ -13110,6 +13110,7 @@ impl App {
                 ap.shift(shift);
             }
             self.scene.tumbleweeds.shift(shift);
+            self.scene.light_pillars.shift(shift);
             self.worn_complete.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
@@ -15277,6 +15278,27 @@ impl App {
                     &mut self.scene.lists.particles,
                 );
             }
+            // Aurora Weather's light pillars, over the lamps at night (none
+            // with the local lights off: no lamp is lit then)
+            let look = self
+                .weather_now
+                .pillar_look()
+                .filter(|_| !scene_paused && studio_view.is_none() && self.settings.local_light_count > 0);
+            let mut out = std::mem::take(&mut self.scene.lists.particles);
+            self.scene.draw_light_pillars(
+                &self.world,
+                look,
+                &crate::scene::light_pillars::PillarView {
+                    eye: self.camera.position,
+                    range: self.settings.draw_distance,
+                    night: aurora_render::night(env.sky.sun_dir),
+                    now: world_frame,
+                    dt,
+                    world_dt,
+                },
+                &mut out,
+            );
+            self.scene.lists.particles = out;
             t_part = Instant::now();
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
@@ -17559,6 +17581,9 @@ impl App {
                 self.world.apply(event);
             }
             for event in crate::demo::fog::events(self.frame_count) {
+                self.world.apply(event);
+            }
+            for event in crate::demo::light_pillars::events(self.frame_count) {
                 self.world.apply(event);
             }
             for event in crate::demo::clouds::events(self.frame_count) {
@@ -26412,8 +26437,12 @@ impl ApplicationHandler for App {
                 self.settings.sync_night_sky();
             }
             // AURORA_DEMO_CLOUDS: the region's fixed sky, not a time of day
-            // (the clouds' and the fog's scenarios show the region's sky)
-            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() {
+            // (the clouds', the fog's and the light pillars' scenarios show the
+            // region's sky)
+            if crate::demo::clouds::scenario().is_some()
+                || crate::demo::fog::scenario().is_some()
+                || crate::demo::light_pillars::scenario().is_some()
+            {
                 self.panels.time_of_day = 0;
             }
             // AURORA_DEMO_NIGHT_SKY_CLOCK: the real time at this longitude
