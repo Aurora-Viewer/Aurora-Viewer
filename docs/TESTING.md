@@ -14148,13 +14148,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   48-hour note), and the new group's classic profile.
 - **`AURORA_DEMO_GOD=1`**: at frame 400 Advanced › Request Admin Status is
   asked, and the demo grants god level 200 at once (OpenSim's level for a
-  region owner or a grid god): the crown leads the navigation bar's parcel
+  region owner or a grid god): the top bar turns green (its islands, or the
+  classic bar; the dock, the menus and the windows keep their colour), the
+  crown leads the navigation bar's parcel
   icons, its tooltip names the level, and nearby chat says "Entering god
   mode, level 200". Advanced then offers "Leave admin status", which takes
-  the crown away with "Leaving god mode, level 200". Outside the demo the
+  the green and the crown away with "Leaving god mode, level 200". Outside the demo the
   request goes to the region (RequestGodlikePowers), which answers with
   GrantGodlikePowers or not at all. On an OpenSim grid, test as the region
-  owner: the crown and the notice on Ctrl+Alt+G, then gone on Leave. With the
+  owner: the green bar, the crown and the notice on Ctrl+Alt+G, then gone on Leave. With the
   level, Advanced › Admin appears: Object (its entries need a selection),
   Parcel and, outside OpenSim, Region. In the demo they are only logged
   ("admin: …").

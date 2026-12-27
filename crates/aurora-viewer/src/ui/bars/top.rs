@@ -169,6 +169,8 @@ pub fn show(
     base: &Row,
     classic: bool,
 ) -> BarAction {
+    // green in god mode, with the rest of the top bar
+    let p = &p.top_bar();
     if settings.composed {
         return composed(ui, p, icons, toolbar, settings, panels, mic, base, classic);
     }

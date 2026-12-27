@@ -518,6 +518,7 @@ pub fn show(
     if t.items.is_empty() {
         return;
     }
+    let in_top_bar = t.place == ChatThumbnails::TopRight && top_slot(&ctx).is_some();
     let slot = match (t.place, t.slot, top_slot(&ctx)) {
         (ChatThumbnails::Off, _, _) => return,
         (ChatThumbnails::ChatBar, Some(slot), _) => slot,
@@ -557,6 +558,8 @@ pub fn show(
     st.thumbnails.flashes.begin(now);
     let mut moving = false;
     if slot.island {
+        // an island of the top bar, green with the others in god mode
+        let p = &if in_top_bar { p.top_bar() } else { *p };
         islands::area(&ctx, p, "conversation_thumbnails", slot.rect, |ui| {
             if editing {
                 crate::ui::toolbar::edit_mode::preview(ui);

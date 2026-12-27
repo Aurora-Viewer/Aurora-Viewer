@@ -2894,6 +2894,9 @@ pub fn top_bars(
     if !st.classic_bars {
         return islands::top(ui, p, icons, panels, st, audio, audio_ui, media, notif, bell, toolbar, settings);
     }
+    // green in god mode, the favourites' row under it left as it is
+    let usual = p;
+    let p = &usual.top_bar();
     let mut action = BarAction::None;
     let mut audio_action = super::audio::AudioAction::None;
     let mut glass = None;
@@ -3206,7 +3209,7 @@ pub fn top_bars(
         super::widgets::finish_bar_glass(&painter, slot, bar.response.rect, p);
     }
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = favorites::row(ui.ctx(), p, icons, st.favorites, bar.response.rect);
+        let (row, a) = favorites::row(ui.ctx(), usual, icons, st.favorites, bar.response.rect);
         if let Some(a) = a {
             action = a;
         }

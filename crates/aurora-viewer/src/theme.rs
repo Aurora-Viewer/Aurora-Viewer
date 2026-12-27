@@ -5,6 +5,12 @@
 //   llui/lltexteditor.cpp, llui/lltexteditor.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerwindow.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/colors.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -132,7 +138,15 @@ pub struct Palette {
     /// dividers then get a light border (`muted_dim`), which the usual look
     /// leaves out.
     pub high_contrast: bool,
+    /// The region gives us a god level (Request Admin Status): the top bar
+    /// changes colour (`top_bar`). Set for the frame's interface, from
+    /// `World::god_level`.
+    pub god: bool,
 }
+
+/// How far the top bar's colour goes to `success` in god mode: enough to be
+/// seen at once, with the bar's `muted` text still at 4.5:1 on it.
+const GOD_TINT: f32 = 0.18;
 
 /// The skin's violets and navy where they carry a meaning: a region's
 /// rating, a legend, a beacon, a role. The interface accent and background
@@ -150,6 +164,26 @@ pub struct Marks {
 }
 
 impl Palette {
+    /// The palette of the top bar: `bar` turns green in god mode, as the
+    /// menu bar does in the reference viewers
+    /// (LLViewerWindow::setMenuBackgroundColor, indra/newview/
+    /// llviewerwindow.cpp, originally LGPL 2.1; MenuBarGodBgColor, the
+    /// FrogGreen of colors.xml). Aurora has no menu bar: the whole top bar
+    /// takes it, in the skin's own colours, so that a dark, a light or a high
+    /// contrast skin keeps its text readable. Their other tints, those of
+    /// Second Life's beta grid, are not followed.
+    pub fn top_bar(&self) -> Self {
+        if !self.god {
+            return *self;
+        }
+        Self {
+            bar: self.bar.lerp_to_gamma(self.success, GOD_TINT),
+            // (what is drawn in the bar is handed this palette: tinted once)
+            god: false,
+            ..*self
+        }
+    }
+
     /// The brand gradient in the world (docs/BRANDING.md: gradients are for
     /// brand elements), from its bright end to its deep one: teal, light
     /// indigo, violet, the colors of the aurora of the login screen. The
@@ -231,6 +265,7 @@ impl Theme {
             on_accent: hex(&self.on_accent),
             panel_alpha: self.panel_alpha,
             high_contrast: false,
+            god: false,
         }
     }
 
@@ -403,6 +438,26 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for FieldSize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// setMenuBackgroundColor: another colour while the god level is above
+    /// 0, the usual one again when it is left; readable in each palette.
+    #[test]
+    fn the_top_bar_turns_green_in_god_mode_only() {
+        let skin = Theme::default().skin_palette();
+        for usual in [skin, crate::high_contrast::palette()] {
+            assert_eq!(usual.top_bar().bar, usual.bar, "no god level");
+            let god = Palette { god: true, ..usual };
+            let bar = god.top_bar();
+            assert!(bar.bar.g() > bar.bar.r().max(bar.bar.b()), "green: {:?}", bar.bar);
+            assert!(bar.bar.g() >= usual.bar.g() + 30, "seen at once: {:?}", bar.bar);
+            assert_eq!(bar.top_bar().bar, bar.bar, "tinted once");
+            assert_eq!(bar.panel, usual.panel, "the windows keep their colour");
+            for text in [bar.ink, bar.muted] {
+                let contrast = crate::interface_colors::contrast(text, bar.bar);
+                assert!(contrast >= 4.5, "{text:?} on {:?}: {contrast}", bar.bar);
+            }
+        }
+    }
     use egui::{
         Event, ImeEvent, Shape,
         text::{CCursor, CCursorRange},

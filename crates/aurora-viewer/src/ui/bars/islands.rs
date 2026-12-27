@@ -307,6 +307,9 @@ pub fn top(
     toolbar: &mut crate::ui::toolbar::ToolbarUi,
     settings: &crate::ui::toolbar::ToolbarSettings,
 ) -> (BarAction, crate::ui::audio::AudioAction) {
+    // green in god mode, the favourites' row under it left as it is
+    let usual = p;
+    let p = &usual.top_bar();
     let mut action = BarAction::None;
     let ctx = ui.ctx().clone();
     let screen = ui.max_rect();
@@ -451,7 +454,7 @@ pub fn top(
     // the favourites' row (F2) under the place island: the windows stay
     // under it too
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = super::favorites::row(&ctx, p, icons, st.favorites, place_rect);
+        let (row, a) = super::favorites::row(&ctx, usual, icons, st.favorites, place_rect);
         if let Some(a) = a {
             action = a;
         }
