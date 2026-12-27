@@ -396,8 +396,20 @@ impl Scene {
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
         select_with_placed(&mut lights, view.max_lights, placed);
+        // the gobos that a worker is making
+        let mut making = Vec::new();
         for c in &mut lights {
-            if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+            if let (Some(mut id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
+                if placed_idx(c.idx) && !self.textures.gobo_ready(&id) {
+                    // the spot keeps the picture it has until then, or its
+                    // round beam
+                    making.push(id);
+                    let Some((shown, _)) = self.light_textures.get(&c.idx) else {
+                        sharpen(p);
+                        continue;
+                    };
+                    id = *shown;
+                }
                 let slot = self.projected_texture(renderer, c.idx, id);
                 // (a studio spot keeps its round beam until its texture is
                 // there, and when it never comes: no grey square meanwhile)
@@ -419,7 +431,7 @@ impl Scene {
             kept
         });
         let used = &self.light_textures;
-        textures.free_idle_gobos(renderer, |id| used.values().any(|(held, _)| held == id));
+        textures.free_idle_gobos(renderer, |id| making.contains(id) || used.values().any(|(held, _)| held == id));
         // the projectors of the list that weigh most on screen, among
         // those that reach into the half-space in front of the camera
         // (`shadow_weight`)

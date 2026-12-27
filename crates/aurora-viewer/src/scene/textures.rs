@@ -71,7 +71,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -2198,6 +2198,9 @@ pub struct TextureStreamer {
     /// local file or a media texture): the ones `note_lost_local` and
     /// `send_again` make again.
     local_procedural: HashSet<u32>,
+    /// The gobos that a worker makes, or has made, for the light that waits
+    /// for them (`gobo_ready`).
+    gobos_made: HashMap<Uuid, Arc<OnceLock<LocalMade>>>,
     /// The slots of `local_slots` refused for good when made again while
     /// they waited (they leave `local_waiting`): they show the missing grey,
     /// opaque, not coming, as an unavailable streamed texture
@@ -2868,6 +2871,7 @@ impl TextureStreamer {
             local_waiting: HashSet::new(),
             local_procedural: HashSet::new(),
             local_missing: HashSet::new(),
+            gobos_made: HashMap::new(),
             local_pending: HashMap::new(),
             local_images: HashMap::new(),
             legacy_bumps: HashMap::new(),
@@ -3309,14 +3313,18 @@ impl TextureStreamer {
     fn acquire_new(&mut self, table: &mut impl SlotTable, id: Uuid, source: TexSource, read_as: ReadAs) -> u32 {
         // Made here, never asked of the grid: the photo mode's gobos, and the
         // procedural textures of the offline demo.
-        if let Some(mut made) = LocalMade::make(&id) {
+        let gobo = gobos::find(&id).is_some();
+        // (a worker made the gobo beforehand: `gobo_ready`)
+        let ready = self.gobos_made.remove(&id).and_then(|made| Arc::into_inner(made)?.into_inner());
+        if let Some(mut made) = ready.or_else(|| LocalMade::make(&id)) {
             // Video memory short (no page for it): it stays a texture made
             // here, in a slot of its own showing the placeholder, and is
             // made again into it after a wait (`take_refused_local`,
             // app/lost_textures.rs). As a streamed entry it waited for a
             // download that no one serves, blank for good.
             let mut slot = table.create(&made.mips());
-            let short = slot.is_none() && table.refused_for_memory();
+            // (a full table makes a gobo wait as well)
+            let short = slot.is_none() && (gobo || table.refused_for_memory());
             if short {
                 slot = self.free_slot(table, read_as);
             }
@@ -3345,6 +3353,13 @@ impl TextureStreamer {
                 self.local_procedural.insert(slot);
                 return slot;
             }
+            if gobo {
+                // no slot to wait in either: its light asks again each frame
+                self.gobos_made.insert(id, Arc::new(OnceLock::from(made)));
+            }
+        }
+        if gobo {
+            return NO_SLOT;
         }
         self.add(table, id, source, Some(read_as))
     }
@@ -3653,7 +3668,7 @@ impl TextureStreamer {
             } else if self.local_waiting.remove(&slot) {
                 if table.show_missing(slot) {
                     // (the grey is opaque, and clicks find it all)
-                    log::warn!("texture {id}: the demo's own, refused for good when made again, shows the missing grey");
+                    log::warn!("texture {id}: made here, refused for good when made again, shows the missing grey");
                     self.local_missing.insert(slot);
                     set_slot_alpha(
                         &mut self.alpha_by_slot,
@@ -3669,7 +3684,7 @@ impl TextureStreamer {
                     // (texels of its own still there: a lost-write list
                     // named its slot after it was made; drawn, so its pick
                     // mask is back)
-                    log::warn!("texture {id}: the demo's own, refused for good when made again, keeps the texels it has");
+                    log::warn!("texture {id}: made here, refused for good when made again, keeps the texels it has");
                     if let Some(mask) = made.pick_mask
                         && let Some(old) = self.pick_masks.insert(id, mask)
                     {
@@ -4052,13 +4067,37 @@ impl TextureStreamer {
         self.local_images.remove(id);
     }
 
+    /// Whether a light can take the texture `id` now: any but a gobo that a
+    /// worker is still making. Reading its file and making its smaller sizes
+    /// takes longer than a frame has to spare: the light keeps what it shows
+    /// meanwhile, and asks again each frame.
+    pub fn gobo_ready(&mut self, id: &Uuid) -> bool {
+        if gobos::find(id).is_none() || self.local_slots.contains_key(id) {
+            return true;
+        }
+        let made = self.gobos_made.entry(*id).or_insert_with(|| {
+            let made = Arc::new(OnceLock::new());
+            let (id, out) = (*id, Arc::clone(&made));
+            rayon::spawn(move || {
+                if let Some(gobo) = LocalMade::make(&id) {
+                    let _ = out.set(gobo);
+                }
+            });
+            made
+        });
+        // (the worker has let go of it once it is done)
+        Arc::get_mut(made).is_some_and(|made| made.get().is_some())
+    }
+
     /// The gobos that no light uses give their video memory back (about 6 MB
-    /// each): one is made again from its file in a few milliseconds.
+    /// each), and those made for a light that has left are dropped: one is
+    /// made again from its file.
     pub fn free_idle_gobos(&mut self, renderer: &mut Renderer, used: impl Fn(&Uuid) -> bool) {
         self.free_idle_gobos_in(renderer, used);
     }
 
     fn free_idle_gobos_in(&mut self, table: &mut impl SlotTable, used: impl Fn(&Uuid) -> bool) {
+        self.gobos_made.retain(|id, _| used(id));
         let idle = |id: &&Uuid| gobos::find(id).is_some() && !used(id);
         while let Some(id) = self.local_slots.keys().find(idle).copied() {
             let slot = self.local_slots.get(&id).copied();
@@ -11116,6 +11155,50 @@ mod tests {
         let shown = s.preview_source(&other).image_at_size(other, 256).expect("shown");
         assert_eq!(shown.size, [512, 512]);
         assert!(!s.is_local(&other));
+    }
+
+    /// With no slot left at all, a gobo waits for one: as a texture of the
+    /// grid, it would be asked of the server, which does not have it.
+    #[test]
+    fn a_gobo_met_with_the_table_full_is_not_asked_of_the_grid() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            create_takes: true,
+            ..Default::default()
+        };
+        let id = gobos::Gobo::Window.asset();
+        assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), NO_SLOT);
+        assert!(!s.entries.contains_key(&id) && !s.is_settled(&id), "no texture of the grid");
+        // asked again each frame by its light: there once a slot is free
+        table.left.push(30);
+        assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
+        assert!(s.is_local(&id) && s.is_settled(&id));
+    }
+
+    /// Nothing of a gobo is read in a frame: a worker makes it, then its
+    /// light takes it. One whose light has left meanwhile is dropped.
+    #[test]
+    fn a_worker_makes_a_gobo_before_its_light_takes_it() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            left: vec![30],
+            create_takes: true,
+            ..Default::default()
+        };
+        let [id, left] = [gobos::Gobo::Window, gobos::Gobo::SharpCircle].map(gobos::Gobo::asset);
+        assert!(s.gobo_ready(&crate::demo::TEX_BUMPS), "only a gobo is waited for");
+        let start = Instant::now();
+        while !s.gobo_ready(&id) {
+            assert!(start.elapsed() < Duration::from_secs(60), "made");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!s.is_local(&id) && s.gobos_made[&id].get().is_some());
+        assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
+        assert!(s.gobos_made.is_empty() && s.is_local(&id) && s.gobo_ready(&id));
+        s.gobo_ready(&left);
+        assert!(s.gobos_made.contains_key(&left));
+        s.free_idle_gobos_in(&mut table, |used| *used == id);
+        assert!(s.gobos_made.is_empty() && s.is_local(&id) && table.freed.is_empty());
     }
 
     #[test]

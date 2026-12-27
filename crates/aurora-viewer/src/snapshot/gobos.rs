@@ -7,10 +7,12 @@
 //!
 //! A gobo has a texture id of its own, for this viewer alone: the texture
 //! streamer makes the picture from the file built in and never asks the grid
-//! for it (`scene::textures`). The id is written nowhere: a camera preset
+//! for it (`scene::textures`). The id is another at each start of the viewer,
+//! as that of an image of this PC, and is written nowhere: a camera preset
 //! keeps the gobo by its name ([`Gobo`]).
 
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 /// A gobo. Its name here is the one that the camera presets keep: it does not
@@ -76,8 +78,11 @@ pub const SETS: &[Set] = &[
     },
 ];
 
-/// The texture id of the first gobo; the others follow.
-const FIRST: u128 = 0xA0B0_605A_0000_4000_8000_0000_0000_0000;
+/// The texture id of the first gobo; the others follow. Drawn at random: the
+/// streamer serves an id to whoever asks for it, and an object of the world
+/// with an id the same for everyone would show the gobo on its face, to the
+/// users of this viewer alone.
+static FIRST: LazyLock<u128> = LazyLock::new(|| Uuid::new_v4().as_u128() & !0xFF);
 
 /// In the order of [`Gobo`].
 const ALL: [Gobo; 20] = [
@@ -105,7 +110,7 @@ const ALL: [Gobo; 20] = [
 
 /// The gobo whose texture is `id`.
 pub fn find(id: &Uuid) -> Option<Gobo> {
-    let index = id.as_u128().checked_sub(FIRST)?;
+    let index = id.as_u128().checked_sub(*FIRST)?;
     ALL.get(usize::try_from(index).ok()?).copied()
 }
 
@@ -127,7 +132,7 @@ pub fn picture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
 
 impl Gobo {
     pub fn asset(self) -> Uuid {
-        Uuid::from_u128(FIRST + self as u128)
+        Uuid::from_u128(*FIRST + self as u128)
     }
 
     pub fn name(self) -> &'static str {
@@ -196,11 +201,24 @@ mod tests {
         for other in [
             Uuid::nil(),
             Uuid::max(),
-            Uuid::from_u128(FIRST + ALL.len() as u128),
-            Uuid::from_u128(FIRST - 1),
+            Uuid::from_u128(*FIRST + ALL.len() as u128),
+            Uuid::from_u128(*FIRST - 1),
         ] {
             assert_eq!(find(&other), None);
             assert!(picture(&other).is_none());
+        }
+    }
+
+    /// Nobody in the world can name a gobo: an object whose face, or whose
+    /// light, had an id known beforehand would show a picture to the users of
+    /// this viewer alone, from video memory that only the studio lights keep.
+    #[test]
+    fn an_id_known_beforehand_is_no_gobo() {
+        // (the ids of the first version, the same for everyone)
+        for index in 0..ALL.len() as u128 {
+            let known = Uuid::from_u128(0xA0B0_605A_0000_4000_8000_0000_0000_0000 + index);
+            assert_eq!(find(&known), None);
+            assert!(picture(&known).is_none());
         }
     }
 
