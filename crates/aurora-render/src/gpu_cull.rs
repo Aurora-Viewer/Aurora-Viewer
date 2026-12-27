@@ -103,6 +103,9 @@ pub mod object_flags {
     /// while it is posed, not where `world_sphere` fell back on `sphere`.
     /// The sun's cascades leave out no other caster (shadow_occlusion.rs).
     pub const BOUNDED: u32 = 1024;
+    /// Can show in the first-person arms: the avatar's body, a mesh skinned
+    /// to its skeleton, or what hangs from a point of its arms.
+    pub const VIEW_ARM: u32 = 2048;
 }
 
 /// `CullObject::state` of an avatar entry, set every frame by the scene.
@@ -234,6 +237,10 @@ pub mod frame_flags {
     /// reach (shadow_occlusion.rs): for the readback alone, set after the
     /// frame's uniform was written, never read by the shader.
     pub const SHADOWS_TESTED: u32 = 32768;
+    /// The main view draws my avatar as first-person arms, placed from the
+    /// camera: what can show in them is in view wherever the body is.
+    /// (The top bit: those from 16 on are the projector maps', `SPOT`.)
+    pub const VIEW_ARMS: u32 = 1 << 31;
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -535,6 +542,9 @@ impl CullFrame {
             if show {
                 flags |= frame_flags::SHOW_SELF;
             }
+            if view.view_arms {
+                flags |= frame_flags::VIEW_ARMS;
+            }
         }
         for (k, s) in spots.iter().enumerate() {
             if s.is_some() {
@@ -571,6 +581,8 @@ impl CullFrame {
 pub struct GpuCullView {
     /// Own avatar slot and FirstPersonAvatarVisible; None outside mouselook.
     pub first_person: Option<(u32, bool)>,
+    /// My avatar drawn as first-person arms (`FrameParams::view_arms`).
+    pub view_arms: bool,
     /// Main view frustum (`CullView` planes; may be the frozen debug view).
     pub planes: [Vec4; 6],
     pub eye: Vec3,
@@ -785,8 +797,13 @@ pub fn face_bins_from(
         return (0, false);
     }
     let fl = frame.sizes[3];
+    let framed = if own_first_person && fl & frame_flags::VIEW_ARMS != 0 {
+        o.flags & object_flags::VIEW_ARM != 0
+    } else {
+        sphere_in(&frame.planes, c, r)
+    };
     let viewed = o.flags & object_flags::UNSEEN == 0
-        && sphere_in(&frame.planes, c, r)
+        && framed
         && !(own_first_person && (o.flags & object_flags::FIRST_PERSON_HIDDEN != 0 || f.bits & FACE_FIRST_PERSON_HIDDEN != 0));
     // what has faded out, or not come in yet, is in no other view either
     let hidden = past || gone == EDGE_GONE;
@@ -2115,6 +2132,46 @@ mod tests {
         }
     }
 
+    /// First-person arms: what can show in them is in the main view wherever
+    /// its real pose is, the rest of my avatar is not, and every other view
+    /// keeps the whole avatar.
+    #[test]
+    fn view_arms_ignore_the_frustum_and_leave_the_other_views() {
+        let mut frame = frame_for_tests();
+        frame.sizes[1] = 3;
+        frame.sizes[3] = frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER | frame_flags::MIRROR;
+        frame.groups[1] = 1;
+        let object = |flags| CullObject {
+            flags: object_flags::ACTIVE | flags,
+            avatar: 0,
+            state: avatar_state::FULL,
+            ..CullObject::NONE
+        };
+        let objects = vec![
+            object(object_flags::AVATAR | object_flags::VIEW_ARM),
+            object(object_flags::VIEW_ARM),
+            object(0),
+        ];
+        let faces: Vec<CullFace> = (0..3)
+            .map(|object| CullFace {
+                object,
+                bits: pass::OPAQUE | FACE_FIRST,
+                ..CullFace::NONE
+            })
+            .collect();
+        let spheres = vec![(Vec3::ZERO, 1.0); 3];
+        let bins = |frame: &CullFrame, i| face_bins(frame, &faces, &objects, &spheres, i).0;
+        let before: Vec<u32> = (0..3).map(|i| bins(&frame, i)).collect();
+        assert!(before.iter().all(|m| m & 1 != 0));
+        frame.sizes[3] |= frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF | frame_flags::VIEW_ARMS;
+        // a frustum nothing is in
+        frame.planes = [[0.0, 0.0, 0.0, -1.0e6]; 6];
+        assert_eq!([0, 1, 2].map(|i| bins(&frame, i) & 15), [1, 1, 0]);
+        for (i, before) in before.iter().enumerate() {
+            assert_eq!(bins(&frame, i) & !15, before & !15, "the other views keep the avatar");
+        }
+    }
+
     /// The constants shared with the shader have the same values.
     #[test]
     fn constants_match_wgsl() {
@@ -2133,7 +2190,9 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 54] = [
+        let pairs: [(&str, u32); 56] = [
+            ("F_VIEW_ARMS", frame_flags::VIEW_ARMS),
+            ("OBJ_VIEW_ARM", object_flags::VIEW_ARM),
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -3356,6 +3415,7 @@ mod tests {
         frame.groups[1] = 1;
         frame.sizes[3] = frame_flags::FIRST_PERSON
             | frame_flags::SHOW_SELF
+            | frame_flags::VIEW_ARMS
             | frame_flags::SHADOWS
             | frame_flags::REFLECTIONS
             | frame_flags::WATER

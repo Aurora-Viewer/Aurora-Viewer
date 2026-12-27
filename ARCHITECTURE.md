@@ -2382,7 +2382,12 @@ the Legacy Viewer priorities and offset throttle. `build::pointing_target`
 retains the picked point in the selected prim's frame and excludes worn
 objects. `app/pointing.rs` updates selection look-at and point-at, honoring
 Privacy's `lookat.private_point_at`. Remote hints share object-removal cleanup
-with look-at. `scene/anim/pointing.rs` supplies the editing arm's IK and
+with look-at. `scene/view_arms.rs` is the first-person arms (Aurora's own,
+off by default): a second copy of my avatar's palette, locked to the camera
+and read by the main view only (`FrameParams::view_arms`, object.wgsl
+`view_arms_record`, cull.wgsl `F_VIEW_ARMS`), its joints other than the arms'
+shrunk to a point; `scene/view_arms/sway.rs` is their sway (turns, movement,
+steps). `scene/anim/pointing.rs` supplies the editing arm's IK and
 additive gun targeting torso through the ordinary animation priority blender;
 it runs inside the existing parallel pose workers. Neither motion sends
 AgentAnimation requests. `demo_pointing.rs` exercises local/remote hints,

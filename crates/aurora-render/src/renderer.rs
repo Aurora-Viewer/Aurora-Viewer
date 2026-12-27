@@ -387,6 +387,10 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// First-person arms (`FrameParams::view_arms`), the main view only: x
+    /// my avatar's palette base, y the base of the arms' own palette, z 1
+    /// when they are drawn.
+    view_arms: [u32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -17187,6 +17191,11 @@ impl Backend {
             frame: self.frame_index,
             reset: taa.reset || self.motion_cut || self.prev_motion_view.is_none(),
         });
+        // (left at zero in every other pass: the shadows and the reflections
+        // keep the avatar's real pose)
+        if let Some([own, arms]) = f.view_arms {
+            main.view_arms = [own, arms, 1, 0];
+        }
         if let Some((view, proj)) = air_view {
             main.water_air_vp = air_vp.to_cols_array_2d();
             main.water_air_inv_vp = air_vp.inverse().to_cols_array_2d();

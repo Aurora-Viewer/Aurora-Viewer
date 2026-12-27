@@ -378,6 +378,37 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             605 | 610 | 615 | 650 | 680 | 740 | 800 => out.push(Step::Log),
             _ => {}
         },
+        // first-person arms holding a blaster ("-off": the avatar as it is
+        // posed, to compare), the view level, then up or down from 640
+        // their sway: a steady turn to the left, or a walk forward
+        "ml-arms-turn" => match frame {
+            600 => out.extend([Step::ToggleMouselook, Step::Log]),
+            700..=899 => out.push(Step::Drag(-6.0, 0.0)),
+            _ => {}
+        },
+        "ml-arms-walk" => match frame {
+            600 => out.extend([Step::ToggleMouselook, Step::Log]),
+            700 => out.push(Step::Walk(true)),
+            900 => out.push(Step::Walk(false)),
+            _ => {}
+        },
+        // the same, with a glance at the floor whose look-at target stays
+        // behind: the cursor moves once while the view is low
+        "ml-arms-glance" => match frame {
+            600 => out.extend([Step::ToggleMouselook, Step::Log]),
+            640..=679 => out.push(Step::Drag(0.0, 5.0)),
+            690 => out.push(Step::Cursor(700.0, 400.0)),
+            700..=739 => out.push(Step::Drag(0.0, -5.0)),
+            760 | 860 => out.push(Step::Log),
+            _ => {}
+        },
+        mode @ ("ml-arms" | "ml-arms-up" | "ml-arms-down" | "ml-arms-off" | "ml-arms-up-off" | "ml-arms-down-off") => match frame {
+            600 => out.extend([Step::ToggleMouselook, Step::Log]),
+            640..=679 if mode.contains("-up") => out.push(Step::Drag(0.0, -8.0)),
+            640..=679 if mode.contains("-down") => out.push(Step::Drag(0.0, 8.0)),
+            680 | 760 => out.push(Step::Log),
+            _ => {}
+        },
         "ml" => match frame {
             600 | 700 => out.extend([Step::ToggleMouselook, Step::Log]),
             604 | 608 | 612 | 620 | 640 | 704 | 708 | 712 | 720 | 740 => out.push(Step::Log),
@@ -644,9 +675,47 @@ pub fn follow_events(frame: u64, handle: aurora_net::RegionHandle, subject: glam
     }
 }
 
+/// What an `ml-arms…` scenario makes of the first-person arms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewArms {
+    /// Drawn, or the avatar as it is posed (`-off`).
+    pub on: bool,
+    /// Their height and distance (cm). None: the settings'.
+    pub moved: Option<(f32, f32)>,
+}
+
+/// None: another scenario, all as the settings have it.
+/// `ml-arms,<height>,<distance>` moves the arms, past the sliders' ends too.
+pub fn view_arms(spec: &str) -> Option<ViewArms> {
+    let mut cm = spec
+        .split(',')
+        .skip(1)
+        .map(|v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
+    spec.starts_with("ml-arms").then(|| ViewArms {
+        on: !spec.ends_with("-off"),
+        moved: cm.next().flatten().zip(cm.next().flatten()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_arms_scenarios_decide_the_arms() {
+        let (on, moved) = (true, None);
+        assert_eq!(view_arms("ml-arms-up"), Some(ViewArms { on, moved }));
+        assert_eq!(view_arms("ml-arms-up-off"), Some(ViewArms { on: false, moved }));
+        assert_eq!(
+            view_arms("ml-arms,8,-5"),
+            Some(ViewArms {
+                on,
+                moved: Some((8.0, -5.0))
+            })
+        );
+        assert_eq!(view_arms("ml-arms,8"), Some(ViewArms { on, moved }));
+        assert_eq!(view_arms("ml-floor"), None);
+    }
 
     #[test]
     fn alt_scenario_clicks_drags_then_walks() {

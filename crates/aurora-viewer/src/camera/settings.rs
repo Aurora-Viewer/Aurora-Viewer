@@ -496,6 +496,14 @@ pub struct CameraSettings {
     pub enable_mouselook: bool,
     /// FirstPersonAvatarVisible (Legacy Viewer), off by default.
     pub show_avatar_in_mouselook: bool,
+    /// First-person arms (Aurora's own, off by default): in mouselook the
+    /// arms and what they hold follow the view (scene/view_arms.rs).
+    pub first_person_arms: bool,
+    /// How much higher and farther than the pose holds them these arms are
+    /// drawn (cm, within `VIEW_ARMS_HEIGHT` and `VIEW_ARMS_DISTANCE`): for a weapon held too low,
+    /// or too near the eyes.
+    pub first_person_arms_height: f32,
+    pub first_person_arms_distance: f32,
     /// Optional animated eye position; mouse aim never follows head rotation.
     pub mouselook_follow_eyes: bool,
     /// Move the third-person avatar camera and focus with this animated joint.
@@ -570,6 +578,13 @@ pub enum VrView {
     Flycam,
 }
 
+/// How far down and up the first-person arms can be moved, in cm: higher, the
+/// shoulders, where the arms end, come into the view (at 10 with the demo's
+/// raised arms, whatever the distance).
+pub const VIEW_ARMS_HEIGHT: std::ops::RangeInclusive<f32> = -15.0..=8.0;
+/// How far nearer and farther, in cm.
+pub const VIEW_ARMS_DISTANCE: std::ops::RangeInclusive<f32> = -15.0..=15.0;
+
 impl Default for CameraSettings {
     fn default() -> Self {
         let (camera_offset, focus_offset, offset_scale) = CameraPreset::Rear.values().unwrap_or_default();
@@ -603,6 +618,9 @@ impl Default for CameraSettings {
             track_focus_object: true,
             enable_mouselook: true,
             show_avatar_in_mouselook: false,
+            first_person_arms: false,
+            first_person_arms_height: 0.0,
+            first_person_arms_distance: 0.0,
             mouselook_follow_eyes: false,
             third_person_follow_joint: None,
             third_person_follow_intensity: 100,
@@ -784,7 +802,31 @@ impl CameraSettings {
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
         self.mouselook_iff_range = fix(self.mouselook_iff_range, 0.0, 500.0, d.mouselook_iff_range);
+        let (height, distance) = (VIEW_ARMS_HEIGHT, VIEW_ARMS_DISTANCE);
+        self.first_person_arms_height = fix(self.first_person_arms_height, *height.start(), *height.end(), 0.0);
+        self.first_person_arms_distance = fix(self.first_person_arms_distance, *distance.start(), *distance.end(), 0.0);
         self
+    }
+}
+
+#[cfg(test)]
+mod view_arms_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_person_arms_stay_within_reach() {
+        let moved = |height: f32, distance: f32| {
+            let camera = CameraSettings {
+                first_person_arms_height: height,
+                first_person_arms_distance: distance,
+                ..Default::default()
+            }
+            .sanitized();
+            (camera.first_person_arms_height, camera.first_person_arms_distance)
+        };
+        assert_eq!(moved(4.0, -6.0), (4.0, -6.0));
+        assert_eq!(moved(400.0, 600.0), (8.0, 15.0));
+        assert_eq!(moved(f32::NAN, f32::INFINITY), (0.0, 0.0));
     }
 }
 

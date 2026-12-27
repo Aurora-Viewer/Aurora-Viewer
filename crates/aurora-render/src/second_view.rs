@@ -247,8 +247,10 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         gpu.pixel_scale = height as f32 * job.proj.y_axis.y;
         // the whole avatar: the second camera is not in mouselook
         gpu.first_person = None;
+        gpu.view_arms = false;
     }
     let mut params = main.params.clone();
+    params.view_arms = None;
     params.view = job.view;
     params.proj = job.proj;
     params.camera_pos = job.eye;

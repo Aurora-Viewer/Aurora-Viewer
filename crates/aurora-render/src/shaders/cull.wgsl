@@ -97,6 +97,8 @@ const OBJ_PHYSICAL: u32 = 256u;
 // left out of the photo's picture only (snapshot::isolate::View::Unseen):
 // out of the main view, still casting and in the reflections (#2316)
 const OBJ_UNSEEN: u32 = 512u;
+// can show in the first-person arms (F_VIEW_ARMS)
+const OBJ_VIEW_ARM: u32 = 2048u;
 const FACE_FIRST_PERSON_HIDDEN: u32 = 16u;
 
 // a skeleton's own anchor, from the first joint of its palette (common.wgsl)
@@ -134,6 +136,8 @@ const F_SHOW_SELF: u32 = 8192u;
 // projector map groups.w is the rain's shelter map: what moves is left out
 // of it
 const F_SPOT_SHELTER: u32 = 16384u;
+// my avatar drawn as first-person arms, placed from the camera
+const F_VIEW_ARMS: u32 = 2147483648u;
 
 struct CullFace {
     index_count: u32,
@@ -521,7 +525,11 @@ fn face_mask(i: u32) -> u32 {
     }
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
-    let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
+    var framed = sphere_in(frame.planes, c, r);
+    if (own_first_person && (fl & F_VIEW_ARMS) != 0u) {
+        framed = (o.flags & OBJ_VIEW_ARM) != 0u;
+    }
+    let viewed = (o.flags & OBJ_UNSEEN) == 0u && framed && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
     // what has faded out, or not come in yet, is in no other view either:
     // no shadow nor reflection of an object one does not see
     let hidden = past || gone == EDGE_GONE;

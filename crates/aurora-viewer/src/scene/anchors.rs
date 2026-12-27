@@ -1077,6 +1077,8 @@ impl Scene {
                 }
             }
         }
+        // (last: a copy of what my avatar's palette holds now)
+        self.write_view_arms(world, now, &mut moved);
         renderer.set_palette_updates(&self.palettes, &posed, &self.palette_fresh, PALETTE_JOINTS, moved);
         renderer.set_rt_avatar_palettes(
             self.palette_slots.get(&world.agent_id).map(|s| *s * PALETTE_JOINTS as u32),

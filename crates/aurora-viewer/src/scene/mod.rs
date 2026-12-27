@@ -173,6 +173,7 @@ mod texture_turn;
 mod texture_ui;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
+pub mod view_arms;
 pub mod water;
 mod water_bed;
 mod water_contacts;
@@ -652,6 +653,10 @@ pub struct ObjGpu {
     /// Avatar wearing this object (attachments), for the avatar limit.
     pub owner_avatar: Option<usize>,
     pub first_person_hidden: bool,
+    /// Hangs from an arm, or could be skinned to an avatar's: what the
+    /// first-person arms can show (view_arms.rs, `ObjGpu::view_arm`).
+    pub on_arm: bool,
+    pub avatar_skin: bool,
     /// Out of the rain's shelter map (`Scene::moves_for_shelter`): physical
     /// (FLAGS_USE_PHYSICS), moving, or moved a while ago.
     pub physical: bool,
@@ -685,6 +690,13 @@ pub struct ObjGpu {
 }
 
 impl ObjGpu {
+    /// What the first-person arms can show of the avatar wearing it: its
+    /// body and the meshes skinned to it (their other joints shrink to a
+    /// point), and what hangs from an arm.
+    fn view_arm(&self) -> bool {
+        self.is_avatar || self.on_arm || (self.rigged && self.avatar_skin)
+    }
+
     /// The level of detail of the geometry it asked for last, else of the
     /// one bound: what the margin of lod_fade.rs keeps.
     pub fn level(&self) -> Option<u8> {
@@ -809,6 +821,7 @@ impl ObjGpu {
             (avatar.is_some() || self.skeleton_owner.is_some(), object_flags::NO_PROBE),
             (posed.is_some(), object_flags::POSED),
             (self.first_person_hidden, object_flags::FIRST_PERSON_HIDDEN),
+            (self.view_arm(), object_flags::VIEW_ARM),
             (self.hidden, object_flags::HIDDEN),
             (self.unseen, object_flags::UNSEEN),
             (self.physical, object_flags::PHYSICAL),
@@ -887,6 +900,8 @@ struct CullCtx<'a> {
     /// The CPU lists are built: the rain's shelter map takes what stands
     /// still in its square, shadows or not (`DrawLists::shelter_casters`).
     shelter: bool,
+    /// My avatar, when the view draws it as first-person arms.
+    view_arms: Option<usize>,
 }
 
 /// An object that passed the tests: its culling sphere and the views it
@@ -938,7 +953,13 @@ fn object_visibility(
     }
     // (left out of the photo's picture only: out of the view, the rest
     // as the entire scene, #2316)
-    let in_view = !g.unseen && ctx.view.sphere_visible(sc, sr);
+    let framed = if ctx.view_arms.is_some() && avatar == ctx.view_arms {
+        // (placed from the camera, wherever the body is)
+        g.view_arm()
+    } else {
+        ctx.view.sphere_visible(sc, sr)
+    };
+    let in_view = !g.unseen && framed;
     let casts = ctx.shadows && d - sr < ctx.shadow_distance;
     let reflects = ctx.reflections && d - sr < ctx.reflection_distance;
     let probes = ctx.reflections;
@@ -1523,6 +1544,8 @@ pub struct Scene {
     pub agent_idx: Option<usize>,
     /// FirstPersonAvatarVisible while in mouselook; None otherwise.
     pub first_person: Option<bool>,
+    /// First-person arms (view_arms.rs).
+    view_arms: view_arms::ViewArms,
     rlva_render_state: (Option<Uuid>, bool, bool),
     /// The glTF materials `@setcam_textures` covers (`rlva_pbr_snapshot`).
     rlva_pbr_covered: HashSet<Uuid>,
@@ -2666,6 +2689,7 @@ impl Scene {
             env_tex: [(Uuid::nil(), 0); 6],
             agent_idx: None,
             first_person: None,
+            view_arms: Default::default(),
             rlva_render_state: (None, false, false),
             rlva_pbr_covered: HashSet::new(),
             lists: DrawLists::default(),
@@ -3750,6 +3774,7 @@ impl Scene {
         self.palette_free.clear();
         self.palette_fresh.clear();
         self.palette_count = self.live_morphs.slots;
+        self.view_arms = Default::default();
         self.live_morphs.uploaded = false;
     }
 
@@ -5408,6 +5433,8 @@ impl Scene {
             meshes::HighView::default()
         };
         let first_person_hidden = Self::attachment_first_person_hidden(world, idx);
+        let on_arm = !hud && Self::hangs_from_an_arm(world, idx);
+        let avatar_skin = Self::skeleton_owner(world, idx).is_some_and(|(_, i)| world.objects.get(i).is_some_and(|o| o.is_avatar()));
         // Only a new or pending mesh needs a frustum test for its queue
         // position. Keep the much more frequent resident path free of it.
         let own = hud || wearer.is_some_and(|(id, _)| id == world.agent_id);
@@ -5428,6 +5455,8 @@ impl Scene {
         g.hud = hud;
         g.owner_avatar = owner_avatar;
         g.first_person_hidden = first_person_hidden;
+        g.on_arm = on_arm;
+        g.avatar_skin = avatar_skin;
         g.physical = moving;
         // reflection probe with the box and mirror flags (LLReflectionProbeParams)
         let mirror = o.extra.reflection_probe.is_some_and(|p| p.flags & 0x4 != 0 && p.flags & 0x1 != 0);
@@ -7343,6 +7372,9 @@ impl Scene {
         } else {
             dd
         };
+        let view_arms = self
+            .agent_idx
+            .filter(|_| self.view_arms.drawn.is_some() && self.first_person.is_some());
         let ctx = CullCtx {
             view,
             draw_distance: listed_distance,
@@ -7351,6 +7383,7 @@ impl Scene {
             shadows,
             reflections,
             shelter: full,
+            view_arms,
         };
 
         // objects in parallel
@@ -7500,6 +7533,7 @@ impl Scene {
             }
             let own_first_person = self
                 .first_person
+                .map(|show| show || view_arms.is_some())
                 .filter(|_| self.agent_idx.is_some() && g.avatar(idx) == self.agent_idx);
             if own_first_person == Some(false) {
                 return;
@@ -8018,7 +8052,10 @@ impl Scene {
         self.lists.select_outline_prims = result.select_outline_prims;
         if gpu_mode {
             self.lists.gpu = Some(GpuCullView {
-                first_person: self.agent_idx.and_then(|own| self.first_person.map(|show| (own as u32, show))),
+                first_person: self
+                    .agent_idx
+                    .and_then(|own| self.first_person.map(|show| (own as u32, show || view_arms.is_some()))),
+                view_arms: view_arms.is_some(),
                 planes: view.planes,
                 eye: view.eye,
                 draw_distance: dd,
@@ -12484,9 +12521,11 @@ mod tests {
             shadows: true,
             reflections: true,
             shelter: false,
+            view_arms: None,
         };
         let gview = GpuCullView {
             first_person: None,
+            view_arms: false,
             planes: view.planes,
             eye,
             draw_distance: ctx.draw_distance,

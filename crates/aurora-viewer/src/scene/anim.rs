@@ -607,6 +607,25 @@ const JOINT_STATES: usize = 6;
 // older than the editing arm, rotation from native foot placement.
 type JointState = (i32, f32, Option<Quat>, Option<(Vec3, f32)>, bool, bool, Option<Quat>);
 
+/// A joint's rotation blended from its regular states, as `evaluate` does
+/// (LLJointStateBlender::blendJointStates), with no turn in place of the
+/// state `lean` (its priority and rotation). None: nothing turns the joint.
+fn blend_without(states: &[JointState], lean: (i32, Quat)) -> Option<Quat> {
+    let mut blended: Option<(f32, Quat)> = None;
+    for &(prio, w, r, _, additive, _, _) in states {
+        let Some(r) = r.filter(|_| !additive) else { continue };
+        let r = if (prio, r) == lean { Quat::IDENTITY } else { r };
+        blended = Some(match blended {
+            Some((sum, rot)) if sum > 0.0 => {
+                let total = (sum + w).min(1.0);
+                (total, nlerp(sum / total, r, rot))
+            }
+            _ => (w, r),
+        });
+    }
+    blended.map(|(_, rot)| rot)
+}
+
 thread_local! {
     // Keep the joint lists' capacity across poses on each worker. Taking
     // the buffer leaves an empty one for a nested evaluation.
@@ -892,6 +911,11 @@ pub struct Controller {
     /// matrices receive it: the head, the eyes and the camera stay where the
     /// avatar stands, and the held pose comes back with the last constraint.
     constraint_pelvis: Vec3,
+    /// The torso as its animations alone hold it (`self.rot` with the lean
+    /// of LLHeadRotMotion left out), and what the viewer's motions add to it
+    /// (`torso_turn`).
+    torso_animated: Quat,
+    torso_turn: Quat,
     /// How far the last evaluation moved the pelvis rest from the shaped
     /// base: `-pelvis_rest` while an animation keys the pelvis position
     /// (that key replaces a mesh pelvis override), zero otherwise. The
@@ -1522,6 +1546,13 @@ impl Controller {
     /// Skeleton-space position of the head as posed last frame.
     pub fn head_pos(&self) -> Option<Vec3> {
         self.posed.head.map(|h| h.1)
+    }
+
+    /// What the viewer's own motions turn the torso by over its animations,
+    /// in its parent's frame: the lean toward the look-at target
+    /// (LLHeadRotMotion), the aim (LLTargetingMotion), the body noise.
+    pub(super) fn torso_turn(&self) -> Quat {
+        self.torso_turn
     }
 
     /// Skeleton-space rotation of the head as posed last frame.
@@ -2242,6 +2273,10 @@ impl Controller {
                 }
             }
         }
+        if let Some(states) = lj.torso.and_then(|j| states.get(j)) {
+            let lean = (MEDIUM_PRIORITY, self.procedural.torso);
+            self.torso_animated = blend_without(states, lean).unwrap_or(self.torso_animated);
+        }
         // joints turned by an additive motion: the held pose stays without it
         let mut added_rot: Vec<(usize, Quat)> = Vec::new();
         let mut native_added_rot: Vec<(usize, Quat)> = Vec::new();
@@ -2359,6 +2394,9 @@ impl Controller {
             Some(rot)
         };
         let source_rotations = source_rotations.as_deref().unwrap_or(&self.rot);
+        if let Some(torso) = lj.torso.and_then(|j| source_rotations.get(j)) {
+            self.torso_turn = (*torso * self.torso_animated.inverse()).normalize();
+        }
         // Include additive source motions in placement, while keeping both
         // additive and placement deltas out of self.rot's held blend state.
         let protected = |joint: Option<usize>| {

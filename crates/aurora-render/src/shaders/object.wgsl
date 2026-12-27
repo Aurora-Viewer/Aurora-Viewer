@@ -468,7 +468,7 @@ fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
 // placed as it was then. Its live morphs (lip_delta) count as they are now:
 // their motion is left out.
 fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> mat2x4<f32> {
-    let prev = prev_placed_model(rec, in, frame.eye.xyz) * rest;
+    let prev = prev_placed_model(view_arms_record(rec), in, frame.eye.xyz) * rest;
     // both on this frame's curved planet: its centre moves with the camera,
     // which changes the drop by dÂ·Î”/R (a camera moving a metre a frame: a
     // fifth of a millimetre at 1 km on the Earth), no motion to show
@@ -487,7 +487,21 @@ fn skinned_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
 // 2048 m: up to a pixel on close objects, different whenever the view
 // changes).
 fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
-    return placed_model(rec, in, frame.eye.xyz, true);
+    return placed_model(view_arms_record(rec), in, frame.eye.xyz, true);
+}
+
+// First-person arms: in the main view, what my avatar's skeleton places
+// reads the arms' own palette (the viewer's scene/view_arms.rs), locked to
+// the camera. The precomputed products are of the real pose: a record
+// without them (identity.z, product_start) multiplies its joints here.
+fn view_arms_record(rec: DrawRecord) -> DrawRecord {
+    var r = rec;
+    if (frame.view_arms.z != 0u && (rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) != 0u
+        && rec.flags.y - frame.view_arms.x < PALETTE_STRIDE) {
+        r.flags.y = rec.flags.y - frame.view_arms.x + frame.view_arms.y;
+        r.identity.z = rec.identity.z & 1u;
+    }
+    return r;
 }
 
 // How much nearer a see-through face is tested than it lies, as a share of

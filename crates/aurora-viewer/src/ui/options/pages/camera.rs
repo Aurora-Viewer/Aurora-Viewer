@@ -283,6 +283,28 @@ fn mouselook(cx: &mut Cx) {
             &field!(camera.show_avatar_in_mouselook),
         );
         cx.toggle(
+            tr!("ui-options-camera-first-person-arms"),
+            tr!("ui-options-camera-first-person-arms-tip"),
+            &field!(camera.first_person_arms),
+        );
+        let off = !cx.s.camera.first_person_arms;
+        cx.subs(off, |cx| {
+            cx.slider_whole(
+                tr!("ui-options-camera-first-person-arms-height"),
+                tr!("ui-options-camera-first-person-arms-height-tip"),
+                &field!(camera.first_person_arms_height),
+                crate::camera::VIEW_ARMS_HEIGHT,
+                " cm",
+            );
+            cx.slider_whole(
+                tr!("ui-options-camera-first-person-arms-distance"),
+                tr!("ui-options-camera-first-person-arms-distance-tip"),
+                &field!(camera.first_person_arms_distance),
+                crate::camera::VIEW_ARMS_DISTANCE,
+                " cm",
+            );
+        });
+        cx.toggle(
             tr!("ui-options-camera-follow-eyes"),
             tr!("ui-options-camera-follow-eyes-tip"),
             &field!(camera.mouselook_follow_eyes),
