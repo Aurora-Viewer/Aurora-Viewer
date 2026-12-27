@@ -483,8 +483,11 @@ fn index(depth: f32, k: f32) -> f32 {
 /// the open sea's plane wave: it slows and shortens in the shallows, turns
 /// to face every shore and wraps round islands, its two arms crossing in
 /// their lee. In open water it is the plane wave exactly (the first-order
-/// update keeps linear fields). Water it reaches only across land (a pond, a
-/// strait behind an island as long as the grid) keeps the plane.
+/// update keeps linear fields). It crosses land only once it has been all
+/// over the water it reaches without: behind a long headland it comes round
+/// the end, however late, and never leaps to a way across. Water with no
+/// other way in (a pond, a strait behind an island as long as the grid)
+/// keeps the plane.
 /// With it, the ray label: which of the open sea's rays reaches each cell,
 /// as its distance across the open sea's way from `origin`, carried along
 /// the rays from the upwind cells the travel comes from (weighted as the
@@ -528,11 +531,12 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
         if entering && depth[i] > LAND {
             travel[i] = plane(i);
             afloat[i] = true;
-            heap.push(Reverse((Key(travel[i]), i)));
+            heap.push(Reverse((false, Key(travel[i]), i)));
         }
     }
     let k = swell.k.max(1e-4);
-    while let Some(Reverse((Key(t), i))) = heap.pop() {
+    // (those that came over land last, whatever their travel)
+    while let Some(Reverse((_, Key(t), i))) = heap.pop() {
         if done[i] || t > travel[i] {
             continue;
         }
@@ -548,34 +552,31 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
                 continue;
             }
             // the upwind (done) neighbours on each axis, with their labels
+            // (all afloat while the swell is still on the water)
             let at = |x: i32, y: i32| {
                 if x < 0 || y < 0 || x >= n as i32 || y >= n as i32 {
-                    return (f32::INFINITY, 0.0, false);
+                    return (f32::INFINITY, 0.0);
                 }
                 let c = y as usize * n + x as usize;
-                if done[c] {
-                    (travel[c], label[c], afloat[c])
-                } else {
-                    (f32::INFINITY, 0.0, false)
-                }
+                if done[c] { (travel[c], label[c]) } else { (f32::INFINITY, 0.0) }
             };
-            let lower = |p: (f32, f32, bool), q: (f32, f32, bool)| if q.0 < p.0 { q } else { p };
-            let (a, la, wa) = lower(at(nx - 1, ny), at(nx + 1, ny));
-            let (b, lb, wb) = lower(at(nx, ny - 1), at(nx, ny + 1));
+            let lower = |p: (f32, f32), q: (f32, f32)| if q.0 < p.0 { q } else { p };
+            let (a, la) = lower(at(nx - 1, ny), at(nx + 1, ny));
+            let (b, lb) = lower(at(nx, ny - 1), at(nx, ny + 1));
             let f = cell * index(depth[j], k);
-            let (t, l, wet) = if (a - b).abs() >= f || !a.is_finite() || !b.is_finite() {
-                if a < b { (a + f, la, wa) } else { (b + f, lb, wb) }
+            let (t, l) = if (a - b).abs() >= f || !a.is_finite() || !b.is_finite() {
+                if a < b { (a + f, la) } else { (b + f, lb) }
             } else {
                 let t = (a + b + (2.0 * f * f - (a - b) * (a - b)).sqrt()) * 0.5;
                 // (the label from both, as the rays come in between them)
-                let (ga, gb) = ((t - a).max(0.0), (t - b).max(0.0));
-                (t, (ga * la + gb * lb) / (ga + gb).max(1e-6), wa || wb)
+                let (wa, wb) = ((t - a).max(0.0), (t - b).max(0.0));
+                (t, (wa * la + wb * lb) / (wa + wb).max(1e-6))
             };
             if t < travel[j] {
                 travel[j] = t;
                 label[j] = l;
-                afloat[j] = wet && depth[j] > LAND;
-                heap.push(Reverse((Key(t), j)));
+                afloat[j] = afloat[i] && depth[j] > LAND;
+                heap.push(Reverse((!afloat[j], Key(t), j)));
             }
         }
     }
@@ -1121,6 +1122,31 @@ mod tests {
         // and behind the island, downwave, the swell is dimmed
         let lee = Vec2::splat(256.0) + swell.toward * 70.0;
         assert!(cell(lee.x, lee.y)[4] < 0.7, "shadow: {}", cell(lee.x, lee.y)[4]);
+    }
+
+    /// A long, narrow headland the swell would cross sooner than go round:
+    /// the water behind it, joined to the sea round its end, takes its delay
+    /// by that way all over, with no leap from a cell to the next.
+    #[test]
+    fn the_water_behind_a_long_headland_is_reached_round_its_end() {
+        let wall = |p: Vec2| (p.x - 256.0).abs() < 10.0 && p.y < 400.0;
+        for (toward, sea) in [(Vec2::X, 19.5), (-Vec2::X, 19.5), (Vec2::X, 10.0)] {
+            let ground = |p: Vec2| [if wall(p) { 23.0 } else { sea }, 20.0];
+            let g = sea_grid(Vec2::ZERO, 512.0, ground, &[], Vec2::ZERO, Swell { toward, k: 0.1 });
+            let at = |x: usize, y: usize| g[y * SEA_GRID + x][3];
+            let mut worst = (0.0, 0, 0);
+            for y in 0..SEA_GRID - 1 {
+                // (the headland is cells 61 to 66, the water it is smoothed
+                // into left out)
+                for x in (0..52).chain(75..SEA_GRID - 1) {
+                    let step = (at(x + 1, y) - at(x, y)).abs().max((at(x, y + 1) - at(x, y)).abs());
+                    if step > worst.0 {
+                        worst = (step, x, y);
+                    }
+                }
+            }
+            assert!(worst.0 < 30.0, "{toward}, ground at {sea}: {worst:?}");
+        }
     }
 
     /// A coast crossing the grid's edge: the swell's offsets there go on
