@@ -69,6 +69,9 @@ pub mod edge_fade;
 /// Land past the draw distance (AURORA_DEMO_FAR_TERRAIN).
 #[path = "demo_far_terrain.rs"]
 pub mod far_terrain;
+/// A closed hall around the crowd (AURORA_DEMO_HALL).
+#[path = "demo_hall.rs"]
+pub mod hall;
 
 pub(crate) const HANDLE: u64 = (256000u64 << 32) | 256000;
 
@@ -6610,6 +6613,19 @@ pub fn events() -> Vec<NetEvent> {
                 id += 1;
             }
         }
+    }
+    // AURORA_DEMO_HALL: a closed hall around the crowd
+    for (local_id, pos, scale) in hall::boxes(floor_at) {
+        add(prim(
+            local_id,
+            pos,
+            Quat::IDENTITY,
+            scale,
+            boxp,
+            te([0.62, 0.6, 0.56, 1.0], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
     }
     // AURORA_DEMO_EDGE_FADE: objects of every kind from near to far
     for (pos, scale, kind) in edge_fade::objects(height) {

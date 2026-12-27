@@ -231,6 +231,7 @@ pub mod shader_prune;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
+mod shadow_occlusion;
 mod shutter;
 mod skin_products;
 mod soft_shadows;
@@ -312,7 +313,7 @@ pub use contact_shadows::tile_reach as contact_tile_reach;
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
 pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};
-pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
+pub use film_readback::{FilmFrame, FilmRequest, LIVE_FILM_FRAMES, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
@@ -590,15 +591,45 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
     shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
 }
 
+/// The line of object.wgsl that lights a legacy face with the local lights
+/// under a classic sky: its colour and its highlights in one walk.
+const ONE_LAMP_WALK: &str = "local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);";
+/// The same light from a walk for each ([`two_lamp_walks`]).
+const TWO_LAMP_WALKS: &str = "local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
+                + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();";
+
+/// Whether a legacy face takes its colour and its highlights from one walk
+/// of the lamps, `asked` being AURORA_LAMP_WALKS. Not on a Mac: Apple's
+/// compiler for the M3 to the M5 refused pipelines written that way (#4687),
+/// and no such Mac has tried this one yet.
+fn one_lamp_walk(asked: Option<&str>, mac: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("2") => false,
+        _ => !mac,
+    }
+}
+
+/// `source` (object.wgsl, or a module made of it) with the two walks of the
+/// lamps `legacy_local` replaces: the same light, worked out twice
+/// (light_skip_tests.rs compares them).
+fn two_lamp_walks(source: &str) -> String {
+    source.replace(ONE_LAMP_WALK, TWO_LAMP_WALKS)
+}
+
 /// object.wgsl as the device takes it: without the attributes of the early
 /// depth test (`fs_blend_once`; `fs_depth_occlusion`, which then runs for
 /// the texels the depth would have ruled out, and writes the same) where
 /// the device does not know them, as on Metal. naga refuses a whole module
 /// for one entry point it cannot read, so every module made from
 /// object.wgsl (the scene, the stochastic transparency, the impostors)
-/// takes it from here (#3751).
+/// takes it from here (#3751). With two walks of the lamps on a Mac
+/// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    let mut source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
+        source = two_lamp_walks(&source).into();
+    }
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -744,6 +775,65 @@ mod shader_tests {
         validate(&src);
         // and with the debris drawn as the scene module has them
         validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
+    }
+
+    /// Mirrors `rain_veiled`'s water-side early exit (env.wgsl): when the
+    /// camera is above water, ordinary blended faces behind the drawn
+    /// surface (`over == 1`), or under the clip height when the surface is
+    /// unknown (`over < 0`), keep their colour so the fullscreen rain pass
+    /// alone hazes up to the water (`water_drawn_distance`). Portals never
+    /// take that skip: they draw after `fs_rain_far` without water clipping.
+    fn rain_veiled_skips_underwater_face(water_drawn_over: i32, world_z: f32, water_clip_z: f32, portal: bool) -> bool {
+        !portal && (water_drawn_over == 1 || (water_drawn_over < 0 && world_z < water_clip_z))
+    }
+
+    #[test]
+    fn rain_veiled_skips_underwater_faces_when_the_camera_is_above_water() {
+        let clip = 20.0;
+        // Behind the drawn water surface: no per-face haze on ordinary faces.
+        assert!(rain_veiled_skips_underwater_face(1, 10.0, clip, false));
+        assert!(rain_veiled_skips_underwater_face(1, 30.0, clip, false));
+        // In front of the surface: haze may apply (faces above water).
+        assert!(!rain_veiled_skips_underwater_face(0, 10.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(0, 30.0, clip, false));
+        // Unknown surface: the clip height decides, as `water_clip_above`.
+        assert!(rain_veiled_skips_underwater_face(-1, 19.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(-1, 20.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(-1, 21.0, clip, false));
+        // Portals behind water still take the per-face veil: they bypass
+        // water clipping and draw after fs_rain_far.
+        assert!(!rain_veiled_skips_underwater_face(1, 10.0, clip, true));
+        assert!(!rain_veiled_skips_underwater_face(1, 30.0, clip, true));
+        assert!(!rain_veiled_skips_underwater_face(-1, 19.0, clip, true));
+
+        // The shader keeps the same test after the camera-underwater exit,
+        // gated so portals do not take it.
+        let env = crate::env_wgsl().replace("\r\n", "\n");
+        let body = &env[env.find("fn rain_veiled(").expect("rain_veiled")..env.find("fn snow_mesh_grid(").expect("after rain_veiled")];
+        assert!(
+            body.contains("fn rain_veiled(col: vec3<f32>, world: vec3<f32>, portal: bool)")
+                && body.contains("if (!portal)")
+                && body.contains("let over = water_drawn_over(world);")
+                && body.contains("if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }"),
+            "rain_veiled must skip underwater faces with the water split's test, except portals"
+        );
+        assert!(
+            body.find("camera_underwater()").expect("camera check") < body.find("water_drawn_over(world)").expect("water-side check"),
+            "water-side skip follows the camera-underwater exit"
+        );
+
+        // Portal blend entry points pass portal=true; ordinary faces false.
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let blend = &object[object.find("fn fs_blend(").expect("fs_blend")..object.find("// ST_BEGIN").expect("after fs_blend")];
+        assert!(
+            blend.contains("rain_veiled(") && blend.contains(", true)") && blend.contains(", false)"),
+            "fs_blend must veil portals with portal=true and ordinary faces with false"
+        );
+        assert!(
+            object.contains("rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true)")
+                && object.contains("rain_veiled(c.rgb, in.world_pos, false)"),
+            "portal and ordinary rain_veiled call sites keep the portal flag"
+        );
     }
 
     /// Use the actual water projection/depth entry points with a constant
@@ -1631,6 +1721,21 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 
     fn has_line(lines: &[&str], line: &str, what: &str) {
         assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
+    }
+
+    /// The four number tables of the Avatar Studio's sky stay vectors: as
+    /// arrays read by the loop's index they made AMD's Windows driver reset
+    /// the card once splashes were drawn, whose shader holds that sky too
+    /// (#6763).
+    #[test]
+    fn the_studio_sky_reads_its_numbers_from_vectors() {
+        let sky = fn_lines(crate::common_wgsl(), "studio_sky_color");
+        for table in ["bases", "heights", "speeds", "phases"] {
+            let vector = format!("let {table} = vec4<f32>(");
+            assert!(sky.iter().any(|line| line.starts_with(&vector)), "{table} is not a vec4<f32>");
+        }
+        let array = sky.iter().find(|line| !line.starts_with("//") && line.contains("array<f32"));
+        assert_eq!(array, None, "an array of numbers in the studio's sky");
     }
 
     /// Without MSAA the masked faces of scene pass A pass only the surface

@@ -8061,7 +8061,6 @@ photo-quality-warning-text = Якість фото піднімає кожен �
 photo-quality-warning-ok = Усе одно увімкнути
 photo-quality-loading = Завантаження деталей… (текстур: { $count })
 photo-quality-off-after-crash = Вимикати якість фото після збою
-photo-quality-off-after-crash-help = Якщо Aurora аварійно завершує роботу або її зупинено, коли увімкнено «Якість фото», під час наступного запуску цей режим вимикається, і про це сказано на екрані входу.
 photo-freeze-hint = Знято зараз і залишається на екрані до збереження
 photo-freeze-world = Заморозити світ
 photo-freeze-world-hint = Аватари, анімації і все, що рухається, завмирають, а камера рухається далі.

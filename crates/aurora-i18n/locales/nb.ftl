@@ -7935,7 +7935,6 @@ photo-quality-warning-text = Fotokvalitet hever alle grafikkinnstillinger til ma
 photo-quality-warning-ok = Slå på likevel
 photo-quality-loading = Laster inn detaljene… ({ $count } teksturer)
 photo-quality-off-after-crash = Slå av fotokvalitet etter et krasj
-photo-quality-off-after-crash-help = Når Aurora krasjer eller stoppes mens Fotokvalitet er på, slår neste oppstart den av og sier fra om det på påloggingsskjermen.
 photo-freeze-hint = Tatt nå og holdt på skjermen til det er lagret
 photo-freeze-world = Frys verden
 photo-freeze-world-hint = Avatarer, animasjoner og alt som beveger seg står stille mens kameraet beveger seg videre.

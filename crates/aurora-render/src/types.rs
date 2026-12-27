@@ -3113,12 +3113,14 @@ impl CapturePass {
 /// The shadow pass of a frame, by cascade (near to far).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadowStats {
-    /// Casters drawn in each cascade.
+    /// Casters drawn in each cascade, without those left out for being
+    /// hidden from the light (shadow_occlusion.rs).
     pub draws: [u32; 3],
     /// Of which those of the CPU lists (with the GPU lists: the terrain).
     pub cpu_draws: [u32; 3],
     /// With AURORA_PROFILE and the GPU lists: triangles of the GPU casters,
-    /// then the rigged ones (avatars, rigged meshes) and their triangles.
+    /// then the rigged ones (avatars, rigged meshes) and their triangles,
+    /// these two before any is left out.
     pub triangles: [u32; 3],
     pub rigged_draws: [u32; 3],
     pub rigged_triangles: [u32; 3],

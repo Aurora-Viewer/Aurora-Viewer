@@ -8127,7 +8127,6 @@ photo-quality-warning-text = Пока открыто окно снимка, «К
 photo-quality-warning-ok = Всё равно включить
 photo-quality-loading = Загрузка деталей… (текстур: { $count })
 photo-quality-off-after-crash = Выключать качество для снимков после сбоя
-photo-quality-off-after-crash-help = Если Aurora завершится со сбоем или будет остановлена в этом режиме, при следующем запуске он выключится. Об этом сообщит экран входа.
 photo-freeze-hint = Кадр создаётся сейчас и остаётся на экране до сохранения.
 photo-freeze-world = Заморозить мир
 photo-freeze-world-hint = Аватары, анимации и всё движущееся замирают. Камера остаётся свободной.

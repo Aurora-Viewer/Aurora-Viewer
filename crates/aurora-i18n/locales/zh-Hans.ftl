@@ -7919,7 +7919,6 @@ photo-quality-warning-text = 在打开拍照窗口期间，照片级画质会将
 photo-quality-warning-ok = 仍然开启
 photo-quality-loading = 正在加载细节…（{ $count } 个纹理）
 photo-quality-off-after-crash = 崩溃后关闭照片级画质
-photo-quality-off-after-crash-help = 照片级画质开启时若 Aurora 崩溃或被停止，下次启动会将其关闭，并在登录界面说明。
 photo-freeze-hint = 即刻拍摄，保存前一直留在屏幕上
 photo-freeze-world = 冻结世界
 photo-freeze-world-hint = 相机移动时，化身、动画及一切会动的东西保持不动。
