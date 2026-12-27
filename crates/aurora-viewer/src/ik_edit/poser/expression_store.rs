@@ -7,7 +7,7 @@
 //!   Library::poll()      ◄─slots───  (missing or unreadable: built-ins)
 //!   add/rename/…/remove  ──slots──►  write_latest: atomic write, retried
 //!
-//! Aurora's own: the Legacy Viewer has no expression presets.
+//! Aurora's own: Firestorm has no expression presets.
 use super::expressions::{Joint, Slot, defaults};
 use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use serde::{Deserialize, Serialize};
