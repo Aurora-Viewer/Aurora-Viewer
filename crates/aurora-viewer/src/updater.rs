@@ -188,6 +188,9 @@ pub struct Updater {
     /// they tell of a moment later counts as one read just before, until the
     /// check of the channel followed has answered.
     replaced: Vec<u64>,
+    /// The check whose required update counts now: an older one, told later,
+    /// does not put its own back.
+    required_by: u64,
     /// That check is a periodic one, still running.
     quiet_check: bool,
     /// The download running or prepared was started by a periodic check:
@@ -295,6 +298,7 @@ impl Updater {
             prepared: None,
             generation: 0,
             replaced: Vec::new(),
+            required_by: 0,
             quiet_check: false,
             quiet_download: false,
             last_check: None,
@@ -440,18 +444,39 @@ impl Updater {
         // later, cannot put its own release back
         if generation == self.generation {
             self.replaced.clear();
-        } else if !replaced {
+        } else if !replaced || generation < self.required_by {
             return;
         }
         let asking = matches!(self.state, State::Checking | State::Rollback);
         // the check under way failed before the one it replaced has told
-        let failed = replaced && matches!(self.state, State::Error(_) | State::Idle);
-        if !self.quiet_check && (asking || failed) {
-            self.release = Some(release);
-            self.follow_grace(settings);
-            if failed && self.offer_again() {
-                self.open |= self.on_login_screen;
+        // (and may have offered again what another one had told)
+        let failed = replaced && matches!(self.state, State::Error(_) | State::Idle | State::Offer);
+        if self.quiet_check || !(asking || failed) {
+            return;
+        }
+        self.required_by = generation;
+        self.release = Some(release);
+        self.follow_grace(settings);
+        if !failed {
+            return;
+        }
+        if !self.offer_again() {
+            // (not offered on this channel: as when the check fails after it)
+            if matches!(self.state, State::Offer) {
+                self.state = State::Error(Failure::Network);
             }
+            return;
+        }
+        self.open |= self.on_login_screen;
+        if let Some(r) = self.release.as_ref().filter(|_| !self.open)
+            && announces(r, &self.announced, &settings.ignored_update)
+        {
+            // over the world: a notice, as for a late answer (`quiet_result`)
+            self.announced = r.tag.clone();
+            self.notice = Some(Notice {
+                version: r.version.clone(),
+                ready: false,
+            });
         }
     }
 
@@ -1433,6 +1458,57 @@ mod tests {
                 updater.poll(&mut settings, &mut info, rt.handle());
                 assert_eq!(updater.required(), counts, "told first: {told_first}, rollback: {rollback}");
                 assert_eq!(updater.blocks_login(), counts);
+            }
+        }
+    }
+
+    /// Two replaced checks each tell of a required update, before or after
+    /// the last check fails: the newer one's counts, in any order, and over
+    /// the world a notice tells it.
+    #[test]
+    fn the_newest_replaced_checks_required_update_counts_in_any_order() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        // the last check fails before the first is told, between, or never
+        for fails_at in [Some(0), Some(1), None] {
+            for newest_first in [false, true] {
+                for login in [true, false] {
+                    let case = format!("{fails_at:?}, newest first {newest_first}, login {login}");
+                    let mut updater = Updater::new(rt.handle(), Channel::Stable);
+                    updater.enabled = true;
+                    updater.on_login_screen = login;
+                    updater.state = State::Idle;
+                    updater.check(rt.handle(), false);
+                    let first = updater.generation;
+                    let mut settings = Settings::default();
+                    let mut info = LoginInfo::preview_release("0.2.0");
+                    for channel in [Channel::Beta, Channel::Stable] {
+                        settings.update_channel = channel;
+                        updater.poll(&mut settings, &mut info, rt.handle());
+                    }
+                    let mut told = [("v0.3.0", first), ("v0.4.0", first + 1)];
+                    if newest_first {
+                        told.reverse();
+                    }
+                    for (at, (tag, generation)) in told.into_iter().enumerate() {
+                        if fails_at == Some(at) {
+                            checked(&updater, Err(Failure::Network));
+                            updater.poll(&mut settings, &mut info, rt.handle());
+                        }
+                        let release = release(tag, true);
+                        updater.tx.send(Event::Required { release, generation }).expect("event");
+                        updater.poll(&mut settings, &mut info, rt.handle());
+                    }
+                    assert_eq!(updater.release.as_ref().map(|r| r.tag.as_str()), Some("v0.4.0"), "{case}");
+                    assert!(updater.required(), "{case}");
+                    if fails_at.is_some() {
+                        assert!(matches!(updater.state, State::Offer), "{case}");
+                        assert_eq!(updater.open, login, "{case}");
+                    }
+                    if fails_at == Some(0) {
+                        let notice = updater.take_notice().map(|n| n.version);
+                        assert_eq!(notice.as_deref(), (!login).then_some("0.4.0"), "{case}");
+                    }
+                }
             }
         }
     }
