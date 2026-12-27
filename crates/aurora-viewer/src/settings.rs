@@ -5012,11 +5012,20 @@ impl Settings {
             held.sync(self);
             held.restore(self);
         }
+        // (a distance the user set during the steps is told by them alone)
+        if let Some(mut hold) = self.autotune_hold {
+            hold.sync(self);
+            self.autotune_hold = Some(hold);
+        }
         if let Some(fov) = self.photo_fov_before.take() {
             self.camera.fov = fov;
         }
-        // the draw distance being stepped: the user's
-        if let Some(steps) = self.draw_stepping.take() {
+        // the draw distance being stepped: the user's, unless the user set
+        // another since the last step (a graphics level, the slider): that
+        // one is theirs, saved now (the next tick ends the steps on it)
+        if let Some(steps) = self.draw_stepping.take()
+            && self.draw_distance == steps.step
+        {
             self.draw_distance = steps.user;
         }
         // the values Autotune holds: the user's (after the two above, whose
