@@ -42,6 +42,9 @@
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llrender/llrendertarget.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // From PyKat Resident's Radiance Viewer, ported with the author's permission
 // (indra/):
 //   newview/rdwetlook.cpp
@@ -2340,9 +2343,14 @@ fn avatar_wet_lit(m: Material, v: vec3<f32>, lobes: WetLobes) -> Material {
 var<private> wet_lobes: WetLobes;
 var<private> wet_view: vec3<f32>;
 
+// Whether they take light.
+fn wet_lit() -> bool {
+    return wet_lobes.sheen > 0.0 || wet_lobes.bead > 0.0 || wet_lobes.meniscus > 0.0;
+}
+
 fn avatar_wet_local_light(in: VsOut) -> vec3<f32> {
     let w = wet_lobes;
-    if (w.sheen <= 0.0 && w.bead <= 0.0 && w.meniscus <= 0.0) {
+    if (!wet_lit()) {
         return vec3<f32>(0.0);
     }
     // added to the emissive, which a classic sky scales by its final scale
@@ -3000,23 +3008,35 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             add_light_glare(sc);
         }
         if (env > 0.0) {
-            // the view reflected to the plane the projector emits from
-            let pj = frame.projectors[i];
-            let ref_dir = reflect(-v, n);
-            let ds = dot(ref_dir, pj.dir.xyz);
-            if (ds < 0.0) {
-                let plane = pj.origin.xyz + pj.dir.xyz * (pj.params.x + 0.01);
-                let hit = world_pos + ref_dir * dot(plane - world_pos, pj.dir.xyz) / ds;
-                let stc = pj.matrix * vec4<f32>(hit, 1.0);
-                let uv = stc.xy / stc.w;
-                if (stc.z > 0.0 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
-                    let image = projector_specular(pj.tex.x, uv, (1.0 - spec.a) * 0.6);
-                    col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
-                }
+            let place = projector_image_at(i, world_pos, reflect(-v, n));
+            if (place.z > 0.0) {
+                let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
+                col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
             }
         }
     }
     return col;
+}
+
+// The softboxes' shadows on the material `m` (`softbox_prepare`), for all that
+// takes their light below: `legacy_local_spec` shows their image in a face with an
+// environment, and the wet look's drops and water line have normals of their own
+// (`avatar_wet_local`; its film has that of the face, but under snow).
+fn material_softboxes(m: Material, world_pos: vec3<f32>, frag: vec2<f32>) {
+    let w = wet_lobes;
+    let wet = w.bead > 0.0 || w.meniscus > 0.0 || (w.sheen > 0.0 && any(w.sheen_n != m.n));
+    let v = normalize(frame.camera_pos.xyz - world_pos);
+    let mirrored = select(vec3<f32>(0.0), reflect(-v, m.n), m.legacy_env > 0.0);
+    softbox_prepare(world_pos, m.n, frag, mirrored, wet);
+}
+
+// Whether a softbox's shadow changes the light of a face. No lamp lights a
+// `fullbright` one. Under a classic sky the lamps' light is multiplied by the
+// face's colour, zero for a `black` one (`shade_material`); under any other, their
+// highlights do not take that colour (`shade_pbr`). The wet look's highlights are
+// over all of these faces.
+fn softbox_counts(black: bool, fullbright: bool) -> bool {
+    return wet_lit() || !(fullbright || (black && is_classic_sky()));
 }
 
 struct Shaded {
@@ -3393,20 +3413,25 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             }
         }
     }
-    // the wet look's highlights from the local lights, kept by avatar_wet_on:
-    // here, once the layer's own share of the lamps is set above (a wet
-    // strand takes its own, not the skin's behind it)
-    m.emissive += avatar_wet_local_light(in);
     // What the lighting below leaves out with the same result (common.wgsl
     // `light_skip`). `plain`: a legacy face without highlights nor
     // environment, which takes the sun, the sky and the local lights on its
     // colour alone, and the sun's shadow on its sunlight alone (legacy_light
     // and legacy_local_spec return before anything else for it). `black`:
     // such a face of no colour, where each of those terms is a product by
-    // zero whatever its emissive mask (it mixes black with black).
+    // zero whatever its emissive mask (it mixes black with black). Under a
+    // sky that is not classic the local lights also give both a highlight,
+    // which does not take the colour (`shade_pbr`).
     let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
     let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
+    if (SOFTBOX_PATH && softbox_counts(black, (rec.flags.x & FLAG_FULLBRIGHT) != 0u)) {
+        material_softboxes(m, in.world_pos, in.clip.xy);
+    }
+    // the wet look's highlights from the local lights, kept by avatar_wet_on:
+    // here, once the layer's own share of the lamps is set above (a wet
+    // strand takes its own, not the skin's behind it)
+    m.emissive += avatar_wet_local_light(in);
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);

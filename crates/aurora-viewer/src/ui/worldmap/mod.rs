@@ -36,7 +36,7 @@ mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
 use super::minimap::{MapCamera, TRACK_COLOR, View, draw_directions, draw_self, draw_tracking, text_shadow, to_global};
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::settings::{MapSettings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::World;
@@ -1455,13 +1455,13 @@ impl WorldMapUi {
         egui::ComboBox::from_id_salt("worldmap-landmarks")
             .selected_text(current)
             .width(ui.available_width() - 4.0)
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 if lms.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-worldmap-no-landmarks-in-inventory")).color(p.muted));
                 }
                 for l in lms {
                     let sel = self.landmark.as_ref().is_some_and(|c| c.0 == l.0);
-                    if ui.selectable_label(sel, &l.2).clicked() {
+                    if widgets::choice_label(ui, sel, &l.2).clicked() {
                         world.map.clear_track();
                         self.landmark = Some(l);
                     }

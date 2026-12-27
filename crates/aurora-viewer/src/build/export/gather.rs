@@ -582,4 +582,12 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         ..map
     });
     assert!(matches!(input(&world, &mut scene, &selected, false, now), Err(Waiting::Properties)));
+
+    // The first part of a map gives no shape to a file: its rest is waited for.
+    let other = Uuid::from_u128(18);
+    let selected = Selection::new(world.objects.get(idx).unwrap(), None, None);
+    scene.textures.test_used(other, 1, Some(2));
+    scene.textures.test_sculpt_part(other);
+    assert!(scene.textures.sculpt_part(&other).is_some());
+    assert!(matches!(input(&world, &mut scene, &selected, false, now), Err(Waiting::Sculpt)));
 }

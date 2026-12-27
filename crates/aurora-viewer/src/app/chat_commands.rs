@@ -221,6 +221,8 @@ impl App {
                 let d = amount.apply(self.settings.draw_distance);
                 // the slider's range (the Legacy Viewer does not clamp here)
                 self.settings.draw_distance = d.clamp(crate::settings::DRAW_DISTANCE_MIN, crate::settings::DRAW_DISTANCE_MAX);
+                // the user's, also where it is the step's own or a tuned value
+                crate::settings::autotune::Hold::chosen_values(&mut self.settings, true, false);
                 self.report_command(aurora_i18n::tr!(
                     "app-chat-commands-draw-distance-set-to-m",
                     value0 = format!("{:.0}", self.settings.draw_distance)
@@ -273,8 +275,10 @@ impl App {
                 // RlvActions::canTouch refused: nothing is sent nor reported
                 Some(o) if !self.world.rlva_can_touch(o.key.region, o.key.local_id) => {}
                 Some(o) => {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    self.send(NetCommand::Touch {
+                        handle: o.key.region,
+                        local_id: o.key.local_id,
+                    });
                     self.report_command(aurora_i18n::tr!(
                         "app-chat-commands-touched-object-with-key",
                         id = format!("{}", id)
