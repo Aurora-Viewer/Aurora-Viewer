@@ -955,6 +955,7 @@ pub fn show(
     row: &bars::Row<'_>,
     button: &ToolButton,
 ) {
+    let p = &p.window();
     let ctx = &response.ctx;
     let settings = ToolbarUi::layout_configuration(ctx).unwrap_or_else(|| super::appearance::settings(ctx));
     if settings.drawer_of(&button.command).is_some() {

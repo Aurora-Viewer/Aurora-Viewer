@@ -830,6 +830,7 @@ fn more(ui: &mut egui::Ui, p: &Palette, world: &World, items: &[(Uuid, usize)], 
     } else {
         egui::RectAlign::TOP_END
     };
+    let p = &p.window();
     crate::ui::menu::dropdown_placed(&resp, p, egui::PopupCloseBehavior::CloseOnClick, Some((opens, 8.0)), |ui| {
         for &i in rest {
             let (id, n) = items[i];

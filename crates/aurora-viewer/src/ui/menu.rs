@@ -621,6 +621,7 @@ pub(crate) fn hide_menus(ctx: &egui::Context) {
 /// The right-click menus' popup, one copy for all of them: their bodies come
 /// as `dyn` (`widgets::dyn_body`).
 fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut dyn FnMut(&mut Ui)) -> bool {
+    let p = &p.window();
     if dismiss_on_window_change(popup.ctx()) {
         return false;
     }
@@ -708,6 +709,7 @@ fn placed(
     place: Option<(egui::RectAlign, f32)>,
     body: &mut dyn FnMut(&mut Ui),
 ) -> bool {
+    let p = &p.window();
     use egui::containers::menu::MenuConfig;
     // the tag hands the same style and rule to the sub-menus
     let config = MenuConfig::new().close_behavior(close).style(style(p));
@@ -2154,6 +2156,7 @@ fn hidden(ui: &mut Ui) -> egui::Response {
 /// down arrows move the selection (wrapping around) and Enter clicks it.
 /// Aurora's own: the Legacy Viewer's menus have no search.
 pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
+    let p = &p.window();
     let id = ui.layer_id().id.with("aurora_menu_search");
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let mut state = ui.data(|d| d.get_temp::<SearchState>(id)).unwrap_or_default();

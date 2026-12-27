@@ -640,6 +640,7 @@ fn icon_button_greyable(
 /// The right click of a home button: World › Set Home to Here, offered by
 /// the same rule; true when chosen.
 pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) -> bool {
+    let p = &p.window();
     let mut set = false;
     menu::context_menu(resp, p, |ui| {
         set = menu::item_if(ui, p, "home-check", aurora_i18n::tr!("world-set-home-here"), can_set_home);
@@ -663,6 +664,7 @@ pub(super) fn balance_switch(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, ac
 /// Legacy Viewer's "Show Currency Balance" of its status bar menu
 /// (menu_hide_navbar.xml, FSShowCurrencyBalanceInStatusbar), then Buy L$.
 pub(super) fn balance_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let p = &p.window();
     let shown = st.show_balance;
     balance_switch(ui, p, st, action);
     // the L$ received and spent under it, each on its own: nowhere to show
@@ -1033,6 +1035,7 @@ fn status_tip(status: &crate::world::status::StatusModes) -> String {
 /// The menu of the status light (and of the account island's picture):
 /// availability, automatic responses, refusals.
 fn status_menu_body(ui: &mut egui::Ui, p: &Palette, status: crate::world::status::StatusModes, action: &mut BarAction) {
+    let p = &p.window();
     {
         ui.set_min_width(250.0);
         // availability: one of four, like a presence menu. "Invisible"
@@ -2558,6 +2561,7 @@ fn landmark_star(
 /// The outline star's quick menu: Favorites, Landmarks, the Create Landmark
 /// window.
 fn star_menu(ui: &mut egui::Ui, p: &Palette) -> Option<StarAction> {
+    let p = &p.window();
     let mut out = None;
     if menu::item(ui, p, "star-filled", aurora_i18n::tr!("landmark-star-add-favorites")) {
         out = Some(StarAction::AddFavorite);
@@ -2919,7 +2923,7 @@ pub fn top_bars(
                 toolbar.source(&response, p, &main_button, settings.locked);
                 toolbar.appearance_context(&response, p, &main_button, settings.locked);
                 menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                    menu::searchable(ui, usual, |ui| super::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                 });
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
@@ -3049,7 +3053,7 @@ pub fn top_bars(
                             text_top: balance.rect.top(),
                             top: balance.rect.bottom() + 4.0,
                         };
-                        super::balance_gains::paint(ui.ctx(), p, &st.balance_gains, &anchor, font);
+                        super::balance_gains::paint(ui.ctx(), usual, &st.balance_gains, &anchor, font);
                         menu::context_menu(&balance, p, |ui| balance_menu(ui, p, st, &mut action));
                     }
                     // the conversations' thumbnails, left of the balance as
@@ -3978,6 +3982,7 @@ fn mic_button(
 /// both ends of the same conversation) and the way to the sound
 /// preferences. `list_open`: the list of a device combo is unfolded.
 fn mic_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, mic: &mut MicButton, list_open: &mut bool) {
+    let p = &p.window();
     super::widgets::overlay(ui, p, egui::Margin::same(10), |ui| {
         ui.set_width(340.0);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -4538,6 +4543,8 @@ fn toolbar_row_dyn(
             // with nothing to do now
             continue;
         }
+        // (the menus and lists below keep the windows' colours)
+        let p = &p.window();
         let catalogue = super::toolbar::commands::catalogue(ui.ctx());
         if b.command == "aurora_menu" || catalogue.find(&b.command).is_some_and(|entry| entry.group) {
             let settings = super::toolbar::appearance::settings(ui.ctx());

@@ -590,13 +590,14 @@ pub fn show(
     let previous_tip = ui.ctx().data(|data| data.get_temp::<String>(tip_id)).unwrap_or_default();
     let mut tip = None;
     let usual = p;
+    let tinted = usual.top_bar();
     let top_layer = ui.ctx().data(|data| data.get_temp::<egui::LayerId>(top_layer_id()));
     for slot in slots {
         // green in god mode, with the top bar it stands in; the favourites'
         // row under it left as it is (a drawer's or a floating row lies as
         // the top bar does, on a layer of its own)
         let top = slot.bar == Bar::Top && top_layer == Some(slot.layer);
-        let p = &if top { usual.top_bar() } else { *usual };
+        let p = if top { &tinted } else { usual };
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("toolbar_chrome", &slot.button.command))
@@ -779,7 +780,7 @@ pub fn show(
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     Some((egui::RectAlign::BOTTOM_START, 10.0)),
                     |ui| {
-                        crate::ui::menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                        crate::ui::menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
                     },
                 );
             }

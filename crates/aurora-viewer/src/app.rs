@@ -21824,7 +21824,11 @@ impl App {
         let mut a = UiActions::default();
         // god mode: the top bar's colour (`Palette::top_bar`)
         let p = crate::theme::Palette {
-            god: self.world.god_level > 0,
+            god: if self.world.god_level > 0 {
+                crate::theme::GodBar::On
+            } else {
+                crate::theme::GodBar::Off
+            },
             ..self.palette
         };
         let ctx = ui.ctx().clone();

@@ -363,6 +363,7 @@ fn place_options(resp: &egui::Response, p: &Palette, st: &StatusInfo, action: &m
 }
 
 fn options_body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut Option<BarAction>) {
+    let p = &p.window();
     let look = st.islands;
     if menu::check(
         ui,
@@ -588,6 +589,7 @@ fn place(
 /// the rights in words, then the teleport history, home, Places and the
 /// places seen last.
 fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
+    let p = &p.window();
     // the menu keeps the width of its cards: a recent place's or a
     // landmark's long name is cut in its row, which widened the frame past
     // them (an empty band at the right of About Land and the two fields)

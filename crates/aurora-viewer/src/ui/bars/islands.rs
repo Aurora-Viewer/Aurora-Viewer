@@ -427,7 +427,7 @@ pub fn top(
             egui::PopupCloseBehavior::CloseOnClickOutside,
             Some((egui::RectAlign::BOTTOM_START, 10.0)),
             |ui| {
-                menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                menu::searchable(ui, usual, |ui| crate::ui::toolbar::commands::show(ui, usual, toolbar, settings, ""));
             },
         );
     });
@@ -476,6 +476,7 @@ pub(super) fn menu_options(
     toolbar: &mut crate::ui::toolbar::ToolbarUi,
     locked: bool,
 ) {
+    let p = &p.window();
     menu::context_menu_of_button(resp, p, |ui| {
         let button = super::top::button("aurora_menu", "wolf");
         if toolbar.open && menu::check(ui, p, "bug-filled", aurora_i18n::tr!("bug-toolbar"), st.show_bug_report, true) {
@@ -626,7 +627,7 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
             text_top: rect.center().y - font.size / 2.0,
             top: island.bottom() + MARGIN,
         };
-        crate::ui::balance_gains::paint(ui.ctx(), p, &st.balance_gains, &anchor, font);
+        crate::ui::balance_gains::paint(ui.ctx(), &p.window(), &st.balance_gains, &anchor, font);
     }
     if let Some(money) = money {
         if money.hovered() {
@@ -1061,6 +1062,7 @@ fn traffic(ui: &mut egui::Ui, p: &Palette, icons: &Icons, st: &StatusInfo, rect:
 /// back from a right click on the clock or the latency beside where it was,
 /// not only from the online status picture's menus.
 fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, island: Rect, action: &mut BarAction) {
+    let p = &p.window();
     // Split controls expose their own functional properties; the old aggregate's
     // cross-field visibility choices belong to interface customization instead.
     if let Some(target) = crate::ui::toolbar::native_context::target(ui.ctx())
@@ -1233,6 +1235,7 @@ pub(super) fn system_tip(
     hovered: bool,
     action: &mut BarAction,
 ) {
+    let p = &p.window();
     let id = Id::unique("bars_system_tip");
     let (open_id, since_id) = (id.with("open"), id.with("since"));
     let now = ctx.input(|i| i.time);

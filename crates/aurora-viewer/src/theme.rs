@@ -99,7 +99,7 @@ pub fn hex(s: &str) -> Color32 {
 }
 
 /// Resolved colors for direct use in UI code.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub violet: Color32,
     pub indigo: Color32,
@@ -141,7 +141,20 @@ pub struct Palette {
     /// The region gives us a god level (Request Admin Status): the top bar
     /// changes colour (`top_bar`). Set for the frame's interface, from
     /// `World::god_level`.
-    pub god: bool,
+    pub god: GodBar,
+}
+
+/// The top bar's part of a palette (`Palette::top_bar`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GodBar {
+    /// No god level: the bar's usual colour.
+    #[default]
+    Off,
+    /// The top bar is drawn green.
+    On,
+    /// The palette is the green bar's own; what it replaced, in the order of
+    /// `Palette::on_bar`, for the menus opened from the bar.
+    Tinted([Color32; 11]),
 }
 
 /// How far the top bar's colour goes to `success` in god mode: enough to be
@@ -173,15 +186,53 @@ impl Palette {
     /// contrast skin keeps its text readable. Their other tints, those of
     /// Second Life's beta grid, are not followed.
     pub fn top_bar(&self) -> Self {
-        if !self.god {
+        // (what is drawn in the bar is handed this palette: tinted once)
+        if self.god != GodBar::On {
             return *self;
         }
-        Self {
-            bar: self.bar.lerp_to_gamma(self.success, GOD_TINT),
-            // (what is drawn in the bar is handed this palette: tinted once)
-            god: false,
-            ..*self
+        let mut p = *self;
+        let usual = p.on_bar().map(|c| *c);
+        p.bar = self.bar.lerp_to_gamma(self.success, GOD_TINT);
+        let ground = p.bar;
+        // what is written on it reads as well as before, up to the text's
+        // minimum: the interface's own colours can leave no margin
+        for c in p.on_bar().into_iter().skip(1) {
+            let need = crate::interface_colors::contrast(*c, self.bar).min(crate::interface_colors::TEXT);
+            *c = crate::interface_colors::readable(*c, ground, need);
         }
+        p.god = GodBar::Tinted(usual);
+        p
+    }
+
+    /// The palette of the menus, panels and lists opened from the top bar:
+    /// they keep the windows' colours, whatever the bar's.
+    pub fn window(&self) -> Self {
+        let mut p = *self;
+        if let GodBar::Tinted(usual) = self.god {
+            for (c, was) in p.on_bar().into_iter().zip(usual) {
+                *c = was;
+            }
+            p.god = GodBar::On;
+        }
+        p
+    }
+
+    /// What `top_bar` changes: the bar, then the text, the icons and the
+    /// states drawn on it.
+    fn on_bar(&mut self) -> [&mut Color32; 11] {
+        [
+            &mut self.bar,
+            &mut self.ink,
+            &mut self.muted,
+            &mut self.muted_dim,
+            &mut self.danger,
+            &mut self.success,
+            &mut self.warn,
+            &mut self.amber,
+            &mut self.rose,
+            &mut self.teal,
+            &mut self.violet_light,
+        ]
     }
 
     /// The brand gradient in the world (docs/BRANDING.md: gradients are for
@@ -265,7 +316,7 @@ impl Theme {
             on_accent: hex(&self.on_accent),
             panel_alpha: self.panel_alpha,
             high_contrast: false,
-            god: false,
+            god: GodBar::Off,
         }
     }
 
@@ -446,18 +497,44 @@ mod tests {
         let skin = Theme::default().skin_palette();
         for usual in [skin, crate::high_contrast::palette()] {
             assert_eq!(usual.top_bar().bar, usual.bar, "no god level");
-            let god = Palette { god: true, ..usual };
+            let god = Palette { god: GodBar::On, ..usual };
             let bar = god.top_bar();
             assert!(bar.bar.g() > bar.bar.r().max(bar.bar.b()), "green: {:?}", bar.bar);
             assert!(bar.bar.g() >= usual.bar.g() + 30, "seen at once: {:?}", bar.bar);
             assert_eq!(bar.top_bar().bar, bar.bar, "tinted once");
             assert_eq!(bar.panel, usual.panel, "the windows keep their colour");
+            assert_eq!(bar.window(), god, "its menus keep the windows' colours");
+            assert_eq!(usual.window(), usual);
             for text in [bar.ink, bar.muted] {
                 let contrast = crate::interface_colors::contrast(text, bar.bar);
                 assert!(contrast >= 4.5, "{text:?} on {:?}: {contrast}", bar.bar);
             }
         }
     }
+
+    /// Interface colours that leave the bar's text no margin: it reads as
+    /// well on the green.
+    #[test]
+    fn the_green_bar_keeps_its_text_readable() {
+        use crate::interface_colors::contrast;
+        let hex = |r, g, b| Color32::from_rgb(r, g, b);
+        for (bar, muted) in [
+            (hex(0x60, 0x60, 0x60), hex(0xDD, 0xDD, 0xDD)),
+            (hex(0xFF, 0xFF, 0xFF), hex(0x76, 0x76, 0x76)),
+        ] {
+            let usual = Palette {
+                bar,
+                muted,
+                god: GodBar::On,
+                ..Theme::default().skin_palette()
+            };
+            assert!(contrast(muted, bar) >= 4.5);
+            let green = usual.top_bar();
+            assert!(contrast(green.muted, green.bar) >= 4.5, "{:?} on {:?}", green.muted, green.bar);
+            assert_eq!(green.window(), usual);
+        }
+    }
+
     use egui::{
         Event, ImeEvent, Shape,
         text::{CCursor, CCursorRange},
