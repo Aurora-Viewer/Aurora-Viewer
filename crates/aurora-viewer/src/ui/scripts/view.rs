@@ -1214,7 +1214,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     if row.width() < 48.0 {
         return;
     }
-    let font = crate::ui::widgets::control_font(ui, 12.0);
+    let font = egui::TextStyle::Small.resolve(ui.style());
     let measure = |ui: &mut egui::Ui, text: &str| {
         ui.fonts_mut(|fonts| {
             fonts
@@ -1349,7 +1349,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         let pill = rect.shrink2(Vec2::new(0.0, 2.0));
         painter.rect_filled(
             pill,
-            radius,
+            0.0,
             p.raised.gamma_multiply(if resp.hovered() && clickable { 0.55 } else { 0.24 }),
         );
         if resp.hovered() && clickable {
