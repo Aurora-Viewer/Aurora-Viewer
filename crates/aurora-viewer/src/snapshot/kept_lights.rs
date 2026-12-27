@@ -96,10 +96,57 @@ fn stored(light: &PlacedLight) -> PlacedLight {
     }
 }
 
-/// A file of an account put back from a settings backup: a write of it still
-/// owed, an older one, is dropped, or it would come over this one.
+/// A file of an account put back from a settings backup, after its saves under
+/// way: a write of it still owed, an older one, is dropped, or it would come
+/// over this one. Not on the frame thread, which would wait.
 pub fn write_restored(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if !crate::saves::wait_for(path, crate::saves::BEFORE_READ) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     OWED.write(path, bytes.to_vec())
+}
+
+/// What a settings backup takes of the file: its last state, on the disk or
+/// still owed. Not on the frame thread, as [`write_restored`].
+pub fn read_for_backup(path: &std::path::Path) -> Option<Vec<u8>> {
+    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+    OWED.owed(path).or_else(|| std::fs::read(path).ok())
+}
+
+/// Lights kept in a session that ends before its file could be read, added to
+/// it by its save thread, once the saves under way are done.
+fn add_later(path: PathBuf, kept: Vec<PlacedLight>) {
+    use crate::atomic_file::Published;
+    crate::saves::in_turn(path.clone(), move || {
+        let bytes = match OWED
+            .owed(&path)
+            .map_or_else(|| crate::atomic_file::read_published(&path), Published::Bytes)
+        {
+            Published::Bytes(bytes) => Some(bytes),
+            Published::Absent => None,
+            Published::Refused(e) => {
+                log::warn!(
+                    "studio lights: the file cannot be read ({e}), {} kept in this session are not saved",
+                    kept.len()
+                );
+                return;
+            }
+        };
+        let mut all = PlacedLights::default();
+        let mut file = KeptFile {
+            path: Some(path.clone()),
+            ..KeptFile::default()
+        };
+        if let Some(bytes) = bytes {
+            file.take(bytes, &mut all);
+        }
+        all.restore(kept);
+        if let Some(bytes) = file.changed(&all)
+            && let Err(e) = OWED.write(&path, bytes)
+        {
+            log::warn!("studio lights not saved ({e}); kept, tried again later");
+        }
+    });
 }
 
 impl KeptFile {
@@ -165,6 +212,21 @@ impl KeptFile {
         }
     }
 
+    /// What the file is to hold, if the lights kept are no longer those it
+    /// has.
+    fn changed(&mut self, lights: &PlacedLights) -> Option<Vec<u8>> {
+        if lights.kept().map(stored).eq(self.saved.iter().copied()) {
+            return None;
+        }
+        self.saved = lights.kept().map(stored).collect();
+        let file = File {
+            lights: self.saved.clone(),
+        };
+        serde_json::to_vec_pretty(&file)
+            .inspect_err(|e| log::warn!("studio lights not saved: {e}"))
+            .ok()
+    }
+
     /// Written if the lights kept are no longer those of the file.
     pub fn save(&mut self, lights: &mut PlacedLights) {
         if self.unread.is_some_and(|at| Instant::now() >= at) {
@@ -173,20 +235,7 @@ impl KeptFile {
         let Some(path) = self.path.clone().filter(|_| self.unread.is_none()) else {
             return;
         };
-        if lights.kept().map(stored).eq(self.saved.iter().copied()) {
-            return;
-        }
-        self.saved = lights.kept().map(stored).collect();
-        let file = File {
-            lights: self.saved.clone(),
-        };
-        let bytes = match serde_json::to_vec_pretty(&file) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                log::warn!("studio lights not saved: {e}");
-                return;
-            }
-        };
+        let Some(bytes) = self.changed(lights) else { return };
         crate::saves::replace(path.clone(), move || {
             if let Err(e) = OWED.write(&path, bytes) {
                 log::warn!("studio lights not saved ({e}); kept, tried again later");
@@ -194,15 +243,17 @@ impl KeptFile {
         });
     }
 
-    /// The session or the viewer ends: the last save. A file that still cannot
-    /// be read is left as it is, without the lights kept since the login.
+    /// The session or the viewer ends: the last save. When the file still
+    /// cannot be read, the lights kept since the login are added to it later
+    /// ([`add_later`]).
     pub fn close(&mut self, lights: &mut PlacedLights) {
         if self.unread.is_some() {
             self.unread = Some(Instant::now());
         }
         self.save(lights);
-        if self.unread.is_some() && lights.kept().next().is_some() {
-            log::warn!("studio lights: the file could not be read, those kept on in this session are not saved");
+        let kept: Vec<_> = lights.kept().map(stored).collect();
+        if let Some(path) = self.path.take_if(|_| self.unread.is_some() && !kept.is_empty()) {
+            add_later(path, kept);
         }
     }
 }
@@ -210,7 +261,7 @@ impl KeptFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::placed_lights::{Kind, MAX_KEPT};
+    use crate::snapshot::placed_lights::{Kind, MAX_KEPT, MOST_READ};
     use uuid::Uuid;
 
     /// A folder of the test's own, taken away with it.
@@ -374,8 +425,12 @@ mod tests {
         assert!(file.unread.is_some());
         now.lights.push(light(7, true));
         file.save(&mut now);
-        file.close(&mut now);
         assert!(written(&path) && path.is_dir(), "left as it is");
+        // nor as another session ends, whose lights could not join it
+        let (mut other, mut gone) = login(&path);
+        gone.lights.push(light(8, true));
+        other.close(&mut gone);
+        assert!(written(&path) && path.is_dir());
         std::fs::remove_dir(&path).unwrap();
         let kept = File {
             lights: vec![light(0, true), light(7, true)],
@@ -383,7 +438,8 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&kept).unwrap()).unwrap();
         file.save(&mut now);
         assert_eq!(now.lights.len(), 1, "not tried again at every frame");
-        file.close(&mut now);
+        file.unread = Some(Instant::now());
+        file.save(&mut now);
         assert!(written(&path));
         let ids: Vec<_> = login(&path).1.lights.iter().map(|l| (l.slot, l.id.as_u128())).collect();
         assert_eq!(ids, [(0, 1), (1, 8), (7, 8)]);
@@ -406,13 +462,35 @@ mod tests {
         let mut now = PlacedLights::default();
         let mut file = KeptFile::open_within(path.clone(), &mut now, Duration::ZERO);
         now.lights.push(light(5, true));
-        file.close(&mut now);
+        file.save(&mut now);
         assert_eq!(now.lights, [light(5, true)], "the older state is not shown");
+        // the session ends first: its light waits for that save, and joins it
+        file.close(&mut now);
         std::fs::write(&path, bytes(1)).unwrap();
         drop(saving);
-        file.close(&mut now);
         assert!(written(&path));
         assert_eq!(login(&path).1.lights, [light(1, true), light(5, true)]);
+        // nothing else is written of that session
+        now.lights.clear();
+        file.close(&mut now);
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights.len(), 2);
+    }
+
+    /// A backup taken while a save is refused has the lights of now.
+    #[test]
+    fn a_backup_has_what_is_still_owed() {
+        let folder = Folder::new();
+        let path = folder.file();
+        assert_eq!(read_for_backup(&path), None);
+        std::fs::write(&path, b"older").unwrap();
+        assert_eq!(read_for_backup(&path).as_deref(), Some(&b"older"[..]));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(OWED.write(&path, b"newer".to_vec()).is_err());
+        assert_eq!(read_for_backup(&path).as_deref(), Some(&b"newer"[..]));
+        std::fs::remove_dir(&path).unwrap();
+        OWED.retry_now();
     }
 
     /// Put back from a backup, a file is the one a login reads, whatever was
@@ -469,11 +547,16 @@ mod tests {
         let folder = Folder::new();
         let path = folder.file();
         let many = File {
-            lights: (0..100).map(|n| light(n, true)).collect(),
+            lights: (0..200).map(|n| light(n, true)).collect(),
         };
         std::fs::write(&path, serde_json::to_vec(&many).unwrap()).unwrap();
-        assert_eq!(login(&path).1.lights.len(), MAX_KEPT);
+        assert_eq!(login(&path).1.lights.len(), MOST_READ);
         assert!(crate::tolerant::backup_path(&path).is_file(), "the others are not lost");
+        // more than can be kept, when the file came late: none is dropped
+        let late = File {
+            lights: (0..MAX_KEPT as u8 + 5).map(|n| light(n, true)).collect(),
+        };
+        assert_eq!(read(&serde_json::to_vec(&late).unwrap()), (late.lights, true));
     }
 
     #[test]

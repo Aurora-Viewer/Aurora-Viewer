@@ -33,8 +33,11 @@ use uuid::Uuid;
 /// softbox, which asks for a projector shadow map
 /// (`snapshot::light::projector_budget`): no more than the renderer has.
 pub const MAX: usize = 8;
-/// The most lights kept, wherever they stay.
+/// The most lights kept, wherever they stay: past them, no other can be.
 pub const MAX_KEPT: usize = 64;
+/// The most that are read from the file. There can be more than [`MAX_KEPT`]
+/// in it: those kept while it could not be read came on top of its own.
+pub const MOST_READ: usize = 2 * MAX_KEPT;
 const _: () = assert!(MAX <= aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS);
 /// 1: the brightest prim light (white, intensity 1).
 pub const BRIGHTNESS: RangeInclusive<f32> = 0.0..=4.0;
@@ -862,14 +865,14 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
 }
 
 /// Lights kept in an earlier session, as read from their file: [`mend`],
-/// [`MAX_KEPT`] at most. One measured from the avatar or the podium and
+/// [`MOST_READ`] at most. One measured from the avatar or the podium and
 /// nowhere near it is damaged: it would never be seen, nor found to be
 /// removed.
 pub fn mend_kept(lights: &mut Vec<PlacedLight>) {
     mend(lights);
     let near = |p: &[f64; 3]| p.iter().all(|v| v.abs() < HELD_REACH);
     lights.retain(|l| l.stays == Stays::Place || near(&l.position) && near(&l.target));
-    lights.truncate(MAX_KEPT);
+    lights.truncate(MOST_READ);
     for l in lights {
         l.keep = true;
         l.name();
@@ -1469,9 +1472,9 @@ mod tests {
             ..one()
         };
         let mut lights = vec![lost, bad(one())];
-        lights.extend(std::iter::repeat_n(bad(PlacedLight { id: Uuid::nil(), ..one() }), 80));
+        lights.extend(std::iter::repeat_n(bad(PlacedLight { id: Uuid::nil(), ..one() }), 200));
         mend_kept(&mut lights);
-        assert_eq!(lights.len(), MAX_KEPT);
+        assert_eq!(lights.len(), MOST_READ);
         assert!(
             lights
                 .iter()
@@ -1483,10 +1486,10 @@ mod tests {
         let mut placed = PlacedLights::default();
         add(&mut placed, EYE, SUBJECT);
         placed.restore(lights);
-        assert_eq!(placed.lights.len(), MAX_KEPT + 1);
+        assert_eq!(placed.lights.len(), MOST_READ + 1);
         let slots: std::collections::HashSet<_> = placed.lights.iter().map(|l| l.slot).collect();
-        assert_eq!(slots.len(), MAX_KEPT + 1);
-        assert_eq!(placed.kept().count(), MAX_KEPT);
+        assert_eq!(slots.len(), MOST_READ + 1);
+        assert_eq!(placed.kept().count(), MOST_READ);
     }
 
     /// What the frame draws, and what asks for a shadow map: not the lights

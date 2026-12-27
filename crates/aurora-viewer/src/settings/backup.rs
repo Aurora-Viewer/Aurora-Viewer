@@ -211,8 +211,13 @@ impl Backup {
                 .filter_map(|file| file.file_name().into_string().ok())
                 .filter(|name| is_account_file(name))
                 .filter_map(|name| {
-                    let text = read_text(&entry.path().join(&name))?;
-                    Some((name, text))
+                    let path = entry.path().join(&name);
+                    let text = if crate::snapshot::kept_lights::is_file(&name) {
+                        text_of(&path, crate::snapshot::kept_lights::read_for_backup(&path)?)
+                    } else {
+                        read_text(&path)
+                    };
+                    Some((name, text?))
                 })
                 .collect();
             if !files.is_empty() {
@@ -344,7 +349,11 @@ fn known<'a>(files: &'a BTreeMap<String, String>, names: &'a [&str]) -> impl Ite
 
 /// A text file; nothing when it is missing or not text.
 fn read_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    text_of(path, std::fs::read(path).ok()?)
+}
+
+/// The text of the file at `path`, read as `bytes`; nothing when it is none.
+fn text_of(path: &Path, bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes)
         .inspect_err(|_| log::warn!("settings backup: {} is not text, left out", path.display()))
         .ok()
