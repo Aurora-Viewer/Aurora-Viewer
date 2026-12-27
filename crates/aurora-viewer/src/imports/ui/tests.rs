@@ -893,3 +893,20 @@ fn the_preview_colours_closed_by_their_button_open_inside_the_next_time() {
     assert_eq!(open(), Some(false));
     assert!(!crate::outside::wanted(&ctx, id));
 }
+
+#[test]
+fn a_long_list_of_the_import_window_opens_on_its_current_choice() {
+    use crate::ui::widgets::choice_tests::{assert_opens_on, opened};
+    let mut current = 17;
+    let texts = opened("instance 17", |ui| {
+        egui::ComboBox::from_id_salt("instances")
+            .selected_text(format!("instance {current}"))
+            .show_choices(ui, |ui| {
+                for index in 0..20 {
+                    list_selection(ui, &mut current, index, format!("instance {index}"));
+                }
+            });
+    });
+    assert_opens_on(&texts, "instance 17", "instance 0");
+    assert_eq!(current, 17);
+}
