@@ -580,12 +580,13 @@ pub fn pass_pixels(free_bytes: u64, per_pixel: u64, window: (u32, u32)) -> u64 {
     (free_bytes / per_pixel.max(1)).max(window)
 }
 
-/// The most pixels of a pass whose transparent surfaces keep their exact
-/// order, when the card has its lists for `most` pixels at once
-/// (`Renderer::blend_lists_most`): never fewer than the window's frame,
-/// which is then drawn without them too.
-pub fn ordered_pixels(most: u64, window: (u32, u32)) -> u64 {
-    most.max(u64::from(window.0) * u64::from(window.1))
+/// The most pixels of a pass whose transparent surfaces keep the exact order
+/// of the viewfinder's, when the card has its lists for `most` pixels at once
+/// (`Renderer::blend_lists_most`) and the world is drawn at `live` pixels.
+/// No limit when that view is too large for them: it is drawn sorted, and so
+/// is the photo.
+pub fn ordered_pixels(most: u64, live: u64) -> u64 {
+    if live <= most { most } else { u64::MAX }
 }
 
 /// Bytes a photo pass takes beyond its render targets, for each pixel: its
@@ -825,6 +826,20 @@ pub fn plan(size: (u32, u32), max_side: u32, max_pixels: u64, guard: u32) -> Vec
         }
     }
     tiles
+}
+
+/// The parts of a photo ([`plan`]), none larger than `ordered` pixels
+/// ([`ordered_pixels`]). One that shows the interface or the HUDs
+/// (`overlaid`) and that a single pass draws stays whole: its parts would
+/// leave them out.
+pub fn plan_ordered(size: (u32, u32), max_side: u32, max_pixels: u64, ordered: u64, overlaid: bool, guard: u32) -> Vec<TilePass> {
+    if overlaid {
+        let tiles = plan(size, max_side, max_pixels, guard);
+        if tiles.len() == 1 {
+            return tiles;
+        }
+    }
+    plan(size, max_side, max_pixels.min(ordered), guard)
 }
 
 /// The largest power of two within `v` (at least 1).

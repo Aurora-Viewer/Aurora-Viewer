@@ -1344,7 +1344,8 @@ impl App {
         // window's size too (a card over its budget cannot hold the live
         // frame either), and gives the photo up once the parts are down to
         // `snapshot::MIN_REFUSED_PIXELS`
-        let overlaid = job.tiles.len() == 1 && (job.interface || job.huds);
+        let overlays = job.interface || job.huds;
+        let overlaid = job.tiles.len() == 1 && overlays;
         if snapshot::draw_again(answer.as_ref().map(|(_, _, pixels)| pixels.as_slice()), job.cutout, overlaid)
             && !renderer.device_lost()
             && if answer.is_none() {
@@ -1355,7 +1356,7 @@ impl App {
         {
             let part = (job.next + 1, job.tiles.len());
             let missing = answer.is_none();
-            let tiles = self.photo_tiles(renderer, size);
+            let tiles = self.photo_tiles(renderer, size, overlays);
             log::warn!(
                 "photo: part {} of {} ({} x {}) {}: drawn again in {} part(s)",
                 part.0,
@@ -1771,7 +1772,6 @@ impl App {
         } else {
             self.photo_size(window)
         };
-        let s = &self.settings.snapshot;
         let size = if purpose.quiet() {
             let (w, h) = full;
             let side = if purpose == Purpose::Preview {
@@ -1801,14 +1801,15 @@ impl App {
             self.world.photo_isolation.set_picking(false);
         }
         self.snapshots.gpu_cost.new_photo();
-        let tiles = self.photo_tiles(renderer, size);
+        let (interface, huds) = self.photo_overlays(full, window, outfit);
+        let tiles = self.photo_tiles(renderer, size, interface || huds);
         if !purpose.quiet() {
             log::info!(
                 "photo: {} x {} planned in {} part(s), at most {} Mpx a pass (memory and GPU time; {} bytes a pixel, {})",
                 size.0,
                 size.1,
                 tiles.len(),
-                self.photo_max_pixels(renderer) / 1_000_000,
+                self.photo_max_pixels(renderer).min(self.photo_ordered_pixels(renderer)) / 1_000_000,
                 snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer)),
                 if self.snapshots.target_bytes.is_some() {
                     "measured"
@@ -1817,14 +1818,6 @@ impl App {
                 }
             );
         }
-        // an outfit's picture shows the outfit: never the interface, the
-        // HUDs or the photo's looks, whatever the Photo window has chosen
-        let interface = super::photo_inventory::photo_interface(
-            s.interface,
-            snapshot::same_proportions(full, window),
-            outfit,
-            self.photo_full_frame(),
-        );
         // (with the ambient occlusion on: GTAO may be forced over its method)
         let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
         // (the outfit's photo mode keeps the viewfinder's looks: the
@@ -1854,7 +1847,7 @@ impl App {
             waiting: None,
             pixels: Vec::new(),
             interface,
-            huds: !outfit && s.huds,
+            huds,
             started: Instant::now(),
             supersample,
             cutout: self.world.photo_isolation.empty_background(),
@@ -2072,8 +2065,9 @@ impl App {
     /// band its effects need: the bloom and the depth of field (at the blur
     /// this photo gets, its `max_coc` grows with its height) read the image
     /// farther than the screen-space passes, and the contact shadows as far
-    /// as their rays reach at this photo's scale.
-    fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32)) -> Vec<snapshot::TilePass> {
+    /// as their rays reach at this photo's scale. `overlaid`: it shows the
+    /// interface or the HUDs (`photo_overlays`).
+    fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
         let dof = self
             .photo_dof_max_coc(size, renderer.size())
@@ -2086,7 +2080,14 @@ impl App {
             .max(aurora_render::bloom_tile_reach(bloom))
             .max(dof)
             .max(contact);
-        snapshot::plan(size, self.photo_max_side(renderer), self.photo_max_pixels(renderer), guard)
+        snapshot::plan_ordered(
+            size,
+            self.photo_max_side(renderer),
+            self.photo_max_pixels(renderer),
+            self.photo_ordered_pixels(renderer),
+            overlaid,
+            guard,
+        )
     }
 
     /// The largest side drawn in one pass: the card's, or in demo
@@ -2108,16 +2109,25 @@ impl App {
         }
     }
 
-    /// The photo shows the interface or the HUDs, which one in parts leaves
-    /// out (a view that hides the interface takes none: `photo_interface`).
-    fn photo_overlaid(&self) -> bool {
+    /// Whether a photo of `full` shows the interface, and the HUDs, which one
+    /// in parts leaves out. An outfit's picture shows the outfit: neither of
+    /// them, whatever the Photo window has chosen.
+    fn photo_overlays(&self, full: (u32, u32), window: (u32, u32), outfit: bool) -> (bool, bool) {
         let s = &self.settings.snapshot;
-        (s.interface && !self.photo_full_frame()) || s.huds
+        let interface = super::photo_inventory::photo_interface(
+            s.interface,
+            snapshot::same_proportions(full, window),
+            outfit,
+            self.photo_full_frame(),
+        );
+        (interface, !outfit && s.huds)
     }
 
     /// The GPU time a part is planned within (ms).
     fn photo_pass_ms(&self) -> f32 {
-        if self.photo_overlaid() {
+        let s = &self.settings.snapshot;
+        // (a view that hides the interface takes none: `photo_interface`)
+        if (s.interface && !self.photo_full_frame()) || s.huds {
             snapshot::OVERLAY_PASS_GPU_MS
         } else {
             snapshot::PASS_GPU_MS
@@ -2128,10 +2138,7 @@ impl App {
     /// the free video memory, besides what the window's frame holds, and
     /// what the GPU draws within its time (`snapshot::GpuCost`; longer with
     /// the interface or the HUDs, which a photo in parts leaves out), never
-    /// fewer than the window's. With the exact order of the transparent
-    /// surfaces, no more than one pass has its lists for: a larger one drew
-    /// them sorted, unlike the viewfinder (54 Mpx on a card with bindings of
-    /// 4 GB: an 8K photo has them, one of 16K in one pass had none).
+    /// fewer than the window's.
     fn photo_max_pixels(&self, renderer: &Renderer) -> u64 {
         let ms = self.photo_pass_ms();
         let per_pixel = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
@@ -2139,15 +2146,19 @@ impl App {
             .video_memory
             .read(&renderer.device)
             .map_or(DEFAULT_TARGET_BYTES, |m| m.budget.saturating_sub(m.usage) / 2);
-        let exact = self.snapshots.target_memory.is_some_and(|m| m.blend_lists > 0) && !self.photo_overlaid();
-        let ordered = if exact {
-            snapshot::ordered_pixels(renderer.blend_lists_most(), renderer.size())
-        } else {
-            u64::MAX
-        };
-        snapshot::pass_pixels(free, per_pixel, renderer.size())
-            .min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
-            .min(ordered)
+        snapshot::pass_pixels(free, per_pixel, renderer.size()).min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
+    }
+
+    /// The most pixels of a pass that keeps the exact order of the
+    /// transparent surfaces, while the viewfinder has it
+    /// (`snapshot::ordered_pixels`): a larger one draws them sorted, unlike
+    /// the viewfinder (54 Mpx on a card with bindings of 4 GB: an 8K photo
+    /// has its lists, one of 16K in one pass had none).
+    fn photo_ordered_pixels(&self, renderer: &Renderer) -> u64 {
+        self.snapshots
+            .target_memory
+            .filter(|m| m.blend_lists > 0)
+            .map_or(u64::MAX, |m| snapshot::ordered_pixels(renderer.blend_lists_most(), m.world_pixels))
     }
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and
@@ -3388,6 +3399,8 @@ LUT_3D_SIZE {n}
         }
         let window = renderer.size();
         let photo = self.photo_size(window);
+        let (interface, huds) = self.photo_overlays(photo, window, self.outfit_photo_mode());
+        let overlays = interface || huds;
         // (not while it climbs: it is on its way up, not held back)
         let quality_reduced = self.settings.photo_held.is_some() && self.snapshots.fit.as_ref().is_some_and(|f| f.step > 0 && !f.climbing);
         // (the panel shows it in its own line, the viewfinder once at the top)
@@ -3413,7 +3426,7 @@ LUT_3D_SIZE {n}
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
-            let tiles = self.photo_tiles(renderer, photo).len();
+            let tiles = self.photo_tiles(renderer, photo, overlays).len();
             // (held with this pass's clock, before a progress or the line
             // itself is drawn)
             self.photo_refusals_hold(ctx.input(|i| i.time));
@@ -3499,7 +3512,7 @@ LUT_3D_SIZE {n}
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
-            let tiles = self.photo_tiles(renderer, photo).len();
+            let tiles = self.photo_tiles(renderer, photo, overlays).len();
             self.photo_folder_text();
             let s = &self.snapshots;
             let busy = if let Some(line) = self.capture_360.busy_line() {

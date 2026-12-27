@@ -161,16 +161,37 @@ fn the_fields_show_the_size_of_the_photo_whatever_is_typed() {
 
 #[test]
 fn a_16k_photo_keeps_the_exact_order_of_its_transparent_surfaces() {
-    let window = (2560, 1440);
-    // the lists of a desktop card, about 54 Mpx at once
-    let most = ordered_pixels(53_687_088, window);
-    let tiles = plan((15_360, 8_640), 32_768, most, TILE_GUARD);
+    let drawn = |tiles: &[TilePass]| tiles.iter().map(|t| u64::from(t.draw.width) * u64::from(t.draw.height)).max();
+    // a card with the memory and the time for any photo in one pass, and the
+    // lists of a desktop one, about 54 Mpx at once
+    let all = |size, ordered, overlaid| plan_ordered(size, 32_768, u64::MAX, ordered, overlaid, TILE_GUARD);
+    let most = ordered_pixels(53_687_088, 2560 * 1440);
+    let tiles = all((15_360, 8_640), most, false);
     assert!(tiles.len() > 1);
-    assert!(tiles.iter().all(|t| u64::from(t.draw.width) * u64::from(t.draw.height) <= most));
+    assert!(drawn(&tiles) <= Some(most));
     // 8K stays in one pass
-    assert_eq!(plan((7680, 4320), 32_768, most, TILE_GUARD).len(), 1);
-    // a card whose lists are too small for the window has none there either
-    assert_eq!(ordered_pixels(1_000, window), 2560 * 1440);
+    assert_eq!(all((7680, 4320), most, false).len(), 1);
+    // small bindings (128 MB), a window of 1920 x 1080 drawn at half its
+    // size: it has its lists, and no part goes past them for the window's
+    // own size
+    let most = ordered_pixels(1_677_720, 960 * 540);
+    for size in [(15_360, 8_640), (15_360, 128)] {
+        assert!(drawn(&all(size, most, false)) <= Some(1_677_720), "{size:?}");
+    }
+    // drawn at its full size it has none: the photo is not cut for them
+    assert_eq!(ordered_pixels(1_677_720, 1920 * 1080), u64::MAX);
+    assert_eq!(ordered_pixels(0, 1920 * 1080), u64::MAX);
+}
+
+#[test]
+fn a_photo_with_the_interface_is_not_cut_for_the_exact_order() {
+    let (size, ordered) = ((15_360, 8_640), 53_687_088);
+    // one pass draws it: whole, or its interface and HUDs would be left out
+    assert_eq!(plan_ordered(size, 32_768, u64::MAX, ordered, true, TILE_GUARD).len(), 1);
+    // in parts anyway, it has neither: its parts keep the order
+    let tiles = plan_ordered(size, 32_768, 100_000_000, ordered, true, TILE_GUARD);
+    assert!(tiles.len() > 1);
+    assert!(tiles.iter().all(|t| u64::from(t.draw.width) * u64::from(t.draw.height) <= ordered));
 }
 
 #[test]
