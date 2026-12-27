@@ -212,6 +212,10 @@ impl Readback {
     /// screen's frames count too, and the steps have not followed those.
     pub fn arrived(&mut self, read: u64, timer: u64) {
         if read != 0 {
+            if timer != self.timer {
+                // (it counted another timer's measures)
+                self.before_step = 0;
+            }
             (self.last, self.timer) = (read, timer);
         }
         self.adrift = read == 0;
@@ -325,6 +329,9 @@ pub struct Stepping {
     /// When the current heavy run began. Cleared by a measured frame that
     /// is not heavy, or after the floor pace with no second heavy measure.
     pub heavy_since: Option<Instant>,
+    /// Since when the heavy measures only come apart (`Load::apart`), no two
+    /// of them in a row and none that is not heavy between.
+    pub apart_since: Option<Instant>,
     /// The distances found too heavy, each with its own wait: a step back
     /// from another one does not shorten it. One place per step back.
     pub ceilings: [Option<Ceiling>; STEP_BACKS_MAX as usize],
@@ -338,6 +345,7 @@ impl Stepping {
     /// stay: the place is the same.
     pub fn renderer_replaced(&mut self) {
         self.heavy_since = None;
+        self.apart_since = None;
     }
 
     /// An arrival, a border crossed on the way included: the gaps count from
@@ -346,6 +354,7 @@ impl Stepping {
     pub fn arrived(&mut self, now: Instant) {
         self.changed = now;
         self.heavy_since = None;
+        self.apart_since = None;
         self.ceilings = Default::default();
         self.step_backs = 0;
     }
@@ -387,6 +396,7 @@ pub fn start(current: Option<Stepping>, draw_distance: f32, now: Instant) -> (St
             step,
             changed: now,
             heavy_since: None,
+            apart_since: None,
             ceilings: Default::default(),
             step_backs: 0,
         },
@@ -458,12 +468,17 @@ pub fn tick(mut s: Stepping, draw_distance: f32, enabled: bool, teleporting: boo
     }
     let heavy = load.heavy();
     if heavy && load.fresh && s.step > FIRST_STEP {
-        // two heavy moments apart are not one that lasts. Only within the
-        // floor pace of the last change: measures that always come apart
-        // must not hold the steps for ever.
-        let apart = load.apart && now.saturating_duration_since(s.changed) < interval.max(MIN_GAP) * FLOOR_INTERVALS;
-        let since = s.heavy_since.filter(|_| !apart).unwrap_or(now);
-        if now.saturating_duration_since(since) >= HEAVY_HOLD {
+        // two heavy moments apart are not one that lasts: each starts the run
+        // again. Measures that never come but apart must not hold the steps
+        // for ever: heavy all through the floor pace, they count as a run.
+        let (since, apart_since) = if load.apart {
+            (now, s.apart_since.or(s.heavy_since).or(Some(now)))
+        } else {
+            (s.heavy_since.unwrap_or(now), None)
+        };
+        let floor = interval.max(MIN_GAP) * FLOOR_INTERVALS;
+        let lasted = |from: Instant, time: Duration| now.saturating_duration_since(from) >= time;
+        if lasted(since, HEAVY_HOLD) || apart_since.is_some_and(|from| lasted(from, floor)) {
             if s.step_backs >= STEP_BACKS_MAX {
                 return Tick::End(s.user);
             }
@@ -474,15 +489,17 @@ pub fn tick(mut s: Stepping, draw_distance: f32, enabled: bool, teleporting: boo
                     step: value,
                     changed: now,
                     heavy_since: None,
+                    apart_since: None,
                     step_backs: s.step_backs + 1,
                     ..s
                 },
                 value,
             );
         }
-        if s.heavy_since != Some(since) {
+        if (s.heavy_since, s.apart_since) != (Some(since), apart_since) {
             return Tick::Hold(Stepping {
                 heavy_since: Some(since),
+                apart_since,
                 ..s
             });
         }
@@ -500,6 +517,7 @@ pub fn tick(mut s: Stepping, draw_distance: f32, enabled: bool, teleporting: boo
             return Tick::Wait;
         }
         s.heavy_since = None;
+        s.apart_since = None;
         unchanged = Tick::Hold(s);
     }
     let value = (s.step * 2.0).min(s.user);
@@ -1038,6 +1056,7 @@ mod tests {
         assert!(first.unknown && !first.fast());
         let quick = Stepping {
             heavy_since: None,
+            apart_since: None,
             ceilings: Default::default(),
             changed: t0,
             ..s
@@ -1100,8 +1119,32 @@ mod tests {
         // one long run: slow frames, whichever of the two is slow
         assert!(matches!(then(100, false, 1000.0, 3000), Tick::Step(_, 64.0)));
         assert!(matches!(then(2, false, 120.0, 3000), Tick::Step(_, 64.0)));
+        // the same, long after the last change of the distance
+        let load = Load {
+            fresh: true,
+            ..load(0, 120.0, 60.0)
+        };
+        let apart = Load { apart: true, ..load };
+        let settled = Stepping {
+            changed: t0 - INTERVAL * 10,
+            ..s
+        };
+        let Tick::Hold(first) = at(settled, 128.0, true, false, load, t0) else {
+            panic!("a run starts");
+        };
+        assert!(restarted(at(first, 128.0, true, false, apart, at_ms(600)), 600), "a photo between");
         // measures that always come apart do not hold the steps for ever
-        assert!(matches!(then(100, false, 120.0, 60_000), Tick::Step(_, 64.0)));
+        let mut s = first;
+        let floor = u64::try_from((INTERVAL * FLOOR_INTERVALS).as_millis()).unwrap();
+        for ms in (3000..).step_by(3000) {
+            match at(s, 128.0, true, false, apart, at_ms(ms)) {
+                Tick::Hold(next) if ms < floor => s = next,
+                tick => {
+                    assert!(ms >= floor && matches!(tick, Tick::Step(_, 64.0)), "{ms}: {tick:?}");
+                    break;
+                }
+            }
+        }
     }
 
     /// The GPU gives a frame's times a few frames late: those of frames
@@ -1256,6 +1299,7 @@ mod tests {
             step,
             changed: t0,
             heavy_since: None,
+            apart_since: None,
             ceilings: Default::default(),
             step_backs: 0,
         };
