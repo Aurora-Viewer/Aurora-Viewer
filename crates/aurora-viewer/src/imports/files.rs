@@ -77,6 +77,25 @@ pub(super) fn recording<T>(reads: impl FnOnce() -> T) -> (T, local::Stamp) {
     (result, stamps)
 }
 
+/// Keeps `path` as not there, for the recording under way: another file is
+/// read in its place. Also under the name it has once it is there
+/// (`canonicalize`: the links of its folders followed, a prefix on Windows).
+fn note_missing(path: &Path) {
+    let resolved = path
+        .ancestors()
+        .skip(1)
+        .find_map(|folder| Some(folder.canonicalize().ok()?.join(path.strip_prefix(folder).ok()?)));
+    READS.with(|stamps| {
+        if let Some(stamps) = stamps.borrow_mut().as_mut() {
+            for path in resolved.into_iter().chain([path.to_owned()]) {
+                if !stamps.iter().any(|(seen, _)| *seen == path) {
+                    stamps.push((path, None));
+                }
+            }
+        }
+    });
+}
+
 /// Stamps `path` before it is opened, for the recording under way; the
 /// first read of a file is the one kept.
 fn note_read(path: &Path) {
@@ -297,7 +316,12 @@ fn collada_image(root: &Path, uri: &str) -> Result<(PathBuf, Option<PathBuf>), A
         // "file:///tex.png" for a file beside the .dae; a plain "/tex.png"
         // is that file only, never another one of the same name
         Err(_) if uri.starts_with("file:") => relative_path(root, raw.trim_start_matches('/'))
-            .map(|found| (found, Some(path)))
+            .map(|found| {
+                // (as missing at this read: once back, whatever its date, it
+                // is noticed)
+                note_missing(&path);
+                (found, Some(path))
+            })
             .map_err(|_| AssetError::invalid("texture resource not found")),
         Err(_) => Err(AssetError::invalid("texture resource not found")),
     }
@@ -2825,6 +2849,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+    /// A texture taken beside the .dae for its missing own path: that one,
+    /// back while the file is still loading and with an old date, is noticed.
+    #[cfg(unix)]
+    #[test]
+    fn a_texture_back_during_the_load_is_noticed_whatever_its_date() {
+        let files = Files::new();
+        let root = files.0.canonicalize().expect("root");
+        // (its folder reached through a link too)
+        std::fs::create_dir(root.join("maps")).expect("folder");
+        std::os::unix::fs::symlink(root.join("maps"), root.join("link")).expect("link");
+        for folder in ["maps", "link"] {
+            let own = root.join(folder).join("back.png");
+            let beside = root.join(own.strip_prefix("/").expect("absolute"));
+            std::fs::create_dir_all(beside.parent().expect("parent")).expect("folders");
+            std::fs::copy(root.join("texture-demo.png"), &beside).expect("beside");
+            let uri = format!("file://{}", own.display());
+            let started = std::time::SystemTime::now();
+            let (read, before) = recording(|| collada_image_path(&root, &uri).and_then(|path| read(&path).map(|_| path)));
+            assert_eq!(read.expect("the one beside"), beside);
+            std::fs::copy(&beside, &own).expect("back");
+            std::fs::File::options()
+                .write(true)
+                .open(&own)
+                .and_then(|file| file.set_modified(started - std::time::Duration::from_secs(3600)))
+                .expect("saved an hour ago");
+            let mut entry = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
+            let now = collada_image_path(&root, &uri).expect("its own");
+            assert_ne!(now, beside);
+            entry.dependencies = vec![now.clone()];
+            stamp_read(&mut entry, &before, started);
+            let watch = super::super::local::Watch::new(vec![now.clone()], &entry.read_stamp);
+            assert_eq!(watch.stamp, vec![(now, None)], "loaded again at the next check");
+            std::fs::remove_file(&own).expect("gone again");
+        }
     }
     /// The same on Linux and macOS, where the root's slash belongs to the path.
     #[cfg(unix)]
