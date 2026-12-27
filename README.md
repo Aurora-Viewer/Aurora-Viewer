@@ -161,9 +161,9 @@ are planned or in progress: they are not in the viewer yet.
 - **The picture keeps moving when you arrive.** Textures and meshes are
   decoded on background threads and written straight into GPU memory, so
   landing in a busy region doesn't freeze the view.
-- **Places you know come back at once.** Textures are cached on disk ready
-  for the graphics card: back in a place already visited, nothing is decoded
-  again.
+- **Places you know come back at once.** Each texture is kept on disk in a
+  form that is read several times faster than the file it came from, and a
+  place already visited loads its textures during the teleport.
 - **About half the video memory for textures**, with nothing lost to the
   eye: each texture is checked before it is kept compressed.
 - **Instant teleports within a region.** The other teleports show your last
@@ -329,8 +329,8 @@ are planned or in progress: they are not in the viewer yet.
   and a level to keep the horizon straight, or tilt it.
 - **A camera that goes where you want**: orbit, free or first person from an
   on-screen camera pad, and a 2 s or 10 s self-timer to get into your pose.
-- **Up to 8K**: 4K by default, in PNG, JPEG or BMP, to disk, inventory or the
-  profile feed ([how to use it](#photos)).
+- **Up to 8K, or 16K with a custom size**: 4K by default, in PNG, JPEG or BMP,
+  to disk, inventory or the profile feed ([how to use it](#photos)).
 - **A photo roll**: the session's last 10 photos pile up in a small stack in
   the viewfinder; look through them, then upload, e-mail or delete one
   without taking another.
@@ -643,7 +643,7 @@ not their sum: while one frame is drawn, the next is already being prepared.
 | Main thread | The world and the interface: prepares the next frame |
 | Render thread | Draws the current frame, with two helpers that finish the GPU commands in parallel |
 | Frame helpers | Share the big loops of a frame: object placement, draw lists, poses, flexible prims |
-| Background tasks | Decode textures and build meshes at low priority, written straight into GPU memory |
+| Background tasks | Decode textures and build meshes, always behind the frame's threads, written straight into GPU memory |
 | Network | Downloads on its own runtime, from 24 up to 192 at once while your connection keeps up, what you look at first |
 | Graphics card | Decides what is visible and draws thousands of objects in a handful of calls (bindless textures, multi-draw-indirect, compute culling) |
 
@@ -701,7 +701,7 @@ frame on your own PC.
   grids without AIS.
 - **Photos and camera** — a full-screen viewfinder with face autofocus, lens
   rings, focus peaking, a live histogram, exposure lock and a self-timer;
-  group focus, HUDs and the poser in the viewfinder; snapshots up to 8K to
+  group focus, HUDs and the poser in the viewfinder; snapshots up to 16K to
   disk, inventory or the profile feed; isolation of your avatar or chosen subjects on a
   transparent background; 66 stackable filters and effects with their own
   sliders, and your `.cube` LUTs; camera presets, a frozen world, quiet
@@ -772,7 +772,7 @@ Voice is WebRTC only; Vivox is not supported.
 - Frame Generation out of its experimental stage (Preferences › Graphics ›
   Image, Vulkan).
 - Compression for the textures that fast BC7 encoding would harm (they
-  stay uncompressed and are decoded at each visit).
+  stay uncompressed).
 - The water effects out of their experimental stage.
 - Immersive sound out of its experimental stage.
 - VR beyond viewing: controllers, menus and moving around in the headset.
@@ -932,7 +932,7 @@ aperture and Alt + Ctrl + wheel the exposure; Alt + click and the camera's
 drags work as everywhere. **N** switches AF-S, AF-C and MF, **V** the
 avatar or point area, **Tab** opens the quick menu, **H** the help, and
 the dock on the right holds the same for the mouse, with every setting of
-the photo panel in a drawer. Without the keyboard: the value chosen in the
+the photo panel in a drawer of three tabs. Without the keyboard: the value chosen in the
 bottom bar becomes a lens ring to drag (or − and +), the focus mode and
 area are choices at the start of the bar, and the dock's joystick button
 shows a camera pad (turn, slide, a spring-loaded zoom rocker, the tilt, and
@@ -942,7 +942,8 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
-resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default).
+resolution. Disk photos support PNG, JPEG and BMP, with presets up to 8K (4K by default)
+and a custom size of up to 15360 pixels a side, 15360 x 8640 in all.
 Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
@@ -1197,9 +1198,12 @@ what Aurora registered outside its own folders: the `secondlife://`,
 `hop://` and `x-grid-location-info://` link handler when it opens this
 Aurora (another viewer's stays), the Windows notification identity, the
 cache key and saved logins of the system's credential store, and Aurora's
-Blender add-on. It then lists the folders that remain (settings, cache,
-logs, media plugins, and the cache or history folders you chose), each with
-an "Open folder" button: quit Aurora, then delete them and the viewer.
+Blender add-on. It then lists Aurora's own folders that remain (settings,
+cache, logs, media plugins…), each with an "Open folder" button: quit
+Aurora, then delete them and the viewer. Folders of yours that Aurora saves
+files in (one you chose for the chat history, your photos and films) are
+named apart: they may hold other files, or be another viewer's folder, so
+never delete them without looking inside.
 
 ## Under the hood
 
@@ -1228,8 +1232,10 @@ an "Open folder" button: quit Aurora, then delete them and the viewer.
   picture.
 - Textures are kept BC7-compressed in video memory when that leaves them
   visually intact (each one is checked), about half the texture memory
-  overall, and cached that way on disk: back in a place already visited,
-  they go to the GPU without being decoded again.
+  overall.
+- The JPEG 2000 decoder and the BC7 encoder are Aurora's own, in Rust. The
+  disk keeps what the decoder read of each texture, which it takes up again
+  several times faster than the file.
 - Same look as the Legacy Viewer: PBR and legacy materials, EEP sky, shadows,
   reflection probes, mirrors, water, glow and particles, checked side by
   side on the main grid.
@@ -1377,8 +1383,8 @@ exe before publishing; the local build also writes it to `version.txt`.
 - `--uninstall`: what Preferences › Language and updates › "Remove Aurora
   from this computer" does, without its confirmation (see
   [Removing Aurora](#removing-aurora)); it prints each part with its result,
-  then the folders to delete, and exits with code 1 when a part could not be
-  removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
+  then the folders to delete and those of yours it saves files in, and exits
+  with code 1 when a part could not be removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
   the terminal waits for its text. With `AURORA_DEMO=1` it is a dry run that
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single

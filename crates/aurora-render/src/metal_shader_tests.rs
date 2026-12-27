@@ -154,6 +154,7 @@ fn modules() -> Vec<Module> {
     let scene_files: &[&str] = &[
         "common.wgsl",
         "shadow_plane.wgsl",
+        "softbox_shadow.wgsl",
         "water_spectrum.wgsl",
         "object.wgsl",
         "env.wgsl",
@@ -221,6 +222,8 @@ fn modules() -> Vec<Module> {
             crate::soft_shadows::source().to_owned()
         }),
         plain!("shadow_merge.wgsl"),
+        plain!("shadow_occlusion.wgsl"),
+        plain!("shadow_occlusion_check.wgsl"),
         plain!("probe_filter.wgsl"),
         plain!("smaa.wgsl"),
         plain!("taa.wgsl"),
@@ -531,6 +534,19 @@ fn production_shaders_pass_on_a_bare_device() {
 fn production_shaders_pass_on_metal() {
     let (modules, entries) = check_all("metal", metal(), false);
     assert!(modules > 60 && entries > 150, "{modules} modules, {entries} entry points");
+}
+
+/// The scene with one walk of the lamps on a legacy face, and with the two
+/// a Mac keeps (`one_lamp_walk`): this set is checked on every system.
+#[test]
+fn the_scene_passes_on_metal_with_one_walk_of_the_lamps_and_with_two() {
+    let scene = crate::renderer::scene_shader_source(metal(), ShaderPaths::ALL);
+    let two = crate::two_lamp_walks(&scene);
+    let one = two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK);
+    assert!(one != two, "the scene lights its legacy faces with the lamps");
+    for source in [one, two] {
+        check(&source, capabilities(metal())).unwrap_or_else(|failures| panic!("{}", failures.join("\n")));
+    }
 }
 
 #[test]

@@ -2168,7 +2168,7 @@ pub fn rebuild_stamp() -> u64 {
 pub struct TreeState {
     key: Option<(u64, Uuid, usize, bool)>,
     /// This list's last rebuild (`rebuild_stamp`).
-    stamp: u64,
+    pub(super) stamp: u64,
     closed: [HashSet<Uuid>; 5],
     /// The folders listed so far with Always show folders, and those of them
     /// closed because no matching item was below them.
@@ -2178,6 +2178,15 @@ pub struct TreeState {
     pub order: Vec<Uuid>,
 }
 impl TreeState {
+    /// No list: its rows are gone until the next `prepare`.
+    pub fn clear(&mut self) {
+        if self.key.take().is_some() || !self.order.is_empty() {
+            self.rows.clear();
+            self.order.clear();
+            self.stamp = rebuild_stamp();
+        }
+    }
+
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
         self.closed[tab.min(4)].extend(folders);
         self.key = None;
