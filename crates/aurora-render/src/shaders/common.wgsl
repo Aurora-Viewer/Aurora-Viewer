@@ -2702,6 +2702,55 @@ fn contact_visibility(frag: vec2<f32>) -> f32 {
     return 1.0 - textureLoad(contact_tex, p, 0).r;
 }
 
+// The light the contact shadows leave at a pixel of the main view whose
+// shadow map lets `light` through: the darker of the two.
+//
+// Where the caster is further than a contact, or the march's ray passed
+// further behind it than its shell, the mask only holds a guess
+// (contact_shadows.wgsl `caster_guess`), and the map settles it. The map is coarse: under a foot its filter, up to six
+// texels wide, is half open where the ground is in full shade, and the
+// shadow began a few centimetres away from the foot. Where the ray would
+// have gone through the caster (`.b`) a map a fifth dark is in the shade,
+// where it went by behind it (`.a`) a map over half dark; and where the map
+// is lit there is no shadow, as beside a thin thing.
+fn contact_light(light: f32, frag: vec2<f32>) -> f32 {
+    if (!SHADOW_PATH || !SCREEN_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
+        return light;
+    }
+    let p = vec2<i32>(frag);
+    let size = vec2<i32>(textureDimensions(contact_tex));
+    if (any(p < vec2<i32>(0)) || any(p >= size)) {
+        return light;
+    }
+    let mask = textureLoad(contact_tex, p, 0);
+    let dark = 1.0 - light;
+    let guess = max(mask.b * smoothstep(0.02, 0.2, dark), mask.a * smoothstep(0.05, 0.6, dark));
+    let shade = max(mask.r, guess);
+    return min(light, 1.0 - shade * contact_share * contact_facing());
+}
+
+// How much of the contact shadow a surface takes where the light grazes it:
+// all on a flat one and on a round one that faces the light, less and less
+// over the last CONTACT_GRAZE (the sine of the light's height over the
+// surface, 14 degrees) before a round one turns from it.
+//
+// The contact shadows are told face by face: the faces of a mesh turned from
+// the light take none (contact_shadows.wgsl `turned_from_light`), the ones
+// beside them do. The mesh's smooth normal lights both alike, so the edge of
+// a shadow there followed the triangles of a body or of its clothes in steps
+// (grid report of 2026-12-27). By the smooth normal it is gone before the
+// first face turns. A flat surface (the ground under a low sun) has no such
+// faces and keeps all of it.
+const CONTACT_GRAZE: f32 = 0.25;
+
+fn contact_facing() -> f32 {
+    if (dot(shadow_smooth, shadow_smooth) < 0.5) {
+        return 1.0;
+    }
+    let height = dot(shadow_smooth, frame.sun_dir.xyz);
+    return mix(smoothstep(0.0, CONTACT_GRAZE, height), 1.0, shadow_flat);
+}
+
 // What arrives of the point lights' and the projectors' red, green and
 // blue at a pixel of the main view: the traced lights' tint (rt_lights.wgsl, `.gba` of the traced
 // mask). 1 elsewhere: other views, without the traced lights.
@@ -2888,7 +2937,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
         return s;
     }
     if (contact_share > 0.0) {
-        s = min(s, mix(1.0, contact_visibility(frag), contact_share));
+        s = contact_light(s, frag);
     }
     // (a classic sky's sun is min(N.L, shadow), where the lift would hide
     // under N.L: `classic_shadowed` and `ll_classic_pbr` lift it there)

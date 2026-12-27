@@ -1167,8 +1167,9 @@ more tiles than the photo divided by it: 15 tiles of 640 x 600 for
 3200 x 1800 with `AURORA_DEMO_SNAPSHOT_TILE=1024`. The bloom widens the band
 to 346 pixels, the depth of field to its largest blur in the photo's pixels
 and 70 to 102 more (the tiles of 32 pixels its blur is looked for in), and the
-contact shadows to their rays and 3 pixels (60 pixels times the photo's
-height over the viewfinder's, at most 480), at
+contact shadows to their rays (60 pixels times the photo's
+height over the viewfinder's, at most 480) and what their softening reads
+(10 pixels in a photo of the viewfinder's size, 112 at most), at
 most a quarter of the forced side: with `AURORA_BLOOM=1`, compare a
 7680 x 4320 photo in one pass with the same in 6 tiles
 (`AURORA_DEMO_SNAPSHOT_TILE=4096`). The glow keeps its halo in every tile
@@ -6858,6 +6859,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PLANTS=1`, `far`, `dense` or `hedge[,<turn>]` | Linden trees and grass: every species near or far along the start view, a forest, or pines close to the eye that the view turns past |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
+| `AURORA_DEMO_CONTACT_SHADOWS=paws`, `thin`, `round` or `arm` | Paws whose toes hover over a plate, a thin post and panel, a belted ball, or an arm beside a hip, close up (contact shadows) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
@@ -7578,6 +7580,30 @@ both open states and the selection count. Capture at frame 620.
   (frame 780 at 60 fps), the ground under the hovering shoe takes its
   contact shadow; with `AURORA_CONTACT_SHADOWS=shell` it stays lit, a
   thin dark line along the sole's edge.
+- **`AURORA_DEMO_CONTACT_SHADOWS=paws|thin|round|arm`** (`demo_contact_shadows.rs`):
+  what the sun's contact shadows have to get right, close up on a pale level
+  plate at (100, 100). A capture holds the view, which looks east:
+  `AURORA_DEMO_SUN=10,65` puts the sun ahead of it, `170,65` behind.
+  Compare with the traced sun (`AURORA_CONTACT_SHADOWS=0`,
+  `AURORA_RT_SHADOWS=1`), with `AURORA_SHADOWS=2`, whose shadow map is coarse.
+  - `paws` (or `1`), under `10,65` and `60,40`: the toes and claws are 1 to 2 cm
+    over the ground. The shade reaches them, full and with a soft edge. With
+    `AURORA_CONTACT_SHADOWS=shell` the ground keeps a dark line in the shape
+    of the toes' outline, with a lit gap between it and the toes. The same
+    with FSR (`AURORA_AA=7`).
+  - `thin`, under `10,50` and `20,15`: no pale line between the post or the
+    panel and its shadow, and the shadow at the post's foot is about as wide
+    as the post.
+  - `round`, under `60,50` and `100,25`: the shadows of the belt and of the cap
+    fade out where the ball turns from the light, with no steps along its
+    faces.
+  - `arm`, under `80,60` and `110,30`: the arm's shadow on the hip is the
+    shadow map's (as with `AURORA_CONTACT_SHADOWS=0`), with no dark patch cut
+    out of it. The same on the demo's avatar, whose arms sway: with
+    `AURORA_CONTACT_SHADOWS=alt`, `AURORA_DEMO_CAM=0.4,0.1,1.6`,
+    `AURORA_DEMO_SUN=60,50`, `AURORA_FPS_LIMIT=60` and
+    `AURORA_CAPTURE_FRAMES=700,725,800`, the left hip is the same in the
+    three.
 - **`AURORA_DEMO_LASHES=1`** (with `AURORA_DEMO_HAIR`, for example
   `1,48,20`): our avatar also wears a small red ball, a blended rigged
   mesh, inside the head shell on the side the default camera sees: the
@@ -18496,11 +18522,12 @@ What the inventory must show with these scenarios:
   blended faces opaque enough and the impostor cards were drawn into a copy
   of it for them (see `AURORA_DEMO_FEET`); `shell` on, each depth taken
   as a shell of 0.5 % of its distance (Bend's window, before issue 988)
-  instead of a body as deep as the ray went under it (up to 5 cm, with
-  the sun ahead of the camera): a ray that goes under a thick caster is
-  stopped only where it grazes its edges. **`AURORA_CONTACT_SOFT=0`**:
+  instead of a body as deep as it is wide along the ray (up to 12 cm, and
+  where the shadow map has some shade): a ray that
+  goes under a thick caster is stopped only where it grazes its edges. **`AURORA_CONTACT_SOFT=0`**:
   the mask reaches the shading as the pass wrote it, without the 5 × 5
-  softening over each surface (`contact_shadows_filter.wgsl`): hard steps
+  softening over each surface nor the edges that widen with the distance to
+  the caster (`contact_shadows_filter.wgsl`): hard steps
   of whole pixels on curved bodies (the sides of our avatar with
   `AURORA_DEMO_SUN=0,12`) and a dotted line under the hovering shoe of
   `AURORA_DEMO_FEET` seen from above (`AURORA_DEMO_CAMERA=alt,615,672`,
