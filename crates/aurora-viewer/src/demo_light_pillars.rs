@@ -5,10 +5,11 @@
 //! without) and the camera placed for captures. `AURORA_SNOW=0` with
 //! `AURORA_SNOW_LYING=1` puts snow on it.
 //!
-//! - `street`: a clear night. A pillar over every street lamp, over the
-//!   houses' porch lights and over the far lamps, as tall in the view; none
-//!   over the lamp in the bus shelter on the right (under its roof) nor over
-//!   the pink sign on the left (it glows, and gives no light).
+//! - `street`: a clear night. A pillar over every open street lamp, over
+//!   the houses' porch lights and over the far lamps, as tall in the view;
+//!   none over a covered one (every third: a cap, or a lantern with bars
+//!   and a top), nor over the lamp in the bus shelter on the right (under its
+//!   roof) nor over the pink sign on the left (it glows, and gives no light).
 //! - `day`: the same street in the afternoon: no pillar.
 //! - `walk`: the street at night to walk in: the camera, the interface and
 //!   the weather are left to the user, who turns the pillars on.
@@ -162,7 +163,8 @@ fn street() -> Vec<ObjectUpdate> {
         out.push(prim(id, pos, Quat::IDENTITY, scale, boxp, face, extra, ""));
     };
     const POST: [f32; 3] = [0.12, 0.12, 0.13];
-    // the street's lamps: a post, the lamp at its top under a small hood
+    // the street's lamps: a post and the lamp at its top; every third has
+    // something over it, a cap or the bars and the top of a lantern
     for k in 0..9u8 {
         let side = if k % 2 == 0 { -1.0 } else { 1.0 };
         let (x, y) = (108.0 + f32::from(k) * 15.0, STREET + side * 6.0);
@@ -170,7 +172,18 @@ fn street() -> Vec<ObjectUpdate> {
         put(Vec3::new(x, y, g + 2.5), Vec3::new(0.14, 0.14, 5.0), POST, false, None);
         let color = [SODIUM, WHITE, WARM, GREEN][usize::from(k) % 4];
         put(Vec3::new(x, y, g + 5.15), Vec3::new(0.35, 0.35, 0.3), color, true, Some(12.0));
-        put(Vec3::new(x, y, g + 5.35), Vec3::new(0.9, 0.9, 0.06), POST, false, None);
+        let top = match k {
+            1 | 7 => 5.75,
+            4 => 5.35,
+            _ => continue,
+        };
+        put(Vec3::new(x, y, g + top), Vec3::new(0.9, 0.9, 0.06), POST, false, None);
+        if k != 4 {
+            put(Vec3::new(x, y, g + 4.95), Vec3::new(0.8, 0.8, 0.06), POST, false, None);
+            for (dx, dy) in [(-0.36, -0.36), (-0.36, 0.36), (0.36, -0.36), (0.36, 0.36)] {
+                put(Vec3::new(x + dx, y + dy, g + 5.35), Vec3::new(0.05, 0.05, 0.8), POST, false, None);
+            }
+        }
     }
     // houses on both sides, a porch light on their front
     for k in 0..5u8 {

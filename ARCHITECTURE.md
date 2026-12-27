@@ -4485,9 +4485,10 @@ The light pillars (the Light pillars card) are `weather/pillars.rs` (the
 settings made into `PillarLook`, `AURORA_LIGHT_PILLARS`) and
 `scene/light_pillars.rs`: at night (`aurora_render::night`, the northern
 lights' own rule), the world's real lights in the draw distance, chosen four
-times a second apart from the frame's light list, each looked at for a roof
-(`Scene::covered_above`, a few a frame), and drawn as one additive quad of
-the particle pass (`particle_flags::PILLAR`, its shape in `fs_particle`);
+times a second apart from the frame's light list, each looked at for what
+covers it (`Scene::face_over`, a few a frame: a roof, a cap, an enclosed
+lantern, not its own bulb), and drawn as one additive quad of the particle
+pass (`particle_flags::PILLAR`, its shape in `fs_particle`);
 nothing is kept or run while they are off or by day. Their demo is
 `demo_light_pillars.rs` (`AURORA_DEMO_LIGHT_PILLARS`).
 Blowing sand (`WeatherSettings::sand_blowing`, `RainLook::sand`) feeds the

@@ -15296,6 +15296,10 @@ impl App {
                     dt,
                     world_dt,
                 },
+                &|record| {
+                    let record = gfx.renderer.records.get(record);
+                    record.map_or_else(Default::default, crate::scene::light_pillars::Shine::of)
+                },
                 &mut out,
             );
             self.scene.lists.particles = out;

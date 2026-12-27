@@ -5800,18 +5800,20 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_LIGHT_PILLARS=street` (demo mode) answers the region's
   environment with a fixed night, builds a street of lamps and houses with
   more lamps on the hill behind, turns the pillars on at the sliders'
-  defaults and places the camera. Look for an upright beam over each street
-  lamp, each porch light and each far lamp, in the lamp's colour, about as
-  tall in the view near and far, hidden by the houses in front; none over
-  the lamp under the bus shelter's roof (right) nor over the pink sign
-  (left), which glows and gives no light. `day` is the same street in the
+  defaults and places the camera. Look for an upright beam over each open
+  street lamp, each porch light and each far lamp, in the lamp's colour,
+  about as tall in the view near and far, hidden by the houses in front;
+  none over a street lamp with something over it (every third: the white
+  lantern beside the pink sign, then one with a cap), over the lamp under
+  the bus shelter's roof (right), nor over the pink sign (left), which glows
+  and gives no light. `day` is the same street in the
   afternoon: no pillar. `walk` is the street at night to walk in: the
   camera and the weather are left to you (turn the card on in the Aurora
   Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
   is the brightest and tallest. `AURORA_SNOW=0 AURORA_SNOW_LYING=1` puts
   snow on it, with the pillars off too. A
-  capture needs the default 620 frames or so: the lamps' roofs are looked
-  for a few a frame, then the pillars fade in.
+  capture needs the default 620 frames or so: what covers the lamps is
+  looked for a few a frame, then the pillars fade in.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
