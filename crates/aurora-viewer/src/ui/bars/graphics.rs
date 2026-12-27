@@ -45,6 +45,7 @@ pub(super) fn choices(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &
 }
 
 pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let p = &p.window();
     // An ordinary egui tooltip closes on wheel input. This card is a
     // hover panel, like the system tip, so a long profile list can scroll.
     let ctx = &response.ctx;
