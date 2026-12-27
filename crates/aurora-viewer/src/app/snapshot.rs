@@ -2108,11 +2108,16 @@ impl App {
         }
     }
 
+    /// The photo shows the interface or the HUDs, which one in parts leaves
+    /// out (a view that hides the interface takes none: `photo_interface`).
+    fn photo_overlaid(&self) -> bool {
+        let s = &self.settings.snapshot;
+        (s.interface && !self.photo_full_frame()) || s.huds
+    }
+
     /// The GPU time a part is planned within (ms).
     fn photo_pass_ms(&self) -> f32 {
-        let s = &self.settings.snapshot;
-        // (a view that hides the interface takes none: `photo_interface`)
-        if (s.interface && !self.photo_full_frame()) || s.huds {
+        if self.photo_overlaid() {
             snapshot::OVERLAY_PASS_GPU_MS
         } else {
             snapshot::PASS_GPU_MS
@@ -2123,7 +2128,10 @@ impl App {
     /// the free video memory, besides what the window's frame holds, and
     /// what the GPU draws within its time (`snapshot::GpuCost`; longer with
     /// the interface or the HUDs, which a photo in parts leaves out), never
-    /// fewer than the window's.
+    /// fewer than the window's. With the exact order of the transparent
+    /// surfaces, no more than one pass has its lists for: a larger one drew
+    /// them sorted, unlike the viewfinder (54 Mpx on a card with bindings of
+    /// 4 GB: an 8K photo has them, one of 16K in one pass had none).
     fn photo_max_pixels(&self, renderer: &Renderer) -> u64 {
         let ms = self.photo_pass_ms();
         let per_pixel = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
@@ -2131,7 +2139,15 @@ impl App {
             .video_memory
             .read(&renderer.device)
             .map_or(DEFAULT_TARGET_BYTES, |m| m.budget.saturating_sub(m.usage) / 2);
-        snapshot::pass_pixels(free, per_pixel, renderer.size()).min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
+        let exact = self.snapshots.target_memory.is_some_and(|m| m.blend_lists > 0) && !self.photo_overlaid();
+        let ordered = if exact {
+            snapshot::ordered_pixels(renderer.blend_lists_most(), renderer.size())
+        } else {
+            u64::MAX
+        };
+        snapshot::pass_pixels(free, per_pixel, renderer.size())
+            .min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
+            .min(ordered)
     }
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and

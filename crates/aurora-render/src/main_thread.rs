@@ -1545,6 +1545,11 @@ impl Renderer {
         crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
     }
 
+    /// The most pixels of a view that can have them (0: none can).
+    pub fn blend_lists_most(&self) -> u64 {
+        crate::blend_exact::most_pixels(self.device.limits().max_storage_buffer_binding_size)
+    }
+
     /// The window was resized: the swapchain and the render targets follow
     /// with the next frame. Minimised (0 x 0), the last real size stays and
     /// the frames stop asking the swapchain for an image until it is back.
