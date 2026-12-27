@@ -6,7 +6,7 @@
 //! it (`app::photo_isolate`). The rule is `snapshot::isolate`.
 
 use super::controls::segmented;
-use super::{Frame, Out, Viewfinder, bold, icon, keep_keys, shadow_text, widgets};
+use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, widgets};
 use crate::snapshot::isolate::Mode;
 use crate::theme::Palette;
 use egui::{Align2, Id, Order, Pos2, Rect, Sense, Vec2};
@@ -43,7 +43,7 @@ impl Viewfinder {
             .order(Order::Foreground)
             .fade_in(false)
             .pivot(Align2::RIGHT_CENTER)
-            .fixed_pos(Pos2::new(screen.right() - 84.0, screen.center().y))
+            .fixed_pos(Pos2::new(dock_left(screen, self.columns), screen.center().y))
             .show(ctx, |ui| {
                 widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
                     ui.set_width(WIDTH);

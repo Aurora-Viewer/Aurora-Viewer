@@ -167,7 +167,8 @@ fn a_keyword_in_a_friends_online_line_follows_the_keyword_option() {
     crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
         on: true,
         in_chat: true,
-        words: "online".into(),
+        // what the line says after the name, in the language of the run
+        words: aurora_i18n::tr!("world-social-is-online", n = ""),
         ..Default::default()
     }));
     for (quiet, keyword_option, alerts) in KEYWORD_CASES {

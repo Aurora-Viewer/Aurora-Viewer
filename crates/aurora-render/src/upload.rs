@@ -7,93 +7,57 @@
 //! staging buffer per mip level).
 //!
 //! Here the background jobs that decode textures and build geometry write
-//! the data themselves into persistently mapped staging chunks
+//! the data themselves into staging memory that stays mapped
 //! ([`StagingPool::stage`]); the main thread only records the GPU copies
-//! into one upload encoder ([`UploadQueue`]), submitted first in the
-//! frame's submit, before the passes that sample the new texels. Chunks are
-//! recycled: once closed, unmapped (no job still writing), their copies
-//! submitted and nothing staged in them still pending, they are mapped
-//! again (`map_async`) and come back empty.
+//! into one upload encoder ([`UploadQueue`]), submitted on its own just
+//! before the frame, whose passes sample the new texels
+//! (device_lost.rs `submit_frame`).
+//!
+//! That memory is one buffer in the memory of the PC on Vulkan
+//! (host_pool.rs): a region can be copied as soon as it is written, and its
+//! place is free again once the GPU is through with the frame that copied it.
+//! Elsewhere, and where the driver refuses it, a few chunks that wgpu maps,
+//! each recycled as a whole (chunk_pool.rs).
 //!
 //! The submit is the render thread's (render_thread.rs): the main thread
-//! hands the frame's encoder over with the chunks that hold nothing more to
-//! copy ([`UploadQueue::take_frame`]); they are mapped again only after
-//! that frame is submitted ([`FrameUploads::after_submit`]), never while a
-//! recorded copy still reads them.
+//! hands the frame's encoder over with the regions, or the chunks, that hold
+//! nothing more to copy ([`UploadQueue::take_frame`]); they come back only
+//! after that frame is submitted ([`FrameUploads::after_submit`]), never
+//! while a recorded copy still reads them.
 //!
-//! The chunks are all created with the renderer, on the main thread: a job
-//! never allocates GPU memory (wgpu's allocator lock held by a job creating
-//! a chunk made a page creation on the main thread wait 35 ms). When they
-//! are all in use, a job waits for one to come back (a fraction of a
-//! second at most); after that, or for data larger than a chunk,
-//! [`StagingPool::stage`] returns None and the caller keeps its data for a
-//! `write_*` by the main thread, within its time budget.
-//!
-//! Chunk life: open (jobs allocate and write) → closed at the next
-//! [`UploadQueue::prepare`] → unmapped when no job writes in it any more
-//! (its staged data can be copied from then on) → taken out with the frame
-//! that follows the drop of its last [`Staged`] region, mapping again
-//! after that frame's submit → free.
+//! All of it is made with the renderer, on the main thread: a job never
+//! allocates GPU memory (wgpu's allocator lock held by a job creating a
+//! chunk made a page creation on the main thread wait 35 ms). When it is all
+//! in use, a job waits for some to come back (100 ms at most, or a second
+//! where the frames are slow); after that, or for data larger than the largest
+//! region, [`StagingPool::stage`] returns None and the caller keeps its data
+//! for a `write_*` by the main thread, within its time budget.
 
+use crate::chunk_pool::{ChunkPool, Emptied, InChunk};
+use crate::host_memory;
+use crate::host_pool::{Held, HostPool, Leaving, Region, Use};
 use crate::types::{SkinVertex, Vertex};
 use crate::writes::GpuWrites;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
-/// Chunks of the pool and their size: 8 × 32 MB (a 2048² texture with its
-/// mips is 22 MB), or 4 × 16 MB on a GPU with little memory.
-const CHUNKS: [u64; 8] = [32 << 20; 8];
-const CHUNKS_SMALL: [u64; 4] = [16 << 20; 4];
-/// Where the CPU can map little video memory (`vram::SMALL_MAPPABLE_MB`):
-/// two full 2048² RGBA chains still fit, one per large chunk. Two small
-/// chunks let the next decodes stage their levels while both large chunks
-/// wait for submission and remapping. The total stays at 64 MiB.
-const CHUNKS_WINDOW: [u64; 4] = [2 << 20, 2 << 20, 28 << 20, 32 << 20];
+pub use crate::chunk_pool::PoolSize;
 
-/// Which staging pool a GPU gets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PoolSize {
-    /// 8 × 32 MB.
-    Large,
-    /// 4 × 16 MB: a GPU with little memory (integrated, or under 4 GB).
-    Small,
-    /// 64 MiB in four chunks: a GPU with memory to spare whose mappable video memory
-    /// the large pool would fill alone (no Resizable BAR, #2171).
-    Window,
-}
-
-impl PoolSize {
-    /// The pool of a GPU: `vram_mb` its video memory, `mappable_mb` the
-    /// part of it the CPU can map (`vram::mappable_mb`), None when unknown.
-    pub fn choose(integrated: bool, vram_mb: Option<u64>, mappable_mb: Option<u64>) -> Self {
-        if integrated || vram_mb.is_some_and(|mb| mb < 4096) {
-            PoolSize::Small
-        } else if mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB) {
-            PoolSize::Window
-        } else {
-            PoolSize::Large
-        }
-    }
-
-    /// Mapped buffer sizes in ascending order, largest taken first.
-    fn chunks(self) -> &'static [u64] {
-        match self {
-            PoolSize::Large => &CHUNKS,
-            PoolSize::Small => &CHUNKS_SMALL,
-            PoolSize::Window => &CHUNKS_WINDOW,
-        }
-    }
-}
-/// When every chunk is in use, a job waits this long for one to come back
-/// (they do within a few frames) before keeping its data for a main-thread
+/// When all the memory is in use, a job waits for some to come back (it does
+/// within a few frames: this long, or more when they are slow,
+/// `host_pool::patience`) before keeping its data for a main-thread
 /// write: under a burst (thousands of textures decoded at once) the jobs
 /// follow the pace of the GPU copies instead of leaving their memcpy to
 /// the main thread. The wait ends by itself when nothing is being drawn.
-const STAGE_WAIT: Duration = Duration::from_millis(100);
-/// A chunk with data stays open at most this many frames.
-const OPEN_FRAMES: u32 = 8;
-/// Offsets inside a chunk (and rows of texture levels) are aligned to this:
+pub(crate) const STAGE_WAIT: Duration = Duration::from_millis(100);
+/// Nobody waits for a pool in which nothing has moved for this long: its
+/// device was lost, what it holds waits for video memory, or no frame is drawn
+/// any more. Else every job of a long queue waits in turn, and all the workers
+/// are held for a minute.
+pub(crate) const STAGE_STILL: Duration = Duration::from_secs(1);
+/// Offsets of the regions (and rows of texture levels) are aligned to this:
 /// wgpu's `COPY_BYTES_PER_ROW_ALIGNMENT`, also enough for buffer copies.
 pub const STAGING_ALIGN: u64 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
 
@@ -101,69 +65,49 @@ fn align(v: u64) -> u64 {
     v.div_ceil(STAGING_ALIGN) * STAGING_ALIGN
 }
 
-struct Chunk {
-    buffer: wgpu::Buffer,
-    /// The pool it belongs to ([`StagingPool::id`]).
-    pool: u64,
-    /// Jobs writing in this chunk right now (counted at allocation, under
-    /// the pool lock, released when their view is dropped).
-    writers: AtomicU32,
-    /// `Staged` regions of this chunk not dropped yet.
-    staged: AtomicU32,
-    /// Closed and unmapped: its regions can be copied.
-    unmapped: AtomicBool,
+/// The staging memory in the memory of the PC: a 64th of what its driver gives
+/// to the GPU, between these two. A full 2048² RGBA chain (22 MB) takes a third
+/// of the smallest.
+const HOST_BYTES: std::ops::RangeInclusive<u64> = 64 << 20..=256 << 20;
+
+/// How much of the `available` memory of the PC the staging takes; `asked`:
+/// `AURORA_STAGING_MB`, in MB. None: the chunks instead.
+fn host_bytes(available: u64, asked: Option<&str>) -> Option<u64> {
+    let bytes = match asked.and_then(|mb| mb.trim().parse::<u64>().ok()) {
+        Some(0) => return None,
+        Some(mb) => mb.clamp(16, 2048) << 20,
+        None => (available / 64).clamp(*HOST_BYTES.start(), *HOST_BYTES.end()),
+    };
+    Some(bytes >> 20 << 20)
 }
 
-impl Chunk {
-    fn size(&self) -> u64 {
-        self.buffer.size()
-    }
-}
-
-/// An open chunk and its next free offset.
-struct Open {
-    chunk: Arc<Chunk>,
-    offset: u64,
-    /// Frames (`prepare` calls) since it was opened.
-    frames: u32,
-}
-
-#[derive(Default)]
-struct PoolState {
-    open: Option<Open>,
-    /// Mapped and empty, largest last.
-    free: Vec<Arc<Chunk>>,
-    /// Closed: waiting to be unmapped, then recycled.
-    closed: Vec<Arc<Chunk>>,
-}
-
-/// Chunks whose mapping completed (and whether it succeeded), and the
-/// signal for the jobs waiting for one.
-type Returned = Arc<(Mutex<Vec<(Arc<Chunk>, bool)>>, Condvar)>;
-
-/// Mapped staging memory shared by the background jobs and the renderer.
+/// Staging memory shared by the background jobs and the renderer.
 pub struct StagingPool {
     /// Unique to the pool: data a job staged before the GPU device was lost
     /// belongs to the old device's pool and is never copied with the new one
     /// (`Staged::is_from`, the viewer's GPU recovery).
     id: u64,
-    state: Mutex<PoolState>,
-    /// Memory of the pool (bytes) and size of its largest chunk.
-    total: u64,
-    chunk_bytes: u64,
-    /// Chunks mapped again (pushed by the `map_async` callbacks, which
-    /// take no other lock).
-    returned: Returned,
-    /// Held by the job writing into staging memory (see `stage`).
-    write_turn: Mutex<()>,
+    memory: Memory,
+    /// The chunks that the card is given where there is no other memory.
+    size: PoolSize,
 }
 
-/// A region written in a staging chunk; the chunk is not recycled while
-/// one of its regions is alive.
+enum Memory {
+    Host(Arc<HostPool>),
+    Chunks(ChunkPool),
+}
+
+/// A region written in the staging memory. Its place is not used again before
+/// it is dropped, and the frame that follows is through the GPU.
 pub struct Staged {
-    chunk: Arc<Chunk>,
-    offset: u64,
+    place: Place,
     size: u64,
+    pool: u64,
+}
+
+enum Place {
+    Host(Held),
+    Chunk(InChunk),
 }
 
 impl Staged {
@@ -174,310 +118,157 @@ impl Staged {
     /// Staged in `pool`: false for data of a pool made for a device since
     /// lost.
     pub fn is_from(&self, pool: &StagingPool) -> bool {
-        self.chunk.pool == pool.id
+        self.pool == pool.id
     }
 
-    /// The data can be copied: its chunk is closed and unmapped.
+    /// The data can be copied: from the start in the memory of the PC, once
+    /// its chunk is closed in the other.
     pub fn ready(&self) -> bool {
-        self.chunk.unmapped.load(Ordering::Acquire)
-    }
-
-    /// A separately held part of a completed write. Keeping the parent
-    /// alive until all parts exist prevents recycling between faces.
-    fn region(&self, offset: u64, size: u64) -> Staged {
-        assert!(offset <= self.size && size <= self.size - offset);
-        self.chunk.staged.fetch_add(1, Ordering::Relaxed);
-        Staged {
-            chunk: self.chunk.clone(),
-            offset: self.offset + offset,
-            size,
+        match &self.place {
+            Place::Host(_) => true,
+            Place::Chunk(part) => part.ready(),
         }
     }
 
     fn buffer(&self) -> &wgpu::Buffer {
-        &self.chunk.buffer
+        match &self.place {
+            Place::Host(held) => held.buffer(),
+            Place::Chunk(part) => part.buffer(),
+        }
     }
-}
 
-impl Drop for Staged {
-    fn drop(&mut self) {
-        self.chunk.staged.fetch_sub(1, Ordering::AcqRel);
+    /// Where it begins in the buffer.
+    fn offset(&self) -> u64 {
+        match &self.place {
+            Place::Host(held) => held.offset(),
+            Place::Chunk(part) => part.offset(),
+        }
+    }
+
+    /// Its parts, that follow each other, of `sizes` bytes (each a multiple of
+    /// [`STAGING_ALIGN`]), held one by one from now on.
+    fn split(self, sizes: &[u64]) -> Vec<Staged> {
+        assert_eq!(sizes.iter().sum::<u64>(), self.size);
+        let places: Vec<Place> = match self.place {
+            Place::Host(held) => held.split(sizes).into_iter().map(Place::Host).collect(),
+            Place::Chunk(part) => part.split(sizes).into_iter().map(Place::Chunk).collect(),
+        };
+        let pool = self.pool;
+        let part = |(place, &size)| Staged { place, size, pool };
+        places.into_iter().zip(sizes).map(part).collect()
     }
 }
 
 impl std::fmt::Debug for Staged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Staged({} bytes at {})", self.size, self.offset)
+        write!(f, "Staged({} bytes at {})", self.size, self.offset())
     }
 }
 
 impl StagingPool {
-    /// Largest single upload. Producers can select a fitting mip chain
-    /// before writing, without a frame-thread fallback memcpy.
-    pub fn max_region_bytes(&self) -> u64 {
-        self.chunk_bytes
-    }
-
-    /// `small`: a GPU with little memory (integrated, or under 4 GB).
-    pub fn new(device: &wgpu::Device, small: bool) -> Arc<Self> {
-        Self::sized(device, if small { PoolSize::Small } else { PoolSize::Large })
-    }
-
-    pub fn sized(device: &wgpu::Device, size: PoolSize) -> Arc<Self> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    fn with(memory: Memory, size: PoolSize) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let chunks = size.chunks();
-        let free = chunks
-            .iter()
-            .map(|&chunk_bytes| {
-                Arc::new(Chunk {
-                    buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("streaming staging"),
-                        size: chunk_bytes,
-                        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-                        mapped_at_creation: true,
-                    }),
-                    pool: id,
-                    writers: AtomicU32::new(0),
-                    staged: AtomicU32::new(0),
-                    unmapped: AtomicBool::new(false),
-                })
-            })
-            .collect();
-        Arc::new(StagingPool {
-            id,
-            state: Mutex::new(PoolState {
-                open: None,
-                free,
-                closed: Vec::new(),
-            }),
-            total: chunks.iter().sum(),
-            chunk_bytes: *chunks.last().expect("nonempty staging pool"),
-            returned: Default::default(),
-            write_turn: Mutex::new(()),
-        })
+        Arc::new(StagingPool { id, memory, size })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
-        // a panic in a job while holding the lock leaves plain data behind
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// The main thread never waits for the pool: a job (which runs at a
-    /// lower priority) may hold the lock; what `prepare` or
-    /// `take_recyclable` would have done is done at the next frame.
-    fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, PoolState>> {
-        match self.state.try_lock() {
-            Ok(s) => Some(s),
-            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
+    /// Bytes that textures can take now without waiting, in one region or, where
+    /// the memory is in chunks, in several.
+    pub fn room(&self) -> u64 {
+        match &self.memory {
+            Memory::Host(pool) => pool.room(Use::Texture),
+            Memory::Chunks(pool) => pool.room(),
         }
     }
 
-    /// Take back the chunks whose mapping completed.
-    fn receive(&self, s: &mut PoolState) {
-        let returned = std::mem::take(&mut *self.returned.0.lock().unwrap_or_else(|e| e.into_inner()));
-        for (chunk, ok) in returned {
-            if ok {
-                chunk.unmapped.store(false, Ordering::Release);
-                // Fill the large chunks first. In the window pool the two
-                // small ones cover bursts while both large ones are busy.
-                if s.free.last().is_some_and(|last| last.size() > chunk.size()) {
-                    let at = s.free.partition_point(|c| c.size() <= chunk.size());
-                    s.free.insert(at, chunk);
-                } else {
-                    s.free.push(chunk);
-                }
-            } else {
-                // never expected; the pool goes on with one chunk less
-                log::warn!("staging: a chunk could not be mapped again");
-            }
+    /// The most that one upload should take when its producer can choose: it
+    /// selects a fitting mip chain before writing, without a frame-thread
+    /// fallback memcpy. No more than a chunk of the card's own, even where a
+    /// region can be larger ([`Self::largest_region_bytes`]): with little
+    /// video memory, a 2048² picture made on this PC (a bake, the painted
+    /// terrain) takes four times the memory and the work of a 1024² one.
+    pub fn max_region_bytes(&self) -> u64 {
+        self.size.most_asked(self.largest_region_bytes())
+    }
+
+    /// The largest region that can be staged.
+    pub fn largest_region_bytes(&self) -> u64 {
+        match &self.memory {
+            Memory::Host(pool) => pool.largest(),
+            Memory::Chunks(pool) => pool.largest(),
         }
     }
 
-    /// Reserve `size` bytes, write them with `fill` (from any thread) and
-    /// return the region. Waits up to [`STAGE_WAIT`] for a chunk when all
-    /// are in use; None after that or when `size` exceeds a chunk (the
-    /// caller then keeps its data for a main-thread write).
-    pub fn stage(&self, size: u64, fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>)) -> Option<Staged> {
-        let size = align(size.max(4));
-        let (chunk, offset) = self.allocate(size)?;
-        // One job writes at a time: staging memory is write-combined, and
-        // 30 jobs streaming into it at once stalled every thread of the
-        // process, the main one included (a 16 ms frame per wave of
-        // textures in AURORA_DEMO_STREAM). One writer still moves ~9 GB/s,
-        // far more than a region streams.
-        let turn = self.write_turn.lock().unwrap_or_else(|e| e.into_inner());
-        Self::write(chunk, offset, size, turn, fill)
-    }
-
-    /// [`stage`](Self::stage) without waiting. Returns None at once when
-    /// a job holds the pool or the write turn, or when no chunk has room.
-    /// The caller can then use a direct write.
-    pub fn try_stage(&self, size: u64, fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>)) -> Option<Staged> {
-        let size = align(size.max(4));
-        if size > self.chunk_bytes {
-            return None;
+    /// The largest mesh written in one region ([`StagedMesh::together`]).
+    fn largest_batch(&self) -> u64 {
+        match &self.memory {
+            Memory::Host(pool) => pool.largest_batch(),
+            Memory::Chunks(pool) => pool.largest_batch(),
         }
-        // the turn first, so that a region is never reserved and left
-        // unwritten (a job fills it for a few ms)
-        let turn = match self.write_turn.try_lock() {
-            Ok(t) => t,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
-        let (chunk, offset) = {
-            let mut s = self.try_lock()?;
-            self.receive(&mut s);
-            Self::take_room(&mut s, size)?
-        };
-        Self::write(chunk, offset, size, turn, fill)
-    }
-
-    /// Fill a reserved region, holding the write turn.
-    fn write(
-        chunk: Arc<Chunk>,
-        offset: u64,
-        size: u64,
-        _turn: std::sync::MutexGuard<'_, ()>,
-        fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>),
-    ) -> Option<Staged> {
-        {
-            let view = chunk.buffer.get_mapped_range_mut(offset..offset + size);
-            match view {
-                Ok(mut view) => fill(&mut view.slice(..)),
-                Err(e) => {
-                    // never expected: the chunk is mapped while open
-                    log::warn!("staging: mapped range unavailable: {e}");
-                    chunk.writers.fetch_sub(1, Ordering::AcqRel);
-                    chunk.staged.fetch_sub(1, Ordering::AcqRel);
-                    return None;
-                }
-            }
-        }
-        chunk.writers.fetch_sub(1, Ordering::AcqRel);
-        Some(Staged { chunk, offset, size })
-    }
-
-    fn allocate(&self, size: u64) -> Option<(Arc<Chunk>, u64)> {
-        if size > self.chunk_bytes {
-            return None;
-        }
-        let deadline = Instant::now() + STAGE_WAIT;
-        loop {
-            let mut s = self.lock();
-            self.receive(&mut s);
-            if let Some(region) = Self::take_room(&mut s, size) {
-                return Some(region);
-            }
-            // Keep the pool locked until we hold the return list (same
-            // order as receive). Otherwise another worker can collect a
-            // returned chunk in between, leaving room but no wakeup.
-            let (returned, came_back) = &*self.returned;
-            let list = returned.lock().unwrap_or_else(|e| e.into_inner());
-            drop(s);
-            if list.is_empty() {
-                let left = deadline.checked_duration_since(Instant::now())?;
-                // Even at the deadline, check the pool once more: a
-                // different waiter may have drained the list already.
-                drop(came_back.wait_timeout(list, left).unwrap_or_else(|e| e.into_inner()));
-            }
-        }
-    }
-
-    /// A region of the open chunk, or of the next free one; None when
-    /// neither has room (the open one then stays open for smaller
-    /// requests).
-    fn take_room(s: &mut PoolState, size: u64) -> Option<(Arc<Chunk>, u64)> {
-        if s.open.as_ref().is_some_and(|o| o.offset + size <= o.chunk.size()) {
-            return Self::bump(s, size);
-        }
-        // A small returned chunk cannot satisfy a large request. Leave
-        // both it and the current open chunk available for smaller jobs.
-        let chunk = s.free.pop_if(|c| c.size() >= size)?;
-        if let Some(o) = s.open.replace(Open {
-            chunk,
-            offset: 0,
-            frames: 0,
-        }) {
-            s.closed.push(o.chunk);
-        }
-        Self::bump(s, size)
-    }
-
-    /// A region of the open chunk (which has room for it).
-    fn bump(s: &mut PoolState, size: u64) -> Option<(Arc<Chunk>, u64)> {
-        let o = s.open.as_mut()?;
-        let offset = o.offset;
-        o.offset += size;
-        o.chunk.writers.fetch_add(1, Ordering::AcqRel);
-        o.chunk.staged.fetch_add(1, Ordering::AcqRel);
-        Some((o.chunk.clone(), offset))
-    }
-
-    /// Main thread, before copying: close the open chunk (what the jobs
-    /// staged so far becomes copyable once they are done writing) and
-    /// unmap the closed chunks nobody writes in any more. While closed
-    /// chunks still hold data to copy, the open one is left to fill up to
-    /// half (a chunk closed every frame with little in it would exhaust
-    /// the pool), a few frames at most.
-    fn prepare(&self) {
-        let Some(mut s) = self.try_lock() else {
-            return;
-        };
-        let busy = s.closed.iter().any(|c| c.staged.load(Ordering::Acquire) > 0);
-        if let Some(o) = s.open.as_mut() {
-            o.frames += 1;
-        }
-        if let Some(o) = s
-            .open
-            .take_if(|o| o.offset > 0 && (!busy || o.offset >= o.chunk.size() / 2 || o.frames > OPEN_FRAMES))
-        {
-            s.closed.push(o.chunk);
-        }
-        for c in &s.closed {
-            if !c.unmapped.load(Ordering::Acquire) && c.writers.load(Ordering::Acquire) == 0 {
-                c.buffer.unmap();
-                c.unmapped.store(true, Ordering::Release);
-            }
-        }
-    }
-
-    /// Main thread, when the frame's copies are handed over: the unmapped
-    /// chunks with no region left. Every copy out of them is recorded by
-    /// now (a copy needs a live region, and a closed chunk gets no new
-    /// one), in this frame's encoders or earlier ones; they are mapped
-    /// again by [`FrameUploads::after_submit`], once those are submitted.
-    fn take_recyclable(&self) -> Vec<Arc<Chunk>> {
-        let Some(mut s) = self.try_lock() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < s.closed.len() {
-            let c = &s.closed[i];
-            if c.unmapped.load(Ordering::Acquire) && c.staged.load(Ordering::Acquire) == 0 {
-                out.push(s.closed.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
-
-    /// Map a recyclable chunk again; it comes back free through `returned`.
-    fn map_again(returned: &Returned, chunk: Arc<Chunk>) {
-        let returned = returned.clone();
-        let back = chunk.clone();
-        chunk.buffer.map_async(wgpu::MapMode::Write, .., move |r| {
-            returned.0.lock().unwrap_or_else(|e| e.into_inner()).push((back, r.is_ok()));
-            returned.1.notify_all();
-        });
     }
 
     /// Staging memory of the pool (bytes).
     pub fn bytes(&self) -> u64 {
-        self.total
+        match &self.memory {
+            Memory::Host(pool) => pool.bytes(),
+            Memory::Chunks(pool) => pool.bytes(),
+        }
+    }
+
+    /// As if nothing had moved in it for that much longer.
+    #[cfg(test)]
+    fn age(&self, by: Duration) {
+        match &self.memory {
+            Memory::Host(pool) => pool.age(by),
+            Memory::Chunks(pool) => pool.age(by),
+        }
+    }
+
+    /// Where it lies, for the log.
+    pub fn place(&self) -> &'static str {
+        match &self.memory {
+            Memory::Host(_) => "the memory of the PC",
+            Memory::Chunks(_) => "chunks that wgpu maps",
+        }
+    }
+
+    /// Reserve `size` bytes, write them with `fill` (from any thread) and
+    /// return the region. Waits for a few frames ([`STAGE_WAIT`]) for memory when
+    /// all of it is in use, and not at all when nothing has moved for a while
+    /// ([`STAGE_STILL`]); None after that or when `size` is more than
+    /// [`Self::largest_region_bytes`] (the caller then keeps its data for a
+    /// main-thread write).
+    pub fn stage(&self, size: u64, fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>)) -> Option<Staged> {
+        self.stage_as(Use::Texture, size, fill)
+    }
+
+    fn stage_as(&self, of: Use, size: u64, fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>)) -> Option<Staged> {
+        let size = align(size.max(4));
+        let place = match &self.memory {
+            Memory::Host(pool) => Place::Host(pool.stage(of, size, fill)?),
+            Memory::Chunks(pool) => Place::Chunk(pool.stage(size, fill)?),
+        };
+        Some(self.staged(place, size))
+    }
+
+    /// [`stage`](Self::stage) without waiting. Returns None at once when a
+    /// job is in the way or there is no room. The caller can then use a
+    /// direct write.
+    pub fn try_stage(&self, size: u64, fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>)) -> Option<Staged> {
+        let size = align(size.max(4));
+        let place = match &self.memory {
+            Memory::Host(pool) => Place::Host(pool.try_stage(Use::Texture, size, fill)?),
+            Memory::Chunks(pool) => Place::Chunk(pool.try_stage(size, fill)?),
+        };
+        Some(self.staged(place, size))
+    }
+
+    fn staged(&self, place: Place, size: u64) -> Staged {
+        Staged {
+            place,
+            size,
+            pool: self.id,
+        }
     }
 }
 
@@ -580,16 +371,23 @@ fn write_level_rows<'a>(
     data: impl Iterator<Item = &'a [u8]>,
 ) {
     for (l, src) in levels.iter().zip(data) {
-        let row = format.row_bytes(l.width) as usize;
-        let rows = format.rows(l.height) as usize;
-        if row == l.bytes_per_row as usize {
-            let len = row * rows;
-            dst.slice(l.offset as usize..l.offset as usize + len).copy_from_slice(&src[..len]);
-            continue;
+        l.write_rows(dst, format, 0, &src[..format.level_bytes(l.width, l.height) as usize]);
+    }
+}
+
+impl StagedLevel {
+    /// Writes `rows` of it, tightly packed in `format`, from the row `first`.
+    pub fn write_rows(&self, dst: &mut wgpu::WriteOnly<'_, [u8]>, format: TexelFormat, first: usize, rows: &[u8]) {
+        let row = format.row_bytes(self.width) as usize;
+        let step = self.bytes_per_row as usize;
+        let start = self.offset as usize + first * step;
+        if row == step {
+            dst.slice(start..start + rows.len()).copy_from_slice(rows);
+            return;
         }
-        for y in 0..rows {
-            let at = l.offset as usize + y * l.bytes_per_row as usize;
-            dst.slice(at..at + row).copy_from_slice(&src[y * row..(y + 1) * row]);
+        for (y, data) in rows.chunks_exact(row).enumerate() {
+            let at = start + y * step;
+            dst.slice(at..at + row).copy_from_slice(data);
         }
     }
 }
@@ -636,6 +434,25 @@ impl StagedTexture {
             levels,
             data: staged,
         })
+    }
+
+    /// Levels of `format`, level 0 first, of these `sizes` in texels, that
+    /// `fill` writes itself ([`StagedLevel::write_rows`]). None when the pool
+    /// is full, or when `fill` gives up (false).
+    pub fn filled(
+        pool: &StagingPool,
+        format: TexelFormat,
+        sizes: &[(u32, u32)],
+        fill: impl FnOnce(&[StagedLevel], &mut wgpu::WriteOnly<'_, [u8]>) -> bool,
+    ) -> Option<Self> {
+        let &(width, height) = sizes.first()?;
+        if !format.fits(width, height) {
+            return None;
+        }
+        let (levels, size) = level_layout(format, sizes.iter().copied());
+        let mut whole = false;
+        let data = pool.stage(size, |dst| whole = fill(&levels, dst))?;
+        whole.then_some(StagedTexture { format, levels, data })
     }
 
     pub fn bytes(&self) -> u64 {
@@ -710,14 +527,15 @@ impl StagedMesh {
     /// caller keeps its data for upload_mesh).
     pub fn new(pool: &StagingPool, vertices: &[Vertex], skin: Option<&[SkinVertex]>, indices: &[u16]) -> Option<Self> {
         let streams = MeshStreams::new(vertices, skin, indices)?;
-        let data = pool.stage(streams.size(), |dst| streams.write(dst))?;
+        let data = pool.stage_as(Use::Mesh, streams.size(), |dst| streams.write(dst))?;
         Some(streams.staged(data))
     }
 
-    /// Keep a mesh that fits in even the smallest chunk in one write.
-    /// The scene can only draw a complete mesh. Splitting its faces over
-    /// multiple chunks can keep a closed chunk alive while another face
-    /// waits for that same memory. Larger groups retain per-face staging.
+    /// Writes all the faces of a mesh in one region, cut into theirs
+    /// afterwards. The scene can only draw a complete mesh: a job that had
+    /// some of its faces staged, and waited for the memory of the others, kept
+    /// from the other jobs what they waited for in turn. Above a size
+    /// ([`StagingPool::largest_batch`]) the faces are staged one by one.
     ///
     /// None selects individual writes. After a single allocation timeout
     /// return empty slots so the caller can use the bytes it already has.
@@ -725,41 +543,38 @@ impl StagedMesh {
         if faces.len() < 2 {
             return None;
         }
+        let limit = pool.largest_batch();
         let mut size = 0;
         let mut parts = Vec::with_capacity(faces.len());
-        let mut count = 0;
-        for face in faces {
-            let Some(f) = face else {
-                parts.push(None);
-                continue;
-            };
-            let streams = MeshStreams::new(&f.vertices, f.skin.as_deref(), &f.indices)?;
+        for face in faces.iter().flatten() {
+            let streams = MeshStreams::new(&face.vertices, face.skin.as_deref(), &face.indices)?;
             let len = align(streams.size());
-            let start = size;
             size += len;
-            if size > CHUNKS_WINDOW[0] {
+            if size > limit {
                 return None;
             }
-            parts.push(Some((start, len, streams)));
-            count += 1;
+            parts.push((len, streams));
         }
-        if count < 2 {
+        if parts.len() < 2 {
             return None;
         }
-        let batch = pool.stage(size, |dst| {
-            for (start, len, streams) in parts.iter().flatten() {
-                streams.write(&mut dst.slice(*start as usize..(*start + *len) as usize));
+        let batch = pool.stage_as(Use::Mesh, size, |dst| {
+            let mut start = 0;
+            for (len, streams) in &parts {
+                let end = start + *len as usize;
+                streams.write(&mut dst.slice(start..end));
+                start = end;
             }
         });
-        Some(
-            parts
-                .into_iter()
-                .map(|part| {
-                    let (start, len, streams) = part?;
-                    Some(streams.staged(batch.as_ref()?.region(start, len)))
-                })
-                .collect(),
-        )
+        let sizes: Vec<u64> = parts.iter().map(|(len, _)| *len).collect();
+        let mut regions = batch.map(|batch| batch.split(&sizes).into_iter());
+        let mut parts = parts.into_iter();
+        let slot = |face: &Option<_>| {
+            face.as_ref()?;
+            let (_, streams) = parts.next()?;
+            Some(streams.staged(regions.as_mut()?.next()?))
+        };
+        Some(faces.iter().map(slot).collect())
     }
 
     /// Byte ranges (offset, size) of the vertices, the skin stream and the
@@ -781,9 +596,11 @@ fn mesh_ranges(vertex_count: u32, index_count: u32, skinned: bool) -> [(u64, u64
 }
 
 /// Per-frame copies of the staged data, recorded by the main thread and
-/// submitted first in the frame's submit.
+/// submitted just before the frame.
 pub struct UploadQueue {
     pool: Arc<StagingPool>,
+    /// The regions let go of, where the pool lies in the memory of the PC.
+    dropped: Option<Receiver<Region>>,
     encoder: Option<wgpu::CommandEncoder>,
     /// Bytes of the copies recorded since [`Self::take_copied`]
     /// (AURORA_PROFILE).
@@ -791,13 +608,36 @@ pub struct UploadQueue {
 }
 
 impl UploadQueue {
+    /// The staging memory of a device: in the memory of the PC, or else in
+    /// chunks of `size`.
+    pub fn for_device(device: &wgpu::Device, size: PoolSize) -> Self {
+        let asked = std::env::var("AURORA_STAGING_MB").ok();
+        host_memory::available(device)
+            .and_then(|available| host_bytes(available, asked.as_deref()))
+            .and_then(|bytes| Self::in_host(device, bytes, size))
+            .unwrap_or_else(|| Self::sized(device, size))
+    }
+
+    /// `bytes` in the memory of the PC, for a card that chunks of `size` would
+    /// serve. None where it cannot be had.
+    pub fn in_host(device: &wgpu::Device, bytes: u64, size: PoolSize) -> Option<Self> {
+        let (pool, dropped) = HostPool::new(device, bytes)?;
+        Some(Self::over(Memory::Host(pool), Some(dropped), size))
+    }
+
+    /// Chunks that wgpu maps; `small`: as for a GPU with little memory.
     pub fn new(device: &wgpu::Device, small: bool) -> Self {
         Self::sized(device, if small { PoolSize::Small } else { PoolSize::Large })
     }
 
     pub fn sized(device: &wgpu::Device, size: PoolSize) -> Self {
+        Self::over(Memory::Chunks(ChunkPool::new(device, size)), None, size)
+    }
+
+    fn over(memory: Memory, dropped: Option<Receiver<Region>>, size: PoolSize) -> Self {
         UploadQueue {
-            pool: StagingPool::sized(device, size),
+            pool: StagingPool::with(memory, size),
+            dropped,
             encoder: None,
             copied: 0,
         }
@@ -809,7 +649,16 @@ impl UploadQueue {
 
     /// Before recording copies this frame.
     pub fn prepare(&self) {
-        self.pool.prepare();
+        self.prepare_for(false, false);
+    }
+
+    /// As [`prepare`](Self::prepare). `again`: later in the same frame, for
+    /// what the jobs staged meanwhile. `starved`: textures, or meshes, wait
+    /// in the open chunk and none of them can be copied.
+    pub fn prepare_for(&self, again: bool, starved: bool) {
+        if let Memory::Chunks(pool) = &self.pool.memory {
+            pool.prepare(again, starved);
+        }
     }
 
     /// The upload encoder of this frame.
@@ -828,7 +677,7 @@ impl UploadQueue {
             return;
         }
         let src = staged.buffer().clone();
-        let offset = staged.offset + at;
+        let offset = staged.offset() + at;
         self.encoder(device).copy_buffer_to_buffer(&src, offset, dst, dst_offset, size);
         self.copied += size;
     }
@@ -837,7 +686,7 @@ impl UploadQueue {
     /// chain into mip `i`.
     pub fn copy_to_layer(&mut self, device: &wgpu::Device, staged: &StagedTexture, texture: &wgpu::Texture, layer: u32, count: u32) {
         let src = staged.data.buffer().clone();
-        let base = staged.data.offset;
+        let base = staged.data.offset();
         self.copied += staged
             .levels
             .iter()
@@ -886,12 +735,16 @@ impl UploadQueue {
 
     /// End of the frame on the main thread: the copies recorded since the
     /// last flush, to submit before the passes that read them, and the
-    /// staging chunks to map again once they are submitted.
+    /// memory that comes back once they are submitted.
     pub fn take_frame(&mut self) -> FrameUploads {
+        let back = match (&self.pool.memory, &self.dropped) {
+            (Memory::Host(pool), Some(dropped)) => Back::Host(pool.leaving(dropped)),
+            (Memory::Chunks(pool), _) => Back::Chunks(pool.leaving()),
+            (Memory::Host(_), None) => unreachable!("made with it"),
+        };
         FrameUploads {
             encoder: self.encoder.take(),
-            recycle: self.pool.take_recyclable(),
-            returned: self.pool.returned.clone(),
+            back,
             blocks: None,
             go_over: None,
         }
@@ -901,8 +754,7 @@ impl UploadQueue {
 /// The streamed copies of one frame, handed to whoever submits the frame.
 pub struct FrameUploads {
     encoder: Option<wgpu::CommandEncoder>,
-    recycle: Vec<Arc<Chunk>>,
-    returned: Returned,
+    back: Back,
     /// The geometry's memory that this frame is the last one to know of
     /// (`GeometryArena::end_frame`).
     pub(crate) blocks: Option<crate::geometry_memory::Leaving>,
@@ -911,14 +763,22 @@ pub struct FrameUploads {
     pub(crate) go_over: Option<crate::geometry_memory::GoOver>,
 }
 
+/// What nothing copies from any more once a frame is submitted.
+enum Back {
+    Host(Leaving),
+    Chunks(Emptied),
+}
+
 impl FrameUploads {
     /// Another view shares the submitted scene and uploads no assets a second time.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) fn empty_sibling(&self) -> Self {
         Self {
             encoder: None,
-            recycle: Vec::new(),
-            returned: self.returned.clone(),
+            back: match &self.back {
+                Back::Host(leaving) => Back::Host(leaving.none()),
+                Back::Chunks(emptied) => Back::Chunks(emptied.none()),
+            },
             blocks: None,
             go_over: None,
         }
@@ -929,17 +789,18 @@ impl FrameUploads {
     }
 
     /// After the submit that consumed [`Self::take_commands`] (and the
-    /// journal's own submits before it), on the same `queue`: the emptied
-    /// chunks are mapped again and come back to the pool, and what no mesh
-    /// lies in any more goes back to the driver.
+    /// journal's own submits before it), on the same `queue`: what they
+    /// copied from comes back to the pool, and what no mesh lies in any more
+    /// to the driver.
     pub fn after_submit(self, queue: &wgpu::Queue) {
         debug_assert!(self.encoder.is_none(), "staged copies dropped without a submit");
         debug_assert!(self.go_over.is_none(), "the geometry's other buffers used without their content");
         if let Some(blocks) = self.blocks {
             blocks.submitted(queue);
         }
-        for chunk in self.recycle {
-            StagingPool::map_again(&self.returned, chunk);
+        match self.back {
+            Back::Host(leaving) => leaving.submitted(queue),
+            Back::Chunks(emptied) => emptied.submitted(),
         }
     }
 }
@@ -947,45 +808,38 @@ impl FrameUploads {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
-    /// The pool of a GPU: small on little memory, 64 MB with room for
-    /// full-size chains where only the mappable window is small (#2171), large
-    /// elsewhere and when the window is unknown.
     #[test]
-    fn pool_size_follows_the_memory_the_cpu_can_map() {
-        // Resizable BAR, or no reading (macOS, no such memory type)
-        assert_eq!(PoolSize::choose(false, Some(16_000), Some(16_000)), PoolSize::Large);
-        assert_eq!(PoolSize::choose(false, Some(16_000), None), PoolSize::Large);
-        assert_eq!(PoolSize::choose(false, None, None), PoolSize::Large);
-        // no Resizable BAR: the window, up to the threshold
-        assert_eq!(PoolSize::choose(false, Some(16_000), Some(246)), PoolSize::Window);
-        assert_eq!(PoolSize::choose(false, Some(16_000), Some(0)), PoolSize::Window);
-        let limit = crate::vram::SMALL_MAPPABLE_MB;
-        assert_eq!(PoolSize::choose(false, Some(16_000), Some(limit - 1)), PoolSize::Window);
-        assert_eq!(PoolSize::choose(false, Some(16_000), Some(limit)), PoolSize::Large);
-        // little memory wins: these GPUs keep the pool they had
-        assert_eq!(PoolSize::choose(true, Some(16_000), Some(16_000)), PoolSize::Small);
-        assert_eq!(PoolSize::choose(true, None, Some(246)), PoolSize::Small);
-        assert_eq!(PoolSize::choose(false, Some(2048), Some(246)), PoolSize::Small);
-        assert_eq!(PoolSize::choose(false, Some(4096), Some(246)), PoolSize::Window);
-        // The window pool keeps the small pool's total and the large
-        // pool's maximum upload, with two chunks for full-size textures.
-        let total = |size: PoolSize| size.chunks().iter().sum::<u64>();
-        assert_eq!(total(PoolSize::Window), total(PoolSize::Small));
-        assert_eq!(CHUNKS_WINDOW.last(), CHUNKS.last());
+    fn the_staging_memory_follows_that_of_the_pc() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(host_bytes(2 * GB, None), Some(64 << 20), "a small PC");
+        assert_eq!(host_bytes(8 * GB, None), Some(128 << 20));
+        assert_eq!(host_bytes(8 * GB + 77, None), Some(128 << 20), "whole megabytes");
+        assert_eq!(host_bytes(64 * GB, None), Some(256 << 20));
+        // as asked for a measure
+        assert_eq!(host_bytes(64 * GB, Some("64")), Some(64 << 20));
+        assert_eq!(host_bytes(64 * GB, Some("0")), None, "the chunks");
+        assert_eq!(host_bytes(64 * GB, Some("much")), Some(256 << 20));
+        // the largest chain is one region of the smallest
         let (_, full) = level_layout(TexelFormat::Rgba8, (0..=11).map(|d| (2048 >> d, 2048 >> d)));
-        assert_eq!(CHUNKS_WINDOW.iter().filter(|&&size| size >= full).count(), 2);
-        for size in [PoolSize::Large, PoolSize::Small, PoolSize::Window] {
-            assert!(size.chunks().is_sorted());
-        }
-        assert!(total(PoolSize::Window) << 2 <= 256 << 20);
+        assert!(full <= HOST_BYTES.start() / 2);
     }
 
-    /// Two large uploads can stay in flight without blocking the next
-    /// small ones. A small returned buffer must never serve a larger copy.
+    /// Who can choose makes the same picture over either kind of memory.
     #[test]
-    #[ignore]
-    fn window_pool_keeps_small_uploads_moving_and_reuses_all_sizes() {
+    fn a_card_with_little_memory_is_asked_for_smaller_pictures() {
+        let (_, full) = level_layout(TexelFormat::Rgba8, (0..=11).map(|d| (2048 >> d, 2048 >> d)));
+        on_both(|_, _, uploads| {
+            let pool = uploads.pool();
+            assert_eq!(pool.max_region_bytes(), PoolSize::Small.largest_chunk());
+            assert!(pool.max_region_bytes() < full && pool.max_region_bytes() <= pool.largest_region_bytes());
+        });
+    }
+
+    /// A device, and a queue over each kind of memory in turn, of 64 MB: those
+    /// of a card with little memory.
+    fn on_both(run: impl Fn(&wgpu::Device, &wgpu::Queue, UploadQueue)) {
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
@@ -993,80 +847,132 @@ mod tests {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let mut uploads = UploadQueue::sized(&device, PoolSize::Window);
-        let pool = uploads.pool().clone();
-        assert_eq!((pool.bytes(), pool.max_region_bytes()), (64 << 20, 32 << 20));
-        let dst = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: crate::readback::readback_size(16),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        for round in 0..3 {
-            let mut held = Vec::new();
-            for (i, &size) in CHUNKS_WINDOW.iter().rev().enumerate() {
-                if i == 2 {
-                    assert!(pool.try_stage(size + 4, |_| panic!("undersized buffer")).is_none());
-                }
-                let region = pool.try_stage(size, |bytes| bytes.slice(..4).copy_from_slice(&[round + i as u8; 4]));
-                held.push(region.expect("a fitting chunk"));
-            }
-            assert!(pool.try_stage(4, |_| {}).is_none());
+        match UploadQueue::in_host(&device, 64 << 20, PoolSize::Small) {
+            Some(uploads) => run(&device, &queue, uploads),
+            None => eprintln!("no memory of the PC on this backend: skipped"),
+        }
+        run(&device, &queue, UploadQueue::new(&device, true));
+    }
+
+    /// The end of a frame: what it recorded is submitted, and what it copied
+    /// from comes back.
+    fn frame(uploads: &mut UploadQueue, queue: &wgpu::Queue) {
+        let mut frame = uploads.take_frame();
+        queue.submit(frame.take_commands());
+        frame.after_submit(queue);
+    }
+
+    /// Enough frames for the open chunk to close, whatever waits in the others.
+    fn close(uploads: &UploadQueue) {
+        for _ in 0..10 {
             uploads.prepare();
-            for (i, region) in held.iter().enumerate() {
-                assert!(region.ready());
-                uploads.copy_to_buffer(&device, region, (0, 4), &dst, i as u64 * 4);
-            }
-            drop(held);
-            let mut frame = uploads.take_frame();
-            queue.submit(frame.take_commands());
-            frame.after_submit(&queue);
-            dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            {
-                let got = dst.get_mapped_range(..).expect("mapped");
-                for i in 0..4 {
-                    assert_eq!(&got[4 * i..4 * i + 4], &[round + i as u8; 4]);
-                }
-            }
-            dst.unmap();
-            // Return the smallest last, regardless of the driver order.
-            pool.returned.0.lock().unwrap().sort_by_key(|(c, _)| std::cmp::Reverse(c.size()));
         }
     }
 
-    /// The main thread's staging never waits: with every chunk in use, or
-    /// a job writing, it gives up at once where `stage` would wait 100 ms
-    /// (GPU test).
+    /// Copies of the regions one after the other, read back: `sizes` bytes of
+    /// each.
+    fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, uploads: &mut UploadQueue, staged: Vec<Staged>, sizes: &[usize]) -> Vec<u8> {
+        let total: usize = sizes.iter().sum();
+        let dst = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: crate::readback::readback_size(total as u64),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        close(uploads);
+        let mut at = 0;
+        for (n, (region, &size)) in staged.iter().zip(sizes).enumerate() {
+            assert!(region.ready(), "region {n}");
+            uploads.copy_to_buffer(device, region, (0, size as u64), &dst, at as u64);
+            at += size;
+        }
+        drop(staged);
+        frame(uploads, queue);
+        dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        dst.get_mapped_range(..).expect("mapped")[..total].to_vec()
+    }
+
+    /// The main thread's staging never waits: with all the memory in use it
+    /// gives up at once where `stage` would wait 100 ms (GPU test).
     #[test]
     #[ignore]
     fn try_stage_gives_up_at_once() {
-        let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let pool = StagingPool::new(&device, true);
-        assert!(pool.try_stage(64, |_| {}).is_some(), "room in the open chunk");
-        let rgba = [(1, 1, &[10, 20, 30, 128][..])];
-        assert!(StagedTexture::try_new(&pool, &rgba).is_some());
-        // a job holds the write turn
-        {
-            let _turn = pool.write_turn.lock().expect("turn");
-            assert!(pool.try_stage(64, |_| {}).is_none());
-            assert!(StagedTexture::try_new(&pool, &rgba).is_none());
-        }
-        // every chunk taken, none returned
-        let chunk = 16 << 20;
-        let held: Vec<Staged> = std::iter::from_fn(|| pool.try_stage(chunk, |_| {})).take(64).collect();
-        assert!(!held.is_empty());
-        let start = Instant::now();
-        assert!(pool.try_stage(chunk, |_| {}).is_none());
-        assert!(StagedTexture::try_new(&pool, &rgba).is_none());
-        assert!(start.elapsed() < STAGE_WAIT / 2, "it did not wait");
-        assert!(pool.try_stage(chunk + 4, |_| {}).is_none(), "larger than a chunk");
+        on_both(|_, _, uploads| {
+            let pool = uploads.pool().clone();
+            assert!(pool.try_stage(64, |_| {}).is_some(), "room");
+            let rgba = [(1, 1, &[10, 20, 30, 128][..])];
+            assert!(StagedTexture::try_new(&pool, &rgba).is_some());
+            let part = 16 << 20;
+            let held: Vec<Staged> = std::iter::from_fn(|| pool.try_stage(part, |_| {})).take(64).collect();
+            assert!(!held.is_empty() && held.len() < 5);
+            // (and the small holes that are left)
+            let small: Vec<Staged> = std::iter::from_fn(|| pool.try_stage(256 << 10, |_| {})).take(256).collect();
+            let start = Instant::now();
+            assert!(pool.try_stage(part, |_| {}).is_none());
+            assert!(StagedTexture::try_new(&pool, &[(512, 128, &vec![0; 512 * 128 * 4][..])]).is_none());
+            assert!(start.elapsed() < STAGE_WAIT / 2, "it did not wait");
+            assert!(pool.room() < 256 << 10);
+            assert!(
+                pool.try_stage(pool.largest_region_bytes() + 4, |_| {}).is_none(),
+                "larger than a region"
+            );
+            drop((held, small));
+        });
+    }
+
+    /// The jobs wait for memory that may come back, and no longer once nothing
+    /// has moved in the pool for a while, however many they are (GPU test).
+    #[test]
+    #[ignore]
+    fn nobody_waits_for_a_pool_that_gives_nothing_back() {
+        on_both(|device, queue, mut uploads| {
+            let pool = uploads.pool().clone();
+            let part = 16 << 20;
+            let stage = || pool.stage(part, |_| {});
+            // (an old pool with room is as good as another)
+            pool.age(2 * STAGE_STILL);
+            let held: Vec<Staged> = std::iter::from_fn(|| pool.try_stage(part, |_| {})).collect();
+            assert!(held.len() >= 3);
+            let start = Instant::now();
+            assert!(stage().is_none() && start.elapsed() >= STAGE_WAIT, "it may come back");
+            // the device is lost: each of a long queue would wait as long
+            pool.age(2 * STAGE_STILL);
+            let start = Instant::now();
+            assert!((0..50).all(|_| stage().is_none()));
+            assert!(start.elapsed() < STAGE_WAIT, "{:?}", start.elapsed());
+            // frames again: what comes back is waited for, and taken
+            drop(held);
+            close(&uploads);
+            frame(&mut uploads, queue);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            assert!(stage().is_some());
+            pool.age(STAGE_STILL / 2);
+            let start = Instant::now();
+            let held: Vec<Staged> = std::iter::from_fn(|| pool.try_stage(part, |_| {})).collect();
+            assert!(stage().is_none() && start.elapsed() >= STAGE_WAIT, "it moved a moment ago");
+            drop(held);
+        });
+    }
+
+    /// A job that panics as it writes (a record that unpacks wrong) loses its
+    /// own region only: those of the others go on, and its place comes back
+    /// (GPU test).
+    #[test]
+    #[ignore]
+    fn a_panic_while_writing_gives_the_place_back() {
+        on_both(|device, queue, mut uploads| {
+            let pool = uploads.pool().clone();
+            let all = pool.room();
+            let other = pool.stage(64, |to| to.copy_from_slice(&[7; 256])).expect("room");
+            for size in [64, 1 << 20] {
+                let write = std::panic::AssertUnwindSafe(|| pool.stage(size, |_| panic!("on purpose")));
+                assert!(std::panic::catch_unwind(write).is_err());
+                assert!(pool.try_stage(size, |_| {}).is_some(), "nothing is held");
+            }
+            assert_eq!(read_back(device, queue, &mut uploads, vec![other], &[256]), [7; 256]);
+            assert_eq!(pool.room(), all);
+        });
     }
 
     /// After a device loss the viewer makes a new pool: what a job staged in
@@ -1074,83 +980,77 @@ mod tests {
     #[test]
     #[ignore]
     fn data_staged_in_another_pool_is_told_apart() {
-        let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let (old, new) = (StagingPool::new(&device, true), StagingPool::new(&device, true));
-        let staged = old.stage(64, |_| {}).expect("staged");
-        assert!(staged.is_from(&old));
-        assert!(!staged.is_from(&new));
+        on_both(|device, _, old| {
+            let new = UploadQueue::new(device, true);
+            let staged = old.pool().stage(64, |_| {}).expect("staged");
+            assert!(staged.is_from(old.pool()));
+            assert!(!staged.is_from(new.pool()));
+        });
     }
 
-    /// GPU round trip of the staging pool: regions staged from several
-    /// threads at once, copied into a buffer and read back, over enough
-    /// rounds that every chunk is closed, unmapped, recycled and written
-    /// again. Needs a GPU, so not run by check.ps1:
-    /// `cargo test -p aurora-render staging_round_trip -- --ignored`.
+    /// Regions of all sizes, written by many jobs side by side, and each
+    /// reaches the GPU as it was written (GPU test).
+    #[test]
+    #[ignore]
+    fn what_many_jobs_write_at_once_arrives_whole() {
+        on_both(|device, queue, mut uploads| {
+            let pool = uploads.pool().clone();
+            const JOBS: usize = 12;
+            const EACH: usize = 100;
+            let size = |n: usize| 4 * (1 + n * 7919 % if n.is_multiple_of(97) { 200_000 } else { 9_000 });
+            let pattern = |n: usize| -> Vec<u8> { (0..size(n)).map(|b| (b * 13 + n * 37) as u8).collect() };
+            for _ in 0..3 {
+                let job = |job: usize| {
+                    let one = |i: usize| {
+                        let data = pattern(job * EACH + i);
+                        // (a region ends where the next one may begin)
+                        pool.stage(data.len() as u64, |dst| dst.slice(..data.len()).copy_from_slice(&data))
+                            .expect("room in the pool")
+                    };
+                    (0..EACH).map(one).collect::<Vec<_>>()
+                };
+                let staged: Vec<Staged> = std::thread::scope(|s| {
+                    let jobs: Vec<_> = (0..JOBS).map(|n| s.spawn(move || job(n))).collect();
+                    jobs.into_iter().flat_map(|j| j.join().expect("job")).collect()
+                });
+                let sizes: Vec<usize> = (0..staged.len()).map(size).collect();
+                let got = read_back(device, queue, &mut uploads, staged, &sizes);
+                let mut at = 0;
+                for (n, size) in sizes.into_iter().enumerate() {
+                    assert!(got[at..at + size] == pattern(n)[..], "region {n}");
+                    at += size;
+                }
+            }
+        });
+    }
+
+    /// Regions staged from several threads at once, copied into a buffer and
+    /// read back, over enough rounds that all the memory is written again
+    /// several times. Needs a GPU, so not run by check.ps1:
+    /// `cargo test --workspace staging_round_trip -- --ignored`.
     #[test]
     #[ignore]
     fn staging_round_trip_on_the_gpu() {
-        let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let mut uploads = UploadQueue::new(&device, true);
-        let pool = uploads.pool().clone();
-        assert_eq!(pool.bytes(), 4 * (16 << 20));
-        // larger than a chunk: the caller keeps its data
-        assert!(pool.stage((16 << 20) + 4, |_| {}).is_none());
-        const REGION: usize = 3 << 20;
-        const PER_ROUND: usize = 8;
-        let dst = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: crate::readback::readback_size((REGION * PER_ROUND) as u64),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let pattern = |round: usize, i: usize| -> Vec<u8> { (0..REGION).map(|b| (b * 7 + i * 31 + round * 101) as u8).collect() };
-        // 12 rounds of 24 MB through a 64 MB pool: chunks must come back
-        for round in 0..12 {
-            let staged: Vec<Staged> = std::thread::scope(|s| {
-                let jobs: Vec<_> = (0..PER_ROUND)
-                    .map(|i| {
-                        let pool = &pool;
-                        s.spawn(move || {
-                            let data = pattern(round, i);
-                            pool.stage(REGION as u64, |dst| dst.copy_from_slice(&data))
-                                .expect("room in the pool")
-                        })
-                    })
-                    .collect();
-                jobs.into_iter().map(|j| j.join().expect("job")).collect()
-            });
-            uploads.prepare();
-            if staged.iter().any(|r| !r.ready()) {
-                // a chunk left open while others hold data: closed next frame
-                for _ in 0..=OPEN_FRAMES {
-                    uploads.prepare();
-                }
-            }
-            for (i, region) in staged.iter().enumerate() {
-                assert!(region.ready(), "round {round} region {i}");
-                uploads.copy_to_buffer(&device, region, (0, REGION as u64), &dst, (i * REGION) as u64);
-            }
-            drop(staged);
-            // a frame: the copies are submitted, the emptied chunks mapped again
-            let mut frame = uploads.take_frame();
-            queue.submit(frame.take_commands());
-            frame.after_submit(&queue);
-            dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            {
-                let got = dst.get_mapped_range(..).expect("mapped");
+        on_both(|device, queue, mut uploads| {
+            let pool = uploads.pool().clone();
+            assert_eq!(pool.bytes(), 64 << 20);
+            // larger than a region: the caller keeps its data
+            assert!(pool.stage(pool.largest_region_bytes() + 4, |_| {}).is_none());
+            const REGION: usize = 3 << 20;
+            const PER_ROUND: usize = 8;
+            let pattern = |round: usize, i: usize| -> Vec<u8> { (0..REGION).map(|b| (b * 7 + i * 31 + round * 101) as u8).collect() };
+            // 12 rounds of 24 MB through a 64 MB pool: it must come back
+            for round in 0..12 {
+                let staged: Vec<Staged> = std::thread::scope(|s| {
+                    let write = |i: usize| {
+                        let data = pattern(round, i);
+                        pool.stage(REGION as u64, |dst| dst.copy_from_slice(&data))
+                            .expect("room in the pool")
+                    };
+                    let jobs: Vec<_> = (0..PER_ROUND).map(|i| s.spawn(move || write(i))).collect();
+                    jobs.into_iter().map(|j| j.join().expect("job")).collect()
+                });
+                let got = read_back(device, queue, &mut uploads, staged, &[REGION; PER_ROUND]);
                 for i in 0..PER_ROUND {
                     assert!(
                         got[i * REGION..(i + 1) * REGION] == pattern(round, i)[..],
@@ -1158,8 +1058,7 @@ mod tests {
                     );
                 }
             }
-            dst.unmap();
-        }
+        });
     }
 
     #[test]
@@ -1176,21 +1075,12 @@ mod tests {
         assert!(MeshStreams::new(&v, None, &[]).is_none());
     }
 
-    /// The two material slots have different stream layouts. Only one
-    /// face would fit in the remaining space of the first chunk.
+    /// The two material slots have different stream layouts. They are written
+    /// in one region, and each lets go of its own part (GPU test).
     #[test]
     #[ignore]
-    fn mesh_materials_share_a_chunk_and_release_their_own_regions() {
+    fn the_faces_of_a_mesh_share_a_region_and_leave_one_by_one() {
         use aurora_mesh::build::Geometry;
-        let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let mut uploads = UploadQueue::sized(&device, PoolSize::Window);
-        let pool = uploads.pool().clone();
         let v = Vertex::new([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.75, 0.5]);
         let sk = SkinVertex {
             joints: [3, 2, 1, 0],
@@ -1213,49 +1103,44 @@ mod tests {
         expected.extend_from_slice(bytemuck::cast_slice(second.skin.as_ref().unwrap()));
         expected.extend_from_slice(bytemuck::cast_slice(&second.indices));
         let faces = [None, Some(first), None, Some(second)];
-        assert!(StagedMesh::together(&pool, &faces[..2]).is_none());
-        let previous = pool.stage(pool.max_region_bytes() - STAGING_ALIGN, |_| {}).unwrap();
-        let mut batch = StagedMesh::together(&pool, &faces).expect("group");
-        assert!(batch[0].is_none() && batch[2].is_none());
-        let a = batch[1].take().unwrap();
-        let b = batch[3].take().unwrap();
-        assert!(!Arc::ptr_eq(&previous.chunk, &a.data.chunk));
-        assert!(Arc::ptr_eq(&a.data.chunk, &b.data.chunk));
-        assert_eq!(b.data.offset, a.data.offset + STAGING_ALIGN);
-        assert_eq!((a.skinned, a.index_count, b.skinned, b.index_count), (false, 3, true, 6));
-        let chunk = a.data.chunk.clone();
-        assert_eq!(chunk.staged.load(Ordering::Acquire), 2);
-        // Keep the first chunk alive until all copies are recorded.
-        for _ in 0..=OPEN_FRAMES {
-            uploads.prepare();
-        }
-        let dst = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: crate::readback::readback_size(expected.len() as u64),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut offset = 0;
-        for (face, remaining) in [(a, 1), (b, 0)] {
-            assert!(face.data.ready() && face.data.is_from(&pool));
-            for range in face.ranges() {
-                if range.1 > 0 {
-                    uploads.copy_to_buffer(&device, &face.data, range, &dst, offset);
-                    offset += range.1;
+        on_both(|device, queue, mut uploads| {
+            let pool = uploads.pool().clone();
+            let all = pool.room();
+            assert!(StagedMesh::together(&pool, &faces[..2]).is_none(), "one face alone");
+            // (only one of them would fit at the end of this chunk)
+            let previous = pool.stage(pool.largest_region_bytes() - STAGING_ALIGN, |_| {}).expect("room");
+            let mut batch = StagedMesh::together(&pool, &faces).expect("group");
+            assert!(batch[0].is_none() && batch[2].is_none());
+            let (a, b) = (batch[1].take().expect("first"), batch[3].take().expect("second"));
+            assert_eq!(a.data.buffer(), b.data.buffer());
+            assert_eq!(b.data.offset(), a.data.offset() + STAGING_ALIGN);
+            assert_eq!((a.skinned, a.index_count, b.skinned, b.index_count), (false, 3, true, 6));
+            close(&uploads);
+            let dst = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: crate::readback::readback_size(expected.len() as u64),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut offset = 0;
+            for face in [a, b] {
+                assert!(face.data.ready() && face.data.is_from(&pool));
+                for range in face.ranges() {
+                    if range.1 > 0 {
+                        uploads.copy_to_buffer(device, &face.data, range, &dst, offset);
+                        offset += range.1;
+                    }
                 }
             }
-            drop(face);
-            assert_eq!(chunk.staged.load(Ordering::Acquire), remaining);
-        }
-        assert_eq!(offset, expected.len() as u64);
-        drop(previous);
-        let mut frame = uploads.take_frame();
-        queue.submit(frame.take_commands());
-        frame.after_submit(&queue);
-        dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-        assert_eq!(&dst.get_mapped_range(..).unwrap()[..expected.len()], &expected);
-        dst.unmap();
+            assert_eq!(offset, expected.len() as u64);
+            drop(previous);
+            frame(&mut uploads, queue);
+            dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            assert_eq!(&dst.get_mapped_range(..).expect("mapped")[..expected.len()], &expected);
+            dst.unmap();
+            assert_eq!(pool.room(), all, "all of it came back");
+        });
     }
 
     #[test]
