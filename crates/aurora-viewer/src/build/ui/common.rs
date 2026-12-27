@@ -18,6 +18,7 @@
 //! state check boxes, combo boxes, texture and color swatches.
 
 use crate::theme::Palette;
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -493,9 +494,9 @@ pub fn combo<T: PartialEq + Copy>(
         egui::ComboBox::from_id_salt(id)
             .width(width)
             .selected_text(RichText::new(shown).size(12.0))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (l, v) in items {
-                    if ui.selectable_label(current == Some(*v), RichText::new(*l).size(12.0)).clicked() {
+                    if crate::ui::widgets::choice_label(ui, current == Some(*v), RichText::new(*l).size(12.0)).clicked() {
                         chosen = Some(*v);
                     }
                 }
@@ -668,6 +669,17 @@ pub fn same<T: PartialEq + Copy>(mut it: impl Iterator<Item = T>) -> (Option<T>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_of_the_build_tools_opens_on_its_current_choice() {
+        use crate::ui::widgets::choice_tests::{assert_opens_on, opened};
+        let names: Vec<String> = (0..20).map(|i| format!("kind {i}")).collect();
+        let items: Vec<(&str, usize)> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let texts = opened("kind 17", |ui| {
+            combo(ui, "kinds", Some(17), &items, 120.0, true);
+        });
+        assert_opens_on(&texts, "kind 17", "kind 0");
+    }
 
     #[test]
     fn megaprim_spinner_displays_existing_size_but_clamps_typed_edits() {
