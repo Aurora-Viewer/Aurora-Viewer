@@ -993,6 +993,9 @@ pub struct ObjectStore {
 struct HeldPoses {
     at: Instant,
     poses: HashMap<ObjKey, HeldPose>,
+    /// The objects we move ourselves meanwhile (the photo mode's Edit): they
+    /// show where we put them, each time, and are held no more.
+    ours: HashSet<ObjKey>,
 }
 
 /// An object's place when the world froze, in its parent's coordinates.
@@ -1135,7 +1138,11 @@ impl ObjectStore {
             }
         }
         log::info!("world frozen: {} moving objects held", poses.len());
-        self.held = Some(HeldPoses { at, poses });
+        self.held = Some(HeldPoses {
+            at,
+            poses,
+            ours: HashSet::new(),
+        });
     }
 
     /// Thaw the world: every object held is drawn where it is now (the
@@ -1178,13 +1185,36 @@ impl ObjectStore {
         let Some(o) = self.get(idx) else {
             return;
         };
-        if self.held.as_ref().is_some_and(|h| h.poses.contains_key(&o.key)) || self.worn_on_hud(idx) {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|h| h.poses.contains_key(&o.key) || h.ours.contains(&o.key))
+            || self.worn_on_hud(idx)
+        {
             return;
         }
         let (key, parent_id) = (o.key, o.parent_id);
         let pose = o.predicted(at, self.motion_time(o.key.region));
         if let Some(held) = &mut self.held {
             held.poses.insert(key, HeldPose { parent_id, pose });
+        }
+    }
+
+    /// We move `key` ourselves: a frozen world shows it from now on.
+    fn let_go(&mut self, key: ObjKey) {
+        if let Some(held) = &mut self.held {
+            held.poses.remove(&key);
+            held.ours.insert(key);
+        }
+    }
+
+    /// We undid or redid an edit of these: a frozen world shows it.
+    pub fn note_undone(&mut self, region: RegionHandle, ids: &[Uuid]) {
+        for id in ids {
+            let key = self.index_of_uuid(id).and_then(|idx| self.get(idx)).map(|o| o.key);
+            if let Some(key) = key.filter(|key| key.region == region) {
+                self.let_go(key);
+            }
         }
     }
 
@@ -1204,6 +1234,7 @@ impl ObjectStore {
                 scale: u.scale,
             };
             self.sent_edits.note(key, sent, now);
+            self.let_go(key);
             if !(u.linked && u.scale.is_some()) {
                 continue;
             }
@@ -1215,7 +1246,9 @@ impl ObjectStore {
                     rotation: None,
                     scale: Some(o.scale),
                 };
-                self.sent_edits.note(o.key, child, now);
+                let key = o.key;
+                self.sent_edits.note(key, child, now);
+                self.let_go(key);
             }
         }
     }
@@ -4063,6 +4096,71 @@ mod tests {
         assert_eq!(touched, [walker, door, own_idx]);
         let later = at + Duration::from_secs(1);
         near(s.predicted(s.get(door).expect("door"), later).0, Vec3::Z * 2.0);
+    }
+
+    /// The photo mode's Edit: an object we move shows where we put it, each
+    /// time, while everything else keeps still.
+    #[test]
+    fn in_a_frozen_world_what_we_move_shows_every_time() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let door = s.upsert(1, update(20, PRIM, ""));
+        let lamp = s.upsert(1, update(30, PRIM, ""));
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        // (well after any correction has faded)
+        let later = at + Duration::from_secs(5);
+        let drawn = |s: &ObjectStore, idx: usize| s.predicted(s.get(idx).expect("object"), later).0;
+        let to = |local_id: u32, x: f32| TransformUpdate {
+            local_id,
+            position: Some(Vec3::X * x),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        };
+        // each move: placed by the build tools, sent, then echoed
+        let place = |s: &mut ObjectStore, idx: usize, local_id: u32, x: f32| {
+            s.get_mut(idx).expect("object").position = Vec3::X * x;
+            s.note_sent_transforms(1, &[to(local_id, x)], at);
+            s.apply_terse(idx, &terse(local_id, Vec3::X * x, Vec3::ZERO));
+        };
+        for x in [1.0, 2.0] {
+            place(&mut s, chair, 10, x);
+            near(drawn(&s, chair), Vec3::X * x);
+        }
+        // someone else's door opens: not on screen
+        s.apply_terse(door, &terse(20, Vec3::Z, Vec3::ZERO));
+        near(drawn(&s, door), Vec3::ZERO);
+        // held by a report before our first move, it shows all the same
+        s.apply_terse(lamp, &terse(30, Vec3::Y, Vec3::ZERO));
+        near(drawn(&s, lamp), Vec3::ZERO);
+        place(&mut s, lamp, 30, 3.0);
+        near(drawn(&s, lamp), Vec3::X * 3.0);
+        s.release_poses();
+        near(drawn(&s, chair), Vec3::X * 2.0);
+        near(drawn(&s, door), Vec3::Z);
+        near(drawn(&s, lamp), Vec3::X * 3.0);
+        // the next freeze holds them all again
+        s.hold_poses(at, []);
+        s.apply_terse(chair, &terse(10, Vec3::X * 9.0, Vec3::ZERO));
+        near(drawn(&s, chair), Vec3::X * 2.0);
+    }
+
+    /// Undo goes to the simulator, whose answer is a report like another's.
+    #[test]
+    fn in_a_frozen_world_an_undo_shows() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        let id = s.get(chair).expect("chair").full_id;
+        s.note_undone(1, &[id]);
+        s.apply_terse(chair, &terse(10, Vec3::X, Vec3::ZERO));
+        // held no more: it glides to its place like any report
+        let chair = s.get(chair).expect("chair");
+        assert_eq!(chair.position, Vec3::X);
+        assert!(s.held_pose(chair).is_none());
     }
 
     #[test]
