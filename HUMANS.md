@@ -97,7 +97,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     the translation catalogues' tests, which take seconds (the other
     tests, the agent already ran them on its machine);
   - in the merge queue, everything, tests included, on the PR combined with
-    the latest `main`: what lands on `main` is exactly what was tested.
+    the latest `main`: what lands on `main` is exactly what was tested. The
+    viewer's tests run in English, then in French.
   A PR that only touches documentation or images passes in a minute (no
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the

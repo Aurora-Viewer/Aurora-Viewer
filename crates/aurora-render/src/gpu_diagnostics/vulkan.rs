@@ -1,23 +1,27 @@
 //! `VK_EXT_device_fault`: asked for when the device is created, on every
 //! way it opens (main_thread.rs `open_device`, dlss.rs, frame_gen_present.rs,
 //! xr_device.rs), and read once after a loss. Nothing is removed from what
-//! wgpu or those paths ask for. With `AURORA_GPU_MARKERS=1`, the pass
-//! markers' `VK_AMD_buffer_marker` too (not on the XR device).
+//! wgpu or those paths ask for. While the pass markers are asked for
+//! (after_loss.rs), their `VK_AMD_buffer_marker` too (not on the XR device).
+//! On the same ways, the queue that lets the geometry's memory grow in place
+//! (geometry_memory.rs; not on the XR device either).
 use super::model::{FaultStatus, MAX_ADDRESSES, MAX_VENDORS, PASS_COUNT, Report};
 use ash::{amd, ext, vk};
 use std::ffi::CStr;
 use wgpu::hal::api::Vulkan;
 
-/// Whether the device is asked for the driver's fault report, and for
-/// the pass markers.
+/// Whether the device is asked for the driver's fault report, for the pass
+/// markers, and for what the geometry's memory grows in place with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
     /// The driver offers the extension and its `deviceFault` feature.
     pub(crate) offered: bool,
     /// The device is asked for it: offered, and not `AURORA_GPU_DEVICE_FAULT=0`.
     pub(crate) enabled: bool,
-    /// `AURORA_GPU_MARKERS=1`.
+    /// The markers are asked for (after_loss.rs).
     pub(crate) markers_asked: bool,
+    /// They are by themselves, after a loss: not with `AURORA_GPU_MARKERS=1`.
+    pub(crate) markers_by_itself: bool,
     /// The driver offers `VK_AMD_buffer_marker`.
     pub(crate) markers_offered: bool,
     /// The device is asked for it: asked for and offered.
@@ -26,6 +30,9 @@ pub(crate) struct Plan {
     /// (`VK_AMD_device_coherent_memory`), where offered, so that the GPU's
     /// last writes are not left in its caches by a hang.
     pub(crate) coherent: bool,
+    /// How the geometry's memory grows in place, where offered
+    /// (geometry_memory.rs).
+    pub(crate) geometry: Option<crate::geometry_memory::Binding>,
 }
 
 /// What the device is asked for besides wgpu's own: the features to chain
@@ -39,9 +46,13 @@ impl Plan {
     /// What `adapter` offers; nothing on an adapter that is not Vulkan.
     pub(crate) fn query(adapter: &wgpu::Adapter) -> Self {
         let off = std::env::var("AURORA_GPU_DEVICE_FAULT").is_ok_and(|v| v.trim() == "0");
-        let markers = std::env::var("AURORA_GPU_MARKERS").is_ok_and(|v| v.trim() == "1");
+        let (markers, by_itself) = super::after_loss::asked();
         let offers = Offers::of(adapter);
-        Self::choose(offers.fault, off).with_markers(markers, offers.markers, offers.coherent)
+        Self {
+            geometry: crate::geometry_memory::offered(adapter),
+            markers_by_itself: by_itself,
+            ..Self::choose(offers.fault, off).with_markers(markers, offers.markers, offers.coherent)
+        }
     }
 
     fn choose(offered: bool, off: bool) -> Self {
@@ -62,32 +73,42 @@ impl Plan {
 
     /// The device is asked for anything of these.
     pub(crate) fn asks(&self) -> bool {
-        self.enabled || self.markers
+        self.enabled || self.markers || self.geometry.is_some()
+    }
+
+    /// For a device that is not opened by [`crate::geometry_memory::open_hal`].
+    pub(crate) fn without_geometry(&mut self) {
+        self.geometry = None;
     }
 
     /// Not asked for: the device did not open with them.
     pub(crate) fn disable(&mut self) {
+        self.without_geometry();
         self.enabled = false;
         self.markers = false;
         self.coherent = false;
     }
 
-    /// `open` with the fault report (and the markers) while asked for;
-    /// refused with them, once more without (the plan then says so), so
-    /// that nothing else the device was asked for is given up for them.
+    /// `open` with what is asked for; refused with it, again without what
+    /// [`Self::refused`] gives up (the plan then says so), so that nothing
+    /// else the device was asked for is given up for it.
     pub(crate) fn or_without<T, E: std::fmt::Display>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {
-        match open(self) {
-            Err(e) if self.asks() => {
-                self.refused(&e);
-                open(self)
+        loop {
+            match open(self) {
+                Err(e) if self.asks() => self.refused(&e),
+                opened => return opened,
             }
-            opened => opened,
         }
     }
 
     /// The device did not open with them (`e`): not asked for again, and
-    /// the log says why.
+    /// the log says why. The geometry's queue goes first, alone, then the
+    /// fault report and the markers.
     pub(crate) fn refused(&mut self, e: &dyn std::fmt::Display) {
+        if self.geometry.take().is_some() {
+            log::warn!("the GPU device does not open with the geometry's own memory queue ({e}): asked again without it");
+            return;
+        }
         if self.markers && self.enabled {
             log::warn!("the GPU device does not open with the driver's fault report and the pass markers ({e}): asked again without them");
         } else if self.markers {
@@ -167,6 +188,7 @@ pub(crate) fn open(
     descriptor: &wgpu::DeviceDescriptor<'_>,
     plan: &Plan,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    crate::geometry_memory::device_opening();
     if !plan.asks() {
         return pollster::block_on(adapter.request_device(descriptor)).map_err(|e| e.to_string());
     }
@@ -179,11 +201,11 @@ pub(crate) fn open(
     // extension and a feature the adapter offers, the feature outliving
     // the call.
     let opened = super::refusal_as_error(true, || unsafe {
-        hal.open_with_callback(
-            descriptor.required_features,
-            &descriptor.required_limits,
-            &descriptor.memory_hints,
-            Some(Box::new(|args| plan.add(args.extensions, args.create_info, &mut features))),
+        crate::geometry_memory::open_hal(
+            &hal,
+            (descriptor.required_features, &descriptor.required_limits, &descriptor.memory_hints),
+            plan.geometry,
+            Box::new(|args| plan.add(args.extensions, args.create_info, &mut features)),
         )
     })?;
     drop(hal);
@@ -249,8 +271,12 @@ impl Offers {
 }
 
 /// How long a loss wgpu reported waits for Vulkan's own word
-/// ([`vulkan_lost`]), on the reader thread, and how often it asks.
-const LOSS_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// ([`vulkan_lost`]), on the reader thread, and how often it asks. The
+/// lost device is kept meanwhile, beside the one the recovery opens.
+pub(super) const LOSS_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The wait where nothing is to be read from the device: a lost device
+/// that has not said so by then only leaves the pass markers off.
+pub(super) const LOSS_PROBE_SHORT: std::time::Duration = std::time::Duration::from_millis(100);
 const LOSS_PROBE_STEP: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Vulkan itself has lost the device of `probe`. On a lost device one call
@@ -258,17 +284,17 @@ const LOSS_PROBE_STEP: std::time::Duration = std::time::Duration::from_millis(20
 /// returning SUCCESS or ERROR_DEVICE_LOST in the end (the Vulkan
 /// specification, `vkGetFenceStatus`): the probe, never submitted, says
 /// NOT_READY while the device lives, so anything else is a loss, and a
-/// NOT_READY is asked again for at most [`LOSS_PROBE_WAIT`].
+/// NOT_READY is asked again for at most `wait`.
 ///
 /// # Safety
 ///
 /// `probe` is a live fence of `raw`, never submitted.
-unsafe fn vulkan_lost(raw: &ash::Device, probe: vk::Fence) -> bool {
+unsafe fn vulkan_lost(raw: &ash::Device, probe: vk::Fence, wait: std::time::Duration) -> bool {
     let start = std::time::Instant::now();
     loop {
         // SAFETY: the caller's: a live fence of this device, never submitted.
         match unsafe { raw.get_fence_status(probe) } {
-            Ok(false) if start.elapsed() < LOSS_PROBE_WAIT => std::thread::sleep(LOSS_PROBE_STEP),
+            Ok(false) if start.elapsed() < wait => std::thread::sleep(LOSS_PROBE_STEP),
             Ok(false) => return false,
             Ok(true) | Err(vk::Result::ERROR_DEVICE_LOST) => return true,
             // (out of memory: not a word on the loss)
@@ -325,15 +351,15 @@ impl Native {
     }
 
     /// Vulkan itself has lost the device ([`vulkan_lost`]).
-    pub(super) fn vulkan_lost(&self) -> bool {
+    pub(super) fn vulkan_lost(&self, wait: std::time::Duration) -> bool {
         // SAFETY: a live fence of this device, never submitted.
-        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
+        unsafe { vulkan_lost(&self.raw, self.loss_probe, wait) }
     }
 
     /// Reads the driver's fault report into `report`, its addresses and
-    /// texts into `private`. Once, after the first loss, on the reader
-    /// thread (recorder.rs): nothing waits for it, so a driver stuck in
-    /// the call only leaves the report pending. `lost` is Vulkan's word on
+    /// texts into `private`. Once, after the first loss, on a thread of its
+    /// own (recorder.rs `apart`): nothing waits for it, so a driver stuck
+    /// in the call only leaves the report pending. `lost` is Vulkan's word on
     /// the loss, asked once for the pass row and this report alike.
     pub(super) fn collect(&self, lost: bool, report: &mut Report, private: &mut Vec<u8>) {
         // wgpu also calls a device lost for errors of its own; the query
@@ -417,6 +443,46 @@ impl Native {
 }
 
 impl Drop for Native {
+    fn drop(&mut self) {
+        // SAFETY: the fence is this device's, never submitted, and dropped
+        // before `owner` lets the device go.
+        unsafe { self.raw.destroy_fence(self.loss_probe, None) };
+        let _ = &self.owner;
+    }
+}
+
+/// Asks Vulkan about a loss for a device with neither the fault report nor
+/// the markers, whose own fences do it otherwise.
+pub(super) struct Probe {
+    owner: wgpu::Device,
+    raw: ash::Device,
+    loss_probe: vk::Fence,
+}
+
+impl Probe {
+    /// `None` for a device that is not Vulkan, or whose fence could not be
+    /// made: its loss is then never confirmed.
+    pub(super) fn new(device: &wgpu::Device) -> Option<Self> {
+        // SAFETY: the handle is copied while the device lives; `owner`
+        // keeps it alive as long as it is used.
+        let raw = unsafe { device.as_hal::<Vulkan>() }?.raw_device().clone();
+        // SAFETY: a fence of this live device, never submitted.
+        let loss_probe = unsafe { raw.create_fence(&vk::FenceCreateInfo::default(), None) }.ok()?;
+        Some(Self {
+            owner: device.clone(),
+            raw,
+            loss_probe,
+        })
+    }
+
+    /// Vulkan itself has lost the device ([`vulkan_lost`]).
+    pub(super) fn vulkan_lost(&self, wait: std::time::Duration) -> bool {
+        // SAFETY: a live fence of this device, never submitted.
+        unsafe { vulkan_lost(&self.raw, self.loss_probe, wait) }
+    }
+}
+
+impl Drop for Probe {
     fn drop(&mut self) {
         // SAFETY: the fence is this device's, never submitted, and dropped
         // before `owner` lets the device go.
@@ -541,9 +607,9 @@ impl Markers {
 
     /// Vulkan lost the device ([`vulkan_lost`]; wgpu also calls a device
     /// lost for errors of its own, the GPU still running then).
-    pub(super) fn device_lost(&self) -> bool {
+    pub(super) fn device_lost(&self, wait: std::time::Duration) -> bool {
         // SAFETY: a live fence of this device, never submitted.
-        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
+        unsafe { vulkan_lost(&self.raw, self.loss_probe, wait) }
     }
 
     /// The words as the GPU left them. After a loss only: Vulkan leaves
@@ -773,6 +839,30 @@ mod tests {
         assert!(alone.markers_asked && alone.markers_offered && !alone.asks());
     }
 
+    /// A driver that opens with everything but the geometry's queue keeps its
+    /// fault report, and one that refuses that too opens all the same.
+    #[test]
+    fn the_geometrys_queue_is_given_up_before_the_fault_report() {
+        let all = Plan {
+            geometry: Some(crate::geometry_memory::Binding::for_tests()),
+            ..Plan::choose(true, false)
+        };
+        let mut plan = all;
+        let mut asked = Vec::new();
+        let opened = plan.or_without(|p| {
+            asked.push((p.geometry.is_some(), p.enabled));
+            if p.geometry.is_some() { Err("refused") } else { Ok(()) }
+        });
+        assert_eq!((opened, asked), (Ok(()), vec![(true, true), (false, true)]));
+        let mut plan = all;
+        let opened = plan.or_without(|p| if p.asks() { Err("refused") } else { Ok(()) });
+        assert!(opened.is_ok() && plan.offered && !plan.enabled);
+        // for the way that has no place for it, and nothing else given up
+        let mut xr = all;
+        xr.without_geometry();
+        assert_eq!(xr, Plan::choose(true, false));
+    }
+
     #[test]
     fn the_markers_memory_is_on_the_host_side_and_device_coherent_only_when_allowed() {
         let mut properties = vk::PhysicalDeviceMemoryProperties {
@@ -818,7 +908,7 @@ mod tests {
             let words = markers.words();
             assert_eq!(&words[..4], &[42, 42, 41, 0], "{name}");
             // a running device is never read as lost
-            assert!(!markers.device_lost(), "{name}");
+            assert!(!markers.device_lost(LOSS_PROBE_WAIT), "{name}");
             assert_eq!(
                 super::super::model::pass_at_loss(&words, 42),
                 (super::super::model::MarkerStatus::InPass, 2),

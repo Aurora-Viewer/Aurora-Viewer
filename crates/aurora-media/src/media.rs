@@ -30,7 +30,7 @@
 
 use crate::file_picker::FilePicker;
 use crate::message::PluginMessage;
-use crate::process::{PluginPaths, PluginProcess};
+use crate::process::{PageStop, PluginPaths, PluginProcess};
 use aurora_llsd::Llsd;
 use std::collections::VecDeque;
 
@@ -164,11 +164,20 @@ pub enum MediaEvent {
     SizeChanged,
     StatusChanged(MediaStatus),
     NavigateBegin(String),
-    NavigateComplete { uri: String, code: i32 },
+    NavigateComplete {
+        uri: String,
+        code: i32,
+    },
     LocationChanged(String),
     NameChanged(String),
-    ClickLinkHref { url: String, target: String },
-    ClickLinkNoFollow { url: String, nav_type: String },
+    ClickLinkHref {
+        url: String,
+        target: String,
+    },
+    ClickLinkNoFollow {
+        url: String,
+        nav_type: String,
+    },
     CloseRequest,
     CursorChanged(String),
     StatusText(String),
@@ -176,6 +185,8 @@ pub enum MediaEvent {
     TimeDurationUpdated,
     NavigateErrorPage(i32),
     PluginFailed(String),
+    /// The viewer ended the web page ([`PageStop`] says why).
+    PageStopped(PageStop),
     DebugMessage(String),
 }
 
@@ -343,7 +354,10 @@ pub struct MediaPlugin {
 
 impl MediaPlugin {
     /// Launch a plugin (`media_plugin_cef` / `media_plugin_libvlc`) sized
-    /// `width` × `height` (0 = plugin default).
+    /// `width` × `height` (0 = plugin default). The caller then gives it a
+    /// volume, whatever it is ([`MediaPlugin::set_volume`]): until then a web
+    /// page is muted on Windows, and on Linux it plays at the volume the sound
+    /// server saved for the last one (stream_volume.rs).
     pub fn launch(
         paths: &PluginPaths,
         plugin: &str,
@@ -351,35 +365,6 @@ impl MediaPlugin {
         height: i32,
         browser: &BrowserSettings,
         target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, false)
-    }
-
-    /// [`MediaPlugin::launch`] for media on a face or a parcel, whose sound
-    /// follows the viewer's volume. On Linux, only these web pages get their
-    /// own stream name and tag (stream_volume.rs): the sound server keeps a
-    /// volume per stream name, so a web window sharing that name would start
-    /// at the last volume set on a world page (muted, for example), with
-    /// nothing to set it back.
-    pub fn launch_in_world(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-    ) -> std::io::Result<MediaPlugin> {
-        Self::launch_with(paths, plugin, width, height, browser, target, true)
-    }
-
-    fn launch_with(
-        paths: &PluginPaths,
-        plugin: &str,
-        width: i32,
-        height: i32,
-        browser: &BrowserSettings,
-        target: &str,
-        in_world: bool,
     ) -> std::io::Result<MediaPlugin> {
         // any plugin but the browser is a video one: refused with them
         let refused = if plugin == "media_plugin_cef" {
@@ -398,9 +383,7 @@ impl MediaPlugin {
             ));
         }
         #[cfg(target_os = "linux")]
-        let stream_volume = (in_world && plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
-        #[cfg(not(target_os = "linux"))]
-        let _ = in_world;
+        let stream_volume = (plugin == "media_plugin_cef").then(crate::stream_volume::StreamVolume::new);
         #[cfg(target_os = "linux")]
         let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
         #[cfg(not(target_os = "linux"))]
@@ -520,6 +503,12 @@ impl MediaPlugin {
         self.status
     }
 
+    /// Whether a page ended with [`PageStop::NoSandbox`] did so because of
+    /// the plugins, not of the system: they are older than Aurora's pack 4.
+    pub fn plugins_too_old(&self) -> bool {
+        self.process.plugins_too_old()
+    }
+
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -573,7 +562,14 @@ impl MediaPlugin {
         if let Some(err) = self.process.error() {
             if !self.failed {
                 self.failed = true;
-                self.events.push(MediaEvent::PluginFailed(err.to_string()));
+                self.events.push(match self.process.stopped() {
+                    Some(stop) => MediaEvent::PageStopped(stop),
+                    // the browser says its texture's format once it runs
+                    None if self.plugin_name == "media_plugin_cef" && !self.texture_params_received => {
+                        MediaEvent::PageStopped(PageStop::NotStarted)
+                    }
+                    None => MediaEvent::PluginFailed(err.to_string()),
+                });
             }
             return;
         }
@@ -591,6 +587,11 @@ impl MediaPlugin {
         }
         if self.process.is_running() {
             while let Some(m) = self.queue.pop_front() {
+                if m.name == "load_uri" && !self.process.page_allowed() {
+                    // not yet: the browser's sandbox was not seen (Linux)
+                    self.queue.push_front(m);
+                    break;
+                }
                 self.process.send(&m);
             }
         }
@@ -923,21 +924,26 @@ impl MediaPlugin {
         self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_loop").with("loop", looping));
     }
 
-    /// Volume 0..1 (sent only when it changes).
-    pub fn set_volume(&mut self, volume: f32) {
+    /// Volume 0..1 (sent only when it changes: true then).
+    pub fn set_volume(&mut self, volume: f32) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(stream) = self.stream_volume.as_mut() {
             stream.set(volume);
         }
-        if volume_changed(self.requested_volume, volume) {
+        let changed = volume_changed(self.requested_volume, volume);
+        if changed {
             self.requested_volume = volume;
             self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_volume").with("volume", volume as f64));
         }
+        changed
     }
 
-    /// Apply a native-window audio override even without another media frame.
+    /// Apply a volume even without another media frame: a native-window
+    /// audio override, or a page that is not drawn.
     pub fn set_volume_immediate(&mut self, volume: f32) {
-        self.set_volume(volume);
+        if !self.set_volume(volume) {
+            return;
+        }
         self.idle();
         // idle drains our command queue into the process's socket buffer
         // after its transport tick. Flush that buffer without a frame delay.
@@ -1120,6 +1126,10 @@ impl MediaPlugin {
                 nav_type: m.string("nav_type"),
             }),
             "navigate_error_page" => self.events.push(MediaEvent::NavigateErrorPage(m.s32("status_code"))),
+            // Windows, from Aurora's own pack: without a page process there
+            // is no page; one that ended by itself leaves its last picture
+            "render_process_gone" if m.boolean("could_not_start") => self.process.no_page_process(),
+            "render_process_gone" => log::warn!("media: a page process ended ({:#x})", m.s32("error_code")),
             "close_request" => self.events.push(MediaEvent::CloseRequest),
             "link_hovered" => self.hover_text = m.string("title"),
             _ => {}

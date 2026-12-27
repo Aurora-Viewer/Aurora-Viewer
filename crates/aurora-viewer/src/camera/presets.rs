@@ -29,7 +29,7 @@
 use super::CameraShot;
 use crate::dof::PhotoDof;
 use crate::snapshot::looks::Layer;
-use crate::snapshot::placed_lights::PlacedLight;
+use crate::snapshot::placed_lights::{LightTexture, PlacedLight};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -186,6 +186,9 @@ impl LightFrame {
         PlacedLight {
             position: kept(light.position),
             target: kept(light.target),
+            // (without an image of this PC, the spot comes back with its
+            // round beam)
+            texture: light.texture.filter(LightTexture::lasts),
             ..*light
         }
     }
@@ -289,6 +292,9 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
             }
             crate::snapshot::placed_lights::sanitize(placed);
         }
+        if shot.placed.as_ref().is_none_or(Vec::is_empty) {
+            shot.placed_only = None;
+        }
         if !shot.has_any() {
             shot.anchor = Some(Anchor::Avatar);
         }
@@ -364,6 +370,40 @@ mod tests {
         assert_eq!(serde_json::from_str::<CameraShot>(old).unwrap().placed, None);
     }
 
+    /// "Only studio lights" is part of the light of the picture: without it,
+    /// the lamps of the place would be back in it.
+    #[test]
+    fn the_switch_is_kept_with_the_studio_lights() {
+        for only in [true, false] {
+            let mut s = shot("Backlit");
+            s.placed = Some(lights([0.2, 0.0, 0.8]));
+            s.placed_only = Some(only);
+            let text = serde_json::to_string(&s).unwrap();
+            let mut list = vec![serde_json::from_str::<CameraShot>(&text).unwrap()];
+            sanitize(&mut list);
+            assert_eq!(list[0].placed_only, Some(only));
+        }
+        // saved before the switch: it is left alone
+        let mut before = shot("Before");
+        before.placed = Some(lights([0.2, 0.0, 0.8]));
+        let text = serde_json::to_string(&before).unwrap();
+        assert!(!text.contains("placed_only"));
+        assert_eq!(serde_json::from_str::<CameraShot>(&text).unwrap().placed_only, None);
+        // and it does not outlive the lights it came with: none, or all of
+        // them broken
+        let nowhere = PlacedLight {
+            position: [f64::NAN; 3],
+            ..Default::default()
+        };
+        for placed in [None, Some(Vec::new()), Some(vec![nowhere])] {
+            let mut s = shot("Broken");
+            (s.placed, s.placed_only) = (placed, Some(true));
+            let mut list = vec![s];
+            sanitize(&mut list);
+            assert_eq!(list[0].placed_only, None);
+        }
+    }
+
     /// Saved on the avatar, the lights are found again around it wherever it
     /// went and whichever way it turned.
     #[test]
@@ -387,6 +427,23 @@ mod tests {
                 assert!(turned.distance(moved) < 1e-3, "{turned} {moved}");
             }
             assert_eq!(LightFrame::World.give(&LightFrame::World.keep(l)), *l);
+        }
+    }
+
+    /// A preset keeps the inventory item of a spot's texture, not an image of
+    /// this PC, and says nothing of the asset.
+    #[test]
+    fn a_kept_studio_light_has_the_item_of_its_texture() {
+        let item = LightTexture::Item(uuid::Uuid::from_u128(7));
+        let mut light = lights([256_128.0, 256_128.0, 25.0])[0];
+        for (texture, kept) in [
+            (Some(item), Some(item)),
+            (Some(LightTexture::Local(uuid::Uuid::from_u128(8))), None),
+        ] {
+            light.texture = texture;
+            (light.roll, light.blur) = (30.0, 0.5);
+            let back = LightFrame::World.give(&LightFrame::World.keep(&light));
+            assert_eq!((back.texture, back.roll, back.blur), (kept, 30.0, 0.5));
         }
     }
 
