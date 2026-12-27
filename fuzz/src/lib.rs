@@ -6,8 +6,12 @@
 //! mutations start from the formats' real structure; nothing comes from the
 //! grid cache.
 
+use aurora_j2k::one_picture::Decoder;
+use aurora_j2k::picture::Limits;
+use aurora_j2k::workshop::{Bytes, Nobody, Order, Want, Workshop};
 use aurora_llsd::Llsd;
 use aurora_msg::{Msg, msgs};
+use std::sync::{Arc, Mutex};
 
 pub struct Target {
     pub name: &'static str,
@@ -19,11 +23,6 @@ pub const TARGETS: &[Target] = &[
     Target {
         name: "j2k",
         run: j2k,
-        seeds: j2k_seeds,
-    },
-    Target {
-        name: "openjpeg",
-        run: openjpeg,
         seeds: j2k_seeds,
     },
     Target {
@@ -104,31 +103,75 @@ pub fn run(name: &str, data: &[u8]) {
     }
 }
 
-// ---- textures: JPEG2000 codestreams (discard level from the first byte)
+/// What the first panic of a run said, and where: one that the reader catches (the
+/// workers of textures do) is a finding all the same.
+static PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+/// The panic hook of a program that asks [`heard`].
+pub fn keep_panic(info: &std::panic::PanicHookInfo) {
+    let text = info.payload_as_str().unwrap_or("panic");
+    let place = info.location().map(|at| format!("{}:{}", at.file(), at.line()));
+    if let Ok(mut first) = PANIC.lock() {
+        first.get_or_insert_with(|| format!("{text} at {}", place.unwrap_or_default()));
+    }
+}
+
+/// Runs a target, and says what panicked, if anything did.
+pub fn heard(t: &Target, input: &[u8]) -> Option<String> {
+    let ended = std::panic::catch_unwind(|| (t.run)(input));
+    let first = PANIC.lock().ok().and_then(|mut first| first.take());
+    first.or_else(|| ended.is_err().then(|| "panic".into()))
+}
+
+// ---- textures: JPEG2000 codestreams (discard level and way from the first byte)
+
+/// The ways in which the viewer decodes a texture.
+const J2K_WAYS: u8 = 4;
 
 fn j2k(data: &[u8]) {
-    let Some((&discard, body)) = data.split_first() else { return };
+    let Some((&first, body)) = data.split_first() else { return };
+    let discard = first % 6;
     if let Some(info) = aurora_assets::j2k_info(body) {
-        let _ = aurora_assets::bytes_for_discard(&info, discard % 6);
+        let _ = aurora_assets::bytes_for_discard(&info, discard);
     }
-    let _ = aurora_assets::decode_j2k(body, discard % 6);
-    // The same bytes by Aurora's own decoder, which the viewer does not use yet.
-    let _ = own_j2k(body, discard % 6);
+    // (one way for each input: the seconds that it may take are those of one)
+    match first / 6 % J2K_WAYS {
+        0 => _ = aurora_assets::decode_j2k(body, discard),
+        1 => j2k_in_the_world(body, discard),
+        // on one thread, where nothing catches a panic: an export, then any size,
+        // as an import (whose limits are wider)
+        2 => _ = aurora_assets::j2k::decode_export_original(body),
+        _ => _ = Decoder::default().picture(body, discard.into(), &Limits::default()),
+    }
 }
 
-fn own_j2k(body: &[u8], discard: u8) -> Result<Vec<u8>, aurora_j2k::picture::Error> {
-    let limits = aurora_j2k::picture::Limits::default();
-    let (_, pixels) = aurora_j2k::one_picture::Decoder::default().picture(body, u32::from(discard), &limits)?;
-    Ok(pixels)
-}
-
-// The same codestreams decoded by OpenJPEG alone, behind the viewer's checks.
-// The `j2k` target reaches OpenJPEG's C only with what pnj2k refuses;
-// this one with every input. The Fuzz workflow builds that C with
-// AddressSanitizer and coverage, which `cargo fuzz` gives only to Rust.
-fn openjpeg(data: &[u8]) {
-    let Some((&discard, body)) = data.split_first() else { return };
-    let _ = aurora_assets::j2k::decode_j2k_openjpeg(body, discard % 6);
+/// A texture that comes in two parts: a blurred picture of the first, then a
+/// finer one, each with its blocks for the card and the record that the disk
+/// cache keeps, from which the next visit makes it again.
+fn j2k_in_the_world(body: &[u8], discard: u8) {
+    let Some(file) = aurora_assets::j2k::locate_codestream(body) else {
+        return;
+    };
+    let make = |bytes: &[u8], discard: u8, earlier: Option<(Bytes, usize)>| -> Option<Bytes> {
+        let want = Want {
+            bc7: true,
+            cutoff: Some(128),
+            record: true,
+            ..Want::default()
+        };
+        let order = Order {
+            want,
+            earlier,
+            ..Order::new(Arc::new(bytes.to_vec()), discard.into())
+        };
+        let mut made = Workshop::new().one(order, &Nobody).ok()?;
+        Some(Arc::new(made.record()?.into_vec()))
+    };
+    let part = file.len() / 2;
+    let earlier = make(&file[..part], discard + 1, None).map(|record| (record, part));
+    if let Some(record) = make(file, discard, earlier) {
+        let _ = aurora_assets::j2k::decode_kept(record, discard);
+    }
 }
 
 fn j2k_seeds() -> Vec<Vec<u8>> {
@@ -137,7 +180,7 @@ fn j2k_seeds() -> Vec<Vec<u8>> {
         let pixels: Vec<u8> = (0..w * h * u32::from(c)).map(|i| (i * 37 % 251) as u8).collect();
         for lossless in [false, true] {
             if let Ok(bytes) = aurora_assets::j2k::encode_texture_j2k(w, h, c, &pixels, lossless) {
-                out.push([&[0u8][..], &bytes].concat());
+                out.extend((0..J2K_WAYS).map(|way| [&[way * 6][..], &bytes].concat()));
             }
         }
     }
@@ -709,17 +752,29 @@ fn editor_seeds() -> Vec<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// Every target runs its seeds; the seeds that our own encoders made are
-    /// read back by the readers they are made for.
+    /// Every target runs its seeds without a panic, caught or not; the seeds that
+    /// our own encoders made are read back by the readers they are made for.
     #[test]
     fn every_target_runs_its_seeds() {
+        let standard = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            keep_panic(info);
+            standard(info);
+        }));
         for t in TARGETS {
             let seeds = (t.seeds)();
             assert!(!seeds.is_empty(), "{} has no seed", t.name);
             for seed in &seeds {
-                (t.run)(seed);
+                assert_eq!(heard(t, seed), None, "{}", t.name);
             }
         }
+        // (one that the reader catches is heard as well)
+        let caught = Target {
+            name: "caught",
+            run: |_| _ = std::panic::catch_unwind(|| panic!("in a worker")),
+            seeds: Vec::new,
+        };
+        assert!(heard(&caught, &[]).is_some_and(|said| said.starts_with("in a worker at ")));
     }
 
     /// Seeds the readers reject would leave the mutations far from the
@@ -730,8 +785,6 @@ mod tests {
         assert!(j2k.len() >= 4, "{} j2k seeds", j2k.len());
         for s in &j2k {
             aurora_assets::decode_j2k(&s[1..], 0).expect("j2k seed");
-            own_j2k(&s[1..], 0).expect("j2k seed, our decoder");
-            aurora_assets::j2k::decode_j2k_openjpeg(&s[1..], 0).expect("j2k seed, OpenJPEG alone");
         }
         let mesh = mesh_seeds();
         let assets: Vec<_> = mesh.iter().filter(|s| aurora_assets::parse_mesh_header(s).is_ok()).collect();

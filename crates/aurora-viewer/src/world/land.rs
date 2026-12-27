@@ -971,7 +971,9 @@ impl Land {
                     sel.parcel_uuid = Some(id);
                 }
             }
-            LandEvent::Environment { handle, local_id, result } => {
+            LandEvent::Environment {
+                handle, local_id, result, ..
+            } => {
                 if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     sel.env = match result {
                         Ok(env) => EnvState::Ready(EnvSummary::from_llsd(&env)),
@@ -1975,6 +1977,7 @@ mod tests {
                 LandEvent::Environment {
                     handle,
                     local_id: 4,
+                    request: None,
                     result,
                 },
                 &ctx,
