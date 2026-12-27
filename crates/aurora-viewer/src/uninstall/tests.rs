@@ -980,3 +980,42 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
         None => assert!(dlss.is_empty(), "{dlss:?}"),
     }
 }
+
+#[test]
+fn run_does_not_hold_the_history_vault_lock_around_deletion() {
+    // Regression: run() must not take the vault lock itself, because the
+    // real system impl takes it around key deletion (a non-reentrant lock
+    // would deadlock / time out).
+    struct Locking;
+    impl System for Locking {
+        fn links(&self) -> Vec<String> {
+            vec![]
+        }
+        fn remove_links(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn notification_id(&self) -> Option<String> {
+            None
+        }
+        fn remove_notification_id(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete_secret(&mut self, service: &str, account: &str) -> Result<bool, String> {
+            if (service, account) == crate::ui::scripts::HISTORY_STORE_ENTRY {
+                let _lock = crate::ui::scripts::history_vault_lock().map_err(|e| e.to_string())?;
+            }
+            Ok(true)
+        }
+        fn remove_blender_addon(&mut self) -> Vec<AddonRemoval> {
+            vec![]
+        }
+    }
+    let plan = Plan {
+        parts: vec![Part::Secret(Secret::ScriptHistoryKey)],
+    };
+    let (steps, _) = run(&plan, &mut Locking);
+    assert!(matches!(
+        steps.as_slice(),
+        [(Part::Secret(Secret::ScriptHistoryKey), Done::Removed)]
+    ));
+}
