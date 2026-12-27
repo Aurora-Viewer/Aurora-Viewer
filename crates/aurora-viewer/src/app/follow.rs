@@ -27,6 +27,10 @@ enum RecoveryStep {
     Resume,
 }
 
+pub(super) fn follow_wait_timed_out(now: Instant, since: Option<Instant>) -> bool {
+    since.is_some_and(|s| now.saturating_duration_since(s) >= Duration::from_secs(120))
+}
+
 impl Recovery {
     fn step(&self, now: Instant, teleporting: bool, failed: bool, cancelled: bool) -> RecoveryStep {
         if cancelled || failed || now.saturating_duration_since(self.started) >= Duration::from_secs(30) {
@@ -235,6 +239,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_wait_times_out_after_two_minutes() {
+        let now = Instant::now();
+        assert!(!follow_wait_timed_out(now, None));
+        assert!(!follow_wait_timed_out(now + Duration::from_secs(119), Some(now)));
+        assert!(follow_wait_timed_out(now + Duration::from_secs(120), Some(now)));
+    }
 
     #[test]
     fn follow_recovery_waits_for_arrival_and_cancels_on_failure_timeout_or_user_input() {

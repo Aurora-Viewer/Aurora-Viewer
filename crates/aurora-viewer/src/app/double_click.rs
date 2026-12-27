@@ -385,7 +385,7 @@ impl App {
             } else {
                 self.follow_ui.target_missing = true;
                 let since = self.follow_ui.target_missing_since.get_or_insert_with(Instant::now);
-                if Instant::now().saturating_duration_since(*since) >= Duration::from_secs(120) {
+                if super::follow::follow_wait_timed_out(Instant::now(), Some(*since)) {
                     log::info!("autopilot: follow target missing too long, stopped");
                     self.stop_autopilot(true);
                 }
