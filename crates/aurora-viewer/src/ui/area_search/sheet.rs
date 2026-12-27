@@ -283,18 +283,19 @@ fn price(ui: &mut egui::Ui, p: &Palette, f: &mut Filters) {
         let width = ui.painter().layout_no_wrap(label, font, p.ink).size().x;
         let fits = ui.available_width() >= widgets::SWITCH_SIZE.x + 4.0 + width;
         if fits {
-            show_free(ui, p, f);
+            // the switch after its text, at the edge, as in the lines below
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| show_free(ui, p, f));
         }
         fits
     });
     // a narrow window, a long translation or a larger text
     if !beside.inner {
-        ui.add_space(4.0);
-        show_free(ui, p, f);
+        switch_line(ui, p, aurora_i18n::tr!("area-search-show-free"), &mut f.show_free);
     }
 }
 
-/// "Show L$0": the For sale list goes by it too, with the filter off.
+/// "Show L$0", in a layout from right to left: the switch after its text. The
+/// For sale list goes by it too, with the filter off.
 pub(super) fn show_free(ui: &mut egui::Ui, p: &Palette, f: &mut Filters) {
     let label = aurora_i18n::tr!("area-search-show-free");
     let text = RichText::new(label).size(12.0).color(p.ink);

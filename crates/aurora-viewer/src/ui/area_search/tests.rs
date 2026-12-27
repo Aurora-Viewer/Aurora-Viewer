@@ -14,9 +14,10 @@
 
 use super::*;
 
+/// Where the text is drawn: a right-aligned one ends at its position.
 fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
     match shape {
-        egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+        egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
         egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
         _ => None,
     }
@@ -957,4 +958,6 @@ fn area_search_shows_what_is_at_0_from_the_list_and_from_beside_the_prices() {
     let (to, switch) = (h.find(aurora_i18n::tr!("area-search-price-to")), h.find(label));
     assert!((to.center().y - switch.center().y).abs() < 3.0, "on the line of the prices");
     assert!(to.right() < switch.left());
+    h.click_at(egui::pos2(switch.right() + 20.0, switch.center().y));
+    assert!(h.ui.table.filters.show_free, "the switch comes after its text");
 }
