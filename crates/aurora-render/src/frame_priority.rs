@@ -1,6 +1,10 @@
 //! Priority of the threads a frame waits for: the main thread, the render
-//! thread and the pool workers that help the main thread in the frame's
-//! parallel loops (frame_par.rs).
+//! thread and those that help them: the pool workers in the frame's parallel
+//! loops (frame_par.rs), those that end its command buffers (helpers.rs),
+//! those that work out the next one's sea (water_sea.rs) and those that have
+//! the driver give its memory to the pages of the textures (textures.rs) and
+//! to the meshes (geometry_memory.rs). The voice's threads have it too: they
+//! do little, every 10 ms.
 //!
 //! At normal priority they share the cores with every other program's
 //! threads: while a compiler, a browser or another viewer keeps the cores
@@ -13,11 +17,16 @@
 //! processor. One step above normal, these threads get a core first when
 //! they have work; they sleep between frames (frame limiter, wait for the
 //! packet, workers without a loop), so they take nothing from the others
-//! then. The background decodes stay below normal (scene/jobs.rs).
+//! then. The workers that make textures and meshes are behind them: level with
+//! the other programs where there are only a few, below normal elsewhere
+//! (scene/jobs.rs).
 //!
 //! The wanted priority is global; each thread applies it to itself at its
 //! next turn ([`apply`]), so it can change while the viewer runs
-//! (AURORA_FRAME_PRIORITY=alt compares both, second after second).
+//! (AURORA_FRAME_PRIORITY=alt compares both, second after second). A thread
+//! has to run to do so, and starts at normal priority, whoever starts it: one
+//! made for a single frame first waits behind all that keeps the cores busy.
+//! Those that a frame waits for stay from one frame to the next.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -33,6 +42,23 @@ thread_local! {
     static APPLIED: Cell<u8> = const { Cell::new(UNSET) };
 }
 
+/// What the viewer asks of the main and the render thread at each of their
+/// turns, on top of their priority (the viewer's sys_probe/cores.rs keeps
+/// them on the cores it reserves for them); set once at start.
+static FRAME_THREAD_TURN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn set_frame_thread_turn(turn: fn()) {
+    let _ = FRAME_THREAD_TURN.set(turn);
+}
+
+/// A turn of the main or the render thread (not of the pool workers that
+/// help them).
+pub fn frame_thread_turn() {
+    if let Some(turn) = FRAME_THREAD_TURN.get() {
+        turn();
+    }
+}
+
 /// Raise (or not) the frame's threads, from their next turn on.
 pub fn set_raised(raised: bool) {
     WANTED.store(if raised { RAISED } else { NORMAL }, Ordering::Relaxed);
@@ -42,7 +68,7 @@ pub fn raised() -> bool {
     WANTED.load(Ordering::Relaxed) == RAISED
 }
 
-/// Give the calling thread, one of the frame's, the wanted priority if it
+/// Give the calling thread, one of the frame's or the voice's, the wanted priority if it
 /// does not have it yet (a load and a compare when it has).
 pub fn apply() {
     let wanted = WANTED.load(Ordering::Relaxed);
@@ -81,6 +107,51 @@ fn set_thread_priority(raised: bool) {
     let _ = raised;
 }
 
+/// Normal priority for a background job, for as long as this lives: it holds
+/// what other jobs wait for. On a thread below normal, each time the frame or
+/// another program takes its core it keeps them all waiting until it has one
+/// again.
+/// Nothing changes for a thread that is not below normal.
+pub(crate) struct AtNormal {
+    /// The priority to go back to.
+    #[cfg(windows)]
+    before: Option<i32>,
+}
+
+impl AtNormal {
+    pub(crate) fn new() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_NORMAL};
+            // SAFETY: `GetCurrentThread` returns the calling thread's
+            // pseudo-handle, always valid for it; the two others only read
+            // that handle and an integer. (An error of `GetThreadPriority`
+            // is above every priority: nothing is changed then.)
+            let before = unsafe {
+                let before = GetThreadPriority(GetCurrentThread());
+                (before < THREAD_PRIORITY_NORMAL && SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) != 0).then_some(before)
+            };
+            Self { before }
+        }
+        // Linux: a thread cannot take back the priority it gave up.
+        #[cfg(not(windows))]
+        Self {}
+    }
+}
+
+#[cfg(windows)]
+impl Drop for AtNormal {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+        if let Some(before) = self.before {
+            // SAFETY: as in `new`.
+            unsafe {
+                SetThreadPriority(GetCurrentThread(), before);
+            }
+        }
+    }
+}
+
 /// AURORA_FRAME_PRIORITY: `normal` keeps the frame's threads at normal
 /// priority, `alt` raises them two seconds in three (comparison); anything
 /// else, or nothing, raises them.
@@ -108,6 +179,34 @@ impl PriorityMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_background_thread_is_at_normal_priority_only_while_others_wait_for_it() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL,
+            THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
+        };
+        std::thread::spawn(|| {
+            for (own, held) in [
+                (THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL),
+                (THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL),
+                (THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_NORMAL),
+                (THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL),
+            ] {
+                // SAFETY: the calling thread's own pseudo-handle, and an integer.
+                let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+                // SAFETY: as above.
+                assert_ne!(unsafe { SetThreadPriority(GetCurrentThread(), own) }, 0);
+                let raised = AtNormal::new();
+                assert_eq!(now(), held);
+                drop(raised);
+                assert_eq!(now(), own);
+            }
+        })
+        .join()
+        .expect("thread");
+    }
 
     #[test]
     fn the_mode_is_raised_unless_asked_otherwise() {

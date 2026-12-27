@@ -54,6 +54,12 @@ jobs:
       - name: Code changed?
         id: changes
         uses: ./.github/actions/code-changed
+      # AGENTS.md stays loadable whole by the agents. Not tied to "Code
+      # changed?": a change to AGENTS.md alone is what this is for
+      - name: AGENTS.md can be read whole
+        if: github.event_name != 'push'
+        shell: powershell
+        run: ./scripts/test-agents-md.ps1
       # the version of rust-toolchain.toml, the same as on every PC: not the
       # runner's own stable, which changes the day a release comes out
       - name: Rust stable
@@ -87,6 +93,14 @@ jobs:
       - name: Review queue rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-review-queue.ps1
+      # which comments decide a PR's review state in the PR panel
+      - name: PR panel rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-prs.ps1
+      # which CodeRabbit review threads an agent may answer
+      - name: CodeRabbit thread rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-review-threads.ps1
       # which issue comments the Issue lure guard workflow hides as malware
       # lures, on its table of comments
       - name: Issue lure guard rules

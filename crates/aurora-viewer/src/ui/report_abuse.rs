@@ -3,6 +3,8 @@
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, screenshot refresh button
+//     and screenshot without the window)
 //   newview/skins/default/xui/en/floater_report_abuse.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -19,7 +21,7 @@
 //! the sending (`app::report_abuse`).
 
 use super::avatar_picker::AvatarPicker;
-use super::widgets::{self, ActionKind, Floater, action_button, flat_button, primary_button_sized};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater, action_button, flat_button, primary_button_sized};
 use crate::report_abuse::{self as rules, Form, Notice};
 use crate::theme::Palette;
 use crate::world::World;
@@ -337,10 +339,9 @@ impl ReportAbuseUi {
         egui::ComboBox::from_id_salt("report_abuse_category")
             .selected_text(selected)
             .width(width)
-            .height(320.0)
-            .show_ui(ui, |ui| {
+            .show_choices_within(ui, 320.0, |ui| {
                 for (value, label) in &self.categories {
-                    if ui.selectable_label(self.form.category == *value, label).clicked() {
+                    if widgets::choice_label(ui, self.form.category == *value, label).clicked() {
                         self.form.category = *value;
                         self.form.category_label.clone_from(label);
                     }
@@ -444,7 +445,7 @@ impl ReportAbuseUi {
                         .color(p.ink),
                 );
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     ui.add(
                         egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
                             .wrap()

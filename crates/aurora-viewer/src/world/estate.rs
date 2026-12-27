@@ -219,11 +219,12 @@ impl Estate {
     }
 
     /// A change of the region environment (ExtEnvironment without a
-    /// parcel): the panel waits for the answer.
-    pub fn change_environment(&mut self, c: LandCommand) {
+    /// parcel), the one the window shows: the panel waits for the answer.
+    pub fn change_environment(&mut self, c: impl FnOnce(RegionHandle) -> LandCommand) {
+        let Some(handle) = self.open else { return };
         self.environment_waiting = true;
         self.environment_error = None;
-        self.out.push(NetCommand::Land(c));
+        self.out.push(NetCommand::Land(c(handle)));
     }
 
     /// ExtEnvironment's answer for the region (the window's change, or the
@@ -468,7 +469,7 @@ mod tests {
         e.environment_answer(Ok(&Llsd::new_map()));
         assert!(e.environment.is_none(), "the window is closed");
         e.open(7);
-        e.change_environment(LandCommand::EnvironmentReset { local_id: -1 });
+        e.change_environment(|handle| LandCommand::EnvironmentReset { handle, local_id: -1 });
         assert!(e.environment_waiting);
         e.environment_answer(Ok(&Llsd::new_map()));
         assert!(!e.environment_waiting && matches!(e.environment, Some(Some(_))));

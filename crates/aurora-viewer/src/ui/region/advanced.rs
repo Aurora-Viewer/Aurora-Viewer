@@ -1,9 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterregioninfo.cpp, newview/llfloatertelehub.cpp,
+//   [Firestorm] newview/llfloaterregioninfo.cpp, newview/llfloatertelehub.cpp,
 //   newview/llfloatertelehub.h, newview/llpbrterrainfeatures.cpp,
 //   newview/llvlcomposition.cpp, newview/llvlcomposition.h
 //     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llspinctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -36,14 +39,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 use uuid::Uuid;
 
-/// TERRAIN_DIRT_DETAIL, TERRAIN_GRASS_DETAIL, TERRAIN_MOUNTAIN_DETAIL,
-/// TERRAIN_ROCK_DETAIL (LLVLComposition::getDefaultTextures).
-const DEFAULT_TEXTURES: [Uuid; 4] = [
-    Uuid::from_u128(0x0bc58228_74a0_7e83_89bc_5c23464bcec5),
-    Uuid::from_u128(0x63338ede_0037_c4fd_855b_015d77112fc8),
-    Uuid::from_u128(0x303cd381_8560_7579_23f1_f0a880799740),
-    Uuid::from_u128(0x53a2f406_4895_1d13_d541_d2e3b86bc19c),
-];
 /// BLANK_MATERIAL_ASSET_ID, the materials' slots until one is chosen.
 pub(crate) const BLANK_MATERIAL: Uuid = Uuid::from_u128(0x968cbad0_4dad_d64e_71b5_72bf13ad051a);
 
@@ -156,7 +151,7 @@ pub(super) fn switch_kind(s: &mut RegionUi, from: TerrainKind, to: TerrainKind, 
         TerrainKind::Materials => s.advanced.last_materials = Some(now.textures),
     }
     now.textures = match to {
-        TerrainKind::Textures => s.advanced.last_textures.unwrap_or(DEFAULT_TEXTURES),
+        TerrainKind::Textures => s.advanced.last_textures.unwrap_or(aurora_net::types::DEFAULT_TERRAIN_DETAIL),
         TerrainKind::Materials => s.advanced.last_materials.unwrap_or([BLANK_MATERIAL; 4]),
     };
     s.advanced.kind = Some(to);
@@ -454,16 +449,21 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
             let field = |ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f64>, tip: &str| {
                 editable(ui, can, |ui| {
                     let mut v = f64::from(*value);
-                    let r = ui
+                    let before = v;
+                    let mut r = ui
                         .add_sized(
                             [72.0, 24.0],
                             egui::DragValue::new(&mut v)
-                                .range(range)
+                                .range(range.clone())
+                                // what the region has stays until it is edited
+                                // (LLSpinCtrl::setValue does not clamp, #5700)
+                                .clamp_existing_to_range(false)
                                 .speed(0.01)
                                 .custom_parser(aurora_i18n::parse_number)
                                 .custom_formatter(|v, _| aurora_i18n::number(v, 2)),
                         )
                         .on_hover_text(tip);
+                    widgets::keep_edit_in(&mut r, &mut v, before, range);
                     if r.changed() {
                         *value = v as f32;
                     }

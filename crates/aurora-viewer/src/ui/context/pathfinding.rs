@@ -129,7 +129,7 @@ impl PathfindingUi {
             if self.pending.is_none() && self.error.is_none() && self.selected.is_some() && self.selected_row.is_none() {
                 ui.label(aurora_i18n::tr!("scene-nav-selected-missing"));
             }
-            let mut scroll = egui::ScrollArea::vertical().max_height((ui.available_height() - 235.0).max(80.0));
+            let mut scroll = crate::ui::scroll_area::ScrollArea::vertical().max_height((ui.available_height() - 235.0).max(80.0));
             if self.reveal || widgets::search_cleared(ui) {
                 if let Some(index) = self.filtered.iter().position(|&i| Some(self.rows[i].id) == self.selected) {
                     scroll = scroll

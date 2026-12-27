@@ -42,19 +42,23 @@ fn gi_count_flush() {
     }
 }
 
+fn gi_note_candidate(c: RayIntersection) {
+    gi_note(GI_NOTE_CANDIDATE);
+    if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+        let h = hit_of(false, c.instance_custom_data, c.geometry_index, c.primitive_index);
+        if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {
+            gi_note(GI_NOTE_MASKED);
+        }
+    }
+}
+
 fn gi_probe_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> bool {
     let ray = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL, SOLID, 0.0, reach, origin, dir);
     var rq: ray_query;
     rayQueryInitialize(&rq, scene_tlas, ray);
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
-        gi_note(GI_NOTE_CANDIDATE);
-        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
-            let h = hit_of(false, c.instance_custom_data, c.geometry_index, c.primitive_index);
-            if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {
-                gi_note(GI_NOTE_MASKED);
-            }
-        }
+        gi_note_candidate(c);
         if (stops(c, false, dir)) {
             rayQueryConfirmIntersection(&rq);
         }

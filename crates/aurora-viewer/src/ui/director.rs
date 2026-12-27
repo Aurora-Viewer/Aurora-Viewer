@@ -16,7 +16,7 @@
 use super::environment::{EnvAction, EnvironmentUi};
 use super::hud::Projector;
 use super::viewfinder::{Isolate, IsolateRow};
-use super::widgets::{self, ActionKind, Floater};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use crate::camera::track::{self, Curve, Keyframe, Pose};
 use crate::director::{self, Aim, Director, Format, Joint, KeyAim, Mode, Target};
 use crate::recorder;
@@ -694,9 +694,9 @@ fn picture_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, locked: boo
     row(ui, p, aurora_i18n::tr!("director-format"), |ui| {
         egui::ComboBox::from_id_salt("director_format")
             .selected_text(format_label(d.format))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for format in Format::ALL {
-                    ui.selectable_value(&mut d.format, format, format_label(format));
+                    widgets::choice_value(ui, &mut d.format, format, format_label(format));
                 }
             })
             .response

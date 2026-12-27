@@ -115,6 +115,21 @@ pub fn grid_name(choice: &crate::settings::GridChoice, custom_login_uri: &str, d
     }
 }
 
+/// The labels Firestorm may give the login grid in its folder names
+/// (`legacy_profile::legacy_labels`), from the grid's entry in the grid list:
+/// none on Second Life's grids and the demo's.
+pub fn grid_labels(settings: &crate::settings::Settings, demo: bool) -> Vec<String> {
+    if demo || settings.grid != crate::settings::GridChoice::Custom {
+        return Vec::new();
+    }
+    // a grid logged in to by an address the list does not hold: its name
+    // is not known
+    let Some(grid) = crate::grids::active(settings) else {
+        return Vec::new();
+    };
+    crate::legacy_profile::legacy_labels(&grid.name, Some(&settings.custom_login_uri))
+}
+
 /// The account in the Legacy layout: the names come from the server, so what
 /// a file system refuses becomes '_'.
 fn legacy_account(first: &str, last: &str, grid: &str) -> import::Account {
@@ -122,6 +137,8 @@ fn legacy_account(first: &str, last: &str, grid: &str) -> import::Account {
         first: names::clean_file_name(first),
         last: names::clean_file_name(last),
         grid: grid.to_owned(),
+        // a shared folder is on Second Life's grids only (`chat_folder`)
+        labels: Vec::new(),
     }
 }
 
@@ -189,6 +206,9 @@ pub struct ChatLog {
     /// Grid of the next login (given by the app before it logs in); empty
     /// when this run keeps no transcripts.
     grid: String,
+    /// Firestorm's labels of that grid (`grid_labels`), to find the
+    /// account's folders to import from.
+    grid_labels: Vec<String>,
     /// Folder holding one folder per account, when it is not the one of the
     /// settings: chosen in the preferences (InstantMessageLogPath), tests.
     accounts: Option<PathBuf>,
@@ -290,6 +310,18 @@ impl ChatLog {
         if self.open.is_none() {
             self.grid = grid;
         }
+    }
+
+    /// Firestorm's labels of the next login's grid (`grid_labels`).
+    pub fn set_grid_labels(&mut self, labels: Vec<String>) {
+        if self.open.is_none() {
+            self.grid_labels = labels;
+        }
+    }
+
+    /// Firestorm's labels of the grid of the session (`grid_labels`).
+    pub fn grid_labels(&self) -> &[String] {
+        &self.grid_labels
     }
 
     /// The account is known: its folder becomes the one written and read,

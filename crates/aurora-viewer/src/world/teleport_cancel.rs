@@ -5,6 +5,7 @@
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, teleport cancel always shown)
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1

@@ -187,7 +187,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, p: &Palette, icons: Option<&Icons>, data:
         }
     }
     let mut response = PropertyResponse::default();
-    egui::ScrollArea::vertical().max_height(550.0).show(ui, |ui| {
+    crate::ui::scroll_area::ScrollArea::vertical().max_height(550.0).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
         ui.spacing_mut().interact_size.y = 22.0;

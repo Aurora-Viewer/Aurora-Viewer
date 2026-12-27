@@ -38,7 +38,7 @@ switches.
    during a drag switches back to translation without a jump.
 3. **World** uses the scene axes; **Local** follows the selected bone's
    orientation.
-4. **Pose** shows the selected bone's card: **Reset this bone**, its
+4. **Pose** shows the selected bone's card: **Reset joint**, its
    avatar-frame position and rotation (metres and XYZ degrees, composed in the
    LSL-compatible ZYX order) and its IK settings. Click a value to type it, or
    drag it horizontally.
@@ -56,7 +56,7 @@ switches.
 6. **Symmetry** mirrors the next edits onto the canonical left/right
    counterpart across the avatar's XZ plane. Rotations use both bones' rest
    frames rather than negated Euler angles. Turning symmetry off leaves each
-   side independent; **Reset this bone** resets the counterpart too while
+   side independent; **Reset joint** resets the counterpart too while
    symmetry is on. Central bones are not paired.
 
 An unreachable IK target is clamped without stretching; residual errors above

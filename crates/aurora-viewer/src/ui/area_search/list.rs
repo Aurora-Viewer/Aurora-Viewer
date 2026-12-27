@@ -762,7 +762,7 @@ pub(super) fn table(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, en
             egui::pos2(list.right() - bar, list.bottom() + foot),
         );
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt("area_search_bar").max_rect(strip));
-        let out = egui::ScrollArea::horizontal()
+        let out = crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("area_search_across")
             .auto_shrink([false, false])
             .horizontal_scroll_offset(offset)

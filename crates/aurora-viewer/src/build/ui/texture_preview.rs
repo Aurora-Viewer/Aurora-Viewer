@@ -380,7 +380,7 @@ impl BuildTool {
         self.restore_texture_preview(world, env);
     }
 
-    pub(super) fn dismiss_texture_picker(&mut self) {
+    pub(in crate::build) fn dismiss_texture_picker(&mut self) {
         self.ui.picker.open = false;
         self.ui.pick_target = None;
         self.ui.texture_edit = None;

@@ -145,7 +145,7 @@ pub(super) fn show_with(
     let previous = height(ui.ctx(), field, minimum).min(cap);
     let scroll = ui
         .allocate_ui_with_layout(egui::vec2(width, previous), egui::Layout::top_down(egui::Align::Min), |ui| {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(field.with("paragraph_scroll"))
                 .auto_shrink([false, true])
                 .min_scrolled_height(minimum)
