@@ -42,7 +42,8 @@ to your agent in French or in English: it answers in your language.
    own: it does not see the other agents' code in progress, and vice versa.
 3. It codes, tests in demo mode, then **builds and launches the viewer for
    you** with a window named "Aurora Viewer <version> - Test <task> (Dev)";
-   the title ends with the build profile: (Dev), (Release) or (Debug).
+   the title gives the build profile, (Dev), (Release) or (Debug), and
+   ends with the account's name once you are logged in.
 4. **You test** what it asks you to (in demo mode or on the grid: you are the
    one who logs in) and tell it whether it is good. For a PR with no effect
    on the viewer (documentation, CI, scripts), it just tells you what is
@@ -96,7 +97,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     the translation catalogues' tests, which take seconds (the other
     tests, the agent already ran them on its machine);
   - in the merge queue, everything, tests included, on the PR combined with
-    the latest `main`: what lands on `main` is exactly what was tested.
+    the latest `main`: what lands on `main` is exactly what was tested. The
+    viewer's tests run in English, then in French.
   A PR that only touches documentation or images passes in a minute (no
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the

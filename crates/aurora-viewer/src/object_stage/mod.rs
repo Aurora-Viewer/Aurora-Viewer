@@ -16,7 +16,7 @@ pub mod layout;
 pub mod own;
 #[cfg(test)]
 mod tests;
-pub use build::{Extra, Frame, Input, StageModel, Standing, Steady, mixed};
+pub use build::{Extra, Frame, Input, Prepared, StageModel, Standing, Steady, mixed};
 
 use crate::scene::Scene;
 use crate::world::World;
@@ -69,6 +69,10 @@ pub enum Place {
 /// meshes that arrive).
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
+/// How long after the disk could not give a mesh back it is asked again: it may only
+/// have been slow to answer.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+
 /// Objects shown at most.
 const MOST_OBJECTS: usize = 64;
 
@@ -85,8 +89,8 @@ pub enum Absent {
 
 /// The models of one window: asked for, made on the background pool, kept.
 pub struct Stage {
-    tx: mpsc::Sender<(u64, Option<StageModel>)>,
-    rx: mpsc::Receiver<(u64, Option<StageModel>)>,
+    tx: mpsc::Sender<(u64, Prepared)>,
+    rx: mpsc::Receiver<(u64, Prepared)>,
     /// What the shown model was made from, and the one under way.
     key: u64,
     asked: Option<u64>,
@@ -97,6 +101,10 @@ pub struct Stage {
     /// Counts the models: what was made for one is not used for the next.
     serial: u64,
     absent: Absent,
+    /// The meshes that the model was made without ([`Prepared::gone`]), and when they
+    /// were last asked for.
+    gone: Vec<Uuid>,
+    tried: Option<Instant>,
     /// A rigged mesh worn after the objects (`build::Extra`), set by the
     /// caller before `update`.
     pub extra: Option<Extra>,
@@ -120,6 +128,8 @@ impl Default for Stage {
             model: None,
             serial: 0,
             absent: Absent::Loading,
+            gone: Vec::new(),
+            tried: None,
             extra: None,
             extra_taken: 0,
             extra_shown: None,
@@ -155,6 +165,7 @@ impl Stage {
         self.asked = None;
         self.looked = None;
         self.groups.clear();
+        self.gone.clear();
         (self.extra_shown, self.extra_asked) = (None, None);
         self.absent = Absent::Loading;
     }
@@ -182,20 +193,29 @@ impl Stage {
         if self.absent == Absent::Refused {
             self.absent = Absent::Loading;
         }
-        while let Ok((key, model)) = self.rx.try_recv() {
+        while let Ok((key, made)) = self.rx.try_recv() {
             if self.asked != Some(key) {
                 // other objects were asked for since
-                if let Some(model) = model {
+                if let Some(model) = made.model {
                     scene.jobs.discard(model);
                 }
                 continue;
             }
             self.asked = None;
+            self.tried = Some(now);
+            if key == self.key && made.gone == self.gone {
+                // nothing is back: the same model
+                if let Some(model) = made.model {
+                    scene.jobs.discard(model);
+                }
+                continue;
+            }
             self.key = key;
+            self.gone = made.gone;
             self.absent = Absent::Nothing;
             self.serial += 1;
             self.extra_shown = self.extra_asked;
-            if let Some(old) = std::mem::replace(&mut self.model, model.map(Arc::new)) {
+            if let Some(old) = std::mem::replace(&mut self.model, made.model.map(Arc::new)) {
                 scene.jobs.discard(old);
             }
         }
@@ -234,7 +254,10 @@ impl Stage {
             input.key = hasher.finish().max(1);
             input.extra = Some(extra.clone());
         }
-        if input.key == self.key {
+        // (a mesh that it was made without may be back, in the memory or on the disk)
+        let is_time = self.tried.is_none_or(|at| now.duration_since(at) >= ASK_AGAIN);
+        let may_be_back = !self.gone.is_empty() && (is_time || input.holds_any(&self.gone));
+        if input.key == self.key && !may_be_back {
             return;
         }
         let (key, tx, ctx) = (input.key, self.tx.clone(), ctx.clone());
@@ -242,8 +265,8 @@ impl Stage {
         self.asked = Some(key);
         self.extra_asked = self.extra.as_ref().map(|extra| extra.id);
         scene.jobs.run(move || {
-            let model = crate::scene::jobs::caught(|| input.prepare(&lib, previous.as_deref())).flatten();
-            let _ = tx.send((key, model));
+            let made = crate::scene::jobs::caught(|| input.prepare(&lib, previous.as_deref()));
+            let _ = tx.send((key, made.unwrap_or_default()));
             ctx.request_repaint();
         });
     }

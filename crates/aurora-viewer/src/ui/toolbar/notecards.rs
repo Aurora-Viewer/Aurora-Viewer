@@ -223,6 +223,15 @@ impl State {
         self.dismissed = false;
     }
 
+    /// Says that the last changes of the list could not be saved. Waits
+    /// until nothing else is shown, or the next step would clear it unread.
+    pub(crate) fn tell_refused(&mut self) {
+        let shown = self.dialog.is_some() || self.removal.active() || self.busy() || self.message.is_some() && !self.dismissed;
+        if !shown && self.library.take_refused() {
+            self.notify(aurora_i18n::tr!("toolbar-saved-not-written").to_owned());
+        }
+    }
+
     pub(super) fn can_remove(&self, source: &Source) -> bool {
         source.personal().is_some_and(|id| self.library.get(id).is_some())
     }
@@ -750,6 +759,24 @@ mod tests {
     use crate::{ui::toolbar::presets::Preset, world::inventory::actions};
 
     const ACCOUNT: Uuid = Uuid::from_u128(2);
+
+    #[test]
+    fn a_refused_save_is_told_once_nothing_else_is_shown() {
+        let mut state = State {
+            dialog: Some(Dialog::Import),
+            ..Default::default()
+        };
+        state.library.refuse_for_test();
+        state.tell_refused();
+        assert!(state.message.is_none(), "the picker is open");
+        state.dialog = None;
+        state.notify("imported".into());
+        state.tell_refused();
+        assert_eq!(state.message.as_deref(), Some("imported"), "not read yet");
+        state.message = None;
+        state.tell_refused();
+        assert_eq!(state.message.as_deref(), Some(aurora_i18n::tr!("toolbar-saved-not-written")));
+    }
 
     fn inventory() -> (Inventory, InvItem) {
         let mut inv = Inventory {

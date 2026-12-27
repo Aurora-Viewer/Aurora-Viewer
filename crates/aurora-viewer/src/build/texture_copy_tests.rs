@@ -559,9 +559,22 @@ fn a_material_saves_from_a_face_with_copy_and_modify_on_the_object_and_its_item(
         })
     );
     // the object may not be modified: its material is not the agent's to save
-    w.objects.get_mut(idx).expect("object").update_flags = OBJECT_COPY | OBJECT_YOU_OWNER;
-    assert_eq!(tool.material_save_allowed(&w, &face), None, "no modify on the object");
-    w.objects.get_mut(idx).expect("object").update_flags = OBJECT_COPY | OBJECT_MODIFY | OBJECT_YOU_OWNER;
+    // nor to write to an exported file (app/object_export.rs)
+    for (rights, gives) in [
+        (OBJECT_COPY, false),
+        (OBJECT_MODIFY, false),
+        (0, false),
+        (OBJECT_COPY | OBJECT_MODIFY, true),
+    ] {
+        w.objects.get_mut(idx).expect("object").update_flags = rights | OBJECT_YOU_OWNER;
+        assert_eq!(tool.object_gives_materials(&w, idx), gives, "{rights:#x}");
+        // a file asks transfer too (canClipboardObjectsMaterial)
+        assert!(!tool.object_exports_materials(&w, idx), "{rights:#x}");
+        w.objects.get_mut(idx).expect("object").update_flags |= OBJECT_TRANSFER;
+        assert_eq!(tool.object_exports_materials(&w, idx), gives, "{rights:#x}");
+        w.objects.get_mut(idx).expect("object").update_flags &= !OBJECT_TRANSFER;
+        assert_eq!(tool.material_save_allowed(&w, &face).is_some(), gives, "{rights:#x}");
+    }
     // the blank material needs no item, and gives every right
     w.inventory.items.clear();
     w.objects.get_mut(idx).expect("object").extra.render_materials = vec![(0, crate::scene::meshes::BLANK_MATERIAL)];
