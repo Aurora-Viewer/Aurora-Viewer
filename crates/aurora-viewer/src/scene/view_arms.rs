@@ -32,10 +32,17 @@ pub(super) struct ViewArms {
     /// How far they are moved from where the pose holds them, in the
     /// camera's axes (m): the user's height and distance.
     pub moved: Vec3,
-    /// Their palette slot, kept once taken.
+    /// Whether they sway (off with "Reduce animations").
+    pub sways: bool,
+    /// Their palette slot, held while they are wanted.
     pub slot: Option<u32>,
     /// My palette's base and theirs, when they were written for this frame.
     pub drawn: Option<[u32; 2]>,
+    /// From where a thing worn on an arm is posed in the world to where it is
+    /// drawn, with `drawn`.
+    carried: Option<Mat4>,
+    /// The joints of the arms, by joint, once asked.
+    joints: Vec<bool>,
     /// Their sway, and when it was last stepped.
     sway: sway::Sway,
     swayed: Option<Instant>,
@@ -118,15 +125,23 @@ fn place(rig: &Rig, joints: &[Mat4], added: Quat, (eye, turn): (Vec3, Quat)) -> 
 
 impl Scene {
     /// The camera my avatar's arms are locked to in this frame, before the
-    /// sync; None: my avatar as it is posed. `moved`: `ViewArms::moved`.
-    pub fn set_view_arms(&mut self, camera: Option<(Vec3, Quat)>, moved: Vec3) {
+    /// sync; None: my avatar as it is posed. `moved`, `sways`: as in
+    /// `ViewArms`.
+    pub fn set_view_arms(&mut self, camera: Option<(Vec3, Quat)>, moved: Vec3, sways: bool) {
         self.view_arms.camera = camera;
         self.view_arms.moved = moved;
+        self.view_arms.sways = sways;
     }
 
     /// The palettes the main view swaps (`FrameParams::view_arms`).
     pub fn view_arms(&self) -> Option<[u32; 2]> {
         self.view_arms.drawn
+    }
+
+    /// From where what my arms hold is posed to where the view draws it, for
+    /// the particles it emits. None: drawn where it is posed.
+    pub fn view_arms_carry(&self) -> Option<Mat4> {
+        self.view_arms.carried.filter(|_| self.first_person.is_some())
     }
 
     /// Whether object `idx` hangs from an arm of an avatar.
@@ -154,10 +169,17 @@ impl Scene {
     /// anchors are this frame's (`update_anchors`).
     pub(super) fn write_view_arms(&mut self, world: &World, now: Instant, moved: &mut Vec<Range<usize>>) {
         self.view_arms.drawn = None;
+        self.view_arms.carried = None;
         let Some((eye, turn)) = self.view_arms.camera else {
-            // put away: they come back at rest
+            // put away: they come back at rest, and their slot goes to
+            // others. Kept, it would hold the snow and the water my avatar
+            // had then, and the motion of the last time they were drawn.
             self.view_arms.swayed = None;
             self.view_arms.sway = sway::Sway::default();
+            if let Some(slot) = self.view_arms.slot.take() {
+                self.palette_free.push(slot);
+                self.palette_retired = true;
+            }
             return;
         };
         let dt = self
@@ -168,7 +190,12 @@ impl Scene {
         let velocity = world.agent.velocity;
         // (in the air as the camera has it, camera/mod.rs `time_in_air`)
         let grounded = !world.agent.flying && velocity.z.abs() <= 1.0;
-        let (behind, shift) = self.view_arms.sway.step(turn, velocity, grounded, dt);
+        let (behind, shift) = if self.view_arms.sways {
+            self.view_arms.sway.step(turn, velocity, grounded, dt)
+        } else {
+            self.view_arms.sway = sway::Sway::default();
+            (Quat::IDENTITY, Vec3::ZERO)
+        };
         let camera = (eye + turn * (shift + self.view_arms.moved), turn * behind);
         let Some(&own) = self.palette_slots.get(&world.agent_id) else {
             return;
@@ -187,6 +214,10 @@ impl Scene {
             return;
         }
         let rig = &self.avatar_lib.rig;
+        if self.view_arms.joints.len() != rig.len() {
+            self.view_arms.joints = (0..rig.len()).map(|j| is_arm(rig, j)).collect();
+        }
+        let is_arm = |joint: usize| self.view_arms.joints.get(joint) == Some(&true);
         let joints: Vec<Mat4> = self.palettes[own..own + rig.len().min(ANCHOR_BASE)]
             .iter()
             .map(Mat4::from_cols_array_2d)
@@ -207,13 +238,13 @@ impl Scene {
         let rest = shrunk(placed.point);
         self.palettes.copy_within(own..own + PALETTE_JOINTS, arms);
         for (j, m) in self.palettes[arms..arms + ANCHOR_BASE].iter_mut().enumerate() {
-            let arm = joints.get(j).filter(|_| is_arm(rig, j));
+            let arm = joints.get(j).filter(|_| is_arm(j));
             *m = arm.map_or(rest, |joint| placed.unturned * *joint).to_cols_array_2d();
         }
         self.palettes[arms + ANCHOR_BASE] = placed.root.to_cols_array_2d();
         for (i, id) in self.avatar_lib.anchor_points.iter().enumerate() {
             let point = self.avatar_lib.attach_points.get(id);
-            let arm = point.and_then(|p| p.joint).is_some_and(|j| is_arm(rig, j));
+            let arm = point.and_then(|p| p.joint).is_some_and(is_arm);
             let m = &mut self.palettes[arms + ANCHOR_BASE + 1 + i];
             *m = if arm {
                 carried * Mat4::from_cols_array_2d(m)
@@ -224,6 +255,7 @@ impl Scene {
         }
         moved.push(arms..arms + PALETTE_JOINTS);
         self.view_arms.drawn = Some([own as u32, arms as u32]);
+        self.view_arms.carried = Some(carried);
     }
 }
 
@@ -331,6 +363,82 @@ mod tests {
                 assert!(leaning.angle_between(straight) > 0.1, "the body itself leans");
                 assert!(hand.abs_diff_eq(level, 2e-3), "{hand} against {level}");
             }
+        }
+    }
+
+    /// A demo world whose agent holds the blaster, and a scene with its
+    /// skeleton at rest in the first palette slot.
+    fn holding() -> (World, Scene) {
+        let lib = std::sync::Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        for event in crate::demo::events()
+            .into_iter()
+            .chain(crate::demo::first_person_visibility_events())
+            .chain(crate::demo::held_blaster_events())
+        {
+            world.apply(event);
+        }
+        let agent = worn(&world, 9000);
+        world.agent_id = world.objects.get(agent).expect("the avatar").full_id;
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        // (without the slots the live morphs hold before all others)
+        scene.palette_count = 0;
+        assert_eq!(scene.palette_base(world.agent_id), 0);
+        scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        for (m, joint) in scene.palettes.iter_mut().zip(rest(&world.avatar_lib.rig)) {
+            *m = joint.to_cols_array_2d();
+        }
+        (world, scene)
+    }
+
+    fn worn(world: &World, local: u32) -> usize {
+        (0..world.objects.slots.len())
+            .find(|&i| world.objects.get(i).is_some_and(|o| o.key.local_id == local))
+            .expect("in the demo")
+    }
+
+    #[test]
+    fn what_an_arm_holds_hangs_from_it_and_the_rest_does_not() {
+        let (world, _) = holding();
+        let arm = |local| Scene::hangs_from_an_arm(&world, worn(&world, local));
+        assert!(
+            arm(29_011) && arm(29_012) && arm(29_014),
+            "the grip, its barrel, the forearm's band"
+        );
+        assert!(!arm(29_001) && !arm(9000), "a thing worn elsewhere, the avatar itself");
+    }
+
+    /// Put away, the arms leave nothing: their slot goes back with the snow
+    /// and the water in it to be cleared, and starts its motion again.
+    #[test]
+    fn the_slot_is_given_back_when_the_arms_are_put_away() {
+        use crate::scene::anim::AVATAR_SNOW;
+        let (world, mut scene) = holding();
+        let now = Instant::now();
+        let camera = Some((Vec3::new(10.0, 20.0, 30.0), Quat::IDENTITY));
+        let arms = PALETTE_JOINTS as u32;
+        for _ in 0..2 {
+            scene.palette_fresh.clear();
+            scene.set_view_arms(camera, Vec3::ZERO, true);
+            // (the first time, the palettes grow for it after this frame)
+            scene.write_view_arms(&world, now, &mut Vec::new());
+            assert_eq!(scene.palette_fresh, [1], "no motion from the last time");
+            scene.palettes.resize(2 * PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+            scene.palettes[AVATAR_SNOW][3][3] = aurora_render::AVATAR_SNOW_MARK;
+            let mut moved = Vec::new();
+            scene.write_view_arms(&world, now, &mut moved);
+            assert_eq!(scene.view_arms.drawn, Some([0, arms]));
+            assert_eq!(moved.first(), Some(&(PALETTE_JOINTS..2 * PALETTE_JOINTS)));
+            assert!(scene.view_arms_carry().is_none(), "only in first person");
+            scene.set_first_person(Some(false));
+            assert!(scene.view_arms_carry().is_some());
+
+            scene.set_view_arms(None, Vec3::ZERO, true);
+            scene.write_view_arms(&world, now, &mut Vec::new());
+            assert!(scene.view_arms.drawn.is_none() && scene.view_arms_carry().is_none());
+            assert_eq!(scene.palette_free, [1]);
+            assert!(scene.palette_retired, "its weather is looked at");
+            scene.set_first_person(None);
         }
     }
 

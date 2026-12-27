@@ -2073,7 +2073,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-arms…|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -2176,8 +2176,9 @@ when unfocused") is ignored during a screenshot.
   turn, and nearer, bobbing, in the walk; at 1000 both are back at rest.
   `ml-arms,<height>,<distance>` moves the arms by so many cm, past the ends
   of their sliders too: no shoulder shows at `ml-arms,8,15`, the highest and
-  farthest the sliders go, and both show at `ml-arms,15,15`. With `-off` at
-  the end the option is off and the avatar shown as it is posed, to compare.
+  farthest the sliders go, and both show at `ml-arms,15,15`. With `-off`
+  after `ml-arms`, `ml-arms-up` or `ml-arms-down` the option is off and the
+  avatar shown as it is posed, to compare.
   The view stays in first person, to look around by hand.
   `ml-floor` enters first person at 600, looks down at the floor at the
   avatar's feet from 620 to 659 and stays there, the body not drawn (the

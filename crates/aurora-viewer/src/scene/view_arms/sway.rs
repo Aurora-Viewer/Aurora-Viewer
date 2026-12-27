@@ -7,7 +7,9 @@ use glam::{Quat, Vec3};
 
 /// How long the arms take to make up half of a turn of the view (s).
 const TURN_HALF_LIFE: f32 = 0.06;
-/// How far behind the view they can be (rad): the sway of a fast turn.
+/// How far behind the view they can be (rad): the sway of a fast turn. The
+/// limit bends the lag at every frame, so more frames make it a little
+/// smaller: 2.2 degrees at 60 a second, 1.9 at 144, for a turn of 1 rad/s.
 const TURN_MOST: f32 = 0.06;
 /// How long they take to go half of the way there, and back (s): a flick of
 /// the view would otherwise throw them to the limit at once.

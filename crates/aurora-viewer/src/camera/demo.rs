@@ -378,9 +378,7 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             605 | 610 | 615 | 650 | 680 | 740 | 800 => out.push(Step::Log),
             _ => {}
         },
-        // first-person arms holding a blaster ("-off": the avatar as it is
-        // posed, to compare), the view level, then up or down from 640
-        // their sway: a steady turn to the left, or a walk forward
+        // the first-person arms' sway: a steady turn to the left, or a walk forward
         "ml-arms-turn" => match frame {
             600 => out.extend([Step::ToggleMouselook, Step::Log]),
             700..=899 => out.push(Step::Drag(-6.0, 0.0)),
@@ -392,7 +390,7 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             900 => out.push(Step::Walk(false)),
             _ => {}
         },
-        // the same, with a glance at the floor whose look-at target stays
+        // the arms with a glance at the floor whose look-at target stays
         // behind: the cursor moves once while the view is low
         "ml-arms-glance" => match frame {
             600 => out.extend([Step::ToggleMouselook, Step::Log]),
@@ -402,6 +400,8 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             760 | 860 => out.push(Step::Log),
             _ => {}
         },
+        // the arms holding a blaster ("-off": the avatar as it is posed, to
+        // compare), the view level, then up or down from 640
         mode @ ("ml-arms" | "ml-arms-up" | "ml-arms-down" | "ml-arms-off" | "ml-arms-up-off" | "ml-arms-down-off") => match frame {
             600 => out.extend([Step::ToggleMouselook, Step::Log]),
             640..=679 if mode.contains("-up") => out.push(Step::Drag(0.0, -8.0)),

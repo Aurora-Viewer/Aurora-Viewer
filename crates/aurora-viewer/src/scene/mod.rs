@@ -3764,6 +3764,7 @@ impl Scene {
         self.posed_slots.clear();
         self.attachment_poses.clear();
         self.palette_free.extend(self.palette_slots.values().copied());
+        self.palette_free.extend(self.view_arms.slot.take());
         self.palette_retired = true;
         let headers = self.retire_weather(renderer);
         if !headers.is_empty() && !renderer.device_lost() {
@@ -7666,6 +7667,9 @@ impl Scene {
             let face_height = face_place
                 .filter(|_| under_water_plane.is_some())
                 .map(|(model, geom)| (blend_order::FaceHeight::new(model), geom));
+            // what the occlusion test takes: none for the first-person arms,
+            // drawn from the camera and not where this sphere is
+            let occluded = if view_arms.is_some() && avatar == view_arms { 0.0 } else { sr };
             let face_in_view =
                 |f: &FaceDraw| in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
             if in_view && let Some(&root) = selection_contours.get(&idx) {
@@ -7680,7 +7684,7 @@ impl Scene {
                     self.selection_occlusion,
                     solid,
                     &mut l.select_outline_prims,
-                    g.faces.iter().filter(|f| face_in_view(f)).map(|f| f.cmd.with_bounds(sc, sr)),
+                    g.faces.iter().filter(|f| face_in_view(f)).map(|f| f.cmd.with_bounds(sc, occluded)),
                 );
             }
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
@@ -7691,7 +7695,7 @@ impl Scene {
             // where the old level still covers the new one (lod_fade.rs)
             for f in self.lod_fade.old_faces(idx) {
                 if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
-                    let cmd = f.cmd.with_bounds(sc, sr);
+                    let cmd = f.cmd.with_bounds(sc, occluded);
                     if f.glow_pool {
                         l.glow_alpha.push(cmd);
                     } else {
@@ -7702,7 +7706,7 @@ impl Scene {
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = face_in_view(f);
-                let cmd = f.cmd.with_bounds(sc, sr);
+                let cmd = f.cmd.with_bounds(sc, occluded);
                 let pass = f.pass;
                 // blended faces glow in their sorted place; hidden faces do not glow
                 if f.glow && in_view && pass != Pass::Blend && pass != Pass::Hidden {

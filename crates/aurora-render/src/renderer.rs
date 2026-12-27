@@ -17191,8 +17191,8 @@ impl Backend {
             frame: self.frame_index,
             reset: taa.reset || self.motion_cut || self.prev_motion_view.is_none(),
         });
-        // (left at zero in every other pass: the shadows and the reflections
-        // keep the avatar's real pose)
+        // (this view and the pick of its drawn faces, which copies it: the
+        // shadows, the reflections and the HUD keep the avatar's real pose)
         if let Some([own, arms]) = f.view_arms {
             main.view_arms = [own, arms, 1, 0];
         }
@@ -17661,6 +17661,8 @@ impl Backend {
             let mut hud = main;
             // (its group binds no soft shadow mask)
             hud.soft[0] = 0.0;
+            // (a mesh skinned on a HUD keeps the avatar's own joints)
+            hud.view_arms = [0; 4];
             hud.view_proj = view.matrix().to_cols_array_2d();
             // (HUD records are in screen space: nothing to take away)
             hud.eye_view_proj = hud.view_proj;

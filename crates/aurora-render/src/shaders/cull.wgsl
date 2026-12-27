@@ -846,7 +846,12 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     let rec = args[a + 4u];
     let f = faces[rec];
     var vis = true;
-    if (f.object < frame.sizes.y) {
+    // (the first-person arms are drawn from the camera, not where the sphere
+    // of their real pose is: a wall in front of that hides nothing of them)
+    let arms = (F_FIRST_PERSON | F_VIEW_ARMS);
+    let placed_by_view = f.object < frame.sizes.y && (frame.sizes.w & arms) == arms && frame.groups.y != 0u
+        && objects[f.object].avatar == frame.groups.y - 1u;
+    if (f.object < frame.sizes.y && !placed_by_view) {
         vis = hiz_sphere_visible(hiz, spheres[f.object], occl.view_proj, occl.screen, occl.levels);
     }
     args[a + 1u] = select(0u, 1u, vis);

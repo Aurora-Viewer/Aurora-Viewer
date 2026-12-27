@@ -14638,7 +14638,9 @@ impl App {
             }
             // first-person arms: locked to the camera drawn in this frame.
             // Not on a seat, whose pose holds something of the seat's (a
-            // wheel, a rail), nor in VR, where the headset turns the view
+            // wheel, a rail), nor in VR, where the headset turns the view,
+            // nor in a view imposed on the camera (each face of a 360 photo
+            // would get its own pair)
             let demo = self.demo_view_arms();
             let wanted = demo.map_or(self.settings.camera.first_person_arms, |d| d.on);
             let (height, distance) = demo.and_then(|d| d.moved).unwrap_or((
@@ -14647,6 +14649,7 @@ impl App {
             ));
             let arms = wanted
                 && self.camera.first_person_view()
+                && self.camera.fixed_view.is_none()
                 && studio_view.is_none()
                 && !gfx.renderer.vr_engaged()
                 && !self.world.agent.is_sitting();
@@ -14655,6 +14658,7 @@ impl App {
                     .flatten()
                     .map(|turn| (self.camera.position, turn)),
                 glam::Vec3::new(distance, 0.0, height) * 0.01,
+                !self.settings.reduce_motion,
             );
             self.scene.sync(&mut gfx.renderer, &mut self.world, &cull);
             self.frame_profile.lap(Lap::Sync);
@@ -15399,6 +15403,7 @@ impl App {
             let mut out = std::mem::take(&mut self.scene.lists.particles);
             let scene = &mut self.scene;
             scene.particles.set_preview(self.particle_editor.preview());
+            let arms = scene.view_arms_carry();
             scene.particles.update(
                 &mut gfx.renderer,
                 &mut scene.textures,
@@ -15413,6 +15418,7 @@ impl App {
                 max_particles,
                 self.settings.draw_distance,
                 self.settings.attached_particles,
+                arms,
                 &self.settings.particle_filters,
                 &mut out,
                 &mut scene.parts,

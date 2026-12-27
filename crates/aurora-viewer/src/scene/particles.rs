@@ -462,6 +462,8 @@ impl ParticleManager {
         max_particles: usize,
         draw_distance: f32,
         attached: bool,
+        // (`Scene::view_arms_carry`)
+        arms: Option<glam::Mat4>,
         filters: &crate::world::particle_filters::ParticleFilters,
         out: &mut Vec<ParticleInstance>,
         parts: &mut Parts,
@@ -575,6 +577,14 @@ impl ParticleManager {
             let held = frozen && !s.cloud;
             let dt = if held { 0.0 } else { dt };
             let transform = idx.and_then(|i| Scene::object_transform(world, i, now, 0));
+            // what the first-person arms hold emits from where it is drawn
+            let transform = transform.map(|(pos, rot, hud)| match (arms, idx) {
+                (Some(carry), Some(i)) if !hud && crate::interaction::own_attachment(world, i) && Scene::hangs_from_an_arm(world, i) => {
+                    let turn = glam::Quat::from_mat4(&carry);
+                    (carry.transform_point3(pos), (turn * rot).normalize(), hud)
+                }
+                _ => (pos, rot, hud),
+            });
             let Some((pos, rot, hud)) = transform else {
                 // object gone: stop emitting, let the particles live out
                 s.ps.stop();
