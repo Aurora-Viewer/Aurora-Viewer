@@ -4659,6 +4659,7 @@ impl App {
             kind,
             source,
             dest,
+            amount,
             ref description,
             ..
         } = ev
@@ -4666,7 +4667,7 @@ impl App {
             self.record_money(&ev);
             self.world.payment(&ev);
             self.pay_ui
-                .on_transaction(success, kind, source == self.world.agent_id, dest, description);
+                .on_transaction(success, kind, source == self.world.agent_id, dest, amount, description);
             return;
         }
         if let NetEvent::Balance(balance) = ev {
@@ -19318,6 +19319,7 @@ impl App {
         }
         if let Some(amount) = a.object_confirm {
             if let Some(cmd) = self.interactions.confirm(&self.world, amount) {
+                self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
                 self.send(cmd);
             } else if let Some(missing) = self.interactions.take_shortfall() {
                 // give_money: LLFloaterBuyCurrency::buyCurrency for the missing L$
