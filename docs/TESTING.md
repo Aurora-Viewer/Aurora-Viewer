@@ -569,9 +569,19 @@ loading and full-resolution photos use ordinary geometry settings.
   Test on Vulkan in a separate process with `AURORA_GPU_OOM=81` and
   `cargo test --workspace pressured_arena_defers_tiny_copies_and_rearms_after_recovery -- --ignored`.
 - Start twice with an empty cache on the same route. Turn back and forth
-  across a detail boundary, then focus a distant outfit. On modest cards
-  the pressure policy waits three stable seconds to relax. Focus still
-  requests high detail immediately. In `mesh builds`, compare `first` and
+  across a detail boundary, then focus a distant outfit. Once the memory
+  was short, distant outfits have their detail back after three stable
+  seconds, if the card has room for what they gave back. Without that room
+  the detail is tried all the same after a hundred times that wait. Each
+  return that does not hold doubles it, up to five minutes; a teleport
+  begins anew. The log tells it (`geometry policy: pressure=`, then
+  `distant outfits stay light` with both sizes). To see it, use
+  `AURORA_DEMO_ARRIVAL` with a large crowd and heavy outfits, and lower
+  `AURORA_VRAM_BUDGET_MB` until the pressure goes to 2 (the last tenth of
+  the budget is guarded, more with many textures). The second line follows
+  within seconds, and the pressure stays at 2 but for a try after five
+  minutes. Keep the window in front: one behind gives its textures back.
+  Focus still requests high detail immediately. In `mesh builds`, compare `first` and
   `repeated` for the same asset, level and variant. The latter includes
   `repeated_after_refusal`. Check `cancelled_before_build` for withdrawn
   work and `repeated_hits` in `mesh cache` for reuses of small rebuilt levels.
