@@ -3932,8 +3932,8 @@ impl Drop for Backend {
             return;
         }
         // (a renderer made again leaves its device, and often its surface,
-        // to the new one: nothing below then waits for the frames that still
-        // trace this one's ray tracer)
+        // to the new one: the ray tracer is held for the frames that still
+        // trace it, and waited for below)
         let traced = self.rt.take().map(|rt| drop_after_submitted(&self.queue, rt)).is_some();
         // (the image the present gate kept, before the surface)
         self.present_gate.release();
@@ -3970,8 +3970,8 @@ impl Drop for Backend {
         }
         // the ray tracer now: a callback never run would hold the queue it
         // waits in (Metal's ray tracer keeps a clone of it), and nothing
-        // may poll a device whose renderer is gone. Bounded, as a card that
-        // hangs must not hold the exit
+        // may poll a device whose renderer is gone. Bounded: this wait must
+        // not be an endless one more on a card that hangs
         if traced {
             let wait = wgpu::PollType::Wait {
                 submission_index: None,
