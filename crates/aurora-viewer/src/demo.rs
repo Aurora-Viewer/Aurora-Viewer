@@ -4224,6 +4224,9 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
     if let Some(events) = group::reply(cmd) {
         return events;
     }
+    if let Some(events) = land::experience_reply(cmd) {
+        return events;
+    }
     if let Some(events) = search::reply(cmd) {
         return events;
     }
