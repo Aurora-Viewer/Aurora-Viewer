@@ -13,6 +13,7 @@
 //   newview/lltooldraganddrop.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, notecard search button)
 //   newview/rlvui.cpp, newview/rlvui.h
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -241,7 +242,14 @@ pub(super) fn show(
                     st.ui_id,
                 ) {
                     let silence = !*purge && st.delete_dont_ask;
-                    match super::delete::plan(inv, ids, *purge, prefs, facts) {
+                    // Places asked by the rule of `allowed`: it holds again
+                    // now, a gesture activated since included
+                    let change = if *from_places && !super::delete::allowed(inv, ids, prefs, facts) {
+                        Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item").into())
+                    } else {
+                        super::delete::plan(inv, ids, *purge, prefs, facts)
+                    };
+                    match change {
                         Ok(change) => {
                             if silence {
                                 actions.push(InvAction::StopConfirmingDelete);
@@ -393,6 +401,10 @@ pub(super) fn show(
             floater = floater.fixed();
         }
         floater.show(ctx, p, &mut open, body);
+        // its Close button; the other dialogs end with an answer
+        if properties && done {
+            widgets::closed_by_user(ctx, &window_id);
+        }
     }
     if open && !done {
         st.dialog = Some(dialog);
@@ -921,7 +933,7 @@ pub(super) fn preview(
                             script_settings,
                         );
                     } else {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt(("inventory_document_scroll", st.ui_id, id, view as usize))
                             .max_height(if documents { editor_size.y } else { 300.0 })
                             .auto_shrink(if documents { [false, false] } else { [true, true] })
@@ -1132,6 +1144,9 @@ fn notecard_description(
     });
 }
 
+/// The animation preview's width.
+const ANIMATION_WIDTH: f32 = 430.0;
+
 fn animation(
     ctx: &egui::Context,
     p: &Palette,
@@ -1150,7 +1165,7 @@ fn animation(
         &format!("inventory_preview_{}_{}", st.ui_id, it.id),
         aurora_i18n::tr!("ui-inventory-dialogs-animation", value0 = it.name.to_string()),
         ctx.content_rect().center() - egui::vec2(215.0, 85.0),
-        Vec2::new(430.0, 170.0),
+        Vec2::new(ANIMATION_WIDTH, 170.0),
     )
     .cascade(crate::ui::widgets::CascadeGroup::Animation)
     .fixed()
@@ -1390,6 +1405,184 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A wide preview's saved rect (one with a long name, or from an older
+    /// run) gives the next preview its place, not its width (#6179).
+    #[test]
+    fn an_animation_preview_opens_at_its_own_width_after_a_wide_one() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        frames.ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation)),
+                egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0)),
+            )
+        });
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        for _ in 0..10 {
+            frames.run(Vec::new(), |ui| {
+                let mut actions = Vec::new();
+                preview(
+                    ui.ctx(),
+                    &p,
+                    &Icons::default(),
+                    &inv,
+                    &inv,
+                    &mut st,
+                    &Default::default(),
+                    &mut InventoryPreferences::default(),
+                    &Default::default(),
+                    0,
+                    &mut actions,
+                );
+            });
+        }
+        let rect = frames
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+            .expect("the preview is shown");
+        assert!(
+            rect.width() < super::ANIMATION_WIDTH + 40.0,
+            "the preview took the saved width: {rect:?}"
+        );
+    }
+
+    /// A preview drawn wide before the fix (egui's stored size of the window
+    /// itself, not the group's rect) opens at its own width again: opened
+    /// anew, after a restart (the memory through `ron`) and after "Reset
+    /// window positions and sizes" (#6179).
+    #[test]
+    fn an_animation_preview_drawn_wide_before_opens_at_its_own_width() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        let group = egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation));
+        let new_frames = || {
+            let frames = Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+            frames
+        };
+        let run = |frames: &mut Frames, st: &mut InventoryUi, count: usize| {
+            for _ in 0..count {
+                frames.run(Vec::new(), |ui| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ui.ctx(),
+                        &p,
+                        &Icons::default(),
+                        &inv,
+                        &inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                });
+            }
+        };
+        let width = |frames: &Frames| {
+            frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+                .expect("the preview is shown")
+                .width()
+        };
+        // the preview as a run with the bug left it: drawn 815 px wide, then
+        // closed, the group's saved rect gone
+        let mut frames = new_frames();
+        run(&mut frames, &mut st, 4);
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide: {}", width(&frames));
+        st.preview = None;
+        run(&mut frames, &mut st, 3);
+        frames.ctx.data_mut(|d| d.remove::<egui::Rect>(group));
+        let saved = ron::to_string(&frames.ctx.memory(|m| m.clone())).expect("layout");
+        // opened again
+        st.preview = Some(item);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "opened again: {}", width(&frames));
+        // after a restart
+        let mut restarted = new_frames();
+        restarted
+            .ctx
+            .memory_mut(|m| *m = ron::from_str::<egui::Memory>(&saved).expect("layout"));
+        run(&mut restarted, &mut st, 10);
+        assert!(
+            width(&restarted) < super::ANIMATION_WIDTH + 40.0,
+            "after a restart: {}",
+            width(&restarted)
+        );
+        // reset while it is open
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide again: {}", width(&frames));
+        crate::ui::widgets::reset_windows(&frames.ctx);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "after a reset: {}", width(&frames));
+    }
+
+    /// An animation's preview keeps the width it opens at (#6179), with its
+    /// statistics loading and loaded, at the scales of the steady-window check.
+    #[test]
+    fn an_animation_preview_keeps_its_size() {
+        let item = Uuid::from_u128(8103);
+        let ui_id = Uuid::from_u128(77);
+        for stats in [false, true] {
+            crate::ui::widgets::steady_tests::assert_window_steady(
+                &format!("inventory_preview_{ui_id}_{item}"),
+                &[egui::vec2(super::ANIMATION_WIDTH, 170.0)],
+                aurora_i18n::tr!("common-description"),
+                || {
+                    let (mut inv, mut st) = note_fixture();
+                    inv.items.get_mut(&item).expect("item").asset_type = 20;
+                    st.ui_id = ui_id;
+                    if stats {
+                        st.animation_stats = Some((
+                            item,
+                            AnimationStats {
+                                priority: 4,
+                                duration: 2.5,
+                                looping: true,
+                                entry: 0.25,
+                                exit: 0.25,
+                                joints: 21,
+                            },
+                        ));
+                    }
+                    (inv, st)
+                },
+                |(inv, st), ctx, p| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ctx,
+                        p,
+                        &Icons::default(),
+                        inv,
+                        inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                },
+            );
+        }
     }
 
     #[test]
@@ -2577,6 +2770,16 @@ mod tests {
         st: &mut InventoryUi,
         events: Vec<egui::Event>,
     ) -> (Vec<InvAction>, egui::FullOutput) {
+        frame_with_facts(ctx, inv, st, &Facts::default(), events)
+    }
+
+    fn frame_with_facts(
+        ctx: &egui::Context,
+        inv: &Inventory,
+        st: &mut InventoryUi,
+        facts: &Facts,
+        events: Vec<egui::Event>,
+    ) -> (Vec<InvAction>, egui::FullOutput) {
         let p = crate::theme::Theme::default().palette();
         let mut actions = Vec::new();
         let output = headless_output(ctx.run_ui(
@@ -2593,7 +2796,7 @@ mod tests {
                     inv,
                     st,
                     &InventoryPreferences::default(),
-                    &Facts::default(),
+                    facts,
                     &Default::default(),
                     &mut actions,
                 );
@@ -2777,6 +2980,36 @@ mod tests {
             actions.extend(confirmation_pass(&ctx, &inv, &mut st, Vec::new()));
             assert!(actions.is_empty() && st.dialog.is_some(), "{name}: nothing while pending");
             st.pending = None;
+        }
+    }
+
+    /// A gesture activated while Places asks keeps its folder out of the
+    /// Trash; the Gestures window's own Delete still takes an active one.
+    #[test]
+    fn a_gesture_activated_during_the_question_of_places_stops_the_deletion() {
+        for from_places in [true, false] {
+            let ctx = egui::Context::default();
+            let mut inv = Inventory::default();
+            crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+            let gesture = Uuid::from_u128(8100);
+            let mut st = InventoryUi {
+                dialog: Some(EditDialog::Delete {
+                    ids: vec![gesture],
+                    purge: false,
+                    from_places,
+                }),
+                ..Default::default()
+            };
+            let facts = Facts {
+                active_gestures: [gesture].into(),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            for events in [Vec::new(), vec![key(egui::Key::Enter)], Vec::new()] {
+                actions.extend(frame_with_facts(&ctx, &inv, &mut st, &facts, events).0);
+            }
+            assert_eq!(actions.is_empty(), from_places);
+            assert_eq!(st.dialog.is_some() && !st.message.is_empty(), from_places);
         }
     }
 

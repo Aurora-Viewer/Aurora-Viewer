@@ -8,9 +8,14 @@
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, grass and tree selection
+//     from Cinder Roxley, Alchemy viewer, after McCabe Maxsted, InWorldz
+//     viewer)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
+//     Firestorm port)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -30,6 +35,7 @@ use super::{Confirm, Env, Request};
 use crate::build::shapes::{grass_species, shapes, tree_species};
 use crate::build::{BuildSettings, BuildTool, EditMode, FocusMode, GrabMode, Mods, Tool};
 use crate::theme::Palette;
+use crate::ui::widgets::ChoiceList as _;
 use crate::world::World;
 use aurora_net::build::land_action;
 use egui::{RichText, Vec2};
@@ -447,15 +453,12 @@ fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy:
                 } else {
                     current.as_str()
                 })
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(current.is_empty(), aurora_i18n::tr!("build-ui-tools-random"))
-                        .clicked()
-                    {
+                .show_choices(ui, |ui| {
+                    if crate::ui::widgets::choice_label(ui, current.is_empty(), aurora_i18n::tr!("build-ui-tools-random")).clicked() {
                         current.clear();
                     }
                     for n in list {
-                        if ui.selectable_label(current == n, *n).clicked() {
+                        if crate::ui::widgets::choice_label(ui, current == n, *n).clicked() {
                             *current = (*n).to_owned();
                         }
                     }

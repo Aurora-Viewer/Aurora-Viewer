@@ -10,8 +10,10 @@
 //! default), `<degrees>d` where the camera looks (clockwise from north, 300
 //! by default), `<degrees>p` how far down (2), `<m>w` the draw distance,
 //! `<km>` the far terrain's distance (16), `slow` the pictures come a few a
-//! second, `<m/s>v` the camera flies that way at that speed, `towns` what was
-//! seen of the regions around from above (houses and towers). A sign hangs
+//! second, `<km>o` the camera starts that far out that way, `<m/s>v` it
+//! flies that way at that speed, `towns` what was
+//! seen of the regions around from above (houses and towers), `cliff` one
+//! huge light object on the region to the east, which has not come. A sign hangs
 //! 70 m over the plaza: the survey of the demo's region leaves it out
 //! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
 
@@ -48,8 +50,12 @@ pub struct Scenario {
     pub towns: bool,
     /// The light objects of the regions around (the same towns).
     pub objects: bool,
+    /// One of them huge, on the region to the east (`cliff`).
+    pub cliff: bool,
     /// How fast the camera flies (m/s).
     pub speed: f32,
+    /// How far out that way the camera starts (m).
+    pub out: f32,
 }
 
 /// The scenario asked for, None outside demo mode or when unset.
@@ -74,7 +80,9 @@ fn parse(value: &str) -> Option<Scenario> {
         slow: false,
         towns: false,
         objects: false,
+        cliff: false,
         speed: 0.0,
+        out: 0.0,
     };
     for part in parts.filter(|p| !p.is_empty()) {
         match part {
@@ -82,6 +90,7 @@ fn parse(value: &str) -> Option<Scenario> {
             "slow" => s.slow = true,
             "towns" => s.towns = true,
             "objects" => s.objects = true,
+            "cliff" => (s.objects, s.cliff) = (true, true),
             _ => {
                 if let Some(v) = part.strip_suffix('r') {
                     let range = crate::settings::PLANET_RADIUS_KM_RANGE;
@@ -90,6 +99,8 @@ fn parse(value: &str) -> Option<Scenario> {
                     s.heading = number(v)?;
                 } else if let Some(v) = part.strip_suffix('p') {
                     s.pitch = number(v)?.clamp(-80.0, 80.0);
+                } else if let Some(v) = part.strip_suffix('o') {
+                    s.out = number(v)?.clamp(0.0, 40.0) * 1000.0;
                 } else if let Some(v) = part.strip_suffix('v') {
                     s.speed = number(v)?.clamp(0.0, 500.0);
                 } else if let Some(v) = part.strip_suffix('w') {
@@ -123,7 +134,7 @@ pub fn apply(settings: &mut crate::settings::Settings) {
 pub fn view() -> Option<(Vec3, Vec3)> {
     let s = scenario()?;
     static STARTED: OnceLock<Instant> = OnceLock::new();
-    let flown = s.speed * STARTED.get_or_init(Instant::now).elapsed().as_secs_f32();
+    let flown = s.out + s.speed * STARTED.get_or_init(Instant::now).elapsed().as_secs_f32();
     let (sin, cos) = s.heading.to_radians().sin_cos();
     let eye = Vec3::new(40.0 + sin * flown, 128.0 + cos * flown, WATER + s.height);
     Some((eye, eye + Vec3::new(sin, cos, -s.pitch.to_radians().tan()) * 1000.0))
@@ -203,6 +214,13 @@ fn house(lot: (f64, f64)) -> Option<((f64, f64), (f64, f64), f32, f32)> {
     Some((middle, half, ground, top as f32))
 }
 
+/// A landscape in one piece, as large as a region: it stands 140 m east of
+/// the plaza, and the sphere around it holds the plaza and our avatar.
+fn cliff() -> Light {
+    let (half, rock) = (Vec3::new(110.0, 110.0, 240.0), [96, 92, 88, 255]);
+    Light::block(u64::MAX, Vec3::new(128.0, 128.0, WATER), half, rock, rock)
+}
+
 /// The light objects of the same towns: each house with its roof, and a
 /// see-through tree beside it.
 pub fn objects() -> Vec<(Cell, RegionObjects)> {
@@ -240,6 +258,9 @@ pub fn objects() -> Vec<(Cell, RegionObjects)> {
                 let tree = at(middle.0 + half.0 + 2.0, middle.1 + half.1 + 1.0, ground + 4.0);
                 let leaves = [58, 92, 44, 150];
                 all.push(Light::block(number + 2, tree, Vec3::new(1.8, 1.8, 4.0), leaves, leaves));
+            }
+            if (dx, dy) == (1, 0) && scenario().is_some_and(|s| s.cliff) {
+                all.push(cliff());
             }
             (region(cell) && !all.is_empty()).then(|| (cell, RegionObjects::of(0, all)))
         })
@@ -459,6 +480,8 @@ mod tests {
             (s.radius_km, s.heading, s.pitch, s.draw_distance, s.distance_km, s.slow),
             (None, 90.0, 5.0, Some(64.0), 4.0, true)
         );
+        let s = parse("30:flat:cliff").expect("scenario");
+        assert!(s.objects && s.cliff, "the cliff is one of the light objects");
         assert_eq!(parse("10:2000r").and_then(|s| s.radius_km), Some(2000.0));
         assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(1000.0));
         assert_eq!(parse("high"), None);
@@ -480,6 +503,16 @@ mod tests {
         }
         assert!(highest > 120.0, "{highest}");
         assert!(sea > 100 && none > 20 && new > 50, "{sea} {none} {new}");
+    }
+
+    /// What the cliff is there for: the plaza is inside the sphere around
+    /// it, and far from its rock.
+    #[test]
+    fn the_cliff_s_sphere_holds_the_plaza() {
+        let (cliff, plaza) = (cliff(), Vec3::new(132.0 - 256.0, 126.0, 33.0));
+        let centre = Vec3::from_array(cliff.center);
+        assert!(plaza.distance(centre) < cliff.radius - 10.0);
+        assert!(centre.x - 110.0 - plaza.x > 100.0);
     }
 
     #[test]

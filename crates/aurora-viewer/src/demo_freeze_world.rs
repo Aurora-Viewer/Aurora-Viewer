@@ -8,6 +8,9 @@
 //! `AURORA_DEMO_FREEZE_WORLD=teleport` adds a local teleport at 700, the
 //! world still frozen: the teleport thaws it, and our avatar is drawn where
 //! it arrives (before, it stayed held where it left until the thaw).
+//! `AURORA_DEMO_FREEZE_WORLD=rez`: the box and the disc rez at 650 instead,
+//! the world already frozen, as a prop dropped from the inventory: both show
+//! (before, they stayed invisible until the thaw).
 
 use aurora_net::NetEvent;
 use aurora_net::objects::ParticleUpdate;
@@ -18,7 +21,7 @@ fn value() -> Option<String> {
 }
 
 pub fn on() -> bool {
-    value().is_some_and(|v| v == "1" || v == "teleport")
+    value().is_some_and(|v| matches!(v.as_str(), "1" | "teleport" | "rez"))
 }
 
 /// `AURORA_DEMO_FREEZE_WORLD=teleport`: whether `frame` is the frozen
@@ -74,8 +77,10 @@ fn props() -> Option<[aurora_net::objects::ObjectUpdate; 2]> {
 
 /// The events of `frame`.
 pub fn events(frame: u64) -> Vec<NetEvent> {
+    let late = value().is_some_and(|v| v == "rez");
     match frame {
-        REZ_AT => props()
+        REZ_AT if late => Vec::new(),
+        _ if frame == if late { CHANGE_AT } else { REZ_AT } => props()
             .map(|p| {
                 vec![NetEvent::ObjectUpdates {
                     handle: super::HANDLE,

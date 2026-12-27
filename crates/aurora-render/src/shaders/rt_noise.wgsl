@@ -40,13 +40,19 @@ struct Params {
 // r: the frames the sky's share averages, whole, and the share under them
 @group(0) @binding(6) var sky_frames_tex: texture_2d<f32>;
 @group(0) @binding(7) var<storage, read_write> sums: array<atomic<u32>>;
+// rt_lights.wgsl `diag_note`'s notes (x the sun's frames, y its bits, z its
+// rays of this frame)
+@group(0) @binding(8) var note_tex: texture_2d<u32>;
 
 const SIGNALS: u32 = 4u;
 const STRIDES: u32 = 2u;
 const AGES: u32 = 3u;
 // (must match rt_noise.rs)
 const SLOTS: u32 = 16u;
-const WORDS: u32 = 80u;
+const WORDS: u32 = 96u;
+// Where the counts of why the sun's history is short begin (rt_noise.rs
+// `WHY_NAMES`).
+const WHY: u32 = 80u;
 const VALUES: u32 = 48u;
 const DARK: u32 = 56u;
 // (a sharp shadow's pixels apart, after the soft ones': they hold how much
@@ -126,6 +132,29 @@ fn cs_noise(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var s = 0u; s < lights; s++) {
         atomicAdd(&sums[base + VALUES + s * 2u], rounded(clamp(v[s], 0.0, 4.0) * VALUE_UNIT, &seed));
         atomicAdd(&sums[base + VALUES + s * 2u + 1u], 1u);
+    }
+    // why the sun's history is short here, by the reuse's notes
+    let note = textureLoad(note_tex, p, 0);
+    let brief = frames.x < SETTLED_FRAMES;
+    let bits = note.y;
+    var why = array<bool, 12>(
+        true,
+        brief,
+        brief && (bits & 1u) != 0u,
+        brief && (bits & 2u) != 0u,
+        brief && (bits & 4u) != 0u,
+        brief && (bits & 32u) != 0u,
+        brief && (bits & 8u) != 0u,
+        brief && (bits & 47u) == 0u,
+        (bits & 2u) != 0u,
+        (bits & 4u) != 0u,
+        note.z > 1u,
+        brief && (bits & 16u) != 0u,
+    );
+    for (var i = 0u; i < 12u; i++) {
+        if (why[i]) {
+            atomicAdd(&sums[base + WHY + i], 1u);
+        }
     }
     for (var k = 0u; k < STRIDES; k++) {
         let reach = select(3, 1, k == 0u);

@@ -204,6 +204,15 @@ impl AreaSearchUi {
         self.table.owner = None;
     }
 
+    /// These objects are not what their rows were about: nothing the window
+    /// has open acts on them.
+    pub(crate) fn drop_objects(&mut self, ids: &[Uuid]) {
+        if self.selection.ids.iter().any(|id| ids.contains(id)) {
+            self.selection.clear();
+            self.menu_at = None;
+        }
+    }
+
     /// The objects the 3D view shows: the selected ones, a few at most.
     pub(crate) fn staged(&self) -> &[Uuid] {
         const MOST: usize = 12;
@@ -399,7 +408,19 @@ impl AreaSearchUi {
         let mut ui = Self::default();
         ui.table.filters = saved.filters;
         ui.visible_columns = Some(saved.columns);
+        ui.table.sort = Column::ALL[usize::from(saved.sort)];
+        ui.table.descending = saved.descending;
         ui
+    }
+
+    /// What "Save as default" writes: the filters, the columns and the order.
+    pub(crate) fn defaults(&self) -> AreaSearch {
+        AreaSearch {
+            filters: self.table.filters.for_defaults(),
+            columns: self.saved_columns(),
+            sort: u8::try_from(self.table.sort.index()).unwrap_or(0),
+            descending: self.table.descending,
+        }
     }
 
     pub(crate) fn saved_columns(&self) -> [bool; 10] {
@@ -425,6 +446,10 @@ impl AreaSearchUi {
             Section::All => {
                 *f = defaults;
                 self.table.owner = None;
+                // the order too: "Save as default" keeps it (#6095)
+                self.table.sort = Column::default();
+                self.table.descending = false;
+                self.table.dirty = true;
             }
             Section::Search => *f = f.without_search(),
             // everything but the search texts and the ranges

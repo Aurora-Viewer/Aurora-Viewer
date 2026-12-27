@@ -11,14 +11,13 @@
 //! the disk at that time, never written from this viewer's copy of the list,
 //! and the list is read again once the file changed.
 use super::profile;
+use crate::file_watch::FileWatch;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
@@ -30,6 +29,8 @@ const VERSION: u8 = 1;
 pub(crate) const NAME_CHARS: usize = 63;
 /// How often the file is looked at for another viewer's change.
 const REFRESH: Duration = Duration::from_secs(2);
+/// How long until changes the disk refused are tried again.
+const RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {
@@ -111,8 +112,11 @@ fn write(path: &Path, document: &Document) -> Result<(), String> {
     crate::atomic_file::write(path, &bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// The file's date and size: what tells that another viewer wrote it.
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+/// The file's date and size, None without a file: what tells that another
+/// viewer wrote it.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -143,16 +147,82 @@ pub(crate) enum Added {
     Existing(Uuid),
 }
 
+/// The changes the file does not hold yet, in their order. One the disk
+/// refused stays, and is written with the ones after it: the mark that an
+/// account's notecards were read never reaches the file without them.
+#[derive(Default)]
+struct Unsaved {
+    changes: Vec<Change>,
+    /// The last write was refused: when it is tried again.
+    retry_at: Option<Instant>,
+    /// The user knows of the refusal; a change made since is told again.
+    told: bool,
+    /// A refusal to tell the user (`Library::take_refused`).
+    tell: bool,
+}
+
+/// Writes every change waiting, on the file's save thread.
+fn save_unsaved(path: &Path, unsaved: &Mutex<Unsaved>) {
+    // (the lock is never held over the disk: the frame takes it)
+    let changes = unsaved.lock().changes.clone();
+    if changes.is_empty() {
+        return;
+    }
+    let saved = write_changes(path, &changes);
+    let mut unsaved = unsaved.lock();
+    match saved {
+        Ok(()) => {
+            unsaved.changes.drain(..changes.len());
+            unsaved.retry_at = None;
+            unsaved.told = false;
+            // (a refusal not told yet is over)
+            unsaved.tell = false;
+        }
+        Err(e) => {
+            log::warn!("saved interfaces: not saved, tried again: {e}");
+            unsaved.retry_at = Some(Instant::now() + RETRY);
+            unsaved.tell |= !std::mem::replace(&mut unsaved.told, true);
+        }
+    }
+}
+
+/// Applies `changes` to the file as it is now.
+fn write_changes(path: &Path, changes: &[Change]) -> Result<(), String> {
+    let mut document = match read(path) {
+        Ok(document) => document.unwrap_or_default(),
+        Err(e) => {
+            // a file this build cannot read is the user's: set aside, never
+            // written over; still in its place, the changes wait rather than
+            // every interface of the file lost
+            let aside = path.with_extension("unreadable.json");
+            std::fs::rename(path, &aside)
+                .map_err(|refused| format!("{} cannot be read ({e}) nor set aside ({refused})", path.display()))?;
+            log::warn!(
+                "saved interfaces: {} cannot be read ({e}), kept as {}",
+                path.display(),
+                aside.display()
+            );
+            Document::default()
+        }
+    };
+    for change in changes {
+        apply(&mut document, change);
+    }
+    write(path, &document)
+}
+
 pub(crate) struct Library {
     /// None keeps the list in memory only (tests, demo scenarios).
     path: Option<PathBuf>,
     document: Document,
-    stamp: Option<(SystemTime, u64)>,
-    checked: Option<Instant>,
-    /// The changes handed to the save thread and not written yet: the file
-    /// is not read back before them, which would take them out of the list
-    /// for a moment.
-    pending: Arc<AtomicUsize>,
+    /// The file as it was last read; None since a change of ours.
+    stamp: Stamp,
+    /// Looks at the file for another viewer's change. None in memory, or
+    /// when the system refused its thread.
+    watch: Option<FileWatch<Stamp>>,
+    /// Shared with the save thread. The file is not read back before these
+    /// changes are in it, which would take them out of the list.
+    unsaved: Arc<Mutex<Unsaved>>,
 }
 
 impl Default for Library {
@@ -167,8 +237,8 @@ impl Library {
             path: None,
             document: Document::default(),
             stamp: None,
-            checked: None,
-            pending: Default::default(),
+            watch: None,
+            unsaved: Default::default(),
         }
     }
 
@@ -176,6 +246,7 @@ impl Library {
     pub(crate) fn open(path: PathBuf) -> Self {
         let mut library = Self {
             path: Some(path),
+            watch: FileWatch::start("aurora-toolbars", REFRESH, stamp),
             ..Self::memory()
         };
         library.reload();
@@ -186,7 +257,6 @@ impl Library {
         let Some(path) = &self.path else { return false };
         crate::saves::wait_for(path, crate::saves::BEFORE_READ);
         self.stamp = stamp(path);
-        self.checked = Some(Instant::now());
         let document = match read(path) {
             Ok(document) => document.unwrap_or_default(),
             Err(e) => {
@@ -205,55 +275,79 @@ impl Library {
     /// account's selected interface is compared with it. True when the list
     /// changed.
     pub(crate) fn reread(&mut self) -> bool {
-        self.path.is_some() && self.pending.load(Ordering::Acquire) == 0 && self.reload()
+        self.path.is_some() && self.unsaved.lock().changes.is_empty() && self.reload()
     }
 
     /// Reads the list again when another viewer changed the file. True when
-    /// the list changed.
+    /// the list changed. Called every frame: only a changed file is read
+    /// here, the watch looks at it on its own thread.
     pub(crate) fn refresh(&mut self) -> bool {
-        let Some(path) = &self.path else { return false };
-        if self.checked.is_some_and(|at| at.elapsed() < REFRESH) || self.pending.load(Ordering::Acquire) > 0 {
+        if !self.unsaved.lock().changes.is_empty() {
             return false;
         }
-        self.checked = Some(Instant::now());
-        if stamp(path) == self.stamp {
+        let (Some(path), Some(watch)) = (&self.path, &mut self.watch) else {
             return false;
-        }
-        self.reload()
+        };
+        // (a look from before a save or a reading of ours is never taken for
+        // the file as it is: at most, the file is read once more)
+        let changed = watch.poll(path, Instant::now()).is_some_and(|seen| seen != self.stamp);
+        changed && self.reload()
     }
 
     fn commit(&mut self, change: Change) {
         apply(&mut self.document, &change);
-        let Some(path) = self.path.clone() else { return };
-        let pending = Arc::clone(&self.pending);
-        pending.fetch_add(1, Ordering::AcqRel);
+        if self.path.is_none() {
+            return;
+        }
         // the stamp is no longer the file's: the list is read back once the
         // change is written, with whatever another viewer added meanwhile
         self.stamp = None;
-        crate::saves::change(path.clone(), move || {
-            let mut document = match read(&path) {
-                Ok(document) => document.unwrap_or_default(),
-                Err(e) => {
-                    // a file this build cannot read is the user's: set aside,
-                    // never written over
-                    let aside = path.with_extension("unreadable.json");
-                    log::warn!(
-                        "saved interfaces: {} cannot be read ({e}), kept as {}",
-                        path.display(),
-                        aside.display()
-                    );
-                    if let Err(e) = std::fs::rename(&path, &aside) {
-                        log::warn!("saved interfaces: {e}");
-                    }
-                    Document::default()
-                }
-            };
-            apply(&mut document, &change);
-            if let Err(e) = write(&path, &document) {
-                log::warn!("saved interfaces: {e}");
+        {
+            let mut unsaved = self.unsaved.lock();
+            unsaved.changes.push(change);
+            unsaved.told = false;
+        }
+        self.save();
+    }
+
+    /// Hands the changes waiting to the file's save thread.
+    fn save(&self) {
+        let Some(path) = self.path.clone() else { return };
+        let unsaved = Arc::clone(&self.unsaved);
+        crate::saves::change(path.clone(), move || save_unsaved(&path, &unsaved));
+    }
+
+    /// Tries again the changes the disk refused, once their wait is over.
+    /// Called every frame, on every screen and with the interface off too.
+    pub(crate) fn retry(&self) {
+        {
+            let mut unsaved = self.unsaved.lock();
+            if unsaved.retry_at.is_none_or(|at| at > Instant::now()) {
+                return;
             }
-            pending.fetch_sub(1, Ordering::AcqRel);
-        });
+            unsaved.retry_at = None;
+        }
+        self.save();
+    }
+
+    /// The viewer closing: changes not in the file yet are tried once more,
+    /// by the save threads it then waits for. After a write under way, which
+    /// may be refused; one that is not leaves nothing to do.
+    pub(crate) fn save_before_exit(&self) {
+        if !self.unsaved.lock().changes.is_empty() {
+            self.save();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn refuse_for_test(&self) {
+        self.unsaved.lock().tell = true;
+    }
+
+    /// True once when the last changes could not be saved: they stay in the
+    /// list and are tried again, but the user has to know.
+    pub(crate) fn take_refused(&self) -> bool {
+        std::mem::take(&mut self.unsaved.lock().tell)
     }
 
     /// The saved interfaces, by name.
@@ -482,9 +576,12 @@ pub(crate) fn follow(settings: &mut crate::settings::Settings, renamed: &std::co
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{
-        skin::Layout,
-        toolbar::{presets::Preset, selection},
+    use crate::{
+        file_watch::testing::{PATIENCE, frames, held},
+        ui::{
+            skin::Layout,
+            toolbar::{presets::Preset, selection},
+        },
     };
 
     fn text(preset: Preset) -> String {
@@ -504,8 +601,19 @@ mod tests {
 
     /// A viewer that looks at the file now, whatever it read before.
     fn look(library: &mut Library) -> bool {
-        library.checked = None;
-        library.refresh()
+        library.watch.as_mut().expect("a watched file").due_now();
+        frames(|| {
+            let changed = library.refresh();
+            (changed || !looking(library)).then_some(changed)
+        })
+    }
+
+    fn looking(library: &Library) -> bool {
+        library.watch.as_ref().is_some_and(FileWatch::under_way)
+    }
+
+    fn names(library: &Library) -> Vec<&str> {
+        library.entries().iter().map(|entry| entry.name.as_str()).collect()
     }
 
     #[test]
@@ -526,8 +634,7 @@ mod tests {
         let (other, _) = stale.put(None, "Other", text(Preset::Light));
         flush();
         let restarted = Library::open(path.clone());
-        let names: Vec<_> = restarted.entries().iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["Other", "Portrait", "Studio"]);
+        assert_eq!(names(&restarted), ["Other", "Portrait", "Studio"]);
         assert!(look(&mut first));
         assert!(first.get(portrait).is_some() && first.get(other).is_some());
         // each one may change or delete what another saved
@@ -544,6 +651,67 @@ mod tests {
     }
 
     #[test]
+    fn a_look_from_before_a_save_never_brings_the_old_list_back() {
+        let path = scratch();
+        let mut library = Library::open(path.clone());
+        library.put(None, "Studio", text(Preset::Photographer));
+        flush();
+        library.reread();
+        let before = library.stamp;
+        assert!(before.is_some());
+        // the disk is slow: a look is under way when the user saves another
+        // interface, and its write waits
+        let (watch, started, end) = held(REFRESH);
+        library.watch.insert(watch).due_now();
+        assert!(!library.refresh());
+        assert_eq!(started.recv_timeout(PATIENCE).expect("a look"), path);
+        let (write, held_write) = std::sync::mpsc::channel::<()>();
+        crate::saves::change(path.clone(), move || {
+            let _ = held_write.recv();
+        });
+        library.put(None, "Portrait", text(Preset::OldSchool));
+        end.send(before).expect("the look ends");
+        for _ in 0..20 {
+            assert!(!library.refresh());
+            assert_eq!(names(&library), ["Portrait", "Studio"]);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // once written, that look only makes the file be read as it is now
+        drop(write);
+        flush();
+        frames(|| {
+            library.refresh();
+            (!looking(&library)).then_some(())
+        });
+        assert_eq!(library.stamp, stamp(&path));
+        assert_eq!(names(&library), ["Portrait", "Studio"]);
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    #[test]
+    fn a_look_from_before_a_login_does_not_undo_its_reading() {
+        let path = scratch();
+        let mut library = Library::open(path.clone());
+        let (watch, started, end) = held(REFRESH);
+        library.watch.insert(watch).due_now();
+        assert!(!library.refresh());
+        assert_eq!(started.recv_timeout(PATIENCE).expect("a look"), path);
+        // another viewer saves its first interface, then an account logs in
+        Library::open(path.clone()).put(None, "Studio", text(Preset::Photographer));
+        flush();
+        assert!(library.reread());
+        // that look saw no file yet
+        end.send(None).expect("the look ends");
+        frames(|| {
+            assert!(!library.refresh());
+            (!looking(&library)).then_some(())
+        });
+        assert_eq!(library.stamp, stamp(&path));
+        assert_eq!(names(&library), ["Studio"]);
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    #[test]
     fn an_unreadable_file_is_set_aside_not_written_over() {
         let path = scratch();
         std::fs::write(&path, b"{ not json").expect("damaged file");
@@ -553,6 +721,44 @@ mod tests {
         flush();
         assert_eq!(std::fs::read(path.with_extension("unreadable.json")).expect("kept"), b"{ not json");
         assert_eq!(Library::open(path.clone()).entries().len(), 1);
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    /// A file that can be neither read nor set aside: the user is told, the
+    /// changes stay in the list and reach the file together once it lets
+    /// them, the mark of the notecards read never before what they gave.
+    #[test]
+    fn changes_the_disk_refuses_are_told_and_written_later_together() {
+        let path = scratch();
+        let aside = path.with_extension("unreadable.json");
+        std::fs::write(&path, b"{ not json").expect("damaged file");
+        // (a folder in the place it would be set aside to)
+        std::fs::create_dir(&aside).expect("folder");
+        let account = Uuid::from_u128(7);
+        let mut library = Library::open(path.clone());
+        library.put(None, "Studio", text(Preset::Photographer));
+        flush();
+        assert!(library.take_refused() && !library.take_refused(), "told once");
+        library.set_migrated(account);
+        flush();
+        assert!(library.take_refused(), "another change, told again");
+        assert_eq!(std::fs::read(&path).expect("in place"), b"{ not json");
+        assert!(!library.refresh() && !library.reread(), "the list keeps them");
+        assert_eq!(names(&library), ["Studio"]);
+        library.save_before_exit();
+        flush();
+        assert!(!library.take_refused(), "a retry says nothing more");
+        // the file can be read again, before the mark's own turn
+        std::fs::remove_file(&path).expect("free");
+        library.unsaved.lock().retry_at = Some(Instant::now());
+        library.refuse_for_test();
+        library.retry();
+        flush();
+        assert!(!library.take_refused(), "saved since: nothing to tell");
+        let saved = Library::open(path.clone());
+        assert_eq!(names(&saved), ["Studio"]);
+        assert!(saved.migrated(account));
+        assert!(library.unsaved.lock().changes.is_empty());
         let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
     }
 

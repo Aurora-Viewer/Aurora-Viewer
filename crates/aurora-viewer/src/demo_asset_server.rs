@@ -23,13 +23,17 @@ use uuid::Uuid;
 /// close).
 const MAX_HEAD: usize = 16 * 1024;
 
+/// What a body sends before those of the other connections have their turn on
+/// the link.
+const TURN: usize = 16 * 1024;
+
 /// The file of an asset: its kind (`texture`, `mesh`, `animatn`, the name
 /// of the request's `<kind>_id=` parameter) and its id. None: a 404.
 pub type Resolve = Arc<dyn Fn(&str, &Uuid) -> Option<PathBuf> + Send + Sync>;
 
 /// The link the server stands for: each reply leaves `delay` after its
 /// request, and with a bandwidth the bodies of all the connections share
-/// it, one after the other, as on a link held by its throughput. Counts the
+/// it, in turns of 16 KB, as on a link held by its throughput. Counts the
 /// bytes sent, per kind of asset.
 pub struct Link {
     delay: Duration,
@@ -71,34 +75,36 @@ impl Link {
             .map_or(0, |i| self.sent[i].load(Ordering::Relaxed))
     }
 
-    /// Wait for the body's turn through the pipe, and its time in it.
-    fn pass(&self, kind: Option<&str>, len: usize) {
+    /// Wait for the turn of a part of a body through the pipe, and its time in
+    /// it. `ready`: since when it could go. Returns when it was through: this
+    /// thread may wake up later, and the next part may go from that moment on.
+    fn pass(&self, kind: Option<&str>, len: usize, ready: Instant) -> Instant {
         if let Some(i) = kind.and_then(|kind| KINDS.iter().position(|k| *k == kind)) {
             self.sent[i].fetch_add(len as u64, Ordering::Relaxed);
         }
         let Some(rate) = self.bytes_per_second else {
-            return;
+            return ready;
         };
         let done = {
             let mut free_at = self.free_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let start = (*free_at).max(Instant::now());
-            *free_at = start + Duration::from_secs_f64(len as f64 / rate);
+            *free_at = (*free_at).max(ready) + Duration::from_secs_f64(len as f64 / rate);
             *free_at
         };
         std::thread::sleep(done.saturating_duration_since(Instant::now()));
+        done
     }
 }
 
 /// Starts the server for `files`: texture `id` is the file `index(id)`
 /// (cycled). Returns its base URL, the `ViewerAsset` capability of the
 /// demo's region.
-pub fn start(files: Arc<Vec<PathBuf>>, delay: Duration, index: fn(&Uuid) -> Option<u32>) -> std::io::Result<String> {
+pub fn start(files: Arc<Vec<PathBuf>>, link: Arc<Link>, index: fn(&Uuid) -> Option<u32>) -> std::io::Result<String> {
     start_assets(
         Arc::new(move |kind, id| {
             let i = index(id).filter(|_| kind == "texture")?;
             files.get(i as usize % files.len().max(1)).cloned()
         }),
-        Link::new(delay, None),
+        link,
     )
 }
 
@@ -148,13 +154,23 @@ fn serve(stream: TcpStream, resolve: &Resolve, link: &Link) {
             Some((data, range)) => reply(data, *range),
             None => ("404 Not Found", String::new(), &[][..]),
         };
-        link.pass(asked.map(|(kind, _, _)| kind), body.len());
         let head = format!(
             "HTTP/1.1 {status}\r\nContent-Type: image/x-j2c\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{headers}\r\n",
             body.len()
         );
-        if out.write_all(head.as_bytes()).and_then(|()| out.write_all(body)).is_err() {
+        let kind = asked.map(|(kind, _, _)| kind);
+        if out.write_all(head.as_bytes()).is_err() {
             return;
+        }
+        let mut ready = Instant::now();
+        for part in body.chunks(TURN) {
+            let through = link.pass(kind, part.len(), ready);
+            let written = Instant::now();
+            if out.write_all(part).is_err() {
+                return;
+            }
+            // (a client that does not read holds the next part back)
+            ready = through + written.elapsed();
         }
     }
 }
@@ -251,30 +267,44 @@ mod tests {
         );
     }
 
+    fn connection(url: &str) -> TcpStream {
+        TcpStream::connect(url.trim_start_matches("http://").trim_end_matches('/')).expect("connection")
+    }
+
+    /// Asks for a file: the head of the answer, and the length of the body that
+    /// follows it.
+    fn asked(stream: &mut TcpStream, file: u128, range: &str) -> (String, usize) {
+        let request = format!(
+            "GET /?texture_id={} HTTP/1.1\r\nRange: bytes={range}\r\n\r\n",
+            Uuid::from_u128(file)
+        );
+        stream.write_all(request.as_bytes()).expect("request");
+        let mut answer = Vec::new();
+        let mut byte = [0u8; 1];
+        while !answer.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).expect("head");
+            answer.push(byte[0]);
+        }
+        let head = String::from_utf8(answer).expect("text");
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Content-Length: "))
+            .and_then(|v| v.parse().ok())
+            .expect("length");
+        (head, length)
+    }
+
     #[test]
     fn a_connection_serves_several_requests() {
         let dir = std::env::temp_dir().join(format!("aurora-demo-assets-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("folder");
         let path = dir.join("a.j2c");
         std::fs::write(&path, b"0123456789").expect("file");
-        let url = start(Arc::new(vec![path]), Duration::ZERO, |id| Some(id.as_u128() as u32)).expect("server");
-        let addr = url.trim_start_matches("http://").trim_end_matches('/');
-        let mut stream = TcpStream::connect(addr).expect("connection");
+        let link = Link::new(Duration::ZERO, None);
+        let url = start(Arc::new(vec![path]), link, |id| Some(id.as_u128() as u32)).expect("server");
+        let mut stream = connection(&url);
         let mut ask = |range: &str| {
-            let request = format!("GET /?texture_id={} HTTP/1.1\r\nRange: bytes={range}\r\n\r\n", Uuid::from_u128(3));
-            stream.write_all(request.as_bytes()).expect("request");
-            let mut answer = Vec::new();
-            let mut byte = [0u8; 1];
-            while !answer.ends_with(b"\r\n\r\n") {
-                stream.read_exact(&mut byte).expect("head");
-                answer.push(byte[0]);
-            }
-            let head = String::from_utf8(answer).expect("text");
-            let length: usize = head
-                .lines()
-                .find_map(|l| l.strip_prefix("Content-Length: "))
-                .and_then(|v| v.parse().ok())
-                .expect("length");
+            let (head, length) = asked(&mut stream, 3, range);
             let mut body = vec![0u8; length];
             stream.read_exact(&mut body).expect("body");
             (head, body)
@@ -285,6 +315,41 @@ mod tests {
         let (head, body) = ask("3-");
         assert!(head.contains("Content-Range: bytes 3-9/10"), "{head}");
         assert_eq!(body, b"3456789");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread that wakes up late does not slow the link: the next part of its
+    /// body goes from the end of the one before.
+    #[test]
+    fn a_late_thread_does_not_slow_the_link() {
+        let link = Link::new(Duration::ZERO, Some(8.0));
+        let start = Instant::now();
+        let through = link.pass(None, 1000, start);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(link.pass(None, 1000, through) - start, Duration::from_millis(2));
+    }
+
+    /// The body of a large file, eight seconds long on this link, lets that of a
+    /// small one by.
+    #[test]
+    fn a_large_file_does_not_hold_the_link() {
+        let dir = std::env::temp_dir().join(format!("aurora-demo-link-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let files = [("large", 8 << 20), ("small", 3 * TURN)].map(|(name, length)| {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![7; length]).expect("file");
+            path
+        });
+        let link = Link::new(Duration::ZERO, Some(8.0));
+        let url = start(Arc::new(files.to_vec()), link.clone(), |id| Some(id.as_u128() as u32)).expect("server");
+        let [mut large, mut small] = [0; 2].map(|_| connection(&url));
+        asked(&mut large, 0, "0-");
+        large.read_exact(&mut [0]).expect("its first byte");
+        let (head, length) = asked(&mut small, 1, "0-");
+        assert!(head.starts_with("HTTP/1.1 206") && length == 3 * TURN, "{head}");
+        small.read_exact(&mut vec![0; length]).expect("body");
+        let sent = link.sent("texture");
+        assert!((length as u64..4 << 20).contains(&sent), "{sent} bytes sent with the small one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

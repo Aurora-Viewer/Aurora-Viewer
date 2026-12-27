@@ -56,15 +56,18 @@ impl Default for SpatialState {
 }
 
 impl SpatialState {
-    /// `updatePosition`: listener first, then the avatar (raised to head
-    /// height by 1 m), then the 50 m tether.
+    /// `updatePosition`: listener first, then the avatar, then the 50 m
+    /// tether. `avatar_pos` is already at head height: the viewer raises it
+    /// by 1 m, as LLWebRTCVoiceClient::updatePosition does, and the "avatar"
+    /// ear starts from that raised position too (`mAvatarPosition`), so the
+    /// metre is added there once, not again here.
     pub(crate) fn update(&mut self, avatar_pos: DVec3, avatar_rot: Quat, listener_pos: DVec3, listener_rot: Quat) {
         if !(avatar_pos.is_finite() && listener_pos.is_finite() && avatar_rot.is_finite() && listener_rot.is_finite()) {
             return;
         }
         self.known = true;
         self.set_listener(listener_pos, listener_rot);
-        self.set_avatar(avatar_pos + DVec3::new(0.0, 0.0, 1.0), avatar_rot);
+        self.set_avatar(avatar_pos, avatar_rot);
         self.enforce_tether();
     }
 
@@ -232,9 +235,10 @@ mod tests {
     fn spatial_dirty_tracking_and_tether() {
         let mut s = SpatialState::default();
         assert_eq!(s.take_message(true), None, "nothing before the first update");
-        let avatar = DVec3::new(1000.0, 2000.0, 30.0);
+        let avatar = DVec3::new(1000.0, 2000.0, 31.0);
         s.update(avatar, Quat::IDENTITY, avatar, Quat::IDENTITY);
         let first = s.take_message(false).unwrap();
+        // the head position given is sent as it is: no second metre
         assert!(first.contains(r#""sp":{"x":100000,"y":200000,"z":3100}"#), "{first}");
         // Same input -> nothing new unless forced.
         s.update(avatar, Quat::IDENTITY, avatar, Quat::IDENTITY);
@@ -249,10 +253,9 @@ mod tests {
         s.update(avatar, Quat::from_rotation_z(0.5), avatar, Quat::IDENTITY);
         assert!(s.take_message(false).is_some());
         // Camera 200 m away is pulled back to 50 m from the (head-height) avatar.
-        let far = avatar + DVec3::new(200.0, 0.0, 1.0);
+        let far = avatar + DVec3::new(200.0, 0.0, 0.0);
         s.update(avatar, Quat::from_rotation_z(0.5), far, Quat::IDENTITY);
-        let head = avatar + DVec3::new(0.0, 0.0, 1.0);
-        assert!((s.listener().distance(head) - 50.0).abs() < 1e-6);
+        assert!((s.listener().distance(avatar) - 50.0).abs() < 1e-6);
         assert!(s.take_message(false).is_some());
         // Non-finite input is rejected.
         s.update(DVec3::NAN, Quat::IDENTITY, avatar, Quat::IDENTITY);

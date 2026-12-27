@@ -43,34 +43,49 @@ fn load_dilated_motion_or_zero(p: vec2<i32>) -> vec2<f32> {
     return textureLoad(dilated_motion_tex, p, 0).xy;
 }
 
+struct Disocclusion {
+    sum: f32,
+    weight: f32,
+    // false from the first texel the pixel is not in front of: the others
+    // are then left out
+    potential: bool,
+};
+
+// One texel of the bilinear footprint, of offset `offset` and weight `w`.
+// The four are written out in `compute_disocclusions`, and the two loops of
+// `thin_feature_confidence` below: a loop over a local array or the lanes of
+// a vector costs an Apple GPU far more than its terms (#3218).
+fn disocclusion_texel(d: Disocclusion, base: vec2<i32>, offset: vec2<i32>, w: f32, current_depth_view: f32) -> Disocclusion {
+    var o = d;
+    if (d.potential && w > RECONSTRUCTED_DEPTH_BILINEAR_WEIGHT_THRESHOLD) {
+        let q = clamp_load(base, offset, fsr.render_size);
+        let prev_depth = bitcast<f32>(reconstructed[q.y * fsr.render_size.x + q.x]);
+        let prev_view = view_space_depth(prev_depth);
+        let difference = current_depth_view - prev_view;
+        o.potential = difference > FP32_MIN;
+        if (o.potential) {
+            let half_viewport = length(render_size() * 0.5);
+            let depth_threshold = max(current_depth_view, prev_view);
+            let ksep = 1.37e-05;
+            let separation = ksep * half_viewport * depth_threshold;
+            o.sum += sat(separation / difference) * w;
+            o.weight += w;
+        }
+    }
+    return o;
+}
+
 fn compute_disocclusions(uv: vec2<f32>, mv_in: vec2<f32>, current_depth_view: f32) -> f32 {
     let nearest_m = min(current_depth_view * fsr.view_to_meters, FP16_MAX);
     let threshold = reconstructed_depth_mv_px_threshold(nearest_m);
     let mv = mv_in * f32(get_4k_velocity(mv_in) > threshold);
     let b = bilinear_data(uv + mv, fsr.render_size);
-    var offsets = BILINEAR_OFFSETS;
-    var disocclusion = 0.0;
-    var weight_sum = 0.0;
-    var potential = true;
-    for (var i = 0; i < 4 && potential; i++) {
-        let q = clamp_load(b.base, offsets[i], fsr.render_size);
-        let w = b.weights[i];
-        if (w > RECONSTRUCTED_DEPTH_BILINEAR_WEIGHT_THRESHOLD) {
-            let prev_depth = bitcast<f32>(reconstructed[q.y * fsr.render_size.x + q.x]);
-            let prev_view = view_space_depth(prev_depth);
-            let difference = current_depth_view - prev_view;
-            potential = potential && difference > FP32_MIN;
-            if (potential) {
-                let half_viewport = length(render_size() * 0.5);
-                let depth_threshold = max(current_depth_view, prev_view);
-                let ksep = 1.37e-05;
-                let separation = ksep * half_viewport * depth_threshold;
-                disocclusion += sat(separation / difference) * w;
-                weight_sum += w;
-            }
-        }
-    }
-    return select(0.0, sat(1.0 - disocclusion / weight_sum), potential && weight_sum > 0.0);
+    var d = Disocclusion(0.0, 0.0, true);
+    d = disocclusion_texel(d, b.base, vec2<i32>(0, 0), b.weights.x, current_depth_view);
+    d = disocclusion_texel(d, b.base, vec2<i32>(1, 0), b.weights.y, current_depth_view);
+    d = disocclusion_texel(d, b.base, vec2<i32>(0, 1), b.weights.z, current_depth_view);
+    d = disocclusion_texel(d, b.base, vec2<i32>(1, 1), b.weights.w, current_depth_view);
+    return select(0.0, sat(1.0 - d.sum / d.weight), d.potential && d.weight > 0.0);
 }
 
 fn compute_motion_divergence(uv: vec2<f32>, mv: vec2<f32>, current_depth: f32) -> f32 {
@@ -86,50 +101,70 @@ fn compute_motion_divergence(uv: vec2<f32>, mv: vec2<f32>, current_depth: f32) -
     return (1.0 - sat(reprojected_velocity / velocity)) * distance_factor * velocity_factor;
 }
 
+fn thin_feature_luma(p: vec2<i32>, x: i32, y: i32) -> f32 {
+    return textureLoad(luma_tex, clamp_load(p, vec2<i32>(x, y), fsr.render_size), 0).x * fsr.exposure;
+}
+
+struct ThinFeature {
+    // one bit a sample of the 3x3 that is similar to the nucleus
+    pattern: u32,
+    dissimilar_min: f32,
+    dissimilar_max: f32,
+};
+
+// The sample of bit `bit` against the nucleus, `range` being the 3x3's.
+fn thin_feature_sample(t: ThinFeature, s: f32, nucleus: f32, range: f32, bit: u32) -> ThinFeature {
+    var o = t;
+    let difference = abs(s - nucleus) / range;
+    if (difference < 0.9) {
+        o.pattern |= 1u << bit;
+    } else {
+        o.dissimilar_min = min(t.dissimilar_min, s);
+        o.dissimilar_max = max(t.dissimilar_max, s);
+    }
+    return o;
+}
+
 fn thin_feature_confidence(p: vec2<i32>) -> f32 {
     //  1 2 3
     //  4 0 5
     //  6 7 8
-    var offsets = array<vec2<i32>, 9>(
-        vec2<i32>(0, 0), vec2<i32>(-1, -1), vec2<i32>(0, -1), vec2<i32>(1, -1), vec2<i32>(-1, 0),
-        vec2<i32>(1, 0), vec2<i32>(-1, 1), vec2<i32>(0, 1), vec2<i32>(1, 1),
-    );
-    var samples: array<f32, 9>;
-    var luma_min = FP32_MAX;
-    var luma_max = FP32_MIN;
-    for (var i = 0; i < 9; i++) {
-        samples[i] = textureLoad(luma_tex, clamp_load(p, offsets[i], fsr.render_size), 0).x * fsr.exposure;
-        luma_min = min(luma_min, samples[i]);
-        luma_max = max(luma_max, samples[i]);
-    }
-    let threshold = 0.9;
-    var dissimilar_min = FP32_MAX;
-    var dissimilar_max = 0.0;
+    let s0 = thin_feature_luma(p, 0, 0);
+    let s1 = thin_feature_luma(p, -1, -1);
+    let s2 = thin_feature_luma(p, 0, -1);
+    let s3 = thin_feature_luma(p, 1, -1);
+    let s4 = thin_feature_luma(p, -1, 0);
+    let s5 = thin_feature_luma(p, 1, 0);
+    let s6 = thin_feature_luma(p, -1, 1);
+    let s7 = thin_feature_luma(p, 0, 1);
+    let s8 = thin_feature_luma(p, 1, 1);
+    let luma_min = min(min(min(min(min(min(min(min(min(FP32_MAX, s0), s1), s2), s3), s4), s5), s6), s7), s8);
+    let luma_max = max(max(max(max(max(max(max(max(max(FP32_MIN, s0), s1), s2), s3), s4), s5), s6), s7), s8);
+    let range = luma_max - luma_min;
     // the nucleus counts as similar
-    var pattern = 1u;
-    var rejection = array<u32, 4>(
-        (1u << 1u) | (1u << 2u) | (1u << 4u) | 1u,
-        (1u << 2u) | (1u << 3u) | (1u << 5u) | 1u,
-        (1u << 4u) | (1u << 6u) | (1u << 7u) | 1u,
-        (1u << 5u) | (1u << 7u) | (1u << 8u) | 1u,
-    );
-    for (var i = 1; i < 9; i++) {
-        let difference = abs(samples[i] - samples[0]) / (luma_max - luma_min);
-        if (difference < threshold) {
-            pattern |= 1u << u32(i);
-        } else {
-            dissimilar_min = min(dissimilar_min, samples[i]);
-            dissimilar_max = max(dissimilar_max, samples[i]);
-        }
-    }
-    let ridge = samples[0] > dissimilar_max || samples[0] < dissimilar_min;
+    var t = ThinFeature(1u, FP32_MAX, 0.0);
+    t = thin_feature_sample(t, s1, s0, range, 1u);
+    t = thin_feature_sample(t, s2, s0, range, 2u);
+    t = thin_feature_sample(t, s3, s0, range, 3u);
+    t = thin_feature_sample(t, s4, s0, range, 4u);
+    t = thin_feature_sample(t, s5, s0, range, 5u);
+    t = thin_feature_sample(t, s6, s0, range, 6u);
+    t = thin_feature_sample(t, s7, s0, range, 7u);
+    t = thin_feature_sample(t, s8, s0, range, 8u);
+    let ridge = s0 > t.dissimilar_max || s0 < t.dissimilar_min;
     if (!ridge) {
         return 0.0;
     }
-    for (var i = 0; i < 4; i++) {
-        if ((pattern & rejection[i]) == rejection[i]) {
-            return 0.0;
-        }
+    // a corner of the 3x3 all similar: a surface, not a thin feature
+    let top_left = (1u << 1u) | (1u << 2u) | (1u << 4u) | 1u;
+    let top_right = (1u << 2u) | (1u << 3u) | (1u << 5u) | 1u;
+    let bottom_left = (1u << 4u) | (1u << 6u) | (1u << 7u) | 1u;
+    let bottom_right = (1u << 5u) | (1u << 7u) | (1u << 8u) | 1u;
+    if ((t.pattern & top_left) == top_left
+        || (t.pattern & top_right) == top_right
+        || (t.pattern & bottom_left) == bottom_left
+        || (t.pattern & bottom_right) == bottom_right) {
+        return 0.0;
     }
     return 1.0 - luma_min / luma_max;
 }
@@ -150,13 +185,20 @@ fn update_accumulation(p: vec2<i32>, uv: vec2<f32>, mv: vec2<f32>, disocclusion:
     return vec2<f32>(accumulation, sat(accumulation + fsr.accumulation_added_per_frame));
 }
 
+fn reactive_mask(p: vec2<i32>, x: i32, y: i32) -> f32 {
+    return textureLoad(reactive_tex, clamp_load(p, vec2<i32>(x, y), fsr.render_size), 0).x;
+}
+
 fn dilate_reactive_masks(p: vec2<i32>) -> f32 {
-    var m = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            m = max(m, textureLoad(reactive_tex, clamp_load(p, vec2<i32>(x, y), fsr.render_size), 0).x);
-        }
-    }
+    var m = max(0.0, reactive_mask(p, -1, -1));
+    m = max(m, reactive_mask(p, 0, -1));
+    m = max(m, reactive_mask(p, 1, -1));
+    m = max(m, reactive_mask(p, -1, 0));
+    m = max(m, reactive_mask(p, 0, 0));
+    m = max(m, reactive_mask(p, 1, 0));
+    m = max(m, reactive_mask(p, -1, 1));
+    m = max(m, reactive_mask(p, 0, 1));
+    m = max(m, reactive_mask(p, 1, 1));
     return m;
 }
 

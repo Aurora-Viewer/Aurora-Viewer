@@ -15,12 +15,17 @@
 //! same mesh worn by our avatar. The rezzed one is a static mesh filling its
 //! object box (LLVolumeGeometryManager::rebuildGeom draws a skinned mesh
 //! rigged only when worn or a playing animated object); the worn one hangs
-//! down our back.
+//! down our back. With AURORA_DEMO_RIGGED_PROP=<file>.mesh the chain's mesh
+//! asset is also written to that file, a rigged mesh of our own making for
+//! AURORA_DEMO_WEAR.
 
 use super::*;
 use crate::scene::avatar::AvatarLibrary;
 use aurora_assets::import_mesh::{self, Face, Model, Skin, Vertex, encode};
 use glam::Mat4;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 pub const MESH: Uuid = Uuid::from_u128(0xD0D0_C4A1_0000_0000_0000_0000_0000_0001);
 pub const CUBE: u32 = 9760;
@@ -92,9 +97,9 @@ fn model(lib: &AvatarLibrary) -> Option<Model> {
     })
 }
 
-/// The mesh asset in the scene's mesh cache; the size the upload gives the
-/// object.
-fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+/// The chain's mesh asset, with its skin or without, and the size the upload
+/// gives the object.
+pub(super) fn asset(lib: &AvatarLibrary, skin: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
     let mut model = model(lib).ok_or_else(|| aurora_assets::AssetError::invalid("no mChest joint"))?;
     model.normalize()?;
     let size = model.size;
@@ -103,10 +108,51 @@ fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3,
         None,
         &import_mesh::process::Physics::default(),
         encode::Options {
-            skin: true,
+            skin,
             ..Default::default()
         },
     )?;
+    Ok((data, size))
+}
+
+/// The file the chain is written to, when the variable names one.
+fn saved_to() -> Option<PathBuf> {
+    std::env::var_os("AURORA_DEMO_RIGGED_PROP")
+        .map(PathBuf::from)
+        .filter(|p| p.extension().is_some_and(|e| e == "mesh"))
+}
+
+/// The thread writing the chain's file, until [`saving`] takes it.
+static SAVING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// The thread writing the chain's file, for whoever reads that file next.
+pub(super) fn saving() -> Option<JoinHandle<()>> {
+    SAVING.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// The asset at `path`, whole or not at all: a file already there stays
+/// until the new one is complete.
+fn save(path: &Path, data: &[u8]) {
+    match crate::atomic_file::write(path, data) {
+        Ok(()) => log::info!("demo rigged prop: mesh asset written, {} bytes", data.len()),
+        Err(e) => log::warn!("demo rigged prop: mesh asset not written: {e}"),
+    }
+}
+
+/// The mesh asset in the scene's mesh cache; the size of its object.
+fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+    let (data, size) = asset(lib, true)?;
+    let data = Arc::new(data);
+    if let Some(path) = saved_to() {
+        let data = data.clone();
+        let spawned = std::thread::Builder::new()
+            .name("demo-rigged-prop".into())
+            .spawn(move || save(&path, &data));
+        match spawned {
+            Ok(thread) => *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread),
+            Err(e) => log::warn!("demo rigged prop: mesh asset not written: {e}"),
+        }
+    }
     let header = aurora_assets::parse_mesh_header(&data)?;
     let skin = header
         .skin
@@ -114,7 +160,7 @@ fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3,
         .map(aurora_assets::decode_skin)
         .transpose()?
         .map(Arc::new);
-    scene.meshes.insert_local(MESH, Arc::new(data), header, skin);
+    scene.meshes.insert_local(MESH, data, header, skin);
     Ok(size)
 }
 
@@ -191,4 +237,25 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         handle: HANDLE,
         objects: objects(size, wearer),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second name of the old file still holds it whole afterwards: it was
+    /// replaced, never written over, so a write cut short cannot harm it.
+    #[test]
+    fn the_file_is_replaced_whole() {
+        let folder = std::env::temp_dir().join(format!("aurora-demo-prop-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let (file, old) = (folder.join("body.mesh"), folder.join("old"));
+        std::fs::write(&file, b"the earlier chain").expect("file");
+        std::fs::hard_link(&file, &old).expect("second name");
+        save(&file, b"a new chain");
+        assert_eq!(std::fs::read(&file).expect("file"), b"a new chain");
+        assert_eq!(std::fs::read(&old).expect("old file"), b"the earlier chain");
+        assert_eq!(std::fs::read_dir(&folder).expect("folder").count(), 2, "nothing left beside");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

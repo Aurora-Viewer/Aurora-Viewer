@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
-//   newview/llvocache.cpp, newview/llvocache.h
+//   newview/llvocache.cpp, newview/llvocache.h, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -12,18 +12,24 @@
 
 //! Per-region object cache (the viewer side of `ObjectUpdateCached`, like
 //! LLVOCache): compressed object updates keyed by local id with their CRC,
-//! persisted to `<dir>/<name>.objc` (the region id, or the name the viewer
-//! derives from it: [`name_with`]). Assets referenced by the objects
-//! (textures, meshes...) are cached separately, once, by asset id.
+//! persisted to `<dir>/<name>.objects` (the id the session files the region
+//! under, one per grid and region, session/object_cache.rs, or the name
+//! the viewer derives from it: [`name_with`]). Assets referenced by the
+//! objects (textures, meshes...) are cached separately, once, by asset id.
 //!
 //! The GLTF material overrides of the objects are kept with them (LL's
 //! `objects_<x>_<y>_extras.slec`, LLVOCache::writeGenericExtrasToCache): the
 //! simulator does not resend them for a cache hit.
 //!
+//! Which of the saved objects are shown, and which are asked for: visit.rs.
+//!
 //! Reading and writing the file takes milliseconds to tens of milliseconds
 //! for a dense region: neither is done by the task that serves the circuits
 //! (session/object_cache.rs). `load` and `Snapshot::write` are the blocking
 //! halves; `snapshot` is the cheap one the session calls.
+
+mod visit;
+pub use visit::Taken;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,7 +45,9 @@ use uuid::Uuid;
 pub static DISK_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static DISK_WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-const MAGIC: &[u8; 4] = b"AOC2";
+/// v3 adds the CacheID of the region (`keep_for`), as LLVOCache's files have
+/// it: a v2 file is dropped too.
+const MAGIC: &[u8; 4] = b"AOC3";
 
 /// The key the files are sealed with (`aurora_assets::sealed`), the one of
 /// the viewer's disk cache: set by the viewer before any session. Without
@@ -53,16 +61,18 @@ pub fn seal_with(key: aurora_assets::sealed::Key) {
 
 /// The names of the viewer's store files (`aurora_assets::sealed::Names`):
 /// set by the viewer before any session, outside its demo. Without them the
-/// file of a region is named by its id.
+/// file of a region is named by the id it is filed under.
 static NAMES: std::sync::OnceLock<aurora_assets::sealed::Names> = std::sync::OnceLock::new();
 
 pub fn name_with(names: aurora_assets::sealed::Names) {
     let _ = NAMES.set(names);
 }
 
-fn file_of(dir: &Path, region_id: Uuid) -> PathBuf {
-    let name = NAMES.get().map_or_else(|| region_id.to_string(), |n| n.name(&region_id));
-    dir.join(format!("{name}.objc"))
+/// `.objc` was the file of the earlier versions, named by the region id alone:
+/// the viewer deletes those (`cache::remove_old_region_objects`).
+fn file_of(dir: &Path, file_id: Uuid) -> PathBuf {
+    let name = NAMES.get().map_or_else(|| file_id.to_string(), |n| n.name(&file_id));
+    dir.join(format!("{name}.objects"))
 }
 
 fn open_file(file: Vec<u8>) -> std::io::Result<Vec<u8>> {
@@ -85,20 +95,24 @@ pub struct Entry {
 
 pub struct RegionObjectCache {
     path: PathBuf,
+    /// The CacheID the region had when it sent these objects.
+    cache_id: Uuid,
     entries: HashMap<u32, Entry>,
     /// Raw override message payload (LLSD notation) by local id.
     overrides: HashMap<u32, Arc<[u8]>>,
+    visit: visit::Visit,
     dirty: bool,
     /// Set by a snapshot that could not be written: the next one is taken
     /// even if nothing changed since.
     unwritten: Arc<AtomicBool>,
 }
 
-type Decoded = (HashMap<u32, Entry>, HashMap<u32, Arc<[u8]>>);
+type Decoded = (Uuid, HashMap<u32, Entry>, HashMap<u32, Arc<[u8]>>);
 
 /// The content of a cache at one moment, to be written by another thread.
 pub struct Snapshot {
     path: PathBuf,
+    cache_id: Uuid,
     entries: Vec<(u32, Entry)>,
     overrides: Vec<(u32, Arc<[u8]>)>,
     unwritten: Arc<AtomicBool>,
@@ -106,21 +120,23 @@ pub struct Snapshot {
 
 impl RegionObjectCache {
     /// A cache with nothing in it, that will be written to the file of this
-    /// region.
-    pub fn empty(dir: &Path, region_id: Uuid) -> RegionObjectCache {
+    /// region (`file_id`: the id it is filed under).
+    pub fn empty(dir: &Path, file_id: Uuid) -> RegionObjectCache {
         RegionObjectCache {
-            path: file_of(dir, region_id),
+            path: file_of(dir, file_id),
+            cache_id: Uuid::nil(),
             entries: HashMap::new(),
             overrides: HashMap::new(),
+            visit: Default::default(),
             dirty: false,
             unwritten: Arc::default(),
         }
     }
 
     /// Reads the file of a region. Blocking: not for the session loop.
-    pub fn load(dir: &Path, region_id: Uuid) -> RegionObjectCache {
-        let path = file_of(dir, region_id);
-        let (entries, overrides) = std::fs::read(&path)
+    pub fn load(dir: &Path, file_id: Uuid) -> RegionObjectCache {
+        let path = file_of(dir, file_id);
+        let (cache_id, entries, overrides) = std::fs::read(&path)
             .ok()
             .and_then(|d| {
                 DISK_READ.fetch_add(d.len() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -136,20 +152,23 @@ impl RegionObjectCache {
         }
         RegionObjectCache {
             path,
+            cache_id,
             entries,
             overrides,
+            visit: Default::default(),
             dirty: false,
             unwritten: Arc::default(),
         }
     }
 
     fn decode(d: &[u8]) -> Option<Decoded> {
-        if d.len() < 8 || &d[..4] != MAGIC {
+        if d.get(..4)? != MAGIC {
             return None;
         }
+        let cache_id = Uuid::from_slice(d.get(4..20)?).ok()?;
         let u32_at = |p: usize| -> Option<u32> { Some(u32::from_le_bytes(d.get(p..p + 4)?.try_into().ok()?)) };
-        let count = u32_at(4)? as usize;
-        let mut p = 8;
+        let count = u32_at(20)? as usize;
+        let mut p = 24;
         let mut entries = HashMap::with_capacity(count.min(MAX_ENTRIES));
         for _ in 0..count.min(MAX_ENTRIES) {
             let local_id = u32_at(p)?;
@@ -173,7 +192,7 @@ impl RegionObjectCache {
                 overrides.insert(local_id, data);
             }
         }
-        Some((entries, overrides))
+        Some((cache_id, entries, overrides))
     }
 
     /// What has to be written, when something changed since the last
@@ -187,6 +206,7 @@ impl RegionObjectCache {
         self.dirty = false;
         Some(Snapshot {
             path: self.path.clone(),
+            cache_id: self.cache_id,
             entries: self.entries.iter().map(|(id, e)| (*id, e.clone())).collect(),
             overrides: self
                 .overrides
@@ -198,6 +218,22 @@ impl RegionObjectCache {
         })
     }
 
+    /// The CacheID the region gives now (RegionHandshake). It changes it when
+    /// what the viewers saved of it no longer holds: the objects sent under
+    /// another one go (LLVOCache::readFromCache, "Cache ID doesn't match for
+    /// this region, discarding"). Whether there were any.
+    pub fn keep_for(&mut self, cache_id: Uuid) -> bool {
+        let stale = self.cache_id != cache_id && !self.entries.is_empty();
+        if self.cache_id != cache_id {
+            self.drop_shown();
+            self.entries.clear();
+            self.overrides.clear();
+            self.cache_id = cache_id;
+            self.dirty |= stale;
+        }
+        stale
+    }
+
     /// Cached data if the CRC still matches.
     pub fn get(&self, local_id: u32, crc: u32) -> Option<&Entry> {
         self.entries.get(&local_id).filter(|e| e.crc == crc)
@@ -207,7 +243,11 @@ impl RegionObjectCache {
         if self.entries.len() >= MAX_ENTRIES && !self.entries.contains_key(&local_id) {
             return;
         }
-        let same = self.entries.get(&local_id).is_some_and(|e| e.crc == crc && *e.data == *data);
+        let had = self.entries.get(&local_id).filter(|e| e.crc == crc);
+        let same = had.is_some_and(|e| *e.data == *data);
+        if let Some(e) = had.filter(|_| !same) {
+            self.visit.differs(local_id, &e.data, data);
+        }
         if !same {
             self.entries.insert(
                 local_id,
@@ -238,6 +278,45 @@ impl RegionObjectCache {
             None => self.overrides.remove(&local_id).is_some(),
         };
         self.dirty |= changed && self.entries.contains_key(&local_id);
+    }
+
+    /// Objects the simulator killed (`KillObject`): their entries go, with
+    /// their glTF overrides and the entries (and overrides) of a killed
+    /// root's children, as the Legacy Viewer's process_kill_object →
+    /// LLViewerRegion::killCacheEntry does ("Kill the associated
+    /// overrides"; indra/newview/llviewermessage.cpp, llviewerregion.cpp),
+    /// the session asking for the whole region's cacheable objects
+    /// (`SEND_ALL_CACHEABLE`, its sVOCacheCullingEnabled). Kept, an override
+    /// outlived its object and was replayed on a later cache hit, onto a new
+    /// object at the same local id too (#4994). A linkset is one level deep:
+    /// the children are found by their parent's local id.
+    pub fn kill(&mut self, local_ids: &[u32]) {
+        let mut roots = Vec::new();
+        let mut changed = false;
+        for id in local_ids {
+            if let Some(entry) = self.entries.remove(id) {
+                changed = true;
+                if crate::objects::compressed_parent(&entry.data) == Some(0) {
+                    roots.push(*id);
+                }
+            }
+            // (one with no entry was never written)
+            self.overrides.remove(id);
+            self.visit.killed(*id);
+        }
+        if !roots.is_empty() {
+            let children: Vec<u32> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| crate::objects::compressed_parent(&e.data).is_some_and(|p| p != 0 && roots.contains(&p)))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in children {
+                self.entries.remove(&id);
+                self.overrides.remove(&id);
+            }
+        }
+        self.dirty |= changed;
     }
 
     /// Drop every entry without writing (cache cleared on disk).
@@ -282,8 +361,9 @@ impl Snapshot {
     fn encode(&self) -> Vec<u8> {
         let entries: usize = self.entries.iter().map(|(_, e)| e.data.len() + 16).sum();
         let overrides: usize = self.overrides.iter().map(|(_, data)| data.len() + 8).sum();
-        let mut out = Vec::with_capacity(12 + entries + overrides);
+        let mut out = Vec::with_capacity(28 + entries + overrides);
         out.extend_from_slice(MAGIC);
+        out.extend_from_slice(self.cache_id.as_bytes());
         out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for (id, e) in &self.entries {
             out.extend_from_slice(&id.to_le_bytes());
@@ -352,16 +432,86 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A compressed blob's fixed header, enough for `compressed_parent`: a
+    /// root, or a child of `parent`.
+    fn blob(parent: u32) -> Vec<u8> {
+        let mut d = vec![0u8; 64];
+        let flags: u32 = if parent != 0 { 0x20 } else { 0 };
+        d.extend_from_slice(&flags.to_le_bytes());
+        d.extend_from_slice(&[0; 16]);
+        if parent != 0 {
+            d.extend_from_slice(&parent.to_le_bytes());
+        }
+        d
+    }
+
+    /// #4994: a killed object leaves the cache with its override, and so do
+    /// the children of a killed root, in memory and in the file; an object
+    /// that arrives later at the same local id gets no override replayed.
+    #[test]
+    fn a_killed_object_takes_its_override_and_its_children_with_it() {
+        let dir = std::env::temp_dir().join(format!("aurora-objc-{}", Uuid::new_v4()));
+        let region = Uuid::new_v4();
+        let mut c = RegionObjectCache::load(&dir, region);
+        c.put(10, 1, 0, &blob(0)); // a root
+        c.put(11, 2, 0, &blob(10)); // its child
+        c.put(20, 3, 0, &blob(0)); // another object
+        for id in [10, 11, 20] {
+            c.set_gltf_override(id, Some(format!("{{'id':i{id}}}").as_bytes()));
+        }
+        c.snapshot().expect("changed").write().expect("written");
+        c.kill(&[10, 999]);
+        assert!(c.get(10, 1).is_none() && c.get(11, 2).is_none());
+        assert_eq!((c.gltf_override(10), c.gltf_override(11)), (None, None));
+        assert_eq!(c.gltf_override(20), Some(&b"{'id':i20}"[..]), "another object keeps its override");
+        c.snapshot().expect("the kill changed the cache").write().expect("written");
+        let mut c2 = RegionObjectCache::load(&dir, region);
+        assert_eq!(c2.len(), 1);
+        assert_eq!((c2.gltf_override(10), c2.gltf_override(11)), (None, None));
+        // a new object at the reused local id: its own entry, no old override
+        c2.put(10, 7, 0, &blob(0));
+        assert!(c2.get(10, 7).is_some());
+        assert_eq!(c2.gltf_override(10), None);
+        // killing what is not cached changes nothing
+        assert!(c2.snapshot().is_some());
+        c2.kill(&[555]);
+        assert!(c2.snapshot().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_region_with_another_cache_id_starts_from_nothing() {
+        let dir = std::env::temp_dir().join(format!("aurora-objc-{}", Uuid::new_v4()));
+        let region = Uuid::new_v4();
+        let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut c = RegionObjectCache::load(&dir, region);
+        assert!(!c.keep_for(first), "nothing saved yet");
+        c.put(42, 7, 0, &[1]);
+        c.set_gltf_override(42, Some(b"x"));
+        c.snapshot().expect("changed").write().expect("written");
+
+        let mut c = RegionObjectCache::load(&dir, region);
+        assert!(!c.keep_for(first));
+        assert_eq!(c.len(), 1);
+        assert!(c.snapshot().is_none(), "nothing to write again");
+        assert!(c.keep_for(second));
+        assert!(c.is_empty() && c.gltf_override(42).is_none());
+        c.snapshot().expect("changed").write().expect("written");
+        let mut c = RegionObjectCache::load(&dir, region);
+        assert!(!c.keep_for(first), "going back to the first one brings nothing back");
+        assert!(c.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn corrupt_or_old_file_is_ignored() {
-        assert!(
-            RegionObjectCache::decode(b"AOC2\xff\xff\xff\xff")
-                .map(|(m, _)| m.is_empty())
-                .unwrap_or(true)
-        );
+        let cut = [&b"AOC3"[..], &[0; 16], &[0xff; 4]].concat();
+        assert!(RegionObjectCache::decode(&cut).is_none_or(|(_, m, _)| m.is_empty()));
         assert!(RegionObjectCache::decode(b"nope").is_none());
         // v1 (no overrides): dropped so that the simulator resends them
         assert!(RegionObjectCache::decode(b"AOC1\0\0\0\0").is_none());
+        // v2 (no CacheID)
+        assert!(RegionObjectCache::decode(&[&b"AOC2"[..], &[0; 28]].concat()).is_none());
     }
 
     #[test]

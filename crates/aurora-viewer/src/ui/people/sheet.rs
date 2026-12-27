@@ -93,9 +93,9 @@ const TOGGLE: f32 = super::rows::TOOLBAR_H;
 /// Where a sheet that cannot be closed (the one Conversations › Contacts
 /// keeps beside its list) has its collapse button: in its top right corner,
 /// out of the head's padding, on the very spot of the expand button that
-/// ends the list's toolbar once the sheet is collapsed (the toolbar's row,
-/// flush with the pane's right edge): the button does not move under the
-/// pointer that used it.
+/// ends the list's first line once the sheet is collapsed (the line of the
+/// Friends and Groups pills, flush with the pane's right edge): the button
+/// does not move under the pointer that used it.
 pub(super) fn toggle_ui(ui: &mut egui::Ui, sheet: Rect) -> egui::Ui {
     let rect = Rect::from_min_size(Pos2::new(sheet.right() - TOGGLE, sheet.top()), Vec2::splat(TOGGLE));
     ui.new_child(
@@ -148,7 +148,7 @@ pub(super) fn show(
 ) -> bool {
     let found = super::radar::rows(world, data, "").into_iter().find(|r| r.id == id);
     let row = found.as_ref();
-    let friend = world.social.friends.iter().find(|f| f.id == id).cloned();
+    let friend = world.social.friends.get(&id).cloned();
     let (content, bottom) = frame(ui, p);
     // The friendship action can need a second row (translations or large
     // text). Reserve the measured footer above the sheet's bottom edge.
@@ -170,7 +170,7 @@ pub(super) fn show(
         row,
         closable,
     );
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("people-sheet-scroll", id))
         .auto_shrink([false, false])
         .show(&mut child(ui, rest, ("people-sheet-body", id)), |ui| {

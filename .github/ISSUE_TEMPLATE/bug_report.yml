@@ -29,10 +29,22 @@ body:
   - type: input
     id: viewer-version
     attributes:
-      label: Viewer version and System information if applicable
-      placeholder: 0.5.1, Windows 11, Intel I9-14900K, RTX 4090 24Gb, 32Gb
+      label: Viewer version
+      description: |
+        The number of the Aurora version where the bug happens (not your operating system).
+        To copy it: right-click the bug button of the top bar and choose **Copy viewer version**, or open **Help › About Aurora Viewer**.
+      placeholder: 0.9.15-beta.20261210.1
     validations:
       required: true
+
+  - type: input
+    id: system-information
+    attributes:
+      label: System information
+      description: Operating system, processor, graphics card and memory, if they may matter.
+      placeholder: Windows 11, Intel i9-14900K, RTX 4090 24 GB, 32 GB RAM
+    validations:
+      required: false
 
   - type: upload
     id: attachments

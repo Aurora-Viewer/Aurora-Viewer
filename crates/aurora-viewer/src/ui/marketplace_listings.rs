@@ -76,7 +76,7 @@ pub enum Action {
         cut: bool,
         editor: Uuid,
     },
-    /// A Marketplace page, in the Marketplace window.
+    /// A Marketplace page, where the browser choice opens it.
     OpenMarketplace(String),
     /// A page outside the Marketplace, in the system browser.
     OpenExternal(String),
@@ -310,6 +310,11 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 }
 
 impl ListingsUi {
+    /// A question of theirs waits for its answer.
+    pub fn asking(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
     pub fn open(&mut self, ctx: &egui::Context) -> bool {
@@ -652,7 +657,7 @@ impl ListingsUi {
         let state = folder.state;
         let open = self.expanded.contains(&id) || !filter.is_empty();
         let active = self.data.activation_state(id) && depth == 1;
-        let label = row_label(&name, &badges(&self.data, inv, root, id), p);
+        let mut label = row_label(&name, &badges(&self.data, inv, root, id), p);
         let selected = panel.state.selection.contains(&id);
         let mut renaming = false;
         let response = ui
@@ -672,12 +677,14 @@ impl ListingsUi {
                 };
                 tree::icon(ui, icons, icon, p, tint);
                 // getLabelStyle: bold while listed
-                let bold = active.then(|| ui.painter().layout_no_wrap(name.clone(), tree::font(), p.ink));
+                if active && let Some(section) = label.sections.first_mut() {
+                    widgets::embolden(ui, &mut section.format);
+                }
                 renaming = panel.rename(ui, p, inv, id);
                 if renaming {
                     ui.response()
                 } else {
-                    tree::label(ui, label, selected, egui::Sense::click_and_drag(), bold)
+                    tree::label(ui, label, selected, egui::Sense::click_and_drag(), active)
                 }
             })
             .inner;
@@ -737,7 +744,7 @@ impl ListingsUi {
                         if renaming {
                             ui.response()
                         } else {
-                            tree::label(ui, label, selected, egui::Sense::click_and_drag(), None)
+                            tree::label(ui, label, selected, egui::Sense::click_and_drag(), false)
                         }
                     })
                     .inner;
@@ -1101,21 +1108,23 @@ impl ListingsUi {
         let pos = (work.center() - size * 0.5).round();
         let mut open = true;
         Floater::new(AUDIT_WINDOW, aurora_i18n::tr!("marketplace-audit-title"), pos, size).show(ctx, p, &mut open, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if lines.is_empty() {
-                    ui.label(RichText::new(aurora_i18n::tr!("marketplace-check-ok")).color(p.ink));
-                }
-                for line in lines {
-                    // errors in bold, like the validation floater
-                    let mut text = RichText::new(format!("{}{}", "    ".repeat(line.indent), line.text)).size(12.5);
-                    text = match line.level {
-                        Level::Error => text.strong().color(p.danger),
-                        Level::Warn => text.color(p.warn),
-                        Level::Info => text.color(p.ink),
-                    };
-                    ui.label(text);
-                }
-            });
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if lines.is_empty() {
+                        ui.label(RichText::new(aurora_i18n::tr!("marketplace-check-ok")).color(p.ink));
+                    }
+                    for line in lines {
+                        // errors in bold, like the validation floater
+                        let mut text = RichText::new(format!("{}{}", "    ".repeat(line.indent), line.text)).size(12.5);
+                        text = match line.level {
+                            Level::Error => text.strong().color(p.danger),
+                            Level::Warn => text.color(p.warn),
+                            Level::Info => text.color(p.ink),
+                        };
+                        ui.label(text);
+                    }
+                });
         });
         self.audit_open = open;
     }

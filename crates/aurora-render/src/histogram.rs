@@ -3,6 +3,7 @@
 //! ask for it, and read back without waiting (the counts come a few frames
 //! later, which a histogram does not mind).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -73,7 +74,7 @@ impl Histogram {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("histogram"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/histogram.wgsl").into()),
         });
