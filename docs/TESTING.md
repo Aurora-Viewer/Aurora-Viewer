@@ -1157,7 +1157,12 @@ at its last size: the `snapshot` lines' memory, from one size to another,
 must grow by about that many bytes a pixel. With
 `AURORA_VRAM_BUDGET_MB` a little above the demo's use (3500 on a card that
 uses about 900 MB), an 8K photo is drawn in many parts, none of which
-takes more at its peak than half of what the budget leaves free. With
+takes more at its peak than half of what the budget leaves free. A size goes
+up to 15360 a side and 15360 x 8640 pixels in all: `save:15360x15360` saves
+11520 x 11520. While the window shows the exact order of the transparent
+surfaces, no part is larger than the card has its lists for (54 Mpx with
+bindings of 4 GB), except a photo with the interface or the HUDs that one
+pass draws: it stays whole, as parts leave them out. With
 `AURORA_DEMO_SNAPSHOT_TILE=2048`, an 8K photo is drawn in 15 tiles: compare
 it with the same photo in one pass, the tiles must not show (the demo's
 particles and animations make a few levels of difference everywhere). Each
