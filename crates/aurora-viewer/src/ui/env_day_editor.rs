@@ -346,9 +346,18 @@ impl DayEditorUi {
     }
 
     /// The editor closes: it is handed back as it was, for `refused`, with
-    /// its day when that one was changed since it was opened.
+    /// its day when that one was changed since it was opened. The saves still
+    /// to be answered stay here, for `away_answered`.
     pub fn commit(&mut self) -> (DayEditorUi, Option<aurora_llsd::Llsd>) {
-        let sent = std::mem::take(self);
+        self.leave_save();
+        let away = std::mem::take(&mut self.away);
+        let sent = std::mem::replace(
+            self,
+            DayEditorUi {
+                away,
+                ..DayEditorUi::default()
+            },
+        );
         let day = sent
             .doc
             .as_ref()
@@ -364,11 +373,11 @@ impl DayEditorUi {
         if self.open {
             return false;
         }
-        *self = sent;
+        // (`commit` left the saves under way here)
+        let away = std::mem::take(&mut self.away);
+        *self = DayEditorUi { away, ..sent };
         self.given_back = true;
         self.message = Some(message);
-        // (what a save answered while it was closed is not known here)
-        self.saving = None;
         true
     }
 
@@ -1344,14 +1353,13 @@ mod region_tests {
             dirty: true,
             context: DayContext::Parcel(4),
             region: Some(7),
-            saving: Some(Uuid::from_u128(9)),
             ..Default::default()
         };
         let mut editor = DayEditorUi::default();
         assert!(editor.refused(sent(), why()));
         assert!(editor.open && editor.dirty && editor.context == DayContext::Parcel(4));
         assert!(editor.given_back, "kept when another parcel is selected");
-        assert_eq!((editor.region, editor.saving), (Some(7), None));
+        assert_eq!(editor.region, Some(7));
         assert_eq!(editor.message, Some(why()));
 
         let mut editor = DayEditorUi {
@@ -1491,6 +1499,19 @@ mod save_tests {
             ui.start(day("Dusk"), Some(b), Rights::FREE);
             assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), over)));
             assert!(!ui.resume(a));
+        }
+        // applied to a parcel right after a save: that save is still told,
+        // the editor closed or given back by a refusal
+        for refused in [false, true] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(request, None, "Dawn");
+            let (sent, _) = ui.commit();
+            assert!(!ui.open && sent.saving.is_none() && sent.sent_name().is_none());
+            if refused {
+                assert!(ui.refused(sent, ("no".into(), true)));
+                assert!(ui.open && ui.saving.is_none());
+            }
+            assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), None)));
         }
         // refused: opened again, it is the inventory's
         ui.start(day("Dawn"), Some(a), Rights::FREE);
