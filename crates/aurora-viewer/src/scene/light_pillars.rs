@@ -79,6 +79,8 @@ pub struct PillarView {
     pub range: f32,
     /// How dark the sky is, 0 (day) to 1 (`aurora_render::night`).
     pub night: f32,
+    /// It goes on while the world is frozen for a photo: the camera flies on
+    /// to other lamps.
     pub now: Instant,
     /// Seconds since the last frame: 0 in the later parts of one photo,
     /// which must show what the first did.

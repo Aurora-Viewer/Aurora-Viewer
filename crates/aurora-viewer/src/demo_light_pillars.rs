@@ -103,9 +103,11 @@ pub fn events(frame: u64) -> Vec<NetEvent> {
     match frame {
         1 => vec![NetEvent::Capabilities {
             handle: HANDLE,
+            // (it takes the place of the demo's own: kept, for its names)
             caps: Arc::new(
-                [("ExtEnvironment".to_owned(), "demo://environment".to_owned())]
+                super::caps()
                     .into_iter()
+                    .chain([("ExtEnvironment".to_owned(), "demo://environment".to_owned())])
                     .collect(),
             ),
         }],

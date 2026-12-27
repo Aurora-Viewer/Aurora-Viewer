@@ -15292,7 +15292,7 @@ impl App {
                     eye: self.camera.position,
                     range: self.settings.draw_distance,
                     night: aurora_render::night(env.sky.sun_dir),
-                    now: world_frame,
+                    now: effects_now(),
                     dt,
                     world_dt,
                 },

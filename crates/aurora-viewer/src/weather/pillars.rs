@@ -21,7 +21,8 @@ pub struct PillarLook {
     /// lamp to its pillar's top. An angle, as in nature, where the tilt of
     /// the crystals sets it: a far lamp's pillar is as tall as a near one's.
     pub rise: f32,
-    /// The most drawn at once (the weather's quality).
+    /// The most lamps that have one at once (the weather's quality); those
+    /// that fade out go on beside them for a second.
     pub most: usize,
 }
 
