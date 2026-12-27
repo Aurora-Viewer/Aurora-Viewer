@@ -176,6 +176,13 @@ pub struct Marks {
     pub navy: Color32,
 }
 
+/// `c`, written on `was` until now, as readable on `ground`, up to the text's
+/// minimum.
+fn as_readable(c: Color32, was: Color32, ground: Color32) -> Color32 {
+    let need = crate::interface_colors::contrast(c, was).min(crate::interface_colors::TEXT);
+    crate::interface_colors::readable(c, ground, need)
+}
+
 impl Palette {
     /// The palette of the top bar: `bar` turns green in god mode, as the
     /// menu bar does in the reference viewers
@@ -197,8 +204,7 @@ impl Palette {
         // what is written on it reads as well as before, up to the text's
         // minimum: the interface's own colours can leave no margin
         for c in p.on_bar().into_iter().skip(1) {
-            let need = crate::interface_colors::contrast(*c, self.bar).min(crate::interface_colors::TEXT);
-            *c = crate::interface_colors::readable(*c, ground, need);
+            *c = as_readable(*c, self.bar, ground);
         }
         p.god = GodBar::Tinted(usual);
         p
@@ -215,6 +221,15 @@ impl Palette {
             p.god = GodBar::On;
         }
         p
+    }
+
+    /// A colour of its own (the balance's, a link's) as the top bar writes
+    /// it, by the rule of `top_bar`.
+    pub fn written_on_bar(&self, c: Color32) -> Color32 {
+        match self.god {
+            GodBar::Tinted([usual, ..]) => as_readable(c, usual, self.bar),
+            GodBar::Off | GodBar::On => c,
+        }
     }
 
     /// What `top_bar` changes: the bar, then the text, the icons and the
@@ -532,6 +547,8 @@ mod tests {
             let green = usual.top_bar();
             assert!(contrast(green.muted, green.bar) >= 4.5, "{:?} on {:?}", green.muted, green.bar);
             assert_eq!(green.window(), usual);
+            assert_eq!(green.written_on_bar(muted), green.muted, "a colour of its own too");
+            assert_eq!(green.window().written_on_bar(muted), muted);
         }
     }
 

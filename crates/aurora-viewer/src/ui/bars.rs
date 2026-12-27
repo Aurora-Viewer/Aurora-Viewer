@@ -711,6 +711,7 @@ pub(super) fn bug_menu(
     action: &mut BarAction,
     also: bool,
 ) {
+    let p = &p.window();
     menu::context_menu_also(resp, p, also, |ui| {
         if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("bug-copy-version")) {
             *action = BarAction::CopyVersion;
@@ -728,6 +729,7 @@ pub(super) fn bug_menu(
 }
 
 pub(super) fn bell_menu(resp: &egui::Response, p: &Palette, dnd: bool) -> bool {
+    let p = &p.window();
     let mut changed = false;
     menu::context_menu_of_button(resp, p, |ui| {
         changed = menu::check(ui, p, "bell-off", aurora_i18n::tr!("common-do-not-disturb"), dnd, true);
@@ -2708,7 +2710,7 @@ fn location_field_scoped(
         let lw = text_w.min(w).ceil();
         // a web address in the parcel's name opens in the browser, as the
         // Legacy Viewer's LLURLLineEditor links it (LLUrlRegistry)
-        let link_color = crate::ui::colors::text(crate::ui::colors::get().chat_urls);
+        let link_color = p.written_on_bar(crate::ui::colors::text(crate::ui::colors::get().chat_urls));
         let (resp, link_hovered, link_clicked) = ui
             .allocate_ui_with_layout(Vec2::new(lw, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_max_width(lw);
@@ -3041,7 +3043,7 @@ pub fn top_bars(
                         let height = ui.fonts_mut(|f| f.row_height(&font));
                         let (rect, balance) = ui.allocate_exact_size(Vec2::new(width.ceil(), height), egui::Sense::click());
                         let left = egui::pos2(rect.left(), rect.center().y);
-                        super::balance_gains::paint_number(ui.painter(), &text, &font, left, st.balance_ink);
+                        super::balance_gains::paint_number(ui.painter(), &text, &font, left, p.written_on_bar(st.balance_ink));
                         let balance = balance
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(aurora_i18n::tr!("ui-bars-balance-click-to-buy-l"));

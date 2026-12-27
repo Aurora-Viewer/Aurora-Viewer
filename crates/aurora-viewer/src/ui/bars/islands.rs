@@ -621,7 +621,7 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         };
         let font = balance_font(ui);
         let left = Pos2::new(left, rect.center().y);
-        crate::ui::balance_gains::paint_number(ui.painter(), &text, &font, left, st.balance_ink);
+        crate::ui::balance_gains::paint_number(ui.painter(), &text, &font, left, p.written_on_bar(st.balance_ink));
         let anchor = crate::ui::balance_gains::Anchor {
             right: left.x + width,
             text_top: rect.center().y - font.size / 2.0,

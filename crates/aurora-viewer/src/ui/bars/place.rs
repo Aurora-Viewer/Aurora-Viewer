@@ -482,7 +482,7 @@ fn place(
     // a name longer than the room ends with "…"; a web address keeps the
     // chat links' colour and underline, and its visible part (the "…"
     // included) opens the whole address, shown whole or cut
-    let link_color = crate::ui::colors::text(crate::ui::colors::get().chat_urls);
+    let link_color = p.written_on_bar(crate::ui::colors::text(crate::ui::colors::get().chat_urls));
     let font = parcel_font(ui.ctx());
     let mut links: Vec<(Rect, &str)> = Vec::new();
     let mut parcel_w = 0.0;
