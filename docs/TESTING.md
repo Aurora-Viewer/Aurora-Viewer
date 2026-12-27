@@ -575,9 +575,10 @@ loading and full-resolution photos use ordinary geometry settings.
   Each return that does not hold doubles that wait, up to five minutes.
   Without the room, the detail is tried all the same after five minutes.
   A teleport to another region begins anew: distant outfits that are light
-  then, or that a short card lightens in the half minute that follows, have
-  their detail back at the end of it, whatever the room: the meshes of the
-  place left are gone by then.
+  then, or that a short card lightens in the half minute that follows, stay
+  light until it is over and three seconds are stable. Their detail then
+  comes back whatever the room: the meshes of the place left are gone by
+  then.
   The log tells it (`geometry policy: pressure=`, then
   `distant outfits stay light` with both sizes). To see it, use
   `AURORA_DEMO_ARRIVAL` with a large crowd and heavy outfits, set
