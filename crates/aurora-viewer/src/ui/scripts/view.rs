@@ -1359,6 +1359,11 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let mut text_from = rect.left() + PATH_PAD;
+        // The final tab visually begins at the preceding chevron's centre,
+        // not at its rectangular hit area's left edge.
+        if at > 0 && at + 1 == crumbs_len {
+            text_from -= PATH_SEP_W / 4.0;
+        }
         if matches!(crumb, Crumb::Name) {
             crate::ui::sheet::icon_at(ui, name_icon, egui::pos2(text_from + 6.0, cy), 12.0, name_tint);
             text_from += 16.0;
