@@ -56,6 +56,9 @@ const MAX_ENTRIES: usize = 48;
 const MAX_IN_FLIGHT: usize = 4;
 /// A video's card is wider than a picture's by this.
 const VIDEO_EXTRA: f32 = 20.0;
+/// A music card narrower than this has no room for its cover, text and two
+/// controls side by side.
+const MUSIC_STACK_BELOW: f32 = 204.0;
 /// Width of a video playing in its card, against the card's.
 const PLAYING_SCALE: f32 = 1.375;
 const BUTTON: f32 = 26.0;
@@ -1358,6 +1361,7 @@ fn compact_card<R>(
     icon: &str,
     cover: Option<(&Shown, bool, &mut bool)>,
     title: &str,
+    stack_below: f32,
     subtitle: impl FnOnce(&mut egui::Ui),
     end: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
@@ -1367,8 +1371,7 @@ fn compact_card<R>(
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(width - 24.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+            let thumbnail = |ui: &mut egui::Ui| {
                 let (r, thumb) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, ui.visuals().window_corner_radius, p.panel);
                 if let Some((cover, blur, reveal)) = cover {
@@ -1393,12 +1396,27 @@ fn compact_card<R>(
                         p.muted,
                     );
                 }
+            };
+            let text = |ui: &mut egui::Ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.ink)).truncate())
+                    .on_hover_text(title);
+            };
+            // too narrow for one row: the controls go under the text, so none
+            // of them leaves the card
+            if width < stack_below {
+                thumbnail(ui);
+                text(ui);
+                subtitle(ui);
+                return ui.horizontal(end).inner;
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                thumbnail(ui);
                 let end_w = 96.0;
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - end_w).max(60.0));
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.ink)).truncate())
-                        .on_hover_text(title);
+                    text(ui);
                     subtitle(ui);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), end).inner
@@ -1437,6 +1455,7 @@ fn ask_card(ui: &mut egui::Ui, p: &Palette, url: &str, target: &Target, width: f
         icon,
         None,
         &title,
+        0.0,
         |ui| compact_note(ui, p, aurora_i18n::tr!("ui-chat-preview-not-loaded")),
         |ui| crate::ui::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("ui-chat-preview-show"), Vec2::new(84.0, 28.0)).clicked(),
     )
@@ -1504,6 +1523,7 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             "music",
             cover.map(|cover| (cover, blur_cover, &mut reveal_cover)),
             title,
+            MUSIC_STACK_BELOW,
             |ui| {
                 if can_load {
                     // one line: an album's description can be long
@@ -1622,6 +1642,7 @@ fn too_large(ui: &mut egui::Ui, p: &Palette, url: &str, size: Option<u64>, width
         "photo-filled",
         None,
         &title,
+        0.0,
         |ui| compact_note(ui, p, &note),
         |ui| crate::ui::widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open"), true),
     );
@@ -1919,6 +1940,30 @@ fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_music_card_keeps_its_controls_inside() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let url = "https://music.apple.com/us/song/dreams/594061856";
+        let target = lp::target(url).unwrap();
+        for width in [90.0, 140.0, 200.0, 320.0] {
+            let mut frames = Frames::new();
+            let mut pv = Previews::default();
+            let mut used = 0.0;
+            frames.run(vec![], |ui| {
+                used = ui
+                    .scope(|ui| {
+                        ui.set_max_width(width);
+                        card(ui, &p, &mut pv, 1, url, &target, Start::Ask);
+                    })
+                    .response
+                    .rect
+                    .width();
+            });
+            assert!(used <= width + 0.5, "{used} points used of {width}");
+        }
+    }
 
     #[test]
     fn music_details_open_without_starting_the_player() {
