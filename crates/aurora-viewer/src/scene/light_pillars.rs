@@ -116,12 +116,18 @@ impl Pillar {
         }
     }
 
-    /// Whether a roof is to be looked for (again).
-    fn look_due(&self, now: Instant) -> bool {
-        self.chosen
-            && self
-                .looked
-                .is_none_or(|(at, when)| now.saturating_duration_since(when) >= ROOF_AGAIN || at.distance(self.lamp.at) > ROOF_MOVED)
+    /// Whether a roof was never looked for over it.
+    fn is_new(&self) -> bool {
+        self.chosen && self.looked.is_none()
+    }
+
+    /// Whether a roof is to be looked for (again): the `new` lamps first,
+    /// or a mall's hundreds, looked at again, would keep one waiting.
+    fn look_due(&self, now: Instant, new: bool) -> bool {
+        let Some((at, when)) = self.looked else {
+            return self.chosen;
+        };
+        self.chosen && !new && (now.saturating_duration_since(when) >= ROOF_AGAIN || at.distance(self.lamp.at) > ROOF_MOVED)
     }
 
     /// A step of its coming or going.
@@ -302,6 +308,7 @@ impl Scene {
                 state.choose(self.pillar_lamps(world, view), view.eye, look.most);
             }
             let mut looks = ROOF_TESTS;
+            let new = state.pillars.values().any(Pillar::is_new);
             for (id, p) in &mut state.pillars {
                 if !p.chosen {
                     p.step(view.dt);
@@ -314,7 +321,7 @@ impl Scene {
                         None => p.chosen = false,
                     }
                 }
-                if looks > 0 && p.look_due(view.now) {
+                if looks > 0 && p.look_due(view.now, new) {
                     looks -= 1;
                     p.open = Some(sky_over(p.lamp.at, p.lamp.size, |from, far| self.covered_above(world, from, far)));
                     p.looked = Some((p.lamp.at, view.now));
@@ -508,6 +515,26 @@ mod tests {
         state.pillars.get_mut(&Uuid::from_u128(1)).unwrap().open = Some(true);
         state.choose(found(&lamps), Vec3::ZERO, 2);
         assert_eq!(chosen(&state), [0, 1]);
+    }
+
+    #[test]
+    fn a_new_lamps_roof_is_looked_for_before_the_others_again() {
+        let now = Instant::now() + ROOF_AGAIN;
+        let mut p = Pillar::new(0, lamp(Vec3::ZERO));
+        assert!(p.is_new() && p.look_due(now, true));
+        p.looked = Some((Vec3::ZERO, now - ROOF_AGAIN));
+        assert!(!p.is_new() && p.look_due(now, false));
+        assert!(!p.look_due(now, true), "a new one goes first");
+        // seen a moment ago, it waits, unless its lamp has moved
+        p.looked = Some((Vec3::ZERO, now));
+        assert!(!p.look_due(now, false));
+        p.lamp.at.x = 2.0 * ROOF_MOVED;
+        assert!(p.look_due(now, false));
+        // no longer chosen, it is not looked at
+        p.chosen = false;
+        assert!(!p.look_due(now, false));
+        p.looked = None;
+        assert!(!p.is_new() && !p.look_due(now, true));
     }
 
     #[test]
