@@ -69,6 +69,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "cake",
     "camera-cog",
     "camera-off",
+    "camera-selfie",
     "capture-off",
     "chart-line",
     "check",
