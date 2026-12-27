@@ -681,7 +681,10 @@ struct Editing {
 impl Editing {
     fn of(st: &InventoryUi) -> Self {
         Self {
-            rename: st.rename.as_ref().map(|edit| edit.id),
+            rename: st.rename.as_ref().map(|edit| edit.id).or_else(|| {
+                // several names at once count as one rename
+                st.multi_rename.as_ref()?.rows.first().map(|row| row.id)
+            }),
             dialog: st.dialog.as_ref().map(std::mem::discriminant),
             delete: st.pending_delete.is_some(),
             menu: st.row_menu.map(|(id, _)| id),
@@ -6570,7 +6573,13 @@ mod tests {
             name: String::new(),
             focus: true,
         };
-        for (case, already) in [("rename", false), ("menu", false), ("dialog", false), ("rename", true)] {
+        for (case, already) in [
+            ("rename", false),
+            ("several names", false),
+            ("menu", false),
+            ("dialog", false),
+            ("rename", true),
+        ] {
             let mut st = InventoryUi {
                 selected: Some(row),
                 selection: HashSet::from([row]),
@@ -6593,6 +6602,7 @@ mod tests {
             }
             match case {
                 "rename" => st.rename = Some(rename()),
+                "several names" => st.multi_rename = Some(multi_rename::MultiRename::new([(row, String::new())], 63)),
                 "menu" => st.row_menu = Some((row, egui::Pos2::ZERO)),
                 _ => {
                     st.dialog = Some(EditDialog::Delete {
