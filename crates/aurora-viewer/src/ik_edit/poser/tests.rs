@@ -4804,6 +4804,33 @@ fn reopening_the_poser_keeps_its_expression_slots() {
         "the same library, its writer with it"
     );
 }
+/// A slot edited by hand in the file can name a joint of the body, which no
+/// other expression would take back.
+#[test]
+fn an_expression_turns_the_face_only() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let (jaw, elbow) = (rig.names["mFaceJaw"], rig.names["mElbowLeft"]);
+    let joints = ["mFaceJaw", "mElbowLeft"].map(|name| expressions::Joint {
+        joint: name.into(),
+        turn: [0.0, 20.0, 0.0],
+        shift: [0.0; 3],
+    });
+    let slot = expressions::Slot {
+        builtin: None,
+        name: "By hand".into(),
+        sided: false,
+        joints: joints.into(),
+    };
+    let index = editor.poser.expressions.add(slot).unwrap();
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = true;
+
+    editor.face_expression(&rig, index);
+
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.edited(jaw));
+    assert!(!session.edited(elbow));
+}
 #[test]
 fn the_face_posed_becomes_a_slot_that_puts_it_back() {
     let (world, mut editor) = fixture();

@@ -389,6 +389,10 @@ impl Editor {
             let Some(&named) = rig.names.get(key.joint.as_str()) else {
                 continue;
             };
+            // a file edited by hand: the next expression takes back the face only
+            if group(&rig.canonical_names[named]) != FACE_GROUP {
+                continue;
+            }
             let [x, y, z] = key.turn.map(f32::to_radians);
             let mut change = Quat::from_euler(EulerRot::XYZ, x, y, z);
             let mut shift = Vec3::from_array(key.shift) / MM;
