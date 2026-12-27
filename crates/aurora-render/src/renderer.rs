@@ -11669,10 +11669,10 @@ impl Backend {
         if !self.oom.fine_ocean_ready(now, WATER_COPY_IDLE) {
             return;
         }
-        let (ocean, refused) = crate::gpu_alloc::scoped(&self.device, || crate::water_ocean_gpu::OceanGpu::new(&self.device));
-        if !refused && !crate::gpu_alloc::first_use_refused() {
-            let (groups, refused) = crate::gpu_alloc::scoped(&self.device, || self.frame_groups_with_ocean(&ocean.view));
-            if !refused {
+        let (ocean, error) = crate::gpu_alloc::scoped_error(&self.device, || crate::water_ocean_gpu::OceanGpu::new(&self.device));
+        if error.is_none() && !crate::gpu_alloc::first_use_refused() {
+            let (groups, error) = crate::gpu_alloc::scoped_error(&self.device, || self.frame_groups_with_ocean(&ocean.view));
+            if error.is_none() {
                 self.water_effects.install_ocean(ocean);
                 self.groups = groups;
                 self.oom.fine_ocean(false, now);
@@ -11680,7 +11680,7 @@ impl Backend {
             }
         }
         if !self.lost.get() && self.oom.fine_ocean(true, now) {
-            log::warn!("fine sea: out of video memory, keeping the CPU maps for now");
+            log::warn!("fine sea: GPU setup failed, keeping the CPU maps for now");
         }
     }
 
