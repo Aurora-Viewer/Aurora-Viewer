@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+// Firestorm sources (indra/):
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
 //   newview/llagentwearables.cpp, newview/llagentwearables.h,
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   llimage/llimagej2c.cpp, llimage/llimagej2c.h,
