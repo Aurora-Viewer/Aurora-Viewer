@@ -1795,13 +1795,72 @@ mod tests {
         w.im_messages.clear();
         let before = chat(&w).expect("open");
 
-        assert!(w.on_session_im(&im("Party! http://maps.secondlife.com/secondlife/Club/128/64/22")));
+        assert!(w.on_session_im_unfiltered(&im("Party! http://maps.secondlife.com/secondlife/Club/128/64/22")));
         assert!(w.im_messages.is_empty(), "no sound, toast or flash");
         assert_eq!(chat(&w), Some((before.0 + 1, before.1)), "kept, not unread");
 
-        assert!(w.on_session_im(&im("see you there")));
+        assert!(w.on_session_im_unfiltered(&im("see you there")));
         assert_eq!(w.im_messages.len(), 1);
         assert_eq!(chat(&w), Some((before.0 + 2, before.1 + 1)));
+    }
+
+    /// Spam that says one of the user's keywords raises no alert, from
+    /// neither of its copies (the message, the invitation); a plain
+    /// message with the keyword still does.
+    #[test]
+    fn group_spam_raises_no_keyword_alert() {
+        crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
+            on: true,
+            in_im: true,
+            words: "party".into(),
+            ..Default::default()
+        }));
+        let (group, tess) = (Uuid::from_u128(10), Uuid::from_u128(7));
+        let sent = |text: &str| aurora_net::InstantMessage {
+            from_agent_id: tess,
+            from_name: "Tess Touch".into(),
+            to_agent_id: Uuid::nil(),
+            dialog: dialog::SESSION_SEND,
+            session_id: group,
+            message: text.into(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        };
+        let invited = |text: &str| aurora_net::SessionInvite {
+            session: group,
+            from: tess,
+            from_name: "Tess Touch".into(),
+            message: text.into(),
+            session_name: "Builders".into(),
+            offline: false,
+            timestamp: 0,
+        };
+        let spam = "Party! http://maps.secondlife.com/secondlife/Club/128/64/22";
+
+        for (text, alerts) in [(spam, 0), ("party tonight", 1)] {
+            for invitation_first in [true, false] {
+                let mut w = spam_world(group, tess, "hi");
+                w.attention.clear();
+
+                if invitation_first {
+                    w.on_session_invite(invited(text));
+                    w.on_session_im_unfiltered(&sent(text));
+                } else {
+                    w.on_session_im_unfiltered(&sent(text));
+                    w.on_session_invite(invited(text));
+                }
+
+                let raised = w
+                    .attention
+                    .iter()
+                    .filter(|a| a.cause == super::super::attention::Cause::Keyword)
+                    .count();
+                assert_eq!(raised, alerts, "{text}, invitation first: {invitation_first}");
+            }
+        }
+        crate::keywords::set_for_this_thread(None);
     }
 
     /// Spam into a closed group chat opens nothing, joins nothing and says

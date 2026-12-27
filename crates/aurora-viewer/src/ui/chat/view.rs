@@ -1357,6 +1357,7 @@ mod tests {
                     layout: Layout::Aurora,
                     first_unread,
                     blocked: Blocked::default(),
+                    spam: Spam::Shown,
                 },
                 300.0,
             );
@@ -1608,6 +1609,7 @@ mod tests {
                             layout: Layout::Classic,
                             first_unread: None,
                             blocked: Blocked::default(),
+                            spam: Spam::Shown,
                         };
                         view.sync(&source, width);
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
@@ -1750,6 +1752,7 @@ mod tests {
                             layout: Layout::Classic,
                             first_unread: None,
                             blocked: Blocked::default(),
+                            spam: Spam::Shown,
                         };
                         view.sync(&source, 380.0);
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
