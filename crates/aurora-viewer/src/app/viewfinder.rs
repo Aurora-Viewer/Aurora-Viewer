@@ -1249,6 +1249,7 @@ impl App {
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
             inventory: self.photo_inventory_facts().button(),
+            edit: self.photo_edit_button(),
             reel: &reel,
             placed: self.placed_view(),
             placed_texture: self.placed_texture_shown(),
@@ -1317,6 +1318,7 @@ impl App {
                     }
                 }
                 Out::Inventory => self.photo_inventory_toggle(),
+                Out::Edit => self.photo_edit_toggle(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }

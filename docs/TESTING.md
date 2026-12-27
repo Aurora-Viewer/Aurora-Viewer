@@ -1077,7 +1077,10 @@ click on a joint selects it without moving the AF point), `inventory` the
 inventory opened over it (the dock's briefcase button lit, its window above
 the dock and the bars), `interface` the photo's "Interface" on for the run
 (greyed in the drawer: with `frozen` and `shoot`, the photo saved is the same
-with and without `inventory`), `focus`
+with and without `inventory`), `edit` Edit on over it, one of the plaza's
+objects selected (the dock's pointer button lit, the Build window above the
+viewfinder, stopping at the dock; the arrows and the outline in the world,
+none in the photo of `shoot`), `focus`
 the own avatar's face aimed at
 and the shutter half-pressed at `AURORA_DEMO_SNAPSHOT_FRAME`, `shoot` the
 same then released two frames later (the photo saved to disk; with `timer`

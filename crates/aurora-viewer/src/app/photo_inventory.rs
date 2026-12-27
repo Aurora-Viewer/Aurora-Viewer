@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::ui::inventory::InvAction;
-use crate::ui::viewfinder::InventoryButton;
+use crate::ui::viewfinder::DockTool;
 use crate::ui::widgets::PhotoWindows;
 use uuid::Uuid;
 
@@ -74,15 +74,15 @@ impl Facts {
         }
     }
 
-    pub fn button(self) -> InventoryButton {
+    pub fn button(self) -> DockTool {
         if self.outfit {
-            InventoryButton::Absent
+            DockTool::Absent
         } else if self.blocked {
-            InventoryButton::Blocked
+            DockTool::Blocked
         } else if self.over || self.main_outside() {
-            InventoryButton::Open
+            DockTool::Open
         } else {
-            InventoryButton::Closed
+            DockTool::Closed
         }
     }
 }
@@ -188,7 +188,7 @@ impl App {
     /// (brought to the front, closed), else the one over the picture.
     pub(super) fn photo_inventory_toggle(&mut self) {
         let facts = self.photo_inventory_facts();
-        if matches!(facts.button(), InventoryButton::Absent | InventoryButton::Blocked) {
+        if matches!(facts.button(), DockTool::Absent | DockTool::Blocked) {
             return;
         }
         let open = if facts.main_outside() {
@@ -360,7 +360,7 @@ mod tests {
             ..NONE
         };
         assert_eq!(Facts { blocked: true, ..open }.shown(), Shown::Hidden);
-        assert_eq!(Facts { blocked: true, ..open }.button(), InventoryButton::Blocked);
+        assert_eq!(Facts { blocked: true, ..open }.button(), DockTool::Blocked);
         assert_eq!(
             Facts {
                 outfit: true,
@@ -370,7 +370,7 @@ mod tests {
             .shown(),
             Shown::Hidden
         );
-        assert_eq!(Facts { outfit: true, ..open }.button(), InventoryButton::Absent);
+        assert_eq!(Facts { outfit: true, ..open }.button(), DockTool::Absent);
         // nor on a second screen: clothes worn from there would be in the
         // outfit's picture
         for (panel, outside, extra_outside) in [(true, true, false), (false, false, true)] {
@@ -387,23 +387,23 @@ mod tests {
 
     #[test]
     fn the_button_is_lit_while_the_main_window_is_in_use() {
-        assert_eq!(NONE.button(), InventoryButton::Closed);
-        assert_eq!(Facts { over: true, ..NONE }.button(), InventoryButton::Open);
+        assert_eq!(NONE.button(), DockTool::Closed);
+        assert_eq!(Facts { over: true, ..NONE }.button(), DockTool::Open);
         let outside = Facts {
             panel: true,
             outside: true,
             ..NONE
         };
-        assert_eq!(outside.button(), InventoryButton::Open);
+        assert_eq!(outside.button(), DockTool::Open);
         // open before the photo mode, put away since; another one outside
-        assert_eq!(Facts { panel: true, ..NONE }.button(), InventoryButton::Closed);
+        assert_eq!(Facts { panel: true, ..NONE }.button(), DockTool::Closed);
         assert_eq!(
             Facts {
                 extra_outside: true,
                 ..NONE
             }
             .button(),
-            InventoryButton::Closed
+            DockTool::Closed
         );
     }
 
@@ -451,7 +451,7 @@ mod tests {
         // its cross, the button or the shortcut lower `Panels::inventory`
         state.follow(true, facts(&state, false, true));
         assert_eq!(facts(&state, false, true).shown(), Shown::Hidden, "closed");
-        assert_eq!(facts(&state, false, true).button(), InventoryButton::Closed);
+        assert_eq!(facts(&state, false, true).button(), DockTool::Closed);
     }
 
     #[test]

@@ -305,6 +305,7 @@ mod gpu_stall;
 mod lod_repair_bar;
 mod moment_preview;
 mod parcel_music;
+mod photo_edit;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
 mod autotune;
@@ -22107,6 +22108,8 @@ impl App {
                     }
                     // the inventory, asked for over the picture (#2349)
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
+                    // the Build tools, while Edit is on
+                    self.build_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and

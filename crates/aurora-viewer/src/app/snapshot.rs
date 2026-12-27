@@ -611,6 +611,8 @@ pub(super) struct Snapshots {
     pub(super) isolate_hover: Option<Uuid>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
+    /// The Build tools over it (app/photo_edit.rs).
+    pub(super) edit: super::photo_edit::PhotoEdit,
 }
 
 impl Snapshots {
@@ -853,6 +855,8 @@ struct DemoViewfinder {
     poser: bool,
     /// The inventory opened over it (the dock's Inventory, #2349).
     inventory: bool,
+    /// Edit on, with an object selected (the dock's Edit).
+    edit: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -1046,6 +1050,7 @@ impl Default for Snapshots {
             isolate_point: None,
             isolate_hover: None,
             inventory_over: Default::default(),
+            edit: Default::default(),
         }
     }
 }
@@ -2597,6 +2602,7 @@ impl App {
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
         let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
         self.snapshots.inventory_over.follow(full_frame, facts);
+        self.photo_edit_follow();
         if !full_frame {
             crate::ui::widgets::end_photo_windows(&self.egui_ctx);
         }
@@ -4343,6 +4349,7 @@ LUT_3D_SIZE {n}
                     },
                     poser: has("poser"),
                     inventory: has("inventory"),
+                    edit: has("edit"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4498,6 +4505,13 @@ LUT_3D_SIZE {n}
                 self.snapshots.quality_ask = v.quality_warning;
             }
         }
+        // Edit pressed once the photo mode has begun, then an object clicked
+        if self.frame_count == 604 && demo.viewfinder.as_ref().is_some_and(|v| v.edit) {
+            self.photo_edit_demo();
+        }
+        let Some(demo) = self.snapshots.demo.as_ref() else {
+            return;
+        };
         // (once the settings are laid out)
         if self.frame_count == 640 && (demo.dof.is_some() || demo.viewfinder.as_ref().is_some_and(|v| v.drawer && v.aperture)) {
             self.snapshots.ui.reveal_dof = true;

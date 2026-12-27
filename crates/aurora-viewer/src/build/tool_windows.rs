@@ -37,6 +37,22 @@ impl BuildTool {
         self.shape_capture && self.open && !self.ui.legacy() && self.tool_windows.contains(&Tool::Create)
     }
 
+    /// Off the screen for the photo mode, which gives the windows back
+    /// (`reopen`, app/photo_edit.rs): the settings stay.
+    pub fn put_away(&mut self) {
+        self.open = false;
+        self.main_open = false;
+        self.tool_windows.clear();
+    }
+
+    /// Open again on these windows, `tool` in use.
+    pub fn reopen(&mut self, tool: Tool, main: bool, windows: Vec<Tool>) {
+        self.open = true;
+        self.activate(tool);
+        self.main_open = main;
+        self.tool_windows = windows;
+    }
+
     pub fn tool_windows(&self) -> &[Tool] {
         &self.tool_windows
     }
