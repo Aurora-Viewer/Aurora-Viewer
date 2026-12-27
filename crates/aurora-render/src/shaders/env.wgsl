@@ -446,7 +446,7 @@ fn body_disc(dir: vec3<f32>, body: vec3<f32>, radius: f32, scale: f32, slot: u32
 fn body_over_sea(d: vec3<f32>) -> f32 {
     let height = frame.camera_pos.z - frame.params.y;
     // (y: the water is not drawn at all)
-    if (height <= 32.0 || frame.water_air.y > 0.5) {
+    if (height <= 32.0 || frame_water_air().y > 0.5) {
         return 1.0;
     }
     let edge = -height / length(vec2<f32>(height, 16384.0));
