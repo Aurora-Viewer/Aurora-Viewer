@@ -528,6 +528,7 @@ impl App {
             Recording::start(sink, size, fps, out.clone())
         };
         self.director.recording = Some((film, with_track));
+        self.director.films.live_begins = true;
         if let Some((encoder, ffmpeg)) = sound {
             self.director_sound_begin(encoder, ffmpeg, &out, fps);
         }

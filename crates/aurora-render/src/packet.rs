@@ -112,9 +112,14 @@ impl<T: Clone> FilmImage<T> {
         self.image.clone()
     }
 
+    /// A film begins: the wait after a refusal was the last film's, and may
+    /// have up to 30 s left. Its image stays, if it is still there.
+    pub fn begin(&mut self) {
+        self.retry.succeeded();
+    }
+
     /// A frame that does not draw to it: the image goes once it is of no
-    /// use ([`film_image_goes`]), and the wait after a refusal with it, or
-    /// the next film would begin with what is left of up to 30 s.
+    /// use ([`film_image_goes`]), and the wait after a refusal with it.
     pub fn rest(&mut self, now: Instant, window_is_back: bool) {
         if self
             .asked
@@ -238,6 +243,8 @@ pub(crate) struct FramePacket {
     /// their own `capture`, `photo_job` and `film_job` are cleared, but they
     /// share the card with it.
     pub capture_under_way: bool,
+    /// Its `capture` is the first frame of a live film (`FilmRequest::first`).
+    pub film_begins: bool,
     /// The video memory free, in bytes, negative past the budget, and when
     /// it was read, with a capture or a photo under way (none without a
     /// reading): what a Ray
@@ -386,6 +393,27 @@ mod tests {
             film.rest(at(rest), back);
             assert_eq!(film.get(at(rest + 1), |_| true, || Ok(9)), Some(9));
         }
+    }
+
+    #[test]
+    fn a_film_begun_right_after_a_refused_one_does_not_wait_for_it() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let refused = || Err("full".to_owned());
+        let not_asked = || -> Result<u32, String> { panic!("asked for too soon") };
+        let mut film = FilmImage::default();
+        assert_eq!(film.get(at(0), |_| true, refused), None);
+        assert_eq!(film.get(at(2_000), |_| true, refused), None);
+        // the film ends, another begins half a second later, still minimised
+        film.rest(at(2_100), false);
+        film.begin();
+        // refused too: its own wait, from the first 2 s again
+        assert_eq!(film.get(at(2_600), |_| true, refused), None);
+        assert_eq!(film.get(at(4_599), |_| true, not_asked), None);
+        assert_eq!(film.get(at(4_600), |_| true, || Ok(7)), Some(7));
+        // the image itself is kept from one film to the next
+        film.begin();
+        assert_eq!(film.get(at(4_700), |_| true, not_asked), Some(7));
     }
 
     #[test]

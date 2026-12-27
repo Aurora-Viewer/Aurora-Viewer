@@ -15241,6 +15241,7 @@ impl Backend {
             drawn_forgotten: Vec::new(),
             capture: None,
             capture_under_way: packet.capture_under_way,
+            film_begins: false,
             memory_free: None,
             equirect: None,
             histogram: None,
@@ -15849,6 +15850,7 @@ impl Backend {
             drawn_forgotten,
             capture: wanted,
             capture_under_way: _,
+            film_begins,
             memory_free,
             // (taken by `render` before the frame)
             equirect: _,
@@ -16391,6 +16393,9 @@ impl Backend {
         // read back all the same, and not presented)
         let surface_tex = match (surface_tex, &wanted) {
             (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
+                if film_begins {
+                    self.film_image.begin();
+                }
                 self.film_image(t_acquire).map(FrameTarget::Film)
             }
             (image, _) => {

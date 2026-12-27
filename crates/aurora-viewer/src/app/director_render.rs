@@ -150,6 +150,8 @@ pub(super) struct Films {
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
     cards: Vec<Card>,
+    /// A live film has begun and has asked for no frame yet.
+    pub(super) live_begins: bool,
     /// The titles' fonts were asked for (`Films::fonts_due`).
     fonts_asked: bool,
 }
@@ -279,6 +281,7 @@ impl App {
             tag,
             size: Some(job.size),
             huds: job.huds,
+            first: false,
             shutter,
         });
         self.snapshots.capturing = Some(SnapshotSpec {
@@ -552,6 +555,7 @@ impl App {
             tag,
             size: None,
             huds,
+            first: std::mem::take(&mut films.live_begins),
             shutter: None,
         });
         films.live_asked = Some((tag, Instant::now()));

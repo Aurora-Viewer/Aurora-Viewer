@@ -36,6 +36,9 @@ pub struct FilmRequest {
     /// the HUD attachments or not.
     pub size: Option<(u32, u32)>,
     pub huds: bool,
+    /// The first frame of a live film: what an earlier one left waiting is
+    /// not its own (packet.rs `FilmImage::begin`).
+    pub first: bool,
     /// An offline frame drawn as sub-frames over the time its shutter
     /// stays open (shutter.rs): this one's place among them. Only the last
     /// is read back and answered, with their average.
