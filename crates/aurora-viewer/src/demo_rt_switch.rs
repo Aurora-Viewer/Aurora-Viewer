@@ -83,7 +83,8 @@ impl RtSwitch {
             if frame < at {
                 return None;
             }
-            self.cycle = Some((frame + every, every, !on));
+            // (saturating: an interval past the last frame switches once)
+            self.cycle = Some((frame.saturating_add(every), every, !on));
             log::info!(
                 "demo rt switch: ray tracing turned {} at frame {frame} (traced: {tracing})",
                 if on { "on" } else { "off" }

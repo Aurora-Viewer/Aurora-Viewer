@@ -15532,6 +15532,9 @@ impl Backend {
         // (the new one configures the window's swapchain: an image the
         // present gate kept goes first)
         self.present_gate.release();
+        // (what was held for frames the card is since through, a ray tracer
+        // switched off, goes before the new renderer asks for memory; no wait)
+        let _ = self.lost.poll_with(&self.device, wgpu::PollType::Poll);
         let made = Backend::new_with(init, true).map(|mut fresh| {
             // the settings the frame asks for, as part of the remake: the
             // atlases they make again could still be refused

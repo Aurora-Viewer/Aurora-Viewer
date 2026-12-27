@@ -6269,10 +6269,7 @@ both open states and the selection count. Capture at frame 620.
   start in another order (`AURORA_BLEND_ORDER=0`) and add
   `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
   `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`, a new one for each run.
-- **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`** (or
-  `cycle:<frame>:<every>`: from that frame, ray tracing and all its effects
-  turned on, then off, every `every` frames, so the ray tracer is let go with
-  frames in flight; the picture must go on and the device stay): the sun's ray-traced
+- **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
   the second, more than 240 frames later, the local lights' shadows, the
@@ -6286,6 +6283,13 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver on Linux,
   `__GL_SHADER_DISK_CACHE=0`: 601 ms and 2,122 ms on the worker in one such
   run, the longest frame 16.9 ms and 22.1 ms at 60 frames a second.
+- **`AURORA_DEMO_RT_SWITCH=cycle:<frame>:<every>`**: from that frame, ray
+  tracing and all its effects turned on, then off, every `every` frames, so
+  that the ray tracer is let go with frames in flight; the picture must go on
+  and the device stay. None of the timing lines above is written. A switch
+  off tests something only once the ray tracer has drawn: the log says
+  `turned off at frame … (traced: true)`, then `ray tracing off`. With too
+  short an interval the first switches come before the ray tracer is made.
 - **`AURORA_DEMO_BOUNCE=1`**: left of the start position, a white floor
   between a red wall and a green one, with a white box against them
   (seen with `AURORA_DEMO_POS="131.5,134.5"`). With GTAO's indirect light
