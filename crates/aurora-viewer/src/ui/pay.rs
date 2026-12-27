@@ -440,6 +440,13 @@ impl PayUi {
         self.on_transaction(*success, *kind, *source == agent, *dest, *amount, description);
     }
 
+    /// Forgets the payments to objects whose answer is lost. A gift stays
+    /// however long: its late success must not hide the refusal of the one
+    /// made again.
+    fn forget_lost(&mut self) {
+        self.unanswered.retain(|sent| !sent.object || sent.since.elapsed() < ANSWER_LOST);
+    }
+
     /// `mine`: the agent paid, not another resident one of our vendors.
     fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, amount: i32, description: &str) {
         self.names_transactions = true;
@@ -447,10 +454,8 @@ impl PayUi {
         if !mine || !(object || kind == TRANS_GIFT) {
             return;
         }
-        // several alike: the answers come in the order of the payments. A
-        // gift stays however long: its late success must not hide the refusal
-        // of the one made again
-        self.unanswered.retain(|sent| !sent.object || sent.since.elapsed() < ANSWER_LOST);
+        // several alike: the answers come in the order of the payments
+        self.forget_lost();
         let earlier = self.unanswered.iter().position(|sent| sent.alike(object, dest, amount));
         if let Some(earlier) = earlier {
             self.unanswered.remove(earlier);
@@ -530,15 +535,18 @@ impl PayUi {
     /// resident's window waits for (`shown`: its payee and amount).
     fn debited(&mut self, taken: Option<i32>, shown: Option<(Uuid, i32)>) -> bool {
         let Some(amount) = taken else { return false };
-        self.unanswered.retain(|sent| sent.since.elapsed() < ANSWER_LOST);
+        self.forget_lost();
+        // (a gift too old is passed over, not forgotten: should the grid
+        // name its transactions after all, `on_transaction` still needs it)
+        let alike = |sent: &Unanswered| sent.amount == amount && sent.since.elapsed() < ANSWER_LOST;
         let shown = shown.filter(|(_, sent)| *sent == amount).map(|(to, _)| to);
-        let mut others = self.unanswered.iter().filter(|sent| sent.amount == amount);
+        let mut others = self.unanswered.iter().filter(|sent| alike(sent));
         let only_shown = shown.is_some_and(|to| others.all(|sent| !sent.object && sent.to == to));
-        let Some(first) = self.unanswered.iter().position(|sent| sent.amount == amount) else {
+        let Some(first) = self.unanswered.iter().position(alike) else {
             return only_shown;
         };
         self.unanswered.remove(first);
-        let last = shown.is_none() && !self.unanswered.iter().any(|sent| sent.amount == amount);
+        let last = shown.is_none() && !self.unanswered.iter().any(alike);
         if let Some(receipt) = self.object_receipt.as_mut() {
             receipt.answered |= last && receipt.amount == amount;
         }
@@ -2623,6 +2631,15 @@ mod tests {
         }
         assert_eq!(answer(&mut pay, true, 75), sent(75));
         assert_eq!(answer(&mut pay, false, 75), Stage::Failed("Refused".into()));
+        // the same, another debit told before any transaction is named
+        let mut pay = twice();
+        if let Some(long_ago) = Instant::now().checked_sub(ANSWER_LOST * 2) {
+            pay.unanswered[0].since = long_ago;
+        }
+        pay.on_balance(90);
+        assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
+        assert_eq!(answer(&mut pay, true, 65), sent(65));
+        assert_eq!(answer(&mut pay, false, 65), Stage::Failed("Refused".into()));
         // the first refused late, then the second taken
         let mut pay = twice();
         assert!(matches!(answer(&mut pay, false, 100), Stage::Sending { .. }));
