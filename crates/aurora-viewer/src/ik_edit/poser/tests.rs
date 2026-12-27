@@ -1989,6 +1989,7 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
         confirm: false,
         pick: false,
         to: None,
+        agreed: Vec::new(),
     }));
     for _ in 0..3 {
         tick(&mut service);
@@ -2012,6 +2013,7 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
         confirm: false,
         pick: false,
         to: None,
+        agreed: Vec::new(),
     }));
     for _ in 0..3 {
         tick(&mut service);
@@ -2060,6 +2062,7 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
         confirm: true,
         pick: false,
         to: None,
+        agreed: Vec::new(),
     }));
     tick(&mut service);
     tick(&mut service);

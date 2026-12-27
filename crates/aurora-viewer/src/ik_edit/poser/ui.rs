@@ -560,6 +560,7 @@ impl Editor {
             confirm: self.poser.confirm_overwrite,
             pick,
             to: None,
+            agreed: Vec::new(),
         }));
     }
     pub(super) fn import_pose(&mut self, rig: &Rig, frame: &Frame) {

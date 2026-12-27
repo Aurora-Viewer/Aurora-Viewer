@@ -85,17 +85,21 @@ pub(super) struct Save {
     pub unlock: bool,
     pub confirm: bool,
     pub pick: bool,
-    /// The pose file, once the user agreed to what it replaces.
+    /// The pose file, once the user was asked what it replaces.
     pub to: Option<PathBuf>,
+    /// The files the user was asked about: Replace is for these alone, not
+    /// for one that appeared beside them while the question was open.
+    pub agreed: Vec<PathBuf>,
 }
 /// The existing files that a save to `pose`, and to `bvh` beside it, would
-/// replace, without `asked`: the file the system dialog asked about. It knows
-/// neither the extension `pose_file` adds nor the `.bvh`.
-fn replaced(pose: &Path, bvh: Option<&Path>, asked: Option<&Path>) -> Vec<PathBuf> {
+/// replace, without the `agreed` ones: first the file the system dialog asked
+/// about (it knows neither the extension `pose_file` adds nor the `.bvh`),
+/// then those the viewer asked about.
+fn replaced(pose: &Path, bvh: Option<&Path>, agreed: &[PathBuf]) -> Vec<PathBuf> {
     [Some(pose), bvh]
         .into_iter()
         .flatten()
-        .filter(|path| asked != Some(*path) && path.exists())
+        .filter(|path| !agreed.iter().any(|a| a == path) && path.exists())
         .map(Path::to_owned)
         .collect()
 }
@@ -176,12 +180,12 @@ impl Default for Service {
 /// failure leaves no half-written pose in the library.
 pub(super) fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temp = dir.join(format!("{}.tmp", Uuid::new_v4()));
-    std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-    if let Err(e) = std::fs::rename(&temp, path) {
+    let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        // (a full disk leaves a part of it)
         let _ = std::fs::remove_file(&temp);
-        return Err(e.to_string());
     }
-    Ok(())
+    written.map_err(|e| e.to_string())
 }
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
@@ -409,13 +413,13 @@ impl Service {
                         confirm,
                         pick,
                         to,
+                        mut agreed,
                     }) => {
                         if !document.valid(&rig) {
                             return Err(aurora_i18n::tr!("anim-edit-invalid").to_string());
                         }
                         let name = clip::files::basename(&document.name);
-                        let agreed = to.is_some();
-                        let mut asked = None;
+                        let asked = to.is_some();
                         let path = if let Some(path) = to {
                             path
                         } else if pick {
@@ -429,15 +433,16 @@ impl Service {
                             else {
                                 return Ok(Output::Cancelled);
                             };
-                            asked = Some(path.clone());
+                            agreed.push(path.clone());
                             pose_file(path)
                         } else {
                             root.join(format!("{name}.aurora-pose.json"))
                         };
                         let bvh_path = bvh_file(&path);
-                        if !agreed && (pick || confirm) {
-                            let files = replaced(&path, bvh.then_some(bvh_path.as_path()), asked.as_deref());
+                        if asked || pick || confirm {
+                            let files = replaced(&path, bvh.then_some(bvh_path.as_path()), &agreed);
                             if !files.is_empty() {
+                                agreed.extend(files.iter().cloned());
                                 let save = Save {
                                     document,
                                     pose,
@@ -446,6 +451,7 @@ impl Service {
                                     confirm,
                                     pick,
                                     to: Some(path),
+                                    agreed,
                                 };
                                 return Ok(Output::Overwrite(save, files));
                             }
@@ -492,7 +498,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{bvh_file, pose_file, replaced};
+    use super::{bvh_file, pose_file, replaced, write_atomic};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -515,14 +521,47 @@ mod save_as_tests {
         let typed = dir.join("Wave");
         let pose = pose_file(typed.clone());
         let bvh = bvh_file(&pose);
-        assert!(replaced(&pose, Some(&bvh), Some(&typed)).is_empty());
+        let agreed = [typed];
+        assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
         std::fs::write(&pose, "pose").unwrap();
         std::fs::write(&bvh, "bvh").unwrap();
-        assert_eq!(replaced(&pose, Some(&bvh), Some(&typed)), [pose.clone(), bvh.clone()]);
-        assert_eq!(replaced(&pose, None, Some(&typed)), std::slice::from_ref(&pose));
+        assert_eq!(replaced(&pose, Some(&bvh), &agreed), [pose.clone(), bvh.clone()]);
+        assert_eq!(replaced(&pose, None, &agreed), std::slice::from_ref(&pose));
         // the whole name typed: the dialog asked about the pose
-        assert_eq!(replaced(&pose, Some(&bvh), Some(&pose)), [bvh]);
-        assert!(replaced(&pose, None, Some(&pose)).is_empty());
+        let agreed = [pose.clone()];
+        assert_eq!(replaced(&pose, Some(&bvh), &agreed), [bvh]);
+        assert!(replaced(&pose, None, &agreed).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replace is for the files the question named: a .bvh that appears
+    /// beside the pose while it is open is asked about too.
+    #[test]
+    fn a_file_that_appears_during_the_question_is_asked_about() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pose = dir.join("Wave.aurora-pose.json");
+        let bvh = bvh_file(&pose);
+        std::fs::write(&pose, "pose").unwrap();
+        let mut agreed = replaced(&pose, Some(&bvh), &[]);
+        assert_eq!(agreed, std::slice::from_ref(&pose));
+        assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
+        std::fs::write(&bvh, "another program's").unwrap();
+        let more = replaced(&pose, Some(&bvh), &agreed);
+        assert_eq!(more, std::slice::from_ref(&bvh));
+        agreed.extend(more);
+        assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        // (a folder at the target's place: nothing can be renamed over it)
+        let target = dir.join("Wave.bvh");
+        std::fs::create_dir_all(target.join("inside")).unwrap();
+        assert!(write_atomic(&dir, &target, b"bvh").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
