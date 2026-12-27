@@ -197,7 +197,11 @@ fn grid_now(world: &World) -> Option<String> {
     if !region.features_known {
         return None;
     }
-    crate::grids::here(world.home_grid.as_deref(), world.opensim_extras())
+    // The grid this region names for itself, or None when it named none. Not
+    // grids::here: that falls back to the home grid on an empty GridURL, and a
+    // foreign arrival that cannot name itself must not be mistaken for the grid
+    // the last send stood for. None sends the wait into a fresh round.
+    crate::grids::authority(&region.opensim.grid_url)
 }
 
 impl LocalBakes {
@@ -1721,6 +1725,36 @@ mod tests {
         let later = arrive + QUERY_WAIT + SETTLE;
         let commands = bakes.update_at(&world, &mut scene, later);
         assert!(bakes.fresh_grid, "a grid that never names itself bakes fresh");
+        assert!(bakes.grid_wait.is_none(), "the wait is resolved");
+        assert!(
+            !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "a fresh round does not ask"
+        );
+    }
+
+    #[test]
+    fn an_answer_without_a_grid_url_is_not_the_home_grid() {
+        // the region's SimulatorFeatures answered — features_known is true — but
+        // it named no grid: an empty GridURL must not fall back to the home grid,
+        // or a foreign arrival that cannot name itself would be trusted with the
+        // bakes we sent on the home grid and stay white. The wait expires into a
+        // fresh round, as for a grid that never answers.
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        let region = world.main_region.unwrap();
+        let region = world.regions.get_mut(&region).unwrap();
+        region.opensim.grid_url = String::new(); // answered, but named no grid
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let arrive = now + SETTLE;
+        bakes.update_at(&world, &mut scene, arrive);
+        assert!(bakes.dirty.is_some(), "the arrival starts a round");
+        assert!(bakes.grid_wait.is_some(), "the round waits for a grid name");
+        // The wait expires: a region that named no grid is not trusted.
+        let later = arrive + QUERY_WAIT + SETTLE;
+        let commands = bakes.update_at(&world, &mut scene, later);
+        assert!(bakes.fresh_grid, "a region that names no grid bakes fresh");
         assert!(bakes.grid_wait.is_none(), "the wait is resolved");
         assert!(
             !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
