@@ -382,13 +382,18 @@ pub(super) fn replace(ctx: &egui::Context, id: Id, source: &mut String, range: R
 /// Replace the characters `range` of the editor `id` as one undo step, the
 /// cursor after the new text. No size limit: the caller checks its own.
 pub(crate) fn replace_text(ctx: &egui::Context, id: Id, source: &mut String, range: Range<usize>, text: &str) {
+    let at = CCursorRange::one(CCursor::new(range.start + text.chars().count()));
+    replace_text_and_select(ctx, id, source, range, text, at);
+}
+
+/// The same atomic edit, with an explicit selection for a moved span.
+pub(crate) fn replace_text_and_select(ctx: &egui::Context, id: Id, source: &mut String, range: Range<usize>, text: &str, at: CCursorRange) {
     let start = source.byte_index_from_char_index(CharIndex(range.start)).0;
     let end = source.byte_index_from_char_index(CharIndex(range.end)).0;
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let mut undo = state.undoer();
     undo.add_undo(&(cursor(ctx, id), source.clone()));
     source.replace_range(start..end, text);
-    let at = CCursorRange::one(CCursor::new(range.start + text.chars().count()));
     state.cursor.set_char_range(Some(at));
     undo.add_undo(&(at, source.clone()));
     state.set_undoer(undo);

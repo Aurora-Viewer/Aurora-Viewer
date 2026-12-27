@@ -15896,6 +15896,14 @@ separate searches enabled and disabled; that preference controls only the text.
   a copy into the inventory.
   Dragging an inventory item into the text inserts it at that spot
   if the next owner has copy / modify / transfer.
+  For #7375, select text (including an embedded item) and drag the selection
+  to another position in the same editable note. Also drag each attachment
+  by itself: it moves without opening, copying or duplicating the item.
+  Verify Undo / Redo, save and reopen, then repeat in the split source editor.
+  Releasing within the original selection or cancelling with Escape leaves
+  the text unchanged. Read-only notes cannot be rearranged; existing item
+  opening, clipboard operations and dragging an object into the world remain
+  available under the existing permission checks.
 - `note-drop`: drops a texture at frame 651 then saves at frame 670.
   `note-menu-right`: opens the menu on the texture by right click at frame 651.
   `note-image`, `note-landmark`, `note-copy`: opens respectively
