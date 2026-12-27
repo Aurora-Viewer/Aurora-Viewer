@@ -5283,7 +5283,14 @@ impl App {
                 self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
             NetEvent::ObjectsAnswered { handle, check, objects } => self.on_objects_answered(handle, check, &objects),
-            NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
+            NetEvent::PayPrice { object, default, buttons } => {
+                // an answer Area Search waited for does not write over the
+                // amount being typed in the Pay window
+                let area_search = self.area_search_feed.on_pay_price(object, default, &buttons);
+                if !(area_search && self.interactions.knows_prices(object)) {
+                    self.interactions.on_prices(object, default, buttons);
+                }
+            }
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
             NetEvent::AbuseReportSent(result) => self.report_abuse_sent(result),
             NetEvent::TaskInventory { object, serial, result } => {

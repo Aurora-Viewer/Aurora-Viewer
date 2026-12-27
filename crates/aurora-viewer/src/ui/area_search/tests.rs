@@ -304,6 +304,16 @@ fn area_search_menu_acts_on_the_selected_rows_like_the_legacy_viewer() {
         assert!(matches!(h.menu("Object 5", aurora_i18n::tr!("area-search-sit")), Some(Action::Sit(i)) if i == id(5)));
         assert!(h.menu("Object 5", aurora_i18n::tr!("common-buy-object")).is_none(), "not for sale");
         egui::Popup::close_all(&h.ctx);
+        h.ui.table.rows[4].pay = Some(crate::ui::area_search::PayPrice {
+            amount: 10,
+            several: false,
+        });
+        h.ui.table.dirty = true;
+        assert!(
+            h.menu("Object 5", aurora_i18n::tr!("common-buy-object")).is_none(),
+            "a vendor is paid, not bought"
+        );
+        egui::Popup::close_all(&h.ctx);
         h.ui.table.rows[4].price = Some(10);
         h.ui.table.dirty = true;
         assert!(matches!(h.menu("Object 5", aurora_i18n::tr!("common-buy-object")), Some(Action::Buy(i)) if i == id(5)));
@@ -897,4 +907,29 @@ fn area_search_cleared_selection_stays_so_until_another_search() {
         again(&mut h, |_| ());
         assert_eq!(h.ui.selection.single(), Some(Uuid::from_u128(2)));
     });
+}
+
+#[test]
+fn area_search_asks_the_vendors_only_while_prices_show() {
+    let mut ui = AreaSearchUi::default();
+    assert!(!ui.wants_prices());
+    for f in [|f: &mut Filters| f.sale = true, |f: &mut Filters| f.exclude_sale = true] {
+        f(&mut ui.table.filters);
+        assert!(ui.wants_prices());
+        ui.table.filters = Filters::default();
+    }
+    ui.table.sort = Column::Price;
+    assert!(ui.wants_prices());
+    ui.table.sort = Column::default();
+    ui.grown = Some(wide::Tile::Sale);
+    assert!(ui.wants_prices(), "the list of what is for sale");
+    let mut columns = [false; 10];
+    ui.visible_columns = Some(columns);
+    ui.grown = Some(wide::Tile::Objects);
+    assert!(!ui.wants_prices(), "the table without its prices");
+    columns[Column::Price.index()] = true;
+    ui.visible_columns = Some(columns);
+    assert!(ui.wants_prices());
+    ui.grown = None;
+    assert!(!ui.wants_prices(), "the column does not show");
 }

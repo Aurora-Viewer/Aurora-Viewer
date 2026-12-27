@@ -320,8 +320,8 @@ impl Digest {
                 *count += u32::from(kind.is(row));
             }
         }
-        let mut sale: Vec<usize> = visible.iter().copied().filter(|i| rows[*i].price.is_some()).collect();
-        sale.sort_by_key(|i| (rows[*i].price, rows[*i].id));
+        let mut sale: Vec<usize> = visible.iter().copied().filter(|i| rows[*i].asks().is_some()).collect();
+        sale.sort_by_key(|i| (rows[*i].asks(), rows[*i].id));
         let mut weights: Vec<f32> = shown().filter_map(|r| r.land_impact).collect();
         weights.sort_unstable_by(|a, b| b.total_cmp(a));
         let owners = owners(rows, &table.unpicked);
@@ -359,7 +359,7 @@ impl Kind {
             Self::Attached => row.attachment,
             Self::Media => row.media,
             Self::Probe => row.probe,
-            Self::Sale => row.price.is_some(),
+            Self::Sale => row.asks().is_some(),
         }
     }
 

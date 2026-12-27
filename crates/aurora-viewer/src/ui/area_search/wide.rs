@@ -491,7 +491,7 @@ fn sale(
     board::tile(ui, p, id, rect, form, Some(head), |ui| match form {
         Form::Small => {
             let from = d.sale.first().map_or(String::new(), |i| {
-                aurora_i18n::tr!("area-search-from-price", price = state.table.rows[*i].cell(super::Column::Price))
+                aurora_i18n::tr!("area-search-from-price", price = state.table.rows[*i].lowest_price())
             });
             board::figure(ui, p, &n, &from);
             None

@@ -31,7 +31,7 @@ mod table;
 mod tests;
 mod wide;
 pub(crate) use selection::Selection;
-pub(crate) use table::{Column, Filters, Row, Table};
+pub(crate) use table::{Column, Filters, PayPrice, Row, Table};
 
 use super::menu;
 use super::widgets::{self, Floater};
@@ -427,6 +427,20 @@ impl AreaSearchUi {
         self.visible_columns.unwrap_or(DEFAULT_COLUMNS)
     }
 
+    /// What shows needs the price of every vendor: the filters and the order
+    /// that go by it, the list of what is for sale, the table's Price column.
+    pub(crate) fn wants_prices(&self) -> bool {
+        let f = &self.table.filters;
+        f.sale
+            || f.exclude_sale
+            || self.table.sort == Column::Price
+            || match self.grown {
+                Some(wide::Tile::Sale) => true,
+                Some(wide::Tile::Objects) => self.saved_columns()[Column::Price.index()],
+                _ => false,
+            }
+    }
+
     pub(crate) fn open_filters(&mut self, filters: Filters) {
         self.table.filters = filters;
         self.table.filters.normalize();
@@ -537,9 +551,9 @@ impl AreaSearchUi {
 
     /// menu_fs_area_search.xml with its enable rules (onContextMenuItemEnable):
     /// "one" for Sit, Teleport to and Buy, "in_dd" for Zoom. Buy also needs
-    /// the object to be for sale; the Legacy Viewer only says it is not
-    /// after the click. The third field of an entry: RLVa hides it
-    /// (`MenuLocks`, the `on_visible` parameter of each).
+    /// the object to be for sale (`price`: a vendor is paid, not bought); the
+    /// Legacy Viewer only says it is not after the click. The third field of an
+    /// entry: RLVa hides it (`MenuLocks`, the `on_visible` parameter of each).
     fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, draw_distance: f32) -> Option<Action> {
         let l = self.menu_locks;
         let ids = &self.selection.ids;

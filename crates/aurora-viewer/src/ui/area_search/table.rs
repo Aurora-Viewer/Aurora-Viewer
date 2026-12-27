@@ -93,6 +93,14 @@ pub(super) fn metres(distance: f32) -> String {
     aurora_i18n::tr!("area-search-metres", n = aurora_i18n::number(f64::from(distance), digits))
 }
 
+/// What a vendor paid through a script asks: its lowest amount, and whether
+/// it offers others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PayPrice {
+    pub amount: i32,
+    pub several: bool,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Row {
     pub id: Uuid,
@@ -114,7 +122,12 @@ pub(crate) struct Row {
     pub group: String,
     pub group_id: Uuid,
     pub distance: f32,
+    /// The sale price of an object to buy.
     pub price: Option<i32>,
+    /// The set price of an object to pay, None for a tip jar.
+    pub pay: Option<PayPrice>,
+    /// It takes payment and has not said its price yet.
+    pub pay_waiting: bool,
     pub flags: u32,
     pub on_parcel: bool,
     pub child: bool,
@@ -144,9 +157,32 @@ impl Row {
             Column::LandImpact => self.land_impact_text(),
             Column::PrimCount => aurora_i18n::integer(i64::from(self.prim_count)),
             Column::Owner => self.owner.clone(),
-            Column::Price => self.price.map_or_else(String::new, |n| format!("{} {n}", aurora_i18n::currency())),
+            Column::Price => {
+                let price = self.lowest_price();
+                if self.asks_from() {
+                    aurora_i18n::tr!("area-search-from-price", price = price)
+                } else {
+                    price
+                }
+            }
         }
     }
+    /// What it costs, bought or paid: what the filter, the sort and the lists
+    /// of what is for sale go by.
+    pub fn asks(&self) -> Option<i32> {
+        self.price.or(self.pay.map(|p| p.amount))
+    }
+
+    /// `asks`, written out, empty without a price.
+    pub fn lowest_price(&self) -> String {
+        self.asks().map_or_else(String::new, |n| format!("{} {n}", aurora_i18n::currency()))
+    }
+
+    /// It has other prices, higher than `asks`.
+    pub fn asks_from(&self) -> bool {
+        self.price.is_none() && self.pay.is_some_and(|p| p.several)
+    }
+
     /// Whole as a rule: the region rounds what it counts.
     pub fn land_impact_text(&self) -> String {
         self.land_impact
@@ -191,7 +227,7 @@ impl Row {
             && (!f.mine || self.mine)
             && (f.include_attachments || !self.attachment)
             && (!f.only_attachments || self.attachment)
-            && (!f.sale || self.price.is_some_and(|p| p >= f.min_price && p <= f.max_price))
+            && (!f.sale || self.asks().is_some_and(|p| p >= f.min_price && p <= f.max_price))
             && (!f.locked || (self.loaded && self.owner_mask & aurora_net::build::perm::MOVE == 0))
             && (!f.copy || self.owner_mask & aurora_net::build::perm::COPY != 0)
             && (!f.modify || self.owner_mask & aurora_net::build::perm::MODIFY != 0)
@@ -202,7 +238,7 @@ impl Row {
             && (!f.exclude_locked || (self.loaded && self.owner_mask & aurora_net::build::perm::MOVE != 0))
             && (!f.exclude_phantom || self.flags & (1 << 10) == 0)
             && (!f.exclude_media || !self.media)
-            && (!f.exclude_sale || self.price.is_none())
+            && (!f.exclude_sale || self.asks().is_none())
             && (!f.exclude_physical || self.flags & 1 == 0)
             && (!f.exclude_temporary || self.flags & (1 << 29) == 0)
             && match f.click_action {
@@ -250,6 +286,39 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_search_lists_vendors_with_a_set_price_among_what_is_for_sale() {
+        let pay = |amount, several| Some(PayPrice { amount, several });
+        let mut rows: Vec<Row> = (1..=5).map(|i| row(i, "Object", i as f32)).collect();
+        rows[0].price = Some(50);
+        rows[1].pay = pay(20, false);
+        rows[2].pay = pay(300, true);
+        // 4: a tip jar, 5: a vendor that has not answered yet
+        rows[4].pay_waiting = true;
+        let mut table = Table::default();
+        table.replace(rows);
+        table.sort = Column::Price;
+        table.filters.sale = true;
+        assert_eq!(ids(&mut table), [2, 1, 3], "by price, bought or paid");
+        table.filters.min_price = 30;
+        table.filters.max_price = 60;
+        assert_eq!(ids(&mut table), [1]);
+        table.filters = Filters {
+            exclude_sale: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&mut table), [4, 5]);
+
+        let currency = aurora_i18n::currency();
+        assert_eq!(table.rows[1].cell(Column::Price), format!("{currency} 20"));
+        let from = aurora_i18n::tr!("area-search-from-price", price = format!("{currency} 300"));
+        assert_eq!(table.rows[2].cell(Column::Price), from);
+        assert_eq!(table.rows[3].cell(Column::Price), "");
+        // an object to buy keeps its own price
+        table.rows[0].pay = pay(5, true);
+        assert_eq!(table.rows[0].cell(Column::Price), format!("{currency} 50"));
+    }
 
     #[test]
     fn area_search_matches_group_last_owner_and_whole_field_regex() {
@@ -611,7 +680,7 @@ impl Table {
             let (a, b) = (&rows[*a], &rows[*b]);
             let order = match sort {
                 Column::Distance => a.distance.total_cmp(&b.distance),
-                Column::Price => a.price.cmp(&b.price),
+                Column::Price => a.asks().cmp(&b.asks()),
                 Column::Name => a.keys[0].cmp(&b.keys[0]),
                 Column::Description => a.keys[1].cmp(&b.keys[1]),
                 Column::Owner => a.keys[2].cmp(&b.keys[2]),

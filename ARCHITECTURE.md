@@ -1716,6 +1716,11 @@ packets while preserving Build and Inspect selections. Metadata has a separate
 live-object cache, independent of the build tool's small cache. Land impact has
 its own live-object cache, supplied by GetObjectCost batches of at most 64 ids,
 at most 192 outstanding, with timeout-bounded retries. Unknown costs remain unknown.
+`app/area_search/prices.rs` asks vendors paid through a script for their price
+(RequestPayPrice): 8 at a time, 32 outstanding, nearest first, only while the
+list is filtered or sorted by price or shows it (`AreaSearchUi::wants_prices`),
+or for the one selected object. Tip jars have no set price and are not for
+sale.
 Attachments are opt-in; ancestry distinguishes attachment roots from child prims,
 and distances use their bone-anchored scene transforms. Exclusions run before requests. Recent query
 provenance survives window closure through the network timeout, so delayed and duplicate

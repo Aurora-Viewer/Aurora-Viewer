@@ -25,6 +25,8 @@
 //! Area Search's live data and bounded ObjectSelect/ObjectDeselect requests.
 //! FSAreaSearch::findObjects / processRequestQueue / requestObjectProperties
 //! (indra/newview/fsareasearch.cpp). Avatars are excluded; attachments are opt-in.
+mod prices;
+
 use super::*;
 use crate::object_stage::Place;
 use crate::ui::area_search::{Action, Env, Facts, MenuLocks, Row};
@@ -92,6 +94,8 @@ pub(super) struct Feed {
     /// Touches waiting for their turn: when, which object.
     touches: VecDeque<(Instant, Uuid)>,
     props: HashMap<Uuid, ObjectProps>,
+    /// What the vendors ask, those paid through a script.
+    prices: prices::Prices,
     costs: HashMap<Uuid, f32>,
     cost_pending: HashMap<u64, (Instant, Vec<Uuid>)>,
     cost_asked: HashMap<Uuid, Instant>,
@@ -124,6 +128,8 @@ impl Feed {
         let last_request = self.last_request;
         let cost_pending = std::mem::take(&mut self.cost_pending);
         let cost_asked = std::mem::take(&mut self.cost_asked);
+        let mut prices = std::mem::take(&mut self.prices);
+        prices.clear(Instant::now());
         *self = Self {
             touches,
             requests,
@@ -131,8 +137,15 @@ impl Feed {
             last_request,
             cost_pending,
             cost_asked,
+            prices,
             ..Default::default()
         };
+    }
+
+    /// PayPriceReply. Whether Area Search had asked for it.
+    pub(super) fn on_pay_price(&mut self, object: Uuid, default: i32, buttons: &[i32]) -> bool {
+        // the rows take it at the next reading of the list
+        self.prices.on_reply(object, default, buttons)
     }
 
     pub(super) fn on_closed_properties(&mut self, props: &[ObjectProps]) {
@@ -377,6 +390,7 @@ impl App {
         if refresh {
             self.area_search_feed.props.clear();
             self.area_search_feed.costs.clear();
+            self.area_search_feed.prices.clear(now);
             // Keep outstanding requests: repeated Refresh must not bypass the cap.
             self.area_search_feed.next = None;
         }
@@ -693,7 +707,11 @@ impl App {
         self.area_search_feed
             .costs
             .retain(|id, _| self.world.objects.index_of_uuid(id).is_some());
+        self.area_search_feed
+            .prices
+            .retain(|id| self.world.objects.index_of_uuid(id).is_some());
         let area_costs = &self.area_search_feed.costs;
+        let prices = &self.area_search_feed.prices;
         let store = &world.objects;
         let agent = world.agent_global().unwrap_or_default();
         let origin = world.main_origin().unwrap_or_default();
@@ -773,9 +791,18 @@ impl App {
                     }
                     row.price = (p.sale_type != 0).then_some(p.sale_price);
                 }
-                Some((row, o.key))
+                // an object for sale by itself keeps that price
+                let payable = if row.loaded && row.price.is_none() {
+                    prices::payable(store, o)
+                } else {
+                    Vec::new()
+                };
+                (row.pay, row.pay_waiting) = prices.of(&payable);
+                Some(((row, o.key), payable))
             })
             .collect();
+        let (rows, payable): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let price_questions = self.area_search_price_questions(&rows, &payable, now);
         let candidates = nearest_first(&rows);
         let packets = self.area_search_feed.requests(&candidates, now);
         self.area_search_ui.table.pending = rows.iter().filter(|(r, _)| !r.loaded).count();
@@ -857,9 +884,35 @@ impl App {
             );
             self.area_search_feed.cost_pending.insert(tag, (now, ids));
         }
-        for command in property_commands(packets, &kept) {
+        for command in property_commands(packets, &kept).into_iter().chain(price_questions) {
             self.send(command);
         }
+    }
+
+    /// The vendors to ask their price now, the nearest first: all of them
+    /// while the window shows or goes by prices, else the one selected, for its
+    /// card.
+    fn area_search_price_questions(&mut self, rows: &[(Row, ObjKey)], payable: &[Vec<Uuid>], now: Instant) -> Vec<NetCommand> {
+        let ui = &self.area_search_ui;
+        let all = ui.wants_prices();
+        let selected = ui.selection.single();
+        let mut waiting: Vec<_> = rows
+            .iter()
+            .zip(payable)
+            .filter(|((r, _), _)| r.pay_waiting && (all || selected == Some(r.id)))
+            .flat_map(|((r, key), prims)| prims.iter().map(|id| (r.distance, *id, key.region)))
+            .collect();
+        waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let regions: HashMap<_, _> = waiting.iter().map(|(_, id, region)| (*id, *region)).collect();
+        self.area_search_feed
+            .prices
+            .next_to_ask(waiting.into_iter().map(|(_, id, _)| id), now)
+            .into_iter()
+            .map(|object| NetCommand::RequestPayPrice {
+                handle: regions[&object],
+                object,
+            })
+            .collect()
     }
 }
 

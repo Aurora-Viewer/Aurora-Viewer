@@ -583,6 +583,13 @@ impl Interactions {
         }
     }
 
+    /// The Pay window is open on this object and has its amounts already.
+    pub fn knows_prices(&self, object: Uuid) -> bool {
+        self.dialog.as_ref().is_some_and(|d| {
+            d.target.action == Action::Pay && d.target.object == object && d.check.as_ref().map_or(&d.prices, |c| &c.prices).is_some()
+        })
+    }
+
     pub fn on_prices(&mut self, object: Uuid, default: i32, buttons: Vec<i32>) {
         if let Some(d) = &mut self.dialog
             && d.target.action == Action::Pay

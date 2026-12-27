@@ -289,10 +289,19 @@ pub(super) fn details(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, 
         });
         if open {
             let n = |v: u32| aurora_i18n::integer(i64::from(v));
-            let price = row.price.map_or_else(
-                || aurora_i18n::tr!("area-search-not-for-sale").to_owned(),
-                |v| format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(i64::from(v))),
-            );
+            let price = match row.asks() {
+                Some(v) => {
+                    let price = format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(i64::from(v)));
+                    if row.asks_from() {
+                        aurora_i18n::tr!("area-search-from-price", price = price)
+                    } else {
+                        price
+                    }
+                }
+                // a vendor that has not said its price yet
+                None if row.pay_waiting => "…".to_owned(),
+                None => aurora_i18n::tr!("area-search-not-for-sale").to_owned(),
+            };
             let facts = env.facts;
             let triangles = facts.map_or("…".to_owned(), |f| n(f.triangles));
             let memory = facts.map_or("…".to_owned(), |f| crate::ui::inspect::megabytes(f.texture_memory));

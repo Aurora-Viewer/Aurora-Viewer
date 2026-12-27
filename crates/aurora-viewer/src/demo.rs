@@ -4977,6 +4977,14 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
             }])]
         }
         aurora_net::NetCommand::SendAbuseReport(_) => vec![NetEvent::AbuseReportSent(Ok(()))],
+        aurora_net::NetCommand::RequestPayPrice { object, .. } if market::pay_reply(*object).is_some() => market::pay_reply(*object)
+            .map(|(default, buttons)| NetEvent::PayPrice {
+                object: *object,
+                default,
+                buttons,
+            })
+            .into_iter()
+            .collect(),
         aurora_net::NetCommand::RequestPayPrice { object, .. }
             if *object == action_id(972)
                 || (*object == action_id(974) && std::env::var("AURORA_DEMO_ACTIONS").is_ok_and(|m| m.starts_with("pay-linked-menu"))) =>
