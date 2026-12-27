@@ -6,10 +6,11 @@
 //! `AURORA_SNOW_LYING=1` puts snow on it.
 //!
 //! - `street`: a clear night. A pillar over every street lamp under its
-//!   small cap, over the houses' porch lights and over the far lamps, as tall
-//!   in the view; none over the two closed lanterns (the second lamp and the
-//!   eighth), nor over the lamp in the bus shelter on the right (under its
-//!   roof) nor over the pink sign on the left (it glows, and gives no light).
+//!   small cap, over the two glass lanterns among them (the second and the
+//!   eighth), over the houses' porch lights and over the far lamps, as tall
+//!   in the view; none over the fourth lamp, shut in a metal box, nor over the
+//!   lamp in the bus shelter on the right (under its roof) nor over the pink
+//!   sign on the left (it glows, and gives no light).
 //! - `day`: the same street in the afternoon: no pillar.
 //! - `walk`: the street at night to walk in: the camera, the interface and
 //!   the weather are left to the user, who turns the pillars on.
@@ -165,10 +166,10 @@ fn street() -> Vec<ObjectUpdate> {
         out.push(prim(id, pos, Quat::IDENTITY, scale, boxp, face, extra, ""));
     };
     const POST: [f32; 3] = [0.12, 0.12, 0.13];
-    // the panes of the lanterns, added once the rest is up
+    // the glass panes of the lanterns, added once the rest is up
     let mut panes: Vec<(Vec3, Vec3)> = Vec::new();
     // the street's lamps: a post, the lamp at its top under a small cap; two
-    // are lanterns, their glass and their top all around the lamp
+    // are lanterns, with glass around the lamp, and one is shut in a box
     for k in 0..9u8 {
         let side = if k % 2 == 0 { -1.0 } else { 1.0 };
         let (x, y) = (108.0 + f32::from(k) * 15.0, STREET + side * 6.0);
@@ -176,7 +177,8 @@ fn street() -> Vec<ObjectUpdate> {
         put(Vec3::new(x, y, g + 2.5), Vec3::new(0.14, 0.14, 5.0), POST, false, None);
         let color = [SODIUM, WHITE, WARM, GREEN][usize::from(k) % 4];
         put(Vec3::new(x, y, g + 5.15), Vec3::new(0.35, 0.35, 0.3), color, true, Some(12.0));
-        let lantern = k == 1 || k == 7;
+        let shut = k == 3;
+        let lantern = shut || k == 1 || k == 7;
         let top = g + if lantern { 5.75 } else { 5.35 };
         put(Vec3::new(x, y, top), Vec3::new(0.9, 0.9, 0.06), POST, false, None);
         if lantern {
@@ -186,8 +188,16 @@ fn street() -> Vec<ObjectUpdate> {
             }
             let middle = Vec3::new(x, y, g + 5.35);
             for side in [-0.36, 0.36] {
-                panes.push((middle + Vec3::X * side, Vec3::new(0.02, 0.7, 0.74)));
-                panes.push((middle + Vec3::Y * side, Vec3::new(0.7, 0.02, 0.74)));
+                for (pos, scale) in [
+                    (middle + Vec3::X * side, Vec3::new(0.02, 0.7, 0.74)),
+                    (middle + Vec3::Y * side, Vec3::new(0.7, 0.02, 0.74)),
+                ] {
+                    if shut {
+                        put(pos, scale, POST, false, None);
+                    } else {
+                        panes.push((pos, scale));
+                    }
+                }
             }
         }
     }

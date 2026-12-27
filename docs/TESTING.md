@@ -5804,10 +5804,11 @@ both open states and the selection count. Capture at frame 620.
   lamp under its small cap, each porch light and each far lamp, in the lamp's
   colour, about as tall in the view near and far, soft, some wider and some
   hanging clear over their lamp, hidden by the houses in front; next to none
-  over the nearest lamps (none within 12 m, all of it from 45 m on); none over the closed lanterns (the white one beside the pink sign,
-  a green one at the far end), over the lamp under the bus shelter's roof
-  (right), nor over the pink sign (left), which glows and gives no light. `day` is the same street in the
-  afternoon: no pillar. `walk` is the street at night to walk in: the
+  over the nearest lamps (none within 12 m, all of it from 45 m on), a faint
+  one over the glass lantern beside the pink sign; none over the lamp shut in
+  a metal box (the second on the left), over the one under the bus
+  shelter's roof (right), nor over the pink sign (left), which glows and
+  gives no light. `day` is the same street in the afternoon: no pillar. `walk` is the street at night to walk in: the
   camera and the weather are left to you (turn the card on in the Aurora
   Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
   is the brightest and tallest, `=0.5,0.5,0` all alike and standing on
