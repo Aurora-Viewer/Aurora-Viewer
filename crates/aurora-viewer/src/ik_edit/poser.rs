@@ -432,7 +432,7 @@ impl Editor {
     }
     /// The Other bones listed this frame: weighted by a rigged mesh of the
     /// subject, or moved by its pose (a loaded pose that bends a wing keeps
-    /// it reachable to reset, a starting point set on it too). Aurora's own: the Legacy Viewer lists every
+    /// it reachable to reset, a starting point set on it too). Aurora's own: Firestorm lists every
     /// Other bone. The ones inside the body (`inner_bone`: the spine, the
     /// groin, the skull) go to the full window's list alone, never to the
     /// world nor the compact window, even used: the spine's are collapsed
