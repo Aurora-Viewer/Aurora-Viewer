@@ -41,7 +41,10 @@ impl Recovery {
 
 impl App {
     pub(super) fn follow_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        let Some(id) = self.world.following_avatar else { return };
+        let Some(id) = self.world.following_avatar else {
+            self.world.teleport_invites.clear_pending_follow_lure();
+            return;
+        };
         let name = self
             .world
             .person_name(&id)
@@ -69,6 +72,7 @@ impl App {
         if actions.save {
             self.settings.save();
         }
+        self.process_follow_lure_auto_accept();
     }
 
     pub(super) fn recover_blocked_follow(&mut self) -> bool {
@@ -156,6 +160,75 @@ impl App {
             }
         }
         true
+    }
+
+    pub(super) fn process_follow_lure_auto_accept(&mut self) {
+        let Some(leader) = self.world.following_avatar else {
+            self.world.teleport_invites.clear_pending_follow_lure();
+            return;
+        };
+        let busy = self.world.teleporting;
+        let Some(invite) = self.world.teleport_invites.pending_follow_lure_invite(
+            self.world.teleport_invites.follow_session,
+            Some(leader),
+            self.settings.follow.auto_accept_teleport_from_followed,
+            busy,
+        ) else {
+            if let Some(pending) = self.world.teleport_invites.pending_follow_lure {
+                let valid_session = pending.follow_session == self.world.teleport_invites.follow_session;
+                let valid_leader = Some(pending.from) == Some(leader);
+                let enabled = self.settings.follow.auto_accept_teleport_from_followed;
+                if !valid_session || !valid_leader || !enabled {
+                    self.world.teleport_invites.clear_pending_follow_lure();
+                }
+            }
+            return;
+        };
+        let Some(cmd) = self.world.teleport_invites.follow_lure_accept_command(invite) else {
+            self.world.teleport_invites.clear_pending_follow_lure();
+            return;
+        };
+        let name = self.world.person_name(&leader).unwrap_or_default();
+        if self.request_follow_lure_teleport(cmd, name, leader) {
+            let _ = self.world.answer_teleport_invite(invite, true);
+            self.world.teleport_invites.clear_pending_follow_lure();
+        } else {
+            self.world.teleport_invites.clear_pending_follow_lure();
+        }
+    }
+
+    fn request_follow_lure_teleport(&mut self, command: NetCommand, dest: String, leader: uuid::Uuid) -> bool {
+        if !self.user_teleport_allowed(&command) {
+            return false;
+        }
+        let follow_session = self.world.teleport_invites.follow_session;
+        self.begin_teleport_for_follow(dest, true, leader, follow_session);
+        self.send(command);
+        true
+    }
+
+    fn begin_teleport_for_follow(&mut self, dest: String, show_progress: bool, leader: uuid::Uuid, follow_session: u64) {
+        self.portal_journey = None;
+        self.drop_clicks();
+        self.stop_autopilot(true);
+        if self.hud_drag.is_some() {
+            self.on_left_release();
+        }
+        self.release_object_hold();
+        self.tp_dest = Some(dest);
+        self.media.on_teleport();
+        self.world.begin_teleport(show_progress);
+        self.send_animation_stops();
+        // Keep follow intent/recovery for the accepted lure from the followed avatar.
+        self.world.teleport_invites.follow_session = follow_session;
+        self.follow_recovery = Some(Recovery {
+            leader,
+            started: Instant::now(),
+            arrived: !self.world.teleporting,
+        });
+        self.world.following_avatar = Some(leader);
+        self.follow_ui.open = true;
+        self.follow_ui.target_missing = true;
     }
 }
 

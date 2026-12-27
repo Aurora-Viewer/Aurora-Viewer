@@ -137,6 +137,15 @@ pub struct Invite {
 /// Invitations kept once answered, for the conversation cards.
 const MAX_INVITES: usize = 50;
 
+/// A follow-lure auto-accept candidate queued at IM receipt and dispatched
+/// later, once movement/follow-window input has been handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingFollowLure {
+    pub invite: u64,
+    pub from: Uuid,
+    pub follow_session: u64,
+}
+
 #[derive(Default)]
 pub struct TeleportInvites {
     pub list: Vec<Invite>,
@@ -153,6 +162,10 @@ pub struct TeleportInvites {
     pub(crate) request_answers: Vec<Uuid>,
     /// Auto-accept teleport offers from the avatar we are following.
     pub auto_accept_followed_lure: bool,
+    /// Current follow session token; incremented when a new follow starts.
+    pub follow_session: u64,
+    /// Candidate lure from the followed avatar, accepted only at dispatch.
+    pub pending_follow_lure: Option<PendingFollowLure>,
 }
 
 impl TeleportInvites {
@@ -192,6 +205,35 @@ impl TeleportInvites {
 
     pub fn take_commands(&mut self) -> Vec<NetCommand> {
         std::mem::take(&mut self.out)
+    }
+
+    pub fn clear_pending_follow_lure(&mut self) {
+        self.pending_follow_lure = None;
+    }
+
+    pub fn pending_follow_lure_invite(&self, follow_session: u64, leader: Option<Uuid>, enabled: bool, teleport_busy: bool) -> Option<u64> {
+        let pending = self.pending_follow_lure?;
+        if teleport_busy {
+            return None;
+        }
+        if !enabled || Some(pending.from) != leader || pending.follow_session != follow_session {
+            return None;
+        }
+        let inv = self.list.iter().find(|v| v.id == pending.invite)?;
+        if inv.answer != Answer::Pending || inv.from != pending.from || inv.rating != Rating::Allowed {
+            return None;
+        }
+        matches!(inv.kind, InviteKind::Offer { .. }).then_some(pending.invite)
+    }
+
+    pub fn follow_lure_accept_command(&self, invite: u64) -> Option<NetCommand> {
+        let inv = self.list.iter().find(|v| v.id == invite && v.answer == Answer::Pending)?;
+        match inv.kind {
+            InviteKind::Offer { lure, godlike, .. } if inv.rating == Rating::Allowed => {
+                Some(NetCommand::AcceptLure { lure_id: lure, godlike })
+            }
+            _ => None,
+        }
     }
 }
 
@@ -346,9 +388,12 @@ impl World {
             && self.teleport_invites.auto_accept_followed_lure
             && self.following_avatar == Some(im.from_agent_id)
         {
-            log::info!("teleport: auto-accepted offer from followed avatar {}", im.from_agent_id);
-            let commands = self.answer_teleport_invite(invite, true);
-            self.teleport_invites.out.extend(commands);
+            log::info!("teleport: queued follow-lure auto-accept candidate from {}", im.from_agent_id);
+            self.teleport_invites.pending_follow_lure = Some(PendingFollowLure {
+                invite,
+                from: im.from_agent_id,
+                follow_session: self.teleport_invites.follow_session,
+            });
         }
         if let Rating::Blocked(_) = rating {
             if let Some(v) = self.teleport_invites.list.iter_mut().find(|v| v.id == invite) {
@@ -994,22 +1039,31 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_avatar_lure_is_auto_accepted_when_enabled() {
+    fn a_followed_avatar_lure_is_queued_for_dispatch_when_enabled() {
         let root = temp();
         let mut w = world(&root);
         login(&mut w, "A", "A");
         w.following_avatar = Some(JANE);
         w.teleport_invites.auto_accept_followed_lure = true;
+        w.teleport_invites.follow_session = 7;
         w.on_im(im(im::LURE_USER, "Come here", b"256000|256256|128|64|22|0|1|0|M\0"));
-        let cmds = w.teleport_invites.take_commands();
+        assert!(w.teleport_invites.take_commands().is_empty(), "must not accept at IM receipt");
+        assert_eq!(w.teleport_invites.list[0].answer, Answer::Pending);
+        let pending = w.teleport_invites.pending_follow_lure.expect("queued candidate");
+        assert_eq!(pending.from, JANE);
+        assert_eq!(pending.follow_session, 7);
+        let invite = w
+            .teleport_invites
+            .pending_follow_lure_invite(7, Some(JANE), true, false)
+            .expect("dispatchable invite");
+        let cmd = w.teleport_invites.follow_lure_accept_command(invite).expect("accept command");
         assert!(matches!(
-            &cmds[..],
-            [NetCommand::AcceptLure {
+            cmd,
+            NetCommand::AcceptLure {
                 lure_id: LURE,
                 godlike: false
-            }]
+            }
         ));
-        assert_eq!(w.teleport_invites.list[0].answer, Answer::Accepted);
         clean(&w, &root);
     }
 
@@ -1036,6 +1090,32 @@ mod tests {
         w.on_im(im(im::LURE_USER, "Come here", b"256000|256256|128|64|22|0|1|0|M\0"));
         assert!(w.teleport_invites.take_commands().is_empty());
         assert_eq!(w.teleport_invites.list[0].answer, Answer::Pending);
+        assert!(w.teleport_invites.pending_follow_lure.is_none());
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn queued_follow_lure_candidate_is_invalidated_by_session_leader_setting_or_busy_state() {
+        let root = temp();
+        let mut w = world(&root);
+        login(&mut w, "A", "A");
+        w.following_avatar = Some(JANE);
+        w.teleport_invites.auto_accept_followed_lure = true;
+        w.teleport_invites.follow_session = 3;
+        w.on_im(im(im::LURE_USER, "Come here", b"256000|256256|128|64|22|0|1|0|M\0"));
+        let invite = w.teleport_invites.pending_follow_lure.unwrap().invite;
+        assert!(w.teleport_invites.pending_follow_lure_invite(3, Some(JANE), true, true).is_none());
+        assert!(w.teleport_invites.pending_follow_lure_invite(4, Some(JANE), true, false).is_none());
+        assert!(
+            w.teleport_invites
+                .pending_follow_lure_invite(3, Some(Uuid::from_u128(99)), true, false)
+                .is_none()
+        );
+        assert!(w.teleport_invites.pending_follow_lure_invite(3, Some(JANE), false, false).is_none());
+        assert_eq!(
+            w.teleport_invites.pending_follow_lure_invite(3, Some(JANE), true, false),
+            Some(invite)
+        );
         clean(&w, &root);
     }
 

@@ -248,8 +248,11 @@ impl App {
         self.world.following_avatar = pilot.leader;
         if follow {
             ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
+            self.world.teleport_invites.follow_session = self.world.teleport_invites.follow_session.wrapping_add(1);
+            self.world.teleport_invites.clear_pending_follow_lure();
         }
         self.follow_ui.target_missing = false;
+        self.follow_ui.target_missing_since = None;
         self.autopilot = Some(pilot);
         self.autopilot_stop_pending = false;
         self.autopilot_flags = 0;
@@ -262,6 +265,7 @@ impl App {
     fn keep_follow_intent_for_missing_target(&mut self, id: uuid::Uuid) {
         if self.world.following_avatar != Some(id) || !self.follow_ui.target_missing {
             log::info!("autopilot: follow target missing, keeping intent for teleport auto-accept");
+            self.follow_ui.target_missing_since = Some(Instant::now());
         }
         self.autopilot = None;
         self.autopilot_flags = control::STOP;
@@ -269,6 +273,7 @@ impl App {
         self.follow_recovery = None;
         self.world.following_avatar = Some(id);
         self.follow_ui.target_missing = true;
+        self.follow_ui.target_missing_since.get_or_insert_with(Instant::now);
         ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
     }
 
@@ -296,8 +301,11 @@ impl App {
         }
         self.follow_ui.open = false;
         self.follow_ui.target_missing = false;
+        self.follow_ui.target_missing_since = None;
         self.follow_recovery = None;
         self.world.following_avatar = None;
+        self.world.teleport_invites.clear_pending_follow_lure();
+        self.world.teleport_invites.follow_session = self.world.teleport_invites.follow_session.wrapping_add(1);
         let Some(ap) = self.autopilot.take() else {
             return;
         };
@@ -372,9 +380,15 @@ impl App {
                 return;
             }
             if autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0).is_some() {
+                self.follow_ui.target_missing_since = None;
                 self.travel_to_avatar(id, true);
             } else {
                 self.follow_ui.target_missing = true;
+                let since = self.follow_ui.target_missing_since.get_or_insert_with(Instant::now);
+                if Instant::now().saturating_duration_since(*since) >= Duration::from_secs(120) {
+                    log::info!("autopilot: follow target missing too long, stopped");
+                    self.stop_autopilot(true);
+                }
             }
             return;
         }

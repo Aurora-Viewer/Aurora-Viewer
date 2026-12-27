@@ -5,6 +5,7 @@ use crate::{autopilot::FollowSettings, theme::Palette};
 pub struct FollowUi {
     pub open: bool,
     pub target_missing: bool,
+    pub target_missing_since: Option<std::time::Instant>,
     save_pending: bool,
     #[cfg(test)]
     rects: Vec<egui::Rect>,
