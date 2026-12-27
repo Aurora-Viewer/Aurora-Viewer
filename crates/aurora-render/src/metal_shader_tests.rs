@@ -534,6 +534,19 @@ fn production_shaders_pass_on_metal() {
     assert!(modules > 60 && entries > 150, "{modules} modules, {entries} entry points");
 }
 
+/// The scene with one walk of the lamps on a legacy face, and with the two
+/// a Mac keeps (`one_lamp_walk`): this set is checked on every system.
+#[test]
+fn the_scene_passes_on_metal_with_one_walk_of_the_lamps_and_with_two() {
+    let scene = crate::renderer::scene_shader_source(metal(), ShaderPaths::ALL);
+    let two = crate::two_lamp_walks(&scene);
+    let one = two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK);
+    assert!(one != two, "the scene lights its legacy faces with the lamps");
+    for source in [one, two] {
+        check(&source, capabilities(metal())).unwrap_or_else(|failures| panic!("{}", failures.join("\n")));
+    }
+}
+
 #[test]
 fn traced_shaders_pass_on_a_bare_device_with_ray_queries() {
     let (modules, entries) = check_all("bare with ray queries", bare_with_ray_queries(), true);

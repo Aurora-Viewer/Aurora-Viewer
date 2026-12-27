@@ -16960,6 +16960,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
+| `AURORA_LAMP_WALKS=1` or `2` | Under a classic sky, a shiny legacy face takes its colour and its highlights from one walk of the lamps (`1`, the default except on a Mac), or from a walk for each, as before (`2`, the default on a Mac): same image, to compare the cost |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | Submit even faces excluded by the opacity tests for occlusion depth and the rigged solid, fringe colour and coverage passes, continuously or five seconds in ten, to compare the cost at the same image |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
@@ -19733,6 +19734,17 @@ What the inventory must show with these scenarios:
   lies whole in one state give both figures from one session, one place).
   Main view only: the reflections and the probes' captures always take the
   shortcuts.
+- **`AURORA_LAMP_WALKS=1|2`**: under a classic sky a legacy face takes its
+  colour and its highlights from the lamps around it. `1`: one walk of the
+  lamps gives both (`legacy_local` in `object.wgsl`); `2`: a walk for each,
+  as before. The image is the same, `1` costs less where many lamps reach
+  shiny faces: compare the `g_objects` time on the same scene with
+  `AURORA_PROFILE=1`. A Mac takes `2` by default: Apple's compiler for the
+  M3, M4 and M5 refused pipelines written like `1` before (#4687). To try
+  one, launch the demo with `1` under a classic sky, for a minute or two:
+  the log must say `pipeline fold: a set made for the frame's switches` and
+  never `a folded pipeline was refused` (the picture stays right then, as
+  the general pipelines draw), and the faces must not go black.
 - **`AURORA_DEPTH_FACE_CULL=off|alt`** also controls the rigged depth
   and split passes. The half-covered passes can omit a face whose
   tint is below 50 % opacity. The nearly opaque depth pass can omit it

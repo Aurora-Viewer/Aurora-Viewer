@@ -871,7 +871,9 @@ no such value. The same file holds the reads a face leaves out because it does
 not use their result (`read_skip`): the sky's reflection and the reflected
 ray's occlusion in `shade_pbr`, counted with and without the shortcut, and the
 normal, specular and emissive maps a face does not have (`eval_material_base`
-in `object.wgsl`), checked against the reserved textures' texels.
+in `object.wgsl`), checked against the reserved textures' texels; and the one
+walk of the lamps a legacy face takes its colour and its highlights from
+(`legacy_local` in `object.wgsl`), compared with a walk for each.
 
 Texture imports and material maps share the PNG channel normalization in
 `aurora-assets/src/import_texture.rs`: expand luminance to RGB, retain alpha
