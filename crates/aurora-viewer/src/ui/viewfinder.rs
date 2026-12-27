@@ -21,6 +21,8 @@ mod light;
 mod looks;
 pub mod placed_lights;
 mod presets;
+pub(super) mod side_panel;
+pub(super) use controls::segmented;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
@@ -197,8 +199,9 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
-    /// The dock's Inventory button.
-    pub inventory: InventoryButton,
+    /// The dock's Inventory and Edit buttons.
+    pub inventory: DockTool,
+    pub edit: DockTool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
     /// What the light panel's studio lights are placed with; None where
@@ -210,13 +213,14 @@ pub struct Frame<'a> {
     pub images: &'a std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
 }
 
-/// The dock's Inventory button (app/photo_inventory.rs).
+/// The dock's Inventory and Edit buttons (app/photo_inventory.rs,
+/// app/photo_edit.rs).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub enum InventoryButton {
+pub enum DockTool {
     /// None in the outfit's square photo mode.
     #[default]
     Absent,
-    /// Greyed: RLVa's @showinv.
+    /// Greyed: RLVa's @showinv, or its locks on building.
     Blocked,
     Closed,
     Open,
@@ -258,6 +262,8 @@ pub enum Out {
     Poser,
     /// The inventory opened over the picture, or closed (#2349).
     Inventory,
+    /// The Build tools opened over the picture, or closed.
+    Edit,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
@@ -1203,7 +1209,7 @@ impl Viewfinder {
         }
 
         // the histogram
-        let h = Rect::from_min_size(Pos2::new(screen.right() - GAP - 150.0, screen.top() + 52.0), Vec2::new(150.0, 62.0));
+        let h = histogram_place(screen, self.columns);
         back.rect_filled(h, ctx.global_style().visuals.window_corner_radius, p.navy.gamma_multiply(0.45));
         back.rect_stroke(
             h,
@@ -1963,16 +1969,28 @@ impl Viewfinder {
         }
         // the toolbar's Inventory: change clothes or add an item
         // without leaving the shot
-        if f.inventory != InventoryButton::Absent {
-            let blocked = f.inventory == InventoryButton::Blocked;
+        if f.inventory != DockTool::Absent {
+            let blocked = f.inventory == DockTool::Blocked;
             let tip = if blocked {
                 aurora_i18n::tr!("photo-vf-inventory-blocked-tip")
             } else {
                 aurora_i18n::tr!("photo-vf-inventory-tip")
             };
-            let lit = f.inventory == InventoryButton::Open;
+            let lit = f.inventory == DockTool::Open;
             if dock_button_if(ui, p, Face::Icon("briefcase-filled"), tip, lit, !blocked) {
                 out.push(Out::Inventory);
+            }
+        }
+        // the toolbar's "Build - Edit": move a prop, or what is worn
+        if f.edit != DockTool::Absent {
+            let blocked = f.edit == DockTool::Blocked;
+            let tip = if blocked {
+                aurora_i18n::tr!("photo-vf-edit-blocked-tip")
+            } else {
+                aurora_i18n::tr!("photo-vf-edit-tip")
+            };
+            if dock_button_if(ui, p, Face::Icon("pointer-filled"), tip, f.edit == DockTool::Open, !blocked) {
+                out.push(Out::Edit);
             }
         }
         if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
@@ -2271,7 +2289,7 @@ impl Viewfinder {
                             ));
                             v.push((
                                 aurora_i18n::tr!("photo-vf-help-escape").to_owned(),
-                                aurora_i18n::tr!("photo-vf-help-escape-steps"),
+                                aurora_i18n::tr!("photo-vf-help-escape-order"),
                             ));
                             v
                         }),
@@ -2321,33 +2339,14 @@ impl Viewfinder {
         view: &View,
         out: &mut Vec<Out>,
     ) {
-        egui::Area::new(Id::unique("vf_drawer"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(Pos2::new(dock_left(screen, self.columns), screen.top() + 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(316.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-drawer"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.drawer = false;
-                            }
-                        });
-                    });
-                    let mut actions = Vec::new();
-                    // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 190.0).max(160.0);
-                    panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
-                    out.extend(actions.into_iter().map(Out::Panel));
-                });
-            });
+        side_panel::shell(ctx, p, "vf_drawer", screen, dock_left(screen, self.columns), &mut |ui| {
+            if side_panel::title(ui, p, aurora_i18n::tr!("photo-vf-drawer")) {
+                self.drawer = false;
+            }
+            let mut actions = Vec::new();
+            panel.drawer(ui, p, s, fov, default_fov, view, screen, &mut actions);
+            out.extend(actions.into_iter().map(Out::Panel));
+        });
     }
 }
 
@@ -2524,16 +2523,23 @@ fn dock_left(screen: Rect, columns: usize) -> f32 {
     screen.right() - 84.0 - second
 }
 
-/// The dock's columns on this `screen`: twelve buttons, and the inventory's.
-fn columns_on(screen: Rect, inventory: InventoryButton) -> usize {
-    let buttons = if inventory == InventoryButton::Absent { 12 } else { 13 };
+/// The histogram: beside the dock, above where the panels start.
+fn histogram_place(screen: Rect, columns: usize) -> Rect {
+    let size = Vec2::new(150.0, 62.0);
+    Rect::from_min_size(Pos2::new(dock_left(screen, columns) - size.x, screen.top() + 52.0), size)
+}
+
+/// The dock's columns on this `screen`: twelve buttons, and the inventory's
+/// with Edit's, which are absent together (the outfit's square photo mode).
+fn columns_on(screen: Rect, inventory: DockTool) -> usize {
+    let buttons = if inventory == DockTool::Absent { 12 } else { 14 };
     dock_columns(screen.height() - 2.0 * DOCK_CLEAR, buttons)
 }
 
 /// The room of the windows over the picture (the poser's, the inventory's…):
 /// the whole `screen` but the dock, whose shutter stays in reach. A window
 /// against the right edge moves clear of it, and comes back with the room.
-pub(crate) fn windows_room(screen: Rect, inventory: InventoryButton) -> Rect {
+pub(crate) fn windows_room(screen: Rect, inventory: DockTool) -> Rect {
     let right = dock_left(screen, columns_on(screen, inventory));
     Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom()))
 }
@@ -2934,15 +2940,16 @@ mod dock_tests {
 
     #[test]
     fn the_dock_folds_in_two_when_the_window_is_too_short() {
-        // a column of 12 is 726 points tall, of 13, 780
-        assert_eq!(dock_columns(780.0, 13), 1);
-        assert_eq!(dock_columns(779.0, 13), 2);
+        // a column of 12 is 726 points tall, of 14, 834
+        assert_eq!(dock_columns(834.0, 14), 1);
+        assert_eq!(dock_columns(833.0, 14), 2);
         assert_eq!(dock_columns(726.0, 12), 1);
         assert_eq!(dock_columns(725.0, 12), 2);
         let on = |height: f32, inventory| columns_on(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), inventory);
-        assert_eq!(on(900.0, InventoryButton::Closed), 1);
-        assert_eq!(on(864.0, InventoryButton::Closed), 2, "a 1080p screen at 125 %");
-        assert_eq!(on(864.0, InventoryButton::Absent), 1);
+        assert_eq!(on(950.0, DockTool::Closed), 1);
+        assert_eq!(on(949.0, DockTool::Closed), 2);
+        assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
+        assert_eq!(on(864.0, DockTool::Absent), 1);
     }
 
     /// The Inventory button with @showinv: seen, greyed, and it does nothing.
@@ -2988,13 +2995,26 @@ mod dock_tests {
     }
 
     #[test]
+    fn the_histogram_stands_clear_of_the_dock_and_the_panels() {
+        for (w, h) in [(1280.0, 640.0), (1600.0, 900.0), (1920.0, 1080.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            for columns in [1, 2] {
+                let place = histogram_place(screen, columns);
+                assert_eq!(place.right(), dock_left(screen, columns));
+                assert_eq!(place.size(), Vec2::new(150.0, 62.0));
+                assert!(place.bottom() < screen.top() + side_panel::TOP);
+            }
+        }
+    }
+
+    #[test]
     fn panels_and_windows_stop_at_the_dock() {
         let tall = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 1080.0));
         let short = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 800.0));
         assert_eq!(dock_left(tall, 1), 1452.0);
         assert_eq!(dock_left(short, 2), 1387.0);
         for (screen, right) in [(tall, 1452.0), (short, 1387.0)] {
-            let room = windows_room(screen, InventoryButton::Open);
+            let room = windows_room(screen, DockTool::Open);
             assert_eq!(room, Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom())));
         }
     }

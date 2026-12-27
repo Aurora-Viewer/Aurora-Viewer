@@ -204,10 +204,13 @@ pub fn picture(size: (u32, u32), aspect: Option<f32>, format: Format) -> [u32; 4
     [w, h, (width - w) / 2, (height - h) / 2]
 }
 
-/// The arguments ffmpeg is run with: raw RGBA frames of `size` on its
-/// standard input at `fps`, cut to `crop` (`picture`), encoded by `encoder`
-/// into `out`, no sound.
+/// The arguments ffmpeg is run with: raw frames of `size` on its standard
+/// input at `fps`, RGBA (read without their alpha for the lossless file), cut
+/// to `crop` (`picture`), encoded by `encoder` into `out`, no sound.
 pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u32), crop: [u32; 4], fps: u32, out: &Path) -> Vec<OsString> {
+    // (the lossless file is written with an alpha it must hold full: a frame's
+    // own is left out, whatever it holds)
+    let pixels = if format == Format::Lossless { "rgb0" } else { "rgba" };
     let mut args: Vec<OsString> = [
         "-hide_banner",
         "-loglevel",
@@ -216,7 +219,7 @@ pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u3
         "-f",
         "rawvideo",
         "-pixel_format",
-        "rgba",
+        pixels,
         "-video_size",
     ]
     .iter()
@@ -268,7 +271,9 @@ pub fn arguments(encoder: &str, format: Format, quality: Quality, size: (u32, u3
             "-pix_fmt",
             "yuv420p",
         ],
-        _ => vec!["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"],
+        // (not `bgr0`, which holds the same colors without an alpha: VLC draws
+        // it in wrong ones on Windows)
+        _ => vec!["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgra"],
     };
     args.extend(codec.into_iter().map(OsString::from));
     args.push(out.as_os_str().to_owned());
@@ -841,6 +846,24 @@ mod tests {
             Path::new("a.mov"),
         ));
         assert!(prores.contains("-c:v prores -profile:v 3"));
+    }
+
+    #[test]
+    fn the_lossless_film_is_written_as_a_player_draws_it_right() {
+        let args = |format: Format| {
+            let encoder = format.encoders()[0];
+            let out = Path::new("film");
+            let args = arguments(encoder, format, Quality::Good, (800, 600), [800, 600, 0, 0], 24, out);
+            args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        // VLC draws an FFV1 film of `bgr0` in wrong colors on Windows
+        let lossless = args(Format::Lossless);
+        assert!(lossless.contains("-c:v ffv1") && lossless.contains("-pix_fmt bgra"), "{lossless}");
+        // its alpha is full: that of a frame is not read
+        assert!(lossless.contains("-pixel_format rgb0"), "{lossless}");
+        for format in Format::ALL.into_iter().filter(|format| *format != Format::Lossless) {
+            assert!(args(format).contains("-pixel_format rgba"), "{format:?}");
+        }
     }
 
     #[test]

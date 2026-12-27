@@ -2347,6 +2347,9 @@ fn reset_rows(
                 run_page(&mut cx, each, None);
             }
         }
+        if page.is_none_or(|only| only == Page::Graphics) {
+            crate::settings::autotune::Hold::chosen(s);
+        }
     });
 }
 

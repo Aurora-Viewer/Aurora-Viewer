@@ -29,7 +29,8 @@
 //! Appearance floater, following LLSidepanelAppearance, LLPanelOutfitsInventory,
 //! LLOutfitGallery and LLPanelOutfitEdit (Firestorm indra/newview, LGPL 2.1).
 
-use super::{icons, menu, widgets};
+use super::widgets::{self, ChoiceList as _};
+use super::{icons, menu};
 use crate::{
     theme::Palette,
     world::{World, appearance as model, outfit_folders::Entry},
@@ -2416,10 +2417,10 @@ fn save_in(ui: &mut egui::Ui, inv: &crate::world::inventory::Inventory, st: &mut
         egui::ComboBox::from_id_salt("outfit_save_in")
             .width(ui.available_width())
             .selected_text(chosen.map(|(id, depth)| name(id, depth)).unwrap_or_default())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (id, depth) in &targets {
                     let label = format!("{}{}", folders::menu_indent(*depth), name(*id, *depth));
-                    if ui.selectable_label(chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
+                    if widgets::choice_label(ui, chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
                         st.save_in = Some(*id);
                     }
                 }

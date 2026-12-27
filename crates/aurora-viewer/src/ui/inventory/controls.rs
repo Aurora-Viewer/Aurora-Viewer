@@ -328,9 +328,9 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
                 .width(100.0)
                 .truncate()
                 .selected_text(current.unwrap_or_else(|| aurora_i18n::tr!("inventory-smart-section").to_owned()))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for s in &saved {
-                        if ui.selectable_label(Some(s.id) == st.active_smart, &s.name).clicked() {
+                        if widgets::choice_label(ui, Some(s.id) == st.active_smart, &s.name).clicked() {
                             open = Some((s.id, s.query.clone()));
                         }
                     }
