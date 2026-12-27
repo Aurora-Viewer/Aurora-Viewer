@@ -1733,7 +1733,7 @@ mod tests {
                 Vec2::new(64.0, 0.0),
                 Vec2::new(-64.0, 0.0),
             ] {
-                let shown = old.shown(time, moved);
+                let shown = old.shown(time, moved, &Default::default());
                 for row in [0, SEA_GRID - 1] {
                     let along = (1..SEA_GRID).map(|j| shown[row * SEA_GRID + j][3] - shown[row * SEA_GRID + j - 1][3]);
                     let up = (1..SEA_GRID).map(|j| shown[j * SEA_GRID + row][3] - shown[(j - 1) * SEA_GRID + row][3]);
