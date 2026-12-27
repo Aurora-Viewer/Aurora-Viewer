@@ -1990,6 +1990,10 @@ pub struct Settings {
     /// lens. All settings saves must write this preference, not the photo lens.
     #[serde(skip)]
     pub photo_fov_before: Option<f32>,
+    /// The same while the Director is open, whose track and lens turn
+    /// `camera.fov` too.
+    #[serde(skip)]
+    pub director_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -3478,6 +3482,7 @@ impl Default for Settings {
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
             photo_fov_before: None,
+            director_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -3871,6 +3876,14 @@ fn saved_window_state(file: &serde_json::Value) -> (Option<bool>, bool) {
 /// (`forced`: a capture, which needs its exact window).
 pub(crate) fn window_starts_maximized(saved_maximized: Option<bool>, saved_size: bool, forced: bool) -> bool {
     !forced && saved_maximized.unwrap_or(!saved_size)
+}
+
+/// The lens held over the user's own view angle, set aside while that angle
+/// is edited ([`Settings::lend_own_fov`]).
+pub struct HeldLens {
+    lens: f32,
+    director: Option<f32>,
+    photo: Option<f32>,
 }
 
 impl Settings {
@@ -5003,6 +5016,56 @@ impl Settings {
         copy
     }
 
+    /// The user's own view angle, under the lens the Director or the photo
+    /// mode holds.
+    pub fn own_fov(&mut self) -> &mut f32 {
+        // (the Director's first: the photo mode opened over it noted its lens)
+        self.director_fov_before
+            .as_mut()
+            .or(self.photo_fov_before.as_mut())
+            .unwrap_or(&mut self.camera.fov)
+    }
+
+    /// Puts the user's own view angle in `camera.fov` while the settings are
+    /// edited (Preferences, the Debug Settings): what is shown and changed
+    /// there is theirs, not the lens the Director or the photo mode holds.
+    /// The lens goes back with [`Settings::take_back_lens`].
+    pub fn lend_own_fov(&mut self) -> Option<HeldLens> {
+        if self.director_fov_before.is_none() && self.photo_fov_before.is_none() {
+            return None;
+        }
+        let own = *self.own_fov();
+        Some(HeldLens {
+            lens: std::mem::replace(&mut self.camera.fov, own),
+            director: self.director_fov_before.take(),
+            photo: self.photo_fov_before.take(),
+        })
+    }
+
+    /// The edit is over: the held lens is in place again, over the user's own
+    /// angle as it is now.
+    pub fn take_back_lens(&mut self, held: Option<HeldLens>) {
+        let Some(held) = held else { return };
+        let own = std::mem::replace(&mut self.camera.fov, held.lens);
+        self.director_fov_before = held.director;
+        self.photo_fov_before = held.photo;
+        *self.own_fov() = own;
+    }
+
+    /// The Director closes: the view angle to go back to, with `opened` the
+    /// one it opened over. The user's own one, which RLVa may have changed
+    /// meanwhile; the photo mode's lens while that one is still open.
+    pub fn end_director_fov(&mut self, opened: f32) -> f32 {
+        let own = self.director_fov_before.take().unwrap_or(opened);
+        match self.photo_fov_before.as_mut() {
+            Some(before) => {
+                *before = own;
+                opened
+            }
+            None => own,
+        }
+    }
+
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
@@ -5018,6 +5081,10 @@ impl Settings {
             self.autotune_hold = Some(hold);
         }
         if let Some(fov) = self.photo_fov_before.take() {
+            self.camera.fov = fov;
+        }
+        // (last: the photo mode opened over the Director noted its lens)
+        if let Some(fov) = self.director_fov_before.take() {
             self.camera.fov = fov;
         }
         // the draw distance being stepped: the user's, unless the user set

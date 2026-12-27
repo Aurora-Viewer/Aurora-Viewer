@@ -1026,7 +1026,10 @@ pub struct App {
     /// settings are saved like the user's).
     demo_money_notices: Option<(bool, bool)>,
     look_focus: Option<(Vec3, Option<uuid::Uuid>)>,
-    look_cursor: (f32, f32),
+    /// The mouse, for the look-at: still or moving.
+    look_mouse: crate::world::lookat::Mouse,
+    /// The view was in mouselook at the last look-at.
+    look_mouselook: bool,
     look_root_at: Vec3,
     lr_since: Option<Instant>,
     /// When the jump key started being held (auto-fly after 0.5 s).
@@ -1592,8 +1595,8 @@ pub struct App {
     day_fetch: Option<(uuid::Uuid, env_day_editor::DayFetch)>,
     /// A Windlight day being read for the day editor's "Import".
     day_import: Option<std::sync::mpsc::Receiver<env_apply::DayImport>>,
-    /// The ExtEnvironment update an editor sent and waits for.
-    env_applying: Option<env_apply::Applying>,
+    /// The ExtEnvironment updates the editors sent and wait for, in order.
+    env_applying: Vec<env_apply::Applying>,
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
@@ -2714,7 +2717,8 @@ impl App {
             demo_earning: None,
             demo_money_notices: None,
             look_focus: None,
-            look_cursor: (0.0, 0.0),
+            look_mouse: Default::default(),
+            look_mouselook: false,
             look_root_at: Vec3::X,
             lr_since: None,
             up_since: None,
@@ -3038,7 +3042,7 @@ impl App {
             day_editor: Default::default(),
             day_fetch: None,
             day_import: None,
-            env_applying: None,
+            env_applying: Vec::new(),
             env_beacons_saved: None,
             demo: false,
             demo_shirts: None,
@@ -4464,6 +4468,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
+        self.director.session_ended();
         self.attention.title.set_account(None);
         self.placed_reset();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
@@ -4642,7 +4647,7 @@ impl App {
         self.day_editor.forget_saves();
         self.day_fetch = None;
         self.day_import = None;
-        self.env_applying = None;
+        self.env_applying.clear();
         self.env_beacons_frame();
         self.world.eep.clear_edit();
         // the favourites as they are at the end of the session, for the
@@ -6161,6 +6166,7 @@ impl App {
             // Alt held: the grab tool has the free cursor, the view stays
             if !self.alt_cursor.free() {
                 self.camera.look(dx, dy, s, &mut self.world.agent);
+                self.look_mouse.looked(dx, dy);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
             self.camera.orbit_drag(dx, dy, s, &mut self.world.agent);
@@ -7126,8 +7132,21 @@ impl App {
                 ) {
                     return;
                 }
-                if let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props) {
-                    self.activate_object_action(target, idx, point, Some(hud_ray));
+                match crate::interaction::target(&self.world, idx, &self.interactions.props) {
+                    Some(target) if crate::interaction::hud_takes_press(&target) => {
+                        self.activate_object_action(target, idx, point, Some(hud_ray));
+                    }
+                    // A HUD that is neither touchable nor physical does not
+                    // take the press: LLToolPie::handleLeftClickPick ends in
+                    // LLTool::handleMouseDown (unhandled), and
+                    // LLViewerInput::scanMouse sends the button to the
+                    // scripts that took it, as on the ground below. Vehicles
+                    // rely on it: an empty HUD over the screen keeps the
+                    // click off physical objects and still reaches their
+                    // llTakeControls (#6228). In Object View no LBUTTON goes
+                    // out, as on the world below, where it counts as Alt.
+                    _ if !self.object_view => self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP)),
+                    _ => {}
                 }
             }
             return;
@@ -7467,6 +7486,14 @@ impl App {
             }
         }
         self.look_at_privacy = Some(privacy);
+        // out of mouselook: its target, which never times out and outranks
+        // the cursor's, is cleared (LLAgent::endAnimationUpdateUI,
+        // indra/newview/llagent.cpp); before the focus, which can be what
+        // ended mouselook
+        let mouselook = self.camera.mouselook();
+        if std::mem::replace(&mut self.look_mouselook, mouselook) && !mouselook {
+            self.set_look_at(lookat::CLEAR, None, glam::DVec3::ZERO);
+        }
         // the camera aims at a point (Ctrl+Alt+click, zoom): FOCUS, then CLEAR
         let focus = self
             .camera
@@ -7504,8 +7531,7 @@ impl App {
         let turning = root_at.dot(self.look_root_at) <= 0.95;
         self.look_root_at = root_at;
         let (cx, cy) = self.cursor_pos;
-        let still = (cx - self.look_cursor.0).abs() < 0.5 && (cy - self.look_cursor.1).abs() < 0.5;
-        self.look_cursor = (cx, cy);
+        let still = self.look_mouse.still((cx, cy));
         let (kind, object, offset) = if still && !turning {
             let v = self.world.agent.velocity;
             let ahead = if v.length_squared() > 4.0 {
@@ -8845,7 +8871,7 @@ impl App {
             self.net_profile.event_applied(sent, now);
             // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
             // less while everything around arrives, app/interest_list.rs)
-            let usual = gaming_mode::event_budget(self.gaming_mode.on, self.outside.focused());
+            let usual = gaming_mode::event_budget(self.gaming_mode_rests(), self.outside.focused());
             let lag = now.saturating_duration_since(sent);
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
                 break;
@@ -8937,6 +8963,8 @@ impl App {
         if !self.net.wait_viewer_stats(Duration::from_secs(2)) {
             log::debug!("the last viewer statistics report was still being posted at exit");
         }
+        // (after the logout. What it starts is waited for last, below)
+        self.director_end_films();
         if self.capture.is_none() {
             ui::layout::save(&self.egui_ctx);
         }
@@ -8999,6 +9027,10 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
+        // once everything is saved: an encoder may need a while, and a quit
+        // over a stalled graphics card ends the process after 10 s
+        // (`close_while_gpu_stalled`)
+        self.director_finish_before_exit(Duration::from_secs(20));
         event_loop.exit();
     }
 
@@ -9230,6 +9262,35 @@ impl App {
         if let Some(display) = display {
             self.settings.window_display = Some(display);
         }
+    }
+
+    /// Where the settings keep the window, on the screens there are now, and
+    /// the screen it is on: for the window made at the start, and for the one
+    /// that replaces a minimized window (`replace_renderer`). None leaves the
+    /// place to the system.
+    fn kept_placement(
+        &self,
+        event_loop: &ActiveEventLoop,
+        logical_size: (u32, u32),
+    ) -> Option<(winit::dpi::PhysicalPosition<i32>, Option<winit::monitor::MonitorHandle>)> {
+        let saved_position = self.settings.window_x.zip(self.settings.window_y)?;
+        // (a screen the system no longer describes is not one to open on:
+        // window_display::described, screen_info.rs)
+        let (monitors, displays) = crate::window_display::described(event_loop.available_monitors());
+        let home = crate::window_display::monitor_index(event_loop.primary_monitor().as_ref(), &displays).unwrap_or(0);
+        let placement = if self.settings.window_display_recovery {
+            crate::window_display::restore_placement(
+                self.settings.window_display.as_ref(),
+                Some(saved_position),
+                None,
+                logical_size,
+                &displays,
+                home,
+            )
+        } else {
+            crate::window_display::reachable_placement(&displays, saved_position)
+        }?;
+        Some((placement.position, monitors.get(placement.monitor_index).cloned()))
     }
 
     /// Apply the saved setting after Preferences changes, or after a shortcut.
@@ -12673,7 +12734,7 @@ impl App {
         let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
         let presenting = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
         let (focused, minimized) = effective_window_state(self.in_front(), minimized, presenting);
-        self.scene.textures.set_window_state(focused, minimized, self.director_filming());
+        self.scene.textures.set_window_state(focused, minimized, self.director_film());
         // (gaming mode gives the textures back too, app/gaming_mode.rs)
         self.scene.textures.set_stepped_back(self.gaming_mode_pauses());
         // (a demo or a timed run neither publishes nor reads, instances.rs)
@@ -13120,7 +13181,6 @@ impl App {
         if shift != Vec3::ZERO {
             self.camera.shift(shift);
             self.capture_360.shift(shift);
-            self.director.d.track.shift(shift);
             self.director.extra.shift(shift);
             // and the views given back later (as at a teleport's arrival)
             let saved = [
@@ -13141,6 +13201,11 @@ impl App {
             if let Some(gfx) = &mut self.gfx {
                 gfx.renderer.shift_world(shift);
             }
+        }
+        // (a teleport too, which moves nothing above)
+        if self.director.follow_region(self.world.main_origin()) {
+            crate::ui::director_drag::end_drag(&self.egui_ctx);
+            self.director_publish_thumbnails();
         }
         self.world.poll_inventory_cache();
         let receipts = std::mem::take(&mut self.world.received_items.receipts);
@@ -14548,7 +14613,7 @@ impl App {
                     channel_volume: self.media_volume(),
                     agent_speed: self.world.agent.velocity.length(),
                     window_focused: effective_window_state(self.in_front(), false, self.vr_camera.is_some()).0,
-                    gaming_mode: self.gaming_mode.on,
+                    gaming_mode: self.gaming_mode_rests(),
                     net: (!self.demo).then(|| (self.net.runtime(), self.net.caps_http())),
                     cache_dir: &cache_dir,
                     language: aurora_i18n::grid_language(),
@@ -15328,6 +15393,7 @@ impl App {
                     gfx.renderer.max_texture_dimension(),
                 ),
                 placed_shadows: self.photo_shadow_quality() > 0,
+                world_lights: !self.placed_only(),
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
@@ -21477,6 +21543,9 @@ impl App {
         self.options_ui.joystick = self.joystick.snapshot.clone();
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
+        // (the view angle there is the user's own, under the Director's lens
+        // or the photo mode's too)
+        let lens = self.settings.lend_own_fov();
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
@@ -21487,6 +21556,7 @@ impl App {
         }
         self.sync_appearance_camera();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before_camera);
+        self.settings.take_back_lens(lens);
         if res.toggle_flycam {
             self.toggle_flycam_from_input(false);
         }
@@ -25786,27 +25856,9 @@ impl ApplicationHandler for App {
         let capture = capture || forced.is_some();
         let mut pos = None;
         let mut monitor = event_loop.primary_monitor();
-        if !capture && let Some(saved_position) = self.settings.window_x.zip(self.settings.window_y) {
-            // (a screen the system no longer describes is not one to open
-            // on: window_display::described, screen_info.rs)
-            let (monitors, displays) = crate::window_display::described(event_loop.available_monitors());
-            let home = crate::window_display::monitor_index(monitor.as_ref(), &displays).unwrap_or(0);
-            let placement = if self.settings.window_display_recovery {
-                crate::window_display::restore_placement(
-                    self.settings.window_display.as_ref(),
-                    Some(saved_position),
-                    None,
-                    (w, h),
-                    &displays,
-                    home,
-                )
-            } else {
-                crate::window_display::reachable_placement(&displays, saved_position)
-            };
-            if let Some(placement) = placement {
-                pos = Some((placement.position.x, placement.position.y));
-                monitor = monitors.get(placement.monitor_index).cloned();
-            }
+        if !capture && let Some((position, on)) = self.kept_placement(event_loop, (w, h)) {
+            pos = Some((position.x, position.y));
+            monitor = on;
         }
         // a "normal" size covering the whole screen is a maximized window
         // recorded as normal (older versions): restore to 80 % of the screen

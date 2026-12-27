@@ -319,6 +319,7 @@ thanked here.
 | The idea and its author | In Aurora (`crates/`) |
 |---|---|
 | Second camera, a small window that keeps one's own avatar in view (face or whole body) while the main camera looks elsewhere: SnowPastel's [multi-view-viewer](https://github.com/snowpastel/multi-view-viewer) | `aurora-viewer/src/camera/second.rs`, `ui/second_camera.rs`, `app/second_camera.rs`; `aurora-render/src/second_view.rs` |
+| "Only My Lights", a switch that leaves out every light of the world, prims' and worn, so that one's own lights alone light a picture with the sun, the moon and the sky ("Only studio lights" in Aurora): kiss-spicoli's [KStorm](https://github.com/kiss-spicoli/KStorm) and [K-Aurora](https://github.com/kiss-spicoli/K-Aurora) | `aurora-viewer/src/snapshot/placed_lights.rs`, `app/placed_lights.rs`, `scene/lights.rs`, `ui/viewfinder/placed_lights.rs` |
 | Sea spray kept on the water, hopping off it, widening and flattening, and breaking up into drops as it fades: Ethan Truong's [GodotOceanWaves](https://github.com/2Retr0/GodotOceanWaves) (MIT) | `aurora-render/src/shaders/env.wgsl` (`water_spindrift_particle`, `vs_water_crest_mist`, kind 13 of `water_crash_color`) |
 | Spray thrown the way a crest folds over, the eigenvector of the surface's Jacobian's smaller eigenvalue: the spray map of [Blender](https://www.blender.org)'s ocean modifier (`blenkernel/intern/ocean.cc`, from the Houdini Ocean Toolkit; GPL-2.0-or-later) | `aurora-viewer/src/scene/water_spindrift.rs` (`squeeze`) |
 
@@ -386,8 +387,11 @@ the pack does not include.
 
 | Component | License |
 |---|---|
-| `SLPlugin.exe`, `media_plugin_cef.dll`, `media_plugin_libvlc.dll` (Windows), `SLPlugin`, `libmedia_plugin_cef.so`, `libmedia_plugin_gstreamer.so` (Linux), built unmodified from a pinned commit of the Firestorm sources | LGPL 2.1 (the commit is named in the pack's `aurora-media-plugins.json` and in the release notes) |
-| Chromium Embedded Framework, Dullahan (Linden Lab's prebuilt package) | BSD-3-Clause and the licenses of Chromium's third-party code |
+| `SLPlugin.exe`, `media_plugin_cef.dll`, `media_plugin_libvlc.dll` (Windows), `SLPlugin`, `libmedia_plugin_cef.so`, `libmedia_plugin_gstreamer.so` (Linux), built from a pinned commit of the Firestorm sources, on Windows with the patches named below | LGPL 2.1 (the commit is named in the pack's `aurora-media-plugins.json` and in the release notes) |
+| `media_plugin_cef.exe` (Windows): CEF's `bootstrap.exe`, renamed | BSD-3-Clause and the licenses of Chromium's third-party code |
+| The patches of `packaging/media-plugins/`, by Craeton; those for Windows are in part after Alchemy Viewer's web page host (AlchemyViewer/Alchemy 35695a1b37 and AlchemyViewer/dullahan 5bfd90bbbd, Copyright (C) 2026, Alchemy Viewer Project) | LGPL 2.1 for the Firestorm sources, MIT for Dullahan |
+| Dullahan, Copyright (c) 2016, Linden Research, Inc. (built from its source with those patches on Windows and Linux; Linden Lab's prebuilt package on macOS) | MIT |
+| Chromium Embedded Framework (Linden Lab's prebuilt package) | BSD-3-Clause and the licenses of Chromium's third-party code |
 | LibVLC and its modules (Linden Lab's prebuilt package of VLC 3.0) | LGPL 2.1 or later; some modules GPL 2 or later |
 | Microsoft Visual C++ runtime (`msvcp140.dll`, `vcruntime140*.dll`) | Redistributable under the Visual Studio license terms |
 

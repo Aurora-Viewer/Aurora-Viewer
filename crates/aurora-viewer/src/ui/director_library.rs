@@ -19,7 +19,7 @@
 use super::director::{Action, Tracks};
 use super::director_ruler;
 use super::widgets::{self, ActionKind, ChoiceList as _};
-use crate::camera::track;
+use crate::camera::track::{self, Pose};
 use crate::director_ffmpeg::{LookAgain, PackState};
 use crate::director_library::{self as library, ShotInfo};
 use crate::director_thumbs::PoseKey;
@@ -74,7 +74,7 @@ pub struct LibraryUi {
     /// Each saved track's keyframes and length, once its file was read.
     pub infos: HashMap<String, ShotInfo>,
     /// Each saved track's first view (for its thumbnail).
-    pub firsts: HashMap<String, PoseKey>,
+    pub firsts: HashMap<String, Pose>,
     /// The names of the montages saved for this account.
     pub montages: Vec<String>,
     /// The montage being put together: its shots' track names, in order.
@@ -207,7 +207,14 @@ pub fn library_section(ui: &mut egui::Ui, p: &Palette, tracks: &mut Tracks<'_>, 
     for (index, saved_name) in saved.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            row_thumbnail(ui, p, library.firsts.get(saved_name).and_then(|key| pictures.by_view.get(key)));
+            row_thumbnail(
+                ui,
+                p,
+                library
+                    .firsts
+                    .get(saved_name)
+                    .and_then(|pose| pictures.by_view.get(&PoseKey::of(pose))),
+            );
             if let Some((from, typed)) = library.renaming.as_mut().filter(|(from, _)| from == saved_name) {
                 let edit = ui.add(egui::TextEdit::singleline(typed).desired_width(130.0));
                 if std::mem::take(&mut library.rename_focus) {

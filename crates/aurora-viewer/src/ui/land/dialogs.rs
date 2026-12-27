@@ -1010,6 +1010,7 @@ fn environment_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut
                 flags,
                 day_length,
                 day_offset,
+                request: None,
             });
         *close = true;
     }

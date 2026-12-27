@@ -625,6 +625,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
         LandCommand::EnvironmentRequest { local_id, .. } => vec![ev(LandEvent::Environment {
             handle: super::HANDLE,
             local_id: *local_id,
+            request: None,
             result: Ok(environment()),
         })],
         LandCommand::EnvironmentReset { local_id, .. } => {
@@ -632,6 +633,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             vec![ev(LandEvent::Environment {
                 handle: super::HANDLE,
                 local_id: *local_id,
+                request: None,
                 result: Ok(environment()),
             })]
         }
@@ -652,6 +654,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             vec![ev(LandEvent::Environment {
                 handle: super::HANDLE,
                 local_id: *local_id,
+                request: None,
                 result: Ok(environment()),
             })]
         }
@@ -660,6 +663,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             track,
             asset,
             name,
+            request,
             ..
         } => {
             let mut out = Vec::new();
@@ -675,6 +679,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             out.push(ev(LandEvent::Environment {
                 handle: super::HANDLE,
                 local_id: *local_id,
+                request: *request,
                 result: Ok(environment()),
             }));
             out
@@ -684,6 +689,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             day,
             day_length,
             day_offset,
+            request,
             ..
         } => {
             // AURORA_DEMO_ENV_EDITOR=…-refused: the simulator refuses it
@@ -691,6 +697,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 return vec![ev(LandEvent::Environment {
                     handle: super::HANDLE,
                     local_id: *local_id,
+                    request: *request,
                     result: Err(aurora_i18n::tr!("demo-env-apply-refused").into()),
                 })];
             }
@@ -698,6 +705,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             out.push(ev(LandEvent::Environment {
                 handle: super::HANDLE,
                 local_id: *local_id,
+                request: *request,
                 result: Ok(environment()),
             }));
             out
