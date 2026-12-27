@@ -1,28 +1,28 @@
 //! The "Studio lights" page of the viewfinder's light panel
-//! (`snapshot::placed_lights`): add a light, then its kind, brightness,
-//! colour, reach and beam, and where it stands around the subject.
+//! (`snapshot::placed_lights`): a row per light (`head`), as LiveMesh's
+//! objects. The light selected is the row open, one at a time or none: its
+//! kind, brightness, colour, reach, size and beam, and where it stands around
+//! the subject.
 //!
 //! The sliders around the subject are the main way to place it: a front
 //! light stands beside the camera or behind it, where no handle can be
-//! grabbed without losing the framing. The light shown here also has the
+//! grabbed without losing the framing. The light open here also has the
 //! build tools' move handles while it is in view (`app::placed_lights`).
+
+mod head;
 
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
-use crate::ui::snapshot::{chip, row};
+use crate::ui::snapshot::{chip, level_row, tall_level_row};
 use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets;
 use crate::world::World;
 use crate::world::inventory::actions;
 use aurora_i18n::tr;
-use egui::{Align, Layout, RichText};
+use egui::{Align, Layout, Rect, RichText, Stroke};
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
-
-/// The lights' buttons on a row: as many as the panel is wide for, in every
-/// language.
-const BUTTONS_A_ROW: usize = 4;
 
 /// What the section is given of the world, in global metres.
 #[derive(Debug, Clone, Copy)]
@@ -33,7 +33,7 @@ pub struct PlacedView {
     pub subject: [f64; 3],
     /// RLVa holds the scene's light: the lights are out.
     pub locked: bool,
-    /// The photo's shadows are on: a spot casts them.
+    /// The photo's shadows are on: a spot or a softbox casts them.
     pub shadows: bool,
 }
 
@@ -151,50 +151,155 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
             ui.add(egui::Label::new(hint).wrap());
             return;
         }
-        for some in lights.lights.chunks(BUTTONS_A_ROW) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for l in some {
-                    let label = tr!("photo-placed-number", number = i64::from(l.slot) + 1);
-                    if chip(ui, p, &label, None, lights.selected == Some(l.slot), true).clicked() {
-                        lights.selected = Some(l.slot);
-                    }
+        let mut pressed = None;
+        let mut remove = None;
+        for light in &mut lights.lights {
+            let slot = light.slot;
+            let open = lights.selected == Some(slot);
+            let row = card(ui, p, open, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let distance = light.orbit(view.eye).distance;
+                if let Some(press) = head::show(ui, p, light, distance, open) {
+                    pressed = Some((slot, press));
+                }
+                if open && opened(ui, p, light, view, textures) {
+                    remove = Some(slot);
                 }
             });
-        }
-        let Some(light) = lights.current() else {
-            return;
-        };
-        let slot = light.slot;
-        shine_rows(ui, p, light, view, textures);
-        place_rows(ui, p, light, view);
-        let mut remove = false;
-        ui.horizontal(|ui| {
-            if widgets::flat_button(ui, p, tr!("photo-placed-to-camera"))
-                .on_hover_text(tr!("photo-placed-to-camera-tip"))
-                .clicked()
-            {
-                // (with the subject of now: around the one it had, a light
-                // left somewhere else would stay there)
-                light.aim_at(view.subject);
-                light.move_to_camera(view.eye);
-            }
-            if widgets::flat_button(ui, p, tr!("photo-placed-aim"))
-                .on_hover_text(tr!("photo-placed-aim-tip"))
-                .clicked()
-            {
-                light.aim_at(view.subject);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                remove = widgets::icon_button(ui, p, "trash-filled", tr!("photo-placed-remove"), true);
+            let asked = ui.data_mut(|d| {
+                let asked = d.get_temp::<u8>(reveal_id()) == Some(slot);
+                if asked {
+                    d.remove::<u8>(reveal_id());
+                }
+                asked
             });
-        });
-        if remove {
+            if asked {
+                // (the head, then as much of the rest as there is room for)
+                let room = ui.clip_rect().height();
+                let part = row.with_max_y(row.bottom().min(row.top() + room));
+                ui.scroll_to_rect(part, None);
+            }
+        }
+        match pressed {
+            Some((slot, head::Press::Open)) if lights.selected == Some(slot) => lights.selected = None,
+            Some((slot, head::Press::Open)) => {
+                lights.selected = Some(slot);
+                reveal(ui.ctx(), slot);
+            }
+            Some((slot, head::Press::Switch)) => {
+                if let Some(light) = lights.lights.iter_mut().find(|l| l.slot == slot) {
+                    light.on = !light.on;
+                }
+            }
+            None => {}
+        }
+        if let Some(slot) = remove {
             lights.remove(slot);
         }
     })
     .response
     .on_disabled_hover_text(tr!("rlva-blocked"));
+}
+
+fn reveal_id() -> egui::Id {
+    egui::Id::unique("vf_placed_reveal")
+}
+
+/// The row of the light `slot` comes into view at the next frame, once it is
+/// drawn open.
+fn reveal(ctx: &egui::Context, slot: u8) {
+    ctx.data_mut(|d| d.insert_temp(reveal_id(), slot));
+    ctx.request_repaint();
+}
+
+/// A light's row, edged when it is `open`; where it is.
+fn card(ui: &mut egui::Ui, p: &Palette, open: bool, body: impl FnOnce(&mut egui::Ui)) -> Rect {
+    let usual = if open {
+        Stroke::new(1.0, p.ink.gamma_multiply(0.16))
+    } else {
+        Stroke::NONE
+    };
+    egui::Frame::new()
+        .fill(p.raised.gamma_multiply(0.35))
+        .stroke(widgets::border_stroke(p, usual))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        })
+        .response
+        .rect
+}
+
+/// A group of rows in a well (`widgets::recess`), under its title.
+pub(crate) fn group(ui: &mut egui::Ui, p: &Palette, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    group_dyn(ui, p, title, &mut widgets::dyn_once(body));
+}
+
+fn group_dyn(ui: &mut egui::Ui, p: &Palette, title: &str, body: &mut dyn FnMut(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(widgets::recess(p, p.panel))
+        .stroke(widgets::border_stroke(p, Stroke::NONE))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(title).font(super::bold(ui.ctx(), 11.5)).color(p.muted));
+            body(ui);
+        });
+}
+
+/// The open light's settings, under its head; true when it is to be removed.
+fn opened(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView, textures: &mut Textures) -> bool {
+    let mut remove = false;
+    let margin = egui::Margin {
+        left: 8,
+        right: 8,
+        top: 0,
+        bottom: 8,
+    };
+    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        type_row(ui, p, light, view);
+        group(ui, p, tr!("photo-section-light"), |ui| shine_rows(ui, p, light, textures));
+        group(ui, p, tr!("photo-placed-position"), |ui| {
+            place_rows(ui, p, light, view);
+            remove = place_buttons(ui, p, light, view);
+        });
+    });
+    remove
+}
+
+/// Bring it to the camera, aim it, take it away (true).
+fn place_buttons(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) -> bool {
+    let buttons = |ui: &mut egui::Ui| {
+        if widgets::flat_button(ui, p, tr!("photo-placed-to-camera"))
+            .on_hover_text(tr!("photo-placed-to-camera-tip"))
+            .clicked()
+        {
+            // (with the subject of now: around the one it had, a light
+            // left somewhere else would stay there)
+            light.aim_at(view.subject);
+            light.move_to_camera(view.eye);
+        }
+        if widgets::flat_button(ui, p, tr!("photo-placed-aim"))
+            .on_hover_text(tr!("photo-placed-aim-tip"))
+            .clicked()
+        {
+            light.aim_at(view.subject);
+        }
+    };
+    ui.horizontal(|ui| {
+        // (the bin alone at the right: there is no undo)
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let remove = widgets::icon_button(ui, p, "trash-filled", tr!("photo-placed-remove"), true);
+            ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), buttons);
+            remove
+        })
+        .inner
+    })
+    .inner
 }
 
 /// How many lights there are, and "Add light".
@@ -209,24 +314,24 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
                 .inner
                 .on_hover_text(tr!("photo-placed-add-tip"))
                 .on_disabled_hover_text(tr!("photo-placed-most", most = placed::MAX));
-            if add.clicked() {
-                lights.add(view.eye, view.subject);
+            if add.clicked()
+                && let Some(slot) = lights.add(view.eye, view.subject)
+            {
+                reveal(ui.ctx(), slot);
             }
         });
     });
 }
 
-/// What the light is like.
-fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView, textures: &mut Textures) {
-    row(ui, p, tr!("photo-placed-on"), None, |ui| {
-        widgets::switch(ui, p, &mut light.on);
-    });
-    let unshadowed = light.kind == Kind::Spot && !view.shadows;
-    let hint = unshadowed.then(|| tr!("photo-placed-no-shadows"));
-    row(ui, p, tr!("photo-placed-type"), hint, |ui| {
+/// What it is, and under the types, over the whole row, that it casts no
+/// shadow now: in the label's column, the three types would cover the hint
+/// where their names are long (Japanese).
+fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
+    level_row(ui, p, tr!("photo-placed-type"), None, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        // (right to left: the bulb first)
+        // (right to left: the bulb first, the softbox last)
         for (kind, label, tip) in [
+            (Kind::Softbox, tr!("photo-placed-softbox"), tr!("photo-placed-softbox-tip")),
             (Kind::Spot, tr!("photo-placed-spot"), tr!("photo-placed-spot-tip")),
             (Kind::Bulb, tr!("photo-placed-bulb"), tr!("photo-placed-bulb-tip")),
         ] {
@@ -235,12 +340,20 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Pl
             }
         }
     });
+    if light.kind.beams() && !view.shadows {
+        let hint = RichText::new(tr!("photo-placed-no-shadows")).size(11.0).color(p.muted);
+        ui.add(egui::Label::new(hint).wrap());
+    }
+}
+
+/// What the light is like.
+fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures: &mut Textures) {
     let mut percent = light.brightness * 100.0;
     let brightness = *placed::BRIGHTNESS.start() * 100.0..=*placed::BRIGHTNESS.end() * 100.0;
     if slider(ui, p, tr!("photo-placed-brightness"), &mut percent, brightness, "%", 0) {
         light.brightness = percent / 100.0;
     }
-    row(ui, p, tr!("photo-placed-color"), None, |ui| {
+    level_row(ui, p, tr!("photo-placed-color"), None, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             // (a colour of one's own: the slider waits in the middle)
             let mut kelvin = match light.tint {
@@ -265,11 +378,13 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Pl
         });
     });
     slider(ui, p, tr!("photo-placed-reach"), &mut light.reach, placed::REACH, " m", 1);
+    if light.kind == Kind::Softbox {
+        slider(ui, p, tr!("photo-placed-size"), &mut light.size, placed::SIZE, " m", 1);
+    }
+    if light.kind.beams() {
+        slider(ui, p, tr!("photo-placed-beam"), light.beam_mut(), placed::BEAM, "°", 0);
+    }
     if light.kind == Kind::Spot {
-        slider(ui, p, tr!("photo-placed-beam"), &mut light.beam, placed::BEAM, "°", 0);
-        // (a bulb shines all round: it points nowhere)
-        slider(ui, p, tr!("photo-placed-tilt"), &mut light.tilt, placed::ANGLE, "°", 0);
-        slider(ui, p, tr!("photo-placed-turn"), &mut light.turn, placed::ANGLE, "°", 0);
         texture_rows(ui, p, light, textures);
     }
 }
@@ -279,7 +394,7 @@ fn texture_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, texture
     let shown = textures.shown.filter(|_| light.texture.is_some());
     let asset = shown.map(|t| t.asset);
     let name = shown.map_or(tr!("photo-placed-texture-none"), |t| t.name.as_str());
-    row(ui, p, tr!("photo-placed-texture"), Some(name), |ui| {
+    tall_level_row(ui, p, tr!("photo-placed-texture"), Some(name), SWATCH, |ui| {
         let wanted = &mut textures.pick.wanted;
         let swatch = crate::build::ui::texture_swatch(ui, p, textures.images, wanted, asset, "", SWATCH, false, true);
         if swatch.on_hover_text(tr!("photo-placed-texture-tip")).clicked() {
@@ -295,7 +410,7 @@ fn texture_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, texture
     }
 }
 
-/// Where it stands around its subject.
+/// Where it stands around its subject, and where a beam points.
 fn place_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
     let Orbit {
         mut around,
@@ -308,15 +423,27 @@ fn place_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Pl
     if moved {
         light.set_orbit(Orbit { around, height, distance }, view.eye);
     }
+    // (a bulb shines all round: it points nowhere)
+    if light.kind.beams() {
+        slider(ui, p, tr!("photo-placed-tilt"), &mut light.tilt, placed::ANGLE, "°", 0);
+        slider(ui, p, tr!("photo-placed-turn"), &mut light.turn, placed::ANGLE, "°", 0);
+    }
 }
 
 /// A row with a slider and its value; true when it was moved. A value out of
 /// `range` (a light aimed at another subject) shows as it is until then.
 fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: RangeInclusive<f32>, unit: &str, decimals: usize) -> bool {
     let mut changed = false;
-    row(ui, p, label, None, |ui| {
+    level_row(ui, p, label, None, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(40.0);
+            // the value's box as wide on every row, for the widest of them
+            let widest = ["-180°", "20.0 m", "400%"].map(|v| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                ui.painter().layout_no_wrap(v.to_owned(), font, p.ink).size().x
+            });
+            let value_w = widest.into_iter().fold(0.0, f32::max) + 2.0 * ui.spacing().button_padding.x + 2.0;
+            ui.spacing_mut().interact_size.x = value_w;
+            ui.spacing_mut().slider_width = (ui.available_width() - value_w - ui.spacing().item_spacing.x).max(40.0);
             let slider = egui::Slider::new(value, range)
                 .fixed_decimals(decimals)
                 .suffix(unit)
@@ -463,10 +590,12 @@ mod tests {
     #[test]
     fn the_picker_closes_when_its_spot_is_no_longer_shown() {
         type Change = fn(&mut PlacedLights);
-        let changes: [(&str, bool, Change); 5] = [
+        let changes: [(&str, bool, Change); 7] = [
             ("still shown", true, |_| ()),
             ("another light", false, |l| l.selected = Some(1)),
+            ("its row closed", false, |l| l.selected = None),
             ("a bulb now", false, |l| l.lights[0].kind = Kind::Bulb),
+            ("a softbox now", false, |l| l.lights[0].kind = Kind::Softbox),
             ("removed", false, |l| l.remove(0)),
             ("a preset's lights", false, |l| l.replace(Vec::new())),
         ];
@@ -490,52 +619,300 @@ mod tests {
         assert!(!pick.is_open());
     }
 
-    /// The section drawn in a panel 360 points wide; how wide it came out.
-    fn draw(lights: &mut PlacedLights, view: &PlacedView) -> f32 {
-        let ctx = egui::Context::default();
-        let theme = crate::theme::Theme::default();
-        theme.apply(&ctx, 1.0);
-        let p = theme.palette();
-        let mut width = 0.0;
-        for _ in 0..2 {
+    /// The page in a panel 360 points wide, kept from a frame to the next.
+    struct Page {
+        ctx: egui::Context,
+        p: Palette,
+        lights: PlacedLights,
+        pick: TexturePick,
+        /// The height it scrolls in.
+        room: f32,
+        /// How wide the page came out, and the part of it in sight.
+        width: f32,
+        sight: egui::Rect,
+        /// The texts it shows whole, in the order they are drawn.
+        texts: Vec<(String, egui::Rect)>,
+    }
+
+    impl Page {
+        fn new(lights: PlacedLights, text: f32) -> Self {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, text);
+            Self {
+                ctx,
+                p: theme.palette(),
+                lights,
+                pick: TexturePick::default(),
+                room: 2000.0,
+                width: 0.0,
+                sight: egui::Rect::NOTHING,
+                texts: Vec::new(),
+            }
+        }
+
+        fn frame(&mut self, view: &PlacedView, events: Vec<egui::Event>) {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 900.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 2000.0))),
+                events,
                 ..Default::default()
             };
             let shown = ShownTexture {
                 asset: ASSET,
                 name: "Blinds".into(),
             };
-            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+            let Self {
+                ctx,
+                p,
+                lights,
+                pick,
+                room,
+                width,
+                sight,
+                texts,
+            } = self;
+            let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 ui.set_width(360.0);
                 let mut textures = Textures {
                     shown: Some(&shown),
                     images: &HashMap::new(),
-                    pick: &mut TexturePick::default(),
+                    pick: &mut *pick,
                 };
-                section(ui, &p, lights, view, &mut textures);
-                width = ui.min_rect().width();
+                let area = crate::ui::scroll_area::ScrollArea::vertical().max_height(*room);
+                let out = area.show(ui, |ui| {
+                    section(ui, p, lights, view, &mut textures);
+                    ui.min_rect().width()
+                });
+                (*width, *sight) = (out.inner, out.inner_rect);
             }));
+            texts.clear();
+            for shape in output.shapes {
+                if let egui::Shape::Text(text) = shape.shape
+                    && !text.galley.elided
+                {
+                    let place = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    texts.push((text.galley.text().to_owned(), place));
+                }
+            }
         }
-        width
+
+        fn settle(&mut self) {
+            for _ in 0..40 {
+                self.frame(&VIEW, Vec::new());
+            }
+        }
+
+        fn at(&self, id: egui::Id) -> egui::Rect {
+            self.ctx.read_response(id).expect("drawn").rect
+        }
+
+        fn has(&self, text: &str) -> bool {
+            self.texts.iter().any(|(shown, _)| shown == text)
+        }
+
+        /// Where the first text is for which `is` holds.
+        fn text(&self, is: impl Fn(&str) -> bool) -> egui::Rect {
+            self.texts.iter().find(|(shown, _)| is(shown)).expect("drawn").1
+        }
+
+        /// How wide `text` is, at most, in any language: these tests have no
+        /// Japanese font, whose letters are as wide as they are high.
+        fn width_of(&self, text: &str, font: &egui::FontId) -> f32 {
+            let letter = |c: char| {
+                if c.is_ascii() {
+                    self.ctx.fonts_mut(|f| f.glyph_width(font, c))
+                } else {
+                    font.size
+                }
+            };
+            text.chars().map(letter).sum()
+        }
+
+        /// The open light's choice of type named `text`: after its row's
+        /// label, as a head may say the same before.
+        fn type_at(&self, text: &str) -> egui::Rect {
+            let mut row = self.texts.iter().skip_while(|(shown, _)| shown != tr!("photo-placed-type"));
+            row.find(|(shown, _)| shown == text).expect("drawn").1
+        }
+
+        fn press(&mut self, id: egui::Id) {
+            self.frame(&VIEW, Vec::new());
+            self.frame(&VIEW, Vec::new());
+            self.press_at(self.at(id).center());
+        }
+
+        fn press_at(&mut self, pos: egui::Pos2) {
+            self.frame(&VIEW, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let modifiers = egui::Modifiers::NONE;
+                self.frame(
+                    &VIEW,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers,
+                    }],
+                );
+            }
+            self.frame(&VIEW, Vec::new());
+        }
     }
 
-    /// The buttons of as many lights as there can be stay in the panel.
-    #[test]
-    fn every_lights_button_fits_in_the_panel() {
+    /// Three lights, the second a spot, the third one open.
+    fn three() -> Page {
         let mut lights = PlacedLights::default();
-        let empty = draw(&mut lights, &VIEW);
-        for _ in 0..placed::MAX {
-            lights.add(VIEW.eye, VIEW.subject).expect("room");
+        for _ in 0..3 {
+            lights.add(VIEW.eye, VIEW.subject);
         }
-        assert_eq!(draw(&mut lights, &VIEW), empty);
+        lights.lights[1].kind = Kind::Spot;
+        Page::new(lights, 1.0)
+    }
+
+    #[test]
+    fn a_click_opens_a_light_and_closes_the_other() {
+        let mut page = three();
+        page.press(head::head_id(0));
+        assert_eq!(page.lights.selected, Some(0));
+        page.press(head::head_id(0));
+        assert_eq!(page.lights.selected, None);
+    }
+
+    #[test]
+    fn the_eye_switches_its_light_and_opens_nothing() {
+        let mut page = three();
+        page.press(head::eye_id(1));
+        assert!(!page.lights.lights[1].on);
+        assert_eq!(page.lights.selected, Some(2));
+    }
+
+    #[test]
+    fn a_press_leaves_the_keyboard_to_the_viewfinder() {
+        for id in [head::head_id(0), head::eye_id(1)] {
+            let mut page = three();
+            page.press(id);
+            assert_eq!(page.ctx.memory(|m| m.focused()), None);
+        }
+    }
+
+    /// The bin is at the right edge, away from "Aim at subject": a light
+    /// removed by a slip does not come back.
+    #[test]
+    fn the_bin_stands_alone_at_the_right() {
+        for text in [1.0, 1.5] {
+            let mut page = Page::new(three().lights, text);
+            page.frame(&VIEW, Vec::new());
+            page.frame(&VIEW, Vec::new());
+            // (from the bottom: the buttons are the last row, and nothing
+            // else is pressed on the way, such as the colour, whose picker
+            // would cover them)
+            let head = page.at(head::head_id(2));
+            let mut y = page.sight.bottom();
+            while page.lights.lights.len() == 3 && y > head.bottom() {
+                let before = page.lights.clone();
+                page.press_at(egui::pos2(head.right() - 26.0, y));
+                assert!(
+                    page.lights == before || page.lights.lights.len() == 2,
+                    "text {text}: something else at {y}"
+                );
+                y -= 4.0;
+            }
+            assert_eq!(page.lights.lights.len(), 2, "text {text}");
+        }
+    }
+
+    /// Every light there can be, each type in turn, the last one open and the
+    /// others closed, with larger text.
+    #[test]
+    fn every_row_fits_in_the_panel() {
+        for text in [1.0, 2.0] {
+            for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+                let mut lights = PlacedLights::default();
+                for _ in 0..placed::MAX {
+                    lights.add(VIEW.eye, VIEW.subject).expect("room");
+                }
+                for l in &mut lights.lights {
+                    l.kind = kind;
+                    l.texture = Some(LightTexture::Item(ITEM));
+                    (l.tilt, l.turn, l.roll) = (-90.0, -90.0, -180.0);
+                }
+                let mut page = Page::new(lights, text);
+                page.frame(&VIEW, Vec::new());
+                page.frame(&VIEW, Vec::new());
+                assert!(page.width <= 360.5, "{kind:?}, text {text}: {}", page.width);
+            }
+        }
+    }
+
+    /// The longest name of a type shows in a closed row, beside the longest
+    /// summary: a head without the room for it leaves the type out.
+    #[test]
+    fn a_closed_row_has_room_for_the_name_of_a_softbox() {
+        let (_, mut lights) = studio();
+        lights.remove(1);
+        lights.selected = None;
+        let light = &mut lights.lights[0];
+        (light.kind, light.brightness) = (Kind::Softbox, *placed::BRIGHTNESS.end());
+        let orbit = Orbit {
+            around: 40.0,
+            height: 25.0,
+            distance: *placed::DISTANCE.end(),
+        };
+        light.set_orbit(orbit, VIEW.eye);
+        let mut page = Page::new(lights, 1.0);
+        page.frame(&VIEW, Vec::new());
+        page.frame(&VIEW, Vec::new());
+        let number = page.text(|t| t == tr!("photo-placed-number", number = 1));
+        let kind = page.text(|t| t == tr!("photo-placed-softbox"));
+        let told = page.text(|t| t.contains('%'));
+        assert!(
+            number.right() < kind.left() && kind.right() < told.left(),
+            "{number:?}, {kind:?}, {told:?}"
+        );
+        // (the summary is the same in each, but for the decimal point)
+        for language in ["en", "fr", "ja"] {
+            let number_w = page.width_of(
+                &aurora_i18n::tr_in!(language, "photo-placed-number", number = 1),
+                &super::super::bold(&page.ctx, 13.0),
+            );
+            let kind_w = page.width_of(aurora_i18n::tr_in!(language, "photo-placed-softbox"), &super::super::regular(13.0));
+            let end = number.left() + number_w + 5.0 + kind_w;
+            assert!(
+                end + 8.0 <= told.left(),
+                "{language}: up to {end}, the summary from {}",
+                told.left()
+            );
+        }
+    }
+
+    /// A light opened under the fold of a short screen comes into view.
+    #[test]
+    fn an_opened_light_is_brought_into_view() {
+        let mut lights = PlacedLights::default();
+        for _ in 0..placed::MAX {
+            lights.add(VIEW.eye, VIEW.subject);
+        }
+        lights.selected = Some(0);
+        let mut page = Page::new(lights, 1.0);
+        page.room = 300.0;
+        page.settle();
+        assert!(!page.sight.contains_rect(page.at(head::head_id(7))), "under the fold");
+        reveal(&page.ctx, 7);
+        page.lights.selected = Some(7);
+        page.settle();
+        let (sight, head) = (page.sight.expand(1.0), page.at(head::head_id(7)));
+        assert!(sight.contains_rect(head), "{head:?} in {sight:?}");
     }
 
     /// Drawn and left alone, the section moves nothing: the sliders read a
     /// place worked out each frame, and must not write it back rounded.
     #[test]
     fn drawing_the_section_changes_no_light() {
-        for count in [0, 1, placed::MAX] {
+        const KINDS: [Kind; 3] = [Kind::Bulb, Kind::Spot, Kind::Softbox];
+        let pages = [(0, true), (1, true), (placed::MAX, true), (3, false)];
+        // (the row open is that of the last light: each type in turn)
+        for ((count, open), first) in pages.into_iter().flat_map(|page| [(page, 0), (page, 1), (page, 2)]) {
             let mut lights = PlacedLights::default();
             for _ in 0..count {
                 lights.add(VIEW.eye, VIEW.subject);
@@ -550,22 +927,116 @@ mod tests {
                     },
                     VIEW.eye,
                 );
-                l.kind = if i % 2 == 0 { Kind::Spot } else { Kind::Bulb };
+                l.kind = KINDS[(i + first) % 3];
+                (l.size, l.beam, l.softbox_beam) = (1.2345, 45.678, 91.234);
                 l.texture = Some(LightTexture::Item(ITEM));
                 (l.roll, l.blur) = (12.345, 0.333);
             }
-            let before = lights.clone();
+            if !open {
+                lights.selected = None;
+            }
+            let mut page = Page::new(lights, 1.0);
+            let before = page.lights.clone();
             for view in [VIEW, PlacedView { locked: true, ..VIEW }, PlacedView { shadows: false, ..VIEW }] {
-                draw(&mut lights, &view);
-                assert_eq!(lights, before, "{count} lights, {view:?}");
+                page.frame(&view, Vec::new());
+                page.frame(&view, Vec::new());
+                assert_eq!(page.lights, before, "{count} lights from {:?}, {view:?}", KINDS[first]);
             }
             // aimed at a subject farther than the sliders reach
-            if let Some(l) = lights.current() {
+            if let Some(l) = page.lights.current() {
                 l.target = [256_228.0, 256_128.0, 25.0];
-                let before = lights.clone();
-                draw(&mut lights, &VIEW);
-                assert_eq!(lights, before);
+                let before = page.lights.clone();
+                page.frame(&VIEW, Vec::new());
+                assert_eq!(page.lights, before);
             }
+        }
+    }
+
+    /// Size is the softbox's own, the texture the spot's; the softbox has the
+    /// beam's rows too, and takes no more width than an empty section.
+    #[test]
+    fn the_size_shows_for_a_softbox_alone() {
+        let (_, mut lights) = studio();
+        lights.remove(1);
+        let mut page = Page::new(lights, 1.0);
+        page.settle();
+        for (label, kind) in [
+            (tr!("photo-placed-bulb"), Kind::Bulb),
+            (tr!("photo-placed-softbox"), Kind::Softbox),
+            (tr!("photo-placed-spot"), Kind::Spot),
+        ] {
+            page.press_at(page.type_at(label).center());
+            page.settle();
+            assert_eq!(page.lights.lights[0].kind, kind);
+            assert_eq!(page.has(tr!("photo-placed-size")), kind == Kind::Softbox, "{kind:?}");
+            assert_eq!(page.has(tr!("photo-placed-texture")), kind == Kind::Spot, "{kind:?}");
+            for row in [tr!("photo-placed-beam"), tr!("photo-placed-tilt"), tr!("photo-placed-turn")] {
+                assert_eq!(page.has(row), kind.beams(), "{kind:?}: {row}");
+            }
+        }
+
+        let mut empty = Page::new(PlacedLights::default(), 1.0);
+        empty.settle();
+        page.lights.lights[0].kind = Kind::Softbox;
+        for view in [VIEW, PlacedView { shadows: false, ..VIEW }] {
+            page.frame(&view, Vec::new());
+            page.frame(&view, Vec::new());
+            assert_eq!(page.width, empty.width, "{view:?}");
+        }
+    }
+
+    /// The three types stay beside their label: they are laid out from the
+    /// right, so that too wide a row would run over it, not out of the panel.
+    /// What casts no shadow while the photo's are off says so under them, a
+    /// spot and a softbox, never a bulb, which casts none: on a line of its
+    /// own, as the types in Japanese leave no room beside them.
+    #[test]
+    fn the_types_stay_off_their_label_and_say_when_they_cast_no_shadow() {
+        let mut lights = PlacedLights::default();
+        lights.add(VIEW.eye, VIEW.subject).expect("room");
+        let mut page = Page::new(lights, 1.0);
+        for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
+            page.lights.lights[0].kind = kind;
+            for shadows in [true, false] {
+                let view = PlacedView { shadows, ..VIEW };
+                page.frame(&view, Vec::new());
+                page.frame(&view, Vec::new());
+                let types = [tr!("photo-placed-bulb"), tr!("photo-placed-spot"), tr!("photo-placed-softbox")];
+                // (a chip begins 8 points before its text)
+                let first = types
+                    .map(|label| page.type_at(label).left() - 8.0)
+                    .into_iter()
+                    .fold(f32::MAX, f32::min);
+                let label = page.type_at(tr!("photo-placed-type"));
+                assert!(
+                    first > label.right(),
+                    "{kind:?}: the types from {first}, their label up to {}",
+                    label.right()
+                );
+                let said = page.has(tr!("photo-placed-no-shadows"));
+                assert_eq!(said, kind.beams() && !shadows, "{kind:?}, shadows {shadows}: the hint");
+                if said {
+                    // (a chip is 24 points high, its text in the middle)
+                    let bottom = page.type_at(types[0]).center().y + 12.0;
+                    let hint = page.type_at(tr!("photo-placed-no-shadows")).top();
+                    assert!(hint >= bottom, "{kind:?}: the hint from {hint}, the types down to {bottom}");
+                }
+            }
+        }
+        let start = page.type_at(tr!("photo-placed-type")).left();
+        let end = page.type_at(tr!("photo-placed-softbox")).right() + 8.0;
+        for language in ["en", "fr", "ja"] {
+            let types = [
+                aurora_i18n::tr_in!(language, "photo-placed-bulb"),
+                aurora_i18n::tr_in!(language, "photo-placed-spot"),
+                aurora_i18n::tr_in!(language, "photo-placed-softbox"),
+            ];
+            let font = super::super::regular(12.0);
+            let types_w = types.map(|label| page.width_of(label, &font) + 16.0).iter().sum::<f32>() + 2.0 * 4.0;
+            let body = egui::TextStyle::Body.resolve(&page.ctx.global_style());
+            let label_w = page.width_of(aurora_i18n::tr_in!(language, "photo-placed-type"), &body);
+            let (first, label) = (end - types_w, start + label_w);
+            assert!(first > label, "{language}: the types from {first}, their label up to {label}");
         }
     }
 }

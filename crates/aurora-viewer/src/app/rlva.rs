@@ -79,7 +79,7 @@ fn leaves_build_mode(edit_before: bool, edit_now: bool) -> bool {
 /// RlvUtil::notifyBlockedViewXXX (rlvcommon.h): what is said of a preview
 /// RLVa keeps closed, by asset type (7 a notecard, 10 a script, else a
 /// texture).
-fn view_blocked_notice(asset_type: i32) -> String {
+pub(super) fn view_blocked_notice(asset_type: i32) -> String {
     match asset_type {
         7 => aurora_i18n::tr!("rlva-blocked-view-notecard").into(),
         10 => aurora_i18n::tr!("rlva-blocked-view-script").into(),
@@ -368,8 +368,11 @@ impl App {
         // (LLToolMgr::leaveBuildMode); the tools may open again after, as
         // far as RlvActions::canBuild allows.
         let edit = self.world.rlva.has("edit");
-        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) && self.build.open {
-            self.build.close(&mut self.world, &mut self.settings.build);
+        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) {
+            self.snapshots.edit.forget();
+            if self.build.open {
+                self.build.close(&mut self.world, &mut self.settings.build);
+            }
         }
         if self
             .interactions
