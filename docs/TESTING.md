@@ -713,7 +713,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:folded\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), and the choice of a spot's texture with `picker` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1127,14 +1127,20 @@ as far; `texture-blurred` blurs it as much as the slider does.
 `:picker` opens the texture picker over the page: "Arched window (light)" is
 chosen, "Arched window (light, no copy)" is greyed out, and there is no
 Default, Blank nor UUID.
+`:only` opens the page with "Only studio lights" on: the lamps of the plaza and
+the worn lights are out, on the ground and in the reflections, and the
+viewfinder says "World lights off" (`none:only`: with no studio light, the sun,
+the moon and the sky alone). Compare with `:panel` at midnight, with
+`AURORA_DEMO_LIGHTS=<n>` for more lamps.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
 has the lights and neither the bulbs nor the handles. With
 `AURORA_DEMO_CAMERA_PRESETS=save-apply` (a place) or `save-object`, the presets
-keep the lights: taken away at frame 650, they come back with the preset, and
-the `studio lights demo: frame` lines of 605 and 700 give the same places. At
-780 they are aimed at the subject: with `viewfinder-point-focus`, the point in
+keep the lights, and `:only` with them (not with `none`: a preset without a
+studio light leaves the switch alone): taken away at frame 650, they come back
+with the preset, and the `studio lights demo: frame` lines of 605 and 700 say the
+same. At 780 they are aimed at the subject: with `viewfinder-point-focus`, the point in
 focus instead of the head (the last place of each light in the line).
 `open` shows the photo window at frame 600;
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
@@ -1715,9 +1721,24 @@ when unfocused") is ignored during a screenshot.
   recording keep their speed and their picture: no background frame rate,
   no pause on a busy card (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
   window before and after them, not during them), and the textures stay
-  past the minute behind. Past the driver's memory budget they go all the same
-  (`freeing up video memory`, with `AURORA_VRAM_BUDGET_MB` below what the
-  viewer uses).
+  past the minute behind. Past the driver's memory budget
+  (`AURORA_VRAM_BUDGET_MB` below what the viewer uses) a render gives them back
+  all the same (`freeing up video memory`) and waits. A live recording goes
+  on, its textures lowered as in front (`texture memory: pressure`); short
+  behind for 10 seconds, it stops with a note over its film (`the video
+  memory stays past the driver's budget behind, the recording ends`), the
+  track's playback ends with it, and the textures go then. Minimised, with
+  `AURORA_GPU_OOM=4,10,30` refusing its image (`film without a window: its
+  image was refused`), a live recording leaves those pictures out, and the
+  next ones stand for them. Gaming mode (`AURORA_DEMO_GAMING_MODE=<frame>`)
+  waits for the end of a live recording, and a chat line says so. `record`
+  is over too soon for these: start with `AURORA_DEMO_DIRECTOR=1` and
+  `AURORA_DEMO_DIRECTOR_FILM=<file>`, choose Live on the Output tab, and in
+  the bar at the bottom turn on Loop, then click Record: the recording goes on
+  until it is stopped. For the refused image take `AURORA_GPU_OOM=4,10,30`,
+  click Record and minimise the window between the 30th and the 40th second,
+  and leave it so for half a minute: the image is asked for only once the
+  window gives none.
 - **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:
@@ -16744,6 +16765,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_FADE=0` or `1` | Overrides the "Smooth detail changes" setting (Graphics › Quality): 0 swaps the levels of detail at once, as the other viewers do |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
+| `AURORA_OPAQUE_DEPTH=write` | Without MSAA, the opaque faces of the scene pass write again the depth the prepass already holds (as before), instead of only testing it (A/B) |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
@@ -16972,6 +16994,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
+| `AURORA_LAMP_WALKS=1` or `2` | Under a classic sky, a shiny legacy face takes its colour and its highlights from one walk of the lamps (`1`, the default except on a Mac), or from a walk for each, as before (`2`, the default on a Mac): same image, to compare the cost |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | Submit even faces excluded by the opacity tests for occlusion depth and the rigged solid, fringe colour and coverage passes, continuously or five seconds in ten, to compare the cost at the same image |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
@@ -19745,6 +19768,17 @@ What the inventory must show with these scenarios:
   lies whole in one state give both figures from one session, one place).
   Main view only: the reflections and the probes' captures always take the
   shortcuts.
+- **`AURORA_LAMP_WALKS=1|2`**: under a classic sky a legacy face takes its
+  colour and its highlights from the lamps around it. `1`: one walk of the
+  lamps gives both (`legacy_local` in `object.wgsl`); `2`: a walk for each,
+  as before. The image is the same, `1` costs less where many lamps reach
+  shiny faces: compare the `g_objects` time on the same scene with
+  `AURORA_PROFILE=1`. A Mac takes `2` by default: Apple's compiler for the
+  M3, M4 and M5 refused pipelines written like `1` before (#4687). To try
+  one, launch the demo with `1` under a classic sky, for a minute or two:
+  the log must say `pipeline fold: a set made for the frame's switches` and
+  never `a folded pipeline was refused` (the picture stays right then, as
+  the general pipelines draw), and the faces must not go black.
 - **`AURORA_DEPTH_FACE_CULL=off|alt`** also controls the rigged depth
   and split passes. The half-covered passes can omit a face whose
   tint is below 50 % opacity. The nearly opaque depth pass can omit it
@@ -20588,6 +20622,20 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
+- **`AURORA_OPAQUE_DEPTH=write`**: without MSAA (SMAA, FXAA, TAA, none), scene
+  pass A starts from the single-sample prepass, which holds the depth of every
+  opaque face (the same draws, the same `@invariant` position). By default
+  their pipelines test that depth and leave it as it is: a layer behind the
+  nearest one (the skin under the clothes, the hidden part of an object that
+  sticks out from behind a wall) is rejected before the shader. `write`
+  restores the old state: the same depth written again, which makes the card
+  test it after a shader that can discard (`portal_clip`), so every hidden
+  layer was lit, then thrown away. The image is the same, and so is everything
+  that reads the depth, the normals or the colour afterwards. Compare them on
+  the same scene with `AURORA_PROFILE=1` and the `g_objects` time, with
+  Autotune off (it shows more when a frame costs less). With MSAA the opaque
+  faces write depth in both modes, since the pass can start from an empty
+  depth (`AURORA_MSAA_PREPASS=0`).
 - **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
   scene pass A starts from the single-sample prepass, which already holds the
   depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as
