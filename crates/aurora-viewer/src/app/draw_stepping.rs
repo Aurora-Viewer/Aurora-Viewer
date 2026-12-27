@@ -126,6 +126,7 @@ impl App {
                 gpu_ms: self.last_render.gpu_ms,
                 shadow_ms,
                 photo: self.last_render.gpu_is_photo,
+                photo_read: self.last_render.gpu_photo_read,
             },
         )
     }

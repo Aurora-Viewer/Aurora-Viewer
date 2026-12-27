@@ -2591,6 +2591,7 @@ impl Renderer {
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_is_photo: self.last_stats.gpu_is_photo,
                 gpu_read: self.last_stats.gpu_read,
+                gpu_photo_read: self.last_stats.gpu_photo_read,
                 gpu_timer: self.last_stats.gpu_timer,
                 gpu_timed: self.last_stats.gpu_timed,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,

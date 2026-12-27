@@ -3242,6 +3242,9 @@ pub struct RenderStats {
     /// Which measure `gpu_ms` is, counted by the renderer from 1 (0: none
     /// yet). The same until the next one comes back from the GPU.
     pub gpu_read: u64,
+    /// The last of these measures that was a photo's or a capture's frame
+    /// (0: none): several can come back at once, and only the last is told.
+    pub gpu_photo_read: u64,
     /// The timer that counted it, from 1: a headset's eye and the window
     /// count apart.
     pub gpu_timer: u64,

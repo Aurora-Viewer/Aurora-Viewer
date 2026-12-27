@@ -163,6 +163,9 @@ pub struct Measure {
     pub shadow_ms: Option<f32>,
     /// A photo's or a capture's frame, not the view's.
     pub photo: bool,
+    /// The last measure that was one (`gpu_photo_read`), read back together
+    /// with this one and not told, perhaps.
+    pub photo_read: u64,
 }
 
 /// The measures that may still come of frames sent before an arrival: three
@@ -273,10 +276,10 @@ impl Readback {
         // (0: nothing measured yet, or statistics left empty while the
         // renderer catches up, which say nothing)
         let new = m.read != 0 && m.read != self.last;
+        self.apart |= new && (m.photo || m.photo_read > self.last);
         if new {
             self.last = m.read;
         }
-        self.apart |= new && m.photo;
         let new = new && m.read > self.left;
         let fresh = new && !m.photo && (m.gpu_ms.is_some() || m.shadow_ms.is_some());
         if fresh {
@@ -902,6 +905,7 @@ mod tests {
             gpu_ms: Some(gpu),
             shadow_ms: Some(shadow),
             photo: false,
+            photo_read: 0,
             timer: 1,
             at: Instant::now(),
         }
@@ -943,6 +947,7 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            photo_read: 0,
             timer: 1,
             at: Instant::now(),
         };
@@ -989,6 +994,7 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            photo_read: 0,
             timer: 1,
             at: Instant::now(),
         };
@@ -1046,6 +1052,7 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            photo_read: 0,
             timer: 1,
             at: Instant::now(),
         };
@@ -1116,6 +1123,20 @@ mod tests {
         let restarted = |tick, ms| matches!(tick, Tick::Hold(s) if s.heavy_since == Some(at_ms(ms)) && s.step == 128.0);
         assert!(restarted(then(100, false, 120.0, 3000), 3000), "no measure for 3 s");
         assert!(restarted(then(0, true, 120.0, 600), 600), "a photo between");
+        // the photo's measure read back at once with the next world frame's
+        let mut r = Readback::default();
+        assert!(!r.load(0, heavy(1, 120.0, 0)).apart);
+        let both = Measure {
+            photo_read: 2,
+            ..heavy(3, 120.0, 600)
+        };
+        let told = r.load(0, both);
+        assert!(told.fresh && told.apart, "the world's frame counts, apart");
+        let next = Measure {
+            photo_read: 2,
+            ..heavy(4, 120.0, 700)
+        };
+        assert!(!r.load(0, next).apart, "told once");
         // one long run: slow frames, whichever of the two is slow
         assert!(matches!(then(100, false, 1000.0, 3000), Tick::Step(_, 64.0)));
         assert!(matches!(then(2, false, 120.0, 3000), Tick::Step(_, 64.0)));
@@ -1170,6 +1191,7 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            photo_read: 0,
             timer: 1,
             at: Instant::now(),
         };

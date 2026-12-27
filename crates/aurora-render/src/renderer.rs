@@ -2091,6 +2091,8 @@ struct GpuTimer {
     /// Which measure `last_ms` is, counted from 1: the next one may take
     /// exactly as long.
     reads: u64,
+    /// The last of `reads` that was a photo's or a capture's frame.
+    photo_read: u64,
     /// Which timer this is: a headset's eyes and the window each have one,
     /// with its own `reads` (`RenderStats::gpu_timer`).
     id: u64,
@@ -2610,6 +2612,7 @@ impl GpuTimer {
             last_ms: None,
             last_pixels: 0,
             last_is_photo: false,
+            photo_read: 0,
             reads: 0,
             id: {
                 static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2688,6 +2691,9 @@ impl GpuTimer {
                         self.last_pixels = read.pixels;
                         self.last_is_photo = read.is_photo;
                         self.reads += 1;
+                        if read.is_photo {
+                            self.photo_read = self.reads;
+                        }
                         if let Some((id, size)) = self.slot_snapshot[slot].get() {
                             let time = crate::SnapshotTime { id, size, ms: all };
                             self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
@@ -24303,6 +24309,7 @@ impl Backend {
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
         stats.gpu_is_photo = self.timer.as_ref().is_some_and(|t| t.last_is_photo);
         stats.gpu_read = self.timer.as_ref().map_or(0, |t| t.reads);
+        stats.gpu_photo_read = self.timer.as_ref().map_or(0, |t| t.photo_read);
         stats.gpu_timer = self.timer.as_ref().map_or(0, |t| t.id);
         stats.gpu_timed = self.timer.is_some();
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
