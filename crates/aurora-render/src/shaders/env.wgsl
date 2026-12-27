@@ -5931,28 +5931,29 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
 // The rain on the water (`water_pixel`), open to the sky: xy the puddles'
 // rings and chop (`rain_water_churn`) as a slope added to its waves, within
 // 45 m (past it the pixels are too coarse to show them); z how much a
-// downpour dulls its reflection (0..1), out to 200 m, standing for the
-// roughness too fine to draw there; w its splash mist (`rain_splash_mist`). Light rain draws rings on a clear surface; a
-// downpour roughens and greys it, as rain on a lake does.
+// downpour dulls its reflection (0..1), standing for the roughness too fine
+// to draw; w its splash mist (`rain_splash_mist`), half of a puddle's. Both
+// go on to the horizon: ending at 200 m, they drew a line across the open
+// sea. Light rain draws rings on a clear surface; a downpour roughens and
+// greys it, as rain on a lake does.
 fn rain_on_water(world: vec3<f32>, footprint: f32, view_up: f32) -> vec4<f32> {
     let heavy = rain_liquid();
     if (heavy <= 0.0) { return vec4<f32>(0.0); }
     let dist = distance(world, frame.camera_pos.xyz);
-    let far = 1.0 - smoothstep(120.0, 200.0, dist);
-    if (far <= 0.0) { return vec4<f32>(0.0); }
     // the shelter map is read near only (its lookup over all the water out
     // to 200 m cost a fifth of a millisecond): farther, water under a roof
     // is too small to tell from the open
-    var open = far;
+    var open = 1.0;
     if (dist < 60.0) {
-        open *= mix(1.0 - rain_sheltered_slanted(world + vec3<f32>(0.0, 0.0, 0.1)), 1.0, smoothstep(45.0, 60.0, dist));
+        open = mix(1.0 - rain_sheltered_slanted(world + vec3<f32>(0.0, 0.0, 0.1)), 1.0, smoothstep(45.0, 60.0, dist));
     }
     let reach = 1.0 - smoothstep(30.0, 45.0, dist);
     var slope = vec2<f32>(0.0);
     if (reach > 0.0) {
         slope = rain_water_churn(world.xy, frame.camera_pos.w, heavy, footprint) * (0.35 * sqrt(heavy) * reach * open);
     }
-    return vec4<f32>(slope, smoothstep(0.35, 1.0, heavy) * open, rain_splash_mist(heavy, view_up) * open);
+    let grey = 0.5 * open;
+    return vec4<f32>(slope, smoothstep(0.35, 1.0, heavy) * grey, rain_splash_mist(heavy, view_up) * grey);
 }
 
 
