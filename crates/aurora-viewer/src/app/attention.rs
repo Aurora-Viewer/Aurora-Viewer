@@ -79,6 +79,9 @@ pub struct State {
     /// Windows says between frames (LLWindowWin32::flashIcon asks
     /// GetForegroundWindow): the focus events can miss a minimize.
     behind: bool,
+    /// The messages are those a test simulates, in a window left behind the
+    /// others (window_show.rs) and not on the taskbar: no news for the user.
+    quiet: bool,
     pub(super) title: MainTitle,
 }
 
@@ -132,9 +135,11 @@ pub fn keyword_sound(s: &Settings, k: &KeywordSettings) -> Option<uuid::Uuid> {
 
 /// Whether the system is told now (GrowlManager::shouldNotify): turned on,
 /// never in do not disturb, and only while the window is not in front
-/// unless FSGrowlWhenActive. `forced`: turned on by AURORA_DEMO_ATTENTION.
-pub fn notifies(s: &Settings, forced: bool, in_front: bool, dnd: bool) -> bool {
-    (s.system_notifications || forced) && !dnd && (s.system_notifications_when_active || !in_front)
+/// unless FSGrowlWhenActive. `forced`: turned on by AURORA_DEMO_ATTENTION,
+/// which is there to show them; `quiet`: a test's messages otherwise
+/// ([`State::quiet`]).
+pub fn notifies(s: &Settings, forced: bool, in_front: bool, dnd: bool, quiet: bool) -> bool {
+    (forced || s.system_notifications && !quiet) && !dnd && (s.system_notifications_when_active || !in_front)
 }
 
 /// LLChicletBar's counter: at most 99, then "99+" (max_displayed_count).
@@ -380,7 +385,13 @@ impl App {
     /// disturb and the throttle let it through.
     pub(super) fn tell_system(&mut self, cause: Cause, notice: Notice) {
         let forced = self.demo && crate::demo::attention::mode().is_some();
-        if !notifies(&self.settings, forced, !self.attention.behind, self.world.status.dnd) {
+        if !notifies(
+            &self.settings,
+            forced,
+            !self.attention.behind,
+            self.world.status.dnd,
+            self.attention.quiet,
+        ) {
             return;
         }
         let world = &self.world;
@@ -436,7 +447,8 @@ impl App {
     pub(super) fn attention_window(&mut self) {
         if let Some(g) = &self.gfx {
             let minimized = g.window.is_minimized().unwrap_or(false);
-            self.attention.behind = told_as_behind(window_in_front(&g.window), minimized, self.opened_behind);
+            self.attention.quiet = kept_quiet(crate::window_show::left_behind(), minimized);
+            self.attention.behind = !window_in_front(&g.window) && !self.attention.quiet;
         }
         self.update_main_title();
         if std::mem::take(&mut self.attention.flash)
@@ -545,12 +557,10 @@ impl App {
     }
 }
 
-/// Whether the user is to be told of what arrives as for a window behind.
-/// Not for one that `opened_behind` on purpose (window_show.rs
-/// `leaves_front`): the messages a test simulates are no news. On the
-/// taskbar it is told as any other (AURORA_DEMO_ATTENTION).
-fn told_as_behind(in_front: bool, minimized: bool, opened_behind: bool) -> bool {
-    !in_front && (minimized || !opened_behind)
+/// [`State::quiet`]; on the taskbar a test's window tells what arrives as any
+/// other (AURORA_DEMO_ATTENTION).
+fn kept_quiet(left_behind: bool, minimized: bool) -> bool {
+    left_behind && !minimized
 }
 
 /// The window is the foreground window and not minimized.
@@ -619,13 +629,12 @@ mod tests {
 
     #[test]
     fn a_test_window_opened_behind_does_not_call_the_user() {
-        // a launch for the user, with another window in front
-        assert!(told_as_behind(false, false, false));
-        assert!(!told_as_behind(true, false, false));
+        // a launch for the user
+        assert!(!kept_quiet(false, false) && !kept_quiet(false, true));
         // a test left behind on purpose: its simulated messages are not news
-        assert!(!told_as_behind(false, false, true));
+        assert!(kept_quiet(true, false));
         // unless it goes to the taskbar, as AURORA_DEMO_ATTENTION does
-        assert!(told_as_behind(false, true, true));
+        assert!(!kept_quiet(true, true));
     }
 
     #[test]
@@ -714,15 +723,32 @@ mod tests {
     #[test]
     fn the_system_hears_only_in_the_background_and_never_in_do_not_disturb() {
         let mut s = Settings::default();
-        assert!(!notifies(&s, false, false, false), "off by default, like FSEnableGrowl");
-        assert!(notifies(&s, true, false, false), "the demo turns them on");
+        assert!(!notifies(&s, false, false, false, false), "off by default, like FSEnableGrowl");
+        assert!(notifies(&s, true, false, false, false), "the demo turns them on");
         s.system_notifications = true;
-        assert!(notifies(&s, false, false, false));
-        assert!(!notifies(&s, false, true, false));
-        assert!(!notifies(&s, false, false, true));
+        assert!(notifies(&s, false, false, false, false));
+        assert!(!notifies(&s, false, true, false, false));
+        assert!(!notifies(&s, false, false, true, false));
         s.system_notifications_when_active = true;
-        assert!(notifies(&s, false, true, false));
-        assert!(!notifies(&s, false, true, true));
+        assert!(notifies(&s, false, true, false, false));
+        assert!(!notifies(&s, false, true, true, false));
+    }
+
+    #[test]
+    fn a_test_left_behind_keeps_its_messages_from_the_system() {
+        let s = Settings {
+            system_notifications: true,
+            system_notifications_when_active: true,
+            ..Settings::default()
+        };
+        assert!(
+            !notifies(&s, false, true, false, true),
+            "even with \"Even when Aurora is in front\""
+        );
+        assert!(
+            notifies(&s, true, true, false, true),
+            "but AURORA_DEMO_ATTENTION is there to show them"
+        );
     }
 
     #[test]

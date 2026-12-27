@@ -28,9 +28,9 @@
 //!
 //! A launch nobody waits for leaves the front and the keyboard to the user
 //! ([`leaves_front`]): on Windows its windows open behind every other one,
-//! not maximized, and neither rise nor move the cursor by themselves as
-//! long as none of them is in front ([`stays_behind`]). Brought in front by
-//! the user, they are windows like any other.
+//! not maximized, and neither rise nor move the cursor by themselves
+//! ([`stays_behind`]). Once the user has brought one in front, they are
+//! windows like any other ([`came_in_front`]).
 //!
 //! On macOS a window off the screen gets nothing to draw into: Metal gives
 //! an image to a window AppKit counts as visible alone. The window is on
@@ -40,6 +40,7 @@
 //! its first frame rather than never ([`still_unseen`]).
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use winit::error::{ExternalError, OsError};
 use winit::event_loop::ActiveEventLoop;
@@ -60,6 +61,27 @@ fn left_by(variable: Option<&str>, capture: bool, automated: bool) -> bool {
     }
 }
 
+/// Whether a launch that `leaves` the front to the user still does, one of its
+/// windows having come there (`came`) or not.
+fn still_left(leaves: bool, came: bool) -> bool {
+    leaves && !came
+}
+
+/// One of this launch's windows has had the focus.
+static CAME_IN_FRONT: AtomicBool = AtomicBool::new(false);
+
+/// One of this launch's windows has the focus: the user brought it in front,
+/// and its windows are from now on like any other.
+pub fn came_in_front() {
+    CAME_IN_FRONT.store(true, Ordering::Relaxed);
+}
+
+/// Whether this launch [`leaves_front`] and none of its windows has been in
+/// front since it started.
+pub fn left_behind() -> bool {
+    still_left(leaves_front(), CAME_IN_FRONT.load(Ordering::Relaxed))
+}
+
 /// Whether this launch leaves the front and the keyboard to the user: an
 /// automated capture, a title with the automation tag, or [`NO_FOCUS`].
 /// Windows only: elsewhere the window manager places the windows, and a
@@ -77,11 +99,11 @@ pub fn leaves_front() -> bool {
 }
 
 /// Whether a window that opens or rises now stays behind the others: this
-/// launch leaves the front to the user, who has none of its windows there.
+/// launch is [`left_behind`], with no dialog of its own in front either.
 pub fn stays_behind() -> bool {
     #[cfg(windows)]
     {
-        leaves_front() && !imp::ours_in_front()
+        left_behind() && !imp::ours_in_front()
     }
     #[cfg(not(windows))]
     false
@@ -331,7 +353,14 @@ mod imp {
 
 #[cfg(test)]
 mod rule_tests {
-    use super::left_by;
+    use super::{left_by, still_left};
+
+    #[test]
+    fn a_launch_brought_in_front_once_is_one_like_any_other() {
+        assert!(still_left(true, false), "nobody has looked at it");
+        assert!(!still_left(true, true), "the user brought it in front");
+        assert!(!still_left(false, false), "a launch for the user");
+    }
 
     #[test]
     fn captures_and_automated_tests_leave_the_front_to_the_user() {
@@ -356,8 +385,8 @@ mod tests {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, IsWindowVisible, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, ShowWindow,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, IsIconic, IsWindowVisible, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+        SW_SHOWNA, ShowWindow, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     /// A hidden window of this thread, off every screen.
@@ -418,6 +447,31 @@ mod tests {
         }
         assert!(visible, "shown");
         assert!(active != shown, "it took the keyboard");
+        assert!(below, "it came in front");
+    }
+
+    #[test]
+    fn a_window_back_from_the_taskbar_is_under_the_others_and_not_active() {
+        let (other, back) = (window(), window());
+        // SAFETY: shown where they are, one of them minimized, without the
+        // focus.
+        unsafe {
+            ShowWindow(other, SW_SHOWNA);
+            ShowWindow(back, SW_SHOWMINNOACTIVE);
+        }
+        // SAFETY: a read-only query on a window of this thread.
+        let was_minimized = unsafe { IsIconic(back) != 0 };
+        super::imp::show_hwnd_behind(back);
+        // SAFETY: read-only queries on windows of this thread.
+        let (minimized, active) = unsafe { (IsIconic(back) != 0, GetActiveWindow()) };
+        let below = is_below(back, other);
+        // SAFETY: windows this thread created.
+        unsafe {
+            DestroyWindow(back);
+            DestroyWindow(other);
+        }
+        assert!(was_minimized && !minimized, "back on the screen");
+        assert!(active != back, "it took the keyboard");
         assert!(below, "it came in front");
     }
 

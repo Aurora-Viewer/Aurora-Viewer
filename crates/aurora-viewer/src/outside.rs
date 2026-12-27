@@ -1604,7 +1604,12 @@ impl Outside {
             }
             WindowEvent::Focused(focused) => {
                 native.focused = *focused;
-                if *focused { Asked::Nothing } else { Asked::Viewer }
+                if *focused {
+                    crate::window_show::came_in_front();
+                    Asked::Nothing
+                } else {
+                    Asked::Viewer
+                }
             }
             WindowEvent::ModifiersChanged(_) => Asked::Viewer,
             WindowEvent::KeyboardInput { event: key, .. }

@@ -726,13 +726,17 @@ keyboard to the user, `0` takes them. Without it, a capture
   nor moves the mouse cursor, until the user brings one there; from then on
   they are windows like any other.
 - The window is placed like that of `AURORA_WINDOW_SIZE`: neither maximized
-  nor in full screen, its size and place not remembered. Give
+  nor in full screen (the shortcut does nothing), its size and place not
+  remembered. Give
   `AURORA_WINDOW_SIZE` too when the size matters.
 - The scenario runs as in a window in front (scripted keys, frame rate), but
   the messages it simulates neither flash the taskbar button nor show a
-  Windows notification, unless the window is minimized. The drawing still
-  pauses while another program keeps the graphics card busy
-  (Preferences' setting), except in a capture or with `AURORA_PROFILE`.
+  Windows notification, unless the window is minimized or
+  `AURORA_DEMO_ATTENTION` asks for them. What spares the user's own
+  programs still applies, except in a capture or with `AURORA_PROFILE`: the
+  drawing pauses while another program keeps the graphics card busy, and
+  runs at 10 frames a second while another Aurora Viewer is in front on the
+  same card (outside the demo, which looks for no other viewer).
 - To check it: type in another program while the demo starts. The typing is
   never interrupted, and the log says `startup window opened behind the
   others`.
