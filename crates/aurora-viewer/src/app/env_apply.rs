@@ -62,7 +62,8 @@ pub(super) enum Sender {
 
 /// An ExtEnvironment update waiting for its answer.
 pub(super) struct Applying {
-    handle: aurora_net::RegionHandle,
+    /// The id it was sent with, which its answer brings back.
+    request: uuid::Uuid,
     target: Target,
     sender: Sender,
     /// The day editor as its commit closed it: a refusal opens it again with
@@ -70,10 +71,9 @@ pub(super) struct Applying {
     day: Option<Box<env_day_editor::DayEditorUi>>,
 }
 
-/// The update an answer is for: the first one sent of those that wait for
-/// that place, whose answers cannot be told apart.
-fn answered(waiting: &mut Vec<Applying>, handle: aurora_net::RegionHandle, local_id: i32) -> Option<Applying> {
-    let at = waiting.iter().position(|a| a.handle == handle && a.target.local_id() == local_id)?;
+/// The update an answer is for, no longer waiting.
+fn answered(waiting: &mut Vec<Applying>, request: uuid::Uuid) -> Option<Applying> {
+    let at = waiting.iter().position(|a| a.request == request)?;
     Some(waiting.remove(at))
 }
 
@@ -127,6 +127,7 @@ impl App {
             flags: env_apply::apply_flags(Some(mask), item.flags),
             day_length: -1,
             day_offset: -1,
+            request: None,
         };
         self.send_env_apply(handle, target, command, Sender::Commit, None);
     }
@@ -434,7 +435,7 @@ impl App {
         &mut self,
         handle: aurora_net::RegionHandle,
         target: Target,
-        cmd: LandCommand,
+        mut cmd: LandCommand,
         sender: Sender,
         day: Option<Box<env_day_editor::DayEditorUi>>,
     ) {
@@ -456,8 +457,12 @@ impl App {
         {
             sel.env = EnvState::Loading;
         }
+        let id = uuid::Uuid::new_v4();
+        if let LandCommand::EnvironmentApply { request, .. } | LandCommand::EnvironmentApplyDay { request, .. } = &mut cmd {
+            *request = Some(id);
+        }
         self.env_applying.push(Applying {
-            handle,
+            request: id,
             target,
             sender,
             day,
@@ -496,6 +501,7 @@ impl App {
                     flags,
                     day_length: -1,
                     day_offset: -1,
+                    request: None,
                 }
             }
             None => {
@@ -515,6 +521,7 @@ impl App {
                     flags: day.flags(),
                     day_length: -1,
                     day_offset: -1,
+                    request: None,
                 }
             }
         };
@@ -553,6 +560,7 @@ impl App {
                     flags,
                     day_length: -1,
                     day_offset: -1,
+                    request: None,
                 }
             }
             None => LandCommand::EnvironmentApplyDay {
@@ -563,6 +571,7 @@ impl App {
                 flags,
                 day_length: -1,
                 day_offset: -1,
+                request: None,
             },
         };
         self.send_env_apply(handle, target, cmd, Sender::Day, None);
@@ -609,6 +618,7 @@ impl App {
             day,
             day_length: timing.0,
             day_offset: timing.1,
+            request: None,
         };
         self.send_env_apply(handle, target, cmd, Sender::Commit, Some(Box::new(sent)));
     }
@@ -616,8 +626,8 @@ impl App {
     /// The answers of the frame to an update an editor sent: "applied", or
     /// WLRegionApplyFail with the server's reason.
     pub(super) fn env_apply_answers(&mut self) {
-        for (handle, local_id, result) in std::mem::take(&mut self.world.environment_answers) {
-            let Some(applying) = answered(&mut self.env_applying, handle, local_id) else {
+        for (request, result) in std::mem::take(&mut self.world.environment_answers) {
+            let Some(applying) = answered(&mut self.env_applying, request) else {
                 continue;
             };
             let title = match applying.sender {
@@ -740,11 +750,20 @@ impl App {
         let DayContext::Parcel(edited) = self.day_editor.context else {
             return;
         };
-        if !self.day_editor.open || self.day_editor.given_back {
+        if !self.day_editor.open {
             return;
         }
         let extended = self.extended_environment();
         let Some(sel) = self.world.land.sel.as_ref() else { return };
+        if self.day_editor.given_back {
+            // (only its commit follows the right to change its own parcel)
+            if self.day_editor.region == Some(sel.handle)
+                && let Some(parcel) = sel.parcel.as_ref().filter(|p| p.local_id == edited)
+            {
+                self.day_editor.commit_lost = !env_apply::can_update_parcel(parcel, &self.world.agent_rights(), extended);
+            }
+            return;
+        }
         let (Some(local_id), EnvState::Ready(summary)) = (sel.local_id(), &sel.env) else {
             return;
         };
@@ -903,6 +922,7 @@ impl App {
                         flags: 0,
                         day_length: -1,
                         day_offset: -1,
+                        request: None,
                     });
             }
             _ => {}
@@ -985,27 +1005,23 @@ fn import_day_file(path: &Path) -> Result<DayDoc, String> {
 mod tests {
     use super::*;
 
-    /// Another apply sent while a committed day waits keeps that day, and
-    /// each answer finds its own.
+    /// Another apply of the same place sent while a committed day waits: each
+    /// answer finds its own, whichever comes first, and the day is kept.
     #[test]
     fn a_committed_day_waits_through_another_apply() {
-        let sent = |target, sender, day| Applying {
-            handle: 7,
-            target,
+        let id = uuid::Uuid::from_u128;
+        let sent = |n, sender, day| Applying {
+            request: id(n),
+            target: Target::Parcel(4),
             sender,
             day,
         };
-        let mut waiting = vec![
-            sent(Target::Parcel(4), Sender::Commit, Some(Box::default())),
-            sent(Target::Parcel(5), Sender::Fixed, None),
-            sent(Target::Parcel(4), Sender::Fixed, None),
-        ];
-        assert!(answered(&mut waiting, 8, 4).is_none(), "another region's");
-        let other = answered(&mut waiting, 7, 5).expect("the second one");
-        assert!(other.sender == Sender::Fixed && other.day.is_none());
-        let day = answered(&mut waiting, 7, 4).expect("the committed day");
+        let mut waiting = vec![sent(1, Sender::Commit, Some(Box::default())), sent(2, Sender::Fixed, None)];
+        assert!(answered(&mut waiting, id(3)).is_none(), "another window's update");
+        let later = answered(&mut waiting, id(2)).expect("the second one, answered first");
+        assert!(later.sender == Sender::Fixed && later.day.is_none());
+        let day = answered(&mut waiting, id(1)).expect("the committed day");
         assert!(day.sender == Sender::Commit && day.day.is_some());
-        assert_eq!(answered(&mut waiting, 7, 4).map(|a| a.sender), Some(Sender::Fixed));
         assert!(waiting.is_empty());
     }
 }

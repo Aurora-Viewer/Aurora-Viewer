@@ -3878,6 +3878,14 @@ pub(crate) fn window_starts_maximized(saved_maximized: Option<bool>, saved_size:
     !forced && saved_maximized.unwrap_or(!saved_size)
 }
 
+/// The lens held over the user's own view angle, set aside while that angle
+/// is edited ([`Settings::lend_own_fov`]).
+pub struct HeldLens {
+    lens: f32,
+    director: Option<f32>,
+    photo: Option<f32>,
+}
+
 impl Settings {
     /// Rendering exception of an avatar: 0 none, 1 never render fully,
     /// 2 always render fully.
@@ -5016,6 +5024,32 @@ impl Settings {
             .as_mut()
             .or(self.photo_fov_before.as_mut())
             .unwrap_or(&mut self.camera.fov)
+    }
+
+    /// Puts the user's own view angle in `camera.fov` while the settings are
+    /// edited (Preferences, the Debug Settings): what is shown and changed
+    /// there is theirs, not the lens the Director or the photo mode holds.
+    /// The lens goes back with [`Settings::take_back_lens`].
+    pub fn lend_own_fov(&mut self) -> Option<HeldLens> {
+        if self.director_fov_before.is_none() && self.photo_fov_before.is_none() {
+            return None;
+        }
+        let own = *self.own_fov();
+        Some(HeldLens {
+            lens: std::mem::replace(&mut self.camera.fov, own),
+            director: self.director_fov_before.take(),
+            photo: self.photo_fov_before.take(),
+        })
+    }
+
+    /// The edit is over: the held lens is in place again, over the user's own
+    /// angle as it is now.
+    pub fn take_back_lens(&mut self, held: Option<HeldLens>) {
+        let Some(held) = held else { return };
+        let own = std::mem::replace(&mut self.camera.fov, held.lens);
+        self.director_fov_before = held.director;
+        self.photo_fov_before = held.photo;
+        *self.own_fov() = own;
     }
 
     /// The Director closes: the view angle to go back to, with `opened` the

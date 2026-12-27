@@ -243,6 +243,14 @@ fn patch(document: &mut Value, key: &str, value: Value) -> Result<(), String> {
 /// settings file would be: otherwise nothing changes and the reason comes
 /// back. The setting's bounds apply (`Settings::sanitized`), as for a file.
 pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), String> {
+    // (the view angle is the user's own, under a held lens too)
+    let lens = settings.lend_own_fov();
+    let done = set_own(settings, key, value);
+    settings.take_back_lens(lens);
+    done
+}
+
+fn set_own(settings: &mut Settings, key: &str, value: Value) -> Result<(), String> {
     if hidden(key) || shows_an_id(&value) {
         return Err(format!("{key} cannot be changed here"));
     }
@@ -250,7 +258,6 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
-    let lens = settings.camera.fov;
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
@@ -259,12 +266,6 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
         hold.chosen(key, &entered, settings);
     }
     settings.test_hold = hold;
-    // the user's own angle is the one listed and changed: under the lens of
-    // the Director or the photo mode, that lens stays
-    if key == "camera.fov" && (settings.director_fov_before.is_some() || settings.photo_fov_before.is_some()) {
-        *settings.own_fov() = settings.camera.fov;
-        settings.camera.fov = lens;
-    }
     Ok(())
 }
 
@@ -598,8 +599,8 @@ mod tests {
         }
     }
 
-    /// The same angle changed in the Debug Settings: listed, saved and gone
-    /// back to, the lens left as it is.
+    /// The same angle changed in the Debug Settings or in Preferences:
+    /// listed, saved and gone back to, the lens left as it is.
     #[test]
     fn a_view_angle_set_under_a_lens_is_the_users_own() {
         for (director, photo) in [(Some(1.0), None), (None, Some(1.0)), (Some(1.0), Some(0.3))] {
@@ -613,8 +614,20 @@ mod tests {
             assert_eq!(s.camera.fov, 0.3, "the lens stays");
             assert_eq!(entry_of(&s, "camera.fov").value, json!(1.25));
             assert_eq!(s.to_saved().camera.fov, 1.25);
+            assert!(set(&mut s, "camera.fov", json!("wide")).is_err());
+            assert_eq!((s.camera.fov, *s.own_fov()), (0.3, 1.25), "a refused value changes neither");
+            // Preferences: the settings are edited with the angle lent
+            let lens = s.lend_own_fov();
+            assert_eq!((s.camera.fov, s.to_saved().camera.fov), (1.25, 1.25));
+            s.camera.fov = 1.5;
+            s.take_back_lens(lens);
+            assert_eq!((s.camera.fov, s.to_saved().camera.fov), (0.3, 1.5));
+            assert_eq!(
+                (s.director_fov_before.is_some(), s.photo_fov_before.is_some()),
+                (director.is_some(), photo.is_some())
+            );
             if director.is_some() && photo.is_none() {
-                assert_eq!(s.end_director_fov(1.0), 1.25);
+                assert_eq!(s.end_director_fov(1.0), 1.5);
             }
         }
         let mut s = Settings::default();

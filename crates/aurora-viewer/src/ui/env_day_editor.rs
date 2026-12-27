@@ -282,7 +282,7 @@ impl DayEditorUi {
 
     /// The day of the commit that closed the editor was refused: the editor
     /// is there again as it was `sent`, with why. False, the edit let go,
-    /// when another day has been opened meanwhile.
+    /// when another day is open now.
     pub fn refused(&mut self, sent: DayEditorUi, message: (String, bool)) -> bool {
         if self.open {
             return false;

@@ -919,9 +919,9 @@ pub struct World {
     pub local_asset_order: HashMap<Uuid, usize>,
     /// The texture picker's Local tab buttons (drained by the app's importer).
     pub local_asset_requests: Vec<LocalAssetRequest>,
-    /// ExtEnvironment answers of the frame (parcel local id, error), for the
+    /// ExtEnvironment answers of the frame (the update's id, error), for the
     /// environment editors' "Apply To Parcel / Region" (drained by the app).
-    pub environment_answers: Vec<(aurora_net::RegionHandle, i32, Result<(), String>)>,
+    pub environment_answers: Vec<(Uuid, Result<(), String>)>,
     /// Health in percent (HealthMessage; only changes on damage-enabled land).
     pub health: f32,
     /// The last LL_SIM_STAT_FPS of a SimStats, from any region: it paces
@@ -5277,9 +5277,17 @@ impl World {
                     self.social.want_name(info.owner_id);
                 }
                 // the environment editors wait for the answer of what they applied
-                if let aurora_net::land::LandEvent::Environment { handle, local_id, result } = &ev {
-                    self.environment_answers
-                        .push((*handle, *local_id, result.as_ref().map(|_| ()).map_err(Clone::clone)));
+                if let aurora_net::land::LandEvent::Environment {
+                    handle,
+                    local_id,
+                    request,
+                    result,
+                } = &ev
+                {
+                    if let Some(request) = request {
+                        self.environment_answers
+                            .push((*request, result.as_ref().map(|_| ()).map_err(Clone::clone)));
+                    }
                     // and Region / Estate shows the region's
                     if *local_id == aurora_net::land::REGION_PARCEL_ID && self.estate.open == Some(*handle) {
                         self.estate.environment_answer(result.as_ref());
