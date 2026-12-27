@@ -1077,7 +1077,8 @@ viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open
-(with `drawer`, `camera` or `lens` its Camera or Focus tab), `mf` or `afc` the focus mode
+(with `drawer`, `camera` or `lens` its Camera or Focus tab), `pano` the
+360° format, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
 peaking), `aperture` the lens ring on the aperture (thirds of a stop from
 f/0.5 to f/128, then All sharp; with `drawer`, the drawer on Focus), `point` the Point area, `sharp` the aperture ring on All sharp (the
