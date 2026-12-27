@@ -183,6 +183,9 @@ const NAME_CHARS: usize = 63;
 /// Space between a row's edit frame and its text.
 const PAD: f32 = 4.0;
 
+/// The least height of a row's edit frame, a single rename's.
+const FIELD_HEIGHT: f32 = 20.0;
+
 /// Starts on F2 over two or more renameable selected rows, then takes
 /// every key of the list while editing. Runs before the list's own keys
 /// (`keyboard::navigate`): true while editing, so they are left alone.
@@ -306,8 +309,11 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, id: Uuid) ->
     };
 
     let font = egui::FontId::proportional(13.0);
-    let galley = bidi::no_wrap(ui.ctx(), row.text.clone(), font, p.ink);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
+    let job = egui::text::LayoutJob::simple(row.text.clone(), font, p.ink, f32::INFINITY);
+    let name = ui.fonts_mut(|f| bidi::layout(f, job, bidi::Base::Auto));
+    let size = name.galley.size();
+    let caret = name.cursor_rect(row.caret);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size.y.max(FIELD_HEIGHT)), egui::Sense::hover());
     let visuals = ui.visuals();
     let painter = ui.painter_at(rect);
     painter.rect(
@@ -318,9 +324,11 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, id: Uuid) ->
         egui::StrokeKind::Inside,
     );
 
-    let origin = egui::pos2(rect.left() + PAD, rect.center().y - galley.size().y / 2.0);
-    painter.galley(origin, galley.clone(), p.ink);
-    let caret = bidi::Visual::plain(galley).cursor_rect(row.caret).translate(origin.to_vec2());
+    // a name wider than its field slides left, just enough to show its caret
+    let slide = (caret.center().x - (rect.width() - 2.0 * PAD)).max(0.0);
+    let origin = egui::pos2(rect.left() + PAD - slide, rect.center().y - size.y / 2.0);
+    painter.galley(origin, name.galley, p.ink);
+    let caret = caret.translate(origin.to_vec2());
     painter.vline(caret.center().x, caret.y_range(), visuals.text_cursor.stroke);
     true
 }
