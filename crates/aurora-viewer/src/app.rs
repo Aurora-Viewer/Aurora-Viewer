@@ -1165,6 +1165,11 @@ pub struct App {
     screen_rate: crate::screen_rate::ScreenRate,
     /// The window has the keyboard focus (background frame cap).
     focused: bool,
+    /// The window opened behind the others (window_show.rs `leaves_front`)
+    /// and has not had the focus since. `focused` still says yes, as in any
+    /// window that never had it: the test's scripts and its frame rate are
+    /// those of a window in front. `seen_in_front` tells.
+    opened_behind: bool,
     /// Autotune while it runs or holds its values (app/autotune.rs).
     autotune: autotune::State,
     /// Loading / teleport screen background (last view, blurred).
@@ -2789,6 +2794,7 @@ impl App {
             named_teleport: Default::default(),
             screen_rate: Default::default(),
             focused: true,
+            opened_behind: crate::window_show::leaves_front(),
             autotune: Default::default(),
             backdrop,
             want_scene_capture: false,
@@ -9041,7 +9047,7 @@ impl App {
         if let Some(window) = self.current_window.upgrade() {
             // (a capture's window is not the user's either: opened neither
             // maximized nor where they left theirs)
-            let of_a_test = forced_window_size().is_some() || std::env::var_os("AURORA_CAPTURE").is_some();
+            let of_a_test = of_a_test() || std::env::var_os("AURORA_CAPTURE").is_some();
             if !of_a_test && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
                 // The last restored size and position already belong to a maximized window.
@@ -9202,7 +9208,7 @@ impl App {
         let Some(t) = self.geom_changed else {
             return;
         };
-        if t.elapsed() < Duration::from_millis(300) || self.capture.is_some() || forced_window_size().is_some() {
+        if t.elapsed() < Duration::from_millis(300) || self.capture.is_some() || of_a_test() {
             return;
         }
         self.geom_changed = None;
@@ -9295,7 +9301,7 @@ impl App {
     /// full screen the system entered or left by itself (the macOS green
     /// button, a window manager's rule) is left alone.
     fn apply_fullscreen_setting(&mut self) {
-        if self.capture.is_some() || forced_window_size().is_some() {
+        if self.capture.is_some() || of_a_test() {
             return;
         }
         let Some(window) = self.gfx.as_ref().map(|g| g.window.clone()) else {
@@ -12746,7 +12752,7 @@ impl App {
             !self.demo && !timed,
             crate::instances::Own {
                 usage: self.scene.textures.video_usage(),
-                active: self.in_front() && !minimized,
+                active: self.seen_in_front() && !minimized,
                 luid: self.scene.textures.card_luid(),
             },
             switch,
@@ -16349,7 +16355,7 @@ impl App {
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
-                if gfx.window.set_cursor_position(position).is_ok() {
+                if crate::window_show::move_cursor(&gfx.window, position).is_ok() {
                     self.cursor_pos = (position.x, position.y);
                 } else {
                     self.numeric_drag.cancel();
@@ -16991,7 +16997,7 @@ impl App {
         let cap = shared_card_cap(
             cap,
             &self.settings,
-            self.in_front(),
+            self.seen_in_front(),
             self.instances.peers().in_front() || (self.demo && crate::instances::demo_peer_front()),
             timed,
             self.director_filming(),
@@ -17489,8 +17495,7 @@ impl App {
                 && mode == "capture"
                 && let Some(g) = &self.gfx
             {
-                g.window.set_minimized(false);
-                g.window.focus_window();
+                crate::window_show::raise(&g.window);
                 self.notif_ui.open = true;
             }
             let agent = self.world.agent_id;
@@ -25750,6 +25755,13 @@ fn forced_window_size() -> Option<(u32, u32)> {
     })
 }
 
+/// Whether the window of this run is a test's: of a forced size, or opened
+/// behind the others. Neither maximized nor in full screen, and its size and
+/// place are not kept as the user's.
+fn of_a_test() -> bool {
+    forced_window_size().is_some() || crate::window_show::leaves_front()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameTagsEnv {
     Classic,
@@ -25851,12 +25863,12 @@ impl ApplicationHandler for App {
         let capture = self.capture.is_some();
         let (mut w, mut h) = (self.settings.window_width.max(800), self.settings.window_height.max(600));
         // (a forced size is placed like a capture's window: not where the
-        // last session was, not maximized)
-        let forced = forced_window_size();
-        if let Some(size) = forced {
+        // last session was, not maximized; so is a window that opens behind,
+        // Windows activating one it maximizes)
+        if let Some(size) = forced_window_size() {
             (w, h) = size;
         }
-        let capture = capture || forced.is_some();
+        let capture = capture || of_a_test();
         let mut pos = None;
         let mut monitor = event_loop.primary_monitor();
         if !capture && let Some((position, on)) = self.kept_placement(event_loop, (w, h)) {
@@ -29861,6 +29873,7 @@ impl ApplicationHandler for App {
                 // the window's first focus, at its start, is not a return
                 let returned = !self.focused;
                 self.focused = true;
+                self.opened_behind = false;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {

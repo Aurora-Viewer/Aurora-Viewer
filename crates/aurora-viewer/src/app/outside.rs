@@ -33,6 +33,13 @@ impl App {
         crate::outside::in_front(self.focused, self.outside.focused())
     }
 
+    /// `in_front`, for what the user or another viewer gets of it: a window
+    /// that opened behind runs its test as if it had the focus, but the
+    /// user is in another program.
+    pub(super) fn seen_in_front(&self) -> bool {
+        crate::outside::in_front(self.focused && !self.opened_behind, self.outside.focused())
+    }
+
     /// Before the interface's pass: what the render thread answered, the
     /// windows to open (the pass only draws in windows that exist) and to
     /// let go of, and the scenario's scripted pointer. Returns the release

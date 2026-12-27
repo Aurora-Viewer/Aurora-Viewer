@@ -435,7 +435,8 @@ impl App {
     /// is in front, the flash asked for, and the clicks on the notifications.
     pub(super) fn attention_window(&mut self) {
         if let Some(g) = &self.gfx {
-            self.attention.behind = !window_in_front(&g.window);
+            let minimized = g.window.is_minimized().unwrap_or(false);
+            self.attention.behind = told_as_behind(window_in_front(&g.window), minimized, self.opened_behind);
         }
         self.update_main_title();
         if std::mem::take(&mut self.attention.flash)
@@ -544,6 +545,14 @@ impl App {
     }
 }
 
+/// Whether the user is to be told of what arrives as for a window behind.
+/// Not for one that `opened_behind` on purpose (window_show.rs
+/// `leaves_front`): the messages a test simulates are no news. On the
+/// taskbar it is told as any other (AURORA_DEMO_ATTENTION).
+fn told_as_behind(in_front: bool, minimized: bool, opened_behind: bool) -> bool {
+    !in_front && (minimized || !opened_behind)
+}
+
 /// The window is the foreground window and not minimized.
 #[cfg(windows)]
 fn window_in_front(window: &winit::window::Window) -> bool {
@@ -607,6 +616,17 @@ fn flash_window(window: &winit::window::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_window_opened_behind_does_not_call_the_user() {
+        // a launch for the user, with another window in front
+        assert!(told_as_behind(false, false, false));
+        assert!(!told_as_behind(true, false, false));
+        // a test left behind on purpose: its simulated messages are not news
+        assert!(!told_as_behind(false, false, true));
+        // unless it goes to the taskbar, as AURORA_DEMO_ATTENTION does
+        assert!(told_as_behind(false, true, true));
+    }
 
     #[test]
     fn a_title_repeated_within_a_second_is_dropped() {

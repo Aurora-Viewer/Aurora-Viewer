@@ -446,9 +446,7 @@ impl App {
         let x = (self.cursor_pos.0 + dx).clamp(0.0, size.width as f32);
         let y = (self.cursor_pos.1 + dy).clamp(0.0, size.height as f32);
         if (x, y) != self.cursor_pos {
-            let _ = g
-                .window
-                .set_cursor_position(winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
+            let _ = crate::window_show::move_cursor(&g.window, winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
             self.cursor_pos = (x, y);
             self.last_input = now;
         }
