@@ -181,14 +181,15 @@ fn request_focus_ctx(ctx: &egui::Context, st: &mut InventoryUi) {
     });
 }
 
-/// The keys the focused list keeps from egui's focus moves: the arrows, and
-/// Tab in the split view (`split_tab`).
+/// The keys the focused list keeps from egui's focus moves: the arrows, Tab
+/// in the split view (`split_tab`), and Esc while it unselects: egui would
+/// take the keyboard from the list before the list reads the key.
 fn list_filter(st: &InventoryUi) -> egui::EventFilter {
     egui::EventFilter {
         vertical_arrows: true,
         horizontal_arrows: true,
         tab: st.other_pane.is_some(),
-        ..Default::default()
+        escape: select_keys::esc_clears(st),
     }
 }
 
@@ -2438,6 +2439,17 @@ mod tests {
             repeat: false,
             modifiers: Default::default(),
         }
+    }
+
+    #[test]
+    fn esc_selects_nothing_in_the_legacy_window() {
+        let mut h = Harness::new();
+        h.select(id(8001), false);
+        h.select(id(8100), true);
+        assert_eq!(h.st.selection.len(), 2);
+
+        h.frame(vec![key(egui::Key::Escape)]);
+        assert!(h.st.selection.is_empty() && h.st.selected.is_none());
     }
 
     #[test]

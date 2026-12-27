@@ -1614,6 +1614,75 @@ mod tests {
         assert_eq!(h.st.rename.as_ref().map(|r| r.id), Some(Uuid::from_u128(8100)), "F2 renames");
     }
 
+    /// The demo folder's row clicked, as a hand does: selected, and the list
+    /// has the keyboard.
+    fn clicked_folder(width: f32) -> (Harness, Uuid) {
+        let folder = Uuid::from_u128(8001);
+        let mut h = Harness::new(width);
+        h.st.show_original(&h.inv, Uuid::from_u128(8100));
+        h.frames(4);
+        let row = h.row(8001);
+        h.click(egui::pos2(row.left() + 40.0, row.center().y), Default::default());
+        assert_eq!(h.st.selection, HashSet::from([folder]), "{width} px");
+
+        (h, folder)
+    }
+
+    #[test]
+    fn esc_after_a_click_selects_nothing() {
+        for width in [440.0, 800.0, WIDE_SIZE] {
+            let (mut h, _) = clicked_folder(width);
+            let has_keyboard = |h: &Harness| h.ctx.memory(|m| m.has_focus(clipboard::focus_id(&h.st)));
+
+            press(&mut h, egui::Key::Escape);
+            assert!(h.st.selection.is_empty() && h.st.selected.is_none(), "{width} px");
+            assert!(has_keyboard(&h), "{width} px: the arrows still work");
+
+            // New folder then goes to the top level (#5827)
+            let to = h.st.new_folder_target(&h.inv, h.inv.root, Some(Layout::Compact));
+            assert_eq!(to, (h.inv.root, true), "{width} px");
+
+            // nothing left to unselect: Esc leaves the list, as before
+            press(&mut h, egui::Key::Escape);
+            assert!(!has_keyboard(&h), "{width} px");
+        }
+    }
+
+    #[test]
+    fn esc_closes_a_menu_or_ends_a_drag_before_it_unselects() {
+        for width in [440.0, WIDE_SIZE] {
+            let (mut h, folder) = clicked_folder(width);
+            let row = h.row(8001);
+            let at = egui::pos2(row.left() + 40.0, row.center().y);
+            let button = |button, pressed| egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            };
+
+            // the row's menu
+            for pressed in [true, false] {
+                h.run(vec![button(egui::PointerButton::Secondary, pressed)]);
+            }
+            h.frames(2);
+            assert!(egui::Popup::is_any_open(&h.ctx), "{width} px");
+            press(&mut h, egui::Key::Escape);
+            assert!(!egui::Popup::is_any_open(&h.ctx), "{width} px");
+            assert_eq!(h.st.selection, HashSet::from([folder]), "{width} px: the menu alone");
+
+            // a drag
+            h.run(vec![button(egui::PointerButton::Primary, true)]);
+            for step in 1..=4 {
+                h.run(vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 6.0 * step as f32))]);
+            }
+            assert!(drag::carried_ids(&h.ctx).is_some(), "{width} px");
+            press(&mut h, egui::Key::Escape);
+            assert!(drag::carried_ids(&h.ctx).is_none(), "{width} px");
+            assert_eq!(h.st.selection, HashSet::from([folder]), "{width} px: the drag alone");
+        }
+    }
+
     #[test]
     fn a_pin_takes_left_and_right_clicks_and_drags_to_reorder() {
         let mut h = Harness::new(WIDE_SIZE);
