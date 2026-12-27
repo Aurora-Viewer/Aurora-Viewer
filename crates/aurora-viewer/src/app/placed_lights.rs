@@ -5,6 +5,8 @@
 //! them out, opening it again brings them back, and the logout ends them.
 //! RLVa's @setenv and @setsphere put them out too: they own the scene's
 //! light, and a lamp of one's own would light an imposed darkness.
+//! "Only studio lights" holds then and there too, no longer: the lamps of
+//! the place are back as soon as the studio lights would be out.
 
 use super::App;
 use crate::camera::presets::{from_global, to_global};
@@ -42,6 +44,12 @@ impl App {
     fn placed_shine(&self) -> bool {
         let directed = self.director_playing() || self.director_filming();
         self.viewfinder_on() && self.in_world() && !self.avatar_studio.active && !directed && !self.placed_locked()
+    }
+
+    /// "Only studio lights" holds: the world's lights, prims' and worn, are
+    /// left out of the frame, with a studio light placed or without.
+    pub(super) fn placed_only(&self) -> bool {
+        self.snapshots.ui.placed.only && self.placed_shine()
     }
 
     /// No studio light left, nor a handle held: the session ends.
@@ -83,6 +91,7 @@ impl App {
             subject: to_global(origin, self.placed_subject()),
             locked: self.placed_locked(),
             shadows: self.photo_shadow_quality() > 0,
+            world_out: self.placed_only(),
         })
     }
 
@@ -192,8 +201,8 @@ impl App {
 
     /// Every frame, before the renderer's settings: how many spots and
     /// softboxes ask for a shadow map, and the reflections drawn again once
-    /// the lights go out (a probe keeps the light it was captured in until its
-    /// next turn).
+    /// the lights go out, or the world's do or come back (a probe keeps the
+    /// light it was captured in until its next turn).
     pub(super) fn placed_update(&mut self) {
         self.placed_demo();
         // closed with a handle held: Escape has nothing to put back. Nor may
@@ -213,21 +222,25 @@ impl App {
         let lights = self.placed_frame_lights(0);
         let lit = !lights.is_empty();
         self.snapshots.ui.light.placed_spots = lights.iter().filter(|l| l.light.projector.is_some()).count() as u8;
-        if std::mem::replace(&mut self.snapshots.placed_lit, lit) && !lit {
+        let went_out = std::mem::replace(&mut self.snapshots.placed_lit, lit) && !lit;
+        let only = self.placed_only();
+        let switched = std::mem::replace(&mut self.snapshots.world_out, only) != only;
+        if went_out || switched {
             self.probes.refresh();
         }
     }
 
-    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:folded|:picker]`, with the
+    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:folded|:picker|:only]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
     /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
     /// softbox far from it over a wide floor (`softbox-far`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
     /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
-    /// spots and two bulbs, `spots`: spots alone), or eight spots, the most
-    /// lights there can be (`eight`); `panel` opens their page of the light
-    /// panel, `folded` with every row closed, `picker` the choice of the first
-    /// one's texture too. With
+    /// spots and two bulbs, `spots`: spots alone), eight spots, the most
+    /// lights there can be (`eight`), or no light (`none`); `panel` opens
+    /// their page of the light panel, `folded` with every row closed, `picker`
+    /// the choice of the first one's texture too, `only` with "Only studio
+    /// lights" on. With
     /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
     /// saved at 610 keep them, they are taken away at 650 and the preset
     /// applied at 660 brings them back: the log gives where they are at 605 and
@@ -258,7 +271,8 @@ impl App {
             .iter()
             .map(|l| (l.slot, l.position, l.target, l.texture))
             .collect();
-        log::info!("studio lights demo: frame {}, {places:.2?}", self.frame_count);
+        let only = self.snapshots.ui.placed.only;
+        log::info!("studio lights demo: frame {}, only {only}, {places:.2?}", self.frame_count);
     }
 
     /// The lights `asked` for, added (`placed_demo`).
@@ -266,7 +280,8 @@ impl App {
         let (scenario, word) = asked.split_once(':').unwrap_or((asked, ""));
         let picker = word == "picker";
         let folded = word == "folded";
-        let panel = picker || folded || word == "panel";
+        let only = word == "only";
+        let panel = picker || folded || only || word == "panel";
         let front = PlacedLight {
             brightness: 0.8,
             ..Default::default()
@@ -289,6 +304,7 @@ impl App {
             ..spot
         };
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
+            "none" => Vec::new(),
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
             "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
@@ -359,7 +375,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded or :picker"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded, :picker or :only"
                 );
                 return;
             }
@@ -387,6 +403,7 @@ impl App {
         }
         self.snapshots.vf.light |= panel;
         self.snapshots.vf.studio |= panel;
+        placed.only = only;
         log::info!("studio lights demo: {} placed", placed.lights.len());
         if folded {
             placed.selected = None;
