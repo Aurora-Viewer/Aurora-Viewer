@@ -5934,7 +5934,8 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
 // downpour dulls its reflection (0..1), standing for the roughness too fine
 // to draw; w its splash mist (`rain_splash_mist`), half of a puddle's. Both
 // go on to the horizon: ending at 200 m, they drew a line across the open
-// sea. Light rain draws rings on a clear surface; a downpour roughens and
+// sea; and go with the falling rain when the camera leaves the weather
+// (`fall_seen`). Light rain draws rings on a clear surface; a downpour roughens and
 // greys it, as rain on a lake does.
 fn rain_on_water(world: vec3<f32>, footprint: f32, view_up: f32) -> vec4<f32> {
     let heavy = rain_liquid();
@@ -5952,7 +5953,7 @@ fn rain_on_water(world: vec3<f32>, footprint: f32, view_up: f32) -> vec4<f32> {
     if (reach > 0.0) {
         slope = rain_water_churn(world.xy, frame.camera_pos.w, heavy, footprint) * (0.35 * sqrt(heavy) * reach * open);
     }
-    let grey = 0.5 * open;
+    let grey = 0.5 * open * fall_seen();
     return vec4<f32>(slope, smoothstep(0.35, 1.0, heavy) * grey, rain_splash_mist(heavy, view_up) * grey);
 }
 
