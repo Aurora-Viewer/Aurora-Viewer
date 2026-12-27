@@ -56,8 +56,9 @@ pub struct KeptFile {
     path: Option<PathBuf>,
     /// The lights the file holds, or will once written.
     saved: Vec<PlacedLight>,
-    /// The file is there and could not be read (another program holds it):
-    /// when it is tried again. Nothing is written over it until then.
+    /// The file is there and could not be read (another program holds it, or
+    /// the last session's save is still under way): when it is tried again.
+    /// Nothing is written over it until then.
     unread: Option<Instant>,
 }
 
@@ -95,14 +96,30 @@ fn stored(light: &PlacedLight) -> PlacedLight {
     }
 }
 
+/// A file of an account put back from a settings backup: a write of it still
+/// owed, an older one, is dropped, or it would come over this one.
+pub fn write_restored(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    OWED.write(path, bytes.to_vec())
+}
+
 impl KeptFile {
     /// The file at `path`, its lights put in `lights`.
     pub fn open(path: PathBuf, lights: &mut PlacedLights) -> Self {
-        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+        Self::open_within(path, lights, crate::saves::BEFORE_READ)
+    }
+
+    /// [`KeptFile::open`], waiting `patience` at most for a save of the file
+    /// still under way. Past it the file holds an older state: it is not read,
+    /// nor written over, before that save has ended.
+    fn open_within(path: PathBuf, lights: &mut PlacedLights, patience: Duration) -> Self {
         let mut file = KeptFile {
             path: Some(path.clone()),
             ..Self::default()
         };
+        if !crate::saves::wait_for(&path, patience) {
+            file.unread = Some(Instant::now() + AGAIN);
+            return file;
+        }
         // (one whose last write was refused is read from memory)
         if let Some(bytes) = OWED.owed(&path) {
             file.take(bytes, lights);
@@ -134,7 +151,11 @@ impl KeptFile {
     /// is the frame thread.
     fn read_again(&mut self, lights: &mut PlacedLights) {
         let Some(path) = &self.path else { return };
-        match std::fs::read(path) {
+        if !crate::saves::wait_for(path, Duration::ZERO) {
+            self.unread = Some(Instant::now() + AGAIN);
+            return;
+        }
+        match OWED.owed(path).map_or_else(|| std::fs::read(path), Ok) {
             Ok(bytes) => {
                 self.unread = None;
                 self.take(bytes, lights);
@@ -366,6 +387,50 @@ mod tests {
         assert!(written(&path));
         let ids: Vec<_> = login(&path).1.lights.iter().map(|l| (l.slot, l.id.as_u128())).collect();
         assert_eq!(ids, [(0, 1), (1, 8), (7, 8)]);
+    }
+
+    /// The last session's save is still under way at the login: the file holds
+    /// an older state, which is neither shown nor saved over the newer one.
+    #[test]
+    fn a_save_still_under_way_is_waited_for() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let bytes = |n| {
+            serde_json::to_vec(&File {
+                lights: vec![light(n, true)],
+            })
+            .unwrap()
+        };
+        std::fs::write(&path, bytes(0)).unwrap();
+        let saving = crate::saves::ticket(&path);
+        let mut now = PlacedLights::default();
+        let mut file = KeptFile::open_within(path.clone(), &mut now, Duration::ZERO);
+        now.lights.push(light(5, true));
+        file.close(&mut now);
+        assert_eq!(now.lights, [light(5, true)], "the older state is not shown");
+        std::fs::write(&path, bytes(1)).unwrap();
+        drop(saving);
+        file.close(&mut now);
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights, [light(1, true), light(5, true)]);
+    }
+
+    /// Put back from a backup, a file is the one a login reads, whatever was
+    /// owed for it.
+    #[test]
+    fn a_restored_file_takes_the_place_of_what_was_owed() {
+        let folder = Folder::new();
+        let path = folder.file();
+        std::fs::create_dir(&path).unwrap();
+        assert!(OWED.write(&path, b"{}".to_vec()).is_err(), "refused, and owed");
+        std::fs::remove_dir(&path).unwrap();
+        let bytes = serde_json::to_vec(&File {
+            lights: vec![light(4, true)],
+        })
+        .unwrap();
+        write_restored(&path, &bytes).unwrap();
+        OWED.retry_now();
+        assert_eq!(login(&path).1.lights, [light(4, true)]);
     }
 
     /// The write is refused (a folder stands there): the lights are owed, and

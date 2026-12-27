@@ -324,7 +324,12 @@ impl Backup {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
             for (name, text) in files.iter().filter(|(name, _)| is_account_file(name)) {
-                crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
+                let path = dir.join(name);
+                if crate::snapshot::kept_lights::is_file(name) {
+                    crate::snapshot::kept_lights::write_restored(&path, text.as_bytes())?;
+                } else {
+                    crate::atomic_file::write(&path, text.as_bytes())?;
+                }
             }
             written += 1;
         }

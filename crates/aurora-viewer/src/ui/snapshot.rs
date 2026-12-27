@@ -2490,7 +2490,9 @@ pub(crate) fn tall_level_row(
 /// A `level_row` of a switch, small enough to leave its hint most of the row.
 pub(crate) fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
     level_row_dyn(ui, p, label, Some(hint), LEVEL_SWITCH, &mut |ui| {
-        widgets::switch(ui, p, on);
+        let switch = widgets::switch(ui, p, on);
+        let (enabled, on) = (ui.is_enabled(), *on);
+        switch.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, label));
     });
 }
 

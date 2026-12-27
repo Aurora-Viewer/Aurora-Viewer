@@ -9020,7 +9020,7 @@ photo-placed-aim = Aim at subject
 photo-placed-aim-tip = Point straight at the subject in focus, or at your avatar if there is none. The light stays where it is, and its angles go back to 0.
 photo-placed-remove = Remove this light
 studio-lights-none = Lights of your own, around you. Only you see them. They shine while this window or photo mode is open, and at any time with Keep on.
-studio-lights-nearest = More than { $most } are around: the { $most } nearest shine.
+studio-lights-nearest = More than { $most } are around: of those turned on, the { $most } nearest shine.
 studio-lights-elsewhere = { $count ->
     [one] { $count } light in another place
    *[other] { $count } lights in other places

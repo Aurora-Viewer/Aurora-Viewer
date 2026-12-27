@@ -9031,7 +9031,7 @@ photo-placed-aim = Viser le sujet
 photo-placed-aim-tip = Vise droit sur le sujet mis au point, ou sur votre avatar s'il n'y en a pas. La lumière reste où elle est, et ses angles reviennent à 0.
 photo-placed-remove = Retirer cette lumière
 studio-lights-none = Vos propres lumières, autour de vous. Vous seul les voyez. Elles éclairent quand cette fenêtre ou le mode photo est ouvert, et à tout moment avec Garder allumée.
-studio-lights-nearest = Il y en a plus de { $most } autour de vous : les { $most } plus proches éclairent.
+studio-lights-nearest = Il y en a plus de { $most } autour de vous : parmi celles allumées, les { $most } plus proches éclairent.
 studio-lights-elsewhere = { $count ->
     [one] { $count } lumière ailleurs
    *[other] { $count } lumières ailleurs

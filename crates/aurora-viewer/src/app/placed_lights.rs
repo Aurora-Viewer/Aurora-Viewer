@@ -35,6 +35,24 @@ fn texture_now(world: &World, texture: LightTexture) -> Option<Uuid> {
     }
 }
 
+/// The lights that shine now (`lit`) with those that did `before` and were
+/// `left` on in another place: the probes there still hold their light, for
+/// when they are turned off. And whether another one went out.
+fn lit_since(before: Vec<u32>, mut lit: Vec<u32>, left: impl Fn(u32) -> bool) -> (Vec<u32>, bool) {
+    let mut went_out = false;
+    for id in before {
+        if lit.contains(&id) {
+            continue;
+        }
+        if left(id) {
+            lit.push(id);
+        } else {
+            went_out = true;
+        }
+    }
+    (lit, went_out)
+}
+
 /// Which of the studio lights around shine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shine {
@@ -393,10 +411,10 @@ impl App {
         if self.avatar_studio.active {
             return;
         }
-        let lit = lights.iter().map(|l| l.light.source_id).collect::<Vec<_>>();
-        let went_out = std::mem::replace(&mut self.snapshots.placed_lit, lit.clone())
-            .into_iter()
-            .any(|id| !lit.contains(&id) && !self.placed_left_behind(id));
+        let lit = lights.iter().map(|l| l.light.source_id).collect();
+        let before = std::mem::take(&mut self.snapshots.placed_lit);
+        let (lit, went_out) = lit_since(before, lit, |id| self.placed_left_behind(id));
+        self.snapshots.placed_lit = lit;
         let only = self.placed_only();
         let switched = std::mem::replace(&mut self.snapshots.world_out, only) != only;
         if went_out || switched {
@@ -660,6 +678,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A light left on in another place is no change to the reflections, and
+    /// one when it is turned off from afar.
+    #[test]
+    fn a_light_left_on_elsewhere_goes_out_when_it_is_turned_off() {
+        let (lit, out) = lit_since(vec![], vec![1, 2], |_| false);
+        assert_eq!((lit.clone(), out), (vec![1, 2], false));
+        let (lit, out) = lit_since(lit, vec![1], |id| id == 2);
+        assert_eq!((lit.clone(), out), (vec![1, 2], false), "the camera went away from it");
+        let (lit, out) = lit_since(lit, vec![1], |id| id == 2);
+        assert_eq!((lit.clone(), out), (vec![1, 2], false), "once, not at every frame");
+        let (lit, out) = lit_since(lit, vec![1], |_| false);
+        assert_eq!((lit.clone(), out), (vec![1], true), "turned off");
+        assert_eq!(lit_since(lit, vec![1], |_| false), (vec![1], false));
+    }
 
     /// An image of this PC lights the scene while it is on the list, and a
     /// local material never does.

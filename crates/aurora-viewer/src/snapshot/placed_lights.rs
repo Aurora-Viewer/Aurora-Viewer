@@ -716,7 +716,7 @@ impl PlacedLights {
     }
 
     /// The light `slot` stays with `stays` from now on, where it is at this
-    /// moment.
+    /// moment. It is left as it was when no number is free for it there.
     pub fn stay(&mut self, stage: &Stage, slot: u8, stays: Stays) {
         let Some(i) = self.index(slot).filter(|i| self.lights[*i].stays != stays) else {
             return;
@@ -725,13 +725,17 @@ impl PlacedLights {
             return;
         };
         let mut light = self.lights.remove(i);
+        // (the other stage may have a light of this number, which it meets now)
+        let Some(number) = self.number(stays, slot) else {
+            self.put(light);
+            return;
+        };
         let moved = |p: [f64; 3]| to.store(from.render(p));
         let rotation = to.turn().inverse() * from.turn() * light.rotation();
         (light.position, light.target) = (moved(light.position), moved(light.target));
         light.point(rotation);
         light.stays = stays;
-        // (the other stage may have a light of this number, which it meets now)
-        light.slot = self.number(stays, slot).unwrap_or(slot);
+        light.slot = number;
         if self.selected == Some(slot) {
             self.selected = Some(light.slot);
         }
@@ -1355,6 +1359,14 @@ mod tests {
         lights.show(true);
         lights.remove(3);
         assert_eq!(lights.lights.len(), 4, "the one that follows, from the Studio");
+        // with every number taken in the world, one of the Studio stays there
+        let taken: Vec<_> = (0..=u8::MAX).map(|slot| PlacedLight { slot, ..one() }).collect();
+        lights.lights.retain(|l| l.stays == Stays::Studio);
+        lights.lights.extend(taken);
+        lights.selected = Some(1);
+        let before = lights.current().copied();
+        lights.stay(&studio, 1, Stays::Avatar);
+        assert_eq!((lights.current().copied(), lights.selected), (before, Some(1)));
     }
 
     /// A preset takes the place of the lights around that are not kept.
