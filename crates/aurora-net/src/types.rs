@@ -1456,6 +1456,15 @@ pub enum NetEvent {
         /// their contents (#3025). Every other server change leaves it false.
         bulk: bool,
     },
+    /// OpenSim InventoryDescendents listing (bought contents and similar).
+    /// Carries the listed folder and version so a delayed older listing is
+    /// rejected before any folder or item records are applied.
+    InventoryDescendents {
+        folder_id: Uuid,
+        version: i32,
+        folders: Vec<crate::inventory::InvFolder>,
+        items: Vec<crate::inventory::InvItem>,
+    },
     /// Delivery identity follows InventoryUpdated, so observers see its headers.
     InventoryDelivery {
         transaction: Uuid,

@@ -282,10 +282,11 @@ pub(super) fn descendents(pkt: &IncomingPacket, agent: Uuid) -> Result<Option<Ve
         .collect();
     let mut events = Vec::new();
     if !folders.is_empty() || !items.is_empty() {
-        events.push(NetEvent::InventoryUpdated {
+        events.push(NetEvent::InventoryDescendents {
+            folder_id: m.agent_data.folder_id,
+            version: m.agent_data.version,
             folders: folders.clone(),
             items: items.clone(),
-            bulk: true,
         });
     }
     // A folders-only listing of a parent that still has items reports a
@@ -431,18 +432,21 @@ mod tests {
         let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
         assert_eq!(events.len(), 1);
         match &events[0] {
-            NetEvent::InventoryUpdated {
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
                 folders,
                 items,
-                bulk: true,
             } => {
+                assert_eq!(*folder_id, root);
+                assert_eq!(*version, 5);
                 assert_eq!(folders.len(), 1);
                 assert_eq!(folders[0].id, bought);
                 assert_eq!(folders[0].parent, root);
                 assert_eq!(folders[0].name, "Object Contents");
                 assert!(items.is_empty(), "nil placeholder item dropped");
             }
-            other => panic!("expected InventoryUpdated, got {other:?}"),
+            other => panic!("expected InventoryDescendents, got {other:?}"),
         }
     }
 
@@ -460,18 +464,21 @@ mod tests {
         let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
         assert_eq!(events.len(), 2);
         match &events[0] {
-            NetEvent::InventoryUpdated {
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
                 folders,
                 items,
-                bulk: true,
             } => {
+                assert_eq!(*folder_id, bought);
+                assert_eq!(*version, 1);
                 assert!(folders.is_empty(), "nil placeholder folder dropped");
                 assert_eq!(items.len(), 1);
                 assert_eq!(items[0].id, item);
                 assert_eq!(items[0].parent, bought);
                 assert_eq!(items[0].name, "Shirt");
             }
-            other => panic!("expected InventoryUpdated, got {other:?}"),
+            other => panic!("expected InventoryDescendents, got {other:?}"),
         }
         match &events[1] {
             NetEvent::InventoryContents(contents) => {
@@ -513,7 +520,7 @@ mod tests {
             vec![inventory_descendents::ItemData::default()],
         );
         let events = descendents(&packet(&message), agent).expect("decodes").expect("handled");
-        // No InventoryUpdated (nothing real), but a complete empty listing still
+        // No InventoryDescendents (nothing real), but a complete empty listing still
         // stamps the listed folder's version.
         assert_eq!(events.len(), 1);
         assert!(matches!(

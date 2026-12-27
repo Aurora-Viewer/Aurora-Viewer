@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum ItemSource {
     Fetch,
     Simulator,
+    /// InventoryDescendents delivery: keep the intended parent when that
+    /// folder has not arrived yet, and place the item there once it does.
+    Descendents,
     Attachment,
     Orphans,
     Cache,
@@ -65,6 +68,13 @@ impl Inventory {
             let marker = item.parent == LOST_MARKER;
             let unknown = !item.parent.is_nil() && !self.folders.contains_key(&item.parent);
             if !marker && !item.parent.is_nil() && (!unknown || source == ItemSource::Simulator && self.items.contains_key(&item.id)) {
+                continue;
+            }
+            // A Descendents item whose parent folder is still missing keeps
+            // that parent. Repairing it into Lost and Found would leave it
+            // there after the folder packet arrives, and would send a move.
+            if unknown && source == ItemSource::Descendents {
+                self.deferred_parents.insert(item.id, source);
                 continue;
             }
             self.deferred_parents.remove(&item.id);

@@ -447,6 +447,19 @@ impl Inventory {
             }
             c.folders.retain(|folder| !gone.contains(&folder.id));
             c.items.retain(|item| !gone.contains(&item.id));
+            // A complete InventoryDescendents listing can arrive before the
+            // packet that creates the listed folder. Seed a stub so item
+            // parents resolve here instead of being repaired into Lost and Found.
+            if !c.folder_id.is_nil() && !self.folders.contains_key(&c.folder_id) {
+                self.upsert_folder(
+                    InvFolder {
+                        id: c.folder_id,
+                        version: -1,
+                        ..Default::default()
+                    },
+                    false,
+                );
+            }
             // Inventory versions advance as copies arrive (Firestorm's
             // LLInventoryModel::accountForUpdate). A delayed pre-copy HTTP
             // snapshot must not replace the newer, populated folder. The
@@ -679,7 +692,7 @@ impl Inventory {
 
     /// A BulkUpdateInventory (a delivery, a gift, an unpack): applied like
     /// any server change, then each of its folders not read yet is read
-    /// (#3025). The Legacy Viewer dates a folder by its loaded children
+    /// (#3025). The Second Life viewer dates a folder by its loaded children
     /// (llfolderviewmodelinventory.cpp) and, in
     /// LLInventoryModel::processBulkUpdateInventory, only fetches a known
     /// folder whose version is unknown or a new folder's parent, so a
@@ -690,7 +703,7 @@ impl Inventory {
     /// moved or recovered through `server_updated` are not read.
     pub fn bulk_updated(&mut self, folders: Vec<InvFolder>, items: Vec<InvItem>) {
         let delivered: Vec<Uuid> = folders.iter().map(|folder| folder.id).collect();
-        self.server_updated(folders, items);
+        self.apply_server_records(folders, items, parents::ItemSource::Simulator);
         for id in delivered {
             if self.folders.get(&id).is_some_and(|f| !matches!(f.state, FetchState::Fetched)) {
                 self.request(id);
@@ -698,10 +711,42 @@ impl Inventory {
         }
     }
 
+    /// OpenSim InventoryDescendents: same as a bulk delivery, but reject a
+    /// listing whose folder already has a newer known version before any
+    /// folder or item record is applied, and keep intended parents when the
+    /// parent folder arrives in a later packet.
+    pub fn descendents_updated(&mut self, folder_id: Uuid, version: i32, folders: Vec<InvFolder>, items: Vec<InvItem>) {
+        if self.stale_descendents_listing(folder_id, version) {
+            return;
+        }
+        let delivered: Vec<Uuid> = folders.iter().map(|folder| folder.id).collect();
+        self.apply_server_records(folders, items, parents::ItemSource::Descendents);
+        for id in delivered {
+            if self.folders.get(&id).is_some_and(|f| !matches!(f.state, FetchState::Fetched)) {
+                self.request(id);
+            }
+        }
+    }
+
+    /// A delayed older InventoryDescendents listing must not overwrite names
+    /// or parents already confirmed for a newer version of the same folder.
+    fn stale_descendents_listing(&self, folder_id: Uuid, version: i32) -> bool {
+        version >= 0
+            && !folder_id.is_nil()
+            && self
+                .folders
+                .get(&folder_id)
+                .is_some_and(|f| f.state == FetchState::Fetched && f.info.version >= 0 && version < f.info.version)
+    }
+
     /// LLInventoryModel::accountForUpdate / updateItem / updateCategory:
     /// apply server changes immediately, and advance each loaded parent's
     /// version once per update. Repeated records do not advance it again.
-    pub fn server_updated(&mut self, folders: Vec<InvFolder>, mut items: Vec<InvItem>) {
+    pub fn server_updated(&mut self, folders: Vec<InvFolder>, items: Vec<InvItem>) {
+        self.apply_server_records(folders, items, parents::ItemSource::Simulator);
+    }
+
+    fn apply_server_records(&mut self, folders: Vec<InvFolder>, mut items: Vec<InvItem>, source: parents::ItemSource) {
         items.retain(|item| !item.id.is_nil());
         for id in folders.iter().map(|f| f.id).chain(items.iter().map(|item| item.id)) {
             // where the simulator says
@@ -722,9 +767,11 @@ impl Inventory {
         // Folders whose subfolders changed, sorted again below; moved items
         // take their sorted place in `add_items`.
         let mut resort = HashSet::new();
+        let mut new_folders = Vec::new();
         for folder in folders {
             let id = folder.id;
             let parent = folder.parent;
+            let is_new = !self.folders.contains_key(&id);
             if self.repaired_folder_parents.get(&id).is_some_and(|known| *known != parent) {
                 self.repaired_folder_parents.remove(&id);
                 self.pending_folder_repairs.remove(&id);
@@ -746,13 +793,16 @@ impl Inventory {
                 resort.insert(parent);
             }
             self.upsert_folder(folder, false);
+            if is_new {
+                new_folders.push(id);
+            }
             if let Some(parent) = self.folders.get_mut(&parent)
                 && !parent.children.contains(&id)
             {
                 parent.children.push(id);
             }
         }
-        self.repair_item_parents(&mut items, parents::ItemSource::Simulator);
+        self.repair_item_parents(&mut items, source);
         for item in &items {
             if self.items.get(&item.id) != Some(item) {
                 changed.insert(item.parent);
@@ -770,11 +820,47 @@ impl Inventory {
             }
         }
         self.add_items_inner(items);
+        for id in new_folders {
+            self.adopt_descendents_items(id);
+        }
         for id in resort {
             self.sort_children(id);
         }
         self.generation += 1;
         self.settle_moves();
+    }
+
+    /// Items delivered by InventoryDescendents before their parent folder
+    /// kept that parent in `deferred_parents`. List them under the folder
+    /// once it exists, without sending a Lost and Found repair.
+    fn adopt_descendents_items(&mut self, folder_id: Uuid) {
+        let waiting: Vec<(Uuid, crate::natural_order::Key)> = self
+            .deferred_parents
+            .iter()
+            .filter(|(id, source)| {
+                **source == parents::ItemSource::Descendents && self.items.get(*id).is_some_and(|item| item.parent == folder_id)
+            })
+            .filter_map(|(id, _)| self.items.get(id).map(|item| (*id, item_order_key(item))))
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        for (id, _) in &waiting {
+            self.deferred_parents.remove(id);
+        }
+        let items = &self.items;
+        let Some(folder) = self.folders.get_mut(&folder_id) else {
+            return;
+        };
+        for (id, key) in waiting {
+            if folder.items.contains(&id) {
+                continue;
+            }
+            let at = folder
+                .items
+                .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
+            folder.items.insert(at, id);
+        }
     }
 
     /// Partial/UDP records lack favorite metadata. Preserve what AIS already
@@ -2085,8 +2171,8 @@ mod tests {
     }
 
     /// OpenSim's contents buy: InventoryDescendents delivers the new folder
-    /// under root (InventoryUpdated bulk), then a complete listing of that
-    /// folder stamps its version and items through InventoryContents.
+    /// under root, then a complete listing of that folder stamps its version
+    /// and items through InventoryContents.
     #[test]
     fn inventory_descendents_buy_folder_and_items_appear() {
         let mut inv = fixture();
@@ -2098,9 +2184,12 @@ mod tests {
             name: "Shirt".into(),
             asset_type: 6,
             inv_type: 6,
+            owner: Uuid::from_u128(1),
             ..Default::default()
         };
-        inv.bulk_updated(
+        inv.descendents_updated(
+            inv.root,
+            5,
             vec![InvFolder {
                 id: bought,
                 parent: inv.root,
@@ -2113,9 +2202,9 @@ mod tests {
         );
         assert!(inv.folders.contains_key(&bought));
         assert_eq!(inv.folders[&bought].info.parent, inv.root);
-        // Same order as the session helper: InventoryUpdated then a complete
+        // Same order as the session helper: InventoryDescendents then a complete
         // InventoryContents for the bought folder (Descendents matches).
-        inv.bulk_updated(Vec::new(), vec![shirt.clone()]);
+        inv.descendents_updated(bought, 1, Vec::new(), vec![shirt.clone()]);
         inv.apply_snapshots(
             vec![FolderContents {
                 folder_id: bought,
@@ -2129,6 +2218,185 @@ mod tests {
         assert_eq!(inv.items[&item].parent, bought);
         assert_eq!(inv.folders[&bought].state, FetchState::Fetched);
         assert_eq!(inv.folders[&bought].info.version, 1);
+        assert!(inv.folders[&bought].items.contains(&item));
+    }
+
+    /// A delayed older InventoryDescendents listing must not apply folder or
+    /// item records once a newer version of that folder is already known.
+    #[test]
+    fn inventory_descendents_rejects_stale_listing_before_applying_records() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let folder = Uuid::from_u128(9820);
+        let item = Uuid::from_u128(9821);
+        let current = InvItem {
+            id: item,
+            parent: folder,
+            name: "Current name".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![current.clone()],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.items[&item].name, "Current name");
+
+        let mut stale = current;
+        stale.name = "Stale name".into();
+        inv.descendents_updated(
+            folder,
+            4,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Stale folder".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            vec![stale],
+        );
+        assert_eq!(inv.folders[&folder].info.name, "Bought");
+        assert_eq!(inv.items[&item].name, "Current name");
+        assert_eq!(inv.folders[&folder].info.version, 5);
+    }
+
+    /// An item packet from InventoryDescendents can arrive before the folder
+    /// packet that creates its parent. Keep the intended parent and place the
+    /// item there once the folder arrives, without a Lost and Found repair.
+    #[test]
+    fn inventory_descendents_item_before_folder_keeps_bought_parent() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let lost = Uuid::from_u128(16);
+        inv.folders.insert(
+            lost,
+            Folder {
+                info: InvFolder {
+                    id: lost,
+                    parent: inv.root,
+                    name: "Lost and Found".into(),
+                    type_default: 16,
+                    version: 1,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        if let Some(root) = inv.folders.get_mut(&inv.root) {
+            root.children.push(lost);
+        }
+        let bought = Uuid::from_u128(9830);
+        let item = Uuid::from_u128(9831);
+        let shirt = InvItem {
+            id: item,
+            parent: bought,
+            name: "Shirt".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(bought, 1, Vec::new(), vec![shirt]);
+        assert_eq!(inv.items[&item].parent, bought);
+        assert!(inv.take_parent_repairs().is_none(), "no Lost and Found repair queued");
+
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: bought,
+                parent: inv.root,
+                name: "Object Contents".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        assert_eq!(inv.items[&item].parent, bought);
+        assert!(inv.folders[&bought].items.contains(&item));
+        assert!(inv.take_parent_repairs().is_none(), "still no Lost and Found repair");
+    }
+
+    /// A delivered folder whose first read fails is asked again through
+    /// request_shown / retry_failed, and a later successful listing shows its
+    /// items.
+    #[test]
+    fn inventory_descendents_failed_folder_retry_lists_items() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let bought = Uuid::from_u128(9840);
+        let item = Uuid::from_u128(9841);
+        let shirt = InvItem {
+            id: item,
+            parent: bought,
+            name: "Shirt".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: bought,
+                parent: inv.root,
+                name: "Object Contents".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetching);
+        let now = std::time::Instant::now();
+        inv.failed_at_time(&[bought], now);
+        assert_eq!(inv.folders[&bought].state, FetchState::Failed);
+        inv.request_shown(bought, now + SHOWN_RETRY);
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetching);
+        inv.failed_at_time(&[bought], now);
+        inv.retry_failed();
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetching);
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: bought,
+                owner_id: inv.owner,
+                version: 1,
+                folders: Vec::new(),
+                items: vec![shirt],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetched);
+        assert_eq!(inv.items[&item].parent, bought);
         assert!(inv.folders[&bought].items.contains(&item));
     }
 

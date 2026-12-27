@@ -5747,6 +5747,16 @@ impl World {
                 }
                 None
             }
+            NetEvent::InventoryDescendents {
+                folder_id,
+                version,
+                folders,
+                items,
+            } => {
+                self.reveal_added(&folders, &items);
+                self.inventory.descendents_updated(folder_id, version, folders, items);
+                None
+            }
             NetEvent::InventoryDelivery { transaction, folders } => {
                 if self.rlva.enabled() {
                     self.rlva.offers.delivered(transaction, &folders, &self.inventory);
