@@ -935,14 +935,9 @@ impl Editors {
                 }
             }
             if e.compile_failed && !e.recovery_choice_explicit && e.requested_running.is_none() {
-                // The compile-failure Stop may be delayed. Ignore it until a
-                // Running report supersedes it, then follow later reports.
-                if e.compile_failure_stop_pending {
-                    if running {
-                        e.compile_failure_stop_pending = false;
-                        e.resume_running = true;
-                    }
-                } else {
+                // ScriptRunningReply has no request id, so an old Running
+                // reply cannot supersede the recovery choice reliably.
+                if !e.compile_failure_stop_pending {
                     e.resume_running = running;
                 }
             }
@@ -2341,7 +2336,7 @@ print(\"bye\")"
     }
 
     #[test]
-    fn a_different_running_reply_preserves_live_request_and_refreshes_implicit_recovery() {
+    fn uncorrelated_running_replies_do_not_replace_compile_failure_recovery() {
         let target = ScriptTarget {
             object: Uuid::from_u128(89),
             item: Uuid::from_u128(1),
@@ -2376,15 +2371,12 @@ print(\"bye\")"
         assert!(editors.documents[0].compile_failure_stop_pending);
 
         editors.running(target, true, None);
-        assert!(
-            editors.documents[0].resume_running,
-            "implicit recovery follows the current simulator report"
-        );
-        assert!(!editors.documents[0].compile_failure_stop_pending);
+        assert!(editors.documents[0].resume_running, "an uncorrelated Running report may be stale");
+        assert!(editors.documents[0].compile_failure_stop_pending);
         editors.running(target, false, None);
         assert!(
-            !editors.documents[0].resume_running,
-            "a later independent Stop refreshes implicit recovery"
+            editors.documents[0].resume_running,
+            "a later uncorrelated Stop cannot replace the recovery choice"
         );
     }
 
@@ -2998,7 +2990,7 @@ print(\"bye\")"
     }
 
     #[test]
-    fn newer_running_reports_during_preprocessing_update_implicit_recovery() {
+    fn uncorrelated_running_reports_during_preprocessing_preserve_recovery() {
         let target = ScriptTarget {
             object: Uuid::from_u128(99),
             item: Uuid::from_u128(80),
@@ -3036,7 +3028,7 @@ print(\"bye\")"
         assert!(editors.documents[0].save().is_none());
         assert!(editors.documents[0].saving.is_some());
         editors.running(target, true, None);
-        assert!(editors.documents[0].resume_running);
+        assert!(!editors.documents[0].resume_running);
         editors.running(target, false, None);
         assert!(!editors.documents[0].resume_running);
 
@@ -3052,11 +3044,11 @@ print(\"bye\")"
         }
         assert!(editors.documents[0].compile_failed);
         assert!(!editors.documents[0].resume_running);
-        assert!(!editors.documents[0].compile_failure_stop_pending);
+        assert!(editors.documents[0].compile_failure_stop_pending);
         editors.running(target, false, None);
         assert!(
             !editors.documents[0].resume_running,
-            "the latest preprocessing-time Stop is retained"
+            "preprocessing-time status replies cannot supersede recovery"
         );
 
         editors.documents[0].source = "default { state_entry() {} }".into();
@@ -3078,7 +3070,7 @@ print(\"bye\")"
         assert_eq!(
             upload_running,
             Some(false),
-            "the latest preprocessing-time Running report determines implicit recovery state"
+            "the compile-failure recovery Stop survives uncorrelated reports"
         );
     }
 
@@ -3133,6 +3125,9 @@ print(\"bye\")"
         assert!(editors.documents[0].resume_running);
         assert!(editors.documents[0].compile_failure_stop_pending);
 
+        editors.running(target, true, None);
+        assert!(editors.documents[0].resume_running, "a stale Running reply preserves recovery Run");
+        assert!(editors.documents[0].compile_failure_stop_pending);
         editors.running(target, false, None);
         assert!(editors.documents[0].resume_running, "the delayed compile-failure Stop is ignored");
         assert!(editors.documents[0].compile_failure_stop_pending);
