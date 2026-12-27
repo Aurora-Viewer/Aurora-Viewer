@@ -36,6 +36,7 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
+pub mod placed_lights;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
@@ -47,8 +48,20 @@ use glam::{Mat4, Vec4};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// MAX_SNAPSHOT_IMAGE_SIZE of llviewerwindow.h: the largest side.
+/// MAX_SNAPSHOT_IMAGE_SIZE of llviewerwindow.h: the largest side of the
+/// presets and of the window's size, and the largest the photo quality
+/// draws at twice the photo's size (`quality::supersample`).
 pub const MAX_SIDE: u32 = 7680;
+/// The largest side of a typed size: 16K. The Second Life viewer, Firestorm
+/// and Alchemy stop a typed size at MAX_SNAPSHOT_IMAGE_SIZE too; Aurora
+/// draws a photo in as many parts as the card needs ([`plan`]), so a larger
+/// one, for a print or to crop, only takes longer (asked for on 2026-12-26).
+pub const CUSTOM_MAX_SIDE: u32 = 15360;
+/// The most pixels of a typed size: 16K widescreen (a square of 11520). A
+/// save holds the photo up to three times (RGBA, the file's RGB and the
+/// photo roll's copy), about 1.5 GB at this size, and the roll reads its
+/// copy back within the 512 MB `image` decodes by default.
+pub const CUSTOM_MAX_PIXELS: u64 = 15360 * 8640;
 /// The smallest side (the floater's spinners, min_val="32").
 pub const MIN_SIDE: u32 = 32;
 
@@ -287,6 +300,8 @@ pub struct Settings {
     pub quality_warned: bool,
     /// "Photo quality" turned off at the next start when the viewer crashed
     /// or was stopped while it was on (`crash::take_photo_quality_crash`).
+    /// Two GPU losses within minutes turn it off at once, whatever this says
+    /// (app/safe_graphics.rs `end_photo_quality`).
     pub quality_off_after_crash: bool,
     /// The viewfinder's display, AF area, peaking and beep.
     pub viewfinder: viewfinder::Prefs,
@@ -359,7 +374,7 @@ impl Default for Settings {
 impl Settings {
     /// Bring loaded values back into their ranges.
     pub fn sanitize(&mut self) {
-        self.custom = [clamp_side(self.custom[0]), clamp_side(self.custom[1])];
+        self.custom = within_custom(self.custom);
         self.jpeg_quality = self.jpeg_quality.min(100);
         self.look_intensity = self.look_intensity.min(100);
         // a file from another build, or edited by hand: the stack's rules
@@ -385,31 +400,35 @@ impl Settings {
     pub fn set_aspect(&mut self, aspect: Aspect, window: (u32, u32)) {
         self.aspect = aspect;
         if self.resolution == Resolution::Custom && self.keep_ratio {
-            let long = self.custom[0].max(self.custom[1]);
-            let ratio = aspect.ratio((window.0.max(1), window.1.max(1)));
-            self.custom = if ratio >= 1.0 {
-                [long, clamp_side((long as f32 / ratio).round() as u32)]
-            } else {
-                [clamp_side((long as f32 * ratio).round() as u32), long]
-            };
+            let long = f64::from(self.custom[0].max(self.custom[1]));
+            let ratio = f64::from(aspect.ratio((window.0.max(1), window.1.max(1))));
+            self.custom = fit_custom(if ratio >= 1.0 { long } else { long * ratio }, ratio);
         }
     }
 
     /// The typed size after one side changed, the other following when the
-    /// proportions are kept.
+    /// proportions are kept (both then stop where one reaches its limit).
+    /// Typed freely, a side that takes the photo over [`CUSTOM_MAX_PIXELS`]
+    /// is kept and the other gives way.
     pub fn set_custom(&mut self, width: Option<u32>, height: Option<u32>, window: (u32, u32)) {
-        let ratio = self.aspect.ratio(window);
-        if let Some(w) = width {
-            self.custom[0] = clamp_side(w);
-            if self.keep_ratio {
-                self.custom[1] = clamp_side((self.custom[0] as f32 / ratio).round() as u32);
-            }
+        let ratio = f64::from(self.aspect.ratio(window));
+        let side = |v: u32| v.clamp(MIN_SIDE, CUSTOM_MAX_SIDE);
+        // the most the other side of `v` may have (an even number, which the
+        // photo keeps)
+        let room = |v: u32| (CUSTOM_MAX_PIXELS / u64::from(v)) as u32 / 2 * 2;
+        if let Some(w) = width.map(side) {
+            self.custom = if self.keep_ratio {
+                fit_custom(f64::from(w), ratio)
+            } else {
+                [w, self.custom[1].min(room(w))]
+            };
         }
-        if let Some(h) = height {
-            self.custom[1] = clamp_side(h);
-            if self.keep_ratio {
-                self.custom[0] = clamp_side((self.custom[1] as f32 * ratio).round() as u32);
-            }
+        if let Some(h) = height.map(side) {
+            self.custom = if self.keep_ratio {
+                fit_custom(f64::from(h) * ratio, ratio)
+            } else {
+                [self.custom[0].min(room(h)), h]
+            };
         }
     }
 
@@ -427,8 +446,37 @@ pub fn same_proportions(size: (u32, u32), window: (u32, u32)) -> bool {
     (photo - win).abs() <= 0.01 * win
 }
 
-fn clamp_side(v: u32) -> u32 {
-    v.clamp(MIN_SIDE, MAX_SIDE)
+/// The typed size `width` wide with the proportions `ratio` (width over
+/// height), or the largest one with them within [`CUSTOM_MAX_SIDE`] and
+/// [`CUSTOM_MAX_PIXELS`].
+fn fit_custom(width: f64, ratio: f64) -> [u32; 2] {
+    let side = f64::from(CUSTOM_MAX_SIDE);
+    let most = side.min(side * ratio).min((CUSTOM_MAX_PIXELS as f64 * ratio).sqrt());
+    let over = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h) > CUSTOM_MAX_PIXELS;
+    let mut size = [width.round() as u32, (width / ratio).round() as u32];
+    // (rounded up, a size just under the total can pass it)
+    if width > most || over(size) {
+        // (16:9 is not exact in 32 bits: a hundredth of a pixel short of the
+        // limit is the limit)
+        let even = |v: f64| (v + 0.01) as u32 / 2 * 2;
+        let width = width.min(most);
+        size = [even(width), even(width / ratio)];
+        if over(size) {
+            size[0] -= 2;
+        }
+    }
+    size.map(|v| v.clamp(MIN_SIDE, CUSTOM_MAX_SIDE))
+}
+
+/// A typed size within its limits: each side, then both together over the
+/// total.
+fn within_custom(custom: [u32; 2]) -> [u32; 2] {
+    let [w, h] = custom.map(|v| v.clamp(MIN_SIDE, CUSTOM_MAX_SIDE));
+    if u64::from(w) * u64::from(h) <= CUSTOM_MAX_PIXELS {
+        [w, h]
+    } else {
+        fit_custom(f64::from(w), f64::from(w) / f64::from(h))
+    }
 }
 
 /// `<Pictures>/Aurora Viewer`, or the data folder when there is no
@@ -442,13 +490,18 @@ pub fn default_folder() -> PathBuf {
 }
 
 /// Size of a photo: the preset's long side with the proportions, the
-/// window's size, or the typed one; even sides between MIN_SIDE and
-/// MAX_SIDE (the encoders and the viewers of most sites prefer them).
+/// window's size, or the typed one; even sides (the encoders and the
+/// viewers of most sites prefer them) between MIN_SIDE and MAX_SIDE, a typed
+/// size's own limits ([`CUSTOM_MAX_SIDE`], [`CUSTOM_MAX_PIXELS`]) apart.
 pub fn photo_size(aspect: Aspect, resolution: Resolution, custom: [u32; 2], window: (u32, u32)) -> (u32, u32) {
     let window = (window.0.max(1), window.1.max(1));
     let ratio = aspect.ratio(window);
+    let even = |v: u32| (v / 2 * 2).max(MIN_SIDE);
     let (w, h) = match resolution {
-        Resolution::Custom => (custom[0], custom[1]),
+        Resolution::Custom => {
+            let [w, h] = within_custom(custom);
+            return (even(w), even(h));
+        }
         Resolution::Window if aspect == Aspect::Window => window,
         _ => {
             let long = resolution.long_side().unwrap_or(window.0.max(window.1));
@@ -459,8 +512,7 @@ pub fn photo_size(aspect: Aspect, resolution: Resolution, custom: [u32; 2], wind
             }
         }
     };
-    let even = |v: u32| (clamp_side(v) / 2 * 2).max(MIN_SIDE);
-    (even(w), even(h))
+    (even(w.min(MAX_SIDE)), even(h.min(MAX_SIDE)))
 }
 
 /// A part of a photo, in its pixels.
@@ -528,6 +580,15 @@ const TILE_ALIGN: u32 = 64;
 pub fn pass_pixels(free_bytes: u64, per_pixel: u64, window: (u32, u32)) -> u64 {
     let window = u64::from(window.0) * u64::from(window.1);
     (free_bytes / per_pixel.max(1)).max(window)
+}
+
+/// The most pixels of a pass whose transparent surfaces keep the exact order
+/// of the viewfinder's, when the card has its lists for `most` pixels at once
+/// (`Renderer::blend_lists_most`) and the world is drawn at `live` pixels.
+/// No limit when that view is too large for them: it is drawn sorted, and so
+/// is the photo.
+pub fn ordered_pixels(most: u64, live: u64) -> u64 {
+    if live <= most { most } else { u64::MAX }
 }
 
 /// Bytes a photo pass takes beyond its render targets, for each pixel: its
@@ -675,6 +736,12 @@ impl GpuCost {
         true
     }
 
+    /// The GPU time a pass of `pixels` is estimated to take (ms), None
+    /// while unmeasured: what a crash report says of a photo.
+    pub fn pass_ms(&self, pixels: u64) -> Option<f32> {
+        self.ns.map(|ns| (f64::from(ns) * pixels as f64 / 1e6) as f32)
+    }
+
     /// The most pixels one pass may draw within `ms` ([`PASS_GPU_MS`] or
     /// [`OVERLAY_PASS_GPU_MS`]), never fewer than the `window`'s frame,
     /// which is drawn every frame. Unmeasured: [`UNTIMED_PASS_PIXELS`]
@@ -761,6 +828,20 @@ pub fn plan(size: (u32, u32), max_side: u32, max_pixels: u64, guard: u32) -> Vec
         }
     }
     tiles
+}
+
+/// The parts of a photo ([`plan`]), none larger than `ordered` pixels
+/// ([`ordered_pixels`]). One that shows the interface or the HUDs
+/// (`overlaid`) and that a single pass draws stays whole: its parts would
+/// leave them out.
+pub fn plan_ordered(size: (u32, u32), max_side: u32, max_pixels: u64, ordered: u64, overlaid: bool, guard: u32) -> Vec<TilePass> {
+    if overlaid {
+        let tiles = plan(size, max_side, max_pixels, guard);
+        if tiles.len() == 1 {
+            return tiles;
+        }
+    }
+    plan(size, max_side, max_pixels.min(ordered), guard)
 }
 
 /// The largest power of two within `v` (at least 1).

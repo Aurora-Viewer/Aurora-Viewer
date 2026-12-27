@@ -124,7 +124,10 @@ pub fn transcript_copies(row: &HistoryRow, agent: Uuid, peer: Uuid) -> Vec<(Uuid
             aurora_i18n::tr!("world-status-auto-response", value0 = row.message.clone()),
         )];
     }
-    if !matches!(dialog, im::LURE_USER | im::TELEPORT_REQUEST | im::INVENTORY_OFFERED) {
+    if !matches!(
+        dialog,
+        im::LURE_USER | im::TELEPORT_REQUEST | im::INVENTORY_OFFERED | im::FRIENDSHIP_OFFERED
+    ) {
         return Vec::new();
     }
     let ours = row.from_id == agent;
@@ -142,6 +145,14 @@ pub fn transcript_copies(row: &HistoryRow, agent: Uuid, peer: Uuid) -> Vec<(Uuid
             name = agent_link(row.from_id),
             message = message
         )],
+        (im::FRIENDSHIP_OFFERED, false) => vec![
+            format!(
+                "{}\n{message}",
+                aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(row.from_id))
+            )
+            .trim_end()
+            .to_owned(),
+        ],
         (im::INVENTORY_OFFERED, true) => {
             let item = item_label(&row.message);
             vec![

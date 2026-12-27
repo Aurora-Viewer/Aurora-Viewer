@@ -38,6 +38,7 @@
 use super::App;
 use super::snapshot::PhotoFrame;
 use crate::camera::FixedView;
+use crate::crash::photo as crash_photo;
 use crate::snapshot::capture_360::{self as rules, Meta, Quality};
 use aurora_render::preview::Image;
 use aurora_render::{CAPTURE_CAMERAS, EquirectJob, Renderer, SnapshotSpec};
@@ -178,9 +179,14 @@ pub(super) struct Capture360 {
     serial: u64,
     saving: Option<crossbeam_channel::Receiver<Saved>>,
     dialog: Option<crossbeam_channel::Receiver<Option<PathBuf>>>,
+    /// Its title as it was when it opened (a language changed since does
+    /// not change the window's title, which the photo window raises).
+    dialog_title: &'static str,
     demo: Option<Demo>,
     demo_read: bool,
     demo_inventory_asked: bool,
+    /// What a crash report says of the capture in progress.
+    noted: Option<crash_photo::Photo>,
 }
 
 impl Capture360 {
@@ -188,6 +194,11 @@ impl Capture360 {
     /// world holds still meanwhile (LLFloater360Capture::freezeWorld).
     pub fn capturing(&self) -> bool {
         self.stage.is_some()
+    }
+
+    /// The title of its Save as dialog, while it is open.
+    pub fn open_dialog_title(&self) -> Option<&'static str> {
+        self.dialog.is_some().then_some(self.dialog_title)
     }
 
     /// Work that keeps the photo window's shutter busy.
@@ -258,6 +269,7 @@ impl Capture360 {
             tile: glam::Mat4::IDENTITY,
             height: size,
             scale: crate::snapshot::viewfinder_scale((size, size), window, render_scale_percent),
+            reduced: 1,
             look: self.look.clone(),
             context: aurora_render::PhotoContext::None,
             cube_face: true,
@@ -305,7 +317,7 @@ impl App {
         if self.capture_360.wanted.is_some() || self.photo_busy() {
             return;
         }
-        self.snapshots.message = None;
+        self.snapshots.empty_line();
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.capture_360.wanted = Some(dest);
@@ -327,6 +339,13 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
+        let face = (plan.face_size, plan.face_size);
+        let mut noted = self.photo_noted(crash_photo::Kind::Pano, face, renderer);
+        noted.size = plan.output;
+        noted.parts = CAPTURE_CAMERAS.len() as u32;
+        // (the faces' size is the quality's choice, not planned within a time)
+        noted.limit_ms = None;
+        self.capture_360.noted = Some(noted);
         self.capture_360.stage = Some(Stage::Faces {
             next: 0,
             asked: false,
@@ -404,6 +423,17 @@ impl App {
             // instant (the clock, the animations, the avatars hidden)
             return;
         }
+        // for a crash report, before the face's frame
+        if !asked {
+            let (per_pixel, cost) = self.photo_pixel_cost(renderer);
+            let costly = self.photo_costly(renderer);
+            if let Some(noted) = &mut self.capture_360.noted {
+                noted.step = crash_photo::Step::Part(next as u32 + 1);
+                noted.effects = costly;
+                noted.set_pass((plan.face_size, plan.face_size), per_pixel, &cost);
+                crash_photo::step(noted.clone(), next == 0);
+            }
+        }
         if let Some(Stage::Faces { asked, waited, .. }) = &mut self.capture_360.stage {
             if *asked {
                 *waited += 1;
@@ -430,6 +460,7 @@ impl App {
             huds: false,
             photo: (size, size),
             cube: Some(next as u8),
+            id: self.capture_360.noted.as_ref().map_or(0, |n| n.id),
         });
         self.capture_360.face_frame = Some(size);
     }
@@ -468,6 +499,14 @@ impl App {
         // the faces are in the frames sent: the avatars come back (the world
         // stays frozen until the panorama is read back)
         self.world.photo_isolation.set_hide_avatars(false);
+        if let Some(noted) = &mut self.capture_360.noted {
+            // (a projection of the faces: no targets, nor time to plan)
+            noted.step = crash_photo::Step::Panorama;
+            noted.pass = plan.output;
+            noted.planned_ms = None;
+            noted.need_mb = None;
+            crash_photo::step(noted.clone(), false);
+        }
         renderer.equirect_request = Some(Box::new(EquirectJob {
             id: self.capture_360.epoch,
             width: plan.output.0,
@@ -512,6 +551,7 @@ impl App {
             "360 capture: {width} x {height} panorama read back {} ms after the last face ({faces_ms} ms of faces)",
             started.elapsed().as_millis()
         );
+        crash_photo::ended(false, crash_photo::End::Drawn);
         self.capture_360.look = None;
         self.capture_360_arrived(width, height, rgba);
     }
@@ -613,6 +653,9 @@ impl App {
 
     /// The capture given up: what it changed put back.
     fn capture_360_abandon(&mut self, renderer: &mut Renderer, why: &str) {
+        if self.capture_360.stage.is_some() {
+            crash_photo::ended(false, crash_photo::End::Abandoned);
+        }
         match self.capture_360.stage.take() {
             Some(Stage::Faces { asked, .. }) => {
                 log::info!("360 capture: given up, {why}");
@@ -642,6 +685,14 @@ impl App {
 
     fn capture_360_fail(&mut self, renderer: &mut Renderer, why: &str) {
         log::warn!("360 capture: {why}");
+        crash_photo::ended(
+            false,
+            if renderer.failed() || renderer.device_lost() {
+                crash_photo::End::Lost
+            } else {
+                crash_photo::End::NoPicture
+            },
+        );
         self.capture_360_abandon(renderer, why);
         self.snapshots.say(aurora_i18n::tr!("capture-360-failed").to_owned(), true);
     }
@@ -735,16 +786,17 @@ impl App {
     /// "Save as…" in 360°: the save dialog with the proposed name for the
     /// quality chosen, in the photos' folder; the capture follows its answer.
     pub(super) fn capture_360_ask_path(&mut self, renderer: &Renderer) {
-        if self.capture_360.busy() || self.photo_busy() {
+        if self.photo_dialog_busy(super::snapshot::Asker::Photo) || self.capture_360.busy() || self.photo_busy() {
             return;
         }
         let name = self.capture_360_disk_name(renderer);
         let folder = self.settings.snapshot.folder();
         let (tx, rx) = crossbeam_channel::bounded(1);
+        let title = aurora_i18n::tr!("capture-360-save-dialog");
         let spawned = std::thread::Builder::new().name("aurora-360-dialog".into()).spawn(move || {
             let path = rfd::FileDialog::new()
                 .set_directory(&folder)
-                .set_title(aurora_i18n::tr!("capture-360-save-dialog"))
+                .set_title(title)
                 .set_file_name(name)
                 .add_filter(aurora_i18n::tr!("photo-images"), &["jpg", "jpeg"])
                 .save_file();
@@ -755,6 +807,7 @@ impl App {
             return;
         }
         self.capture_360.dialog = Some(rx);
+        self.capture_360.dialog_title = title;
     }
 
     /// The proposed file name of a disk panorama at the quality chosen, with

@@ -3,7 +3,7 @@
 //   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (lookat names and own hiding), Ayamo Nozaki
+//     with changes by Kadah Coba (lookat names and own hiding), nya
 //     (lookat lines) and Armin Weatherwax (Kokua, private lookat)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer

@@ -396,6 +396,48 @@ fn rlva_tpto_to_a_region_name_waits_for_the_map_and_stays_cancellable() {
     assert!(!w.tp_cancel.offered(false), "a @tpto to a position cannot");
 }
 
+/// LLAgent::teleportCore: a teleport forced by @tpto gets us off the seat
+/// before the request leaves, once RLVa has let it through. Within the
+/// region the simulator may then send terse updates only, which carry no
+/// parent (#6796).
+#[test]
+fn rlva_tpto_leaves_the_seat_once_allowed() {
+    let mut w = world();
+    let motion = Uuid::from_u128(0x6d6f_7665_0010);
+    let seated = |w: &World| {
+        let own = w.objects.index_of_uuid(&w.agent_id).expect("own avatar");
+        w.agent.seated && w.objects.get(own).is_some_and(|o| o.parent_id != 0)
+    };
+    seat_on(&mut w, Some(33001));
+    w.apply(NetEvent::AvatarAnimations {
+        avatar: w.agent_id,
+        anims: vec![(motion, 1)],
+        sources: vec![SEAT],
+    });
+    w.animation_stops.clear();
+    let (x, y) = w.main_origin().unwrap();
+    let to = w.agent.position + Vec3::X * 5.0;
+    let tpto = format!("tpto:{}/{}/{}=force", x as f32 + to.x, y as f32 + to.y, to.z);
+    // another object holds us on the seat: refused, nothing changes
+    say(&mut w, B, "unsit=n");
+    say(&mut w, A, &tpto);
+    assert!(w.rlva_pending().is_empty() && seated(&w) && w.animation_stops.is_empty());
+    say(&mut w, B, "unsit=y");
+    // a region name only asks the map
+    say(&mut w, A, "tpto:A region nobody knows/128/128/30=force");
+    let named = w.rlva_pending();
+    assert!(matches!(&named[..], [(_, NetCommand::TeleportToRegion { .. })]), "{named:?}");
+    w.leave_seat_for_request(&named[0].1);
+    assert!(seated(&w) && w.animation_stops.is_empty());
+    // let through: off the seat, its motion stopped
+    say(&mut w, A, &tpto);
+    let sent = w.rlva_pending();
+    assert!(matches!(&sent[..], [(_, NetCommand::TeleportTo { .. })]), "{sent:?}");
+    w.leave_seat_for_request(&sent[0].1);
+    assert!(!seated(&w) && !w.agent.is_sitting());
+    assert_eq!(w.animation_stops, vec![motion]);
+}
+
 /// G19. LLAgent::teleportViaLocation: a refused @tpto says so.
 #[test]
 fn rlva_refused_tpto_shows_the_blocked_notice() {

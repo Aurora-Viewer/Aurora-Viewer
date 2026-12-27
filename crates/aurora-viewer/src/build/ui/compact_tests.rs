@@ -249,7 +249,7 @@ fn construction_hides_forbidden_geometry_and_feature_parameters() {
             ..PROBE_DEFAULT
         });
         inspector.tool.physics.insert(
-            object.key.local_id,
+            object.full_id,
             aurora_net::build::PhysicsParams {
                 density: 1234.0,
                 ..Default::default()
@@ -742,13 +742,13 @@ fn build_commands_reserve_logical_keys_and_preserve_text_alt_camera_and_closed_t
         kb.set(Action::Forward, 0, Some(Binding::captured(input.clone(), KeyMods::default())));
         kb.set(Action::CamZoomIn, 0, Some(Binding::captured(input.clone(), KeyMods::default())));
         let mut down = std::collections::HashSet::from([input.clone()]);
-        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, true, &mut down).is_some());
+        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, true, &mut down).is_some());
         assert!(down.is_empty());
         assert!(!kb.held(Action::Forward, &down, KeyMods::default()));
         assert!(!kb.held(Action::CamZoomIn, &down, KeyMods::default()));
         // A focused field owns its own editing events, even if build is open.
-        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, &mut down).is_none());
-        assert!(super::super::Shortcut::take_native_key(&key, code, KeyMods { alt: true, ..mods }, true, true, &mut down).is_none());
+        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, false, &mut down).is_none());
+        assert!(super::super::Shortcut::take_native_key(&key, code, KeyMods { alt: true, ..mods }, true, false, true, &mut down).is_none());
     }
     assert!(
         super::super::Shortcut::from_key(
@@ -757,11 +757,12 @@ fn build_commands_reserve_logical_keys_and_preserve_text_alt_camera_and_closed_t
                 ctrl: true,
                 ..Default::default()
             },
+            false,
             false
         )
         .is_none()
     );
-    assert!(super::super::Shortcut::from_key(egui::Key::G, KeyMods::default(), false).is_none());
+    assert!(super::super::Shortcut::from_key(egui::Key::G, KeyMods::default(), false, false).is_none());
 }
 
 #[test]
@@ -1604,6 +1605,10 @@ struct Inspector {
     text_fonts: Vec<(String, f32)>,
     /// A window drawn before the build tools that takes Escape for itself.
     escape_taken_first: bool,
+    /// Draws the DeleteItems question of an object's contents after the
+    /// build tools, as the app does (`App::contents_delete_dialog`), and
+    /// deletes once it is confirmed.
+    contents_delete_dialog: bool,
     /// The keys the build tools are given as held.
     mods: Mods,
     /// Object > Profile, drawn after the build tools when open: its General
@@ -1641,6 +1646,7 @@ impl Inspector {
             inventory_surface: None,
             numeric_drag: None,
             escape_taken_first: false,
+            contents_delete_dialog: false,
             mods: Mods::default(),
             zoom_fraction: 0.0,
             native_pixels_per_point: 1.0,
@@ -1694,6 +1700,14 @@ impl Inspector {
                 self.mods,
                 &mut env,
             );
+            if self.contents_delete_dialog {
+                use super::super::contents_delete;
+                contents_delete::drop_if_window_gone(&mut self.tool, &self.world, None);
+                let palette = crate::theme::Theme::default().palette();
+                if let Some(delete) = contents_delete::show(ui.ctx(), &palette, &mut self.tool) {
+                    let _ = contents_delete::delete_now(&mut self.tool, &self.world, delete.object, &delete.items);
+                }
+            }
             if let Some(profile) = &mut self.profile {
                 let facts = Default::default();
                 profile.show(ui.ctx(), &crate::theme::Theme::default().palette(), &mut self.world, &facts);
@@ -1984,6 +1998,139 @@ fn material_inspector() -> Inspector {
     inspector.settings.transform_expanded = false;
     crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, vec2(350.0, 1500.0));
     inspector
+}
+
+#[test]
+fn shifted_mesh_selection_edits_specular_values_across_different_maps() {
+    use crate::scene::legacy_mat::LegacyMaterial;
+    use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
+
+    let mut inspector = material_inspector();
+    inspector.tool.tab = 3;
+    inspector.tool.ui.tex_tab = 0;
+    let objects: Vec<_> = [118, 151]
+        .into_iter()
+        .map(|local_id| {
+            inspector
+                .world
+                .objects
+                .iter()
+                .find(|(_, object)| object.key.local_id == local_id)
+                .unwrap()
+                .0
+        })
+        .collect();
+    let material_ids = [uuid::Uuid::from_u128(0x5001), uuid::Uuid::from_u128(0x5002)];
+    let specular_maps = [uuid::Uuid::from_u128(0x6001), uuid::Uuid::from_u128(0x6002)];
+    for (index, (&object_idx, &material_id)) in objects.iter().zip(&material_ids).enumerate() {
+        let object = inspector.world.objects.get_mut(object_idx).unwrap();
+        object.update_flags |= OBJECT_MODIFY | OBJECT_MOVE;
+        object.volume.sculpt = Some(aurora_prim::params::SculptParams {
+            texture: uuid::Uuid::from_u128(0x7000 + index as u128),
+            sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+        });
+        let mut te = object.te.as_deref().unwrap().clone();
+        for face in &mut te.faces {
+            face.material_id = material_id;
+        }
+        object.te = Some(std::sync::Arc::new(te));
+        inspector.scene.legacy_mats.insert(
+            material_id,
+            LegacyMaterial {
+                specular_map: specular_maps[index],
+                specular_exp: 70,
+                env_intensity: 15,
+                ..Default::default()
+            },
+        );
+    }
+
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(objects[0]), false);
+    inspector.tool.mouse_down(
+        &mut inspector.world,
+        &mut inspector.settings,
+        None,
+        Some(objects[1]),
+        None,
+        (10_000.0, 10_000.0),
+        Mods {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    inspector.tool.mouse_up(
+        &mut inspector.world,
+        &inspector.settings,
+        None,
+        (10_000.0, 10_000.0),
+        Mods {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(inspector.tool.selection.len(), 2, "Shift-click should select both mesh roots");
+
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let (_, texts) = inspector.show(vec![]);
+    let environment = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("common-environment"))
+        .unwrap()
+        .1;
+    let field = texts
+        .iter()
+        .find(|(text, rect)| {
+            aurora_i18n::parse_number(text) == Some(15.0) && rect.top() > environment.top() && rect.top() < environment.bottom() + 32.0
+        })
+        .unwrap()
+        .1;
+    let click = |inspector: &mut Inspector, point| {
+        inspector.show(vec![egui::Event::PointerMoved(point)]);
+        for pressed in [true, false] {
+            inspector.show(vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+    };
+    click(&mut inspector, field.center());
+    inspector.show(vec![egui::Event::Text("44".into())]);
+    inspector.show(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+
+    for (object_idx, _) in objects.iter().zip(&material_ids) {
+        let id = inspector.world.objects.get(*object_idx).unwrap().full_id;
+        assert!(
+            inspector.tool.ui.legacy_pending.iter().any(|((object_id, _), (_, material))| {
+                *object_id == id && material.as_ref().is_some_and(|material| material.env_intensity == 44)
+            }),
+            "the selected mesh {id} should receive the edited environment value"
+        );
+    }
+    for (object_idx, specular_map) in objects.iter().zip(&specular_maps) {
+        let id = inspector.world.objects.get(*object_idx).unwrap().full_id;
+        assert!(
+            inspector
+                .tool
+                .ui
+                .legacy_pending
+                .iter()
+                .filter(|((object_id, _), _)| *object_id == id)
+                .all(|(_, (_, material))| material.as_ref().is_some_and(|material| material.specular_map == *specular_map)),
+            "the selected mesh {id} should keep its own specular map"
+        );
+    }
 }
 
 #[test]
@@ -5106,12 +5253,12 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
 }
 
 /// The build tools' Delete key closes the menus in the frame it sends the
-/// delete, the world's pie menu included, which leaves the key to them while
-/// it shows over the build window (the Second Life viewer's, Firestorm's and
-/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
-/// nothing (a worn object, an empty selection) closes nothing.
+/// delete or asks about it, the world's pie menu included, which leaves the
+/// key to them while it shows over the build window (the Second Life viewer's,
+/// Firestorm's and Alchemy's handle_object_delete, llviewermenu.cpp). A Delete
+/// with nothing to delete (a worn object, an empty selection) closes nothing.
 #[test]
-fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent_or_asked_about() {
     let delete = |inspector: &mut Inspector| -> bool {
         inspector.tool.out.clear();
         let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
@@ -5133,10 +5280,30 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
             .iter()
             .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
         let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
-        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        let asked = inspector.tool.ui.object_delete.is_some();
+        assert_eq!(
+            sent || asked,
+            hidden,
+            "the menus close exactly when a delete is sent or asked about"
+        );
+        assert!(!(sent && asked), "nothing is sent while the question is open");
         sent
     };
+    // a locked object: the menus make way for the question
     let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MOVE;
+    assert!(!delete(&mut inspector));
+    assert!(inspector.tool.ui.object_delete.is_some());
+    assert_eq!(inspector.tool.selection.len(), 1);
+
+    let mut inspector = Inspector::new();
+    let idx = inspector.world.objects.index_of(&inspector.tool.selection[0]).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags |=
+        crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_COPY | crate::ui::context::flags::OBJECT_YOU_OWNER;
     for _ in 0..4 {
         inspector.show(vec![]);
     }

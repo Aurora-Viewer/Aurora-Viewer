@@ -406,7 +406,12 @@ of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
 the next ones less; the presenter's pace before the input waits for
 nothing then, nor does Reflex's sleep while the presenter is behind.
 With an sl-ngx that does not say, the viewer counts 0.3 s without a
-frame given back. The log says when it starts (`sl-ngx's presenter is
+frame given back. On a Wayland compositor without the fifo-v1 protocol
+(sway, for one) the driver would keep the presenter's thread for as long as
+the window is hidden, and Reflex's sleep on the main thread with it: there
+the presenter first asks the viewer whether the compositor has shown its
+last frame (`slngxPresenterSetGate`), and gives its frame up where it has
+not. The log says when it starts (`sl-ngx's presenter is
 behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **Turned off after failures in a row.** Ten frames in a row that frame
@@ -438,7 +443,11 @@ fallback way, and Preferences says why.
 
 DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
-laid over it wherever the interface drew. While it runs the window presents under Fifo,
+laid over it wherever the interface drew, except the world labels (name
+tags, floating texts): those are drawn again on the generated frame, each
+moved half way back to where the last drawn frame drew it, so that they
+move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
+drawn frame's over it, as before). While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the
 frames shown, as the top bar does: the viewer draws half of it (the
@@ -458,12 +467,16 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `de3d72f`, the presenter with its review fixes, its pace before
+builds `305c8a9`, the presenter with its review fixes, its pace before
 the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
 window takes frames, motion vectors handed to NGX in pixels, frame
 generation made again after a GPU recovery and kept through a frame NGX
-refuses, and the viewer builds it again at start after an update), the SDK's
-`libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
+refuses, a replaced feature released once the GPU is done with it, a Reflex
+sleep the driver does not end given up after 5 s, a late frame dropped
+without a wait for the queue, and its question before each present whether
+the window showed the last; the viewer builds it again at start after an
+update), the SDK's `libnvidia-ngx-dlssg.so.*` beside it, and a card and
+driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
 The viewer's GPU timers do not see NGX's pass; the log's
@@ -557,6 +570,9 @@ Windows.
   so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
   interface out, as before, for a comparison: Streamline then takes it from
   the difference itself, and moved it with the scene.
+  The world labels are part of that interface: on Windows they stand
+  where the drawn frame has them on the generated frame too (they move
+  with the scene on Linux, above).
 - **Off for a frame** DLSS did not draw, under a modal's blur, and before
   the window's size or vsync changes (NVIDIA's guide: not while the
   swapchain is made again): the swapchain is made again once a present has

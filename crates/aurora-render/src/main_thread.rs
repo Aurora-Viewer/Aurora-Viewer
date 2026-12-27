@@ -109,6 +109,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can interpolate frames (Preferences ›
     /// Graphics › Image), on a Mac.
     pub metalfx_fg: crate::MetalFxSupport,
+    /// Whether direct presentation is offered on this card (Preferences ›
+    /// Graphics › Smoothness; `present::direct_offered`).
+    pub direct_present: bool,
 }
 
 impl GpuInfo {
@@ -370,7 +373,7 @@ pub struct Renderer {
     /// Their staged copies must leave this frame before reusing them.
     cancelled_meshes: Vec<MeshAlloc>,
     /// Copies of the streamed data staged by background jobs (upload.rs),
-    /// submitted first in the frame's submit.
+    /// submitted just before the frame.
     pub uploads: UploadQueue,
     pub records: RecordStore,
     pub textures: TextureTable,
@@ -436,7 +439,7 @@ pub struct Renderer {
     size: (u32, u32),
     /// The window is 0 x 0 (minimised): `size` keeps the last real size.
     minimised: bool,
-    vsync: bool,
+    presentation: crate::present::Presentation,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
     settings: RenderSettings,
@@ -473,6 +476,10 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
+    probe_slots_seen: u32,
+    /// `RenderStats::probe_set` of that frame.
+    probe_set_seen: u32,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -508,6 +515,10 @@ pub struct Renderer {
     /// The last `wait_for_gpu`, between that input and the next, waited
     /// (the gate on).
     paced: bool,
+    /// The main and the render threads' times of the frame handed over last,
+    /// and the GPU's, then the same with the frame's length (ms): `spare_time`.
+    worked: Option<[Option<f32>; 3]>,
+    last_frame: Option<(f32, [Option<f32>; 3])>,
     spare: Vec<Spent>,
     failed: bool,
     /// The render thread has held a frame past [`STALL_AFTER`]: frames are
@@ -531,6 +542,9 @@ pub struct Renderer {
     pub capture_scene: bool,
     /// Last captured frame (width, height, RGBA8).
     pub captured: Option<(u32, u32, Vec<u8>)>,
+    /// `order_pending` of the frame `captured` shows: `last_stats` may be a
+    /// later frame's when the picture came late (`CAPTURE_WAIT`).
+    captured_order_pending: bool,
     /// A frame of a film for the next frame (film_readback.rs): not waited
     /// for, its pixels come in `films` with a later frame. A photo asked
     /// meanwhile goes first.
@@ -582,6 +596,9 @@ pub struct Renderer {
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, for the next frame to take
+    /// ([`Renderer::set_present_gate`]).
+    present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Set by the device-lost callback (device_lost.rs).
     lost: DeviceLost,
     /// Reads the driver's fault report at a loss; `lost` holds it weakly.
@@ -622,7 +639,7 @@ impl Renderer {
         window: Arc<W>,
         width: u32,
         height: u32,
-        vsync: bool,
+        presentation: crate::present::Presentation,
         gpu: &str,
         xr: bool,
         start: impl FnOnce(&GpuInfo) -> RenderSettings,
@@ -762,7 +779,7 @@ impl Renderer {
                 crate::vulkan_layers::physical_device_count_probe()
             );
             // The raw count above says whether the call failed or found none
-            return Err(RenderError::NoAdapter(no_adapter_listed().into()));
+            return Err(RenderError::no_card_listed());
         }
         // SAFETY: `window` goes to the host with the backend that owns the
         // surface and drops after it (`Host`'s field order and join), or
@@ -977,6 +994,7 @@ impl Renderer {
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
             metalfx_fg: crate::metalfx_fg::support_on(&device),
+            direct_present: crate::present::direct_offered(ainfo.vendor),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -985,30 +1003,29 @@ impl Renderer {
         // (as many textures as the table has slots; `max_textures` bounds
         // the pages they are grouped in)
         let slots = crate::textures::slot_capacity(std::env::var("AURORA_TEXTURE_SLOTS").ok().as_deref());
-        let textures = TextureTable::new_with_integrated(
-            &device,
-            &mut writes,
-            slots,
-            max_textures,
-            8,
-            ainfo.device_type == wgpu::DeviceType::IntegratedGpu,
-        );
-        let geometry = GeometryArena::new(&device, alim.max_buffer_size.min(1 << 31));
+        let mut textures = TextureTable::new_with_integrated(&device, &mut writes, slots, max_textures, 8, info.integrated);
+        // (an integrated card takes its textures from the memory of the PC)
+        if !info.integrated && info.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB) {
+            textures.start_small();
+        }
+        let geometry = GeometryArena::open(&device);
         let records = RecordStore::new(&device);
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
         let skin_bind_buffer = Self::make_skin_bind_buffer(&device, 256);
-        // staging memory of the streamed uploads, created once here: fewer
-        // chunks where the CPU can map little video memory (no Resizable
-        // BAR), which the large pool would fill alone (#2171)
+        // staging memory of the streamed uploads, created once here: in the
+        // memory of the PC, or in chunks, fewer of them where the CPU can map
+        // little video memory (no Resizable BAR), which the large pool would
+        // fill alone (#2171)
         let mappable_mb = crate::vram::mappable_mb(&adapter);
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
-        let uploads = UploadQueue::sized(&device, pool_size);
+        let uploads = UploadQueue::for_device(&device, pool_size);
         log::info!(
-            "staging pool: {} MB, largest chunk {} MB (mappable video memory: {})",
+            "staging pool: {} MB in {}, largest region {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
-            uploads.pool().max_region_bytes() >> 20,
+            uploads.pool().place(),
+            uploads.pool().largest_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
         );
         let gpu_cull = GpuCull::supported(&device);
@@ -1038,11 +1055,13 @@ impl Renderer {
         crate::pipeline_cache::open(&device, &ainfo);
         crate::start_progress::enter(crate::start_progress::Phase::Pipelines);
         // AURORA_DEMO_GPU_HANG: a real hang needs the queue on this thread
-        let demo_hang = crate::device_lost::demo_frame(
+        // (one of the list for each renderer of the run, as `demo_lost`)
+        let demo_renderer = crate::device_lost::DEMO_RENDERERS.load(std::sync::atomic::Ordering::Relaxed);
+        let demo_hang = crate::device_lost::demo_frame_of(
             std::env::var_os("AURORA_DEMO").is_some(),
             std::env::var("AURORA_DEMO_GPU_HANG").ok().as_deref(),
+            demo_renderer,
         )
-        .filter(|_| !crate::device_lost::DEMO_HANG_TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed))
         .map(|frame| (frame, queue.clone()));
         // The six single texels are allocated in order, followed by a
         // 256x256 ramp. If any allocation failed, the last single texel
@@ -1065,7 +1084,7 @@ impl Renderer {
             adapter,
             width,
             height,
-            vsync,
+            presentation,
             timestamps,
             adapter_specific,
             gpu_cull,
@@ -1073,7 +1092,7 @@ impl Renderer {
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
             start: start(&info),
-            scene: scene_gpu(
+            scene: Some(scene_gpu(
                 &records,
                 &cull,
                 &textures,
@@ -1083,10 +1102,12 @@ impl Renderer {
                 &skin_bind_buffer,
                 true,
                 0,
-            ),
+            )),
             anim_clock,
             lost: lost.clone(),
         })?;
+        // counted once made: a recovery's start that failed is tried again
+        crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let msaa_supported = backend.msaa_supported().to_vec();
         let blend_exact_supported = backend.blend_exact_supported();
         let can_capture = backend.can_capture();
@@ -1152,7 +1173,7 @@ impl Renderer {
             gpu_cull,
             size: (width.max(1), height.max(1)),
             minimised: width == 0 || height == 0,
-            vsync,
+            presentation,
             fg_allowed: true,
             settings: RenderSettings::default(),
             msaa_supported,
@@ -1174,6 +1195,8 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            probe_slots_seen: 0,
+            probe_set_seen: 0,
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1187,6 +1210,8 @@ impl Renderer {
             handed_input: None,
             pace_until: None,
             last_input: None,
+            worked: None,
+            last_frame: None,
             paced: false,
             spare: Vec::new(),
             failed: false,
@@ -1198,6 +1223,7 @@ impl Renderer {
             capture_request: false,
             capture_scene: false,
             captured: None,
+            captured_order_pending: false,
             film_request: None,
             films: Vec::new(),
             films_sent: 0,
@@ -1215,6 +1241,7 @@ impl Renderer {
             shore_maps: Vec::new(),
             lost_textures: Vec::new(),
             second_view: None,
+            present_gate: None,
             lost,
             _fault_report: fault_report,
             // one of the list for each renderer of the run (a recovery's
@@ -1222,7 +1249,7 @@ impl Renderer {
             demo_lost: crate::device_lost::demo_frame_of(
                 std::env::var_os("AURORA_DEMO").is_some(),
                 std::env::var("AURORA_DEMO_GPU_LOST").ok().as_deref(),
-                crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                demo_renderer,
             ),
             demo_hang,
         })
@@ -1512,6 +1539,17 @@ impl Renderer {
         self.device.limits().max_texture_dimension_2d
     }
 
+    /// Whether a view of `pixels` can have the lists of the exact blend order
+    /// (blend_exact.rs): a binding of the device holds them.
+    pub fn blend_lists_fit(&self, pixels: u64) -> bool {
+        crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
+    }
+
+    /// The most pixels of a view that can have them (0: none can).
+    pub fn blend_lists_most(&self) -> u64 {
+        crate::blend_exact::most_pixels(self.device.limits().max_storage_buffer_binding_size)
+    }
+
     /// The window was resized: the swapchain and the render targets follow
     /// with the next frame. Minimised (0 x 0), the last real size stays and
     /// the frames stop asking the swapchain for an image until it is back.
@@ -1534,6 +1572,11 @@ impl Renderer {
     /// Supported MSAA sample counts (besides 1).
     pub fn msaa_supported(&self) -> &[u32] {
         &self.msaa_supported
+    }
+
+    /// The surface can be read back: a capture asked of it answers.
+    pub fn can_capture(&self) -> bool {
+        self.can_capture
     }
 
     /// Whether the device can draw the blended faces in the exact order of
@@ -1667,8 +1710,18 @@ impl Renderer {
         self.settings.rain_surfaces = on;
     }
 
-    pub fn set_vsync(&mut self, vsync: bool) {
-        self.vsync = vsync;
+    /// What the settings ask of the window's presentation, sent with the
+    /// next frame.
+    pub fn set_presentation(&mut self, presentation: crate::present::Presentation) {
+        self.presentation = presentation;
+    }
+
+    /// The windowing side of the window's present gate (present_gate.rs):
+    /// on a Wayland compositor without `wp_fifo_manager_v1`, a Fifo present
+    /// then waits a bounded time for the compositor instead of the driver's
+    /// unbounded wait. Sent with the next frame.
+    pub fn set_present_gate(&mut self, gate: Box<dyn crate::present_gate::PresentGate>) {
+        self.present_gate = Some(gate);
     }
 
     /// Frame generation may run on the next frames: only while the
@@ -1682,11 +1735,16 @@ impl Renderer {
     }
 
     pub fn vsync(&self) -> bool {
-        self.vsync
+        self.presentation.vsync
     }
 
-    /// Presentation mode the swapchain is configured with, as the backend
-    /// reported it with the last frame it finished (None before the first).
+    pub fn presentation(&self) -> crate::present::Presentation {
+        self.presentation
+    }
+
+    /// Presentation mode of the swapchain the window is shown by, as the
+    /// backend reported it with the last frame it finished (None before the
+    /// first).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.last_stats.present_mode
     }
@@ -1705,6 +1763,28 @@ impl Renderer {
         self.last_stats.snow_lying
     }
 
+    /// The probe slots to place probes in: the `asked` ones the device fits,
+    /// and no more than the backend holds while the video memory refuses a
+    /// larger set (`RenderStats::probe_slots`). When the larger set is made
+    /// after all, this grows; a smaller one made late changes nothing here
+    /// (`Self::probe_set`).
+    pub fn probe_slots_held(&self, asked: u32) -> u32 {
+        let fitted = self.fitted_probe_slots(asked);
+        match self.probe_slots_seen {
+            0 => fitted,
+            held => fitted.min(held),
+        }
+    }
+
+    /// Which probe set the last finished frame was drawn with
+    /// (`RenderStats::probe_set`): at another number than before, every probe
+    /// is to be captured again. A new set holds nothing yet, and the
+    /// window's, drawn with again after a headset session, holds none of the
+    /// captures the eyes were given.
+    pub fn probe_set(&self) -> u32 {
+        self.probe_set_seen
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun
@@ -1712,6 +1792,28 @@ impl Renderer {
     /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
+    }
+
+    /// A photo taken now has everything the settings last applied draw:
+    /// [`Self::settings_applied`], or the pipelines still compiling would
+    /// draw the same picture (a set that only leaves unused shader paths out,
+    /// or the photo window's, made before a mirror is in the view).
+    pub fn photo_ready(&self) -> bool {
+        self.last_stats.photo_settings == Some(self.settings)
+    }
+
+    /// The last frame the backend finished had the sorted order in place of
+    /// the stochastic one, whose pipelines are still to come. Apart from
+    /// [`Self::settings_applied`] and [`Self::photo_ready`]: a photo does not
+    /// wait for them.
+    pub fn order_pending(&self) -> bool {
+        self.last_stats.order_pending
+    }
+
+    /// [`Self::order_pending`] for the frame the last picture in `captured`
+    /// shows.
+    pub fn captured_order_pending(&self) -> bool {
+        self.captured_order_pending
     }
 
     /// Enhanced water's settings last applied (the scene's camera waterline,
@@ -1812,9 +1914,11 @@ impl Renderer {
     }
 
     /// Once a frame before the streamed copies: what the jobs staged so far
-    /// becomes copyable as soon as they are done writing.
-    pub fn prepare_uploads(&self) {
-        self.uploads.prepare();
+    /// becomes copyable as soon as they are done writing. `again`: later in
+    /// the same frame, for what they staged meanwhile. `starved`: textures,
+    /// or meshes, wait for that and none of them can be copied.
+    pub fn prepare_uploads(&self, again: bool, starved: bool) {
+        self.uploads.prepare_for(again, starved);
     }
 
     /// Replace a slot's texels with a mip chain staged by a background job
@@ -1841,6 +1945,13 @@ impl Renderer {
     /// list: sending that one again costs an upload, nothing more.
     pub fn take_lost_textures(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.lost_textures)
+    }
+
+    /// Whether the texels `create_texture` gave this slot may still be lost:
+    /// the frame that writes them is not answered yet, or its answer named
+    /// the slot and `take_lost_textures` was not asked since.
+    pub fn texture_pending(&self, slot: u32) -> bool {
+        self.textures.unanswered(slot) || self.lost_textures.contains(&slot)
     }
 
     /// A lost slot of the renderer's own (`take_lost_textures`): white, the
@@ -1907,6 +2018,7 @@ impl Renderer {
             self.snapshot = Some(r.captured);
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
+            self.captured_order_pending = r.stats.order_pending;
             self.capture_request = false;
             self.capture_scene = false;
         }
@@ -1919,8 +2031,13 @@ impl Renderer {
         if back > 0 {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
+        self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        if r.stats.probe_slots != 0 {
+            self.probe_slots_seen = r.stats.probe_slots;
+            self.probe_set_seen = r.stats.probe_set;
+        }
         self.rt_made = r.rt;
         self.fresh = true;
         if self.spare.len() < SPARE_PACKETS {
@@ -2198,10 +2315,11 @@ impl Renderer {
         memory_work.staged_bytes = self.uploads.take_copied();
         memory_work.grown_bytes = self.geometry.take_grown() + self.records.grown;
         memory_work.ui_texture_bytes = ui.as_ref().map_or(0, |ui| ui_texture_bytes(&ui.textures_delta));
-        let uploads = self.uploads.take_frame();
+        let mut uploads = self.uploads.take_frame();
         for mesh in self.cancelled_meshes.drain(..) {
             self.geometry.free(mesh);
         }
+        self.geometry.end_frame(&mut uploads);
         let mut stats = RenderStats {
             memory_work,
             records_uploaded: self.records.uploaded,
@@ -2214,11 +2332,11 @@ impl Renderer {
             texture_pages: self.textures.pages(),
             texture_page_bytes: self.textures.page_bytes(),
             geometry_bytes: self.geometry.bytes(),
+            geometry_used: self.geometry.used_bytes(),
             records: self.records.live(),
             render_thread: self.host.threaded(),
             ..Default::default()
         };
-        (stats.vertex_used, stats.index_used) = self.geometry.used();
         if self.failed {
             // nobody replays any more
             self.writes.clear();
@@ -2242,6 +2360,7 @@ impl Renderer {
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
+        let mut film_begins = false;
         let capture = match self.snapshot_request {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
@@ -2254,6 +2373,7 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    film_begins = film.first;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
                     if film.shutter.is_none_or(|s| s.last()) {
@@ -2266,6 +2386,7 @@ impl Renderer {
                         huds: film.huds,
                         photo: (width, height),
                         cube: None,
+                        id: 0,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2286,7 +2407,8 @@ impl Renderer {
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
+        // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
+        let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2325,10 +2447,15 @@ impl Renderer {
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
+        if let Some(told) = crate::ON_HANDED.get() {
+            told(index);
+        }
         // (the last sample, no driver call)
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        let capture_under_way =
+            crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
             output,
             index,
@@ -2342,7 +2469,7 @@ impl Renderer {
             surface: SurfaceState {
                 width: self.size.0,
                 height: self.size.1,
-                vsync: self.vsync,
+                presentation: self.presentation,
                 fg_allowed: self.fg_allowed,
                 minimised: self.minimised,
             },
@@ -2352,11 +2479,14 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            capture_under_way,
+            film_begins,
             memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
             second_view: self.second_view.take(),
+            present_gate: self.present_gate.take(),
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
@@ -2437,6 +2567,12 @@ impl Renderer {
                 }
             }
         }
+        // (the render thread's loop tells it, where there is one)
+        if !self.host.threaded()
+            && let Some(told) = crate::ON_PRESENTED.get()
+        {
+            told(index);
+        }
         for r in results.into_iter().flatten() {
             self.apply(*r);
         }
@@ -2460,6 +2596,7 @@ impl Renderer {
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
+                gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
@@ -2497,8 +2634,7 @@ impl Renderer {
         stats.texture_pages = main.texture_pages;
         stats.texture_page_bytes = main.texture_page_bytes;
         stats.geometry_bytes = main.geometry_bytes;
-        stats.vertex_used = main.vertex_used;
-        stats.index_used = main.index_used;
+        stats.geometry_used = main.geometry_used;
         stats.records = main.records;
         stats.render_thread = main.render_thread;
         let ms = |d: Duration| d.as_secs_f32() * 1000.0;
@@ -2521,6 +2657,7 @@ impl Renderer {
             let main = ms(began.elapsed().saturating_sub(waited));
             let render = stats.thread_ms - stats.cpu_phases[0];
             on = Some(self.pace_gate.update(main, render, stats.gpu_ms, Instant::now()));
+            self.worked = Some([Some(main), Some(render), stats.gpu_ms]);
         }
         // the bound of the waits after the frame just handed over while a
         // queue drains (pacing.rs): its input and the frames' pace and a
@@ -2544,12 +2681,28 @@ impl Renderer {
         self.frame_began = Some(at);
         // the frames' pace while they do not wait for the GPU: the bound of
         // the waits once the gate turns on (pacing.rs)
-        if let Some(last) = self.last_input.replace(at)
+        let last = self.last_input.replace(at);
+        let period = last.map(|last| at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+        self.last_frame = period.zip(self.worked.take());
+        if let Some(period) = period
             && !self.paced
         {
-            self.pace_gate
-                .unpaced_period(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+            self.pace_gate.unpaced_period(period);
         }
+    }
+
+    /// What the main thread could have done more in the last frame, had it
+    /// lasted `longest`, or as long as it did if that is more: the time that it
+    /// slept, less what the other stages need to follow it. `apart`: a part of
+    /// its work not to be counted. (Nothing when that frame was not built.)
+    pub fn spare_time(&self, longest: Duration, apart: Duration) -> Duration {
+        let Some((period, [Some(main), Some(render), gpu])) = self.last_frame else {
+            return Duration::ZERO;
+        };
+        let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+        let main = (main - ms(apart)).max(0.0);
+        let spare = crate::pacing::spare(period.max(ms(longest)), main, render, gpu.filter(|_| self.paced));
+        Duration::try_from_secs_f32(spare / 1000.0).unwrap_or_default()
     }
 
     /// Once a frame is handed over and the frame limiter has waited, last
@@ -3050,22 +3203,23 @@ fn open_device(
     // frame_gen_present.rs; a driver that refuses it opens as usual, and
     // frame generation then presents on wgpu's queue)
     crate::frame_gen_present::device_opening();
+    crate::geometry_memory::device_opening();
     // The driver's own report of a loss, for the crash report
     // (gpu_diagnostics): asked for on each way the device opens, where the
     // driver offers it; a device that does not open with it opens without.
     let mut fault = crate::gpu_diagnostics::vulkan::Plan::query(adapter);
-    // refused with the fault report: without it first, the second queue and
-    // the features kept; a second queue refused without it too leaves it to
-    // the one queue, asked for again
+    // refused with the fault report (or the geometry's queue, which the same
+    // plan asks for): without it first, the second queue and the features
+    // kept; a second queue refused without it too leaves it to the one queue,
+    // asked for again
     let open = |features: wgpu::Features, fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
         let descriptor = descriptor(features);
         let asked = *fault;
-        let two = match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
-            Some(Err(e)) if fault.asks() => {
-                fault.refused(&e);
-                crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault)
+        let two = loop {
+            match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
+                Some(Err(e)) if fault.asks() => fault.refused(&e),
+                two => break two,
             }
-            two => two,
         };
         match two {
             Some(Ok(opened)) => return Ok(opened),
@@ -3096,6 +3250,8 @@ fn open_device(
         // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
         // dlss.rs, as request_device does below)
         // (refused with the fault report: without it before DLSS, xr_device.rs)
+        // (OpenXR makes the device: the geometry's memory grows by copies)
+        fault.without_geometry();
         let graphics = xr
             .open(adapter, &descriptor(asked), &mut fault)
             .map_err(|e| RenderError::Device(e.to_string()))?;
@@ -3127,7 +3283,7 @@ fn open_device(
 /// The start error when the graphics API lists no adapter at all: Metal on
 /// macOS, Vulkan elsewhere. It does not say the call failed: an empty list
 /// may also be a success with no driver installed.
-fn no_adapter_listed() -> &'static str {
+pub(crate) fn no_adapter_listed() -> &'static str {
     if cfg!(target_os = "macos") {
         "Metal lists no graphics card"
     } else {
