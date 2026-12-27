@@ -108,6 +108,10 @@ pub fn show(
                     structure::DIVIDER_SIZE
                 } else if structure::is_separator(&button.command) {
                     structure::style(ctx, &button.command).size
+                } else if button.command == "bar_chat" {
+                    // The field, and the thumbnail row under it when the
+                    // block stacks downward (#5555).
+                    bars::chrome::height(ctx, &button.command).max(square)
                 } else {
                     square
                 }
