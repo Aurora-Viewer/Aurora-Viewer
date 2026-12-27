@@ -16738,6 +16738,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_FADE=0` or `1` | Overrides the "Smooth detail changes" setting (Graphics › Quality): 0 swaps the levels of detail at once, as the other viewers do |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
+| `AURORA_OPAQUE_DEPTH=write` | Without MSAA, the opaque faces of the scene pass write again the depth the prepass already holds (as before), instead of only testing it (A/B) |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
@@ -20582,6 +20583,20 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
+- **`AURORA_OPAQUE_DEPTH=write`**: without MSAA (SMAA, FXAA, TAA, none), scene
+  pass A starts from the single-sample prepass, which holds the depth of every
+  opaque face (the same draws, the same `@invariant` position). By default
+  their pipelines test that depth and leave it as it is: a layer behind the
+  nearest one (the skin under the clothes, the hidden part of an object that
+  sticks out from behind a wall) is rejected before the shader. `write`
+  restores the old state: the same depth written again, which makes the card
+  test it after a shader that can discard (`portal_clip`), so every hidden
+  layer was lit, then thrown away. The image is the same, and so is everything
+  that reads the depth, the normals or the colour afterwards. Compare them on
+  the same scene with `AURORA_PROFILE=1` and the `g_objects` time, with
+  Autotune off (it shows more when a frame costs less). With MSAA the opaque
+  faces write depth in both modes, since the pass can start from an empty
+  depth (`AURORA_MSAA_PREPASS=0`).
 - **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
   scene pass A starts from the single-sample prepass, which already holds the
   depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as
