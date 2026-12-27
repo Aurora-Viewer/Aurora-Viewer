@@ -71,11 +71,10 @@ const COVER_REACH: f32 = 40.0;
 const CAP: f32 = 1.5;
 const CAP_WIDE: f32 = 1.2;
 /// A lamp under a cap is shut in when this many of the rays sent around it
-/// meet something solid this near (m). The corner of two walls behind it, or
-/// a few bars, are not enough.
+/// meet something solid. The corner of two walls behind it, or a few bars,
+/// are not enough.
 const AROUND: usize = 8;
 const AROUND_MOST: usize = 7;
-const AROUND_REACH: f32 = 1.0;
 /// The rays sent up from a lamp, its middle first, and how many must meet
 /// something: a chain it hangs from, the wall beside it or the point where
 /// the slopes of a cap meet, which one ray may slip through, do not decide.
@@ -240,16 +239,23 @@ impl LightPillars {
     }
 }
 
-/// The lamps that have a pillar, `most` of them: the strongest and nearest
-/// first, those `kept` from the last time a little ahead, each taking in the
-/// lamps around it (`SHARED`).
+/// How much of its pillar a lamp this far from the eye has (0..1).
+fn shown(dist: f32) -> f32 {
+    smoothstep(NONE_WITHIN, FULL_FROM, dist)
+}
+
+/// The lamps that have a pillar, `most` of them: those that show the most
+/// first, strong and near but not close by, those `kept` from the last time a
+/// little ahead, each taking in the lamps around it (`SHARED`). One too close
+/// to have any takes nobody's place.
 fn choose(mut found: Vec<(Uuid, usize, Lamp)>, eye: Vec3, most: usize, kept: impl Fn(&Uuid) -> bool) -> Vec<(Uuid, usize, Lamp)> {
     let weight = |(id, _, lamp): &(Uuid, usize, Lamp)| {
-        let near = 1.0 / (1.0 + lamp.at.distance(eye) / 80.0);
-        lamp.strength * near * if kept(id) { KEPT } else { 1.0 }
+        let dist = lamp.at.distance(eye);
+        lamp.strength * shown(dist) / (1.0 + dist / 80.0) * if kept(id) { KEPT } else { 1.0 }
     };
     // (each weight once: the lamps of a busy region are hundreds)
-    let mut order: Vec<(f32, usize)> = found.iter().enumerate().map(|(i, l)| (weight(l), i)).collect();
+    let weights = found.iter().enumerate().map(|(i, l)| (weight(l), i));
+    let mut order: Vec<(f32, usize)> = weights.filter(|(weight, _)| *weight > 0.0).collect();
     order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(found[a.1].1.cmp(&found[b.1].1)));
     let mut chosen: Vec<usize> = Vec::new();
     for (_, i) in order {
@@ -314,8 +320,9 @@ fn covered(at: Vec3, size: f32, over: impl Fn(Vec3, f32) -> bool, wall: impl Fn(
     if (0..sides.len()).any(|k| roofed(k) && (open < 2 || roofed(k + 1))) {
         return true;
     }
-    // or solid walls around the light
-    let near = AROUND_REACH.max(size).min(2.0);
+    // or solid walls around the light: as near as those told apart above, and
+    // as far as the corners they make
+    let near = wide * std::f32::consts::SQRT_2;
     let open = (0..AROUND).filter(|k| {
         let turn = 0.2 + *k as f32 * std::f32::consts::TAU / AROUND as f32;
         !wall(Vec3::new(turn.cos(), turn.sin(), 0.0), near)
@@ -398,7 +405,7 @@ fn quad(lamp: &Lamp, lit: f32, look: &PillarLook, view: &PillarView) -> Option<P
     let to = lamp.at - view.eye;
     let (dist, flat) = (to.length(), to.truncate().length());
     // none over the lamps close by, nor from under or over one
-    let near = smoothstep(NONE_WITHIN, FULL_FROM, dist);
+    let near = shown(dist);
     let level = 1.0 - smoothstep(0.55, 0.9, to.z.abs() / dist.max(1e-3));
     // and it goes with the lamp, at the end of the draw distance
     let far = 1.0 - smoothstep(0.85, 1.0, dist / view.range.max(1.0));
@@ -668,18 +675,32 @@ mod tests {
 
     #[test]
     fn the_most_are_kept_nearest_first_without_trading_places() {
-        let lamps: Vec<Lamp> = (0..20).map(|i| lamp(Vec3::new(20.0 + i as f32 * 5.0, 0.0, 5.0))).collect();
+        let lamps: Vec<Lamp> = (0..20).map(|i| lamp(Vec3::new(60.0 + i as f32 * 5.0, 0.0, 5.0))).collect();
         let chosen = choose(found(&lamps), Vec3::ZERO, 4, |_| false);
         assert_eq!(indices(&chosen), [0, 1, 2, 3]);
-        // one step farther along, the last kept holds against a new one as
-        // near as it
-        let had: Vec<Uuid> = chosen.iter().map(|c| c.0).collect();
-        let eye = Vec3::new(29.0, 0.0, 5.0);
-        assert_eq!(indices(&choose(found(&lamps), eye, 4, |id| had.contains(id))), [0, 1, 2, 3]);
         // far down the street, they follow
-        let eye = Vec3::new(115.0, 0.0, 5.0);
+        let had: Vec<Uuid> = chosen.iter().map(|c| c.0).collect();
+        let eye = Vec3::new(210.0, 0.0, 5.0);
         assert_eq!(indices(&choose(found(&lamps), eye, 4, |id| had.contains(id))), [16, 17, 18, 19]);
         assert!(choose(found(&lamps), Vec3::ZERO, 0, |_| false).is_empty());
+        // of two alike, the one that has its pillar keeps it
+        let two = [lamp(Vec3::new(60.0, 0.0, 5.0)), lamp(Vec3::new(-63.0, 0.0, 5.0))];
+        assert_eq!(indices(&choose(found(&two), Vec3::ZERO, 1, |_| false)), [0]);
+        assert_eq!(indices(&choose(found(&two), Vec3::ZERO, 1, |id| *id == Uuid::from_u128(2))), [1]);
+    }
+
+    #[test]
+    fn the_lamps_close_by_take_nobodys_place() {
+        // a square of lanterns around, more than the most, and one far off
+        let mut lamps: Vec<Lamp> = (0..48u8)
+            .map(|i| lamp(Vec3::new(f32::from(i % 7) * 2.2 - 6.6, f32::from(i / 7) * 2.2 - 6.6, 5.0)))
+            .collect();
+        lamps.push(lamp(Vec3::new(60.0, 0.0, 5.0)));
+        let eye = Vec3::new(0.0, 0.0, 3.0);
+        assert_eq!(indices(&choose(found(&lamps), eye, 48, |_| false)), [48]);
+        // nor does one that shows next to nothing come before it
+        let two = [lamp(Vec3::new(14.0, 0.0, 5.0)), lamp(Vec3::new(60.0, 0.0, 5.0))];
+        assert_eq!(indices(&choose(found(&two), eye, 1, |_| false)), [1]);
     }
 
     /// A box from `min` to `max`, seen from a lamp at the origin.
@@ -739,6 +760,15 @@ mod tests {
             ([-4.0, -4.0, 1.0], [0.4, 0.4, 1.1]),
         ];
         assert!(is(&room), "a room's corner");
+        // a closet, its walls between what is near and what is far
+        let closet = [
+            ([1.1, -4.0, -2.0], [1.2, 4.0, 1.0]),
+            ([-1.2, -4.0, -2.0], [-1.1, 4.0, 1.0]),
+            ([-4.0, 1.1, -2.0], [4.0, 1.2, 1.0]),
+            ([-4.0, -1.2, -2.0], [4.0, -1.1, 1.0]),
+            ([-4.0, -4.0, 1.0], [4.0, 4.0, 1.1]),
+        ];
+        assert!(is(&closet), "a closet");
         assert!(!is(&[([-3.0, -0.06, 0.3], [3.0, 0.06, 0.4])]), "the beam it hangs from");
         // a tree beside a street lamp, over two of its sides and not over it
         assert!(!is(&[SMALL_CAP, ([0.5, -4.0, 6.0], [6.0, 6.0, 9.0])]), "beside a tree");
