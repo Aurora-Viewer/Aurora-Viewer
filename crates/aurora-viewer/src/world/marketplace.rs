@@ -648,11 +648,32 @@ impl MarketplaceData {
                 }
             }
             SlmRequest::Update {
-                id, version, is_listed, ..
+                folder,
+                id,
+                version,
+                is_listed,
+                count,
             } => {
                 if listings.is_empty() {
-                    // read the listing back a little later
-                    self.delayed.push((now + FORCE_UPDATE, *id));
+                    // read the listing back a little later. The reference
+                    // viewers take it as up to date meanwhile, with what it
+                    // had before (updateSLMListingCoro): a stock correction
+                    // would put a listing just unlisted back on sale. Here it
+                    // is still updating, and has what was asked, which stands
+                    // if it cannot be read back.
+                    let edit_url = self.records.get(folder).map(|r| r.edit_url.clone()).unwrap_or_default();
+                    self.update_record(&Listing {
+                        id: *id,
+                        is_listed: *is_listed,
+                        edit_url,
+                        folder: *folder,
+                        version: *version,
+                        count: *count,
+                    });
+                    if self.is_listed(*folder) {
+                        self.set_updating(*folder, true);
+                        self.delayed.push((now + FORCE_UPDATE, *id));
+                    }
                     return;
                 }
                 for l in listings {
@@ -728,6 +749,7 @@ impl MarketplaceData {
             return false;
         };
         self.versions.remove(&r.version);
+        self.set_updating(folder, false);
         true
     }
 

@@ -483,6 +483,42 @@ fn reconcile_waits_for_the_stock_folders() {
     assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
 }
 
+/// A seller takes a listing off sale, the Marketplace answers nothing, and an
+/// item is sold before the listing is read back: the new stock waits for it,
+/// and never puts the listing back on sale, even if it cannot be read.
+#[test]
+fn a_stock_correction_never_puts_an_unlisted_listing_back_on_sale() {
+    let root = id(LISTINGS_ROOT);
+    for reply in [
+        SlmReply::Listings(vec![listing(7, 10, 11, false, 3)]),
+        SlmReply::Failed(SlmError::Unprocessable),
+    ] {
+        let mut inv = inventory();
+        let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
+        assert!(data.activate_listing(&inv, root, id(10), false));
+        let now = Instant::now();
+        let request = data.take_requests(now).remove(0);
+        data.apply(&inv, root, &request, SlmReply::Listings(Vec::new()), now);
+        inv.remove(&[id(103)]);
+        assert!(data.waiting() && data.is_updating(&inv, root, id(10)));
+        assert!(!data.reconcile(&inv, root), "to be done again");
+        assert!(data.take_requests(now).is_empty());
+        // read back, or not
+        let read = data.take_requests(now + FORCE_UPDATE).remove(0);
+        assert_eq!(read, SlmRequest::Listing { id: 7 });
+        data.apply(&inv, root, &read, reply, now);
+        assert!(!data.waiting() && data.reconcile(&inv, root));
+        assert!(matches!(
+            data.take_requests(now)[..],
+            [SlmRequest::Update {
+                is_listed: false,
+                count: 2,
+                ..
+            }]
+        ));
+    }
+}
+
 #[test]
 fn reconcile_waits_for_a_complete_parent_chain() {
     let mut inv = inventory();
