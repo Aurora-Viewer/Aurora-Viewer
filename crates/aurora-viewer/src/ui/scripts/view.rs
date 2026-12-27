@@ -1188,37 +1188,31 @@ fn view_switch_applies(e: &Editor, settings: &ScriptSettings) -> bool {
 }
 
 /// Height of the caret-path row inside the bottom of the source frame.
-const PATH_ROW_H: f32 = 24.0;
+const PATH_ROW_H: f32 = 22.0;
 /// Room inside one path step on each side of its text.
 const PATH_PAD: f32 = 6.0;
 /// Room one separating chevron takes between steps (the glyph is 9pt).
 const PATH_SEP_W: f32 = 15.0;
 
-/// The caret-path row inside the bottom of the text editor frame (left
-/// of the minimap when it shows): the script's name, then the header
-/// of each block enclosing the caret (the top-level function enclosing
-/// it for SLua), outermost first — plus, at the right end, the
-/// Source/Preprocessed segmented pill and the read-only lock. It
-/// shares the minimap's faint tinted strip and joins flush against it
-/// when the map shows (an L-shaped frame around the code), reserving
-/// its height out of the scroll viewport above it so it never overlaps
-/// code or moves the window.
-fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings, map_shown: bool) {
+/// The caret-path row inside the bottom of the text editor frame
+/// (spanning full width under both the code and the minimap): the
+/// script's name, then the header of each block enclosing the caret
+/// (the top-level function enclosing it for SLua), outermost first —
+/// plus, at the right end, the Source/Preprocessed switch and the
+/// read-only lock. The right controls are measured first; the path is
+/// then planned against the width they leave, keeping the name
+/// (truncated last, with the innermost blocks) and folding dropped
+/// outer blocks into a "…" dropdown. The row has no face of its own:
+/// it sits on the editor's background under a faint edge-to-edge rule
+/// and reserves its height out of the editor and minimap above it.
+fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings) {
     let ctx = ui.ctx().clone();
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PATH_ROW_H), egui::Sense::hover());
     e.tools.path_rect = Some(row);
-    // Match the minimap's subtle panel tint and bridge the column gap
-    // into it so the bottom strip and minimap form one continuous frame.
-    let frame_radius = ui.visuals().window_corner_radius;
-    let map_gap = if map_shown { ui.spacing().item_spacing.x } else { 0.0 };
-    let strip_fill = settings.color(ColorRole::Background, p).lerp_to_gamma(p.raised, 0.18);
-    let fill_rect = egui::Rect::from_min_max(row.min, egui::pos2(row.right() + map_gap, row.bottom()));
-    let strip_radius = egui::CornerRadius {
-        sw: frame_radius.sw,
-        se: if map_shown { 0 } else { frame_radius.se },
-        ..Default::default()
-    };
-    ui.painter().rect_filled(fill_rect, strip_radius, strip_fill);
+    // Faint rule edge-to-edge inside the source frame (extending past
+    // its 3pt inner margin to meet the left and right borders).
+    ui.painter()
+        .hline((row.left() - 3.0)..=(row.right() + 3.0), row.top() + 0.5, surface_stroke(p));
     if row.width() < 48.0 {
         return;
     }
@@ -1251,9 +1245,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     // one dropdown reading the current view when the row is too
     // narrow for both) and the read-only lock.
     let gap_x = ui.spacing().item_spacing.x;
-    let edge_pad = 10.0;
-    let switch_pad = 2.0;
-    let switch_gap = 2.0;
+    let edge_pad = 8.0;
     let lock_applies = e.loaded && !e.can_edit;
     let lock_w = if lock_applies { 18.0 } else { 0.0 };
     let switch_applies = view_switch_applies(e, settings);
@@ -1262,7 +1254,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let word_room = |width: f32| width + 2.0 * PATH_PAD;
     let source_word_w = measure(ui, source_word);
     let processed_word_w = measure(ui, processed_word);
-    let both_w = 2.0 * switch_pad + word_room(source_word_w) + switch_gap + word_room(processed_word_w);
+    let both_w = word_room(source_word_w) + gap_x + word_room(processed_word_w);
     let current_word_w = if processed { processed_word_w } else { source_word_w };
     let caret_w = 16.0;
     let dropdown_w = word_room(current_word_w) + caret_w;
@@ -1357,7 +1349,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             if clickable { egui::Sense::click() } else { egui::Sense::hover() },
         );
         if resp.hovered() && clickable {
-            painter.rect_filled(rect.shrink2(Vec2::new(0.0, 2.0)), radius, p.raised.gamma_multiply(0.45));
+            painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let mut text_from = rect.left() + PATH_PAD;
@@ -1411,44 +1403,29 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let mut view_pick: Option<bool> = None;
     let mut sx = row.right() - edge_pad - right_w;
     if switch_applies {
-        let track_top = row.top() + 2.0;
-        let track_bottom = row.bottom() - 2.0;
         if use_both {
-            let track = egui::Rect::from_min_max(egui::pos2(sx, track_top), egui::pos2(sx + both_w, track_bottom));
-            painter.rect_filled(track, radius, settings.color(ColorRole::Background, p));
-            sx += switch_pad;
             for (value, word, word_w) in [(false, source_word, source_word_w), (true, processed_word, processed_word_w)] {
                 let width = word_room(word_w);
-                let rect = egui::Rect::from_min_max(
-                    egui::pos2(sx, track.top() + switch_pad),
-                    egui::pos2(sx + width, track.bottom() - switch_pad),
-                );
+                let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(width, PATH_ROW_H));
                 let resp = ui.interact(rect, id.with(("path_view", value)), egui::Sense::click());
-                let active = processed == value;
-                if active {
-                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(if resp.hovered() { 0.85 } else { 0.65 }));
-                } else if resp.hovered() {
-                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.30));
-                }
                 if resp.hovered() {
+                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let color = if active { p.ink } else { p.muted };
+                let color = if processed == value { p.ink } else { p.muted };
                 let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), color);
                 let left = rect.center().x - word_w / 2.0;
                 crate::ui::widgets::paint_row_text(&painter, galley, left, cy, color);
                 if resp.clicked() {
                     view_pick = Some(value);
                 }
-                sx += width + switch_gap;
+                sx += width + gap_x;
             }
-            sx = track.right() + if lock_applies { gap_x } else { 0.0 };
         } else {
-            let rect = egui::Rect::from_min_max(egui::pos2(sx, track_top), egui::pos2(sx + switch_w, track_bottom));
+            let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(switch_w, PATH_ROW_H));
             let resp = ui.interact(rect, id.with("path_view"), egui::Sense::click());
-            let bg = settings.color(ColorRole::Background, p);
-            painter.rect_filled(rect, radius, if resp.hovered() { bg.lerp_to_gamma(p.raised, 0.45) } else { bg });
             if resp.hovered() {
+                painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let word = if processed { processed_word } else { source_word };
@@ -3253,6 +3230,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                 let whole_words = search.whole_words;
                 let color_editable = e.loaded && e.can_edit && e.saving.is_none() && e.loading.is_none() && !e.tools.processed;
                 let editable = color_editable && !e.colors.active();
+                // Keep the caret-path row inside the bottom of the
+                // source frame, spanning under both the code and the
+                // minimap when the text keeps at least 48pt above it.
+                let show_path = height >= 48.0 + PATH_ROW_H;
+                let editor_height = if show_path { height - PATH_ROW_H } else { height };
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal_top(|ui| {
                     // The map shows whenever it is on, short script
                     // or long: its column is the user's to resize
@@ -3283,16 +3266,10 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                         };
                         scroll = scroll.scroll_offset(kept);
                     }
-                    // Keep the caret-path row inside the bottom of the
-                    // editor column (left of the minimap), reserving
-                    // its height out of the scrolled source only when
-                    // the text keeps at least 48pt.
-                    let show_path = height >= 48.0 + PATH_ROW_H;
-                    let editor_height = if show_path { height - PATH_ROW_H } else { height };
                     let scroll_output = ui
-                        .allocate_ui_with_layout(Vec2::new(editor_width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        .allocate_ui_with_layout(Vec2::new(editor_width, editor_height), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            let out = scroll
+                            scroll
                                 .id_salt((id, "source"))
                                 .auto_shrink([false, false])
                                 .max_height(editor_height)
@@ -3995,20 +3972,14 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             }
                                         }
                                     });
-                                });
-                            if show_path {
-                                path_row(ui, p, e, base_id, settings, map_width > 0.0);
-                            } else {
-                                e.tools.path_rect = None;
-                            }
-                            out
+                                })
                         })
                         .inner;
                     if map_width > 0.0
                         && let Some(galley) = galley
                     {
                         let minimap_t0 = editor_timing_on().then(std::time::Instant::now);
-                        minimap(ui, p, e, id, settings, &galley, &scroll_output, map_width, height);
+                        minimap(ui, p, e, id, settings, &galley, &scroll_output, map_width, editor_height, !show_path);
                         if let Some(t0) = minimap_t0 {
                             e.tools.timing.paint += t0.elapsed();
                         }
@@ -4024,6 +3995,11 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                         e.tools.scroll_id = Some(scroll_output.id);
                     }
                 });
+                if show_path {
+                    path_row(ui, p, e, base_id, settings);
+                } else {
+                    e.tools.path_rect = None;
+                }
             });
         });
     e.tools.source_rect = Some(framed.response.rect);
@@ -4544,6 +4520,7 @@ fn minimap<R>(
     scroll: &egui::scroll_area::ScrollAreaOutput<R>,
     width: f32,
     height: f32,
+    round_bottom: bool,
 ) {
     let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
     let lua = e.lua();
@@ -4580,7 +4557,7 @@ fn minimap<R>(
         rect,
         egui::CornerRadius {
             ne: radius.ne,
-            se: radius.se,
+            se: if round_bottom { radius.se } else { 0 },
             ..Default::default()
         },
         settings.color(ColorRole::Background, p).lerp_to_gamma(p.raised, 0.18),
@@ -5884,8 +5861,8 @@ mod tests {
             );
             if let Some(map) = e.tools.overview_rect {
                 assert!(
-                    row.right() <= map.left() + 0.5,
-                    "the path row stops left of the minimap: {row:?} vs {map:?}"
+                    row.top() >= map.bottom() - 0.5,
+                    "the path row runs under the minimap: {row:?} vs {map:?}"
                 );
             }
             assert!(
