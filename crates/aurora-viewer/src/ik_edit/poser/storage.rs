@@ -433,7 +433,10 @@ impl Service {
                             else {
                                 return Ok(Output::Cancelled);
                             };
-                            agreed.push(path.clone());
+                            // (the dialog asked only about a file already there)
+                            if path.exists() {
+                                agreed.push(path.clone());
+                            }
                             pose_file(path)
                         } else {
                             root.join(format!("{name}.aurora-pose.json"))
