@@ -134,6 +134,7 @@ const OBJECT_ACCEPTED: f64 = 1.5;
 /// The payment an object's window just made with its terminal.
 #[derive(Default)]
 struct Receipt {
+    amount: i32,
     /// When the window began to show it.
     since: Option<f64>,
     /// The balance changed since: the server took the payment.
@@ -186,9 +187,9 @@ pub struct PayUi {
     object_receipt: Option<Receipt>,
     /// The transaction the next balance comes with (one MoneyBalanceReply).
     balance_of: Option<Transaction>,
-    /// The balance the last payment leaves, on a grid that names no
-    /// transaction.
-    expected: Option<i32>,
+    /// The last balance seen: on a grid that names no transaction, the
+    /// payment is what takes its amount off it.
+    last_balance: Option<i32>,
     /// The server named the last payment and took it: no later refusal is
     /// its own.
     confirmed: bool,
@@ -294,7 +295,7 @@ impl PayUi {
         match balance {
             Some(b) if b >= amount => {
                 self.last_amount = amount;
-                self.expected = Some(b - amount);
+                self.last_balance = Some(b);
                 self.confirmed = false;
                 actions.push(PayAction::Send(Box::new(NetCommand::PayResident {
                     to: payee.id,
@@ -372,18 +373,19 @@ impl PayUi {
     /// The new balance: a payment still waiting took it (grids that send no
     /// TransactionInfo), and a finished one shows it. The balance of another
     /// transaction, a tip received meanwhile, answers nothing, nor does one
-    /// that names none and did not go down by the payment.
+    /// that names none and did not go down by the payment since the balance
+    /// before it.
     pub fn on_balance(&mut self, balance: i32) {
         let of = self.balance_of.take();
         let unnamed = of.is_none() && !self.names_transactions;
+        let before = self.last_balance.replace(balance);
+        let taken = |amount: i32| unnamed && before.is_some_and(|b| b.checked_sub(balance) == Some(amount));
         if let Some(shown) = self.object_receipt.as_mut() {
-            shown.answered |= unnamed || of == Some(Transaction::Object);
+            shown.answered |= taken(shown.amount) || of == Some(Transaction::Object);
         }
         if let Some(payee) = self.payee.as_mut() {
             match payee.stage {
-                Stage::Sending { amount, .. } | Stage::Unanswered { amount }
-                    if unnamed && self.expected.is_none_or(|left| balance <= left) =>
-                {
+                Stage::Sending { amount, .. } | Stage::Unanswered { amount } if taken(amount) => {
                     payee.stage = Stage::Sent {
                         amount,
                         balance: Some(balance),
@@ -1281,8 +1283,12 @@ impl PayUi {
         }
         // the payment leaves: if `Interactions::confirm` sends it, the window
         // stays to say what became of it
-        if result.is_some() && contactless {
-            self.object_receipt = Some(Receipt::default());
+        if let Some(amount) = result.filter(|_| contactless) {
+            self.last_balance = world.balance;
+            self.object_receipt = Some(Receipt {
+                amount,
+                ..Receipt::default()
+            });
         }
         result
     }
@@ -2233,6 +2239,40 @@ mod tests {
         assert!(matches!(stage(&pay), Stage::Sending { .. }));
         pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
         assert_eq!(stage(&pay), Stage::Failed("Refused".into()));
+    }
+
+    /// On a grid that names no transaction, only a balance that went down by
+    /// the payment answers it, whatever else moved it before.
+    #[test]
+    fn only_the_payments_own_debit_answers_it() {
+        let to = Uuid::from_u128(1);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        for (balances, taken) in [
+            (vec![75], true),
+            // asked for again, a tip, another expense
+            (vec![100], false),
+            (vec![110], false),
+            (vec![70], false),
+            // the payment after one of these
+            (vec![150, 125], true),
+            (vec![70, 45], true),
+        ] {
+            let mut pay = PayUi::default();
+            pay.open(to, false);
+            pay.give(25, &world, &mut Vec::new());
+            pay.object_receipt = Some(Receipt {
+                amount: 25,
+                ..Receipt::default()
+            });
+            for balance in &balances {
+                assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
+                pay.on_balance(*balance);
+            }
+            let sent = matches!(pay.payee.as_ref().unwrap().stage, Stage::Sent { .. });
+            assert_eq!(sent, taken, "{balances:?}");
+            assert_eq!(pay.object_receipt.as_ref().unwrap().answered, taken, "{balances:?}");
+        }
     }
 
     /// After a login on a grid that names its transactions, one on a grid
