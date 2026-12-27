@@ -340,6 +340,7 @@ fn composed(
         .map(|button| super::chrome::height(ui.ctx(), &button.command))
         .fold(islands::HEIGHT, f32::max);
     let mut body = |ui: &mut egui::Ui, rect: Rect| {
+        super::chrome::set_top_layer(ui);
         crate::ui::toolbar::edit_mode::region(ui, p, Bar::Top, rect, buttons.is_empty());
         let target = ui.interact(rect, Id::unique("top_toolbar_background"), egui::Sense::click());
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
