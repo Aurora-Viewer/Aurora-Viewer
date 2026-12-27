@@ -20626,8 +20626,8 @@ What the inventory must show with these scenarios:
   beside the mesh normals), and `fs_once` then lights each pixel once with
   the forward pass's own functions.
   - Without the variable the scene chooses (`shade_once.rs`): the pass is
-    taken from 1.5 solid triangles in view for each pixel of the world and left
-    under 1, a second after the scene changed. A light scene would lose
+    taken from 0.6 solid triangles in view for each pixel of the world and left
+    under 0.4, a second after the scene changed. A light scene would lose
     a little (its targets cost the same whatever it holds). Its video memory
     is given back after a minute unused. `0` never takes it, `1` takes it
     wherever it can, `alt` changes every `AURORA_ALT_SECONDS`.

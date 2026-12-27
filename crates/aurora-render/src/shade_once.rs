@@ -16,11 +16,13 @@ use std::time::{Duration, Instant};
 /// Solid triangles in view for each pixel of the world from which the
 /// shade-once pass is taken, and under which it is left. Apart, so that a
 /// camera that turns around the limit does not change the pass each second.
-/// Measured on an RTX 3090: at 0.3 and 0.6 the pass lost 0.1 ms, at 1.4 the
-/// two were even, at 1.8 it won 0.2 ms, at 3.1 0.5 ms; with every effect off
-/// it won from 1.1. The figure holds from 1214 x 900 to 2560 x 1369.
-const TAKEN_FROM: f64 = 1.5;
-const LEFT_UNDER: f64 = 1.0;
+/// Set for the old cards, which have the most to win: on a GTX 660 the pass
+/// won 2.8 ms of 20 at 0.4, 8.5 of 31 at 0.8, 16 of 50 at 2, 35 of 97 at
+/// 4.5, and lost about 1 of 10 in a scene without a crowd (0.04). On an RTX
+/// 3090 the two were even at 0.8 with every effect off, at 1.4 with them; it
+/// lost 0.1 to 0.15 ms under that, and won 0.2 ms at 1.8, 0.5 ms at 3.1.
+const TAKEN_FROM: f64 = 0.6;
+const LEFT_UNDER: f64 = 0.4;
 
 /// How long the scene has to stay on the other side before the pass changes.
 const HOLD: Duration = Duration::from_secs(1);
