@@ -264,7 +264,7 @@ impl Scene {
         }
         let room = if limit == 0 || !self.sets.arrivals.is_empty() || !self.sets.backlog.is_empty() {
             0
-        } else if !self.job_rx.is_empty() {
+        } else if self.results_wait() {
             usize::from(spare_before)
         } else if limit > 1 && !pipelines_ready() {
             1
@@ -310,7 +310,7 @@ impl Scene {
             || !self.geom_delayed.is_empty()
             || !self.sets.arrivals.is_empty()
             || !self.sets.backlog.is_empty()
-            || !self.job_rx.is_empty()
+            || self.results_wait()
         {
             return 0;
         }

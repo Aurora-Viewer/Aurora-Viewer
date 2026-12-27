@@ -1,10 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llurlentry.cpp, newview/llviewermenu.cpp, newview/llweb.cpp,
-//   newview/llweb.h
+//   [Firestorm] llui/llurlentry.cpp, newview/llviewermenu.cpp,
+//   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, trusted domains)
+//   [Second Life viewer] llui/llurlaction.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -33,11 +39,13 @@ pub enum BrowserEntryPoint {
     /// A link of a text, a notification, a script or a server reply
     /// (LLWeb::loadURL).
     Link,
-    /// A Marketplace page opened from outside the Marketplace window.
+    /// A Marketplace page: a link to it, or the Marketplace listings'
+    /// Edit listing and dashboard, which follow the browser choice (#5786):
+    /// "marketplace_edit_listing" of LLItemBridge::performAction
+    /// (indra/newview/llinventorybridge.cpp) opens the page through
+    /// LLUrlAction::openURL (indra/llui/llurlaction.cpp), which calls
+    /// LLWeb::loadURL.
     MarketplaceLink,
-    /// The Marketplace listings' open action: the Marketplace window in
-    /// every mode.
-    MarketplaceWindow,
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser in every mode.
     ExplicitExternal,
@@ -51,7 +59,6 @@ pub fn should_use_system_browser(url: &str, behavior: crate::settings::BrowserBe
     use crate::settings::BrowserBehavior;
     match (entry, behavior) {
         (BrowserEntryPoint::ExplicitExternal, _) => true,
-        (BrowserEntryPoint::MarketplaceWindow, _) => false,
         (_, BrowserBehavior::SystemForAll) => true,
         (_, BrowserBehavior::BuiltInForAll) => false,
         // the grid's Marketplace (its host can be Aditi's) keeps its window
@@ -601,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn marketplace_links_follow_the_choice_and_its_window_stays_inside() {
+    fn marketplace_links_follow_the_choice() {
         use crate::settings::BrowserBehavior::{BuiltInForAll, BuiltInForSecondLife, SystemForAll};
         let page = "https://marketplace.secondlife.com/p/item";
         // FSLoadSLMarketplace and loadURL: outside only with "system for all"
@@ -611,12 +618,6 @@ mod tests {
                 outside,
                 "{behavior:?}"
             );
-            // the listings' open action, even off the Marketplace host
-            assert!(!should_use_system_browser(
-                "https://not-the-marketplace.example/",
-                behavior,
-                BrowserEntryPoint::MarketplaceWindow
-            ));
         }
     }
 

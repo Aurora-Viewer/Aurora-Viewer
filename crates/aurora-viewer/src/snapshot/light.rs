@@ -67,8 +67,9 @@ pub struct PhotoLight {
     /// The lights worn by avatars light the scene
     /// (LLPipeline::sRenderAttachedLights).
     pub attached_lights: bool,
-    /// The studio spots that ask for a shadow map: not a choice, the app
-    /// counts them each frame (`app::placed_lights`).
+    /// The studio lights with a beam, spots and softboxes, which ask for a
+    /// shadow map: not a choice, the app counts them each frame
+    /// (`app::placed_lights`).
     pub placed_spots: u8,
 }
 
@@ -145,8 +146,8 @@ pub fn drawn_shadows(settings: &crate::settings::Settings, light: &PhotoLight, o
 
 /// How many projector shadow maps the world is drawn with: Preferences'
 /// (none with the projectors' shadows off), or more while the photo mode's
-/// studio spots ask for more. Without sun shadows no map is drawn: the spots
-/// ask for none.
+/// spots and softboxes ask for more. Without sun shadows no map is drawn:
+/// they ask for none.
 pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> u8 {
     let own = if settings.projector_shadows {
         settings.projector_shadow_limit
