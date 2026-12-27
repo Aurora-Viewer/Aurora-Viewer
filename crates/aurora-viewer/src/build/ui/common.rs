@@ -199,6 +199,34 @@ struct SpinnerDrag {
     changed: bool,
 }
 
+/// The text a number field with the keyboard showed, nothing typed in it yet.
+#[derive(Clone, Copy)]
+struct SpinnerText {
+    widget: egui::Id,
+    /// The number it stands for: DragValue keeps the text while it is the same.
+    value: f32,
+    chars: usize,
+    all_selected: bool,
+}
+
+/// Stretches a selection of a field's whole text to the text about to be
+/// drawn, whatever its length: egui clamps the far end to it. The end the
+/// keys move stays the same one.
+fn select_to_the_end(ctx: &egui::Context, widget: egui::Id) {
+    let Some(mut state) = egui::TextEdit::load_state(ctx, widget) else {
+        return;
+    };
+    let Some(mut range) = state.cursor.char_range() else { return };
+    let far = if range.primary.index > range.secondary.index {
+        &mut range.primary
+    } else {
+        &mut range.secondary
+    };
+    *far = egui::text::CCursor::new(usize::MAX);
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, widget);
+}
+
 /// The value a number field being typed in shows underneath its text.
 #[derive(Clone, Copy)]
 struct SpinnerTyping {
@@ -401,6 +429,24 @@ fn spinner(
     if let Some(draft) = draft {
         *v = draft.value;
     }
+    // Until something is typed the text follows the object, and DragValue
+    // keeps the selection's old length: over a longer number its last digits
+    // stayed behind the first key (33.500 become 33.5001, 25 typed, 251 sent,
+    // #6641). LLLineEditor::setText (indra/llui/lllineeditor.cpp) keeps a
+    // text that was all selected all selected; a caret placed by hand stays.
+    // Over the same number a press in progress is left alone: egui would
+    // forget the word a double or triple click started from.
+    let shown = *v;
+    let text_id = ui.next_auto_id().with("build_spinner_text");
+    let last_text = ui.data(|data| data.get_temp::<SpinnerText>(text_id));
+    if typing.is_none()
+        && let Some(last) = last_text
+        && last.all_selected
+        && (last.value != shown || !ui.input(|i| i.pointer.any_down()))
+        && ui.memory(|m| m.has_focus(last.widget))
+    {
+        select_to_the_end(ui.ctx(), last.widget);
+    }
     // LLSpinCtrl::onUpBtn (indra/llui/llspinctrl.cpp): Alt ×10, else Ctrl
     // ×0.1, else Shift ×0.01. The drag keeps its speed (increment × 0.25)
     // and only borrows the scale; arrows and the wheel scale the increment.
@@ -412,7 +458,9 @@ fn spinner(
     let written = std::cell::Cell::new(false);
     // LLSpinCtrl::setValue displays server values (including megaprims)
     // unchanged; LLPanelObject::sendScale bounds only deliberate edits.
-    let mut dv = egui::DragValue::from_get_set(|new| {
+    let formatted_chars = std::cell::Cell::new(0);
+    let formatter = ui.style().number_formatter.clone();
+    let dv = egui::DragValue::from_get_set(|new| {
         if let Some(new) = new {
             *v = new as f32;
             written.set(true);
@@ -425,10 +473,16 @@ fn spinner(
     .clamp_existing_to_range(false)
     .custom_parser(parse_expression)
     .max_decimals(decimals)
-    .min_decimals(min_decimals.min(decimals));
-    if tentative {
-        dv = dv.custom_formatter(|_, _| "—".into());
-    }
+    .min_decimals(min_decimals.min(decimals))
+    .custom_formatter(|value, decimals| {
+        let text = if tentative {
+            "—".into()
+        } else {
+            formatter.format(value, decimals)
+        };
+        formatted_chars.set(text.chars().count());
+        text
+    });
     let height = if super::legacy::active(ui) { 20.0 } else { 26.0 } * font_scale(ui);
     let changes = text_changes(ui);
     let row = ui.horizontal(|ui| {
@@ -440,6 +494,35 @@ fn spinner(
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
     let edited = edits_text(ui) || text_changes(ui) > changes;
+    // DragValue formats its number every pass, with more decimals while Shift
+    // is held (Shift+Tab), but goes on showing the text it had for it.
+    let chars_shown = last_text
+        .filter(|last| last.widget == r.id && last.value == shown && *v == shown && !r.gained_focus())
+        .map_or(formatted_chars.get(), |last| last.chars);
+    // read before `data_mut`: `has_focus` takes the memory lock it holds
+    let untouched = r.has_focus() && typing.is_none() && !edited;
+    let all_selected = untouched
+        && egui::TextEdit::load_state(ui.ctx(), r.id)
+            .and_then(|state| state.cursor.char_range())
+            .is_some_and(|range| {
+                let chars = range.as_sorted_char_range();
+                chars.start.0 == 0 && chars.end.0 == chars_shown
+            });
+    ui.data_mut(|data| {
+        if untouched {
+            data.insert_temp(
+                text_id,
+                SpinnerText {
+                    widget: r.id,
+                    value: *v,
+                    chars: chars_shown,
+                    all_selected,
+                },
+            );
+        } else {
+            data.remove::<SpinnerText>(text_id);
+        }
+    });
     // the value underneath the entry, once DragValue and the steps below
     // have written theirs (written at the end of this function)
     // Only once something is typed: a field merely focused (clicked or

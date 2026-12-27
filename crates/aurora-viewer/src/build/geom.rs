@@ -371,9 +371,16 @@ pub fn euler_degrees_shown(q: Quat) -> [f32; 3] {
 /// rotation, to within the quantisation of a terse update. Any other change
 /// of the rotation (the Rotate tool, a script, another resident) shows the
 /// reference viewers' angles again. The rotation sent is the same as theirs.
-pub fn euler_degrees_kept(q: Quat, kept: Option<[f32; 3]>) -> [f32; 3] {
+///
+/// `parent` is the rotation the object is stored relative to: the linkset
+/// root's for a linked part, else the identity. A part's rotation is sent and
+/// stored relative to the root (`rotation * ~mRootObject->getRotationRegion()`
+/// in sendRotation), so that is where w is rebuilt ([`same_rotation`]): turned
+/// by the root, its error would spread over x, y and z.
+pub fn euler_degrees_kept(q: Quat, parent: Quat, kept: Option<[f32; 3]>) -> [f32; 3] {
+    let sent = |q: Quat| parent.inverse() * q;
     match kept {
-        Some(degrees) if same_rotation(q, rotation_from_typed_degrees(Vec3::from_array(degrees))) => degrees,
+        Some(degrees) if same_rotation(sent(q), sent(rotation_from_typed_degrees(Vec3::from_array(degrees)))) => degrees,
         _ => euler_degrees_shown(q),
     }
 }
@@ -631,6 +638,11 @@ mod tests {
         }
     }
 
+    /// For an object that is not a linked part.
+    fn euler_degrees_kept(q: Quat, kept: Option<[f32; 3]>) -> [f32; 3] {
+        super::euler_degrees_kept(q, Quat::IDENTITY, kept)
+    }
+
     /// #6659: at Y = 90°, 180° or 270° the typed X and Z stay in their
     /// fields while the object keeps the rotation they make, also through a
     /// negated quaternion and the 16-bit quantisation of a terse update.
@@ -680,6 +692,29 @@ mod tests {
         // a real turn of a tenth of a degree is still another rotation there
         let turned = rotation_from_typed_degrees(Vec3::new(0.0, 180.1, 30.0));
         assert_eq!(euler_degrees_kept(turned, Some([0.0, 180.0, 30.0])), euler_degrees_shown(turned));
+    }
+
+    /// #6659: so do those of a linked part whose root is turned: its w is
+    /// rebuilt relative to the root, near 0 when it is a half turn from it.
+    #[test]
+    fn typed_angles_of_a_linked_part_survive_a_rebuilt_w_under_a_turned_root() {
+        for root in [[0.0, 0.0, 0.0], [0.0, 270.0, 0.0], [90.0, 45.0, 0.0], [10.0, 200.0, 30.0]] {
+            let root = rotation_from_typed_degrees(Vec3::from_array(root));
+            for typed in (0..72 * 72).map(|n| [(n / 72) as f32 * 5.0, 90.0, (n % 72) as f32 * 5.0]) {
+                let q = (root.inverse() * rotation_from_typed_degrees(Vec3::from_array(typed))).normalize();
+                let sent = if q.w < 0.0 { -q } else { q };
+                let rebuilt = Quat::from_vec4(sent.xyz().extend((1.0 - sent.xyz().length_squared()).max(0.0).sqrt()));
+                let shown = super::euler_degrees_kept(root * rebuilt, root, Some(typed));
+                assert_eq!(shown, typed, "root {root}");
+            }
+            // a tenth of a degree is still another rotation
+            let turned = rotation_from_typed_degrees(Vec3::new(20.0, 89.9, 30.0));
+            assert_eq!(
+                super::euler_degrees_kept(turned, root, Some([20.0, 90.0, 30.0])),
+                euler_degrees_shown(turned),
+                "root {root}"
+            );
+        }
     }
 
     /// #6659: a rotation changed another way (the Rotate tool, a script)

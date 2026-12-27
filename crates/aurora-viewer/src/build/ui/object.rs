@@ -714,7 +714,16 @@ pub fn show_transform_arranged(
     // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890), the
     // angles last typed kept while they still make this rotation (#6659)
     let kept = tool.ui.kept_rotation.filter(|(id, _)| *id == o.full_id).map(|(_, d)| d);
-    let mut rot = crate::build::geom::euler_degrees_kept(if local { local_rot } else { wr }, kept);
+    // the root's rotation under a linked part's, in the space shown
+    let root = crate::build::root_of(world, idx);
+    let parent = if root == idx {
+        None
+    } else if local {
+        world.objects.get(root).map(|r| r.rotation)
+    } else {
+        crate::build::edit_parent(world, idx, now).map(|(_, r)| r)
+    };
+    let mut rot = crate::build::geom::euler_degrees_kept(if local { local_rot } else { wr }, parent.unwrap_or(glam::Quat::IDENTITY), kept);
     let mut pos = if local { local_pos } else { wp - off }.to_array();
     let region = world
         .regions
