@@ -21792,7 +21792,7 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-mirror`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
-| `AURORA_WATER_FAR=0` | The waves past the sea grid (some 250 m) as high as in open sea, whatever land there is, to compare (demo and grid) |
+| `AURORA_WATER_FAR=0` | The waves past the sea grid (some 250 m), and on land never visited within it, as high as in open sea, to compare (demo and grid) |
 | `AURORA_WATER_BURIED=0` | The water under the land drawn too, to compare (demo and grid) |
 | `AURORA_DEMO_SEA_PRESET=<preset>` | With the `:sea` modes: the Sea panel's preset (`calm`, `breeze`, `swell`, `storm`, `stylized`), set there |
 | `AURORA_DEMO_SEA_SHAPE=<wind m/s>,<swell>,<chop>,<crests>,<foam>,<spray>` | With the `:sea` modes: the Sea panel's sliders set to these (scales: 1 is 100 %), on `AURORA_DEMO_SEA_PRESET`'s shape or the default one, to reproduce a sea tuned on the grid |
@@ -21806,7 +21806,9 @@ their cells of 16 m are too coarse for it). `25:flat:285d:3p:4:bay:0.5o` in a
 wind of `18,100` looks at the bay's west shore: with `AURORA_WATER_FAR=0`, the
 "before", the troughs of full-size waves bare the ground in front of it. The same with
 `25:flat:330d:3p:4:bay:0.85o` and a wind of `18,150`, the shore of regions
-never visited (their land is the one the map picture shows). From above (`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
+never visited (their land is the one the map picture shows), and from nearer,
+where the fine sea grid reaches it (`1.15o`). From above
+(`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
 sun glints, and no hole may show the sky where the far land has not come yet
 (slowest with `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
 `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`). With

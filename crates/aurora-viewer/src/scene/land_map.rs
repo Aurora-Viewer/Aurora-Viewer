@@ -895,7 +895,7 @@ pub(super) mod tests {
         assert!(!hides(&cut, Vec2::new(-150.0, 200.0)), "from past its edge");
         // the sea bed out there, not drawn: the land goes down to it
         let cliff = land(|p| if (0.0..512.0).contains(&p.x) { 30.0 } else { 5.0 });
-        let shore = sloped(cliff.clone());
+        let shore = sloped(land(|p| if (16.0..496.0).contains(&p.x) { 30.0 } else { 5.0 }));
         assert!(hides(&shore, Vec2::new(-150.0, 200.0)));
         assert!(!hides(&cliff, Vec2::new(-150.0, 200.0)), "a step down to another sheet: open");
         assert!(hides(&cliff, Vec2::new(300.0, 200.0)));

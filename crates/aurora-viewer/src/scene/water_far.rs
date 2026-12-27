@@ -48,6 +48,13 @@ pub struct Far {
     baking: Option<Baking>,
 }
 
+/// AURORA_WATER_FAR=0: open sea past the sea grid, and on the land never
+/// visited within it, as before (to compare).
+pub(super) fn off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("AURORA_WATER_FAR").is_ok_and(|v| v.trim() == "0"))
+}
+
 impl FarGrid {
     /// The way the swell went when it was made (by 7.5 degrees).
     pub fn way(&self) -> i32 {
@@ -104,10 +111,7 @@ impl Far {
     /// the swell goes; one bake at a time, on a worker, each once the one
     /// before has faded in.
     pub fn update(&mut self, land: Option<&Land>, main: Option<(u32, u32)>, toward: Vec2, time: f32) {
-        // AURORA_WATER_FAR=0: open sea past the sea grid, as before (to
-        // compare)
-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *OFF.get_or_init(|| std::env::var("AURORA_WATER_FAR").is_ok_and(|v| v.trim() == "0")) {
+        if off() {
             return;
         }
         if self.baking.as_ref().is_some_and(|b| b.result.is_finished())
