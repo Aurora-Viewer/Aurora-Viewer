@@ -3,7 +3,7 @@
 //! viewfinder. Its three display levels (DISP), the AF point that hunts,
 //! turns green and beeps, the distance scale with the zone kept sharp, the
 //! exposure bar, the histogram, the level, the dock for the mouse, the
-//! quick menu, the help, a drawer with every setting of the photo panel,
+//! quick menu (`quick_menu`), the help, a drawer with every setting of the photo panel,
 //! the isolation panel (`isolate`) and the camera presets (`presets`). The logic is `snapshot::viewfinder`, the frames and the keys
 //! `app::viewfinder`; the AV plan (photo window, part 6) tells what it does.
 
@@ -21,6 +21,7 @@ mod light;
 mod looks;
 pub mod placed_lights;
 mod presets;
+mod quick_menu;
 pub(super) mod side_panel;
 pub(super) use controls::segmented;
 pub use controls::{CamMode, Pad, roll_text};
@@ -834,7 +835,15 @@ impl Viewfinder {
         self.fly_to_tray(ctx, p, f);
         self.countdown(ctx, p, screen, f.now);
         if self.menu {
-            self.quick_menu(ctx, p, screen, s, panel, f, &mut out);
+            let given = quick_menu::Given {
+                window: f.window,
+                first_person: f.first_person,
+                first_person_allowed: f.first_person_allowed,
+                camera_held: view.free_refused,
+                sky_held: view.env.locked,
+            };
+            let right = dock_left(screen, self.columns);
+            quick_menu::show(ctx, p, screen, right, s, panel, &given, f.keys.menu, &mut out);
         }
         if self.help {
             self.help_panel(ctx, p, screen, f);
@@ -2128,64 +2137,6 @@ impl Viewfinder {
         resp.on_hover_text(aurora_i18n::tr!("photo-vf-shutter-tip"));
     }
 
-    /// The quick menu: a tile per setting, a click for the next value.
-    #[allow(clippy::too_many_arguments)]
-    fn quick_menu(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        screen: Rect,
-        s: &mut Settings,
-        panel: &mut SnapshotUi,
-        f: &Frame,
-        out: &mut Vec<Out>,
-    ) {
-        let cols = 9.0;
-        let width = (screen.width() - 2.0 * GAP - 120.0).min(1300.0);
-        egui::Area::new(Id::unique("vf_menu"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(Pos2::new(screen.center().x, screen.bottom() - 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
-                    ui.set_width(width - 28.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-menu"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(aurora_i18n::tr!("photo-vf-menu-hint", key = f.keys.menu))
-                                    .size(12.0)
-                                    .color(p.muted),
-                            );
-                        });
-                    });
-                    ui.add_space(6.0);
-                    let tile_w = (width - 28.0 - 8.0 * (cols - 1.0)) / cols;
-                    let tiles = tiles(s, panel, f);
-                    egui::Grid::new("vf_tiles")
-                        .num_columns(cols as usize)
-                        .spacing(Vec2::splat(8.0))
-                        .show(ui, |ui| {
-                            for (i, (label, value, step)) in tiles.into_iter().enumerate() {
-                                if tile(ui, p, Vec2::new(tile_w, 68.0), label, &value)
-                                    && let Some(o) = step(s, panel)
-                                {
-                                    out.push(o);
-                                }
-                                if (i + 1) % cols as usize == 0 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                });
-            });
-    }
-
     /// The keys and the mouse, in a panel in the middle.
     fn help_panel(&mut self, ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame) {
         egui::Area::new(Id::unique("vf_help"))
@@ -2600,313 +2551,6 @@ fn dock_button_if(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: boo
     }
     keep_keys(&resp);
     resp.on_hover_text(tip).clicked()
-}
-
-/// A tile of the quick menu; true when clicked.
-fn tile(ui: &mut egui::Ui, p: &Palette, size: Vec2, label: &str, value: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let radius = ui.visuals().window_corner_radius;
-    ui.painter().rect_filled(rect, radius, p.panel.gamma_multiply(0.85));
-    let edge = if resp.hovered() {
-        p.teal.gamma_multiply(0.6)
-    } else {
-        p.ink.gamma_multiply(0.08)
-    };
-    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let left = rect.left() + 12.0;
-    ui.painter().text(
-        Pos2::new(left, rect.center().y - 4.0),
-        Align2::LEFT_BOTTOM,
-        label,
-        regular(11.0),
-        p.muted,
-    );
-    let galley = ui
-        .painter()
-        .layout(value.to_owned(), bold(ui.ctx(), 14.0), p.ink, rect.width() - 24.0);
-    let mut job_rect = Rect::from_min_size(Pos2::new(left, rect.center().y), galley.size());
-    job_rect.max.x = job_rect.max.x.min(rect.right() - 12.0);
-    ui.painter().with_clip_rect(rect.shrink(2.0)).galley(job_rect.min, galley, p.ink);
-    keep_keys(&resp);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
-
-type Step = Box<dyn FnOnce(&mut Settings, &mut SnapshotUi) -> Option<Out>>;
-
-/// The quick menu's tiles: (label, value, what a click does).
-fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, String, Step)> {
-    let yes_no = |on: bool| on_off(on, aurora_i18n::tr!("photo-vf-on"), aurora_i18n::tr!("photo-vf-off")).to_owned();
-    let mut v: Vec<(&'static str, String, Step)> = Vec::new();
-    let window = f.window;
-    v.push((
-        aurora_i18n::tr!("photo-section-format"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-format-360").to_owned()
-        } else {
-            aspect_label(s.aspect).to_owned()
-        },
-        Box::new(move |s, panel| {
-            if panel.pano {
-                // (as the window's chips: the next click leaves the 360° format)
-                panel.set_pano(false);
-                return Some(Out::Panel(Action::Changed));
-            }
-            let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
-            s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], window);
-            None
-        }),
-    ));
-    // the size: the disk's resolution, or the destination's own sizes
-    let size_value = match panel.destination {
-        _ if panel.pano => {
-            let (w, h) = panel.pano_output(s);
-            format!("{w} × {h}")
-        }
-        Destination::Disk => match s.resolution {
-            Resolution::Window => aurora_i18n::tr!("photo-resolution-window").to_owned(),
-            Resolution::Custom => aurora_i18n::tr!("photo-resolution-custom").to_owned(),
-            r => r.short().unwrap_or("").to_owned(),
-        },
-        Destination::Inventory => s
-            .inventory_size
-            .side()
-            .map_or_else(|| aurora_i18n::tr!("photo-resolution-window").to_owned(), |v| v.to_string()),
-        Destination::Profile | Destination::Email => {
-            let (w, h) = f.photo;
-            format!("{w} × {h}")
-        }
-    };
-    v.push((
-        aurora_i18n::tr!("photo-section-resolution"),
-        size_value,
-        Box::new(|s, panel| {
-            next_size(s, panel.destination, panel.pano);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-section-destination"),
-        destination_label(panel.destination).to_owned(),
-        Box::new(|_, panel| {
-            panel.destination = next_destination(panel.destination, panel.pano);
-            Some(Out::Panel(Action::Changed))
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-file-format"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-360-format").to_owned()
-        } else {
-            s.format.label().to_owned()
-        },
-        Box::new(|s, panel| {
-            if !panel.pano {
-                let i = FileFormat::ALL.iter().position(|x| *x == s.format).unwrap_or(0);
-                s.format = FileFormat::ALL[(i + 1) % FileFormat::ALL.len()];
-            }
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-quality"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-vf-off").to_owned()
-        } else {
-            yes_no(s.quality)
-        },
-        Box::new(|s, panel| {
-            // (not in a 360° picture)
-            if !panel.pano {
-                s.quality = !s.quality;
-            }
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-huds"),
-        on_off(s.huds, aurora_i18n::tr!("photo-vf-visible"), aurora_i18n::tr!("photo-vf-hidden")).to_owned(),
-        Box::new(|s, _| {
-            s.huds = !s.huds;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-section-dof"),
-        yes_no(s.dof.enabled),
-        Box::new(|s, _| {
-            s.dof.enabled = !s.dof.enabled;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-time"),
-        time_label(panel.light.env.time).replace(
-            aurora_i18n::tr!("photo-vf-sky-current"),
-            aurora_i18n::tr!("photo-light-time-current"),
-        ),
-        Box::new(|_, panel| {
-            panel.light.env.set_time(next_time(panel.light.env.time));
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-clouds"),
-        on_off(
-            panel.light.clouds_paused,
-            aurora_i18n::tr!("photo-vf-clouds-still"),
-            aurora_i18n::tr!("photo-vf-clouds-moving"),
-        )
-        .to_owned(),
-        Box::new(|_, panel| {
-            panel.light.clouds_paused = !panel.light.clouds_paused;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-light-attached"),
-        on_off(
-            panel.light.attached_lights,
-            aurora_i18n::tr!("photo-vf-lights-on"),
-            aurora_i18n::tr!("photo-vf-lights-out"),
-        )
-        .to_owned(),
-        Box::new(|_, panel| {
-            panel.light.attached_lights = !panel.light.attached_lights;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-guide"),
-        guide_label(s.guide).to_owned(),
-        Box::new(|s, _| {
-            s.guide = next_guide(s.guide);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-peaking"),
-        peaking_label(s.viewfinder.peaking).to_owned(),
-        Box::new(|s, _| {
-            let i = Peaking::ALL.iter().position(|k| *k == s.viewfinder.peaking).unwrap_or(0);
-            s.viewfinder.peaking = Peaking::ALL[(i + 1) % Peaking::ALL.len()];
-            None
-        }),
-    ));
-    let sounds = Sounds::of(s.viewfinder.beep, s.sound);
-    v.push((
-        aurora_i18n::tr!("photo-vf-sounds"),
-        sounds_label(sounds).to_owned(),
-        Box::new(move |s, _| {
-            let i = Sounds::ALL.iter().position(|k| *k == sounds).unwrap_or(0);
-            let (beep, shutter) = Sounds::ALL[(i + 1) % Sounds::ALL.len()].split();
-            s.viewfinder.beep = beep;
-            s.sound = shutter;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-free-camera"),
-        yes_no(panel.free.on),
-        Box::new(|_, panel| {
-            panel.free.on = !panel.free.on;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-at-camera"),
-        yes_no(s.look_at_camera),
-        Box::new(|s, _| {
-            s.look_at_camera = !s.look_at_camera;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-others"),
-        yes_no(s.look_at_camera_others),
-        Box::new(|s, _| {
-            s.look_at_camera_others = !s.look_at_camera_others;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-intensity"),
-        format!("{} %", s.look_intensity),
-        Box::new(|s, _| {
-            s.look_intensity = crate::snapshot::next_look_intensity(s.look_intensity);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-turn-to-camera"),
-        aurora_i18n::tr!("photo-turn-now").to_owned(),
-        Box::new(|_, _| Some(Out::Panel(Action::TurnToCamera))),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-freeze"),
-        yes_no(panel.freeze),
-        Box::new(|_, panel| {
-            panel.freeze = !panel.freeze;
-            Some(Out::Panel(Action::Freeze(panel.freeze)))
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-freeze-world"),
-        yes_no(panel.freeze_world),
-        Box::new(|_, panel| {
-            panel.freeze_world = !panel.freeze_world;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-hints"),
-        on_off(
-            s.viewfinder.hints,
-            aurora_i18n::tr!("photo-vf-shown"),
-            aurora_i18n::tr!("photo-vf-hidden-one"),
-        )
-        .to_owned(),
-        Box::new(|s, _| {
-            s.viewfinder.hints = !s.viewfinder.hints;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-keep-framing"),
-        yes_no(s.viewfinder.keep_framing),
-        Box::new(|s, _| {
-            s.viewfinder.keep_framing = !s.viewfinder.keep_framing;
-            None
-        }),
-    ));
-    let timer = s.viewfinder.timer;
-    v.push((
-        aurora_i18n::tr!("photo-vf-timer"),
-        if timer == 0 {
-            aurora_i18n::tr!("photo-vf-timer-off").to_owned()
-        } else {
-            format!("{timer} s")
-        },
-        Box::new(move |s, _| {
-            let i = vf::TIMERS.iter().position(|t| *t == timer).unwrap_or(0);
-            s.viewfinder.timer = vf::TIMERS[(i + 1) % vf::TIMERS.len()];
-            None
-        }),
-    ));
-    let first = f.first_person;
-    if !f.first_person_allowed && !first {
-        return v;
-    }
-    v.push((
-        aurora_i18n::tr!("photo-vf-view"),
-        on_off(
-            first,
-            aurora_i18n::tr!("photo-vf-first-person"),
-            aurora_i18n::tr!("photo-vf-third-person"),
-        )
-        .to_owned(),
-        Box::new(move |_, _| Some(Out::FirstPerson(!first))),
-    ));
-    v
 }
 
 #[cfg(test)]
