@@ -6562,6 +6562,7 @@ ui-options-gi-probes = Global illumination probes
 ui-options-gi-probes-bounces-help = Probes spread through the scene that keep the light of several bounces: light goes round corners. About 0.8 ms on the graphics card.
 ui-options-gi-sky-kept = Sky light kept in closed rooms
 ui-options-gi-sky-kept-help = How much of the sky’s ambient light a room keeps where the probes find the sky hidden. At 100 %, as bright as without ray tracing, which most places are built for. At 0 %, a room is lit only by its lamps, its glowing surfaces and the light that comes in: dark unless it is lit for it.
+ui-options-gi-sky-kept-note = 100 % by default: closed rooms are as bright as without ray tracing. Lower it for rooms lit only by their own lamps and the light that comes in.
 ui-options-ray-traced-reflections = Ray-traced reflections
 ui-options-ray-traced-reflections-help = Reflections of what the screen does not show, in place of the screen-space reflections, which must be on.
 ui-options-ray-tracing-unsupported = This graphics card or its driver has no ray tracing

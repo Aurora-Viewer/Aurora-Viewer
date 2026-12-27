@@ -634,14 +634,14 @@ pub struct CascadeGpu {
 /// sky, the rest being kept whatever stands over it: what Preferences do not
 /// keep of the sky's light (`kept`, `RtTuning::sky_kept`, 1 for all of it).
 ///
-/// None is kept by default: a closed room is lit by its lamps, its glow and
-/// the light that comes in alone. At 1 a face keeps the ambient it has
-/// without ray tracing, and the traced light adds what is bounced
-/// ([`traced_shares`]): the probes find a room closed that the Second Life viewer lights, its automatic
+/// Whole by default: a face keeps the ambient it has without ray tracing,
+/// and the traced light adds what is bounced ([`traced_shares`]). The probes
+/// find a room closed that the Second Life viewer lights, its automatic
 /// probes taking the sky through walls: a shopping event in a closed
 /// building, under a sky whose ambiance of 2 asks that viewer for a bright
 /// interior, was left black but for its vendor boards, and what was left of
-/// its light showed as grain on every face.
+/// its light showed as grain on every face. At 0 a closed room is lit by its
+/// lamps, its glow and the light that comes in alone.
 ///
 /// Under every sky alike, one without an ambiance (classic and linear
 /// lighting) included: that viewer's ambient reaches every place whole there,

@@ -685,10 +685,10 @@ fn probe_sky(classic: bool, probe_ambiance: f32) -> crate::types::SkyParams {
     }
 }
 
-// What Preferences do not keep of a face's ambient is the traced probes' to
-// give, whatever the sky: the share knows none. By default none is kept; at 1
-// a face keeps its whole ambient under every sky, whatever stands over it, as
-// without ray tracing.
+// By default a face keeps its whole ambient under every sky, whatever stands
+// over it, as without ray tracing (a closed shopping event under a sky whose
+// ambiance is 2 was black with the probes). What Preferences do not keep is
+// the traced probes' to give, whatever the sky: the share knows none.
 #[test]
 fn a_face_keeps_of_its_ambient_what_the_slider_says() {
     for (kept, share) in [(1.0, 0.0), (0.75, 0.25), (0.0, 1.0), (7.0, 0.0), (-1.0, 1.0), (f32::NAN, 0.0)] {
@@ -699,7 +699,7 @@ fn a_face_keeps_of_its_ambient_what_the_slider_says() {
         assert_eq!(traced_shares(kept, false), share);
         assert_eq!(traced_shares(kept, true), share + ARRIVING);
     }
-    assert_eq!(crate::types::RtTuning::default().sky_kept, 0.0);
+    assert_eq!(crate::types::RtTuning::default().sky_kept, 1.0);
 }
 
 // The clouds' share of the ambient bounces once: what a face takes of it

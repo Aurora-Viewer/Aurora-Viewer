@@ -16976,7 +16976,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI=1` or `0` | Ray-traced indirect light forced on or off for this launch |
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
-| `AURORA_RT_SKY_KEPT=<0-100>` | With the global illumination probes: how much of the sky's ambient (%) the places the probes find closed keep for this launch, instead of the setting (0 by default) |
+| `AURORA_RT_SKY_KEPT=<0-100>` | With the global illumination probes: how much of the sky's ambient (%) the places the probes find closed keep for this launch, instead of the setting (100 by default) |
 | `AURORA_RT_LARGER_BOUNCE=0` or `1` | With the traced indirect light: a face takes the larger of the reflection probes' light and the traced bounce (`1`) or their sum (`0`) for this launch (`1` by default; there is no setting) |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
 | `AURORA_RT_GI_GRID=quality` | The traced indirect light keeps its quality's grid at every world size, as before the grid followed the size |
@@ -18691,7 +18691,7 @@ What the inventory must show with these scenarios:
   camera (`gi.rs`, `rt_gi_probes.rs`, 2,048 of them traced a frame, about
   48 MB), which have the light the faces bounce, more than once, and the
   closed rooms' dark; the same probes say how much of
-  the sky each place on screen sees, and unless Preferences keep it
+  the sky each place on screen sees, and where Preferences ask for it
   (`AURORA_RT_SKY_KEPT` below) the sky's ambient is darkened
   where a roof, a room's walls or a tree hide it (`screen_sky`), at the
   hits of the traced reflections and of the indirect light too
@@ -18708,7 +18708,7 @@ What the inventory must show with these scenarios:
   the sky's hemisphere, and the sky's ambient reaches every place, as
   before them. **`AURORA_RT_SKY_KEPT=<0-100>`** sets for the launch
   Preferences' "Sky light kept in closed rooms" (under the
-  probes, 0 % by default; types.rs `sky_kept_from_env`). At 100, a face
+  probes, 100 % by default; types.rs `sky_kept_from_env`). At 100, a face
   keeps the sky's whole ambient whatever stands over it, as without ray
   tracing and as the Second Life viewer lights a closed place, and the
   traced light adds what the sun, the lamps and a glow bounce, which the

@@ -384,8 +384,8 @@ fn ray_tracing(cx: &mut Cx) {
                 tr!("ui-options-gi-probes-bounces-help"),
                 &field!(rt_gi_probes),
             );
-            // (none of it by default; all of it is what the Second Life viewer
-            // lights a closed place with, which most places are built for)
+            // (all of it by default: the Second Life viewer lights a closed
+            // place with the sky's ambient, which most places are built for)
             cx.greyed(!cx.s.ray_tracing.indirect || !cx.s.rt_gi_probes);
             cx.experimental().row(
                 tr!("ui-options-gi-sky-kept"),
@@ -393,6 +393,7 @@ fn ray_tracing(cx: &mut Cx) {
                 &field!(rt_gi_sky_kept),
                 |ui, s| percent(ui, &mut s.rt_gi_sky_kept),
             );
+            cx.note(tr!("ui-options-gi-sky-kept-note"));
             cx.greyed(false);
             let ssr = cx.s.ssr;
             cx.experimental().row(

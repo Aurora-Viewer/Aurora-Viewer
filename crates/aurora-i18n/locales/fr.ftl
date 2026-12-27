@@ -6571,6 +6571,7 @@ ui-options-gi-probes = Sondes d’éclairage global
 ui-options-gi-probes-bounces-help = Des sondes réparties dans la scène gardent la lumière de plusieurs rebonds : la lumière passe les angles. Environ 0,8 ms sur la carte graphique
 ui-options-gi-sky-kept = Lumière du ciel gardée dans les pièces fermées
 ui-options-gi-sky-kept-help = Part de la lumière ambiante du ciel qu’une pièce garde là où les sondes trouvent le ciel caché. À 100 %, aussi claire que sans lancer de rayons, ce pour quoi la plupart des lieux sont construits. À 0 %, une pièce n’est éclairée que par ses lampes, ses surfaces lumineuses et la lumière qui y entre : sombre si elle n’est pas éclairée pour cela
+ui-options-gi-sky-kept-note = 100 % par défaut : les pièces fermées sont aussi claires que sans lancer de rayons. Baissez-la pour des pièces éclairées seulement par leurs lampes et la lumière qui y entre
 ui-options-ray-traced-reflections = Reflets par lancer de rayons
 ui-options-ray-traced-reflections-help = Les reflets de ce que l’écran ne montre pas, à la place des reflets écran, qui doivent être activés
 ui-options-ray-tracing-unsupported = Cette carte graphique ou son pilote n’a pas de lancer de rayons
