@@ -2407,7 +2407,8 @@ impl Renderer {
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
+        // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
+        let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing

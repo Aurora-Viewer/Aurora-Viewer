@@ -7947,7 +7947,6 @@ photo-quality-warning-text = Fotoğraf kalitesi, fotoğraf penceresi açıkken h
 photo-quality-warning-ok = Yine de aç
 photo-quality-loading = Ayrıntılar yükleniyor… ({ $count } doku)
 photo-quality-off-after-crash = Çökmeden sonra fotoğraf kalitesini kapat
-photo-quality-off-after-crash-help = Fotoğraf kalitesi açıkken Aurora çöker veya durdurulursa, bir sonraki başlangıçta kapatılır ve oturum açma ekranında bu belirtilir.
 photo-freeze-hint = Şimdi çekilir ve kaydedilene kadar ekranda kalır
 photo-freeze-world = Dünyayı dondur
 photo-freeze-world-hint = Kamera hareket etmeyi sürdürürken avatarlar, animasyonlar ve hareket eden her şey durur.
