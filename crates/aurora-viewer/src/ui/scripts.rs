@@ -922,11 +922,13 @@ impl Editors {
             if !save_pending {
                 let request_confirmed = e.requested_running.is_some_and(|requested| requested == running);
                 let recovery_confirmed = e.recovery_in_flight.is_some_and(|requested| requested == running);
+                let live_confirmation_exhausted = live_request_pending && !e.running_confirmation_retry && !request_confirmed;
                 let recovery_confirmation_exhausted =
                     !live_request_pending && e.recovery_in_flight.is_some() && !e.running_confirmation_retry;
                 if (!live_request_pending && e.recovery_in_flight.is_none())
                     || request_confirmed
                     || recovery_confirmed
+                    || live_confirmation_exhausted
                     || recovery_confirmation_exhausted
                 {
                     e.requested_running = None;
@@ -2465,6 +2467,35 @@ print(\"bye\")"
             panic!("save changed source")
         };
         assert!(options.running, "the stale Stopped report must not undo the newer Run choice");
+    }
+
+    #[test]
+    fn a_live_run_request_expires_after_its_confirmation_retry() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(103),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, false, Some(CompileTarget::Mono));
+        editors.documents[0].compile_failed = true;
+        editors.documents[0].resume_running = true;
+        editors.documents[0].recovery_choice_explicit = true;
+        editors.request_running(target, true);
+
+        editors.running(target, false, None);
+        assert_eq!(editors.documents[0].requested_running, Some(true));
+        assert!(editors.take_running_confirmation_retry(target, false));
+
+        editors.running(target, false, None);
+        assert_eq!(editors.documents[0].requested_running, None);
+        assert!(!editors.documents[0].running_confirmation_retry);
+        assert!(
+            editors.documents[0].resume_running,
+            "live request expiry preserves recovery preference"
+        );
+        assert!(editors.documents[0].recovery_choice_explicit);
     }
 
     #[test]
