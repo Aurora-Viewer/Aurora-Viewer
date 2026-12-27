@@ -7962,7 +7962,6 @@ photo-quality-warning-text = A qualidade da foto leva todas as definições grá
 photo-quality-warning-ok = Ativar mesmo assim
 photo-quality-loading = A carregar os detalhes… ({ $count } texturas)
 photo-quality-off-after-crash = Desativar a qualidade da foto após uma falha
-photo-quality-off-after-crash-help = Quando o Aurora falha ou é interrompido com a qualidade da foto ativada, o arranque seguinte desativa-a e indica-o no ecrã de início de sessão.
 photo-freeze-hint = Tirada agora e mantida no ecrã até ser guardada
 photo-freeze-world = Congelar o mundo
 photo-freeze-world-hint = Os avatares, as animações e tudo o que se move ficam parados enquanto a câmara continua a mover-se.

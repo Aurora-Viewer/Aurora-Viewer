@@ -76,8 +76,11 @@ pub struct SnapshotUi {
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
     /// The studio lights placed around the subject (never saved but in a
-    /// camera preset; they last until the logout).
+    /// camera preset; they last until the logout): those of the stage on
+    /// screen, the world or the Avatar Studio.
     pub placed: crate::snapshot::placed_lights::PlacedLights,
+    /// The other stage's.
+    pub placed_away: crate::snapshot::placed_lights::Away,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
     /// The free camera's switch and flight (never saved).
@@ -1464,7 +1467,7 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
     ui.horizontal(|ui| {
         if s.resolution == Resolution::Custom {
             let (mut w, mut h) = (s.custom[0], s.custom[1]);
-            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::MAX_SIDE;
+            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::CUSTOM_MAX_SIDE;
             let wc = ui.add(egui::DragValue::new(&mut w).range(range.clone()).speed(4.0)).changed();
             let lock = if s.keep_ratio { "lock-filled" } else { "lock-open" };
             if widgets::icon_toggle(ui, p, lock, aurora_i18n::tr!("photo-keep-ratio"), s.keep_ratio) {

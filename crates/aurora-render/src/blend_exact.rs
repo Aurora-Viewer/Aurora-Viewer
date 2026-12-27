@@ -281,6 +281,16 @@ pub(crate) fn fits(pixels: u64, max_binding: u64) -> bool {
     fronts_size(pixels, pool_start(pixels), max_binding).is_some()
 }
 
+/// The largest view, in pixels, one binding of the device holds the fronts
+/// of (0: none).
+pub(crate) fn most_pixels(max_binding: u64) -> u64 {
+    // four pixels and the page they start with; the count of the pool, and
+    // the page begun for the last ones
+    let four = 4 * u64::from(PIXEL_WORDS) * 4 + u64::from(PAGE_WORDS) * 4;
+    let bytes = max_binding.min(u64::from(u32::MAX) * 4);
+    bytes.saturating_sub(2 * u64::from(PAGE_WORDS) * 4) / four * 4
+}
+
 /// Times the cut of the pixels goes into the depth of the pass of the
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
@@ -717,6 +727,23 @@ mod tests {
         // at first 16 bytes of pool a pixel
         assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 64));
         assert_eq!(pool_start(0), 1);
+    }
+
+    #[test]
+    fn the_largest_view_with_fronts_is_the_one_that_fits() {
+        // the bindings of a small device, of 2 GB and of a desktop card
+        // (4 GB less a byte)
+        for max in [128 << 20, 1 << 31, (1 << 32) - 1] {
+            let most = most_pixels(max);
+            assert!(fits(most, max), "{max}: {most}");
+            assert!(!fits(most + 16, max), "{max}: {most}");
+        }
+        // of any size (the shader's 32 bits)
+        assert!(fits(most_pixels(u64::MAX), u64::MAX));
+        // a desktop card has them for an 8K photo in one pass, not for 16K
+        let most = most_pixels((1 << 32) - 1);
+        assert!(most > 7680 * 4320 && most < 15360 * 8640, "{most}");
+        assert_eq!(most_pixels(0), 0);
     }
 
     #[test]
