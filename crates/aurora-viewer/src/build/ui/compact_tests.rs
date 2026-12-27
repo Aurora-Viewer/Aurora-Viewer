@@ -5151,9 +5151,16 @@ fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
 
 /// The fields showing `text` exactly, in reading order (top to bottom, then
 /// left to right): found by the values the test gives the object, so the
-/// same test reads both window styles' layouts.
+/// same test reads both window styles' layouts. A number is written with a
+/// dot and found as the system's language shows it ("33,500" in French); a
+/// label is found as it is.
 fn fields_showing(texts: &[(String, egui::Rect)], text: &str) -> Vec<egui::Rect> {
-    let mut found: Vec<_> = texts.iter().filter(|(t, _)| t == text).map(|(_, rect)| *rect).collect();
+    let text = if text.parse::<f64>().is_ok() {
+        aurora_i18n::number_text(text)
+    } else {
+        text.to_owned()
+    };
+    let mut found: Vec<_> = texts.iter().filter(|(t, _)| *t == text).map(|(_, rect)| *rect).collect();
     found.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
     found
 }
