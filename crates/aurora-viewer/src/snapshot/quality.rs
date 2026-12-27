@@ -37,9 +37,9 @@ pub struct Held {
 
 /// Every field of `Values`, for `Held::sync`.
 macro_rules! adopt {
-    ($held:expr, $now:expr, $($f:ident),*) => {
+    ($held:expr, $now:expr, $keys:expr, $($f:ident),*) => {
         $(
-            if $now.$f != $held.boosted.$f {
+            if $now.$f != $held.boosted.$f || $keys.contains(&stringify!($f)) {
                 $held.values.$f = $now.$f;
                 $held.boosted.$f = $now.$f;
                 $held.adopted.insert(stringify!($f));
@@ -110,9 +110,15 @@ impl Held {
     /// becomes their value: it is kept when the boost ends, and no longer
     /// raised while it lasts.
     pub fn sync(&mut self, s: &Settings) {
+        self.sync_chosen(s, &[]);
+    }
+
+    /// An import can explicitly choose the boost's current value. Keep it
+    /// through later quality steps and when the photo window closes.
+    pub(crate) fn sync_chosen(&mut self, s: &Settings, keys: &[&str]) {
         let now = Values::read(s);
-        each_value!(adopt, self, now);
-        if s.shadows != self.boosted_shadows {
+        each_value!(adopt, self, now, keys);
+        if s.shadows != self.boosted_shadows || keys.contains(&"shadows") {
             self.shadows = s.shadows;
             self.boosted_shadows = s.shadows;
             self.adopted.insert("shadows");

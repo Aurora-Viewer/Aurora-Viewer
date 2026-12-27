@@ -312,15 +312,23 @@ impl Hold {
         if s.photo_held.is_some() {
             return;
         }
-        let stepping = s.draw_stepping.is_some();
+        let distance = s.draw_stepping.is_none();
+        Self::chosen_values(s, distance, true);
+    }
+
+    /// An import writes only the selected fields, even while a photo or
+    /// progressive loading temporarily controls the others.
+    pub(super) fn chosen_values(s: &mut Settings, distance: bool, avatars: bool) {
         let now = Tuned::read(s);
         if let Some(h) = &mut s.autotune_hold {
-            if !stepping {
+            if distance {
                 h.user.draw_distance = now.draw_distance;
                 h.applied.draw_distance = now.draw_distance;
             }
-            h.user.max_avatars = now.max_avatars;
-            h.applied.max_avatars = now.max_avatars;
+            if avatars {
+                h.user.max_avatars = now.max_avatars;
+                h.applied.max_avatars = now.max_avatars;
+            }
         }
     }
 

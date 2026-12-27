@@ -109,6 +109,12 @@ impl Entry {
     pub fn changed(&self) -> bool {
         self.value != self.default
     }
+
+    /// Whether `value` has this setting's type (a share code's value,
+    /// `share.rs`); its bounds are the settings' own (`set_many`).
+    pub fn accepts(&self, value: &Value) -> bool {
+        Kind::of(value).is_some_and(|kind| self.kind.accepts(kind))
+    }
 }
 
 /// What RLVa forbids changing at the moment; the same rule for Preferences
@@ -146,7 +152,7 @@ fn hidden(key: &str) -> bool {
 }
 
 /// A UUID anywhere in `text`: 8-4-4-4-12 hexadecimal digits.
-fn holds_uuid(text: &str) -> bool {
+pub(super) fn holds_uuid(text: &str) -> bool {
     const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
     let bytes = text.as_bytes();
     (0..bytes.len().saturating_sub(35)).any(|start| {
@@ -246,9 +252,7 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     if hidden(key) || shows_an_id(&value) {
         return Err(format!("{key} cannot be changed here"));
     }
-    let mut doc = document(settings);
-    patch(&mut doc, key, value)?;
-    let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
+    let mut next = patched_setting(settings, key, value)?;
     next.keep_session(settings);
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
@@ -259,6 +263,66 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     }
     settings.test_hold = hold;
     Ok(())
+}
+
+fn patched_setting(settings: &Settings, key: &str, value: Value) -> Result<Settings, String> {
+    let mut doc = document(settings);
+    patch(&mut doc, key, value)?;
+    serde_json::from_value(doc).map_err(|e| e.to_string())
+}
+
+/// Sets several settings at once (a share code, `share.rs`), as `set` does
+/// one: a value the settings' types do not understand changes nothing of
+/// the others. How many settings were set.
+pub fn set_many(settings: &mut Settings, values: &[(&str, Value)]) -> usize {
+    let values: Vec<&(&str, Value)> = values.iter().filter(|(key, value)| !hidden(key) && !shows_an_id(value)).collect();
+    if values.is_empty() {
+        return 0;
+    }
+    let mut doc = document(settings);
+    let patched = values.iter().all(|(key, value)| patch(&mut doc, key, value.clone()).is_ok());
+    if patched && let Ok(next) = serde_json::from_value::<Settings>(doc) {
+        let keys: Vec<_> = values.iter().map(|(key, _)| *key).collect();
+        commit_import(settings, next, &keys);
+        return values.len();
+    }
+    // one of them is refused: the others still go in, one by one
+    values
+        .iter()
+        .filter(|(key, value)| {
+            patched_setting(settings, key, value.clone())
+                .map(|next| commit_import(settings, next, &[*key]))
+                .inspect_err(|e| log::warn!("settings: {key} not set ({e})"))
+                .is_ok()
+        })
+        .count()
+}
+
+/// Both Apply and Undo own precisely the selected values. Reconcile the
+/// holds from the inside out: a photo reads through Autotune, and launch
+/// overrides compare the user's values with both temporary layers removed.
+fn commit_import(settings: &mut Settings, mut next: Settings, keys: &[&str]) {
+    next.keep_session(settings);
+    let launch = next.test_hold.take();
+    let mut next = next.sanitized();
+    let distance = keys.contains(&"draw_distance");
+    if distance {
+        next.draw_stepping = None;
+    }
+    super::autotune::Hold::chosen_values(&mut next, distance, keys.contains(&"max_avatars"));
+    if let Some(mut photo) = next.photo_held.take() {
+        photo.sync_chosen(&next, keys);
+        next.photo_held = Some(photo);
+    }
+    if next.photo_fov_before.is_some() && keys.contains(&"camera.fov") {
+        next.photo_fov_before = Some(next.camera.fov);
+        next.camera.fov = settings.camera.fov;
+    }
+    if let Some(hold) = &launch {
+        hold.imported(keys, settings, &next);
+    }
+    next.test_hold = launch;
+    *settings = next;
 }
 
 impl Settings {

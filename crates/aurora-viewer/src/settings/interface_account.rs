@@ -21,7 +21,7 @@ use crate::ui::toolbar::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The file of an account's interface, in its folder.
 pub const FILE: &str = "interface.json";
@@ -82,6 +82,17 @@ pub(crate) struct Binding {
     written: Arc<Mutex<Option<Account>>>,
 }
 
+/// A binding is shared by settings copies, but every login creates a new
+/// one. A window can recognise its session without keeping the file path
+/// or the account's saved interface alive.
+pub(crate) struct Session(Weak<Mutex<Option<Account>>>);
+
+impl PartialEq for Session {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 /// The saved interface of an account; `Ok(None)` when it has none yet. A
 /// save of the file still under way (a logout followed at once by a login)
 /// is waited for, as for the other files read back (saves.rs).
@@ -110,6 +121,10 @@ fn write(path: &Path, account: &Account) -> Result<(), String> {
 }
 
 impl Binding {
+    pub(crate) fn session(&self) -> Session {
+        Session(Arc::downgrade(&self.written))
+    }
+
     /// Hands the account's interface to the save thread, when it changed
     /// since the last time.
     fn save(&self, s: &Settings) {
