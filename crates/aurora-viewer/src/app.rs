@@ -23014,7 +23014,10 @@ impl App {
                             toolbar_settings,
                         )
                     });
-                    a.bar = bar;
+                    // the palette's choice, set above, stays when no row was clicked
+                    if !matches!(bar, BarAction::None) {
+                        a.bar = bar;
+                    }
                     a.audio = Some(audio_action);
                 }
                 tb = crate::frame_profile::step("bars_top_classic", tb);
