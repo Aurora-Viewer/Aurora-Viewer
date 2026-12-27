@@ -687,6 +687,7 @@ impl App {
             DayContext::Region => self.world.main_region,
             DayContext::Inventory => None,
         };
+        self.day_editor.parcel = None;
         self.day_editor.timing = timing;
         self.day_editor.extended = extended;
         // onOpen: the sky tracks named by their altitude for a parcel or a region
@@ -754,16 +755,15 @@ impl App {
             return;
         }
         let extended = self.extended_environment();
-        let Some(sel) = self.world.land.sel.as_ref() else { return };
+        let sel = self.world.land.sel.as_ref();
+        self.day_editor
+            .keep_parcel(sel.and_then(|sel| Some((sel.handle, sel.parcel.as_ref()?))));
         if self.day_editor.given_back {
             // (only its commit follows the right to change its own parcel)
-            if self.day_editor.region == Some(sel.handle)
-                && let Some(parcel) = sel.parcel.as_ref().filter(|p| p.local_id == edited)
-            {
-                self.day_editor.commit_lost = !env_apply::can_update_parcel(parcel, &self.world.agent_rights(), extended);
-            }
+            self.day_editor.follow_rights(&self.world.agent_rights(), extended);
             return;
         }
+        let Some(sel) = sel else { return };
         let (Some(local_id), EnvState::Ready(summary)) = (sel.local_id(), &sel.env) else {
             return;
         };

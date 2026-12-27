@@ -133,6 +133,9 @@ pub struct DayEditorUi {
     /// The region of a parcel or region context, kept with it: the commit is
     /// for that one.
     pub region: Option<aurora_net::RegionHandle>,
+    /// The edited parcel as it was last selected: what the right to change it
+    /// is known from once another one is (`follow_rights`).
+    pub parcel: Option<std::sync::Arc<aurora_net::ParcelInfo>>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
     pub committed: Option<aurora_llsd::Llsd>,
@@ -293,6 +296,25 @@ impl DayEditorUi {
         // (what a save answered while it was closed is not known here)
         self.saving = None;
         true
+    }
+
+    /// The edited parcel, when it is the one `selected`, as it is now.
+    pub fn keep_parcel(&mut self, selected: Option<(aurora_net::RegionHandle, &std::sync::Arc<aurora_net::ParcelInfo>)>) {
+        if let Some((region, parcel)) = selected
+            && self.region == Some(region)
+            && self.context == DayContext::Parcel(parcel.local_id)
+        {
+            self.parcel = Some(parcel.clone());
+        }
+    }
+
+    /// An editor a refusal opened again: its commit is off while the agent
+    /// may not change its parcel (a role, the god level or the parcel's owner
+    /// changed), whichever one is selected.
+    pub fn follow_rights(&mut self, agent: &crate::world::land::AgentRights, extended: bool) {
+        if let Some(parcel) = &self.parcel {
+            self.commit_lost = !crate::world::env_apply::can_update_parcel(parcel, agent, extended);
+        }
     }
 
     /// A parcel or region context that is not in the agent's region (left by
@@ -1251,6 +1273,65 @@ mod region_tests {
         };
         assert!(!editor.refused(sent(), why()));
         assert!(editor.context == DayContext::Region && !editor.dirty);
+    }
+
+    /// An editor opened again by a refusal follows the right to change its
+    /// own parcel, another one selected or none.
+    #[test]
+    fn a_day_given_back_follows_the_right_to_its_own_parcel() {
+        use crate::world::land::{AgentRights, powers};
+        let (me, group) = (Uuid::from_u128(1), Uuid::from_u128(3));
+        let parcel = |local_id, owner_id| {
+            std::sync::Arc::new(aurora_net::ParcelInfo {
+                local_id,
+                owner_id,
+                group_id: group,
+                is_group_owned: owner_id == group,
+                region_allow_env_override: true,
+                ..Default::default()
+            })
+        };
+        let member = |powers| {
+            vec![aurora_net::GroupMembership {
+                id: group,
+                name: "Land group".into(),
+                insignia: Uuid::nil(),
+                powers,
+                accept_notices: true,
+                list_in_profile: true,
+                contribution: 0,
+            }]
+        };
+        let (with, without) = (member(powers::LAND_ALLOW_ENVIRONMENT), member(0));
+        let agent = |groups, god| AgentRights { id: me, groups, god };
+        let mut editor = DayEditorUi {
+            open: true,
+            given_back: true,
+            context: DayContext::Parcel(4),
+            region: Some(7),
+            ..Default::default()
+        };
+        editor.keep_parcel(Some((7, &parcel(4, group))));
+        editor.follow_rights(&agent(&with, false), true);
+        assert!(!editor.commit_lost);
+        // another parcel, the same number in another region, none: its own
+        // stays the one looked at
+        for selected in [Some((7, parcel(5, group))), Some((8, parcel(4, group))), None] {
+            editor.keep_parcel(selected.as_ref().map(|(region, p)| (*region, p)));
+            assert_eq!(editor.parcel, Some(parcel(4, group)));
+            editor.follow_rights(&agent(&without, false), true);
+            assert!(editor.commit_lost, "the role is lost");
+            editor.follow_rights(&agent(&without, true), true);
+            assert!(!editor.commit_lost, "a god may");
+            editor.follow_rights(&agent(&with, false), false);
+            assert!(editor.commit_lost, "no extended environment");
+            editor.follow_rights(&agent(&with, false), true);
+            assert!(!editor.commit_lost, "the role is back");
+        }
+        // selected again, sold meanwhile
+        editor.keep_parcel(Some((7, &parcel(4, Uuid::from_u128(2)))));
+        editor.follow_rights(&agent(&with, false), true);
+        assert!(editor.commit_lost);
     }
 
     /// From the commit of a changed day to its refusal: the day edited is
