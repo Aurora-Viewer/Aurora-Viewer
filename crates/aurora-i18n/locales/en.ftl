@@ -16776,6 +16776,7 @@ area-search-permissions = Permissions
 area-search-price-heading = Sale price, for objects for sale
 area-search-price-to = to
 area-search-price-tip = Choose “For sale” first.
+area-search-show-free = Show L$0
 area-search-linked = Linked prims
 area-search-one-field = Search in one field
 area-search-regex-switch = Regular expressions

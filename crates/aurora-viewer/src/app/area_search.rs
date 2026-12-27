@@ -37,8 +37,15 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 use uuid::Uuid;
 
-const PACKET: usize = 254;
-const IN_FLIGHT: usize = PACKET * 3;
+/// Most objects whose details one region is asked for at a time, three full
+/// packets: all of them at once, then again as it answers
+/// (FSAreaSearch::processRequestQueue).
+const IN_FLIGHT: usize = 254 * 3;
+/// Between two readings of the object list (Firestorm's REFRESH_INTERVAL is
+/// 1 s), and while the region answers, to show what came and ask for the next
+/// ones (its MIN_REFRESH_INTERVAL).
+const READING: Duration = Duration::from_millis(500);
+const READING_ANSWERS: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Within this height of the agent, an object is on the same level: the whole
 /// place with its floors, not the other platforms of the sky, usually hundreds
@@ -111,6 +118,10 @@ pub(super) struct Feed {
     recent: HashMap<Uuid, Instant>,
     last_request: Option<Instant>,
     next: Option<Instant>,
+    /// The region answered since the last reading.
+    answered: bool,
+    /// When the window opened, until everything around has its name.
+    opened: Option<Instant>,
     region: Option<aurora_net::RegionHandle>,
     seeded: bool,
     scope: (bool, bool, bool, bool, bool, bool, bool),
@@ -131,6 +142,13 @@ impl Feed {
     fn close(&mut self) {
         self.seeded = false;
         self.next = None;
+        self.opened = None;
+    }
+
+    /// Whether to read the object list again now.
+    fn reading_due(&self, now: Instant) -> bool {
+        let sooner = if self.answered { READING - READING_ANSWERS } else { Duration::ZERO };
+        self.next.is_none_or(|t| now + sooner >= t)
     }
 
     /// Ask again for everything known. Firestorm's Refresh empties the list
@@ -193,7 +211,7 @@ impl Feed {
 
     pub(super) fn on_properties(&mut self, props: &[ObjectProps]) {
         for p in props.iter().filter(|p| p.full) {
-            self.requests.remove(&p.object_id);
+            self.answered |= self.requests.remove(&p.object_id).is_some();
             self.old_props.remove(&p.object_id);
             self.props.insert(p.object_id, p.clone());
         }
@@ -272,7 +290,7 @@ impl Feed {
             }
             let count = counts.entry(key.region).or_default();
             let packet = packets.entry(key.region).or_default();
-            if *count >= IN_FLIGHT || packet.len() >= PACKET {
+            if *count >= IN_FLIGHT {
                 continue;
             }
             packet.push(key.local_id);
@@ -387,7 +405,8 @@ impl App {
                     handle: key.region,
                     local_ids: vec![key.local_id],
                     sale_type: 1,
-                    price: (n as i32 + 1) * 25,
+                    // (a few at 0, like demos)
+                    price: if n % 12 == 6 { 0 } else { (n as i32 + 1) * 25 },
                 }));
             }
         }
@@ -439,6 +458,7 @@ impl App {
                 .collect();
             self.area_search_feed.on_properties(&read);
             self.area_search_feed.seeded = true;
+            self.area_search_feed.opened = Some(now);
         }
         if refresh {
             self.area_search_feed.renew(now);
@@ -459,8 +479,9 @@ impl App {
             self.area_search_feed.scope = scope;
             self.area_search_feed.next = None;
         }
-        if self.area_search_feed.next.is_none_or(|t| now >= t) {
-            self.area_search_feed.next = Some(now + Duration::from_millis(500));
+        if self.area_search_feed.reading_due(now) {
+            self.area_search_feed.next = Some(now + READING);
+            self.area_search_feed.answered = false;
             self.area_search_snapshot(now);
         }
         let parcel_part = self
@@ -835,22 +856,33 @@ impl App {
                     }
                     row.price = (p.sale_type != 0).then_some(p.sale_price);
                 }
+                let mut payable = prices::payable(store, o);
+                row.seller = !payable.is_empty() || o.click_action == crate::interaction::code::BUY;
                 // an object for sale by itself keeps that price
-                let payable = if row.loaded && row.price.is_none() {
-                    prices::payable(store, o)
-                } else {
-                    Vec::new()
-                };
-                (row.pay, row.pay_waiting) = prices.of(&payable);
+                if !row.loaded || row.price.is_some() {
+                    payable.clear();
+                }
+                (row.pay, row.pay_waiting) = prices.of(&payable, now);
+                // its price comes after its name
+                row.pay_waiting |= !row.loaded && row.seller;
                 Some(((row, o.key), payable))
             })
             .collect();
         let (rows, payable): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let price_questions = self.area_search_price_questions(&rows, &payable, now);
         let feed = &self.area_search_feed;
-        let candidates = nearest_first(&rows, |id| feed.is_old(id));
+        let sellers = self.area_search_ui.wants_prices();
+        let candidates = nearest_first(&rows, sellers, |id| feed.is_old(id));
         let packets = self.area_search_feed.requests(&candidates, now);
-        self.area_search_ui.table.pending = rows.iter().filter(|(r, _)| !r.loaded).count();
+        let pending = rows.iter().filter(|(r, _)| !r.loaded).count();
+        self.area_search_ui.table.pending = pending;
+        if pending == 0
+            && !rows.is_empty()
+            && let Some(opened) = self.area_search_feed.opened.take()
+        {
+            let seconds = now.saturating_duration_since(opened).as_secs_f32();
+            log::info!("area search: the names of {} objects read in {seconds:.1} s", rows.len());
+        }
         // Name services are requested once per distinct identity per snapshot,
         // including filtered-out rows, so late replies can produce a match.
         let mut names = HashMap::new();
@@ -946,7 +978,7 @@ impl App {
             .iter()
             .zip(payable)
             .filter(|((r, _), _)| all || selected == Some(r.id))
-            .flat_map(|((r, key), prims)| prims.iter().map(|id| (prices.is_old(id), turn(r), *id, key.region)))
+            .flat_map(|((r, key), prims)| prims.iter().map(|id| (prices.is_old(id), turn(r, true), *id, key.region)))
             .filter(|(old, _, id, _)| *old || !prices.knows(id))
             .collect();
         waiting.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| by_turn(a.1, b.1)).then_with(|| a.2.cmp(&b.2)));
@@ -965,23 +997,23 @@ impl App {
 
 /// When a row is asked for: what is at the agent's height first, then the
 /// other levels, each from the nearest. Regions often hold several places one
-/// above the other.
-fn turn(row: &Row) -> (bool, f32) {
-    (row.other_level, row.distance)
+/// above the other. With `sellers`, what looks sold comes first on its level.
+fn turn(row: &Row, sellers: bool) -> (bool, bool, f32) {
+    (row.other_level, sellers && !row.seller, row.distance)
 }
 
-fn by_turn(a: (bool, f32), b: (bool, f32)) -> std::cmp::Ordering {
-    a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
+fn by_turn(a: (bool, bool, f32), b: (bool, bool, f32)) -> std::cmp::Ordering {
+    (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| a.2.total_cmp(&b.2))
 }
 
 /// What still waits for its name or its land impact, by `turn`. The
 /// Legacy Viewer asks in the order of its object list (FSAreaSearch::
 /// findObjects); with everything around on its way, what is close is read
 /// before the far end of the region. What shows an `old` value comes after.
-fn nearest_first(rows: &[(Row, ObjKey)], old: impl Fn(&Uuid) -> bool) -> Vec<(Uuid, ObjKey)> {
+fn nearest_first(rows: &[(Row, ObjKey)], sellers: bool, old: impl Fn(&Uuid) -> bool) -> Vec<(Uuid, ObjKey)> {
     let mut waiting: Vec<_> = rows
         .iter()
-        .map(|(r, key)| (r.loaded && r.land_impact.is_some(), turn(r), r.id, *key))
+        .map(|(r, key)| (r.loaded && r.land_impact.is_some(), turn(r, sellers), r.id, *key))
         .filter(|(complete, _, id, _)| !complete || old(id))
         .collect();
     waiting.par_sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| by_turn(a.1, b.1)).then_with(|| a.2.cmp(&b.2)));
@@ -1073,19 +1105,19 @@ mod tests {
                 },
             )
         };
-        let mut rows: Vec<_> = (1..=600).map(|i| row(i, 700.0 - i as f32, false, None)).collect();
-        rows.push(row(601, 1.0, true, Some(2.0)));
-        rows.push(row(602, 2.0, true, None));
-        let order = nearest_first(&rows, |_| false);
-        assert_eq!(order[0].0, Uuid::from_u128(602), "its land impact is missing");
-        assert_eq!(order[1].0, Uuid::from_u128(600));
-        assert!(order.iter().all(|(id, _)| *id != Uuid::from_u128(601)), "nothing left to ask");
+        let mut rows: Vec<_> = (1..=900).map(|i| row(i, 1000.0 - i as f32, false, None)).collect();
+        rows.push(row(901, 1.0, true, Some(2.0)));
+        rows.push(row(902, 2.0, true, None));
+        let order = nearest_first(&rows, false, |_| false);
+        assert_eq!(order[0].0, Uuid::from_u128(902), "its land impact is missing");
+        assert_eq!(order[1].0, Uuid::from_u128(900));
+        assert!(order.iter().all(|(id, _)| *id != Uuid::from_u128(901)), "nothing left to ask");
         let mut feed = Feed::default();
         let asked = feed.requests(&order[1..], Instant::now());
-        assert_eq!(asked[&1].len(), PACKET);
-        assert!(asked[&1].iter().all(|id| *id > 600 - PACKET as u32), "the nearest fill the packet");
-        let order = nearest_first(&rows, |id| *id == Uuid::from_u128(601));
-        assert_eq!(order.last().unwrap().0, Uuid::from_u128(601), "an old value after what is missing");
+        assert_eq!(asked[&1].len(), IN_FLIGHT);
+        assert!(asked[&1].iter().all(|id| *id > 900 - IN_FLIGHT as u32), "the nearest go first");
+        let order = nearest_first(&rows, false, |id| *id == Uuid::from_u128(901));
+        assert_eq!(order.last().unwrap().0, Uuid::from_u128(901), "an old value after what is missing");
     }
 
     #[test]
@@ -1099,9 +1131,38 @@ mod tests {
             };
             (r, key)
         };
-        let rows = [row(1, 15.0, true), row(2, 90.0, false), row(3, 400.0, true), row(4, 5.0, false)];
-        let order: Vec<_> = nearest_first(&rows, |_| false).iter().map(|(id, _)| id.as_u128()).collect();
-        assert_eq!(order, [4, 2, 1, 3]);
+        let mut rows = [row(1, 15.0, true), row(2, 90.0, false), row(3, 400.0, true), row(4, 5.0, false)];
+        let order = |rows: &[(Row, ObjKey)], sellers| -> Vec<_> {
+            let order = nearest_first(rows, sellers, |_| false);
+            order.iter().map(|(id, _)| id.as_u128()).collect()
+        };
+        assert_eq!(order(&rows, true), [4, 2, 1, 3]);
+        (rows[1].0.seller, rows[2].0.seller) = (true, true);
+        assert_eq!(order(&rows, true), [2, 4, 3, 1], "what looks sold first, on its level");
+        assert_eq!(order(&rows, false), [4, 2, 1, 3], "only when the list goes by prices");
+    }
+
+    #[test]
+    fn area_search_reads_the_list_again_sooner_while_the_region_answers() {
+        let now = Instant::now();
+        let id = Uuid::from_u128(1);
+        let mut feed = Feed::default();
+        assert!(feed.reading_due(now), "at once on opening");
+        feed.requests(&[(id, ObjKey { region: 1, local_id: 1 })], now);
+        feed.next = Some(now + READING);
+        assert!(!feed.reading_due(now + READING_ANSWERS), "nothing came");
+        let props = |id| ObjectProps {
+            object_id: id,
+            full: true,
+            ..Default::default()
+        };
+        feed.on_properties(&[props(Uuid::from_u128(2))]);
+        assert!(!feed.reading_due(now + READING_ANSWERS), "not an answer of ours");
+        feed.on_properties(&[props(id)]);
+        assert!(!feed.reading_due(now + READING_ANSWERS / 2));
+        assert!(feed.reading_due(now + READING_ANSWERS));
+        feed.answered = false;
+        assert!(feed.reading_due(now + READING));
     }
 
     #[test]
@@ -1242,19 +1303,17 @@ mod tests {
             .collect();
         let mut feed = Feed::default();
         let kept = HashSet::from([candidates[0].1, candidates[3].1]);
-        for _ in 0..3 {
-            let packets = feed.requests(&candidates, now);
-            assert_eq!(packets[&1].len(), PACKET);
-            let selected = packets[&1].clone();
-            let expected: Vec<_> = selected
-                .iter()
-                .copied()
-                .filter(|id| !kept.contains(&ObjKey { region: 1, local_id: *id }))
-                .collect();
-            let commands = property_commands(packets, &kept);
-            assert!(matches!(&commands[0], NetCommand::Build(BuildCmd::Select { local_ids, .. }) if local_ids == &selected));
-            assert!(matches!(&commands[1], NetCommand::Build(BuildCmd::Deselect { local_ids, .. }) if local_ids == &expected));
-        }
+        let packets = feed.requests(&candidates, now);
+        assert_eq!(packets[&1].len(), IN_FLIGHT, "all of them at once");
+        let selected = packets[&1].clone();
+        let expected: Vec<_> = selected
+            .iter()
+            .copied()
+            .filter(|id| !kept.contains(&ObjKey { region: 1, local_id: *id }))
+            .collect();
+        let commands = property_commands(packets, &kept);
+        assert!(matches!(&commands[0], NetCommand::Build(BuildCmd::Select { local_ids, .. }) if local_ids == &selected));
+        assert!(matches!(&commands[1], NetCommand::Build(BuildCmd::Deselect { local_ids, .. }) if local_ids == &expected));
         assert_eq!(feed.requests.len(), IN_FLIGHT);
         assert!(
             feed.requests(&candidates[1500..], now).is_empty(),
@@ -1267,7 +1326,7 @@ mod tests {
         }]);
         assert_eq!(feed.requests(&candidates, now)[&1].len(), 1);
         let packets = feed.requests(&candidates, now + TIMEOUT);
-        assert_eq!(packets[&1].len(), PACKET, "lost replies can retry");
+        assert_eq!(packets[&1].len(), IN_FLIGHT, "lost replies can retry");
         assert!(!packets[&1].contains(&1), "completed metadata is retained");
     }
 

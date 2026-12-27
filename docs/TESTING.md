@@ -8288,7 +8288,8 @@ frame 700 in English, French and Japanese.
 and kinds; `vendors` with it makes about two in five of them paid through a
 script (one price, several, or a tip jar), to check with `sale` that the set
 prices are listed and sorted with the objects to buy and that tip jars are
-not; `select`
+not (a few objects are for sale at 0: listed with "Show L$0" only, in the title of
+`sale-list` or beside the prices of `filters`); `select`
 takes the third row, `card` too with its card open; `parcel` restricts to the
 agent's parcel, `sale` to what is for sale, `search` searches the localized
 fountain name, `menu` right-clicks the second row, `filters` opens the filters,

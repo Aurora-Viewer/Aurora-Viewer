@@ -1719,9 +1719,14 @@ at most 192 outstanding, with timeout-bounded retries. Unknown costs remain unkn
 `app/area_search/prices.rs` asks vendors paid through a script for their price
 (RequestPayPrice): 16 at a time, 32 outstanding, only while the list is filtered or
 sorted by price or shows it (`AreaSearchUi::wants_prices`), or for the one
-selected object. Tip jars have no set price and are not for sale. Metadata,
+selected object. Tip jars have no set price and are not for sale. Meanwhile a
+vendor stays listed as for sale with "…" as its price, until it answers or is
+left alone after two silent questions. Metadata,
 land impact and prices are all asked for at the agent's own height first (50 m),
-then on the other levels, the nearest first.
+then on the other levels, the nearest first; while the list goes by prices, what
+takes payment or is bought by a click comes first on its level. Metadata goes out
+762 objects at once per region, as Firestorm does, and the list is read again
+after 250 ms instead of 500 while the region answers. Names never wait for prices.
 Attachments are opt-in; ancestry distinguishes attachment roots from child prims,
 and distances use their bone-anchored scene transforms. Exclusions run before requests. Recent query
 provenance survives window closure through the network timeout, so delayed and duplicate

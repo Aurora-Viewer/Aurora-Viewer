@@ -292,14 +292,17 @@ pub(super) struct Digest {
     pub owner_count: usize,
     pub land_impact: f32,
     pub kinds: [u32; Kind::ALL.len()],
-    /// The rows for sale, cheapest first.
+    /// The rows for sale, cheapest first, then those whose price is to come.
     pub sale: Vec<usize>,
     /// Land impacts of the results, heaviest first.
     weights: Vec<f32>,
 }
 
 impl Digest {
-    pub fn of(table: &super::Table) -> Self {
+    /// `asking`: the vendors are being asked their prices
+    /// (`AreaSearchUi::wants_prices`), so one without a price yet is listed.
+    pub fn of(table: &super::Table, asking: bool) -> Self {
+        let for_sale = |row: &Row| row.for_sale(&table.filters) || asking && row.awaits_price();
         let (rows, visible) = (&table.rows, &table.visible);
         let shown = || visible.iter().map(|i| &rows[*i]);
         // bands only while the list goes from near to far
@@ -317,11 +320,12 @@ impl Digest {
         let mut kinds = [0; Kind::ALL.len()];
         for row in shown() {
             for (count, kind) in kinds.iter_mut().zip(Kind::ALL) {
-                *count += u32::from(kind.is(row));
+                // (what is for sale as its list has it)
+                *count += u32::from(if kind == Kind::Sale { for_sale(row) } else { kind.is(row) });
             }
         }
-        let mut sale: Vec<usize> = visible.iter().copied().filter(|i| rows[*i].asks().is_some()).collect();
-        sale.sort_by_key(|i| (rows[*i].asks(), rows[*i].id));
+        let mut sale: Vec<usize> = visible.iter().copied().filter(|i| for_sale(&rows[*i])).collect();
+        sale.sort_by_key(|i| (rows[*i].asks().is_none(), rows[*i].asks(), rows[*i].id));
         let mut weights: Vec<f32> = shown().filter_map(|r| r.land_impact).collect();
         weights.sort_unstable_by(|a, b| b.total_cmp(a));
         let owners = owners(rows, &table.unpicked);
@@ -613,7 +617,7 @@ mod tests {
         rows[0].flags = 1;
         table.replace(rows);
         table.prepare();
-        let d = Digest::of(&table);
+        let d = Digest::of(&table, false);
         assert_eq!(
             d.lines,
             [
@@ -634,13 +638,46 @@ mod tests {
         table.descending = true;
         table.dirty = true;
         table.prepare();
-        assert_eq!(Digest::of(&table).lines, [Line::Row(0), Line::Row(1), Line::Row(2)]);
+        assert_eq!(Digest::of(&table, false).lines, [Line::Row(0), Line::Row(1), Line::Row(2)]);
         // an owner picked narrows the list, the others stay to be picked
         table.owner = Some(Uuid::from_u128(2));
         table.prepare();
-        let d = Digest::of(&table);
+        let d = Digest::of(&table, false);
         assert_eq!((table.visible.len(), d.owners.len(), d.owner_count), (1, 2, 1));
         assert_eq!(table.distances, [90.0], "the chart follows the pick");
+    }
+
+    #[test]
+    fn area_search_counts_what_is_at_0_among_what_is_for_sale_only_when_asked() {
+        let mut table = super::super::Table::default();
+        let mut rows = vec![row(1, 1, 3.0, None), row(2, 1, 4.0, None), row(3, 1, 5.0, None)];
+        rows[0].price = Some(5);
+        rows[1].price = Some(0);
+        table.replace(rows);
+        table.prepare();
+        let for_sale = |d: &Digest| d.kinds[Kind::ALL.iter().position(|k| *k == Kind::Sale).unwrap()];
+        let d = Digest::of(&table, false);
+        assert_eq!((d.sale.as_slice(), for_sale(&d)), ([0].as_slice(), 1));
+        assert_eq!(table.visible.len(), 3, "the objects list keeps it");
+        table.filters.show_free = true;
+        table.prepare();
+        let d = Digest::of(&table, false);
+        assert_eq!((d.sale.as_slice(), for_sale(&d)), ([1, 0].as_slice(), 2));
+    }
+
+    #[test]
+    fn area_search_lists_a_vendor_waiting_for_its_price_last_while_prices_are_asked() {
+        let mut table = super::super::Table::default();
+        let mut rows = vec![row(1, 1, 3.0, None), row(2, 1, 4.0, None), row(3, 1, 5.0, None)];
+        rows[0].pay_waiting = true;
+        rows[1].price = Some(5);
+        table.replace(rows);
+        table.prepare();
+        let for_sale = |d: &Digest| d.kinds[Kind::ALL.iter().position(|k| *k == Kind::Sale).unwrap()];
+        let d = Digest::of(&table, false);
+        assert_eq!((d.sale.as_slice(), for_sale(&d)), ([1].as_slice(), 1), "nothing asks it");
+        let d = Digest::of(&table, true);
+        assert_eq!((d.sale.as_slice(), for_sale(&d)), ([1, 0].as_slice(), 2));
     }
 
     #[test]

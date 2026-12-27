@@ -16524,6 +16524,7 @@ area-search-permissions = 権限
 area-search-price-heading = 価格（販売中のオブジェクト）
 area-search-price-to = ～
 area-search-price-tip = 先に「販売中」を選んでください
+area-search-show-free = L$0も表示
 area-search-linked = リンクされたプリム
 area-search-one-field = 項目ごとに検索
 area-search-regex-switch = 正規表現

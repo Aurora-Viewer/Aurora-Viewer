@@ -16793,6 +16793,7 @@ area-search-permissions = Permissions
 area-search-price-heading = Prix, pour les objets à vendre
 area-search-price-to = à
 area-search-price-tip = Choisissez d’abord « À vendre »
+area-search-show-free = Voir L$ 0
 area-search-linked = Prims liés
 area-search-one-field = Chercher dans un champ
 area-search-regex-switch = Expressions régulières

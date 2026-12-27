@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// Questions sent at once, at each reading of the list (twice a second).
+/// Questions sent at once, at each reading of the list.
 const BATCH: usize = 16;
 const IN_FLIGHT: usize = 32;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,6 +43,11 @@ struct Asked {
 impl Asked {
     fn waiting(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.at) < TIMEOUT
+    }
+
+    /// Its answer is awaited, or it is asked once more.
+    fn may_answer(&self, now: Instant) -> bool {
+        self.waiting(now) || self.tries < TRIES
     }
 }
 
@@ -99,13 +104,13 @@ impl Prices {
     }
 
     /// The price of an object paid at these prims, the lowest of them, and
-    /// whether one has yet to say.
-    pub fn of(&self, prims: &[Uuid]) -> (Option<PayPrice>, bool) {
+    /// whether one has yet to say: not once it is left alone, silent.
+    pub fn of(&self, prims: &[Uuid], now: Instant) -> (Option<PayPrice>, bool) {
         let mut waiting = false;
         let mut price: Option<PayPrice> = None;
         for id in prims {
             match self.known.get(id) {
-                None => waiting = true,
+                None => waiting |= self.asked.get(id).is_none_or(|a| a.may_answer(now)),
                 Some(None) => {}
                 Some(Some(p)) => {
                     price = Some(price.map_or(*p, |q| PayPrice {
@@ -131,7 +136,7 @@ impl Prices {
                 continue;
             }
             let tries = match self.asked.get(&id) {
-                Some(a) if a.waiting(now) || a.tries >= TRIES => continue,
+                Some(a) if a.waiting(now) || !a.may_answer(now) => continue,
                 Some(a) => a.tries,
                 None => 0,
             };
@@ -218,8 +223,11 @@ mod tests {
         let second = now + TIMEOUT;
         assert_eq!(prices.next_to_ask(one, second), one);
         let third = second + TIMEOUT;
+        assert_eq!(prices.of(&one, second), (None, true), "it may still answer");
         assert!(prices.next_to_ask(one, third).is_empty(), "left alone");
+        assert_eq!(prices.of(&one, third), (None, false), "no longer waited for");
         prices.renew(third);
+        assert_eq!(prices.of(&one, third), (None, true));
         assert_eq!(prices.next_to_ask(one, third), one, "until Refresh");
     }
 
@@ -232,13 +240,13 @@ mod tests {
         prices.on_reply(one[0], -1, &[10]);
         assert!(prices.next_to_ask(one, now).is_empty());
         prices.renew(now);
-        assert_eq!(prices.of(&one), (price(10, false), false), "the old price");
+        assert_eq!(prices.of(&one, now), (price(10, false), false), "the old price");
         assert_eq!(prices.next_to_ask(one, now), one);
         assert!(prices.on_reply(one[0], -1, &[20]));
-        assert_eq!(prices.of(&one), (price(20, false), false));
+        assert_eq!(prices.of(&one, now), (price(20, false), false));
         assert!(prices.next_to_ask(one, now).is_empty(), "up to date");
         prices.clear(now);
-        assert_eq!(prices.of(&one), (None, true), "another region");
+        assert_eq!(prices.of(&one, now), (None, true), "another region");
     }
 
     #[test]
@@ -247,18 +255,18 @@ mod tests {
         let mut prices = Prices::default();
         let [a, b] = [1, 2].map(Uuid::from_u128);
         assert!(!prices.on_reply(a, -1, &[10]), "the Pay window's");
-        assert_eq!(prices.of(&[a]), (None, true));
+        assert_eq!(prices.of(&[a], now), (None, true));
         prices.next_to_ask([a, b], now);
         assert!(prices.on_reply(a, -1, &[10]));
-        assert_eq!(prices.of(&[a]), (price(10, false), false));
+        assert_eq!(prices.of(&[a], now), (price(10, false), false));
         assert!(!prices.on_reply(a, -1, &[20]), "changed, seen by the Pay window");
-        assert_eq!(prices.of(&[a, b]), (price(20, false), true));
+        assert_eq!(prices.of(&[a, b], now), (price(20, false), true));
         assert!(prices.on_reply(b, -1, &[15]));
-        assert_eq!(prices.of(&[a, b]), (price(15, true), false), "several parts: from the lowest");
+        assert_eq!(prices.of(&[a, b], now), (price(15, true), false), "several parts: from the lowest");
         assert!(!prices.on_reply(b, -2, &[1, 5]));
-        assert_eq!(prices.of(&[b]), (None, false), "became a tip jar");
-        assert_eq!(prices.of(&[]), (None, false));
+        assert_eq!(prices.of(&[b], now), (None, false), "became a tip jar");
+        assert_eq!(prices.of(&[], now), (None, false));
         prices.retain(|id| *id == b);
-        assert_eq!(prices.of(&[a]), (None, true));
+        assert_eq!(prices.of(&[a], now), (None, true));
     }
 }

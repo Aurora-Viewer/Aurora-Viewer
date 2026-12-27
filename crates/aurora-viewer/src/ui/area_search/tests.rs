@@ -482,6 +482,7 @@ fn area_search_separate_resets_preserve_the_other_sections() {
         phantom: true,
         click_action: 2,
         sale: true,
+        show_free: true,
         min_price: 2,
         max_price: 3,
         distance_on: true,
@@ -504,9 +505,9 @@ fn area_search_separate_resets_preserve_the_other_sections() {
     let f = after(Section::Filters).table.filters;
     assert_eq!((&*f.query, &*f.owner), ("Object", "Demo owner"));
     assert!(!f.phantom && f.click_action == 0 && !f.parcel_only && !f.children && !f.exclude_physical);
-    assert!(f.sale && f.distance_on && (f.min_price, f.max_price) == (2, 3));
+    assert!(f.sale && f.show_free && f.distance_on && (f.min_price, f.max_price) == (2, 3));
     let f = after(Section::Ranges).table.filters;
-    assert!(!f.sale && !f.distance_on && f.phantom && f.parcel_only && f.click_action == 2);
+    assert!(!f.sale && !f.show_free && !f.distance_on && f.phantom && f.parcel_only && f.click_action == 2);
     let ui = after(Section::Columns);
     assert_eq!(ui.saved_columns(), DEFAULT_COLUMNS);
     assert!(ui.table.filters.phantom);
@@ -932,4 +933,28 @@ fn area_search_asks_the_vendors_only_while_prices_show() {
     assert!(ui.wants_prices());
     ui.grown = None;
     assert!(!ui.wants_prices(), "the column does not show");
+}
+
+#[test]
+fn area_search_shows_what_is_at_0_from_the_list_and_from_beside_the_prices() {
+    let mut h = Harness::new(1.0, Vec2::new(1280.0, 900.0), 3);
+    h.ui.table.rows[0].price = Some(0);
+    h.ui.table.rows[1].price = Some(10);
+    h.ui.table.dirty = true;
+    let label = aurora_i18n::tr!("area-search-show-free");
+    let free = format!("{} 0", aurora_i18n::currency());
+    h.ui.grown = Some(wide::Tile::Sale);
+    h.settle();
+    assert!(!h.shown(&free), "left out at first");
+    h.click(label);
+    h.settle();
+    assert!(h.ui.table.filters.show_free && h.shown(&free));
+    // the same switch in the filters, whatever the "For sale" filter
+    h.ui.grown = Some(wide::Tile::Filters);
+    h.settle();
+    h.click(label);
+    assert!(!h.ui.table.filters.show_free);
+    let (to, switch) = (h.find(aurora_i18n::tr!("area-search-price-to")), h.find(label));
+    assert!((to.center().y - switch.center().y).abs() < 3.0, "on the line of the prices");
+    assert!(to.right() < switch.left());
 }

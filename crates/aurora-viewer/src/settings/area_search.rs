@@ -46,6 +46,10 @@ pub struct Filters {
     pub exclude_phantom: bool,
     pub exclude_media: bool,
     pub exclude_sale: bool,
+    /// List what is for sale at 0 too. Off at first: demos and gifts would
+    /// come before everything else for sale. Firestorm has no such switch, its
+    /// lowest price does it (a link carries that one).
+    pub show_free: bool,
     pub min_price: i32,
     pub max_price: i32,
     pub min_distance: f32,
@@ -88,6 +92,7 @@ impl Default for Filters {
             exclude_phantom: false,
             exclude_media: false,
             exclude_sale: false,
+            show_free: false,
             min_price: 0,
             max_price: 999999,
             min_distance: 0.0,
@@ -160,6 +165,12 @@ impl Filters {
             }
         }
     }
+    /// Whether something at 0 is listed as for sale: asked for by the switch,
+    /// or by a highest price of 0.
+    pub fn shows_free(&self) -> bool {
+        self.show_free || self.sale && self.max_price == 0
+    }
+
     /// Every filter back, the quick search kept.
     pub fn reset_all_but_query(&mut self) {
         *self = Self {
@@ -285,7 +296,9 @@ impl Filters {
                 add(key, "1".into());
             }
         }
-        add("smn", f.min_price.to_string());
+        // nothing at 0: a lowest price of 1 says it to every viewer
+        let least = i32::from(f.sale && !f.shows_free());
+        add("smn", f.min_price.max(least).to_string());
         add("smx", f.max_price.to_string());
         add("dmn", f.min_distance.to_string());
         add("dmx", f.max_distance.to_string());
@@ -356,6 +369,8 @@ impl Filters {
         } else {
             value("smn").is_some() || value("smx").is_some()
         };
+        // a search from 0 lists what is at 0, as where the link was made
+        f.show_free = f.sale && f.min_price == 0;
         let distance = |key, default| {
             value(key)
                 .and_then(|s| s.parse::<f32>().ok())
@@ -438,6 +453,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(f.link(), Filters::default().link());
+    }
+
+    #[test]
+    fn area_search_links_say_in_their_lowest_price_whether_what_is_at_0_shows() {
+        let back = |f: &Filters| {
+            let Some(AppLink::AreaSearch(f)) = parse(&f.link()) else {
+                panic!("search link not routed");
+            };
+            *f
+        };
+        let mut f = Filters {
+            sale: true,
+            ..Default::default()
+        };
+        assert!(f.link().contains("smn=1&"), "{}", f.link());
+        assert!(!back(&f).shows_free());
+        f.show_free = true;
+        assert!(f.link().contains("smn=0&"), "{}", f.link());
+        assert_eq!(back(&f), f);
+        // a link of Firestorm from 0 lists what it lists there
+        assert!(Filters::from_query("fs=1&smn=0&smx=500").unwrap().shows_free());
+        assert!(!Filters::from_query("fs=1&smn=10&smx=500").unwrap().shows_free());
+        // up to 0: only what is at 0 is wanted
+        f = Filters {
+            sale: true,
+            max_price: 0,
+            ..Default::default()
+        };
+        assert!(f.shows_free());
+        assert!(back(&f).shows_free());
+        f.sale = false;
+        assert!(!f.shows_free(), "the limits do nothing without the filter");
     }
 
     #[test]
