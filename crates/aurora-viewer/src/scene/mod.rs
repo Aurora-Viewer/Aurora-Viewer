@@ -6893,7 +6893,9 @@ impl Scene {
             let [_, high] = self.land_map.land()?.ground(main?, eye.truncate())?;
             Some(high)
         };
-        let from_under = world.ground_height(eye).or_else(kept).is_some_and(|g| eye.z < g);
+        // (a patch that has not come reads 0 m)
+        let real = world.ground_height(eye).filter(|g| *g != 0.0);
+        let from_under = real.or_else(kept).is_some_and(|g| eye.z < g);
         let (Some(land), Some(main), false) = (
             self.land_map.land(),
             main,

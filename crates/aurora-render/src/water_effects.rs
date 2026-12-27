@@ -657,7 +657,12 @@ impl WaterGround {
         // (no surf nor swash on the distant shores: `far`)
         let lo = Vec2::from_array(self.sea_origin);
         let past = xy.distance(xy.clamp(lo, lo + Vec2::splat(self.sea_extent)));
-        let far = crate::water_sea::smoothstep(0.0, FAR_FADE, past);
+        // (none without a far sea: the open sea's, as `water_fx_sea_at`)
+        let far = if self.far.is_empty() {
+            0.0
+        } else {
+            crate::water_sea::smoothstep(0.0, FAR_FADE, past)
+        };
         runup *= 1.0 - far;
         SeaPoint {
             depth: d,
@@ -2241,6 +2246,7 @@ mod tests {
         // without one, open sea as it was
         ground.far = FarSea::default();
         assert_eq!(at(&ground, 700.0).depth, OPEN_DEPTH);
+        assert_eq!(at(&ground, 700.0).far, 0.0);
     }
 
     #[test]

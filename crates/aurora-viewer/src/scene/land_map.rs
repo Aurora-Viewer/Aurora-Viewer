@@ -18,7 +18,7 @@ use crate::world::World;
 use crate::world::terrain::Heightmap;
 use aurora_render::far_terrain::FarPatch;
 use glam::{Vec2, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -195,6 +195,8 @@ impl LandMap {
         // the connected regions, those whose land counts
         let mut sources: HashMap<(i64, i64), Source> = HashMap::new();
         let mut levels = [void; BLOCKS * BLOCKS];
+        // the blocks taken with patches still missing
+        let mut partial: HashSet<(i64, i64)> = HashSet::new();
         self.coming.retain(|handle, _| world.regions.contains_key(handle));
         for region in world.regions.values() {
             let map = &region.heightmap;
@@ -207,7 +209,8 @@ impl LandMap {
             if blocks.peek().is_none() {
                 continue;
             }
-            let taken = if map.patch_received.iter().all(|p| *p) {
+            let whole = map.patch_received.iter().all(|p| *p);
+            let taken = if whole {
                 self.coming.remove(&region.handle);
                 true
             } else {
@@ -222,6 +225,9 @@ impl LandMap {
                 }
                 if taken {
                     sources.entry(b).or_default().live = Some((region.handle, region.terrain_revision));
+                    if !whole {
+                        partial.insert(b);
+                    }
                 }
             }
         }
@@ -231,15 +237,21 @@ impl LandMap {
                 sources.entry(b).or_default().saved = Some(heights.clone());
             }
         }
-        // the far land of the others: the finest seen of each, whatever
-        // patches the camera's way splits and joins
+        // the far land of the others, and under the patches still missing:
+        // the finest seen of each, whatever patches the camera's way splits
+        // and joins
+        let known: HashSet<(i64, i64)> = sources
+            .iter()
+            .filter(|(b, s)| s.saved.is_some() || !partial.contains(b))
+            .map(|(b, _)| *b)
+            .collect();
         let mut squares: HashMap<(i64, i64), &FarSquare> = HashMap::new();
         for d in far.filter(|f| f.main == main).iter().flat_map(|f| &f.squares) {
             let from = d.block(main);
             let side = (d.size / 256.0).round() as i64;
             let across = |from: i64, corner: i64| from.max(corner)..(from + side).min(corner + BLOCKS as i64);
             for b in across(from.1, corner.1).flat_map(|y| across(from.0, corner.0).map(move |x| (x, y))) {
-                if !sources.contains_key(&b) && squares.get(&b).is_none_or(|s| s.size > d.size) {
+                if !known.contains(&b) && squares.get(&b).is_none_or(|s| s.size > d.size) {
                     squares.insert(b, d);
                 }
             }
@@ -248,8 +260,8 @@ impl LandMap {
         if far.is_some() {
             for (b, block) in &self.blocks {
                 let still = block.source.drawn.is_some_and(|(.., by)| inside(*b) && by == level(b).to_bits());
-                if still && !sources.contains_key(b) {
-                    sources.insert(*b, block.source.clone());
+                if still && !known.contains(b) {
+                    sources.entry(*b).or_default().drawn = block.source.drawn;
                 }
             }
         }
@@ -276,13 +288,19 @@ impl LandMap {
                 break;
             }
             left -= 1;
-            let (mut cells, guessed) = match (&source.saved, squares.get(&b).filter(|_| source.drawn.is_some())) {
-                (Some(heights), _) => (of_saved(heights), None),
-                (None, Some(d)) => (
-                    of_drawn(d, d.block(main), b, level(&b)),
-                    drawn_heights(d, d.block(main), b, level(&b)).map(Arc::new),
-                ),
-                (None, None) => (vec![None; ACROSS * ACROSS], None),
+            // (not drawn now: as it was, more of its real land having come)
+            let guessed = source.drawn.and_then(|(_, id, _)| match squares.get(&b) {
+                Some(d) if d.patch.id == id => drawn_heights(d, d.block(main), b, level(&b)).map(Arc::new),
+                _ => self.blocks.get(&b).and_then(|k| k.guessed.clone()),
+            });
+            let mut cells = match (&source.saved, &guessed) {
+                (Some(heights), _) => of_saved(heights),
+                // (its sea but by the shore left out)
+                (None, Some(heights)) => of_saved(heights)
+                    .into_iter()
+                    .map(|c| c.filter(|[_, high]| *high > level(&b) - GUESSED))
+                    .collect(),
+                (None, None) => vec![None; ACROSS * ACROSS],
             };
             if let Some((handle, _)) = source.live
                 && let Some(region) = world.regions.get(&handle)
@@ -348,21 +366,8 @@ fn of_saved(heights: &RegionHeights) -> Vec<Ground> {
         .collect()
 }
 
-/// A block's cells from the far land drawn over it (`from`: the block of
-/// its south-west corner), its sea but by the shore left out.
-fn of_drawn(square: &FarSquare, from: (i64, i64), block: (i64, i64), level: f32) -> Vec<Ground> {
-    let corner = Vec2::new((block.0 - from.0) as f32, (block.1 - from.1) as f32) * 256.0;
-    (0..ACROSS * ACROSS)
-        .map(|k| {
-            let at = corner + Vec2::new((k % ACROSS) as f32, (k / ACROSS) as f32) * CELL;
-            let samples = (0..9).map(|s| (at + Vec2::new((s % 3) as f32, (s / 3) as f32) * CELL * 0.5) / square.size);
-            range(samples.map(|p| square.patch.height(p.x, p.y))).filter(|[_, high]| *high > level - GUESSED)
-        })
-        .collect()
-}
-
-/// The land drawn over a block, sea and all, as it is kept of a region
-/// visited.
+/// The far land drawn over a block (`from`: the block of its south-west
+/// corner), sea and all, as it is kept of a region visited.
 fn drawn_heights(square: &FarSquare, from: (i64, i64), block: (i64, i64), level: f32) -> Option<RegionHeights> {
     let corner = Vec2::new((block.0 - from.0) as f32, (block.1 - from.1) as f32) * 256.0;
     let heights: Vec<f32> = (0..SAMPLES * SAMPLES)
@@ -841,6 +846,56 @@ pub(super) mod tests {
         // the far terrain off: gone
         map.update(&world, eye, &saved, None, WATER, now);
         assert_eq!(at(map.land().expect("map"), Vec2::new(300.0, 100.0)), None);
+    }
+
+    /// A connected region with patches that never come: the land drawn of it
+    /// stands for them, not for those that came; none of it once all did.
+    #[test]
+    fn the_land_drawn_stands_for_the_patches_that_never_came() {
+        let (mut world, mut map) = (world(), LandMap::default());
+        let (came, missing, start) = (Vec2::splat(20.0), Vec2::splat(200.0), Instant::now());
+        let handle = world.main_region.expect("region");
+        let patches = |world: &mut World, from: u32, to: u32| {
+            let patches = (from..to).map(|i| aurora_net::terrain::TerrainPatch {
+                x: i % 16,
+                y: i / 16,
+                size: 16,
+                heights: vec![27.0; 256],
+            });
+            let patches = patches.collect();
+            world.apply(aurora_net::NetEvent::Terrain { handle, patches });
+        };
+        let far = |origin: Vec2| FarDrawn {
+            squares: vec![FarSquare {
+                origin,
+                size: 256.0,
+                real: None,
+                patch: patch(|_| WATER + 2.5),
+                shown: false,
+            }],
+            main: MAIN,
+            eye: Vec3::ZERO,
+            whole: 4000.0,
+        };
+        let (over, away) = (far(Vec2::ZERO), far(Vec2::splat(-90_000.0)));
+        let near = |g: Ground, h: f32| g.is_some_and(|[low, high]| (low - h).abs() < 0.01 && (high - h).abs() < 0.01);
+        patches(&mut world, 0, 100);
+        map.update(&world, came, &[], Some(&over), WATER, start);
+        assert!(near(at(map.land().expect("map"), came), WATER + 2.5), "waited for whole");
+        let later = start + WHOLE_WAIT + Duration::from_secs(1);
+        // (and with the far land drawn by other patches for a while)
+        for (n, drawn) in [(110, &over), (120, &away)] {
+            patches(&mut world, 100, n);
+            map.update(&world, came, &[], Some(drawn), WATER, later);
+            let land = map.land().expect("map");
+            assert!(near(at(land, came), 27.0), "{n}");
+            assert!(near(at(land, missing), WATER + 2.5), "{n}");
+            assert!(land.guessed(MAIN, missing).is_some(), "{n}");
+        }
+        patches(&mut world, 120, 256);
+        map.update(&world, came, &[], Some(&over), WATER, later);
+        let land = map.land().expect("map");
+        assert!(near(at(land, missing), 27.0) && land.guessed(MAIN, missing).is_none());
     }
 
     /// `land`, one sheet: each cell shares its border's points with those

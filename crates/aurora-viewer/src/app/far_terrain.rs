@@ -104,6 +104,16 @@ impl App {
         saved
     }
 
+    /// Whether the far terrain can be drawn now (`studio`: the Avatar Studio's
+    /// view).
+    pub(super) fn far_terrain_shown(&self, studio: bool) -> bool {
+        far_terrain::wanted(&self.settings).is_some()
+            && self.in_world()
+            && !studio
+            && !self.settings.debug.hidden_types.terrain
+            && crate::ui::minimap::header_image_shown(&self.world)
+    }
+
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
     pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {
@@ -118,8 +128,7 @@ impl App {
         // the map's pictures show the places around: under RLVa's rules for
         // the world map and the minimap (Aurora's own: nothing to compare
         // with in Firestorm, the strictest of the two)
-        let hidden = studio || self.settings.debug.hidden_types.terrain || !crate::ui::minimap::header_image_shown(&self.world);
-        if hidden {
+        if !self.far_terrain_shown(studio) {
             self.scene.set_void_water(None);
             return None;
         }

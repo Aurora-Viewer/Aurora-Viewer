@@ -4914,6 +4914,8 @@ fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
     // whole of a breaker's front was one flat white sheet)
     let lo=water_fx.sea_area.xy;
     at.far=smoothstep(0.0,32.0,distance(p,clamp(p,lo,lo+vec2<f32>(max(water_fx.sea_area.z,1.0)))));
+    // (none without a far sea: the open sea's)
+    at.far*=step(1.0,water_fx.far.z);
     at.runup*=1.0-at.far;
     return at;
 }
