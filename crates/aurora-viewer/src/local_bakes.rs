@@ -4,8 +4,8 @@
 //   newview/llagentwearables.cpp, newview/llagentwearables.h,
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   llimage/llimagej2c.cpp, llimage/llimagej2c.h,
-//   newview/llviewertexlayer.cpp, newview/llvoavatarself.cpp,
-//   newview/llvoavatarself.h
+//   newview/llviewermessage.cpp, newview/llviewertexlayer.cpp,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, legacy baking kept for
@@ -188,20 +188,27 @@ pub struct LocalBakes {
 }
 
 /// The grid the main region says it is on, once its SimulatorFeatures have
-/// answered (`features_known`): the region's GridURL, else the login grid
-/// (LFSimFeatureHandler::hyperGridURL). None before the answer — reading the
-/// login grid for a region that has not spoken would take every visited
-/// region for home.
+/// answered (`features_known`): the grid its GridURL names. A region that
+/// names none is the login grid while no region of the session has named one —
+/// a grid whose regions send no GridURL must not re-bake at every teleport —
+/// but once any region has named its grid, an unnamed one may be a Hypergrid
+/// arrival that does not say so and is not trusted: None. None before the
+/// answer too, for a region that has not spoken would be taken for home. The
+/// same rule as `far_terrain::grid_sure`.
 fn grid_now(world: &World) -> Option<String> {
     let region = world.main()?;
     if !region.features_known {
         return None;
     }
-    // The grid this region names for itself, or None when it named none. Not
-    // grids::here: that falls back to the home grid on an empty GridURL, and a
-    // foreign arrival that cannot name itself must not be mistaken for the grid
-    // the last send stood for. None sends the wait into a fresh round.
-    crate::grids::authority(&region.opensim.grid_url)
+    // The grid this region names for itself. An unnamed region is the login
+    // grid only while nothing has ever been named (grid_named); once a region
+    // of the session has named its grid, an unnamed one may be a Hypergrid
+    // arrival and is not trusted — None sends the wait into a fresh round.
+    match crate::grids::authority(&region.opensim.grid_url) {
+        Some(grid) => Some(grid),
+        None if !world.grid_named => world.home_grid.clone(),
+        None => None,
+    }
 }
 
 impl LocalBakes {
@@ -529,10 +536,11 @@ impl LocalBakes {
             .filter(|te| (*te != 19 || skirt) && (*te < 40 || universal))
             .collect();
         // The grid's name, read only once the region's SimulatorFeatures have
-        // answered: until then grids::here falls back to the login grid, which
-        // would read a visited region as home. A region that never names its
-        // grid is baked fresh for once the wait expires — it still gets its
-        // round, and an unnamed grid is not trusted to keep our bakes.
+        // answered: before that the grid is unknown and the round waits. An
+        // unnamed region is the login grid while no region of the session has
+        // named one (grid_now), so a grid that never names itself reuses rather
+        // than re-baking; but once one has been named, an unnamed region may be
+        // a Hypergrid arrival, and for it the wait expires into a fresh round.
         if let Some(until) = self.grid_wait {
             let grid = grid_now(world);
             let grid_known = grid.is_some();
@@ -1735,13 +1743,15 @@ mod tests {
     #[test]
     fn an_answer_without_a_grid_url_is_not_the_home_grid() {
         // the region's SimulatorFeatures answered — features_known is true — but
-        // it named no grid: an empty GridURL must not fall back to the home grid,
-        // or a foreign arrival that cannot name itself would be trusted with the
-        // bakes we sent on the home grid and stay white. The wait expires into a
-        // fresh round, as for a grid that never answers.
+        // it named no grid, and a region of the session named one before it
+        // (grid_named): a foreign arrival that cannot name itself, so an empty
+        // GridURL must not fall back to the home grid or it would be trusted with
+        // the bakes we sent on the home grid and stay white. The wait expires
+        // into a fresh round.
         let now = Instant::now();
         let (mut world, mut scene, mut bakes, _) = local_outfit(now);
         region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        world.grid_named = true; // a region of the session named its grid before
         let region = world.main_region.unwrap();
         let region = world.regions.get_mut(&region).unwrap();
         region.opensim.grid_url = String::new(); // answered, but named no grid
@@ -1759,6 +1769,32 @@ mod tests {
         assert!(
             !commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
             "a fresh round does not ask"
+        );
+    }
+
+    #[test]
+    fn a_grid_that_never_names_itself_reuses_rather_than_rebaking() {
+        // a grid whose regions send no GridURL, and no region of the session has
+        // named one (grid_named false): an unnamed region is the login grid, so a
+        // teleport between two of its own regions asks what it keeps and reuses —
+        // at once, with no wait and no fresh re-bake. Otherwise every teleport on
+        // such a grid would compose and upload every bake.
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        region_grid(&mut world, &mut bakes, "home.example", Some("home.example"));
+        let region = world.main_region.unwrap();
+        let region = world.regions.get_mut(&region).unwrap();
+        region.opensim.grid_url = String::new(); // answered, but named no grid
+        // grid_named stays false: no region of the session has named a grid.
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let arrive = now + SETTLE;
+        let commands = bakes.update_at(&world, &mut scene, arrive);
+        assert!(!bakes.fresh_grid, "the unnamed region is the login grid, not a new grid");
+        assert!(bakes.grid_wait.is_none(), "the grid is known at once: no wait");
+        assert!(
+            commands.iter().any(|c| matches!(c, NetCommand::QueryCachedBakes { .. })),
+            "the region is asked what it keeps"
         );
     }
 
