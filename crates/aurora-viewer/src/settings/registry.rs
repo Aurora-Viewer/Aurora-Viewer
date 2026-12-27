@@ -250,6 +250,7 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
+    let lens = settings.camera.fov;
     let hold = next.test_hold.take();
     let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
@@ -258,6 +259,12 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
         hold.chosen(key, &entered, settings);
     }
     settings.test_hold = hold;
+    // the user's own angle is the one listed and changed: under the lens of
+    // the Director or the photo mode, that lens stays
+    if key == "camera.fov" && (settings.director_fov_before.is_some() || settings.photo_fov_before.is_some()) {
+        *settings.own_fov() = settings.camera.fov;
+        settings.camera.fov = lens;
+    }
     Ok(())
 }
 
@@ -589,6 +596,30 @@ mod tests {
             s.camera.fov = back;
             assert_eq!(s.to_saved().camera.fov, new);
         }
+    }
+
+    /// The same angle changed in the Debug Settings: listed, saved and gone
+    /// back to, the lens left as it is.
+    #[test]
+    fn a_view_angle_set_under_a_lens_is_the_users_own() {
+        for (director, photo) in [(Some(1.0), None), (None, Some(1.0)), (Some(1.0), Some(0.3))] {
+            let mut s = Settings {
+                photo_fov_before: photo,
+                director_fov_before: director,
+                ..Settings::default()
+            };
+            s.camera.fov = 0.3;
+            set(&mut s, "camera.fov", json!(1.25)).expect("set");
+            assert_eq!(s.camera.fov, 0.3, "the lens stays");
+            assert_eq!(entry_of(&s, "camera.fov").value, json!(1.25));
+            assert_eq!(s.to_saved().camera.fov, 1.25);
+            if director.is_some() && photo.is_none() {
+                assert_eq!(s.end_director_fov(1.0), 1.25);
+            }
+        }
+        let mut s = Settings::default();
+        set(&mut s, "camera.fov", json!(1.25)).expect("set");
+        assert_eq!((s.camera.fov, *s.own_fov()), (1.25, 1.25));
     }
 
     #[test]

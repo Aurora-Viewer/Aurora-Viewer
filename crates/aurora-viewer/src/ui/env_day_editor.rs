@@ -144,6 +144,9 @@ pub struct DayEditorUi {
     /// The parcel can no longer take the edited day: the commit is off
     /// (mCommitSignal disconnected), the changes kept.
     pub commit_lost: bool,
+    /// A refused commit opened the editor again (`refused`): the parcel
+    /// selected since does not take its place.
+    pub given_back: bool,
     /// Loaded settings waiting for "make the day no-transfer?".
     pub no_trans_ask: Option<NoTransLoad>,
     /// Its "Do not show again" box, and the request to stop asking (the
@@ -285,6 +288,7 @@ impl DayEditorUi {
             return false;
         }
         *self = sent;
+        self.given_back = true;
         self.message = Some(message);
         // (what a save answered while it was closed is not known here)
         self.saving = None;
@@ -1236,6 +1240,7 @@ mod region_tests {
         let mut editor = DayEditorUi::default();
         assert!(editor.refused(sent(), why()));
         assert!(editor.open && editor.dirty && editor.context == DayContext::Parcel(4));
+        assert!(editor.given_back, "kept when another parcel is selected");
         assert_eq!((editor.region, editor.saving), (Some(7), None));
         assert_eq!(editor.message, Some(why()));
 
