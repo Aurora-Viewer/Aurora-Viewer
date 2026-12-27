@@ -1188,7 +1188,7 @@ fn view_switch_applies(e: &Editor, settings: &ScriptSettings) -> bool {
 }
 
 /// Height of the caret-path row inside the bottom of the source frame.
-const PATH_ROW_H: f32 = 22.0;
+const PATH_ROW_H: f32 = 24.0;
 /// Room inside one path step on each side of its text.
 const PATH_PAD: f32 = 6.0;
 /// Room one separating chevron takes between steps (the glyph is 9pt).
@@ -1198,19 +1198,27 @@ const PATH_SEP_W: f32 = 15.0;
 /// of the minimap when it shows): the script's name, then the header
 /// of each block enclosing the caret (the top-level function enclosing
 /// it for SLua), outermost first — plus, at the right end, the
-/// Source/Preprocessed switch and the read-only lock. The right
-/// controls are measured first; the path is then planned against the
-/// width they leave, keeping the name (truncated last, with the
-/// innermost blocks) and folding dropped outer blocks into a "…"
-/// dropdown. The row has no face of its own: it sits on the editor's
-/// background and reserves its height out of the scroll viewport above
-/// it, so it never overlaps code or moves the window.
-fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings) {
+/// Source/Preprocessed segmented pill and the read-only lock. It
+/// shares the minimap's faint tinted strip and joins flush against it
+/// when the map shows (an L-shaped frame around the code), reserving
+/// its height out of the scroll viewport above it so it never overlaps
+/// code or moves the window.
+fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings, map_shown: bool) {
     let ctx = ui.ctx().clone();
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PATH_ROW_H), egui::Sense::hover());
     e.tools.path_rect = Some(row);
-    // A faint rule separating the scrolled code above from this row.
-    ui.painter().hline(row.x_range(), row.top() + 0.5, surface_stroke(p));
+    // Match the minimap's subtle panel tint and bridge the column gap
+    // into it so the bottom strip and minimap form one continuous frame.
+    let frame_radius = ui.visuals().window_corner_radius;
+    let map_gap = if map_shown { ui.spacing().item_spacing.x } else { 0.0 };
+    let strip_fill = settings.color(ColorRole::Background, p).lerp_to_gamma(p.raised, 0.18);
+    let fill_rect = egui::Rect::from_min_max(row.min, egui::pos2(row.right() + map_gap, row.bottom()));
+    let strip_radius = egui::CornerRadius {
+        sw: frame_radius.sw,
+        se: if map_shown { 0 } else { frame_radius.se },
+        ..Default::default()
+    };
+    ui.painter().rect_filled(fill_rect, strip_radius, strip_fill);
     if row.width() < 48.0 {
         return;
     }
@@ -1243,7 +1251,9 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     // one dropdown reading the current view when the row is too
     // narrow for both) and the read-only lock.
     let gap_x = ui.spacing().item_spacing.x;
-    let edge_pad = 8.0;
+    let edge_pad = 10.0;
+    let switch_pad = 2.0;
+    let switch_gap = 2.0;
     let lock_applies = e.loaded && !e.can_edit;
     let lock_w = if lock_applies { 18.0 } else { 0.0 };
     let switch_applies = view_switch_applies(e, settings);
@@ -1252,7 +1262,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let word_room = |width: f32| width + 2.0 * PATH_PAD;
     let source_word_w = measure(ui, source_word);
     let processed_word_w = measure(ui, processed_word);
-    let both_w = word_room(source_word_w) + gap_x + word_room(processed_word_w);
+    let both_w = 2.0 * switch_pad + word_room(source_word_w) + switch_gap + word_room(processed_word_w);
     let current_word_w = if processed { processed_word_w } else { source_word_w };
     let caret_w = 16.0;
     let dropdown_w = word_room(current_word_w) + caret_w;
@@ -1347,7 +1357,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             if clickable { egui::Sense::click() } else { egui::Sense::hover() },
         );
         if resp.hovered() && clickable {
-            painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
+            painter.rect_filled(rect.shrink2(Vec2::new(0.0, 2.0)), radius, p.raised.gamma_multiply(0.45));
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let mut text_from = rect.left() + PATH_PAD;
@@ -1401,29 +1411,44 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let mut view_pick: Option<bool> = None;
     let mut sx = row.right() - edge_pad - right_w;
     if switch_applies {
+        let track_top = row.top() + 2.0;
+        let track_bottom = row.bottom() - 2.0;
         if use_both {
+            let track = egui::Rect::from_min_max(egui::pos2(sx, track_top), egui::pos2(sx + both_w, track_bottom));
+            painter.rect_filled(track, radius, settings.color(ColorRole::Background, p));
+            sx += switch_pad;
             for (value, word, word_w) in [(false, source_word, source_word_w), (true, processed_word, processed_word_w)] {
                 let width = word_room(word_w);
-                let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(width, PATH_ROW_H));
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(sx, track.top() + switch_pad),
+                    egui::pos2(sx + width, track.bottom() - switch_pad),
+                );
                 let resp = ui.interact(rect, id.with(("path_view", value)), egui::Sense::click());
+                let active = processed == value;
+                if active {
+                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(if resp.hovered() { 0.85 } else { 0.65 }));
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.30));
+                }
                 if resp.hovered() {
-                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let color = if processed == value { p.ink } else { p.muted };
+                let color = if active { p.ink } else { p.muted };
                 let galley = ui.painter().layout_no_wrap(word.to_owned(), font.clone(), color);
                 let left = rect.center().x - word_w / 2.0;
                 crate::ui::widgets::paint_row_text(&painter, galley, left, cy, color);
                 if resp.clicked() {
                     view_pick = Some(value);
                 }
-                sx += width + gap_x;
+                sx += width + switch_gap;
             }
+            sx = track.right() + if lock_applies { gap_x } else { 0.0 };
         } else {
-            let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(switch_w, PATH_ROW_H));
+            let rect = egui::Rect::from_min_max(egui::pos2(sx, track_top), egui::pos2(sx + switch_w, track_bottom));
             let resp = ui.interact(rect, id.with("path_view"), egui::Sense::click());
+            let bg = settings.color(ColorRole::Background, p);
+            painter.rect_filled(rect, radius, if resp.hovered() { bg.lerp_to_gamma(p.raised, 0.45) } else { bg });
             if resp.hovered() {
-                painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let word = if processed { processed_word } else { source_word };
@@ -3972,7 +3997,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                     });
                                 });
                             if show_path {
-                                path_row(ui, p, e, base_id, settings);
+                                path_row(ui, p, e, base_id, settings, map_width > 0.0);
                             } else {
                                 e.tools.path_rect = None;
                             }
