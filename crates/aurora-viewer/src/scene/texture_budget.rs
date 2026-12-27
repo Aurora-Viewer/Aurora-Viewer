@@ -64,6 +64,7 @@
 //!   at step 0 five seconds later, and loaded them again as the camera
 //!   moved, every few minutes.
 
+use crate::scene::texture_share::GOAL;
 use aurora_render::vram::VideoMemory;
 use std::time::{Duration, Instant};
 
@@ -199,6 +200,30 @@ pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>, stea
     } else {
         target
     }
+}
+
+/// Past this much of the driver's budget the memory is guarded: a tenth of it
+/// is to stay free (`TextureStreamer::press_share`).
+pub fn guarded_from(budget: u64) -> u64 {
+    budget - budget / 10
+}
+
+/// What the meshes may take more before the memory is guarded for it, once
+/// the textures, which hold `pages`, have all that they want (`wants`,
+/// `texture_share::Share::wants`). `left`: what all the programs leave of the
+/// card (`gpu_load::left`), if it is known. None when the driver tells nothing.
+pub fn room_for_meshes(pages: u64, wants: u64, video: Option<VideoMemory>, steady: bool, left: Option<u64>) -> Option<u64> {
+    let v = video.filter(|v| v.budget > 0)?;
+    let coming = wants.saturating_sub(pages);
+    let room = guarded_from(v.budget).saturating_sub(v.usage.max(v.allocated) + coming);
+    // The target that these textures need. The meshes and the other programs
+    // ([`Relief`]) take from it down to its minimum only.
+    let needs = (pages.max(wants) as f64 / GOAL) as u64;
+    if needs <= MIN_TEXTURE_BYTES {
+        return Some(room);
+    }
+    let target = texture_target(u64::MAX, pages, video, steady).saturating_sub(needs);
+    Some(room.min(target).min(left.map_or(u64::MAX, |left| left.saturating_sub(coming))))
 }
 
 /// What the viewer takes besides the textures, without what it takes for a

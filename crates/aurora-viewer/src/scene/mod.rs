@@ -1505,7 +1505,7 @@ pub struct Scene {
     pub lod_factor: f32,
     /// 0 for ordinary detail, 1 for modest hardware, 2 under VRAM pressure.
     pub(crate) geometry_pressure: u8,
-    geometry_guard_until: Option<Instant>,
+    detail_return: geometry_budget::DetailReturn,
     geometry_watch_distance: f32,
     /// Keep glTF colour and coverage when its lighting and extra maps are off.
     pub pbr_enabled: bool,
@@ -2633,7 +2633,7 @@ impl Scene {
             meshes_leave: None,
             lod_factor: 2.0,
             geometry_pressure: 0,
-            geometry_guard_until: None,
+            detail_return: Default::default(),
             geometry_watch_distance: 0.0,
             pbr_enabled: true,
             lod_repair: true,
@@ -3197,8 +3197,10 @@ impl Scene {
     pub fn travels(&mut self, step: Travel) {
         texture_trace::note(texture_trace::Step::Travel, step.number());
         let now = Instant::now();
-        if matches!(step, Travel::Arrived(_)) {
-            self.share.arrives(now);
+        match step {
+            Travel::Granted(_) => self.detail_return.leaves(now),
+            Travel::Arrived(_) => self.share.arrives(now),
+            _ => {}
         }
         self.textures.travels(step, &self.jobs, now);
     }
@@ -3632,9 +3634,9 @@ impl Scene {
         left
     }
 
-    /// Release everything (logout / teleport cleanup).
+    /// Release everything (logout, or the graphics card is lost).
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        self.geometry_guard_until = None;
+        self.detail_return = Default::default();
         self.remote_soles = Default::default();
         self.foot_scope.clear();
         self.release_foot_support();
