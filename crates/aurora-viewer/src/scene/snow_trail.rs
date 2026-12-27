@@ -195,6 +195,11 @@ const MAX_PRINTS: usize = 16384;
 /// A print is gone once this much snow has fallen on it (`fallen` units:
 /// it is pressed exp(-fallen / 240) deep, 3 % at 840).
 const BURIED: f32 = 840.0;
+/// The ground cover prototype's grass, with no snow: the prints fill in
+/// as if this much snow fell a second (`fallen` units), so that trodden
+/// grass springs back (aurora-render `ground_cover::SPRING`; the print is
+/// gone at `BURIED`).
+pub const GRASS_SPRING: f32 = aurora_render::ground_cover::SPRING;
 
 /// One foot this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -389,9 +394,25 @@ pub struct SnowTrails {
     last: Option<f32>,
     /// The region they are in (other coordinates elsewhere: started again).
     region: Option<u64>,
+    /// The ground cover was on last frame (`follow_grass`).
+    grass: bool,
+    /// Snow was about last frame (`follow_grass`).
+    snow: bool,
 }
 
 impl SnowTrails {
+    /// The ground cover's switch this frame. Turned off with no snow about
+    /// (`snow`), the prints pressed in its grass go with it: nothing else
+    /// fills them in, and the next snow would show them. When snow comes
+    /// while it is on they go too: they were pressed in grass, not in it.
+    pub fn follow_grass(&mut self, on: bool, snow: bool) {
+        if self.grass && if snow { !self.snow } else { !on } {
+            self.clear();
+        }
+        self.grass = on;
+        self.snow = snow;
+    }
+
     /// Every footprint gone at once (the Weather window's clean-up button);
     /// the next ones are pressed as before.
     pub fn clear(&mut self) {
@@ -406,11 +427,13 @@ impl SnowTrails {
     /// footprints' map), as the renderer's stamps.
     /// One frame: the snow falling (`snowing`, 0..1), the prints pressed
     /// now by the feet within `reach` m of `centre` added to the region's.
-    pub fn press(scene: &mut Scene, world: &World, centre: Vec3, reach: f32, time: f32, snowing: f32) {
+    /// `springing`: how fast they fill in besides (`fallen` units a second,
+    /// `GRASS_SPRING`; 0 in snow).
+    pub fn press(scene: &mut Scene, world: &World, centre: Vec3, reach: f32, time: f32, snowing: f32, springing: f32) {
         let trails = &mut scene.snow_trails;
         let dt = trails.last.map_or(0.0, |t| (time - t).clamp(0.0, 1.0));
         trails.last = Some(time);
-        trails.fallen += dt * snowing.clamp(0.0, 1.0);
+        trails.fallen += dt * (snowing.clamp(0.0, 1.0) + springing.max(0.0));
         let region = world.main_region;
         if trails.region != region {
             // the feet too: the ground they found was the last region's (a
@@ -862,6 +885,32 @@ fn oval_print(m: Mat4, ground: f32, down: f32, sunk: f32, press: f32, widest: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Turned off, the ground cover leaves no prints behind; the snow's stay.
+    #[test]
+    fn the_grass_prints_go_with_the_ground_cover() {
+        let pressed = || SnowTrails {
+            prints: std::sync::Arc::new(vec![[0.0; 8]]),
+            grass: true,
+            ..Default::default()
+        };
+        let mut trails = pressed();
+        trails.follow_grass(true, false);
+        assert_eq!(trails.prints.len(), 1);
+        trails.follow_grass(false, false);
+        assert!(trails.prints.is_empty() && trails.epoch == 1);
+        // (only once: off, it touches nothing)
+        trails.follow_grass(false, false);
+        assert_eq!(trails.epoch, 1);
+        let mut snowy = SnowTrails { snow: true, ..pressed() };
+        snowy.follow_grass(true, true);
+        snowy.follow_grass(false, true);
+        assert_eq!(snowy.prints.len(), 1);
+        // (snow starting on trodden grass shows none of its prints)
+        let mut started = pressed();
+        started.follow_grass(true, true);
+        assert!(started.prints.is_empty());
+    }
 
     #[test]
     fn a_still_foot_keeps_the_ground_its_last_ray_found() {

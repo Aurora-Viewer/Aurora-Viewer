@@ -1076,6 +1076,16 @@ pub struct Settings {
     /// founder's decision, 2026-12-08); no graphics level sets it, as
     /// `smooth_lod`.
     pub object_fade: bool,
+    /// Grass, flowers, bushes and pebbles grown on the terrain near the
+    /// camera (aurora-render ground_cover.rs, Aurora's own: the Second Life
+    /// viewer, Firestorm and Alchemy have none). Off by default, and nothing
+    /// of it loaded then; no graphics level sets it. `AURORA_GROUND_COVER`
+    /// overrides it for a launch.
+    pub ground_cover: bool,
+    /// How much of it grows (1: the default look) and how far from the
+    /// camera (m), while it is on.
+    pub ground_cover_density: f32,
+    pub ground_cover_distance: f32,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
     pub texture_budget_mb: u32,
@@ -3162,6 +3172,9 @@ impl Default for Settings {
             smooth_lod: true,
             tree_lod_factor: 0.5,
             object_fade: true,
+            ground_cover: false,
+            ground_cover_density: 1.0,
+            ground_cover_distance: aurora_render::ground_cover::REACH,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
@@ -4724,6 +4737,20 @@ impl Settings {
         };
         b.new_prim_shiny = b.new_prim_shiny.min(3);
         // unclamped in the Legacy Viewer, whose Phototools go to 8
+        for (value, range, usual) in [
+            (&mut self.ground_cover_density, aurora_render::ground_cover::DENSITIES, 1.0),
+            (
+                &mut self.ground_cover_distance,
+                aurora_render::ground_cover::DISTANCES,
+                aurora_render::ground_cover::REACH,
+            ),
+        ] {
+            *value = if value.is_finite() {
+                value.clamp(*range.start(), *range.end())
+            } else {
+                usual
+            };
+        }
         self.tree_lod_factor = if self.tree_lod_factor.is_finite() {
             self.tree_lod_factor.clamp(0.0, 8.0)
         } else {
@@ -7381,6 +7408,20 @@ mod tests {
 
     /// The objects' fade is on by default since version 50: an earlier file
     /// takes it once, one saved since keeps its choice.
+    #[test]
+    fn the_ground_cover_is_off_and_its_sliders_stay_in_range() {
+        let s = Settings::default().sanitized();
+        assert!(!s.ground_cover);
+        assert_eq!((s.ground_cover_density, s.ground_cover_distance), (1.0, 36.0));
+        let odd = Settings {
+            ground_cover_density: 50.0,
+            ground_cover_distance: f32::NAN,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!((odd.ground_cover_density, odd.ground_cover_distance), (2.0, 36.0));
+    }
+
     #[test]
     fn the_object_fade_comes_on_once() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
