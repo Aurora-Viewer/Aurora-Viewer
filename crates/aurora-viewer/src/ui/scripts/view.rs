@@ -777,13 +777,13 @@ pub(super) fn body(
     // the panel draws to, so it is reserved with the panel as well.
     // Down to 36pt in a tiny window: below the dragged minimum,
     // but the panel giving way beats the window growing to fit it.
-    let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0).max(36.0);
+    let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 2.0 - 48.0 - 2.0).max(36.0);
     let console_reserved = if console.open {
         settings.console_height_px().min(max_console) + 2.0
     } else {
         0.0
     };
-    let height = (ui.available_height() - footer_height - row_reserved - console_reserved - tail_spacing - 8.0).max(if console.open {
+    let height = (ui.available_height() - footer_height - row_reserved - console_reserved - tail_spacing - 2.0).max(if console.open {
         48.0
     } else {
         120.0
@@ -1209,10 +1209,8 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let ctx = ui.ctx().clone();
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PATH_ROW_H), egui::Sense::hover());
     e.tools.path_rect = Some(row);
-    // Faint rule edge-to-edge inside the source frame (extending past
-    // its 3pt inner margin to meet the left and right borders).
-    ui.painter()
-        .hline((row.left() - 3.0)..=(row.right() + 3.0), row.top() + 0.5, surface_stroke(p));
+    // Faint rule edge-to-edge inside the source frame.
+    ui.painter().hline(row.x_range(), row.top() + 0.5, surface_stroke(p));
     if row.width() < 48.0 {
         return;
     }
@@ -3214,13 +3212,11 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
     e.folding
         .sync(if e.tools.processed { &e.tools.processed_source } else { &e.source }, None);
     e.folding.reveal(editing::cursor(ui.ctx(), id).primary);
-    // The same sink as the Build Contents list: the same fill, window
-    // radius and inset.
+    // The same sink as the Build Contents list, without an inner inset.
     let framed = egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
         .stroke(surface_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
-        .inner_margin(3.0)
         .show(ui, |ui| {
             ui.scope(|ui| {
                 ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
@@ -4547,8 +4543,7 @@ fn minimap<R>(
     };
     let (allocated, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click_and_drag());
     e.tools.overview_rect = Some(allocated);
-    // Extend through the frame's inner margin to its right border.
-    let rect = egui::Rect::from_min_max(allocated.min, egui::pos2(allocated.right() + 3.0, allocated.bottom()));
+    let rect = allocated;
     let painter = ui.painter().with_clip_rect(rect);
     // A faint panel instead of a separator line, square where it meets
     // the code and rounded at the frame's right edge, like the gutter.
@@ -6150,7 +6145,7 @@ mod tests {
                     assert!(editor.height() > if size.y > 800.0 { 600.0 } else { 120.0 }, "{editor:?}");
                     let path_h = e.tools.path_rect.map_or(0.0, |r| r.height());
                     assert!(
-                        (4.0..25.0).contains(&(editor.bottom() - path_h - gutter.bottom())),
+                        (0.0..25.0).contains(&(editor.bottom() - path_h - gutter.bottom())),
                         "{editor:?} / {gutter:?} (path_h={path_h})"
                     );
                     assert!(
