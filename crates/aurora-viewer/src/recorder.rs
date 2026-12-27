@@ -903,7 +903,7 @@ mod tests {
 
     /// The different pictures and the frames of ten seconds of a film at `fps`
     /// a second, in a window at `window` a second whose pictures come back
-    /// with the third frame after they were asked, `at_once` on their way at
+    /// in time for the third frame after their own, `at_once` on their way at
     /// a time.
     fn ten_seconds(fps: u32, window: u32, at_once: usize) -> (u32, u64) {
         let mut pace = Pace::new(fps);

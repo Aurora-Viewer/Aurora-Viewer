@@ -28,8 +28,8 @@ const FAILED: u8 = 2;
 /// Readback buffers kept for the next frames of a film.
 const POOL: usize = 4;
 
-/// The frames a live film has on their way at once. One comes back with the
-/// third frame of the window after it was asked, so three of them let every
+/// The frames a live film has on their way at once. One comes back in time
+/// for the third frame of the window after its own, so three of them let every
 /// frame of the window be one of the film's, and two of them two in three:
 /// enough at 24 to 30 frames a second in a window at 60, not at 60. With a
 /// single one a film at 24 repeated every sixth picture there.
@@ -153,8 +153,9 @@ pub(crate) struct FilmReads {
     /// The frame being drawn carries a film frame.
     this_frame: bool,
     answers: Vec<FilmFrame>,
-    /// When a live film last used the buffers: they go some time after its
-    /// last frame (`let_go`). `None`: a render's, or none.
+    /// When the buffers made for a live film were last used, by it or by a
+    /// render that took them over: they go some time after (`let_go`).
+    /// `None`: a render's own, or none.
     live: Option<Instant>,
 }
 
@@ -193,6 +194,13 @@ impl FilmReads {
         }
     }
 
+    /// A frame uses the buffers, one of the live film (`live`) or of a
+    /// render. A render of the same size begun right after a live film takes
+    /// its buffers over, and they still go once it is over.
+    fn used(&mut self, live: bool, now: Instant) {
+        self.live = (live || self.live.is_some()).then_some(now);
+    }
+
     /// Copy `texture` (the frame's picture) into a readback buffer; its
     /// mapping begins with `map`, after the frame's submit. `live`: a frame
     /// of the live film, not of a render.
@@ -208,7 +216,7 @@ impl FilmReads {
         let Some(tag) = self.wanted.take() else {
             return;
         };
-        self.live = live.then(Instant::now);
+        self.used(live, Instant::now());
         let layout = Layout::new(texture.width(), texture.height(), bgra, cutout);
         let make = || {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -387,6 +395,18 @@ mod tests {
         // (a render keeps its own number of buffers)
         let layout = Layout::new(3, 2, false, false);
         assert_eq!((reads.to_make(layout, true), reads.to_make(layout, false)), (LIVE_FILM_FRAMES, 1));
+    }
+
+    #[test]
+    fn a_live_films_buffers_still_go_after_a_render_took_them_over() {
+        let mut reads = FilmReads::default();
+        let t0 = Instant::now();
+        let later = t0 + std::time::Duration::from_secs(1);
+        reads.used(false, t0);
+        assert_eq!(reads.live, None, "a render's own stay, as before");
+        reads.used(true, t0);
+        reads.used(false, later);
+        assert_eq!(reads.live, Some(later));
     }
 
     /// The live film's buffers: all made with its first frame, its frames on
