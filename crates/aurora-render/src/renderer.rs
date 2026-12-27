@@ -9226,9 +9226,11 @@ impl Backend {
         // Legacy Viewer's alpha pass (LLDrawPoolAlpha::renderAlpha,
         // LLGLDepthTest's GL_LEQUAL): a blended face lying exactly on an
         // opaque face of the same mesh (a dirt track over a road's grass
-        // base, a decal) shows over it (#3059). The same vertex shader
-        // (`@invariant` position) gives both the very same depth; over a
-        // face of another object, its lead settles it (`sheet_lead`).
+        // base, a decal) shows over it (#3059). The opaque face's depth comes
+        // from the prepass (`vs_depth`), this one's from `vs_main`: the same
+        // computation with an `@invariant` position gives both the very same
+        // depth; over a face of another object, its lead settles it
+        // (`sheet_lead`).
         let static_compare = wgpu::CompareFunction::GreaterEqual;
         let blend = blend_pipe("blend", blend_discard != BlendDiscard::Late, false, 1.0, static_compare);
         let blend_late =
