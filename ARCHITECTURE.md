@@ -964,7 +964,8 @@ older snapshots, originals and links in other folders are preserved (#1515).
 Outfit demos use this same reconciliation instead of removing links themselves.
 `world/inventory/items.rs` holds those records behind `Items`, which indexes
 the links by parent on every write: a readback looks only at its folder's own
-links, not at every record (#1963). Reads go through `Deref` to the map; a
+links, not at every record (#1963). It indexes the environments too, for
+Command Search. Reads go through `Deref` to the map; a
 record lent out by `get_mut` is indexed again before the next lookup.
 
 `imports/folders.rs` owns editable relative destinations for bulk uploads.
@@ -2879,10 +2880,13 @@ The popup also enumerates Preferences pages and tabs (the toolbar's own
 commands are rows of the wolf menu since #5313, so it adds none of them),
 and sky, water and day-cycle presets, and saved destinations. `world/landmarks.rs` caches those destinations by
 inventory generation and lists a landmark once per folder that holds it, so
-a Favorite that links to a landmark of Landmarks is found by either path. The app routes map and
+a Favorite that links to a landmark of Landmarks is found by either path; it
+reads 500 a frame and keeps the last whole list meanwhile. The app routes map and
 teleport selections through the existing landmark flows.
-Sky, water and day-cycle results reuse the Environment selector's cached
-catalog and inventory scan. Selection dispatches its existing local environment
+Sky, water and day-cycle results come from an index of the inventory
+(`Items::environments`), by name (`SettingsCatalog::by_name`): the Environment
+selector's own list needs the whole inventory sorted, which the palette's
+first frame would wait for. They reuse the selector's inventory scan. Selection dispatches its existing local environment
 action with the current environment restrictions.
 
 Inventory local-file thumbnails prepare whole-image square scaling

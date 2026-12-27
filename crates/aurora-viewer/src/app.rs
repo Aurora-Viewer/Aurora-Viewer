@@ -13597,7 +13597,7 @@ impl App {
                     crate::world::env_select::SettingsKind::Day,
                 ]
                 .iter()
-                .find_map(|k| self.env_ui.catalog().name_of(*k, id).map(str::to_owned))
+                .find_map(|k| self.env_ui.name_of(*k, id).map(str::to_owned))
                 .unwrap_or_else(|| id.to_string());
                 self.world.system_message(aurora_i18n::tr!(
                     "app-could-not-load-settings-from-the-database",
@@ -22954,12 +22954,9 @@ impl App {
                 }
                 if self.command_search.is_open() {
                     let environment_free = !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere");
-                    if environment_free {
-                        if !self.env_scan {
-                            self.env_scan = true;
-                            self.env_ui.scan_left = usize::MAX;
-                        }
-                        self.env_ui.refresh(&ctx, &self.world.inventory);
+                    if environment_free && !self.env_scan {
+                        self.env_scan = true;
+                        self.env_ui.scan_left = usize::MAX;
                     }
                     let places = if status.location_hidden {
                         Default::default()
@@ -22970,7 +22967,7 @@ impl App {
                         places: &places,
                         can_teleport: self.world.rlva_can_teleport_landmark(),
                         can_show_map: !self.rlva_refuses_shortcut(Action::WorldMap),
-                        environments: environment_free.then(|| self.env_ui.catalog()),
+                        environments: environment_free.then(|| self.env_ui.by_name(&mut self.world.inventory)),
                     };
                     let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
                     if !self.command_search.is_open() {
