@@ -126,8 +126,8 @@ fn locked_no_copy_or_others_objects_wait_for_a_yes() {
         set_flags(&mut world, C, OURS & !without);
         let pending = tool.request_delete(&mut world).expect("asks first");
         assert_eq!(
-            Some(pending.warning.text()),
-            crate::ui::context::delete_warning(&[OURS & !without]),
+            Some(pending.warning),
+            crate::ui::context::DeleteWarning::from_flags([OURS & !without]),
             "the words of the menus' Delete"
         );
         assert!(tool.out.is_empty(), "nothing is sent while it is open");
@@ -281,6 +281,51 @@ fn rlva_keeps_the_objects_before_and_while_the_question_is_open() {
     assert!(tool.confirm_delete(&mut world, &pending).is_none());
     assert!(tool.out.is_empty());
     assert_eq!(selected(&tool), [C]);
+}
+
+/// The menus' question, on every prim of the linksets: a yes to it does not
+/// answer for an object that got locked while it was open.
+#[test]
+fn the_menus_question_is_about_the_objects_as_they_are_now() {
+    let (mut world, _) = fixture(&[]);
+    let id = |world: &World, local| {
+        world
+            .objects
+            .get(world.objects.index_of(&key(world, local)).unwrap())
+            .unwrap()
+            .full_id
+    };
+    let ids = [id(&world, A), id(&world, C)];
+    assert!(delete_asks(&world, &ids).is_none());
+    set_flags(&mut world, A_CHILD, OURS & !OBJECT_COPY);
+    let asked = delete_asks(&world, &ids).expect("a no copy part");
+    assert!(delete_asks(&world, &ids[1..]).is_none());
+    assert!(asked.covers(delete_asks(&world, &ids).unwrap()));
+    set_flags(&mut world, C, OURS & !OBJECT_MOVE);
+    assert!(!asked.covers(delete_asks(&world, &ids).unwrap()), "locked meanwhile");
+}
+
+/// The world menu's Delete takes the whole selection its object is part of:
+/// its question is about all of it, not the object clicked alone.
+#[test]
+fn the_menus_question_counts_the_whole_selection() {
+    let (mut world, mut tool) = fixture(&[A, C]);
+    let mut settings = BuildSettings::default();
+    set_flags(&mut world, C, OURS & !OBJECT_COPY);
+    let idx = |world: &World, local| world.objects.index_of(&key(world, local)).unwrap();
+    let id = |world: &World, local| world.objects.get(idx(world, local)).unwrap().full_id;
+    let ids = tool.action_objects(&world, &settings, id(&world, A));
+    assert_eq!(ids, [id(&world, A), id(&world, C)]);
+    assert!(delete_asks(&world, &ids).is_some(), "C is no copy");
+    // outside the selection, or with "Edit linked" changed since: alone
+    assert_eq!(tool.action_objects(&world, &settings, id(&world, B)), [id(&world, B)]);
+    settings.edit_linked = true;
+    assert_eq!(tool.action_objects(&world, &settings, id(&world, A)), [id(&world, A)]);
+    settings.edit_linked = false;
+    // and that is what the action takes
+    let a = idx(&world, A);
+    assert!(tool.select_for_action(&mut world, &settings, a));
+    assert_eq!(selected(&tool), [A, C]);
 }
 
 #[test]
