@@ -4486,8 +4486,8 @@ settings made into `PillarLook`, `AURORA_LIGHT_PILLARS`) and
 `scene/light_pillars.rs`: at night (`aurora_render::night`, the northern
 lights' own rule), the world's real lights in the draw distance, chosen four
 times a second apart from the frame's light list, each looked at for what
-covers it (`Scene::face_over`, a few a frame: a roof, a cap, an enclosed
-lantern, not its own bulb), and drawn as one additive quad of the particle
+covers it (`covered` and `Scene::met`, a few a frame: a roof, or a lantern
+closed around its light, not a small cap nor its own bulb), and drawn as one additive quad of the particle
 pass (`particle_flags::PILLAR`, its shape in `fs_particle`);
 nothing is kept or run while they are off or by day. Their demo is
 `demo_light_pillars.rs` (`AURORA_DEMO_LIGHT_PILLARS`).

@@ -9,9 +9,10 @@
 //! under the screen's edge, or too far to light anything seen, still has its
 //! pillar in sight. Lamps close together share the strongest one's.
 //!
-//! A lamp with something over it has none: a roof, a cap, the glass or the
-//! top of an enclosed lantern ([`covered`], `Scene::face_over`). Its own
-//! bulb is no cover: a light often sits inside the part that shines. A few
+//! A lamp under a roof has none, nor has one that is closed in: a lantern,
+//! with a top and its glass or walls around the light ([`covered`],
+//! `Scene::met`). A street lamp's own small cap is no roof, and its bulb
+//! closes nothing in: a light often sits inside the part that shines. A few
 //! lamps are looked at a frame, and what was seen is remembered; a covered
 //! one takes nobody's place, and is only looked at again now and then.
 //!
@@ -56,8 +57,18 @@ const COVER_MOVED: f32 = 0.5;
 /// house, may load after the light in it.
 const COVER_SOON: Duration = Duration::from_secs(2);
 const COVER_FIRST: u8 = 6;
-/// How far up something covers a lamp (m).
+/// How far up a roof covers a lamp (m).
 const COVER_REACH: f32 = 40.0;
+/// How far over a lamp its own cap may be (m), which is no roof: any higher,
+/// or as wide as this on three sides of the four around the lamp, it is one.
+const CAP: f32 = 1.5;
+const CAP_WIDE: f32 = 1.2;
+/// A lamp under a cap is closed in when this many of the rays sent around it
+/// meet something this near (m): the glass or the walls of a lantern. The
+/// corner of two walls behind it, or a few bars, are not enough.
+const AROUND: usize = 8;
+const AROUND_MOST: usize = 7;
+const AROUND_REACH: f32 = 1.0;
 /// The rays sent up from a lamp, its middle first, and how many must meet
 /// something: a chain it hangs from, the wall beside it or the point where
 /// the slopes of a cap meet, which one ray may slip through, do not decide.
@@ -244,20 +255,64 @@ fn choose(mut found: Vec<(Uuid, usize, Lamp)>, eye: Vec3, most: usize, kept: imp
     found
 }
 
-/// Whether a lamp at `at` is covered, its prim `size` from its centre to a
-/// corner. `over`: whether something stands straight above a point. Most of
-/// the rays sent up from it, a few centimetres apart, must meet something.
-fn covered(at: Vec3, size: f32, over: impl Fn(Vec3) -> bool) -> bool {
+/// What a ray sent from a lamp meets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Met {
+    /// Something that is not the lamp's bulb.
+    cover: bool,
+    /// The faces of its bulb it goes through before that.
+    bulb: usize,
+}
+
+/// Whether most of the rays sent up from a lamp, a few centimetres apart,
+/// meet something. `meets`: from this far beside its middle.
+fn most(size: f32, mut meets: impl FnMut(Vec3) -> bool) -> bool {
     let out = (size * 0.5).clamp(0.02, 0.12);
     let (mut met, mut left) = (0, COVER_RAYS.len());
     for side in COVER_RAYS {
-        met += usize::from(over(at + side * out));
+        met += usize::from(meets(side * out));
         left -= 1;
         if met >= COVER_MOST || met + left < COVER_MOST {
             break;
         }
     }
     met >= COVER_MOST
+}
+
+/// Whether a lamp at `at` is covered, its prim `size` from its centre to a
+/// corner: under a roof, or closed in. `met`: what a ray meets, from a point,
+/// along a direction and this far.
+fn covered(at: Vec3, size: f32, met: impl Fn(Vec3, Vec3, f32) -> Met) -> bool {
+    // a roof, looked for from over any cap
+    let high = CAP.max(size + 0.1).min(10.0);
+    let roof = |from: Vec3, far: f32| met(from, Vec3::Z, far).cover;
+    if most(size, |out| roof(at + out + Vec3::Z * high, COVER_REACH - high)) {
+        return true;
+    }
+    let mut bulb = 0;
+    let capped = most(size, |out| {
+        let up = met(at + out, Vec3::Z, high);
+        bulb = bulb.max(up.bulb);
+        up.cover
+    });
+    if !capped {
+        return false;
+    }
+    // a ceiling just over it: wider than a cap
+    let wide = CAP_WIDE.max(size + 0.2).min(4.0);
+    let open = COVER_RAYS[1..].iter().filter(|side| !roof(at + **side * wide, COVER_REACH)).take(2);
+    if open.count() < 2 {
+        return true;
+    }
+    // or walls around the light: out of its bulb, as many of its faces as on
+    // the way up, then something; one more that shines is a lit glass
+    let near = AROUND_REACH.max(size).min(2.0);
+    let open = (0..AROUND).filter(|k| {
+        let turn = 0.2 + *k as f32 * std::f32::consts::TAU / AROUND as f32;
+        let side = met(at, Vec3::new(turn.cos(), turn.sin(), 0.0), near);
+        !side.cover && side.bulb <= bulb
+    });
+    open.take(AROUND - AROUND_MOST + 1).count() <= AROUND - AROUND_MOST
 }
 
 /// How a face shines, from what it is drawn with.
@@ -381,8 +436,9 @@ impl Scene {
                 }
                 if looks > 0 && p.look_due(view.now, new) {
                     looks -= 1;
-                    let over = covered(p.lamp.at, p.lamp.size, |from| self.face_over(world, p.idx, from, shine));
-                    p.seen(over, view.now);
+                    let met = |from: Vec3, along: Vec3, far: f32| self.met(world, p.idx, (from, along), far, shine);
+                    let covered = covered(p.lamp.at, p.lamp.size, met);
+                    p.seen(covered, view.now);
                 }
                 p.step(view.dt);
             }
@@ -399,20 +455,21 @@ impl Scene {
         self.light_pillars = state;
     }
 
-    /// Whether something stands straight above `from`, a point of the light
-    /// of the object `lamp`: any face that is drawn, whichever side is seen,
-    /// glass included. What does not count: avatars and what they wear, and
-    /// of the lamp itself, the faces that shine (its bulb, its lit glass)
-    /// and, for a plain prim, the top of the shape the light is in.
-    fn face_over(&self, world: &World, lamp: usize, from: Vec3, shine: &dyn Fn(u32) -> Shine) -> bool {
-        let ray = (from, Vec3::Z);
+    /// What a ray sent from the light of the object `lamp` meets within
+    /// `far` m: any face that is drawn, whichever side is seen, glass
+    /// included. What does not count: avatars and what they wear. The lamp's
+    /// bulb is told apart: of its linkset the faces that shine (the bulb, a
+    /// lit glass) and, for a plain prim, the shape the light is in.
+    fn met(&self, world: &World, lamp: usize, ray: (Vec3, Vec3), far: f32, shine: &dyn Fn(u32) -> Shine) -> Met {
         let mut near = Vec::new();
         self.pick.ray_candidates(ray, &mut near);
         let root = world.objects.linkset_root(lamp);
         let now = Instant::now();
-        near.iter().any(|&idx| {
+        let mut cover = f32::INFINITY;
+        let mut bulb: Vec<f32> = Vec::new();
+        for idx in near {
             let (Some(g), Some(o)) = (self.gpu.get(idx), world.objects.get(idx)) else {
-                return false;
+                continue;
             };
             if g.hud
                 || g.rigged
@@ -421,36 +478,40 @@ impl Scene {
                 || o.pcode != aurora_prim::params::LL_PCODE_VOLUME
                 || !ray_may_hit(g, ray)
             {
-                return false;
+                continue;
             }
             let own = world.objects.linkset_root(idx) == root;
-            let bulb = idx == lamp && !o.visual_volume().is_mesh();
-            let mut up = 0.0;
+            let holds = idx == lamp && !o.visual_volume().is_mesh();
+            let mut gone = 0.0;
             for _ in 0..COVER_FACES {
-                let on = (from + Vec3::Z * up, Vec3::Z);
+                let on = (ray.0 + ray.1 * gone, ray.1);
                 let Some(hit) = self
                     .face_hit_mode(world, idx, on, now, true, FacePick::Geometry)
-                    .filter(|hit| hit.t.is_finite() && up + hit.t <= COVER_REACH)
+                    .filter(|hit| hit.t.is_finite() && gone + hit.t <= far.min(cover))
                 else {
-                    return false;
+                    break;
                 };
-                let inside = hit.normal.z > 0.0;
+                let at = gone + hit.t.max(0.0);
+                gone = at + COVER_PAST;
                 // (a face without a record, or never drawn, is invisible; so
                 // is one whose colour is, unless a glTF material replaces it)
                 let face = g.faces.iter().find(|f| usize::from(f.te_index) == hit.face);
-                let covers = face.is_some_and(|f| {
-                    f.pass != Pass::Hidden
-                        && (f.pbr_alpha.is_some() || f.te_alpha >= 0.004)
-                        && !(bulb && inside)
-                        && !(own && shine(f.record).is_bulb(!f.aux_tex[2].is_nil(), inside))
-                });
-                if covers {
-                    return true;
+                let Some(face) = face.filter(|f| f.pass != Pass::Hidden && (f.pbr_alpha.is_some() || f.te_alpha >= 0.004)) else {
+                    continue;
+                };
+                let inside = hit.normal.dot(ray.1) > 0.0;
+                if holds && inside || own && shine(face.record).is_bulb(!face.aux_tex[2].is_nil(), inside) {
+                    bulb.push(at);
+                } else {
+                    cover = at;
+                    break;
                 }
-                up += hit.t.max(0.0) + COVER_PAST;
             }
-            false
-        })
+        }
+        Met {
+            cover: cover.is_finite(),
+            bulb: bulb.iter().filter(|at| **at < cover).count(),
+        }
     }
 
     /// The lamps within the draw distance that may have a pillar.
@@ -581,25 +642,95 @@ mod tests {
         assert!(choose(found(&lamps), Vec3::ZERO, 0, |_| false).is_empty());
     }
 
+    /// A box from `min` to `max`, seen from a lamp at the origin.
+    type Block = ([f32; 3], [f32; 3]);
+
+    /// What a ray meets among `walls`, and the shining `bulbs`.
+    fn meets(walls: &[Block], bulbs: &[Block]) -> impl Fn(Vec3, Vec3, f32) -> Met {
+        let (walls, bulbs) = (walls.to_vec(), bulbs.to_vec());
+        move |from, along, far| {
+            let hit =
+                |(min, max): &Block| super::super::picking::ray_box(from, along, Vec3::from(*min), Vec3::from(*max)).filter(|t| *t <= far);
+            let cover = walls.iter().filter_map(hit).fold(f32::INFINITY, f32::min);
+            Met {
+                cover: cover.is_finite(),
+                bulb: bulbs.iter().filter_map(hit).filter(|t| *t < cover).count(),
+            }
+        }
+    }
+
+    const SMALL_CAP: Block = ([-0.4, -0.4, 0.3], [0.4, 0.4, 0.35]);
+
+    /// The four panes of a lantern under `SMALL_CAP`.
+    fn panes() -> [Block; 4] {
+        [
+            ([-0.35, -0.35, -0.3], [-0.33, 0.35, 0.3]),
+            ([0.33, -0.35, -0.3], [0.35, 0.35, 0.3]),
+            ([-0.35, -0.35, -0.3], [0.35, -0.33, 0.3]),
+            ([-0.35, 0.33, -0.3], [0.35, 0.35, 0.3]),
+        ]
+    }
+
     #[test]
-    fn a_cap_covers_a_lamp_and_a_chain_or_the_wall_beside_it_does_not() {
-        let at = Vec3::new(0.0, 0.0, 5.0);
-        let slab = |x: [f32; 2], y: [f32; 2]| move |p: Vec3| p.x >= x[0] && p.x <= x[1] && p.y >= y[0] && p.y <= y[1];
-        assert!(!covered(at, 0.2, |_| false), "in the open");
-        assert!(covered(at, 0.2, slab([-0.2, 0.2], [-0.2, 0.2])), "a cap");
-        assert!(covered(at, 0.2, slab([-0.05, 9.0], [-9.0, 9.0])), "under the eaves");
-        assert!(covered(at, 0.2, slab([-3.0, 3.0], [-0.05, 0.05])), "the arm it hangs under");
-        assert!(!covered(at, 0.2, slab([0.08, 9.0], [-9.0, 9.0])), "on a wall");
-        assert!(!covered(at, 0.2, slab([-0.01, 0.01], [-0.01, 0.01])), "on a chain");
-        // the point of a cap, where one ray goes between its slopes
-        assert!(covered(at, 0.2, |p| p.truncate().length() > 0.001), "a pointed cap");
-        // no more rays than it takes
-        let sent = std::cell::Cell::new(0);
-        covered(at, 0.2, |_| {
-            sent.set(sent.get() + 1);
-            false
-        });
-        assert_eq!(sent.get(), 3);
+    fn a_roof_covers_a_lamp_and_its_own_small_cap_does_not() {
+        let is = |walls: &[Block]| covered(Vec3::ZERO, 0.2, meets(walls, &[]));
+        assert!(!is(&[]), "in the open");
+        assert!(!is(&[SMALL_CAP]), "a street lamp's cap");
+        // a hat, its slopes all around but over the light
+        assert!(!is(&[([-0.5, -0.5, 0.05], [0.5, 0.5, 0.3])]), "a deep cap over the light");
+        assert!(is(&[([-4.0, -4.0, 0.3], [4.0, 4.0, 0.4])]), "a ceiling just over it");
+        assert!(is(&[([-4.0, -4.0, 4.0], [4.0, 4.0, 4.1])]), "a high ceiling");
+        assert!(is(&[SMALL_CAP, ([-4.0, -4.0, 4.0], [4.0, 4.0, 4.1])]), "its cap and a roof");
+        assert!(!is(&[([-90.0, -90.0, 900.0], [90.0, 90.0, 901.0])]), "a skybox far above");
+        // on the front of a house: the wall behind it, the street before it
+        let wall = ([0.15, -9.0, -3.0], [9.0, 9.0, 3.0]);
+        assert!(!is(&[wall]), "a porch light");
+        assert!(!is(&[wall, SMALL_CAP]), "and its cap");
+        let other = ([-9.0, 0.15, -3.0], [9.0, 9.0, 3.0]);
+        assert!(!is(&[wall, other, SMALL_CAP]), "in a corner, with its cap");
+        assert!(is(&[wall, ([-0.5, -9.0, 1.0], [9.0, 9.0, 1.2])]), "under the eaves");
+        // a chain it hangs from, up to a beam
+        assert!(!is(&[([-0.01, -0.01, 0.2], [0.01, 0.01, 30.0])]), "on a chain");
+    }
+
+    #[test]
+    fn a_lantern_closes_its_light_in_and_a_bulb_does_not() {
+        let is = |walls: &[Block], bulbs: &[Block]| covered(Vec3::ZERO, 0.2, meets(walls, bulbs));
+        let bulb = ([-0.1; 3], [0.1; 3]);
+        let mut lantern = panes().to_vec();
+        assert!(!is(&lantern, &[bulb]), "open at the top");
+        lantern.push(SMALL_CAP);
+        assert!(is(&lantern, &[]) && is(&lantern, &[bulb]), "closed");
+        assert!(!is(&lantern[1..], &[bulb]), "one side open");
+        assert!(!is(&[SMALL_CAP], &[bulb]), "a bulb under a cap");
+        // a glow around the bulb: out through both, on the way up as aside
+        assert!(!is(&[SMALL_CAP], &[bulb, ([-0.2; 3], [0.2; 3])]), "and its halo");
+        // a lit glass is a wall all the same
+        let mut lit = panes().to_vec();
+        assert!(is(&[SMALL_CAP], &lit), "no bulb in it");
+        lit.push(bulb);
+        assert!(is(&[SMALL_CAP], &lit), "a bulb in it");
+        // the bars of a cage leave it open
+        let bars = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+            .map(|(x, y): (f32, f32)| ([x * 0.36 - 0.03, y * 0.36 - 0.03, -0.3], [x * 0.36 + 0.03, y * 0.36 + 0.03, 0.3]));
+        assert!(!is(&[&bars[..], &[SMALL_CAP]].concat(), &[bulb]), "a cage");
+    }
+
+    #[test]
+    fn a_lamp_is_looked_at_with_no_more_rays_than_it_takes() {
+        let sent = |walls: &[Block]| {
+            let count = std::cell::Cell::new(0);
+            let met = meets(walls, &[]);
+            covered(Vec3::ZERO, 0.2, |from, along, far| {
+                count.set(count.get() + 1);
+                met(from, along, far)
+            });
+            count.get()
+        };
+        assert_eq!(sent(&[]), 6, "in the open");
+        assert_eq!(sent(&[([-4.0, -4.0, 4.0], [4.0, 4.0, 4.1])]), 3, "under a roof");
+        assert_eq!(sent(&[SMALL_CAP]), 10, "a cap");
+        assert_eq!(sent(&[&panes()[..], &[SMALL_CAP]].concat()), 16, "a lantern");
     }
 
     #[test]
@@ -765,19 +896,18 @@ mod tests {
     }
 
     #[test]
-    fn what_stands_over_a_lamp_covers_it_but_not_its_own_bulb() {
+    fn a_ray_from_a_lamp_meets_what_is_drawn_and_tells_its_bulb_apart() {
         // both prims are the flat top of a box, half a metre over its middle
         let (mut world, mut scene, prim) = lit_scene();
         let back = world.objects.index_of_uuid(&crate::demo::action_id(971)).expect("the second prim");
         let at = Vec3::new(30.0, 30.0, 50.0);
-        let put = |world: &mut World, scene: &mut Scene, idx: usize, pos: Vec3| {
+        let up = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let put = |world: &mut World, scene: &mut Scene, idx: usize, pos: Vec3, rotation: glam::Quat| {
             let o = world.objects.get_mut(idx).unwrap();
-            o.position = pos;
-            o.rotation = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+            (o.position, o.rotation) = (pos, rotation);
             (scene.gpu[idx].center, scene.gpu[idx].radius) = (pos, 1.0);
             scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
         };
-        let covered = |world: &World, scene: &Scene, shine: Shine| covered(at, 0.2, |from| scene.face_over(world, prim, from, &|_| shine));
         let (dark, bright) = (
             Shine::default(),
             Shine {
@@ -785,24 +915,35 @@ mod tests {
                 emissive: false,
             },
         );
-        put(&mut world, &mut scene, prim, at);
-        put(&mut world, &mut scene, back, at + Vec3::X * 3.0);
-        assert!(!covered(&world, &scene, dark), "the top of the prim the light is in");
-        put(&mut world, &mut scene, back, at + Vec3::Z * 0.2);
-        assert!(covered(&world, &scene, dark), "a cap just over it");
-        assert!(covered(&world, &scene, bright), "another object, lit or not");
-        put(&mut world, &mut scene, back, at + Vec3::Z * 20.0);
-        assert!(covered(&world, &scene, dark), "a roof");
-        put(&mut world, &mut scene, back, at + Vec3::Z * 60.0);
-        assert!(!covered(&world, &scene, dark), "a skybox far above");
-        put(&mut world, &mut scene, back, at - Vec3::Z * 5.0);
-        assert!(!covered(&world, &scene, dark), "the ground under it");
-        // an invisible one, by its colour or its texture, is no cover
-        put(&mut world, &mut scene, back, at + Vec3::Z);
+        let over = |world: &World, scene: &Scene, shine: Shine| scene.met(world, prim, (at, Vec3::Z), COVER_REACH, &|_| shine);
+        let met = |cover: bool, bulb: usize| Met { cover, bulb };
+        put(&mut world, &mut scene, prim, at, up);
+        put(&mut world, &mut scene, back, at + Vec3::X * 3.0, up);
+        assert_eq!(over(&world, &scene, dark), met(false, 1), "out of the prim the light is in");
+        put(&mut world, &mut scene, back, at + Vec3::Z * 0.2, up);
+        assert_eq!(over(&world, &scene, dark), met(true, 1), "another prim just over it");
+        assert_eq!(over(&world, &scene, bright), met(true, 1), "lit or not");
+        put(&mut world, &mut scene, back, at - Vec3::Z * 0.2, up);
+        assert_eq!(over(&world, &scene, dark), met(true, 0), "one before the top of its own");
+        put(&mut world, &mut scene, back, at + Vec3::Z * 60.0, up);
+        assert_eq!(over(&world, &scene, dark), met(false, 1), "too far");
+        put(&mut world, &mut scene, back, at - Vec3::Z * 5.0, up);
+        assert_eq!(over(&world, &scene, dark), met(false, 1), "under it");
+        // all in all: a small cap, then the same as a roof
+        let covers = |world: &World, scene: &Scene| {
+            covered(at, 0.2, |from, along, far| {
+                scene.met(world, prim, (from, along), far, &|_| Shine::default())
+            })
+        };
+        put(&mut world, &mut scene, back, at + Vec3::Z * 0.2, up);
+        assert!(!covers(&world, &scene), "a cap");
+        put(&mut world, &mut scene, back, at + Vec3::Z * 20.0, up);
+        assert!(covers(&world, &scene), "a roof");
+        // an invisible one, by its colour or its texture, is not there
         scene.gpu[back].faces[0].pass = Pass::Hidden;
-        assert!(!covered(&world, &scene, dark), "never drawn");
+        assert!(!covers(&world, &scene), "never drawn");
         scene.gpu[back].faces[0].pass = Pass::Blend;
-        assert!(covered(&world, &scene, dark), "glass");
+        assert!(covers(&world, &scene), "glass");
         let clear = |world: &mut World, scene: &mut Scene, alpha: f32| {
             let te = world.objects.get_mut(back).unwrap().te.as_mut().expect("its texture entry");
             for face in &mut std::sync::Arc::make_mut(te).faces {
@@ -811,33 +952,38 @@ mod tests {
             scene.gpu[back].faces[0].te_alpha = alpha;
         };
         clear(&mut world, &mut scene, 0.0);
-        assert!(!covered(&world, &scene, dark), "invisible, drawn while it is selected");
+        assert!(!covers(&world, &scene), "invisible, drawn while it is selected");
         scene.gpu[back].faces[0].pbr_alpha = Some(0);
-        assert!(covered(&world, &scene, dark), "a glTF material over an invisible colour");
+        assert!(covers(&world, &scene), "a glTF material over an invisible colour");
         scene.gpu[back].faces[0].pbr_alpha = None;
         clear(&mut world, &mut scene, 1.0);
-        // worn by someone who walks over it
+        // worn by someone who flies over it
         scene.gpu[back].owner_avatar = Some(0);
-        assert!(!covered(&world, &scene, dark), "worn");
+        assert!(!covers(&world, &scene), "worn");
         scene.gpu[back].owner_avatar = None;
+        // beside it: a wall half a metre away
+        put(&mut world, &mut scene, back, at + Vec3::X, glam::Quat::IDENTITY);
+        let aside = |along: Vec3, far: f32| scene.met(&world, prim, (at, along), far, &|_| dark);
+        assert_eq!(aside(Vec3::X, 1.0), met(true, 0));
+        assert_eq!(aside(Vec3::X, 0.4), met(false, 0), "farther than looked for");
+        assert_eq!(aside(Vec3::NEG_X, 1.0), met(false, 0), "the other way");
         // the same prim, now of the lamp's own linkset: a cap, or its bulb
         world.objects.get_mut(back).unwrap().parent_id = world.objects.get(prim).unwrap().key.local_id;
         assert_eq!(world.objects.linkset_root(back), prim);
-        let o = world.objects.get_mut(back).unwrap();
-        o.position = glam::Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2) * (Vec3::Z * 0.2);
-        o.rotation = glam::Quat::IDENTITY;
-        assert!(covered(&world, &scene, dark), "the cap of the lamp");
-        assert!(!covered(&world, &scene, bright), "its bulb, around the light");
-        // a mesh that is the whole lantern: its own top covers the light
+        put(&mut world, &mut scene, back, up.inverse() * (Vec3::Z * 0.2), glam::Quat::IDENTITY);
+        scene.gpu[back].center = at + Vec3::Z * 0.2;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        assert_eq!(over(&world, &scene, dark), met(true, 1), "the cap of the lamp");
+        assert_eq!(over(&world, &scene, bright), met(false, 2), "its bulb, around the light");
+        // a mesh that is the whole lamp: its own top is over the light
         world.objects.get_mut(back).unwrap().parent_id = 0;
-        put(&mut world, &mut scene, back, at + Vec3::X * 3.0);
-        assert!(!covered(&world, &scene, dark));
+        put(&mut world, &mut scene, back, at + Vec3::X * 3.0, up);
         world.objects.get_mut(prim).unwrap().volume.sculpt = Some(aurora_prim::params::SculptParams {
             texture: Uuid::from_u128(5),
             sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
         });
-        assert!(covered(&world, &scene, dark), "a lantern in one mesh");
-        assert!(!covered(&world, &scene, bright), "a bulb in one mesh");
+        assert_eq!(over(&world, &scene, dark), met(true, 0), "the top of a lantern in one mesh");
+        assert_eq!(over(&world, &scene, bright), met(false, 1), "a bulb in one mesh");
     }
 
     #[test]

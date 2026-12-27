@@ -5800,13 +5800,12 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_LIGHT_PILLARS=street` (demo mode) answers the region's
   environment with a fixed night, builds a street of lamps and houses with
   more lamps on the hill behind, turns the pillars on at the sliders'
-  defaults and places the camera. Look for an upright beam over each open
-  street lamp, each porch light and each far lamp, in the lamp's colour,
-  about as tall in the view near and far, hidden by the houses in front;
-  none over a street lamp with something over it (every third: the white
-  lantern beside the pink sign, then one with a cap), over the lamp under
-  the bus shelter's roof (right), nor over the pink sign (left), which glows
-  and gives no light. `day` is the same street in the
+  defaults and places the camera. Look for an upright beam over each street
+  lamp under its small cap, each porch light and each far lamp, in the lamp's
+  colour, about as tall in the view near and far, hidden by the houses in
+  front; none over the closed lanterns (the white one beside the pink sign,
+  a green one at the far end), over the lamp under the bus shelter's roof
+  (right), nor over the pink sign (left), which glows and gives no light. `day` is the same street in the
   afternoon: no pillar. `walk` is the street at night to walk in: the
   camera and the weather are left to you (turn the card on in the Aurora
   Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
