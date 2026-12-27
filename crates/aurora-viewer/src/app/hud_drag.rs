@@ -99,6 +99,11 @@ impl App {
         if self.hud_drag.is_some() || self.build.manip.dragging() {
             return;
         }
+        // Minimised / 0x0 windows floor to a 1x1 HudView: do not rewrite
+        // HudScales.viewport or clamp resized offsets inward permanently.
+        if !scaled_hud_clamp_viewport_usable([view.width, view.height]) {
+            return;
+        }
         // View zoom must only change the projection, not local HUD positions.
         self.world.hud_scales.prepare_clamp([view.width, view.height]);
         let Some(me) = self
@@ -684,6 +689,19 @@ fn hud_view_zoom(zoom: f32, steps: f32) -> f32 {
     (zoom * 0.8_f32.powf(-steps.clamp(-100.0, 100.0))).clamp(0.1, 1.0)
 }
 
+/// Whether the accessibility clamp may run for this window.
+///
+/// A minimised window, a 0x0 `inner_size`, or a HudView floored to 1 px on
+/// either axis must not update `HudScales.viewport` or pull resized HUDs
+/// inward: restoring the window would never put those offsets back.
+pub(super) fn scaled_hud_clamp_allowed(raw_size: [u32; 2], view_size: [f32; 2], minimized: bool) -> bool {
+    !minimized && raw_size[0] > 0 && raw_size[1] > 0 && scaled_hud_clamp_viewport_usable(view_size)
+}
+
+fn scaled_hud_clamp_viewport_usable(view_size: [f32; 2]) -> bool {
+    view_size[0] > 1.0 && view_size[1] > 1.0
+}
+
 /// Keep at least 24 pixels visible; small panels keep their full width/height.
 fn accessible_delta(rect: [f32; 4], screen: [f32; 2]) -> [f32; 2] {
     std::array::from_fn(|axis| {
@@ -827,5 +845,76 @@ mod tests {
         assert_eq!(accessible_delta([-1000.0, -1000.0, 2000.0, 2000.0], [1280.0, 720.0]), [0.0, 0.0]);
         assert_eq!(accessible_delta([1300.0, 10.0, 1400.0, 110.0], [1280.0, 720.0]), [-44.0, 0.0]);
         assert_eq!(accessible_delta([-110.0, -110.0, -10.0, -10.0], [1280.0, 720.0]), [34.0, 34.0]);
+    }
+
+    #[test]
+    fn resized_hud_keeps_its_side_offset_across_a_minimised_viewport() {
+        let id = Uuid::from_u128(42);
+        let normal = [1600u32, 900];
+        let normal_view = HudView::new(normal, 1.0, -1.0, 1.0);
+        let side = Vec3::new(0.0, 0.85, 0.0);
+        let mut scales = crate::world::hud_scale::HudScales::default();
+        scales.set(id, 0.15);
+        assert!(scaled_hud_clamp_allowed(normal, [normal_view.width, normal_view.height], false));
+        scales.prepare_clamp([normal_view.width, normal_view.height]);
+        scales.set_offset(id, side);
+        scales.clamped(id);
+        assert_eq!(scales.offset(id), side);
+        assert!(!scales.needs_clamp(id));
+
+        // Minimised or 0x0 (HudView floors to 1x1): skip clamp and viewport update.
+        let degenerate = HudView::new([0, 0], 1.0, -1.0, 1.0);
+        assert_eq!([degenerate.width, degenerate.height], [1.0, 1.0]);
+        assert!(!scaled_hud_clamp_allowed([0, 0], [degenerate.width, degenerate.height], false));
+        assert!(!scaled_hud_clamp_allowed(normal, [normal_view.width, normal_view.height], true));
+        assert!(!scaled_hud_clamp_viewport_usable([degenerate.width, degenerate.height]));
+        scales.prepare_clamp([degenerate.width, degenerate.height]);
+        assert!(!scales.needs_clamp(id), "degenerate viewport must not mark needs_clamp");
+        assert_eq!(scales.offset(id), side);
+
+        // Restored to the original size: still the user's offset, no reclamp.
+        assert!(scaled_hud_clamp_allowed(normal, [normal_view.width, normal_view.height], false));
+        scales.prepare_clamp([normal_view.width, normal_view.height]);
+        assert!(!scales.needs_clamp(id));
+        assert_eq!(scales.offset(id), side);
+    }
+
+    #[test]
+    fn a_real_smaller_viewport_still_clamps_an_offscreen_resized_hud() {
+        let id = Uuid::from_u128(7);
+        let mut scales = crate::world::hud_scale::HudScales::default();
+        scales.set(id, 0.15);
+        scales.prepare_clamp([1600.0, 900.0]);
+        scales.set_offset(id, Vec3::new(0.0, 2.0, 0.0));
+        scales.clamped(id);
+
+        let smaller = [800u32, 450];
+        let view = HudView::new(smaller, 1.0, -1.0, 1.0);
+        assert!(scaled_hud_clamp_allowed(smaller, [view.width, view.height], false));
+        scales.prepare_clamp([view.width, view.height]);
+        assert!(scales.needs_clamp(id), "a usable resize must request a clamp");
+        // Offscreen on the right: pull left by the reachable strip.
+        let rect = [view.width + 40.0, 10.0, view.width + 140.0, 110.0];
+        let delta = accessible_delta(rect, [view.width, view.height]);
+        assert!(delta[0] < 0.0);
+        let px = view.unit();
+        scales.set_offset(id, scales.offset(id) + Vec3::new(0.0, -delta[0] / px, -delta[1] / px));
+        scales.clamped(id);
+        assert_ne!(scales.offset(id), Vec3::new(0.0, 2.0, 0.0));
+        assert!(!scales.needs_clamp(id));
+    }
+
+    #[test]
+    fn unscaled_huds_are_not_marked_for_the_accessibility_clamp() {
+        let id = Uuid::from_u128(9);
+        let mut scales = crate::world::hud_scale::HudScales::default();
+        scales.set(id, 1.0);
+        scales.prepare_clamp([1280.0, 720.0]);
+        scales.set_offset(id, Vec3::new(0.0, 1.5, 0.0));
+        assert!(!scales.needs_clamp(id), "scale 1.0 HUDs stay where the user put them");
+        assert_eq!(scales.offset(id), Vec3::new(0.0, 1.5, 0.0));
+        // A later usable resize still leaves scale 1.0 alone.
+        scales.prepare_clamp([640.0, 360.0]);
+        assert!(!scales.needs_clamp(id));
     }
 }

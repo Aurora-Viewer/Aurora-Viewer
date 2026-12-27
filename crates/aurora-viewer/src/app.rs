@@ -14338,7 +14338,10 @@ impl App {
                 .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
-                self.keep_scaled_huds_accessible(view);
+                let minimized = gfx.window.is_minimized().unwrap_or(false);
+                if hud_drag::scaled_hud_clamp_allowed([hud_size.width, hud_size.height], [view.width, view.height], minimized) {
+                    self.keep_scaled_huds_accessible(view);
+                }
             }
             // Apply the local drag after simulator updates and before scene sync.
             // LLManipScale::dragFace/dragCorner (indra/newview/llmanipscale.cpp)
