@@ -4070,9 +4070,11 @@ impl TextureStreamer {
     /// Whether a light can take the texture `id` now: any but a gobo that a
     /// worker is still making. Reading its file and making its smaller sizes
     /// takes longer than a frame has to spare: the light keeps what it shows
-    /// meanwhile, and asks again each frame.
-    pub fn gobo_ready(&mut self, id: &Uuid) -> bool {
-        if gobos::find(id).is_none() || self.local_slots.contains_key(id) {
+    /// meanwhile, and asks again each frame. A frame of a `photo` makes it
+    /// itself (`acquire`): between two parts of the photo, it would light
+    /// only some of them.
+    pub fn gobo_ready(&mut self, id: &Uuid, photo: bool) -> bool {
+        if photo || gobos::find(id).is_none() || self.local_slots.contains_key(id) {
             return true;
         }
         let made = self.gobos_made.entry(*id).or_insert_with(|| {
@@ -11186,19 +11188,64 @@ mod tests {
             ..Default::default()
         };
         let [id, left] = [gobos::Gobo::Window, gobos::Gobo::SharpCircle].map(gobos::Gobo::asset);
-        assert!(s.gobo_ready(&crate::demo::TEX_BUMPS), "only a gobo is waited for");
+        assert!(s.gobo_ready(&crate::demo::TEX_BUMPS, false), "only a gobo is waited for");
         let start = Instant::now();
-        while !s.gobo_ready(&id) {
+        while !s.gobo_ready(&id, false) {
             assert!(start.elapsed() < Duration::from_secs(60), "made");
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(!s.is_local(&id) && s.gobos_made[&id].get().is_some());
         assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
-        assert!(s.gobos_made.is_empty() && s.is_local(&id) && s.gobo_ready(&id));
-        s.gobo_ready(&left);
+        assert!(s.gobos_made.is_empty() && s.is_local(&id) && s.gobo_ready(&id, false));
+        s.gobo_ready(&left, false);
         assert!(s.gobos_made.contains_key(&left));
         s.free_idle_gobos_in(&mut table, |used| *used == id);
         assert!(s.gobos_made.is_empty() && s.is_local(&id) && table.freed.is_empty());
+    }
+
+    /// A photo is drawn over several frames: a gobo that came between two of
+    /// them would light only some of its parts. Its frame makes the gobo
+    /// itself, whether a worker was asked or not.
+    #[test]
+    fn a_photo_does_not_leave_a_gobo_to_the_worker() {
+        for asked in [false, true] {
+            let mut s = TextureStreamer::new(PathBuf::new());
+            let mut table = Slots {
+                left: vec![30],
+                create_takes: true,
+                ..Default::default()
+            };
+            let id = gobos::Gobo::Window.asset();
+            if asked {
+                s.gobo_ready(&id, false);
+            }
+            assert!(s.gobo_ready(&id, true), "taken in this frame");
+            assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
+            assert!(s.is_local(&id) && s.is_settled(&id) && s.gobos_made.is_empty());
+        }
+    }
+
+    /// With the table full, a spot's next gobo gets the place of its last
+    /// one, which must have left first.
+    #[test]
+    fn the_next_gobo_takes_the_place_of_the_last() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            left: vec![30],
+            create_takes: true,
+            ..Default::default()
+        };
+        let [last, next] = [gobos::Gobo::Window, gobos::Gobo::SharpCircle].map(gobos::Gobo::asset);
+        assert_eq!(s.acquire_in(&mut table, last, TexSource::Asset), 30);
+        // kept while the next one waits, it leaves it nowhere to go
+        for _ in 0..3 {
+            assert_eq!(s.acquire_in(&mut table, next, TexSource::Asset), NO_SLOT);
+            s.free_idle_gobos_in(&mut table, |id| [last, next].contains(id));
+        }
+        assert!(!s.is_local(&next));
+        s.free_idle_gobos_in(&mut table, |id| *id == next);
+        assert_eq!(s.acquire_in(&mut table, next, TexSource::Asset), 30);
+        assert!(s.is_local(&next) && !s.is_local(&last));
     }
 
     #[test]

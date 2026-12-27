@@ -15494,6 +15494,7 @@ impl App {
             world_lights: studio_view.is_none() && !self.placed_only(),
             others_attached_lights: self.settings.others_attached_lights,
             max_lights: self.settings.local_light_count as usize,
+            photo: self.snapshots.capturing.is_some(),
         });
         let (lights, spot_shadows) = match &light_view {
             Some(view) if !scene_paused => self.scene.local_lights(&self.world, &mut gfx.renderer, view, &placed),

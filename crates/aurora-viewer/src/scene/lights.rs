@@ -97,6 +97,9 @@ pub struct LightView {
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
     /// nearby lights": RenderLocalLightCount); 0, none.
     pub max_lights: usize,
+    /// The frame carries a part of a photo, a face of a 360° snapshot or a
+    /// film's image: a studio spot's gobo is there at once.
+    pub photo: bool,
 }
 
 /// A light that may enter the frame's list.
@@ -400,7 +403,7 @@ impl Scene {
         let mut making = Vec::new();
         for c in &mut lights {
             if let (Some(mut id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
-                if placed_idx(c.idx) && !self.textures.gobo_ready(&id) {
+                if placed_idx(c.idx) && !self.textures.gobo_ready(&id, view.photo) {
                     // the spot keeps the picture it has until then, or its
                     // round beam
                     making.push(id);
@@ -410,6 +413,8 @@ impl Scene {
                     };
                     id = *shown;
                 }
+                // (the gobo it had is let go before the new one has a place on
+                // the card: with the card full, that place is the old one's)
                 let slot = self.projected_texture(renderer, c.idx, id);
                 // (a studio spot keeps its round beam until its texture is
                 // there, and when it never comes: no grey square meanwhile)
@@ -834,6 +839,7 @@ mod tests {
             world_lights: true,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
+            photo: false,
         }
     }
 
