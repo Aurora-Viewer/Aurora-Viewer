@@ -577,6 +577,12 @@ impl App {
             ui::director::set_tab(&self.egui_ctx, ui::director::Tab::Output);
             return;
         }
+        // (begun as the window comes back from the memory's pause: this frame
+        // is still the sky alone, the world is back within a reading of the
+        // memory)
+        if self.scene.drawing_paused {
+            return;
+        }
         let Some((recording, _)) = &self.director.recording else {
             return;
         };

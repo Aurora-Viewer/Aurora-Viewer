@@ -70,6 +70,61 @@ pub(crate) fn film_image_goes(window_is_back: bool, unused: Duration) -> bool {
     window_is_back || unused > FILM_IMAGE_KEPT
 }
 
+/// The image a live film's frames are drawn to while the window gives none,
+/// kept from one to the next, and when it is asked for again after the video
+/// memory refused it.
+pub(crate) struct FilmImage<T> {
+    image: Option<T>,
+    /// When a frame last wanted it, refused or not.
+    asked: Option<Instant>,
+    retry: crate::gpu_alloc::Backoff,
+}
+
+impl<T> Default for FilmImage<T> {
+    fn default() -> Self {
+        FilmImage {
+            image: None,
+            asked: None,
+            retry: Default::default(),
+        }
+    }
+}
+
+impl<T: Clone> FilmImage<T> {
+    /// The image for a film's frame: the last one if it still `fits` the
+    /// window, or the one `make` gives. `None` while the video memory refuses
+    /// it: that frame of the film is left out.
+    pub fn get(&mut self, now: Instant, fits: impl Fn(&T) -> bool, make: impl FnOnce() -> Result<T, String>) -> Option<T> {
+        self.asked = Some(now);
+        self.image = self.image.take().filter(fits);
+        if self.image.is_none() && self.retry.ready(now) {
+            match make() {
+                Ok(image) => {
+                    self.retry.succeeded();
+                    self.image = Some(image);
+                }
+                Err(e) => {
+                    log::warn!("film without a window: its image was refused, the film gets no picture for now: {e}");
+                    self.retry.failed(now);
+                }
+            }
+        }
+        self.image.clone()
+    }
+
+    /// A frame that does not draw to it: the image goes once it is of no
+    /// use ([`film_image_goes`]), and the wait after a refusal with it, or
+    /// the next film would begin with what is left of up to 30 s.
+    pub fn rest(&mut self, now: Instant, window_is_back: bool) {
+        if self
+            .asked
+            .is_some_and(|asked| film_image_goes(window_is_back, now.saturating_duration_since(asked)))
+        {
+            *self = Self::default();
+        }
+    }
+}
+
 /// Which capture a frame carries: the scene alone wins over the whole
 /// frame (one answer resets both requests), none when the surface cannot be
 /// read back.
@@ -303,6 +358,34 @@ mod tests {
         assert!(film_image_goes(false, Duration::from_millis(2001)));
         // the window is back
         assert!(film_image_goes(true, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_refused_film_image_is_asked_for_again_and_at_once_by_the_next_film() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let refused = || Err("full".to_owned());
+        let not_asked = || -> Result<u32, String> { panic!("asked for too soon") };
+        let mut film = FilmImage::default();
+        assert_eq!(film.get(at(0), |_| true, refused), None);
+        // the pictures go on being wanted: left out, the card not asked
+        assert_eq!(film.get(at(42), |_| true, not_asked), None);
+        film.rest(at(60), false);
+        assert_eq!(film.get(at(1_999), |_| true, not_asked), None);
+        // 2 s later it is asked for again; refused once more, 4 s later
+        assert_eq!(film.get(at(2_000), |_| true, refused), None);
+        assert_eq!(film.get(at(5_999), |_| true, not_asked), None);
+        assert_eq!(film.get(at(6_000), |_| true, || Ok(7)), Some(7));
+        // kept, until the window has another size
+        assert_eq!(film.get(at(6_042), |_| true, not_asked), Some(7));
+        assert_eq!(film.get(at(6_084), |_| false, || Ok(8)), Some(8));
+        // refused at a new size, then the film ends, or the window is back:
+        // the next film asks at once
+        for (rest, back) in [(8_200, false), (6_130, true)] {
+            assert_eq!(film.get(at(6_126), |_| false, refused), None);
+            film.rest(at(rest), back);
+            assert_eq!(film.get(at(rest + 1), |_| true, || Ok(9)), Some(9));
+        }
     }
 
     #[test]

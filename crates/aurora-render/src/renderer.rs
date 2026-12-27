@@ -3781,11 +3781,8 @@ pub(crate) struct Backend {
     /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
     /// What a live film's frames are drawn to while the window gives no
-    /// image (`Capture::needs_no_window`), with when the last one was: kept
-    /// from one to the next (`film_image_goes`).
-    film_image: Option<(wgpu::Texture, Instant)>,
-    /// When `film_image` is asked for again after the video memory refused it.
-    film_image_backoff: crate::gpu_alloc::Backoff,
+    /// image (`Capture::needs_no_window`).
+    film_image: crate::packet::FilmImage<wgpu::Texture>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -8392,8 +8389,7 @@ impl Backend {
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
-            film_image: None,
-            film_image_backoff: crate::gpu_alloc::Backoff::default(),
+            film_image: Default::default(),
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -15055,35 +15051,17 @@ impl Backend {
     /// The image of a live film's frame without the window: the last one's,
     /// or a new one at the first and after a change of size. `None` while the
     /// video memory refuses it: the film gets no picture then, and its next
-    /// one fills the gap. Drawn to all the same, each of its pictures would be
-    /// black or an old one.
+    /// ones stand for the gap (recorder.rs `Pace::due`). Drawn to all the
+    /// same, each of its pictures would be black or an old one.
     fn film_image(&mut self, now: Instant) -> Option<wgpu::Texture> {
-        let (size, format) = ((self.config.width, self.config.height), self.config.format);
-        let image = match self.film_image.take() {
-            Some((image, _)) if (image.width(), image.height()) == size && image.format() == format => image,
-            _ if !self.film_image_backoff.ready(now) => return None,
-            _ => {
-                let desc = self.offscreen_desc("film without a window");
-                let bytes = u64::from(size.0) * u64::from(size.1) * u64::from(format.block_copy_size(None).unwrap_or(4));
-                match crate::gpu_alloc::try_texture(&self.device, &desc, &Default::default(), bytes, false) {
-                    Ok((image, _)) => {
-                        self.film_image_backoff.succeeded();
-                        image
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "film without a window ({} x {}): its image was refused, the film gets no picture for now: {e}",
-                            size.0,
-                            size.1
-                        );
-                        self.film_image_backoff.failed(now);
-                        return None;
-                    }
-                }
-            }
-        };
-        self.film_image = Some((image.clone(), now));
-        Some(image)
+        let desc = self.offscreen_desc("film without a window");
+        let bytes = u64::from(desc.size.width) * u64::from(desc.size.height) * u64::from(desc.format.block_copy_size(None).unwrap_or(4));
+        let device = &self.device;
+        self.film_image.get(
+            now,
+            |image| image.size() == desc.size && image.format() == desc.format,
+            || crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false).map(|(image, _)| image),
+        )
     }
 
     /// Render one frame from its packet.
@@ -16416,11 +16394,8 @@ impl Backend {
                 self.film_image(t_acquire).map(FrameTarget::Film)
             }
             (image, _) => {
-                if window_frame
-                    && let Some((_, last)) = &self.film_image
-                    && crate::packet::film_image_goes(image.is_some(), t_acquire.saturating_duration_since(*last))
-                {
-                    self.film_image = None;
+                if window_frame {
+                    self.film_image.rest(t_acquire, image.is_some());
                 }
                 image
             }

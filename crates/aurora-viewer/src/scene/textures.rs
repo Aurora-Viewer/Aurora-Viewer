@@ -6684,7 +6684,12 @@ impl TextureStreamer {
         self.in_front = in_front;
         self.minimized = minimized;
         self.film = film;
-        self.film_stops &= film == Film::Live;
+        if film != Film::Live {
+            // (here and not at the next reading: a recording begun before it
+            // would go on counting from the last one's)
+            self.film_short = Default::default();
+            self.film_stops = false;
+        }
     }
 
     /// The live recording is to stop: behind, the viewer stays past the
@@ -11328,6 +11333,25 @@ mod tests {
         current.epoch = fresh;
         s.uploads.push(current, shows(true, 1.0));
         assert_eq!(s.uploads.pop(&mut s.trash).unwrap().epoch, fresh);
+    }
+
+    #[test]
+    fn a_recording_begun_right_after_a_stopped_one_counts_its_own_time() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let t0 = Instant::now();
+        let reading = |s: &mut TextureStreamer, n: u32| {
+            s.film_stops = s.film_short.update(t0 + BUDGET_EVERY * n, Some(true));
+            s.film_stops()
+        };
+        s.set_window_state(false, false, Film::Live);
+        let stopped = (0..).find(|&n| reading(&mut s, n)).expect("it stops");
+        s.set_window_state(false, false, Film::Live);
+        assert!(s.film_stops(), "until the recording has ended");
+        // it ends and the next one begins, no reading of the memory between
+        s.set_window_state(false, false, Film::None);
+        assert!(!s.film_stops());
+        s.set_window_state(false, false, Film::Live);
+        assert!(!reading(&mut s, stopped + 1));
     }
 
     #[test]

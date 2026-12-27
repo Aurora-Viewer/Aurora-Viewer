@@ -184,10 +184,12 @@ pub fn output_section(
     } else {
         live_part(ui, p, options, &render, recording, finishing, live, actions);
     }
-    let writing = recording.is_some() || render.progress.is_some() || finishing;
-    if out_of_memory && !writing {
-        note(ui, aurora_i18n::tr!("director-record-out-of-memory"), p.warn);
+    // (said at once, the encoder still at work: whether the film was saved
+    // follows below)
+    if out_of_memory {
+        note(ui, aurora_i18n::tr!("director-record-memory-full"), p.warn);
     }
+    let writing = recording.is_some() || render.progress.is_some() || finishing;
     last_film(ui, p, writing, last, actions);
 }
 
