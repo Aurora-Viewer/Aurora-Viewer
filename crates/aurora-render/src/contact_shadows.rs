@@ -36,14 +36,19 @@
 //! blended faces then also receive them.
 //!
 //! How deep a caster is: one depth a pixel does not say. Right behind its
-//! visible face, and near the pixel, the march is sure. Further behind, it
-//! guesses the caster as deep as it is wide along the ray
-//! ([`OCCLUDER_DEPTH`], [`DEPTH_FOR_WIDTH`]) and leaves the guess in the
-//! mask: the sun's shadow map, too coarse to draw a contact but not to say
+//! visible face, and near the pixel, the march is sure, and so it is of a
+//! caster it meets within a centimetre or two. Further off, it guesses the
+//! caster as deep as it is wide along the ray ([`OCCLUDER_DEPTH`],
+//! [`DEPTH_FOR_WIDTH`]) and leaves the guess in the mask: the sun's shadow map, too coarse to draw a contact but not to say
 //! whether the place is in the shade, settles it (`contact_light` in
 //! common.wgsl). Further off than a few centimetres the shadow is the map's
 //! alone. The edges are then softened, more and more with the distance to the
 //! caster (contact_shadows_filter.wgsl).
+//!
+//! How far the march goes: 60 pixels, and 15 cm at least from 40 cm on: a
+//! pixel near the camera takes its last samples further and further apart
+//! (`stretch_of`), or the march would end inside the toe it meets and take it
+//! for a thin thing.
 //!
 //! What takes none: a surface turned from the light (`turned_from_light`,
 //! contact_shadows.wgsl). The march finds that surface itself in front of
@@ -71,9 +76,14 @@ const SAMPLE_COUNT: f32 = 60.0;
 const HARD_SHADOW_SAMPLES: f32 = 4.0;
 
 /// The most samples per pixel (8 times Bend's), for a photo up to 8 times
-/// taller than the viewfinder's view of it: 9 depth reads per thread, 2.3 KB
-/// of workgroup memory.
+/// taller than the viewfinder's view of it: 9 depth reads per thread, 39
+/// where the wavefront has a pixel near the camera ([`STRETCH_MOST`]), and
+/// 10 KB of workgroup memory (of the 16 KB every device has).
 pub(crate) const MAX_SAMPLE_COUNT: i32 = 480;
+
+/// How many times its samples the march is long at most, in pixels, for a
+/// pixel near the camera (contact_shadows.wgsl `STRETCH_MOST`).
+const STRETCH_MOST: i32 = 5;
 
 /// The samples per pixel and the hard ones for an image `scale` times
 /// taller than the viewfinder's view of the same field (1 in the window).
@@ -106,6 +116,7 @@ pub(crate) fn shader_source(count: i32, hard: i32) -> String {
         constant("HARD_SHADOW_SAMPLES", 4, hard),
         constant("FADE_OUT_SAMPLES", 12, count / 5),
         constant("READ_COUNT", 2, count / WAVE_SIZE + 2),
+        constant("READ_MOST", 6, STRETCH_MOST * count / WAVE_SIZE + 2),
     ] {
         out = out.replacen(&from, &to, 1);
     }
@@ -113,8 +124,9 @@ pub(crate) fn shader_source(count: i32, hard: i32) -> String {
 }
 
 /// How far, in pixels of the image, the contact shadow of a pixel reads the
-/// depth around it at `scale` ([`samples`]): its samples, the bilinear
-/// read beside the ray, and the filter's two radii (contact_shadows_filter.wgsl).
+/// depth around it at `scale` ([`samples`]): its samples, stretched as they
+/// are near the camera ([`STRETCH_MOST`]), the bilinear read beside the ray,
+/// and the filter's two radii (contact_shadows_filter.wgsl).
 /// A photo drawn in tiles draws this much around each one; 0 when the
 /// contact shadows are off (`on`, the setting; `AURORA_CONTACT_SHADOWS`
 /// included).
@@ -122,7 +134,7 @@ pub fn tile_reach(on: bool, scale: f32) -> u32 {
     if Override::from_env().needed(on) {
         let count = samples(scale).0;
         let spread: f32 = spread_lengths(count).iter().map(|l| SPREAD_MOST * l / SAMPLE_COUNT).sum();
-        count as u32 + 1 + 2 + spread.ceil() as u32
+        (STRETCH_MOST * count) as u32 + 1 + 2 + spread.ceil() as u32
     } else {
         0
     }
@@ -558,7 +570,13 @@ pub(crate) fn variant_source(variant: Variant) -> String {
         Variant::Short => shader_source(16, 1),
         Variant::NoEarlyOut => {
             let mut src = lf();
-            cut(&mut src, "    if (workgroupUniformLoad(&any_live) == 0u) {", "    }\n", "");
+            // (every wavefront reads as far as a near pixel looks)
+            cut(
+                &mut src,
+                "    let live = workgroupUniformLoad(&any_live);\n",
+                "    }\n",
+                "    let live = 3u;\n",
+            );
             src
         }
         Variant::NoShared => without_shared(lf()),
@@ -1346,11 +1364,12 @@ mod tests {
         assert_eq!(samples(8.0), (480, 32));
         assert_eq!(samples(20.0), (MAX_SAMPLE_COUNT, 32));
         // the tiles' guard band covers the samples and the filter
-        // (the rays, the bilinear read, the filter's 2 pixels, then what its
+        // (the rays at their longest, the bilinear read, the filter's 2
+        // pixels, then what its
         // second pass spreads: 7 pixels for a march of 60, over the three
         // passes of this one, for marches of 60, 120 and 240)
-        assert_eq!(tile_reach(true, 1.0), 60 + 1 + 2 + 7);
-        assert_eq!(tile_reach(true, 4.0), 240 + 1 + 2 + 49);
+        assert_eq!(tile_reach(true, 1.0), 300 + 1 + 2 + 7);
+        assert_eq!(tile_reach(true, 4.0), 1200 + 1 + 2 + 49);
     }
 
     #[test]
@@ -1365,10 +1384,23 @@ mod tests {
             "const HARD_SHADOW_SAMPLES: i32 = 16;",
             "const FADE_OUT_SAMPLES: i32 = 48;",
             "const READ_COUNT: i32 = 5;",
+            "const READ_MOST: i32 = 20;",
         ] {
             assert!(photo.contains(line), "{line}");
         }
-        for line in ["const SAMPLE_COUNT: i32 = 60;", "const READ_COUNT: i32 = 2;"] {
+        assert!(bend.contains(&format!("const STRETCH_MOST: i32 = {STRETCH_MOST};")));
+        // the furthest sample a thread reads is in the memory the wavefront
+        // shares
+        for count in [60, 16, 240, MAX_SAMPLE_COUNT] {
+            let furthest = WAVE_SIZE + STRETCH_MOST * (count - 1) + 2;
+            assert!(4 * WAVE_SIZE * (STRETCH_MOST * count / WAVE_SIZE + 2) <= 16_000, "{count}");
+            assert!(furthest < WAVE_SIZE * (STRETCH_MOST * count / WAVE_SIZE + 2), "{count}");
+        }
+        for line in [
+            "const SAMPLE_COUNT: i32 = 60;",
+            "const READ_COUNT: i32 = 2;",
+            "const READ_MOST: i32 = 6;",
+        ] {
             assert!(!photo.contains(line), "{line}");
         }
     }
@@ -1963,12 +1995,20 @@ mod tests {
     /// Bend's shell gave the ground a band in the shape of the ball's
     /// outline, with a lit gap between the two: the ray from right under the
     /// ball goes further behind its visible face than the shell (grid report
-    /// of 2026-12-27).
+    /// of 2026-12-27). In an image three times finer, as seen from a third of
+    /// the distance, the march of 60 pixels ended inside the ball, and its
+    /// shadow came out in pieces.
     #[test]
     #[ignore = "requires a GPU"]
     fn the_shadow_of_what_hovers_reaches_it() {
         let _gpu = crate::test_gpu::lock();
-        let (w, h) = (960u32, 540u32);
+        for (w, h) in [(960, 540), (1620, 1620)] {
+            hovering_ball(w, h);
+        }
+    }
+
+    /// [`the_shadow_of_what_hovers_reaches_it`] in an image of `w` by `h`.
+    fn hovering_ball(w: u32, h: u32) {
         // the camera's space: 0.5 m from the ball, 40 degrees down at it
         let pitch = 40f32.to_radians();
         let up = Vec3::new(0.0, pitch.cos(), pitch.sin());
@@ -1999,10 +2039,11 @@ mod tests {
             let light = (rig_proj(w, h) * sun.extend(0.0)).to_array();
             for variant in [Variant::Bend, Variant::NoShared] {
                 let (_, soft) = rig.masks(variant, 1.0, light, 0);
-                // the ground within 5 cm of the ball on the screen (27 pixels;
-                // further off the shadow map takes over): how far from the shadow's edge each pixel is
-                // (metres, under 0 inside), and what the mask says
-                let (mut shade, mut sure, mut told, mut lit, mut wrong) = (0, 0, 0, 0, 0);
+                // the ground within 5 cm of the ball on the screen (further
+                // off the shadow map takes over): how far from the shadow's
+                // edge each pixel is (metres, under 0 inside), and what the
+                // mask says; within 1 cm, whatever the map says
+                let (mut shade, mut told, mut close, mut sure, mut lit, mut wrong) = (0, 0, 0, 0, 0, 0);
                 for y in 0..h {
                     for x in 0..w {
                         let ray = Vec3::new(
@@ -2011,31 +2052,41 @@ mod tests {
                             -1.0,
                         );
                         let miss = (ball - ray * (ball.dot(ray) / ray.length_squared())).length() - radius;
-                        let off = miss / (0.5 * 2.0 / h as f32);
                         let away = ground / ray.dot(up);
-                        if !(1.0..27.0).contains(&off) || away <= 0.0 {
+                        if miss < 1.0 / h as f32 || miss > 0.05 || away <= 0.0 {
                             continue;
                         }
                         let to_ball = ball - ray * away;
                         let edge = (to_ball - sun * to_ball.dot(sun)).length() - radius;
                         let mask = &soft[((y * w + x) * 4) as usize..][..4];
-                        // (the edges' softness apart: 6 mm, 3 pixels)
+                        // (the edges' softness apart: 6 mm)
                         if edge < -0.006 {
                             shade += 1;
-                            sure += usize::from(mask[0] > 128);
                             told += usize::from(mask[0].max(mask[2]) > 128);
+                            if miss < 0.01 {
+                                close += 1;
+                                sure += usize::from(mask[0] > 128);
+                            }
                         } else if edge > 0.012 {
                             lit += 1;
                             wrong += usize::from(mask[0] > 64);
                         }
                     }
                 }
-                let what = format!("{variant:?}, sun {:.0} {:.0}", azimuth.to_degrees(), elevation.to_degrees());
-                println!("{what}: shade {shade}, sure {sure}, told {told}; lit {lit}, wrong {wrong}");
+                let what = format!(
+                    "{w} x {h}, {variant:?}, sun {:.0} {:.0}",
+                    azimuth.to_degrees(),
+                    elevation.to_degrees()
+                );
+                println!("{what}: shade {shade}, told {told}; close {close}, sure {sure}; lit {lit}, wrong {wrong}");
                 assert!(shade > 200, "{what}: {shade} pixels of shade to compare");
                 assert!(
                     told * 100 >= shade * 90,
                     "{what}: {told} of {shade} pixels in the ball's shadow are told so"
+                );
+                assert!(
+                    sure * 100 >= close * 90,
+                    "{what}: {sure} of {close} pixels in shadow beside the ball are surely so"
                 );
                 assert!(wrong * 100 <= lit * 3, "{what}: {wrong} of {lit} pixels in the sun are dark");
             }

@@ -1,4 +1,4 @@
-//! AURORA_DEMO_CONTACT_SHADOWS=paws|thin|round|arm: what the sun's contact
+//! AURORA_DEMO_CONTACT_SHADOWS=paws|fur|thin|round|arm[:near]: what the sun's contact
 //! shadows have to get right, close up (aurora-render `contact_shadows.rs`),
 //! on a pale level plate at (100, 100), away from the plaza.
 //!
@@ -8,6 +8,8 @@
 //!   visible face by more than its own height. The shadow must reach the
 //!   toes, with no lit gap between them and a band in the shape of their
 //!   outline, and its edge must be soft.
+//! - `fur`: the same paws with a fringe of fur tips round the toes, thin and
+//!   just over the ground: no lit specks between the tips and the shadow.
 //! - `thin`: a post 3 cm wide and a panel 2 cm thick beside each other. What
 //!   is thin must not darken the ground behind it as a thick body does: the
 //!   shadow at their feet stays about as wide as they are.
@@ -18,6 +20,10 @@
 //! - `arm`: hips and an arm hanging a few centimetres in front of them, on the
 //!   light's side. The arm's shadow on the hip is the shadow map's, soft: no
 //!   dark patch cut out of it where the march reaches the arm.
+//!
+//! `:near` looks from three times nearer: the march, 60 pixels long, is then
+//! 3 cm of ground, less than the soft edge of the shadow map. No outline of the
+//! toes may show in it.
 //!
 //! AURORA_DEMO_SUN="<azimuth>,<elevation>" turns the sun: the view looks
 //! east, so 0 is ahead of the camera and 180 behind it. An automated capture
@@ -38,22 +44,31 @@ const PLATE: Vec3 = Vec3::new(9.0, 9.0, 0.4);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Paws,
+    Fur,
     Thin,
     Round,
     Arm,
 }
 
-fn mode_named(value: &str) -> Option<Mode> {
-    match value.trim() {
+/// The scene a value names, and whether it is seen from near.
+fn mode_named(value: &str) -> Option<(Mode, bool)> {
+    let (name, near) = match value.trim().split_once(':') {
+        Some((name, "near")) => (name, true),
+        Some(_) => return None,
+        None => (value.trim(), false),
+    };
+    let mode = match name {
         "1" | "paws" => Some(Mode::Paws),
+        "fur" => Some(Mode::Fur),
         "thin" => Some(Mode::Thin),
         "round" => Some(Mode::Round),
         "arm" => Some(Mode::Arm),
         _ => None,
-    }
+    };
+    mode.map(|mode| (mode, near))
 }
 
-fn mode() -> Option<Mode> {
+fn mode() -> Option<(Mode, bool)> {
     mode_named(std::env::var("AURORA_DEMO_CONTACT_SHADOWS").ok()?.as_str())
 }
 
@@ -83,8 +98,9 @@ const CLOTH: [f32; 4] = [0.25, 0.3, 0.45, 1.0];
 /// How high the toes' undersides and the claws' tips are over the ground (m).
 const TOE_LIFT: f32 = 0.018;
 
-/// One paw, its toes towards the camera, turned by `turn` about its leg.
-fn paw(at: Vec3, turn: f32) -> Vec<Part> {
+/// One paw, its toes towards the camera, turned by `turn` about its leg, with
+/// the fringe of its fur round the toes or without.
+fn paw(at: Vec3, turn: f32, fur: bool) -> Vec<Part> {
     let q = Quat::from_rotation_z(turn);
     let part = |local: Vec3, tilt: Quat, size: Vec3, form: Form, color: [f32; 4]| Part {
         at: at + q * local,
@@ -134,15 +150,30 @@ fn paw(at: Vec3, turn: f32) -> Vec<Part> {
             Form::Ball,
             CLAW,
         ));
+        if fur {
+            // five tips fanned round the toe's front, down to the ground
+            for i in -2..=2 {
+                let round = i as f32 * 0.45;
+                let out = Vec3::new(-round.cos(), round.sin() * 0.55, 0.0);
+                parts.push(part(
+                    Vec3::new(front, side * 0.05, TOE_LIFT + 0.012) + out * 0.048,
+                    Quat::from_rotation_z(-round) * Quat::from_rotation_y(-0.5),
+                    Vec3::new(0.026, 0.006, 0.004),
+                    Form::Ball,
+                    PALE,
+                ));
+            }
+        }
     }
     parts
 }
 
 fn parts(mode: Mode) -> Vec<Part> {
     match mode {
-        Mode::Paws => {
-            let mut parts = paw(Vec3::new(0.06, 0.12, 0.0), 0.1);
-            parts.extend(paw(Vec3::new(-0.05, -0.12, 0.0), -0.15));
+        Mode::Paws | Mode::Fur => {
+            let fur = mode == Mode::Fur;
+            let mut parts = paw(Vec3::new(0.06, 0.12, 0.0), 0.1, fur);
+            parts.extend(paw(Vec3::new(-0.05, -0.12, 0.0), -0.15, fur));
             parts
         }
         Mode::Thin => vec![
@@ -213,23 +244,30 @@ fn centre() -> Vec3 {
 
 /// The capture's view, eye and target: down at the parts, from as near as a
 /// resident looks at their own feet.
-fn view_of(mode: Mode) -> (Vec3, Vec3) {
+fn view_of(mode: Mode, near: bool) -> (Vec3, Vec3) {
     let c = centre();
     let (back, up, look) = match mode {
-        Mode::Paws => (0.95, 0.7, 0.04),
+        Mode::Paws | Mode::Fur => (0.95, 0.7, 0.04),
         Mode::Thin => (1.5, 1.0, 0.12),
         Mode::Round => (1.5, 0.75, 0.3),
         Mode::Arm => (1.3, 0.85, 0.58),
     };
-    (c + Vec3::new(-back, 0.0, up), c + Vec3::Z * look)
+    let (eye, target) = (c + Vec3::new(-back, 0.0, up), c + Vec3::Z * look);
+    if near {
+        // at the toes of the nearer paw
+        let target = c + Vec3::new(-0.17, -0.1, 0.02);
+        (target + (eye - c - Vec3::Z * look) / 3.0, target)
+    } else {
+        (eye, target)
+    }
 }
 
 pub fn view() -> Option<(Vec3, Vec3)> {
-    mode().map(view_of)
+    mode().map(|(mode, near)| view_of(mode, near))
 }
 
 pub fn events() -> Vec<NetEvent> {
-    let Some(mode) = mode() else {
+    let Some((mode, _)) = mode() else {
         return Vec::new();
     };
     let top = centre();
@@ -270,24 +308,29 @@ mod tests {
 
     #[test]
     fn the_scene_comes_from_its_name() {
-        assert_eq!(mode_named("1"), Some(Mode::Paws));
-        assert_eq!(mode_named(" paws "), Some(Mode::Paws));
-        assert_eq!(mode_named("thin"), Some(Mode::Thin));
-        assert_eq!(mode_named("round"), Some(Mode::Round));
-        assert_eq!(mode_named("arm"), Some(Mode::Arm));
+        assert_eq!(mode_named("1"), Some((Mode::Paws, false)));
+        assert_eq!(mode_named(" paws "), Some((Mode::Paws, false)));
+        assert_eq!(mode_named("thin"), Some((Mode::Thin, false)));
+        assert_eq!(mode_named("round"), Some((Mode::Round, false)));
+        assert_eq!(mode_named("arm"), Some((Mode::Arm, false)));
+        assert_eq!(mode_named("fur"), Some((Mode::Fur, false)));
+        assert_eq!(mode_named("paws:near"), Some((Mode::Paws, true)));
+        assert_eq!(mode_named("paws:far"), None);
         assert_eq!(mode_named("0"), None);
     }
 
     #[test]
     fn the_parts_stand_on_the_plate_and_the_toes_over_it() {
-        for mode in [Mode::Paws, Mode::Thin, Mode::Round, Mode::Arm] {
+        for mode in [Mode::Paws, Mode::Fur, Mode::Thin, Mode::Round, Mode::Arm] {
             for p in parts(mode) {
                 assert!(p.at.truncate().length() + p.size.max_element() * 0.5 < PLATE.x * 0.5, "{p:?}");
                 assert!(p.at.z > 0.0, "{p:?}");
             }
             // the view looks down at them from in front
-            let (eye, target) = view_of(mode);
-            assert!(eye.x < target.x && eye.z > target.z && eye.distance(target) < 2.5);
+            for near in [false, true] {
+                let (eye, target) = view_of(mode, near);
+                assert!(eye.x < target.x && eye.z > target.z && eye.distance(target) < 2.5);
+            }
         }
         let claws: Vec<Part> = parts(Mode::Paws).into_iter().filter(|p| p.color == CLAW).collect();
         assert_eq!(claws.len(), 6);

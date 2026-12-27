@@ -1167,8 +1167,8 @@ more tiles than the photo divided by it: 15 tiles of 640 x 600 for
 3200 x 1800 with `AURORA_DEMO_SNAPSHOT_TILE=1024`. The bloom widens the band
 to 346 pixels, the depth of field to its largest blur in the photo's pixels
 and 70 to 102 more (the tiles of 32 pixels its blur is looked for in), and the
-contact shadows to their rays (60 pixels times the photo's
-height over the viewfinder's, at most 480) and what their softening reads
+contact shadows to their longest rays (300 pixels times the photo's
+height over the viewfinder's, at most 2400) and what their softening reads
 (10 pixels in a photo of the viewfinder's size, 112 at most), at
 most a quarter of the forced side: with `AURORA_BLOOM=1`, compare a
 7680 x 4320 photo in one pass with the same in 6 tiles
@@ -6859,7 +6859,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PLANTS=1`, `far`, `dense` or `hedge[,<turn>]` | Linden trees and grass: every species near or far along the start view, a forest, or pines close to the eye that the view turns past |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
-| `AURORA_DEMO_CONTACT_SHADOWS=paws`, `thin`, `round` or `arm` | Paws whose toes hover over a plate, a thin post and panel, a belted ball, or an arm beside a hip, close up (contact shadows) |
+| `AURORA_DEMO_CONTACT_SHADOWS=paws`, `fur`, `thin`, `round` or `arm`, `[:near]` | Paws whose toes hover over a plate, without or with fur tips, a thin post and panel, a belted ball, or an arm beside a hip, close up or from 40 cm (contact shadows) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
@@ -7580,7 +7580,7 @@ both open states and the selection count. Capture at frame 620.
   (frame 780 at 60 fps), the ground under the hovering shoe takes its
   contact shadow; with `AURORA_CONTACT_SHADOWS=shell` it stays lit, a
   thin dark line along the sole's edge.
-- **`AURORA_DEMO_CONTACT_SHADOWS=paws|thin|round|arm`** (`demo_contact_shadows.rs`):
+- **`AURORA_DEMO_CONTACT_SHADOWS=paws|fur|thin|round|arm[:near]`** (`demo_contact_shadows.rs`):
   what the sun's contact shadows have to get right, close up on a pale level
   plate at (100, 100). A capture holds the view, which looks east:
   `AURORA_DEMO_SUN=10,65` puts the sun ahead of it, `170,65` behind.
@@ -7591,6 +7591,12 @@ both open states and the selection count. Capture at frame 620.
     `AURORA_CONTACT_SHADOWS=shell` the ground keeps a dark line in the shape
     of the toes' outline, with a lit gap between it and the toes. The same
     with FSR (`AURORA_AA=7`).
+  - `paws:near` under `320,45` and `fur:near` under `10,65`, from 40 cm, as
+    residents look at their own feet: the shadow of each toe, claw and fur
+    tip is whole and starts at it, in the shape the traced sun gives it for
+    the 5 cm nearest to it, with no dark spots away from the claws and no
+    lit specks between the tips. `fur` has the same tips from the distance
+    of `paws`.
   - `thin`, under `10,50` and `20,15`: no pale line between the post or the
     panel and its shadow, and the shadow at the post's foot is about as wide
     as the post.
