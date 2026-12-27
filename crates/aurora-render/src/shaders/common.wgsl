@@ -4465,7 +4465,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
 }
 
 // Local water controls and history. Opaque GTAO depth is never overwritten.
-struct WaterFxControls { area: vec4<f32>, previous: vec4<f32>, clock: vec4<f32>, counts: vec4<u32>, sea_area: vec4<f32>, sea: WaterSea, fine: vec4<f32>, wet: vec4<f32> };
+struct WaterFxControls { area: vec4<f32>, previous: vec4<f32>, clock: vec4<f32>, counts: vec4<u32>, sea_area: vec4<f32>, sea: WaterSea, fine: vec4<f32>, wet: vec4<f32>, far: vec4<f32> };
 struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> };
 @group(0) @binding(15) var water_field: texture_2d<f32>;
 @group(0) @binding(16) var<storage, read> water_events: array<WaterFxEvent>;
@@ -4521,10 +4521,29 @@ fn water_fx_exposure(packed: f32) -> vec2<f32> {
     let high=floor(packed/256.0);
     return vec2<f32>(high/255.0,(packed-high*256.0)/255.0);
 }
+// The far sea at `p`, round the sea grid (water_effects.rs `FarSea::at`, 128
+// cells of 16 m from row 1920: per cell its depth and its packed exposure,
+// then the previous one's): depth, swell reach, chop; open sea past it.
+fn water_fx_far(p: vec2<f32>) -> vec3<f32> {
+    let uv=(p-water_fx.far.xy)/max(water_fx.far.z,1.0);
+    if(any(uv<vec2<f32>(0.0)) || any(uv>vec2<f32>(1.0))){return vec3<f32>(20.0,1.0,1.0);}
+    let pos=clamp(uv*128.0-0.5,vec2<f32>(0.0),vec2<f32>(127.0));
+    let i=vec2<i32>(floor(pos));let j=min(i+vec2<i32>(1),vec2<i32>(127));let f=fract(pos);
+    return mix(mix(water_fx_far_texel(i),water_fx_far_texel(vec2<i32>(j.x,i.y)),f.x),
+        mix(water_fx_far_texel(vec2<i32>(i.x,j.y)),water_fx_far_texel(j),f.x),f.y);
+}
+fn water_fx_far_texel(c: vec2<i32>) -> vec3<f32> {
+    let t=textureLoad(water_ground,c+vec2<i32>(0,1920),0);
+    let now=vec3<f32>(t.x,water_fx_exposure(t.y));
+    if(water_fx.far.w>=1.0){return now;}
+    return mix(vec3<f32>(t.z,water_fx_exposure(t.w)),now,water_fx.far.w);
+}
 struct WaterSeaCell { depth: f32, shelter: vec2<f32>, travel: f32, travel_prev: f32, shadow: f32, chop: f32 };
-// The sea grid at `p`, bilinear; outside it, its nearest edge fading into
-// open sea over 120 m, the swell's travel going on as a plane wave from the
-// edge's (`WaterGround::sea_cell`, EDGE_FADE).
+// The sea grid at `p`, bilinear; outside it, its nearest edge: what stands
+// in the water there fades out over 120 m, its depth and exposure turn into
+// the far sea's over 32 m (without one, into the open sea's over the 120 m),
+// the swell's travel goes on as a plane wave from the edge's
+// (`WaterGround::sea_cell`, `FarSea::past_edge`).
 fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     let lo=water_fx.sea_area.xy;let extent=max(water_fx.sea_area.z,1.0);
     let inside=clamp(p,lo,lo+vec2<f32>(extent));
@@ -4535,9 +4554,12 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     let a=mix(mix(t00[0],t10[0],f.x),mix(t01[0],t11[0],f.x),f.y);
     let b=mix(mix(t00[1],t10[1],f.x),mix(t01[1],t11[1],f.x),f.y);
     let clear=b.x;
-    let out=smoothstep(0.0,120.0,distance(p,inside));
+    let past=distance(p,inside);
+    let out=smoothstep(0.0,120.0,past);
+    var sea=vec3<f32>(20.0,1.0,1.0);var to=out;
+    if(past>0.0 && water_fx.far.z>0.0){sea=water_fx_far(p);to=smoothstep(0.0,32.0,past);}
     var cell:WaterSeaCell;
-    cell.depth=mix(a.x,20.0,out);
+    cell.depth=mix(a.x,sea.x,to);
     cell.shelter=mix(vec2<f32>(a.y,clear),vec2<f32>(1.0,6.0),out);
     // the plane wave along the swell now, and the grid's refraction offset,
     // its edge's going on past the grid (faded out there, tens of metres of
@@ -4546,8 +4568,8 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     let plane=dot(p-lo,water_fx.sea.trains[0].xy);
     cell.travel=plane+a.z;
     cell.travel_prev=plane+b.z;
-    cell.shadow=mix(a.w,1.0,out);
-    cell.chop=mix(b.y,1.0,out);
+    cell.shadow=mix(a.w,sea.y,to);
+    cell.chop=mix(b.y,sea.z,to);
     return cell;
 }
 // The swell's ray label at `p` (x: its offset from the open plane across
@@ -5052,6 +5074,13 @@ fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
     // (water_fx_runup)
     at.runup=1.0-smoothstep(8.0,16.0,max(-at.bed,0.0)/max(fall,1e-4));
     if(inside>0.0 && at.bed<0.9){at.runup=mix(at.runup,water_fx_runup(p,at.wave),inside);}
+    // (no surf nor swash on the distant shores: on their cells of 16 m the
+    // whole of a breaker's front was one flat white sheet)
+    let lo=water_fx.sea_area.xy;
+    at.far=smoothstep(0.0,32.0,distance(p,clamp(p,lo,lo+vec2<f32>(max(water_fx.sea_area.z,1.0)))));
+    // (none without a far sea: the open sea's)
+    at.far*=step(1.0,water_fx.far.z);
+    at.runup*=1.0-at.far;
     return at;
 }
 // Coarse height/velocity/foam above, fine slope/height/foam below. The

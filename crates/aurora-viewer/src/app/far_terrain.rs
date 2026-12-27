@@ -6,6 +6,9 @@ use crate::far_terrain::objects::{Limits, Step};
 use crate::far_terrain::{self, Input};
 use std::collections::{HashMap, HashSet};
 
+/// The heights Far Terrain kept of some regions.
+type SavedLand = Vec<(far_terrain::heights::Cell, std::sync::Arc<far_terrain::heights::RegionHeights>)>;
+
 impl App {
     /// The grid's name for what is kept of its regions, None in the demo.
     fn far_grid(&self) -> Option<String> {
@@ -104,31 +107,55 @@ impl App {
         3.0 * aurora_render::gpu_cull::edge_margin(self.scene.draw_distance)
     }
 
-    /// The heights kept of the regions around the camera and what it looks
-    /// at, for the sea's waves (scene/water_land.rs): under the rules of the
-    /// far terrain drawn from them.
-    pub(super) fn saved_land(&mut self) -> Vec<(far_terrain::heights::Cell, std::sync::Arc<far_terrain::heights::RegionHeights>)> {
+    /// The heights kept of the regions within `reach` of `at` (region m):
+    /// under the rules of the far terrain drawn from them.
+    fn heights_kept(&mut self, at: glam::Vec3, reach: u32) -> SavedLand {
         let Some((x, y)) = self
             .world
             .main_origin()
-            .filter(|_| self.settings.water_effects.render().enabled && crate::ui::minimap::header_image_shown(&self.world))
+            .filter(|_| crate::ui::minimap::header_image_shown(&self.world))
         else {
             return Vec::new();
         };
         let grid = self.far_grid();
         let grid = grid.as_deref().unwrap_or_default();
+        let at = (f64::from(x) + f64::from(at.x), f64::from(y) + f64::from(at.y));
         // (not while it runs for the maps' pictures alone: no far land then)
-        let Some(far) = self.far_terrain.as_mut().filter(|far| far.draws_land) else {
+        self.far_terrain
+            .as_mut()
+            .filter(|far| far.draws_land)
+            .map_or_else(Vec::new, |far| far.heights_around(grid, at, reach))
+    }
+
+    /// The heights kept round the camera, as far as the land map goes
+    /// (scene/land_map.rs).
+    pub(super) fn land_around(&mut self) -> SavedLand {
+        self.heights_kept(self.camera.position, 5)
+    }
+
+    /// The heights kept of the regions around the camera and what it looks
+    /// at, for the sea's waves (scene/water_land.rs).
+    pub(super) fn saved_land(&mut self) -> SavedLand {
+        if !self.settings.water_effects.render().enabled {
             return Vec::new();
-        };
-        let at = |p: glam::Vec3| (f64::from(x) + f64::from(p.x), f64::from(y) + f64::from(p.y));
-        let mut saved = far.heights_around(grid, at(self.camera.target));
-        for one in far.heights_around(grid, at(self.camera.position)) {
+        }
+        let mut saved = self.heights_kept(self.camera.target, 2);
+        for one in self.heights_kept(self.camera.position, 2) {
             if !saved.iter().any(|(cell, _)| *cell == one.0) {
                 saved.push(one);
             }
         }
         saved
+    }
+
+    /// Whether the far terrain can be drawn now (`studio`: the Avatar Studio's
+    /// view).
+    pub(super) fn far_terrain_shown(&self, studio: bool) -> bool {
+        far_terrain::wanted(&self.settings).is_some()
+            && self.in_world()
+            && !studio
+            && !self.settings.debug.hidden_types.terrain
+            && crate::ui::minimap::header_image_shown(&self.world)
     }
 
     /// This frame's far terrain, None while it is off or hidden, the square

@@ -27,7 +27,7 @@ impl Viewfinder {
             if side_panel::title(ui, p, aurora_i18n::tr!("photo-section-light")) {
                 self.light = false;
             }
-            // (no studio lights in the Avatar Studio: one page)
+            // (one page where there are none: out of the world)
             let studio = f.placed.as_ref().filter(|_| self.studio);
             if f.placed.is_some() {
                 let pages = [
