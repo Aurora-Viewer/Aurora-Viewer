@@ -1664,3 +1664,44 @@ fn a_superseded_view_still_reports_archive_damage() {
     assert!(w.chat_service.dirty, "archive maintenance is independent of view publication");
     clean(&w, &root);
 }
+
+#[test]
+fn settlement_waits_for_a_delayed_history_retry() {
+    let root = temp();
+    let mut w = world(&root);
+    settle(&mut w);
+    let token = w.chat_service.next_read();
+    let snapshot = w.chat_service.manager.snapshot(JANE);
+    let now = Instant::now();
+    w.chat_service.preview = Some((
+        JANE,
+        DirectView {
+            token,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+    w.chat_service.pending_reads.push_back(PendingRead {
+        resident: JANE,
+        token,
+        family: None,
+        read: ViewRead {
+            epoch: w.chat_service.manager.epoch(),
+            include_service: snapshot.service_presentation_allowed,
+            archive_serial: snapshot.archive_serial,
+            deleted_before_ticks: 0,
+            preview: snapshot.head_preview,
+        },
+        limit: PREVIEW_LIMIT,
+        retry_at: now + STITCH_RETRY_DELAY,
+        retry_until: Some(now + STITCH_RETRY_WINDOW),
+    });
+
+    w.chat_service_settle();
+
+    assert!(w.chat_service.active_read.is_none());
+    assert!(w.chat_service.pending_reads.is_empty());
+    assert!(!w.chat_service.preview.as_ref().unwrap().1.loading);
+    assert!(w.chat_service.take_preview(JANE).is_some());
+    clean(&w, &root);
+}

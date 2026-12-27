@@ -1612,11 +1612,18 @@ impl World {
         // each round answers what the last one queued
         for _ in 0..30 {
             assert!(self.chat_log.flush(Duration::from_secs(10)));
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while self.chat_service.active_read.is_some() {
+            let deadline = Instant::now() + STITCH_RETRY_WINDOW + Duration::from_secs(10);
+            let waiting = |service: &ChatService| {
+                service.active_read.is_some()
+                    || service
+                        .pending_reads
+                        .iter()
+                        .any(|request| service.read_is_current(request.resident, request.token))
+            };
+            while waiting(&self.chat_service) {
                 self.poll_chat_service();
                 assert!(Instant::now() < deadline, "stitched history read did not finish");
-                if self.chat_service.active_read.is_some() {
+                if waiting(&self.chat_service) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
