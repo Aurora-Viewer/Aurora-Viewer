@@ -257,6 +257,11 @@ fn relative(root: &Path, uri: &str) -> Result<Vec<u8>, AssetError> {
     read_document(&relative_path(root, uri)?, true)
 }
 fn collada_image_path(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
+    collada_image(root, uri).map(|(path, _)| path)
+}
+/// The file of a Collada texture and, when it is the one beside the .dae
+/// taken for a "file:" URI's own, missing path, that path.
+fn collada_image(root: &Path, uri: &str) -> Result<(PathBuf, Option<PathBuf>), AssetError> {
     // LLDAELoader accepts both relative texture paths and exporter file URIs.
     // Only local files are resolved; remote/UNC resources never trigger I/O.
     // cdom::uriToNativePath: "file:///home/me/tex.png" is /home/me/tex.png,
@@ -284,13 +289,17 @@ fn collada_image_path(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
         return Err(AssetError::invalid("texture resource must be a local file"));
     }
     let path = PathBuf::from(decoded);
-    if path.is_absolute() {
-        path.canonicalize()
-            // "file:///tex.png" for a file beside the .dae
-            .or_else(|_| relative_path(root, raw.trim_start_matches('/')))
-            .map_err(|_| AssetError::invalid("texture resource not found"))
-    } else {
-        relative_path(root, raw)
+    if !path.is_absolute() {
+        return Ok((relative_path(root, raw)?, None));
+    }
+    match path.canonicalize() {
+        Ok(found) => Ok((found, None)),
+        // "file:///tex.png" for a file beside the .dae; a plain "/tex.png"
+        // is that file only, never another one of the same name
+        Err(_) if uri.starts_with("file:") => relative_path(root, raw.trim_start_matches('/'))
+            .map(|found| (found, Some(path)))
+            .map_err(|_| AssetError::invalid("texture resource not found")),
+        Err(_) => Err(AssetError::invalid("texture resource not found")),
     }
 }
 fn dependencies(doc: &Document, root: &Path, path: &Path) -> Vec<PathBuf> {
@@ -865,7 +874,10 @@ fn mesh_dependencies(path: &Path, scene: &aurora_assets::import_mesh::Scene) -> 
                 .source_uris
                 .iter()
                 .chain(scene.image_uris.values())
-                .filter_map(|uri| collada_image_path(root, uri).ok()),
+                // (with the path a texture beside the .dae stands in for:
+                // the file is loaded from there once it is back)
+                .filter_map(|uri| collada_image(root, uri).ok())
+                .flat_map(|(path, missing)| std::iter::once(path).chain(missing)),
         );
     }
     paths
@@ -2834,8 +2846,22 @@ mod tests {
             assert_eq!(collada_image_path(&elsewhere, &uri).expect("absolute path"), path, "{uri}");
         }
         assert_eq!(
-            collada_image_path(&files.0, "file:///texture-demo.png").expect("beside the .dae"),
-            path
+            collada_image(&files.0, "file:///texture-demo.png").expect("beside the .dae"),
+            (path.clone(), Some(PathBuf::from("/texture-demo.png")))
+        );
+        assert!(
+            collada_image_path(&files.0, "/texture-demo.png").is_err(),
+            "another file than the one named"
+        );
+        // both are watched
+        let scene = aurora_assets::import_mesh::Scene {
+            source_uris: vec!["file:///texture-demo.png".into(), "/texture-demo.png".into()],
+            ..Default::default()
+        };
+        let dae = files.0.join("mesh.dae");
+        assert_eq!(
+            mesh_dependencies(&dae, &scene),
+            [dae.clone(), path, PathBuf::from("/texture-demo.png")]
         );
         for uri in [
             "https://example.invalid/image.png",
