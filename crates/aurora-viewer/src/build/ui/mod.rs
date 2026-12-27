@@ -580,6 +580,17 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if contents_selection::shortcuts(ctx, tool, world) {
         return;
     }
+    // Over the photo mode, an open texture picker's Escape is its Cancel; its
+    // eyedropper and its question take theirs first. (Outside, the build
+    // tools' Close takes the picker with them.)
+    if photo
+        && tool.ui.picker.takes_escape(ctx)
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        tool.ui.picker.ask_cancel();
+        return;
+    }
     if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
         return;
     }
@@ -656,7 +667,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
 }
 
 /// Escape is the Build tools' while one of these is on: a question, a
-/// colour picker or a pipette, Organize, a list being renamed, a
+/// colour or texture picker or a pipette, Organize, a list being renamed, a
 /// replacement, "Place on surface"… Each ends it itself, from egui
 /// (`shortcuts`, the dialogs).
 pub fn asks(ctx: &egui::Context, tool: &BuildTool) -> bool {
@@ -668,6 +679,7 @@ pub fn asks(ctx: &egui::Context, tool: &BuildTool) -> bool {
         || ui.notecards.open.is_some()
         || ui.rename.is_some()
         || ui.color_picker.is_open()
+        || ui.picker.open
         || crate::ui::texture_picker::pipette::armed(ctx)
         || tool.capturing_shape()
         || tool.replacement_active()

@@ -718,6 +718,52 @@ mod tests {
         tool.ui.texture_edit = None;
     }
 
+    /// Over the photo mode, Escape is the open picker's before the
+    /// selection's: it is its Cancel, which gives the texture back.
+    #[test]
+    fn escape_over_the_photo_mode_cancels_the_picker() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.ui.over_photo = true;
+            let before = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, before);
+            settle(&ctx, tool, world, env, 0.0);
+            assert!(super::super::asks(&ctx, tool), "Escape is the picker's");
+            // a choice shown at once on the object, not confirmed
+            tool.apply_choice(world, env, Uuid::from_u128(777), None);
+            assert_ne!(texture(world, prims[0], 0), before);
+            let selection = tool.selection.clone();
+            let mut settings = crate::build::BuildSettings::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(5.0),
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| {
+                    super::super::shortcuts(&ctx, tool, world, &mut settings);
+                    show(&ctx, &p, tool, world, env);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(!tool.ui.picker.open);
+            assert_eq!(texture(world, prims[0], 0), before, "given back");
+            assert!(tool.open);
+            assert_eq!(tool.selection, selection);
+            assert!(!super::super::asks(&ctx, tool), "the next Escape clears the selection");
+        });
+    }
+
     fn settle(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64) -> HashMap<String, egui::Pos2> {
         let mut positions = HashMap::new();
         for i in 0..10 {

@@ -4474,6 +4474,8 @@ impl BuildTool {
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
+        // (a value dragged shows in the photo mode's frozen world too)
+        world.objects.let_go(idx);
         if !commit {
             return;
         }

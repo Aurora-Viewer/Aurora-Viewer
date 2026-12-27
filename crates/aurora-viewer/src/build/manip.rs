@@ -1671,12 +1671,21 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             o.angular_velocity = Vec3::ZERO;
             o.render.needs_records = true;
         }
+        // (the photo mode's frozen world shows the drag; one that only
+        // pressed the handle leaves the object held)
+        let moved = (wp, wr, sc) != (m.pos, m.rot, m.scale);
+        if moved {
+            world.objects.let_go(m.idx);
+        }
         if !m.root {
             continue;
         }
         if d.linked {
             // root moved alone: its other prims stay where they are
             for c in &m.children {
+                if moved {
+                    world.objects.let_go(c.idx);
+                }
                 if let Some(o) = world.objects.get_mut(c.idx) {
                     o.position = wr.inverse() * (c.world_pos - wp) / m.visual_scale;
                     o.rotation = (wr.inverse() * c.world_rot).normalize();
@@ -1687,6 +1696,7 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             // whole linkset stretched (uniformly, corners only)
             let f = sc / m.scale.max(Vec3::splat(1e-6));
             for c in &m.children {
+                world.objects.let_go(c.idx);
                 if let Some(o) = world.objects.get_mut(c.idx) {
                     o.position = c.local_pos * f;
                     o.scale = d.limits.clamp3(c.scale * f);
@@ -3385,6 +3395,66 @@ mod tests {
         assert!(matches!(out.last(), Some(BuildCmd::Transform { updates, .. })
             if updates[0].scale.unwrap().abs_diff_eq(expected.1, 1e-5)
                 && updates[0].position.unwrap().abs_diff_eq(expected.0, 1e-5)));
+    }
+
+    /// The photo mode's frozen world: an object it holds follows the first
+    /// drag, before anything is sent; one only pressed stays held.
+    #[test]
+    fn a_held_object_follows_its_first_drag() {
+        let mut world = hud_world();
+        let mut update = crate::demo::hud::object(31, false);
+        update.parent_id = 0;
+        update.state = 0;
+        update.position = Vec3::new(128.0, 128.0, 32.0);
+        update.rotation = Quat::IDENTITY;
+        update.scale = Vec3::ONE;
+        let handle = world.main_region.unwrap();
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![update.clone()],
+        });
+        let idx = world.objects.index_of_uuid(&update.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        let center = update.position;
+        world.objects.hold_poses(now, [(key, (center, Quat::IDENTITY))]);
+        let settings = BuildSettings {
+            snap: false,
+            ..Default::default()
+        };
+        let seen = |world: &World| Scene::object_transform(world, idx, now, 0).unwrap().0;
+        let start_at = seen(&world);
+        let eye = start_at + Vec3::new(4.0, -6.0, 3.0);
+        let mut camera = crate::camera::Camera::default();
+        camera.position = eye;
+        camera.target = start_at;
+        camera.fov_y = 60f32.to_radians();
+        let vp = camera.proj(1280.0 / 720.0) * camera.view();
+        let cam = Cam::new(eye, start_at, vp, camera.fov_y, 1280.0, 720.0, 1.0);
+        let start = cam.project_px(start_at + Vec3::X * cam.meters_for_pixels(start_at, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now));
+        let mut out = Vec::new();
+        for (dx, held) in [(0.0, true), (60.0, false)] {
+            manip.update(
+                &mut world,
+                &settings,
+                &cam,
+                &[key],
+                false,
+                EditMode::Move,
+                (start.0 + dx, start.1),
+                false,
+                Mods::default(),
+                now,
+                &mut out,
+                None,
+            );
+            assert!(out.is_empty(), "nothing sent before the button is let go");
+            let o = world.objects.get(idx).unwrap();
+            assert_eq!(world.objects.held_pose(o).is_some(), held, "{dx} pixels");
+        }
+        assert!((seen(&world) - start_at).length() > 0.05, "it moves on screen");
     }
 
     #[test]

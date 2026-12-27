@@ -215,6 +215,9 @@ pub struct TexturePicker {
     original: Uuid,
     live_value: Uuid,
     cancelled: bool,
+    /// Cancel asked from outside the window (`ask_cancel`): the next `show`
+    /// closes it as its button does.
+    cancel_asked: bool,
     /// The targets hold different values and the highlighted inventory row
     /// has not been reported yet: the preview says "Multiple" and OK waits
     /// (LLUICtrl::setTentative on LLTextureCtrl and its floater,
@@ -482,6 +485,17 @@ impl TexturePicker {
         Some(value)
     }
 
+    /// Escape is the picker's own: open, with no eyedropper in hand and no
+    /// question over it, which take it themselves.
+    pub(crate) fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open && !pipette::armed(ctx) && self.live_preview_warning.is_none()
+    }
+
+    /// What its Cancel button does, at the next `show`.
+    pub(crate) fn ask_cancel(&mut self) {
+        self.cancel_asked = true;
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled
     }
@@ -639,6 +653,12 @@ impl TexturePicker {
             return Some(asset);
         }
         self.pipette_input(ctx, &world.inventory, world.agent_id);
+        if std::mem::take(&mut self.cancel_asked) && self.open {
+            self.open = false;
+            self.cancelled = true;
+            self.stop_pipette(ctx);
+            self.live_preview_warning = None;
+        }
         if !self.open {
             return None;
         }
