@@ -6400,7 +6400,9 @@ impl RtShadows {
             })
             .collect();
         let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
-        let moving = movers.len();
+        // those the posed top level holds: none when the memory refused it,
+        // and the passes then read the scene's in its place (`Poser::traced`)
+        let moving = self.poser.movers;
         drop(movers);
         part(3);
         self.posed_live = self.sun.trace_posed(skeletons, moving);
@@ -9623,6 +9625,92 @@ mod tests {
         // nothing posed: the level is not read
         assert!(!sun.trace_posed(0, 0));
         assert_eq!(sun.mode[ParamsU::POSED], 0.0);
+    }
+
+    /// A device with ray queries, for [`Poser`]'s test: none (skipped)
+    /// without a GPU, or on one that traces no rays.
+    fn tracing_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        // (the scene's tables that the pose pass reads name the textures)
+        let features = FEATURES
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        if !adapter.features().contains(features) {
+            eprintln!("no ray queries on this GPU: skipped");
+            return None;
+        }
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                // SAFETY: the ray queries the viewer itself opens its device
+                // with; this one lives only for the test, and traces no ray.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    /// Faces move, but the memory refused their top level: the scene's
+    /// stands in for it, whose hits are no posed records', so no round may
+    /// trace it as the posed one.
+    #[test]
+    fn a_refused_level_is_not_traced() {
+        use crate::rt_levels::Making;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = tracing_device() else { return };
+
+        // the scene's tables, as `RtShadows::new` lays them out
+        const TABLES: u32 = 10;
+        let tables: Vec<_> = (0..TABLES).map(|b| storage_entry(b, true)).collect();
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &tables,
+        });
+        let mut poser = Poser::new(&device, &scene_layout);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut sun: ParamsU = Zeroable::zeroed();
+
+        // one face that moves, and no skeleton
+        const TRIANGLE: u32 = 3;
+        let mut making = Making::new();
+        let mut level = |size| {
+            let sizes = wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size] };
+            making.blas(&device, "test face", posed_build_flags(), false, sizes)
+        };
+        let blas = level(posed_size(TRIANGLE, true)).expect("a face's level");
+        let movers = [Mover {
+            blas: &blas,
+            transform: IDENTITY,
+            motion: Motion::UNKNOWN,
+            record: 0,
+            flags: wgpu::TlasInstanceFlags::empty(),
+            mask: SOLID as u8,
+        }];
+
+        // wgpu refuses a level with an index count and no format, and none
+        // is made while that refusal is waited out: the poser's neither
+        let invalid = wgpu::BlasTriangleGeometrySizeDescriptor {
+            index_count: Some(TRIANGLE),
+            ..posed_size(TRIANGLE, true)
+        };
+        assert!(level(invalid).is_none());
+        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut making);
+        assert!(poser.traced().is_none());
+        assert!(!sun.trace_posed(skeletons, poser.movers));
+
+        // made on a later frame, it is traced
+        let (_, skeletons) = poser.build(&device, &queue, &mut encoder, &Faces::default(), &movers, &mut Making::new());
+        assert!(poser.traced().is_some());
+        assert!(sun.trace_posed(skeletons, poser.movers));
     }
 
     /// A photo is planned by the rounds the view's frame did not run.
