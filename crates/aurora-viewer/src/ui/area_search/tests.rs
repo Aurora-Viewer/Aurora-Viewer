@@ -938,6 +938,35 @@ fn area_search_goes_by_prices_only_where_they_show() {
 
 #[test]
 fn area_search_shows_what_is_at_0_from_the_list_and_from_beside_the_prices() {
+    // Whether the switch fits beside the prices depends on the width of its
+    // label, so on the interface language, which every test of a run shares:
+    // run alone, in each maintained catalogue (as in ui/scripts.rs).
+    const ALONE: &str = "AURORA_TEST_AREA_SEARCH_FREE_LANGUAGES_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(
+            module_path!(),
+            "::area_search_shows_what_is_at_0_from_the_list_and_from_beside_the_prices"
+        );
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+        return;
+    }
+    for language in ["en", "fr", "ja"] {
+        aurora_i18n::select(language, None);
+        assert_eq!(aurora_i18n::language(), language);
+        shows_what_is_at_0_in_the_current_language();
+    }
+}
+
+fn shows_what_is_at_0_in_the_current_language() {
     let mut h = Harness::new(1.0, Vec2::new(1280.0, 900.0), 3);
     h.ui.table.rows[0].price = Some(0);
     h.ui.table.rows[1].price = Some(10);
