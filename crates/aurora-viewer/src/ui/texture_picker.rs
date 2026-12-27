@@ -387,6 +387,8 @@ impl TexturePicker {
         self.original = current;
         self.live_value = current;
         self.cancelled = false;
+        // (asked of the texture picked before)
+        self.cancel_asked = false;
         self.tentative = false;
         self.highlight_confirms = !current.is_nil();
         self.preset = false;

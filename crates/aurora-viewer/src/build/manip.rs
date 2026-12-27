@@ -1673,9 +1673,8 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
         }
         // (the photo mode's frozen world shows the drag; one that only
         // pressed the handle leaves the object held)
-        let moved = (wp, wr, sc) != (m.pos, m.rot, m.scale);
-        if moved {
-            world.objects.let_go(m.idx);
+        if (wp, wr, sc) != (m.pos, m.rot, m.scale) {
+            world.objects.show_local_edit(m.idx);
         }
         if !m.root {
             continue;
@@ -1683,20 +1682,20 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
         if d.linked {
             // root moved alone: its other prims stay where they are
             for c in &m.children {
-                if moved {
-                    world.objects.let_go(c.idx);
-                }
+                let position = wr.inverse() * (c.world_pos - wp) / m.visual_scale;
+                let rotation = (wr.inverse() * c.world_rot).normalize();
                 if let Some(o) = world.objects.get_mut(c.idx) {
-                    o.position = wr.inverse() * (c.world_pos - wp) / m.visual_scale;
-                    o.rotation = (wr.inverse() * c.world_rot).normalize();
+                    o.position = position;
+                    o.rotation = rotation;
                     o.render.needs_records = true;
                 }
+                world.objects.hold_at(c.idx, position, Some(rotation));
             }
         } else if (sc - m.scale).length_squared() > 1e-10 {
             // whole linkset stretched (uniformly, corners only)
             let f = sc / m.scale.max(Vec3::splat(1e-6));
             for c in &m.children {
-                world.objects.let_go(c.idx);
+                world.objects.hold_at(c.idx, c.local_pos * f, None);
                 if let Some(o) = world.objects.get_mut(c.idx) {
                     o.position = c.local_pos * f;
                     o.scale = d.limits.clamp3(c.scale * f);
@@ -3455,6 +3454,73 @@ mod tests {
             assert_eq!(world.objects.held_pose(o).is_some(), held, "{dx} pixels");
         }
         assert!((seen(&world) - start_at).length() > 0.05, "it moves on screen");
+    }
+
+    /// "Edit linked parts" in a frozen world: the root moved alone leaves a
+    /// turning part where it is, and still.
+    #[test]
+    fn a_root_dragged_alone_leaves_its_held_parts_still() {
+        let mut world = hud_world();
+        let mut root = crate::demo::hud::object(31, false);
+        root.parent_id = 0;
+        root.state = 0;
+        root.position = Vec3::new(128.0, 128.0, 32.0);
+        root.rotation = Quat::IDENTITY;
+        root.scale = Vec3::ONE;
+        let mut part = root.clone();
+        part.local_id = root.local_id + 5000;
+        part.full_id = uuid::Uuid::from_u128(0x5000);
+        part.parent_id = root.local_id;
+        part.position = Vec3::Y;
+        part.angular_velocity = Vec3::Z;
+        let handle = world.main_region.unwrap();
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![root.clone(), part.clone()],
+        });
+        let idx = world.objects.index_of_uuid(&root.full_id).unwrap();
+        let part = world.objects.index_of_uuid(&part.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        world.objects.hold_poses(now, []);
+        assert!(world.objects.held_pose(world.objects.get(part).unwrap()).is_some());
+        let settings = BuildSettings {
+            snap: false,
+            ..Default::default()
+        };
+        let seen = |world: &World, idx: usize| Scene::object_transform(world, idx, now, 0).unwrap();
+        let (at, before) = (seen(&world, idx).0, seen(&world, part));
+        let eye = at + Vec3::new(4.0, -6.0, 3.0);
+        let mut camera = crate::camera::Camera::default();
+        camera.position = eye;
+        camera.target = at;
+        camera.fov_y = 60f32.to_radians();
+        let vp = camera.proj(1280.0 / 720.0) * camera.view();
+        let cam = Cam::new(eye, at, vp, camera.fov_y, 1280.0, 720.0, 1.0);
+        let start = cam.project_px(at + Vec3::X * cam.meters_for_pixels(at, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(&mut world, &settings, &cam, &[key], true, EditMode::Move, start, now));
+        for dx in [40.0, 80.0] {
+            manip.update(
+                &mut world,
+                &settings,
+                &cam,
+                &[key],
+                true,
+                EditMode::Move,
+                (start.0 + dx, start.1),
+                false,
+                Mods::default(),
+                now,
+                &mut Vec::new(),
+                None,
+            );
+            assert!((seen(&world, idx).0 - at).length() > 0.05, "the root moves");
+            let after = seen(&world, part);
+            assert!(after.0.abs_diff_eq(before.0, 1e-4), "{:?} {:?}", after.0, before.0);
+            assert!(after.1.abs_diff_eq(before.1, 1e-4));
+            assert!(world.objects.held_pose(world.objects.get(part).unwrap()).is_some(), "still");
+        }
     }
 
     #[test]

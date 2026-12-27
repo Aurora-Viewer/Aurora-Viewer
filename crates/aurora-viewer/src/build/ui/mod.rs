@@ -581,11 +581,12 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         return;
     }
     // Over the photo mode, an open texture picker's Escape is its Cancel; its
-    // eyedropper and its question take theirs first. (Outside, the build
+    // eyedropper, its question and a dialog over it take theirs first. (Outside, the build
     // tools' Close takes the picker with them.)
     if photo
         && tool.ui.picker.takes_escape(ctx)
         && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         tool.ui.picker.ask_cancel();

@@ -764,6 +764,60 @@ mod tests {
         });
     }
 
+    /// Escape and a click on another swatch in one frame: the picker that
+    /// opens is not the one that was cancelled.
+    #[test]
+    fn a_picker_opened_after_a_cancel_stays_open() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let current = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 0.0);
+            tool.ui.picker.ask_cancel();
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 5.0);
+            assert!(tool.ui.picker.open);
+        });
+    }
+
+    /// A dialog over the picker ("Save material as") keeps its Escape.
+    #[test]
+    fn escape_under_a_dialog_leaves_the_picker_open() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.ui.over_photo = true;
+            let current = texture(world, prims[0], 0);
+            open_from_swatch(tool, PickTarget::Diffuse, current);
+            settle(&ctx, tool, world, env, 0.0);
+            let mut settings = crate::build::BuildSettings::default();
+            let p = crate::theme::Theme::default().palette();
+            for (n, escape) in [false, false, true].into_iter().enumerate() {
+                let key = egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(5.0 + n as f64),
+                    events: if escape { vec![key] } else { Vec::new() },
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |_| {
+                    super::super::shortcuts(&ctx, tool, world, &mut settings);
+                    show(&ctx, &p, tool, world, env);
+                    crate::ui::widgets::Modal::new(egui::Id::unique("over_the_picker")).show(&ctx, |ui| ui.label("Save as"));
+                }));
+            }
+            assert!(tool.ui.picker.open);
+        });
+    }
+
     fn settle(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64) -> HashMap<String, egui::Pos2> {
         let mut positions = HashMap::new();
         for i in 0..10 {

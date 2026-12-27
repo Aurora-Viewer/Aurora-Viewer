@@ -1008,6 +1008,8 @@ struct HeldPose {
     /// The parent it was drawn in: seated or unseated since, the pose
     /// means nothing in the new frame and the object goes where it is.
     parent_id: u32,
+    /// Its UUID, when it is known: the region may number it again.
+    parent: Option<Uuid>,
     pose: (Vec3, Quat),
 }
 
@@ -1131,6 +1133,7 @@ impl ObjectStore {
                     HeldPose {
                         region: o.key.region,
                         parent_id: o.parent_id,
+                        parent: self.parent_uuid(o),
                         pose,
                     },
                 );
@@ -1141,6 +1144,7 @@ impl ObjectStore {
                 let held = HeldPose {
                     region: key.region,
                     parent_id: o.parent_id,
+                    parent: self.parent_uuid(o),
                     pose,
                 };
                 poses.insert(o.full_id, held);
@@ -1182,7 +1186,15 @@ impl ObjectStore {
     /// The place `o` is held at while the world is frozen.
     pub fn held_pose(&self, o: &Object) -> Option<(Vec3, Quat)> {
         let held = self.held.as_ref()?.poses.get(&o.full_id)?;
-        (held.region == o.key.region && held.parent_id == o.parent_id).then_some(held.pose)
+        let same_parent = match held.parent {
+            Some(id) => self.parent_uuid(o) == Some(id),
+            None => held.parent_id == o.parent_id,
+        };
+        (held.region == o.key.region && same_parent).then_some(held.pose)
+    }
+
+    fn parent_uuid(&self, o: &Object) -> Option<Uuid> {
+        self.parent_of(o).and_then(|idx| self.get(idx)).map(|o| o.full_id)
     }
 
     /// A report is about to change `idx` while the world is frozen: the
@@ -1203,6 +1215,7 @@ impl ObjectStore {
         let pose = HeldPose {
             region: o.key.region,
             parent_id: o.parent_id,
+            parent: self.parent_uuid(o),
             pose: o.predicted(at, self.motion_time(o.key.region)),
         };
         if let Some(held) = &mut self.held {
@@ -1210,9 +1223,33 @@ impl ObjectStore {
         }
     }
 
-    /// We move `idx` ourselves, from the first step of a drag on: a frozen
-    /// world shows it from now on.
-    pub fn let_go(&mut self, idx: usize) {
+    /// The build tools gave `idx` a new place, from the first step of a drag
+    /// on: a frozen world shows it there, with nothing left to fade of an
+    /// earlier report.
+    pub fn show_local_edit(&mut self, idx: usize) {
+        if self.held.is_none() {
+            return;
+        }
+        if let Some(o) = self.get_mut(idx) {
+            o.correction = None;
+            o.scale_correction = None;
+        }
+        self.let_go(idx);
+    }
+
+    /// The build tools gave `idx` a new place in its parent, to follow what
+    /// they do to its root: where a frozen world holds it, still.
+    pub fn hold_at(&mut self, idx: usize, position: Vec3, rotation: Option<Quat>) {
+        let id = self.get(idx).map(|o| o.full_id);
+        if let (Some(held), Some(id)) = (&mut self.held, id)
+            && let Some(held) = held.poses.get_mut(&id)
+        {
+            held.pose = (position, rotation.unwrap_or(held.pose.1));
+        }
+    }
+
+    /// We move `idx` ourselves: a frozen world shows it from now on.
+    fn let_go(&mut self, idx: usize) {
         if self.held.is_none() {
             return;
         }
@@ -4248,6 +4285,17 @@ mod tests {
         assert!(s.held_pose(moved).is_none(), "still ours");
         s.apply_terse(door, &terse(120, Vec3::Z * 2.0, Vec3::ZERO));
         near(drawn(&s, door), Vec3::ZERO);
+        // a held part of a linkset whose root is numbered again
+        let root = s.upsert(1, update(30, PRIM, ""));
+        let mut part = update(31, PRIM, "");
+        part.parent_id = 30;
+        let part = s.upsert(1, part);
+        s.apply_terse(part, &terse(31, Vec3::Z, Vec3::ZERO));
+        near(drawn(&s, part), Vec3::ZERO);
+        let mut renumbered = update(130, PRIM, "");
+        renumbered.full_id = Uuid::from_u128(30);
+        assert_eq!(s.upsert(1, renumbered), root);
+        near(drawn(&s, part), Vec3::ZERO);
         // two others take the old numbers
         for (number, id) in [(10, 91), (20, 92)] {
             let mut other = update(number, PRIM, "");

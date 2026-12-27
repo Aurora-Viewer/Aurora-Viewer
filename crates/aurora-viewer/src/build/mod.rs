@@ -4475,7 +4475,7 @@ impl BuildTool {
             o.render.needs_records = true;
         }
         // (a value dragged shows in the photo mode's frozen world too)
-        world.objects.let_go(idx);
+        world.objects.show_local_edit(idx);
         if !commit {
             return;
         }
