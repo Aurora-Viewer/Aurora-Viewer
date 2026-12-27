@@ -217,11 +217,27 @@ impl Voice {
     /// background (the drop detaches the microphone at once), and is kept
     /// while it does, for a quit in the meantime.
     fn leave(&mut self) -> bool {
-        self.closing.retain(|session| !session.is_finished());
         self.leave_neighbours();
+        self.leave_primary()
+    }
+
+    /// Leaves the primary connection alone: the neighbours' go on.
+    fn leave_primary(&mut self) -> bool {
+        self.closing.retain(|session| !session.is_finished());
         let Some((_, link)) = self.session.take() else { return false };
         self.closing.push(link.session.disconnect());
         true
+    }
+
+    /// Before the primary connection joins `key`: leaves the old one and,
+    /// for another channel, the neighbours'. The same channel joined afresh
+    /// with other STUN servers keeps the neighbours that work.
+    fn make_room(&mut self, key: &ChannelKey) {
+        if self.session.as_ref().is_some_and(|(current, _)| current == key) {
+            self.leave_primary();
+        } else {
+            self.leave();
+        }
     }
 
     /// Leaves every neighbouring region's channel.
@@ -518,7 +534,7 @@ impl Voice {
                 if !self.joined(&key, v.stun_servers) && !self.promote(&key) {
                     // changing channel: leave the old one first (the drop
                     // detaches the microphone at once, then logs out)
-                    self.leave();
+                    self.make_room(&key);
                     if let Some(engine) = v.engine {
                         match &key {
                             ChannelKey::Local { .. } => log::info!("voice: joining local channel"),
@@ -1403,7 +1419,20 @@ mod tests {
         assert_eq!(voice.neighbours.len(), 1);
         // a region not joined as a neighbour is not promoted
         assert!(!voice.promote(&ChannelKey::Local { region: 9, parcel: None }));
+        // the same channel joined afresh keeps the neighbours, another one
+        // does not
+        voice.make_room(&ChannelKey::Local { region: 2, parcel: None });
+        assert!(voice.session.is_none());
+        assert_eq!(voice.neighbours.len(), 1);
+        voice.session = Some((ChannelKey::Local { region: 2, parcel: None }, Link::new(vivox_session(), None)));
+        voice.make_room(&ChannelKey::Local {
+            region: 2,
+            parcel: Some(5),
+        });
+        assert!(voice.session.is_none() && voice.neighbours.is_empty());
         // leaving drops the neighbours too
+        voice.session = Some((ChannelKey::Local { region: 2, parcel: None }, Link::new(vivox_session(), None)));
+        voice.neighbours.insert(1, Link::new(vivox_session(), None));
         assert!(voice.leave());
         assert!(voice.neighbours.is_empty());
         let _ = voice.close_for_exit().wait(Duration::from_secs(5));
