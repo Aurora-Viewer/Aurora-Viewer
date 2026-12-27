@@ -13085,11 +13085,8 @@ impl App {
         // "missing" does not count
         let world = &self.world;
         self.scene.textures.retarget_host_bakes(|avatar| world.avatar_host_region(*avatar));
-        for (id, region, generation, bytes) in self.world.take_host_images() {
-            self.scene.textures.note_host_image(id, region, generation, bytes);
-        }
-        for (id, region, generation) in self.world.take_reopened_host_images() {
-            self.scene.textures.reopen_host_image(id, region, generation);
+        for told in self.world.take_host_images() {
+            self.scene.textures.host_image_told(told);
         }
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {

@@ -58,6 +58,7 @@ use super::texture_share::{Seen, Share};
 use super::texture_trace as trace;
 use super::texture_turn::{self as turn, Turn};
 use crate::ui::texture_library::texture_view::{Metadata, metadata};
+use crate::world::{HostAnswer, HostImage};
 use aurora_assets::J2kInfo;
 use aurora_assets::j2k::{MAX_DISCARD_LEVEL, Shown};
 use aurora_j2k::workshop;
@@ -406,7 +407,8 @@ pub enum TexSource {
         url: String,
     },
     /// Bake fetched from the avatar's simulator with `RequestImage`
-    /// (`LLVOAvatar::getImage` when `getImageURL` is empty: `FTT_HOST_BAKE`).
+    /// (`LLVOAvatar::getBakedTextureImage` of Firestorm when `getImageURL` is
+    /// empty: `FTT_HOST_BAKE`).
     /// Not HTTP. OpenSim keeps the uploaded bake in that simulator only.
     Host {
         region: aurora_net::RegionHandle,
@@ -722,6 +724,10 @@ struct Entry {
     host_retry: bool,
     /// Request generation used to reject replies from an older host bake.
     host_generation: u64,
+    /// Its simulator is asked for the file of this host bake, since the look
+    /// that found nothing nearer and until it is no longer needed
+    /// (`host_want`).
+    host_asked: bool,
     /// What the worker that takes its download reads of it, from its first
     /// request on (`settle` follows it).
     view: Option<Arc<View>>,
@@ -843,6 +849,7 @@ impl Entry {
             epoch: 0,
             host_retry: true,
             host_generation: 0,
+            host_asked: false,
             view: None,
             hold: None,
             waits: false,
@@ -1230,6 +1237,45 @@ impl Entry {
         (!self.waits && self.needs_decode(self.want)) || self.wants_original()
     }
 
+    /// The want of a host bake that its simulator is asked for (`host_asked`),
+    /// each frame until its file is no longer needed: the session drops a
+    /// transfer that a frame does not want, with the packets it has. So it
+    /// lasts while a part of the file, from the disk, is decoded or waits to be
+    /// tried again, when `update` does not look at the texture.
+    fn host_want(&mut self, id: Uuid) -> Option<aurora_net::image_udp::Want> {
+        let TexSource::Host { region, .. } = self.source else {
+            self.host_asked = false;
+            return None;
+        };
+        let needed = self.busy() || (!self.waits && self.needs_decode(self.want)) || self.wants_original();
+        self.host_asked &= self.refs > 0 && !self.gone && !self.complete && needed;
+        if !self.host_asked {
+            return None;
+        }
+        let fresh = std::mem::take(&mut self.host_retry);
+        if fresh {
+            self.host_generation = self.host_generation.wrapping_add(1);
+        }
+        Some(aurora_net::image_udp::Want {
+            region,
+            image: id,
+            generation: self.host_generation,
+            fresh,
+            // Always the whole file. A simulator stops at the packet of the
+            // level asked (OpenSim J2KImage m_stopPacket) while the header
+            // still counts every packet, and the bytes here are decoded only
+            // once complete. A bake is small; the Legacy Viewer's partial
+            // levels are not kept for it.
+            discard: 0,
+            priority: if self.urgent {
+                self.px_now().max(OWN_HOST_BAKE_PRIORITY)
+            } else {
+                self.px_now()
+            },
+            bake: true,
+        })
+    }
+
     /// A disk read, a decode or a download of it is under way.
     fn busy(&self) -> bool {
         self.cache_state == 1 || self.decoding || self.fetching
@@ -1305,6 +1351,7 @@ impl Entry {
         self.asked_at = None;
         self.woken_at = None;
         self.fetch_key = 0;
+        self.host_asked = false;
         if matches!(self.source, TexSource::Host { .. }) {
             self.host_retry = true;
         }
@@ -4076,6 +4123,8 @@ impl TextureStreamer {
             let Some(e) = entries.get_mut(id) else {
                 return false;
             };
+            // (one that leaves the list is no longer asked for: `host_want`)
+            let asked = std::mem::take(&mut e.host_asked);
             if e.complete {
                 return false;
             }
@@ -4090,7 +4139,9 @@ impl TextureStreamer {
                 e.clear_failures();
                 Self::settle(todo, counts, *id, e);
             }
-            e.decoded.is_none() || e.needs_decode(e.want)
+            let unfinished = e.decoded.is_none() || e.needs_decode(e.want) || e.wants_original();
+            e.host_asked = asked && unfinished;
+            unfinished
         });
     }
 
@@ -5202,9 +5253,24 @@ impl TextureStreamer {
         send.then_some(wants)
     }
 
+    /// What the session says of a host bake.
+    pub fn host_image_told(&mut self, told: HostImage) {
+        let HostImage {
+            id,
+            region,
+            generation,
+            answer,
+        } = told;
+        match answer {
+            HostAnswer::File(bytes) => self.note_host_image(id, region, generation, Some(bytes)),
+            HostAnswer::Missing => self.note_host_image(id, region, generation, None),
+            HostAnswer::Reopened => self.reopen_host_image(id, region, generation),
+        }
+    }
+
     /// A bake its simulator did not have (`note_host_image`), whose region
     /// is on another circuit now: asked again there.
-    pub fn reopen_host_image(&mut self, id: Uuid, region: u64, generation: u64) {
+    fn reopen_host_image(&mut self, id: Uuid, region: u64, generation: u64) {
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
@@ -5220,7 +5286,7 @@ impl TextureStreamer {
     /// Bytes of a host bake, or `None` when the simulator does not have it.
     /// Missing is sticky: no ten-minute retry (that retry is the HTTP 404
     /// path). The bytes take the same decode path as a finished HTTP body.
-    pub fn note_host_image(&mut self, id: Uuid, region: u64, generation: u64, bytes: Option<Vec<u8>>) {
+    fn note_host_image(&mut self, id: Uuid, region: u64, generation: u64, bytes: Option<Vec<u8>>) {
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
@@ -5683,36 +5749,14 @@ impl TextureStreamer {
                     }
                 }
                 // 2. fetch more
-                // LLVOAvatar::getImage (llvoavatar.cpp): no appearance URL, so
-                // the bake is RequestImage to the object host, not ViewerAsset.
-                // fetching stays false: a host bake's priority is sent again
-                // as the view changes, and that flag would skip this visit.
-                if let TexSource::Host { region, .. } = e.source {
+                // LLVOAvatar::getBakedTextureImage (Firestorm, llvoavatar.cpp): no
+                // appearance URL, so the bake is RequestImage to the object
+                // host, not ViewerAsset. fetching stays false: a host bake's
+                // priority is sent again as the view changes (`host_want`).
+                if matches!(e.source, TexSource::Host { .. }) {
                     if !e.gone && !e.complete {
-                        let fresh = std::mem::take(&mut e.host_retry);
-                        if fresh {
-                            e.host_generation = e.host_generation.wrapping_add(1);
-                        }
+                        e.host_asked = true;
                         host_bakes.insert(id);
-                        host_wants.push(aurora_net::image_udp::Want {
-                            region,
-                            image: id,
-                            generation: e.host_generation,
-                            fresh,
-                            // Always the whole file. A simulator stops at the
-                            // packet of the level asked (OpenSim J2KImage
-                            // m_stopPacket) while the header still counts every
-                            // packet, and the bytes here are decoded only once
-                            // complete. A bake is small; the Legacy Viewer's
-                            // partial levels are not kept for it.
-                            discard: 0,
-                            priority: if e.urgent {
-                                e.px_now().max(OWN_HOST_BAKE_PRIORITY)
-                            } else {
-                                e.px_now()
-                            },
-                            bake: true,
-                        });
                     }
                     return;
                 }
@@ -5794,6 +5838,9 @@ impl TextureStreamer {
             if todo.is_empty() {
                 *todo = listed;
             }
+        }
+        for id in host_bakes.iter() {
+            host_wants.extend(entries.get_mut(id).and_then(|e| e.host_want(*id)));
         }
         // (those that show the most first have the room of a memory that is
         // short)
@@ -9229,6 +9276,7 @@ mod tests {
             epoch: 0,
             host_retry: false,
             host_generation: 0,
+            host_asked: false,
             view: None,
             hold: None,
             waits: false,
@@ -15376,6 +15424,76 @@ mod tests {
         b.s.retarget_host_bakes(|_| Some(43));
         assert!(b.s.host_bakes.contains(&id));
         assert!(matches!(b.s.entries[&id].source, TexSource::Host { region: 43, .. }));
+    }
+
+    /// Its transfer goes on while a part of its file, from the disk, is
+    /// decoded or waits to be tried again: left out of one frame's wants, it
+    /// would start again from nothing. It ends once nothing finer is needed.
+    #[test]
+    fn a_host_bake_is_still_asked_for_while_a_part_of_it_decodes() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x2869);
+        let e = Entry {
+            source: host(0xB2),
+            want: 1,
+            cache_state: 2,
+            queued: true,
+            ..entry(None, 100.0)
+        };
+        b.s.entries.insert(id, e);
+        b.s.todo.push(id);
+        let wants = |b: &mut RefreshBench| {
+            b.s.retarget_host_bakes(|_| Some(42));
+            b.s.update(&b.jobs, &b.fetcher, None);
+            b.s.take_host_wants().unwrap_or_default()
+        };
+        let first = wants(&mut b);
+        assert_eq!(first.len(), 1);
+        b.s.entries.get_mut(&id).unwrap().decoding = true;
+        let decoding = wants(&mut b);
+        assert_eq!((decoding.len(), decoding[0].generation), (1, first[0].generation));
+        assert!(!decoding[0].fresh);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.decoding, e.retry_at) = (false, Some(Instant::now() + Duration::from_secs(60)));
+        assert_eq!(wants(&mut b).len(), 1, "waiting to be tried again");
+        // all of it asked for (an export), a level of it shown: still followed
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.decoded, e.made_from, e.original, e.decoding) = (Some(1), FINISHED, true, true);
+        assert_eq!(wants(&mut b).len(), 1);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        (e.original, e.decoding) = (false, false);
+        assert!(wants(&mut b).is_empty(), "shown as finely as wanted");
+        assert!(!b.s.entries[&id].host_asked);
+    }
+
+    /// A bake asked again on its region's new circuit may be missing there
+    /// too, in the same frame: the last word counts.
+    #[test]
+    fn what_is_said_of_a_host_bake_is_taken_in_its_order() {
+        let id = Uuid::from_u128(0x286A);
+        let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (region, generation) = (42, 4);
+        world.apply(aurora_net::NetEvent::HostImageReopened { id, region, generation });
+        world.apply(aurora_net::NetEvent::HostImage {
+            id,
+            region,
+            generation,
+            bytes: None,
+        });
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let missing = Entry {
+            source: host(0xB2),
+            host_generation: generation,
+            gone: true,
+            failures: 1,
+            refs: 1,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, missing);
+        for told in world.take_host_images() {
+            s.host_image_told(told);
+        }
+        assert!(s.entries[&id].gone);
     }
 
     /// An asset server's 404 kept from an evicted entry does not mark the

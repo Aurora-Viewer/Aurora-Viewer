@@ -1245,11 +1245,28 @@ pub struct World {
     pub reopen_ims: Vec<open_ims::Conversation>,
     /// Disk cache root (inventory cache).
     pub cache_dir: Option<std::path::PathBuf>,
-    /// Host bakes reassembled by the session, drained by the frame
-    /// (`TexSource::Host`). `None` means the simulator does not have the image.
-    host_images: Vec<(Uuid, u64, u64, Option<Vec<u8>>)>,
-    /// Missing ones to ask again: another circuit has their region.
-    host_images_reopened: Vec<(Uuid, u64, u64)>,
+    /// What the session says of the host bakes (`TexSource::Host`), in the
+    /// order it came, drained by the frame.
+    host_images: Vec<HostImage>,
+}
+
+/// What the session says of a host bake.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostImage {
+    pub id: Uuid,
+    pub region: RegionHandle,
+    /// The want's.
+    pub generation: u64,
+    pub answer: HostAnswer,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostAnswer {
+    File(Vec<u8>),
+    /// The simulator does not have it.
+    Missing,
+    /// It was missing, and another circuit has its region now: to ask again.
+    Reopened,
 }
 
 /// Lines kept in memory for one conversation (the nearby chat is one). The
@@ -1299,9 +1316,11 @@ fn usable_host_region(region: RegionHandle) -> Option<RegionHandle> {
 
 /// Where a baked texture is fetched.
 ///
-/// `LLVOAvatar::getImage` (`llvoavatar.cpp`) and `LLVOAvatarSelf::setNewBakedTexture`
-/// (`llvoavatarself.cpp`): an empty appearance service is `FTT_HOST_BAKE`
-/// from the avatar's object host. `getImageURL` with a service builds
+/// `LLVOAvatar::getBakedTextureImage` (Firestorm, `newview/llvoavatar.cpp`) and
+/// `LLVOAvatarSelf::setNewBakedTexture` (Firestorm, `newview/llvoavatarself.cpp`),
+/// for the grids without an appearance service (the Second Life viewer has
+/// that service alone): an empty one is `FTT_HOST_BAKE` from the avatar's
+/// object host. `getImageURL` with a service builds
 /// `appearance_service/texture/<avatar>/<bake>/<uuid>`.
 pub(crate) fn source_for_bake(service: &str, region: Option<RegionHandle>, avatar: Uuid, bake: &str, tex: Uuid) -> TexSource {
     if !service.is_empty() {
@@ -1679,7 +1698,6 @@ impl World {
             reopen_ims: Vec::new(),
             cache_dir: None,
             host_images: Vec::new(),
-            host_images_reopened: Vec::new(),
         }
     }
 
@@ -3915,15 +3933,10 @@ impl World {
             .and_then(|object| usable_host_region(object.key.region))
     }
 
-    /// Bakes the session reassembled, for the texture streamer.
-    pub fn take_host_images(&mut self) -> Vec<(Uuid, u64, u64, Option<Vec<u8>>)> {
+    /// What the session says of the host bakes, for the texture streamer: in
+    /// the order it came, as a bake asked again may be missing there too.
+    pub fn take_host_images(&mut self) -> Vec<HostImage> {
         std::mem::take(&mut self.host_images)
-    }
-
-    /// Missing bakes whose region is on another circuit now (image, region,
-    /// generation of the want): read after `take_host_images`.
-    pub fn take_reopened_host_images(&mut self) -> Vec<(Uuid, u64, u64)> {
-        std::mem::take(&mut self.host_images_reopened)
     }
 
     /// Apply one network event. Returns events the app layer must handle.
@@ -6008,11 +6021,21 @@ impl World {
                 generation,
                 bytes,
             } => {
-                self.host_images.push((id, region, generation, bytes));
+                self.host_images.push(HostImage {
+                    id,
+                    region,
+                    generation,
+                    answer: bytes.map_or(HostAnswer::Missing, HostAnswer::File),
+                });
                 None
             }
             NetEvent::HostImageReopened { id, region, generation } => {
-                self.host_images_reopened.push((id, region, generation));
+                self.host_images.push(HostImage {
+                    id,
+                    region,
+                    generation,
+                    answer: HostAnswer::Reopened,
+                });
                 None
             }
             other => Some(other),
