@@ -624,7 +624,6 @@ impl Snapshots {
         if self.message_item.take().is_some() | std::mem::take(&mut self.message_profile) {
             self.empty_line();
         }
-        self.covered = None;
     }
 
     /// A photo is being drawn (the crash report's effects list).
@@ -4693,6 +4692,17 @@ mod tests {
         s.say("Saved".to_owned(), false);
         s.end_upload();
         assert!(s.message.is_some());
+        // also under a refusal, where a result of the account goes
+        s.say_refusal("A file window is already open".to_owned());
+        s.end_upload();
+        s.unrefuse("A file window is already open", None);
+        assert_eq!(s.message, Some(("Saved".to_owned(), false)));
+        s.say("Saved to the inventory".to_owned(), false);
+        s.message_item = Some(Uuid::from_u128(2));
+        s.say_refusal("A file window is already open".to_owned());
+        s.end_upload();
+        s.unrefuse("A file window is already open", None);
+        assert!(s.message.is_none());
     }
 
     #[test]

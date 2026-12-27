@@ -80,6 +80,8 @@ pub struct State {
     cursor_rest: (f32, f32),
     /// Clicks of the controller waiting for the event loop.
     pub synthetic: Vec<(MouseButton, bool)>,
+    /// The same buttons on the mouse itself.
+    pub buttons: SharedButtons,
     hide: CursorHide,
     /// A binding popup of the preferences waits for an input: nothing is
     /// sent and the controller drives nothing (isWaitingForInputChannel).
@@ -95,6 +97,54 @@ impl State {
     pub fn session_ended(&mut self) {
         self.speaking = false;
         self.running = false;
+    }
+}
+
+/// The left and right buttons, that the mouse and a controller can hold at the
+/// same time: the window hears of the controller's only while the mouse does
+/// not hold the same one, so letting go of the controller's (or unplugging it)
+/// does not end a drag of the mouse.
+#[derive(Default)]
+pub struct SharedButtons {
+    /// Held on the mouse: left, right.
+    mouse: [bool; 2],
+    /// Pressed for the controller, its release still to be said.
+    said: [bool; 2],
+    /// The event the window is reading is the controller's.
+    replaying: bool,
+}
+
+impl SharedButtons {
+    fn index(button: MouseButton) -> Option<usize> {
+        match button {
+            MouseButton::Left => Some(0),
+            MouseButton::Right => Some(1),
+            _ => None,
+        }
+    }
+
+    /// An event of the window, before anything can keep it: the mouse's
+    /// buttons are followed. The release of one held when the focus goes
+    /// never comes.
+    pub fn window_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::MouseInput { state, button, .. } if !self.replaying => {
+                if let Some(i) = Self::index(*button) {
+                    self.mouse[i] = *state == ElementState::Pressed;
+                    // (its release ended the controller's press as well)
+                    self.said[i] &= self.mouse[i];
+                }
+            }
+            WindowEvent::Focused(false) => self.mouse = [false; 2],
+            _ => {}
+        }
+    }
+
+    /// Whether the window is to hear of the controller's button.
+    fn tells(&mut self, button: MouseButton, pressed: bool) -> bool {
+        let Some(i) = Self::index(button) else { return true };
+        let said = std::mem::replace(&mut self.said[i], pressed && !self.mouse[i]);
+        !self.mouse[i] && (pressed || said)
     }
 }
 
@@ -501,12 +551,17 @@ impl App {
             return;
         };
         for (button, pressed) in std::mem::take(&mut self.game_control.synthetic) {
+            if !self.game_control.buttons.tells(button, pressed) {
+                continue;
+            }
             let event = WindowEvent::MouseInput {
                 device_id: winit::event::DeviceId::dummy(),
                 state: if pressed { ElementState::Pressed } else { ElementState::Released },
                 button,
             };
+            self.game_control.buttons.replaying = true;
             winit::application::ApplicationHandler::window_event(self, event_loop, id, event);
+            self.game_control.buttons.replaying = false;
         }
     }
 
@@ -704,5 +759,53 @@ impl App {
                 g.window.set_cursor_visible(!hidden);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mouse(button: MouseButton, pressed: bool) -> WindowEvent {
+        WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: if pressed { ElementState::Pressed } else { ElementState::Released },
+            button,
+        }
+    }
+
+    #[test]
+    fn a_controller_let_go_of_does_not_release_a_button_the_mouse_holds() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let mut b = SharedButtons::default();
+        // alone: both its press and its release are said
+        assert!(b.tells(right, true) && b.tells(right, false));
+        // the mouse holds it first
+        b.window_event(&mouse(right, true));
+        assert!(!b.tells(right, true) && !b.tells(right, false));
+        assert!(b.tells(left, true) && b.tells(left, false), "the other button is its own");
+        // the mouse lets go while the controller holds: said once
+        assert!(!b.tells(right, true));
+        b.window_event(&mouse(right, false));
+        assert!(!b.tells(right, false));
+        // the controller first, the mouse after it
+        assert!(b.tells(right, true));
+        b.window_event(&mouse(right, true));
+        assert!(!b.tells(right, false), "the mouse still holds it");
+        b.window_event(&mouse(right, false));
+        // both, the mouse let go of first: that release ended the press
+        assert!(b.tells(right, true));
+        b.window_event(&mouse(right, true));
+        b.window_event(&mouse(right, false));
+        assert!(!b.tells(right, false));
+        // the focus goes with the button held: its release never comes
+        b.window_event(&mouse(right, true));
+        b.window_event(&WindowEvent::Focused(false));
+        assert!(b.tells(right, true) && b.tells(right, false));
+        // its own events are not the mouse's
+        b.replaying = true;
+        b.window_event(&mouse(right, true));
+        b.replaying = false;
+        assert_eq!(b.mouse, [false; 2]);
     }
 }

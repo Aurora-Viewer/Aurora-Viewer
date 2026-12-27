@@ -11162,6 +11162,9 @@ impl App {
         if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
             self.input = MoveInput::default();
             self.game_control_let_go();
+            // (no controller is read here: none could close the microphone
+            // it opened)
+            self.game_control.speaking = false;
             return;
         }
         self.poll_joystick(dt);
@@ -29282,6 +29285,8 @@ impl ApplicationHandler for App {
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
             return;
         }
+        // (first: what keeps an event below may keep a button's release)
+        self.game_control.buttons.window_event(&event);
         // an item in hand between two windows: the press of the click that
         // drops it, and what lets go of it, are no window's (outside/carry.rs)
         if self.carry_window_event(id, &event) {
