@@ -15294,7 +15294,8 @@ impl App {
                     night: aurora_render::night(env.sky.sun_dir),
                     now: effects_now(),
                     // (the faces of a 360° snapshot must match at their edges)
-                    dt: if self.capture_360.capturing() { 0.0 } else { dt },
+                    // from the frame that freezes the world for them on
+                    dt: if frozen && self.capture_360.capturing() { 0.0 } else { dt },
                     world_dt,
                 },
                 &|record| {

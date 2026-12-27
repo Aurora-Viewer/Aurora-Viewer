@@ -59,8 +59,8 @@ const COVER_SOON: Duration = Duration::from_secs(2);
 const COVER_FIRST: u8 = 6;
 /// How far up a roof covers a lamp (m).
 const COVER_REACH: f32 = 40.0;
-/// How far over a lamp its own cap may be (m), which is no roof: any higher,
-/// or as wide as this on three sides of the four around the lamp, it is one.
+/// How far over a lamp its own cap may be (m), which is no roof: any higher
+/// it is one, or when it goes on this far beside the lamp (`covered`).
 const CAP: f32 = 1.5;
 const CAP_WIDE: f32 = 1.2;
 /// A lamp under a cap is closed in when this many of the rays sent around it
@@ -298,10 +298,17 @@ fn covered(at: Vec3, size: f32, met: impl Fn(Vec3, Vec3, f32) -> Met) -> bool {
     if !capped {
         return false;
     }
-    // a ceiling just over it: wider than a cap
+    // a ceiling just over it: it goes on over two sides next to each other,
+    // or over one and no more than one other is open. A side where a wall
+    // stands is neither: what is over the far side of it is not over the lamp.
     let wide = CAP_WIDE.max(size + 0.2).min(4.0);
-    let open = COVER_RAYS[1..].iter().filter(|side| !roof(at + **side * wide, COVER_REACH)).take(2);
-    if open.count() < 2 {
+    let sides = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y].map(|side| {
+        let wall = met(at, side, wide).cover;
+        (!wall).then(|| met(at + side * wide, Vec3::Z, high).cover)
+    });
+    let open = sides.iter().filter(|side| **side == Some(false)).count();
+    let roofed = |k: usize| sides[k % sides.len()] == Some(true);
+    if (0..sides.len()).any(|k| roofed(k) && (open < 2 || roofed(k + 1))) {
         return true;
     }
     // or walls around the light: out of its bulb, as many of its faces as on
@@ -689,6 +696,17 @@ mod tests {
         let other = ([-9.0, 0.15, -3.0], [9.0, 9.0, 3.0]);
         assert!(!is(&[wall, other, SMALL_CAP]), "in a corner, with its cap");
         assert!(is(&[wall, ([-0.5, -9.0, 1.0], [9.0, 9.0, 1.2])]), "under the eaves");
+        // by the corner of a low roof, and in the corner of a low room
+        assert!(is(&[([-4.0, -4.0, 0.3], [0.2, 0.2, 0.4])]), "a roof's corner");
+        let room = [
+            ([0.3, -4.0, -2.0], [0.4, 0.4, 1.0]),
+            ([-4.0, 0.3, -2.0], [0.4, 0.4, 1.0]),
+            ([-4.0, -4.0, 1.0], [0.4, 0.4, 1.1]),
+        ];
+        assert!(is(&room), "a room's corner");
+        assert!(!is(&[([-3.0, -0.06, 0.3], [3.0, 0.06, 0.4])]), "the beam it hangs from");
+        // a tree beside a street lamp, over two of its sides and not over it
+        assert!(!is(&[SMALL_CAP, ([0.5, -4.0, 6.0], [6.0, 6.0, 9.0])]), "beside a tree");
         // a chain it hangs from, up to a beam
         assert!(!is(&[([-0.01, -0.01, 0.2], [0.01, 0.01, 30.0])]), "on a chain");
     }
@@ -729,8 +747,8 @@ mod tests {
         };
         assert_eq!(sent(&[]), 6, "in the open");
         assert_eq!(sent(&[([-4.0, -4.0, 4.0], [4.0, 4.0, 4.1])]), 3, "under a roof");
-        assert_eq!(sent(&[SMALL_CAP]), 10, "a cap");
-        assert_eq!(sent(&[&panes()[..], &[SMALL_CAP]].concat()), 16, "a lantern");
+        assert_eq!(sent(&[SMALL_CAP]), 16, "a cap");
+        assert_eq!(sent(&[&panes()[..], &[SMALL_CAP]].concat()), 18, "a lantern");
     }
 
     #[test]
