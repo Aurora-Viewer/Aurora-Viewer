@@ -6,7 +6,7 @@
 //! side `app::camera_presets`; the Controls window lists the same presets.
 
 use super::controls::segmented;
-use super::{Frame, Out, Viewfinder, bold, icon, keep_keys, shadow_text, widgets};
+use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, widgets};
 use crate::camera::CameraShot;
 use crate::camera::presets::{Anchor, AnchorKind, Include};
 use crate::theme::Palette;
@@ -81,7 +81,7 @@ impl Viewfinder {
             .order(Order::Foreground)
             .fade_in(false)
             .pivot(Align2::RIGHT_CENTER)
-            .fixed_pos(Pos2::new(screen.right() - 84.0, screen.center().y))
+            .fixed_pos(Pos2::new(dock_left(screen, self.columns), screen.center().y))
             .show(ctx, |ui| {
                 widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
                     ui.set_width(WIDTH);

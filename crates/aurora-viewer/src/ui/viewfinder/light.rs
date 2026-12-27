@@ -3,7 +3,7 @@
 //! setting leaves it out; `ui::snapshot::light_rows`).
 
 use super::controls::segmented;
-use super::{Frame, Out, Viewfinder, bold, widgets};
+use super::{Frame, Out, Viewfinder, bold, dock_left, widgets};
 use crate::theme::Palette;
 use crate::ui::snapshot::{SnapshotUi, View};
 use egui::{Align2, Id, Order, Pos2, Rect};
@@ -25,7 +25,7 @@ impl Viewfinder {
         f: &Frame,
         out: &mut Vec<Out>,
     ) {
-        shell(ctx, p, screen, &mut |ui| {
+        shell(ctx, p, screen, dock_left(screen, self.columns), &mut |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(aurora_i18n::tr!("photo-section-light"))
@@ -76,13 +76,13 @@ impl Viewfinder {
 const TOP: f32 = 128.0;
 
 /// The panel's surface, hung by its top: opening a light's row makes it
-/// longer, and the row must stay under the pointer.
-fn shell(ctx: &egui::Context, p: &Palette, screen: Rect, body: &mut dyn FnMut(&mut egui::Ui)) {
+/// longer, and the row must stay under the pointer. `right`: the dock's left.
+fn shell(ctx: &egui::Context, p: &Palette, screen: Rect, right: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
     egui::Area::new(Id::unique("vf_light"))
         .order(Order::Foreground)
         .fade_in(false)
         .pivot(Align2::RIGHT_TOP)
-        .fixed_pos(Pos2::new(screen.right() - 84.0, screen.top() + TOP))
+        .fixed_pos(Pos2::new(right, screen.top() + TOP))
         .show(ctx, |ui| {
             widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
                 ui.set_width(WIDTH);
@@ -117,7 +117,7 @@ mod tests {
                 ..Default::default()
             };
             crate::ui::login::test_output(ctx.run_ui(input, |ui| {
-                shell(ui.ctx(), &p, screen, &mut |ui| {
+                shell(ui.ctx(), &p, screen, dock_left(screen, 1), &mut |ui| {
                     ui.label("Light");
                     page(ui, screen, "test", &mut |ui| {
                         ui.allocate_space(egui::vec2(WIDTH, height));

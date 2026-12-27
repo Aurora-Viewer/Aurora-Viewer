@@ -463,9 +463,10 @@ impl App {
 
     /// "Return" of the Area Search menu: every selected row together.
     pub(super) fn ask_return_objects(&mut self, ids: &[Uuid]) {
-        let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
-        self.ask_return_selection();
+        // (none of them taken: what was selected before is not returned)
+        if self.select_objects(ids) {
+            self.ask_return_selection();
+        }
     }
 
     fn ask_return_selection(&mut self) {

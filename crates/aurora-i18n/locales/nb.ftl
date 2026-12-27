@@ -8337,7 +8337,6 @@ photo-vf-help-first-person-text = Førstepersonsvisning, og tilbake
 photo-vf-help-h = H eller F1
 photo-vf-help-h-text = Denne hjelpen
 photo-vf-help-escape = Escape
-photo-vf-help-escape-text = Lukker menyen, og forlater deretter fotomodus
 photo-vf-help-free-camera = Fritt kamera: bevegelsestastene, høyre knapp holdt inne for å se. Søkeren bruker ingen av disse tastene.
 photo-vf-hints = Oversikt over kontroller
 photo-vf-shown = Vist

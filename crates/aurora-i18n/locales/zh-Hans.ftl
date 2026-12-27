@@ -8321,7 +8321,6 @@ photo-vf-help-first-person-text = 第一人称视角，以及切回
 photo-vf-help-h = H 键或 F1 键
 photo-vf-help-h-text = 本帮助
 photo-vf-help-escape = Esc
-photo-vf-help-escape-text = 关闭菜单，然后退出拍照模式
 photo-vf-help-free-camera = 自由相机：使用移动键控制，按住鼠标右键环顾四周。取景器不占用这些按键。
 photo-vf-hints = 操作列表
 photo-vf-shown = 已显示
