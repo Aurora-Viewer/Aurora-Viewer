@@ -468,16 +468,7 @@ impl Updater {
             return;
         }
         self.open |= self.on_login_screen;
-        if let Some(r) = self.release.as_ref().filter(|_| !self.open)
-            && announces(r, &self.announced, &settings.ignored_update)
-        {
-            // over the world: a notice, as for a late answer (`quiet_result`)
-            self.announced = r.tag.clone();
-            self.notice = Some(Notice {
-                version: r.version.clone(),
-                ready: false,
-            });
-        }
+        self.tell_in_world(settings);
     }
 
     /// The channel chosen in Preferences, followed at once: each frame, and
@@ -549,6 +540,24 @@ impl Updater {
                 .or_else(|| PROBE.known());
         }
         offered
+    }
+
+    /// A required update offered after a check failed, over the world: a
+    /// notice tells it, once, as for a late answer (`quiet_result`). The
+    /// login screen has its window.
+    fn tell_in_world(&mut self, settings: &Settings) {
+        if self.open || self.on_login_screen {
+            return;
+        }
+        if let Some(r) = &self.release
+            && announces(r, &self.announced, &settings.ignored_update)
+        {
+            self.announced = r.tag.clone();
+            self.notice = Some(Notice {
+                version: r.version.clone(),
+                ready: false,
+            });
+        }
     }
 
     pub fn login_block_reason(&self) -> Option<&'static str> {
@@ -855,7 +864,9 @@ impl Updater {
         let release = match result {
             Ok(release) => release,
             Err(_) => {
-                self.offer_again();
+                if self.offer_again() {
+                    self.tell_in_world(settings);
+                }
                 return;
             }
         };
@@ -1504,7 +1515,7 @@ mod tests {
                         assert!(matches!(updater.state, State::Offer), "{case}");
                         assert_eq!(updater.open, login, "{case}");
                     }
-                    if fails_at == Some(0) {
+                    if fails_at.is_some() {
                         let notice = updater.take_notice().map(|n| n.version);
                         assert_eq!(notice.as_deref(), (!login).then_some("0.4.0"), "{case}");
                     }
