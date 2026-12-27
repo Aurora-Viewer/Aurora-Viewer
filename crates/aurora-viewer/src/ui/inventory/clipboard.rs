@@ -1753,10 +1753,8 @@ mod tests {
         }
     }
 
-    /// A window closed (Ctrl+W) while its names are edited sends them, as a
-    /// single rename does.
-    #[test]
-    fn a_window_closed_during_a_multi_rename_sends_the_names() {
+    /// A second window, closed while two names are edited in it.
+    fn closed_during_a_multi_rename() -> Harness {
         let mut h = Harness::new();
         h.st.open_folder_window(id(8000));
         h.frame(Vec::new());
@@ -1764,19 +1762,38 @@ mod tests {
         let mut names = super::super::multi_rename::MultiRename::new(items, 63);
         names.apply(&super::super::multi_rename::Edit::Insert(" v2".into()));
         h.st.windows[0].state.multi_rename = Some(names);
-
         h.st.windows[0].open = false;
-        let actions = h.frame(Vec::new());
+        h
+    }
 
-        let sent = actions.iter().find_map(|action| match action {
-            InvAction::Panel { action, .. } => match action.as_ref() {
-                InvAction::Edit(change) => Some(change.operations.len()),
-                _ => None,
-            },
+    /// How many names the frame's change renames, None without a change.
+    fn names_sent(actions: &[InvAction]) -> Option<usize> {
+        actions.iter().find_map(|action| match action {
+            InvAction::Panel { action, .. } => names_sent(std::slice::from_ref(action.as_ref())),
             InvAction::Edit(change) => Some(change.operations.len()),
             _ => None,
-        });
-        assert_eq!(sent, Some(2));
+        })
+    }
+
+    /// A window closed (Ctrl+W) while its names are edited sends them, as a
+    /// single rename does.
+    #[test]
+    fn a_window_closed_during_a_multi_rename_sends_the_names() {
+        let mut h = closed_during_a_multi_rename();
+        assert_eq!(names_sent(&h.frame(Vec::new())), Some(2));
+        assert!(h.st.windows.is_empty(), "the window is gone");
+    }
+
+    /// The app takes one change at a time: the names of a closed window wait
+    /// for the one under way.
+    #[test]
+    fn the_names_of_a_closed_window_wait_their_turn() {
+        let mut h = closed_during_a_multi_rename();
+        h.st.pending = Some(id(1));
+        assert_eq!(names_sent(&h.frame(Vec::new())), None);
+
+        h.st.pending = None;
+        assert_eq!(names_sent(&h.frame(Vec::new())), Some(2));
         assert!(h.st.windows.is_empty(), "the window is gone");
     }
 

@@ -839,8 +839,8 @@ pub(crate) fn keep_windows(main: &mut InventoryUi, windows: &mut Vec<InventoryWi
 }
 
 /// Whether an inventory window stays in the list this frame: open, a hosted
-/// panel, or closed with a document, confirmation or pending Detach and
-/// Delete of its own still running.
+/// panel, or closed with a document, confirmation, pending Detach and
+/// Delete or names to send of its own still running.
 fn keeps_window(w: &InventoryWindow) -> bool {
     w.hosted()
         || w.open
@@ -850,6 +850,7 @@ fn keeps_window(w: &InventoryWindow) -> bool {
         || w.state.thumbnail.item.is_some()
         || w.state.bulk_permissions.active()
         || w.state.detach_delete.is_some()
+        || w.state.multi_rename.is_some()
 }
 
 /// The additional window's id: one at a time, its place and size kept

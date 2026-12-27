@@ -338,6 +338,10 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, id: Uuid) ->
 pub(super) fn finish(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<InvAction>) {
     // no row drawn, the window is closed or minimized: this ends it too
     let hidden = st.visible.is_empty();
+    // the names wait for the change under way: no row is left to edit them in
+    if hidden && st.pending.is_some() {
+        return;
+    }
     let Some(multi) = st.multi_rename.take_if(|m| m.end.is_some() || hidden) else {
         return;
     };
