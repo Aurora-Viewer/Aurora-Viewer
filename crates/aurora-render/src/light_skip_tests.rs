@@ -35,7 +35,7 @@ fn surroundings(common: &str) -> String {
     projectors: array<ProjectorLight, 4>,
 }
 var<private> frame: Frame = Frame(
-    vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<u32>(),
+    vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<f32>(), vec4<u32>(),
     array<Light, 4>(
         Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5)),
         Light(vec4<f32>(-1.0, 0.5, 1.0, 10.0), vec4<f32>(1.0, 0.5, 2.0, 0.5)),
