@@ -19734,10 +19734,10 @@ What the inventory must show with these scenarios:
   shiny faces: compare the `g_objects` time on the same scene with
   `AURORA_PROFILE=1`. A Mac takes `2` by default: Apple's compiler for the
   M3, M4 and M5 refused pipelines written like `1` before (#4687). To try
-  one, launch the demo with `1` under a classic sky, until the log says
-  `pipeline fold: a set made for the frame's switches`: it must have no
-  `a folded pipeline was refused` (the picture stays right then, as the
-  general pipelines draw), and the faces must not go black.
+  one, launch the demo with `1` under a classic sky, for a minute or two:
+  the log must say `pipeline fold: a set made for the frame's switches` and
+  never `a folded pipeline was refused` (the picture stays right then, as
+  the general pipelines draw), and the faces must not go black.
 - **`AURORA_DEPTH_FACE_CULL=off|alt`** also controls the rigged depth
   and split passes. The half-covered passes can omit a face whose
   tint is below 50 % opacity. The nearly opaque depth pass can omit it

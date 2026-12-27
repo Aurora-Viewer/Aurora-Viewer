@@ -577,7 +577,10 @@ fn rule(v: vec4<f32>) -> f32 {
     );
     let quarter = std::f32::consts::FRAC_PI_2;
     let mut cases = Vec::new();
-    for angle in [0.0, 0.6, 1.2, quarter - 1e-3, quarter, quarter + 1e-3, 2.6, f32::NAN] {
+    // (at pi the face is turned from the projector that reaches it, whose
+    // ambiance alone lights it)
+    let angles = [0.0, 0.6, 1.2, quarter - 1e-3, quarter, quarter + 1e-3, 2.6, 2.0 * quarter, f32::NAN];
+    for angle in angles {
         for reach in [0.0, 1e-6, 0.3, 0.999, 1.0, 1.001, 4.0, f32::NAN, f32::INFINITY] {
             for gloss in [0.0, 0.1, 1.0, 2.0, 2.1, 3.0] {
                 for grey in [0.0, 0.5, f32::NAN, f32::INFINITY] {

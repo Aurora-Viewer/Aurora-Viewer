@@ -3052,8 +3052,8 @@ fn add_projector_highlight(col: ptr<function, vec3<f32>>, i: i32, at: LightAt, s
 // multiPointLightF and spotLightF do both, so that each light is worked out
 // once. The same terms are summed in the same order: whoever changes one of
 // the three changes the others (light_skip_tests.rs compares them). The two
-// walks are left as they were, for the Mac, which keeps them (lib.rs
-// `one_lamp_walk`).
+// walks stay for what else calls them, and for the Mac, which takes them here
+// too (lib.rs `one_lamp_walk`).
 fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     var local = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);
