@@ -2459,7 +2459,7 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
-        params.exposure_cut = std::mem::take(&mut self.exposure_cut);
+        params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
         let capture_under_way =
             crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
@@ -3494,9 +3494,27 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
     })
 }
 
+/// The teleport's cut for the frame about to be sent, taken from `pending`:
+/// kept past a frame that draws no scene (`FrameParams::scene_paused`), whose
+/// picture is not the new place's, so the local exposure starts from the
+/// first frame that shows it.
+fn cut_for(pending: &mut bool, scene_paused: bool) -> bool {
+    !scene_paused && std::mem::take(pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_teleports_cut_waits_for_a_frame_that_draws_the_scene() {
+        let mut pending = true;
+        assert!(!cut_for(&mut pending, true));
+        assert!(pending);
+        assert!(cut_for(&mut pending, false));
+        assert!(!pending);
+        assert!(!cut_for(&mut pending, false));
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it
