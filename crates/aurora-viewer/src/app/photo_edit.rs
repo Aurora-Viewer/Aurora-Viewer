@@ -220,11 +220,7 @@ impl App {
         match self.photo_edit_button() {
             DockTool::Absent | DockTool::Blocked => return,
             DockTool::Open => self.build.close(&mut self.world, &mut self.settings.build),
-            DockTool::Closed => {
-                self.build.open_build(Tool::Edit);
-                // (its line says a click focuses)
-                self.snapshots.vf.hinted = true;
-            }
+            DockTool::Closed => self.build.open_build(Tool::Edit),
         }
         self.flush_build();
     }
@@ -274,6 +270,8 @@ impl App {
         }
         // (once more after they close: they put away what they had open)
         self.snapshots.edit.drawn = self.photo_editing();
+        // (the viewfinder's first line says that a click focuses)
+        self.snapshots.vf.hinted = true;
         self.photo_windows_room(ctx);
         ui::widgets::set_photo_windows(ctx, PhotoWindows::Raised);
         self.build.draw_world_guides(

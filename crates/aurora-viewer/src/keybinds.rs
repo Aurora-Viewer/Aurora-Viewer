@@ -2561,7 +2561,10 @@ mod tests {
             },
         ] {
             let mut down = HashSet::from([input.clone()]);
-            assert_eq!(Shortcut::take_native_key(&z, KeyCode::KeyW, mods, false, false, false, &mut down), None);
+            assert_eq!(
+                Shortcut::take_native_key(&z, KeyCode::KeyW, mods, false, false, false, &mut down),
+                None
+            );
             assert!(down.contains(&input));
         }
         let mut down = HashSet::from([Input::key(KeyCode::KeyZ)]);
