@@ -309,7 +309,7 @@ impl Pack {
     /// Writes what waits, now; false when `within` was not enough, or when the disk
     /// refused to keep what was forgotten: it is asked again later. (The records that
     /// it refused are lost, [`Stats::lost`].) True: the system has it all, and puts it
-    /// on the drive by itself. What [`Pack::clear`] had to leave is not told here.
+    /// on the drive by itself. What [`Pack::clear`] had to leave is in [`Stats::left`].
     pub fn flush(&self, within: Duration) -> bool {
         let mut queue = self.inner.queue();
         queue.hurry += 1;

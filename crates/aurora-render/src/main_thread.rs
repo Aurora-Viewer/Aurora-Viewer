@@ -1055,11 +1055,13 @@ impl Renderer {
         crate::pipeline_cache::open(&device, &ainfo);
         crate::start_progress::enter(crate::start_progress::Phase::Pipelines);
         // AURORA_DEMO_GPU_HANG: a real hang needs the queue on this thread
-        let demo_hang = crate::device_lost::demo_frame(
+        // (one of the list for each renderer of the run, as `demo_lost`)
+        let demo_renderer = crate::device_lost::DEMO_RENDERERS.load(std::sync::atomic::Ordering::Relaxed);
+        let demo_hang = crate::device_lost::demo_frame_of(
             std::env::var_os("AURORA_DEMO").is_some(),
             std::env::var("AURORA_DEMO_GPU_HANG").ok().as_deref(),
+            demo_renderer,
         )
-        .filter(|_| !crate::device_lost::DEMO_HANG_TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed))
         .map(|frame| (frame, queue.clone()));
         // The six single texels are allocated in order, followed by a
         // 256x256 ramp. If any allocation failed, the last single texel
@@ -1104,6 +1106,8 @@ impl Renderer {
             anim_clock,
             lost: lost.clone(),
         })?;
+        // counted once made: a recovery's start that failed is tried again
+        crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let msaa_supported = backend.msaa_supported().to_vec();
         let blend_exact_supported = backend.blend_exact_supported();
         let can_capture = backend.can_capture();
@@ -1245,7 +1249,7 @@ impl Renderer {
             demo_lost: crate::device_lost::demo_frame_of(
                 std::env::var_os("AURORA_DEMO").is_some(),
                 std::env::var("AURORA_DEMO_GPU_LOST").ok().as_deref(),
-                crate::device_lost::DEMO_RENDERERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                demo_renderer,
             ),
             demo_hang,
         })
@@ -1539,6 +1543,11 @@ impl Renderer {
     /// (blend_exact.rs): a binding of the device holds them.
     pub fn blend_lists_fit(&self, pixels: u64) -> bool {
         crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
+    }
+
+    /// The most pixels of a view that can have them (0: none can).
+    pub fn blend_lists_most(&self) -> u64 {
+        crate::blend_exact::most_pixels(self.device.limits().max_storage_buffer_binding_size)
     }
 
     /// The window was resized: the swapchain and the render targets follow
@@ -2351,6 +2360,7 @@ impl Renderer {
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
+        let mut film_begins = false;
         let capture = match self.snapshot_request {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
@@ -2363,6 +2373,7 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    film_begins = film.first;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
                     if film.shutter.is_none_or(|s| s.last()) {
@@ -2396,7 +2407,8 @@ impl Renderer {
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
+        // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
+        let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2468,6 +2480,7 @@ impl Renderer {
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
             capture_under_way,
+            film_begins,
             memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
@@ -2553,6 +2566,12 @@ impl Renderer {
                     waited += t.elapsed();
                 }
             }
+        }
+        // (the render thread's loop tells it, where there is one)
+        if !self.host.threaded()
+            && let Some(told) = crate::ON_PRESENTED.get()
+        {
+            told(index);
         }
         for r in results.into_iter().flatten() {
             self.apply(*r);

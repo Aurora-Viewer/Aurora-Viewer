@@ -60,10 +60,8 @@ impl App {
     /// the front like LLWeb::loadURLInternal (indra/newview/llweb.cpp).
     pub(super) fn route_web_link(&mut self, url: String, entry: crate::link_trust::BrowserEntryPoint) {
         let marketplace = self.marketplace_home();
-        let marketplace_url = matches!(
-            entry,
-            crate::link_trust::BrowserEntryPoint::MarketplaceLink | crate::link_trust::BrowserEntryPoint::MarketplaceWindow
-        ) || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
+        let marketplace_url = entry == crate::link_trust::BrowserEntryPoint::MarketplaceLink
+            || marketplace.is_some_and(|home| ui::marketplace::is_marketplace_url(&url, &home));
         let system = crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
         if system {
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -1114,16 +1112,11 @@ impl App {
                     self.blender_live.object_action = Some((source, crate::blender_live::objects::Action::Derez));
                     return;
                 }
-                let Some(idx) = self.world.objects.index_of_uuid(&id) else {
-                    return;
-                };
-                let family = crate::build::family(&self.world, linkset_root(&self.world, idx));
-                let prim_flags: Vec<u32> = family
-                    .iter()
-                    .filter_map(|&i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&prim_flags) {
-                    Some(text) => self.delete_confirm = Some((vec![id], text)),
+                // (what goes with it when it is part of a selection too:
+                // LLSelectMgr::selectDelete asks about all it deletes)
+                let ids = self.build.action_objects(&self.world, &self.settings.build, id);
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Menu(id), warning)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }
             }
