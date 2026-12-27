@@ -3111,9 +3111,15 @@ mod tests {
         h.frames(4);
         assert!(h.st.history.can_forward());
         let folder = h.st.browse;
+        // what was selected left the selection with its row: an entry of this
+        // folder is selected
+        let item = h.inv.items.values().find(|item| item.parent == folder).map(|item| item.id);
+        let item = item.expect("an entry in the folder");
+        h.st.select_here(&h.inv, item);
+        h.frames(20);
         for _ in 0..2 {
             resize(&mut h, DEFAULT_SIZE.x);
-            assert!(h.st.visible.contains(&Uuid::from_u128(30_000_100)), "the tree shows the selection");
+            assert!(h.st.visible.contains(&item), "the tree shows the selection");
             // a search made and emptied there changes nothing
             h.st.search = "sample".into();
             h.frames(4);
@@ -3139,6 +3145,9 @@ mod tests {
         h.frames(20);
         let folder = Uuid::from_u128(20_000_050);
         assert_ne!(h.st.browse, folder);
+        // open in the tree, so the entry keeps its row and its selection
+        h.st.open_folders([folder]);
+        h.frames(4);
         let mut moved = h.inv.items[&item].clone();
         moved.parent = folder;
         h.inv.server_updated(vec![], vec![moved]);
