@@ -887,8 +887,8 @@ impl App {
                 if let Some(o) = self.world.worn_attachment(&item).and_then(|i| self.world.objects.get(i))
                     && o.update_flags & ui::context::flags::HANDLE_TOUCH != 0
                 {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    let crate::world::objects::ObjKey { region: handle, local_id } = o.key;
+                    self.send(NetCommand::Touch { handle, local_id });
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
@@ -939,7 +939,7 @@ impl App {
                     }
                 }
             }
-            CtxAction::Touch(local_id) => self.menu_touch(local_id),
+            CtxAction::Touch(key) => self.menu_touch(key),
             CtxAction::Sit { target, offset } => {
                 if let Some(idx) = self.world.objects.index_of_uuid(&target)
                     && let Some(object) = self.world.objects.get(idx)
@@ -1114,16 +1114,11 @@ impl App {
                     self.blender_live.object_action = Some((source, crate::blender_live::objects::Action::Derez));
                     return;
                 }
-                let Some(idx) = self.world.objects.index_of_uuid(&id) else {
-                    return;
-                };
-                let family = crate::build::family(&self.world, linkset_root(&self.world, idx));
-                let prim_flags: Vec<u32> = family
-                    .iter()
-                    .filter_map(|&i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&prim_flags) {
-                    Some(text) => self.delete_confirm = Some((vec![id], text)),
+                // (what goes with it when it is part of a selection too:
+                // LLSelectMgr::selectDelete asks about all it deletes)
+                let ids = self.build.action_objects(&self.world, &self.settings.build, id);
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Menu(id), warning)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }
             }

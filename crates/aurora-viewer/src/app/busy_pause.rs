@@ -45,8 +45,8 @@ pub(super) struct BusyPause {
 
 impl BusyPause {
     /// One frame: `behind` the window has not the focus, `allowed` the
-    /// setting is on and nothing needs the 3D drawn (a photo, a headset, a
-    /// timed run), `gpu_ms` the GPU time the renderer measured last (the
+    /// setting is on and nothing needs the 3D drawn (a photo, a film of
+    /// the Director, a headset, a timed run), `gpu_ms` the GPU time the renderer measured last (the
     /// same again, or `None`, while no new measure came). Once paused it stays so until the window
     /// is in front again: its own frames are then short and say nothing of
     /// the card. Returns whether the state changed.
@@ -97,7 +97,8 @@ impl App {
             let ms = SLOW_MS * 2.0 + (self.frame_count % 2) as f32;
             (behind, gpu_ms, timed) = (true, Some(ms), false);
         }
-        let allowed = self.settings.background_gpu_pause && !timed && !vr && !self.snapshots.drawing();
+        let needed = vr || self.snapshots.drawing() || self.director_filming();
+        let allowed = self.settings.background_gpu_pause && !timed && !needed;
         if self.busy_pause.update(behind, allowed, gpu_ms) {
             if self.busy_pause.paused() {
                 log::warn!(

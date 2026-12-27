@@ -295,7 +295,7 @@ impl InventoryUi {
             }
             let id = preview_window_id(editor, item, kind);
             super::super::widgets::bring_floater_front(ctx, &id);
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+            ctx.move_to_top(egui::LayerId::new(super::super::widgets::window_order(ctx), egui::Id::unique(id)));
             return loading;
         }
         let mut state = Self::document(item);

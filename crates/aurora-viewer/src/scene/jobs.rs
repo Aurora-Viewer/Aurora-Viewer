@@ -28,8 +28,9 @@ use super::picking::PickFace;
 use aurora_render::{SkinVertex, StagedMesh, StagingPool, Vertex};
 use crossbeam_channel::{Receiver, Sender};
 use glam::Vec3;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -262,9 +263,13 @@ impl PreparedGeom {
         }
         // Upload all material faces together when they fit. This does
         // not combine their draw calls or change any material slots.
+        let asked = std::time::Instant::now();
         let mut together = pool
             .filter(|_| mesh && !mesh_pool_closing())
             .and_then(|pool| StagedMesh::together(pool, &faces));
+        if let Some(batch) = &together {
+            super::texture_trace::mesh_staged(asked, batch.iter().any(Option::is_some));
+        }
         let faces = faces
             .into_iter()
             .enumerate()
@@ -275,8 +280,12 @@ impl PreparedGeom {
                 } else {
                     // After the final save no frames can return staging
                     // chunks. Avoid a separate timeout per remaining face.
-                    pool.filter(|_| !mesh_pool_closing())
-                        .and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices))
+                    let asked = std::time::Instant::now();
+                    let one = pool
+                        .filter(|_| !mesh_pool_closing())
+                        .and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices));
+                    super::texture_trace::mesh_staged(asked, one.is_some());
+                    one
                 };
                 if let Some(Some(face)) = pick_faces.get_mut(i)
                     && face.indices.is_empty()
@@ -343,6 +352,8 @@ pub enum JobResult {
     Texture {
         id: Uuid,
         discard: u8,
+        /// Bytes of the file it was made from (`texture_early::Picture`).
+        from: usize,
         /// Levels kept in memory (all of them unless `staged`).
         mips: Vec<(u32, u32, Vec<u8>)>,
         /// The chain written into the renderer's staging memory by the job.
@@ -352,6 +363,13 @@ pub enum JobResult {
         alpha_channel: bool,
         pick_mask: Option<super::textures::PickMask>,
         sculpt: Option<Arc<SculptMap>>,
+    },
+    /// What a worker made of a texture of `epoch` (`Entry::epoch`): its
+    /// `Texture` or its `TextureFailed`.
+    TextureMade {
+        id: Uuid,
+        epoch: u32,
+        made: Box<JobResult>,
     },
     TextureFailed {
         id: Uuid,
@@ -369,31 +387,25 @@ pub enum JobResult {
         staged: Option<aurora_render::StagedTexture>,
         mips: Vec<(u32, u32, Vec<u8>)>,
     },
+    /// The record of a texture in the disk cache gives nothing
+    /// (`texture_pack.rs`): it is made from its file.
+    TextureLost {
+        id: Uuid,
+        why: super::texture_pack::Missed,
+    },
     /// The JPEG 2000 data of a texture read from the disk cache (none: not
     /// there).
     TextureCache {
         id: Uuid,
         data: Option<Vec<u8>>,
         complete: bool,
-        /// The transcoded cache says BC7 would harm this texture.
-        keep_rgba: bool,
     },
-    /// The guarded read skipped a BC7 level already on the GPU and
-    /// found no JPEG. The renderer may have been reset in the meantime.
-    TextureCacheResident {
-        id: Uuid,
-        discard: u8,
-    },
-    /// A texture read back from the transcoded disk cache
-    /// (`texture_cache.rs`), staged as a decode job would have: `texture`
-    /// is its `Texture` result, `info` the JPEG 2000 image it comes from and
-    /// `finest` the finest discard level the file holds.
-    TextureTranscoded {
-        id: Uuid,
-        info: aurora_assets::J2kInfo,
-        finest: u8,
-        texture: Box<JobResult>,
-    },
+    /// A provisional picture is made of a download on its way
+    /// (texture_arrival.rs); a worker took one that is whole, or gives it
+    /// back to the frame.
+    TextureGrows(Box<super::textures::Grows>),
+    TextureArrived(Box<super::textures::Arrived>),
+    TextureReply(Box<aurora_net::FetchResult>),
     /// A mesh's disk cache file, parsed (None: not there, or damaged).
     MeshCache {
         id: Uuid,
@@ -444,17 +456,6 @@ fn worker_thread(workers: usize) {
         below_normal_priority();
     }
     crate::sys_probe::cores::register_background_thread();
-}
-
-/// Start of a thread of pnj2k's shared pool (`aurora-j2k-*`): with the priority of the workers,
-/// who wait for what they gave it of a texture.
-fn codec_thread() {
-    worker_thread(workers_of(std::thread::available_parallelism().map_or(4, |n| n.get())));
-}
-
-/// The workers of the pool on a PC of so many logical processors: the frame keeps two.
-fn workers_of(processors: usize) -> usize {
-    processors.saturating_sub(2).max(1)
 }
 
 /// Never where the frame's threads are at normal priority themselves
@@ -606,13 +607,21 @@ pub struct Jobs {
     mesh_writes: Arc<AtomicUsize>,
     /// What the main thread hands over to be freed (`discard`).
     trash: Sender<Box<dyn Send>>,
-    /// All jobs except dedicated mesh writes, a batch's dispatcher included:
-    /// waited for at quit (`finish_for_exit`). Apart from `in_flight`, which
-    /// the texture decoder reads and which a job gives back before its result
-    /// is sent. The decoder's own tasks, lent to the pool's other threads
-    /// (aurora-assets j2k.rs), are not counted: they hold decode buffers, no
-    /// GPU object.
+    /// All jobs, a batch's dispatcher included, and the workers at the common
+    /// work of the textures ([`Self::call_workers`], [`Beside::work_before`]),
+    /// which may hold staging memory: waited for at quit
+    /// (`finish_with_mesh_saves`). The writes of `raw` and `mesh_writer` have
+    /// counts of their own, waited for too. Apart from `in_flight`, which a job
+    /// gives back before its result is sent.
     busy: Arc<AtomicUsize>,
+    /// Those of `busy` that are not for the workers of `pool`
+    /// (`texture_worker`, `large_mesh_worker`, `save_pool`).
+    aside: Arc<AtomicUsize>,
+    /// Those that call a worker of `pool` to the common work and that none
+    /// has begun ([`Self::call_workers`]).
+    calls: Arc<AtomicUsize>,
+    /// The work that the workers share with the jobs, once there is one.
+    common: Arc<OnceLock<Weak<dyn CommonWork>>>,
     /// Set at quit: a result job not started yet goes without running,
     /// unless it was queued through `kept`.
     closing: Arc<AtomicBool>,
@@ -694,6 +703,165 @@ impl RawWriter {
             Some((threads, charge)) => self.file(threads, charge, save),
             None => save(),
         }
+    }
+}
+
+/// What the workers of the pool have to do.
+#[derive(Clone)]
+struct Load {
+    busy: Arc<AtomicUsize>,
+    aside: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
+    texture_worker: Arc<OnceLock<Option<TextureWorker>>>,
+    workers: usize,
+}
+
+impl Load {
+    /// Jobs that have a worker of the pool or wait for one.
+    fn jobs(&self) -> usize {
+        self.busy.load(Ordering::Relaxed).saturating_sub(self.aside.load(Ordering::Relaxed))
+    }
+
+    /// Jobs wait for a worker. The calls to the common work that nobody has
+    /// answered yet are not such jobs: it does not give way to itself.
+    fn others_wait(&self) -> bool {
+        self.jobs().saturating_sub(self.calls.load(Ordering::Relaxed)) > self.workers
+    }
+
+    /// The part of the workers that the common work has while others wait:
+    /// half of them, none of a pool of one, and the one that is lent.
+    fn part(&self) -> usize {
+        let half = if self.workers > 1 { self.workers.div_ceil(2) } else { 0 };
+        half + self.lent()
+    }
+
+    /// Workers with nothing to do.
+    fn idle(&self) -> usize {
+        self.workers.saturating_sub(self.jobs())
+    }
+
+    /// One when the texture worker, which is not of the pool, is at work.
+    fn lent(&self) -> usize {
+        let worker = self.texture_worker.get().and_then(Option::as_ref);
+        usize::from(worker.is_some_and(|worker| worker.taken.load(Ordering::Relaxed)))
+    }
+}
+
+/// What a worker called by [`Jobs::call_workers`] needs of the pool.
+pub(super) struct Crew {
+    closing: Arc<AtomicBool>,
+    load: Load,
+    /// This is the thread of [`Jobs::texture_worker`], which no other job
+    /// waits for.
+    lent: bool,
+    /// The thread is in the middle of another job, which waits for it.
+    inside: bool,
+}
+
+impl Crew {
+    /// The quit has begun: nobody takes the results any more.
+    pub(super) fn closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    /// Jobs wait for a worker, or this very one is waited for.
+    pub(super) fn others_wait(&self) -> bool {
+        self.inside || self.load.others_wait()
+    }
+
+    /// How many may stay at the common work while others wait: half of the
+    /// pool, and none when that is its only worker, which gives its place
+    /// and is called again. The texture worker stays, and nobody leaves
+    /// because of it.
+    pub(super) fn share(&self) -> usize {
+        match () {
+            () if self.lent => usize::MAX,
+            () if self.inside => 0,
+            () => self.load.part(),
+        }
+    }
+
+    /// Workers with nothing to do.
+    pub(super) fn idle(&self) -> usize {
+        self.load.idle()
+    }
+}
+
+/// A work that the workers of the pool share with the jobs (the decodes that
+/// wait, decode_queue.rs). They come when they are called and leave when
+/// others wait ([`Crew`]). A call waits for its turn among the jobs, so each
+/// worker also looks there before its next job, and goes first when the
+/// common work has less than its part of them.
+pub(super) trait CommonWork: Send + Sync {
+    /// Something waits there with fewer than `part` workers at it: this one
+    /// is counted in.
+    fn take_in(&self, part: usize) -> bool;
+    /// What a worker that was counted in does.
+    fn help(self: Arc<Self>, crew: &Crew);
+}
+
+/// What a worker of the pool needs to go to the common work by itself.
+#[derive(Clone)]
+struct Beside {
+    common: Arc<OnceLock<Weak<dyn CommonWork>>>,
+    load: Load,
+    in_flight: Arc<AtomicUsize>,
+    closing: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// Set on the workers of the pool, and on no other thread.
+    static BESIDE: RefCell<Option<Beside>> = const { RefCell::new(None) };
+    /// Jobs that this thread is at: more than one when a job waits for a
+    /// parallel loop of its own (rayon's `join`) and the thread runs others
+    /// meanwhile, inside it.
+    static AT_JOBS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// This thread is at a job until this is dropped.
+struct AtAJob;
+
+impl AtAJob {
+    fn new() -> Self {
+        AT_JOBS.set(AT_JOBS.get() + 1);
+        Self
+    }
+}
+
+impl Drop for AtAJob {
+    fn drop(&mut self) {
+        AT_JOBS.set(AT_JOBS.get() - 1);
+    }
+}
+
+impl Beside {
+    /// The common work, when this worker, which is about to begin a job, goes
+    /// there first.
+    fn first() -> Option<(Beside, Arc<dyn CommonWork>)> {
+        if AT_JOBS.get() > 0 {
+            return None;
+        }
+        BESIDE.with_borrow(|beside| {
+            let beside = beside.as_ref()?;
+            let common = beside.common.get()?.upgrade()?;
+            let goes = !beside.closing.load(Ordering::Relaxed) && common.take_in(beside.load.part());
+            goes.then(|| (beside.clone(), common))
+        })
+    }
+
+    /// `job`: the one that this worker gives back to the pool meanwhile.
+    /// Counted in before that: once the quit has seen no job left, none
+    /// comes.
+    fn work_before(self, common: Arc<dyn CommonWork>, job: impl FnOnce() + Send + 'static) {
+        let _counted = (Busy::new(&self.load.busy), Busy::new(&self.in_flight), AtAJob::new());
+        rayon::spawn(job);
+        let crew = Crew {
+            closing: self.closing,
+            load: self.load,
+            lent: false,
+            inside: false,
+        };
+        common.help(&crew);
     }
 }
 
@@ -867,10 +1035,24 @@ impl Kept<'_> {
 /// `work` as a pool job counted in `busy`. Calling `work` consumes it: its
 /// captures, a staging pool's last reference among them, and a result it
 /// could not send are dropped before the count is given back.
-fn counted(busy: Busy, work: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+///
+/// The common work may need the worker more ([`CommonWork`]): the job then
+/// goes back to the pool, before those that nobody has taken, and the next
+/// worker to come free has it.
+fn counted(busy: impl Send + 'static, work: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+    let name = std::any::type_name_of_val(&work);
     move || {
-        work();
-        drop(busy);
+        let job = move || {
+            let _at_it = AtAJob::new();
+            let began = std::time::Instant::now();
+            work();
+            super::texture_trace::job(name, began);
+            drop(busy);
+        };
+        match Beside::first() {
+            None => job(),
+            Some((beside, common)) => beside.work_before(common, job),
+        }
     }
 }
 
@@ -925,6 +1107,12 @@ impl Jobs {
         Self::with_parallelism(2)
     }
 
+    /// As when the thread of the texture worker cannot start.
+    #[cfg(test)]
+    pub(super) fn without_texture_worker(&self) {
+        assert!(self.texture_worker.set(None).is_ok(), "it was there");
+    }
+
     pub(super) fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let in_flight = Arc::new(AtomicUsize::new(0));
@@ -934,10 +1122,22 @@ impl Jobs {
             closing: closing.clone(),
         };
         let fallback = mesh_pool.clone();
-        // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
-        // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(codec_thread);
-        let workers = workers_of(threads);
+        let (busy, aside, calls) = <(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+        let (texture_worker, common) = (Arc::default(), Arc::default());
+        let beside = |workers| Beside {
+            common: Arc::clone(&common),
+            load: Load {
+                busy: busy.clone(),
+                aside: aside.clone(),
+                calls: calls.clone(),
+                texture_worker: Arc::clone(&texture_worker),
+                workers,
+            },
+            in_flight: in_flight.clone(),
+            closing: closing.clone(),
+        };
+        let workers = threads.saturating_sub(2).max(1);
+        let (of_the_pool, of_the_only_one) = (beside(workers), beside(1));
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(workers)
@@ -945,6 +1145,7 @@ impl Jobs {
             .start_handler(move |_| {
                 worker_thread(workers);
                 MESH_POOL.set(Some(mesh_pool.clone()));
+                BESIDE.set(Some(of_the_pool.clone()));
             })
             .panic_handler(job_stopped)
             .build()
@@ -955,7 +1156,10 @@ impl Jobs {
                 Arc::new(
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(1)
-                        .start_handler(move |_| MESH_POOL.set(Some(fallback.clone())))
+                        .start_handler(move |_| {
+                            MESH_POOL.set(Some(fallback.clone()));
+                            BESIDE.set(Some(of_the_only_one.clone()));
+                        })
                         .panic_handler(job_stopped)
                         .build()
                         .expect("one-thread pool"),
@@ -982,15 +1186,18 @@ impl Jobs {
                 pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
                 pick_paused: Arc::new(AtomicBool::new(false)),
                 pool,
-                texture_worker: Arc::default(),
+                texture_worker,
                 large_mesh_worker: Arc::default(),
                 save_pool,
-                raw: RawWriter::new(threads.saturating_sub(2).max(1)),
+                raw: RawWriter::new(workers),
                 mesh_writer: Arc::default(),
                 mesh_queued: Arc::default(),
                 mesh_writes: Arc::default(),
                 trash: start_trash_thread(),
-                busy: Arc::new(AtomicUsize::new(0)),
+                busy,
+                aside,
+                calls,
+                common,
                 closing,
                 frames_over: Arc::new(AtomicBool::new(false)),
             },
@@ -1080,13 +1287,7 @@ impl Jobs {
         f: impl FnOnce() -> JobResult + Send + 'static,
         failed: impl FnOnce() -> JobResult + Send + 'static,
     ) {
-        let workers = self.workers();
-        if workers <= 4
-            && self.busy.load(Ordering::Relaxed) >= workers
-            && !self.closing.load(Ordering::Relaxed)
-            && let Some(worker) = self.texture_worker.get_or_init(TextureWorker::new)
-            && let Some(slot) = worker.claim()
-        {
+        if let Some((worker, slot)) = self.texture_slot() {
             self.spawn_on(
                 &worker.pool,
                 move || {
@@ -1101,8 +1302,102 @@ impl Jobs {
         }
     }
 
+    /// The texture worker, when it is free to come.
+    fn texture_slot(&self) -> Option<(&TextureWorker, TextureSlot)> {
+        if !self.texture_worker_is_free() {
+            return None;
+        }
+        let worker = self.texture_worker.get_or_init(TextureWorker::new).as_ref()?;
+        worker.claim().map(|slot| (worker, slot))
+    }
+
+    /// Every worker of a small pool is busy, and the texture worker is not.
+    pub(super) fn texture_worker_is_free(&self) -> bool {
+        let workers = self.workers();
+        let taken = |worker: &Option<TextureWorker>| worker.as_ref().is_none_or(|w| w.taken.load(Ordering::Relaxed));
+        workers <= 4
+            && self.busy.load(Ordering::Relaxed) >= workers
+            && !self.closing.load(Ordering::Relaxed)
+            && !self.texture_worker.get().is_some_and(taken)
+    }
+
     pub(super) fn workers(&self) -> usize {
         self.pool.current_num_threads()
+    }
+
+    /// Counts the jobs given to `pool`: each is counted while what this
+    /// returns for it is held.
+    fn counter(&self, pool: &rayon::ThreadPool) -> impl Fn() -> (Option<Busy>, Busy) + Send + use<> {
+        let aside = (!std::ptr::eq(pool, &*self.pool)).then(|| self.aside.clone());
+        let busy = self.busy.clone();
+        move || (aside.as_ref().map(Busy::new), Busy::new(&busy))
+    }
+
+    fn load(&self) -> Load {
+        Load {
+            busy: self.busy.clone(),
+            aside: self.aside.clone(),
+            calls: self.calls.clone(),
+            texture_worker: self.texture_worker.clone(),
+            workers: self.workers(),
+        }
+    }
+
+    /// Workers that a common work ([`Self::call_workers`]) would have at once.
+    pub(super) fn idle(&self) -> usize {
+        self.load().idle()
+    }
+
+    /// How many workers a common work may have at once: half of the pool
+    /// while other jobs wait, and the texture worker besides once it is at
+    /// it.
+    pub(super) fn crew(&self, workers: usize) -> usize {
+        let load = self.load();
+        let pool = if load.others_wait() { workers.div_ceil(2) } else { workers };
+        pool + load.lent()
+    }
+
+    /// The workers go to `work` by themselves from now on, before the jobs
+    /// that wait, while it has less than its part of them.
+    pub(super) fn share_with(&self, work: Weak<dyn CommonWork>) {
+        if self.common.set(work).is_err() {
+            log::warn!("the workers of the pool share one common work already");
+        }
+    }
+
+    /// Calls `n` workers to a common work (the decodes that wait,
+    /// decode_queue.rs): each runs `work`, which hands over what it finishes
+    /// by itself. The first of them is the texture worker when the others of
+    /// a small pool are busy, as for [`Self::spawn_texture_or`].
+    pub(super) fn call_workers(&self, n: usize, work: impl Fn(&Crew) + Clone + Send + 'static) {
+        // (once the quit waits: the network goes on a little longer, and its
+        // replies call too)
+        if self.closing.load(Ordering::Relaxed) {
+            return;
+        }
+        for _ in 0..n {
+            // (counted until it is over, or stopped by a panic)
+            let (work, in_flight) = (work.clone(), Busy::new(&self.in_flight));
+            let (pool, slot) = match self.texture_slot() {
+                Some((worker, slot)) => (&worker.pool, Some(slot)),
+                None => (&*self.pool, None),
+            };
+            let mut crew = Crew {
+                closing: self.closing.clone(),
+                load: self.load(),
+                lent: slot.is_some(),
+                inside: false,
+            };
+            let waits = slot.is_none().then(|| Busy::new(&self.calls));
+            pool.spawn(counted(self.counter(pool)(), move || {
+                drop(waits);
+                let (_slot, _in_flight) = (slot, in_flight);
+                crew.inside = AT_JOBS.get() > 1;
+                if !crew.closing() {
+                    work(&crew);
+                }
+            }));
+        }
     }
 
     /// Count work already queued too, including tasks without a result.
@@ -1221,7 +1516,7 @@ impl Jobs {
         let (tx, closing) = (self.tx.clone(), self.closing.clone());
         let n = self.in_flight.clone();
         n.fetch_add(1, Ordering::Relaxed);
-        pool.spawn(counted(Busy::new(&self.busy), move || {
+        pool.spawn(counted(self.counter(pool)(), move || {
             if !kept && closing.load(Ordering::Relaxed) {
                 n.fetch_sub(1, Ordering::Relaxed);
                 return;
@@ -1232,8 +1527,8 @@ impl Jobs {
         }));
     }
 
-    /// UI file imports share the low-priority worker pool without feeding
-    /// their results into the scene's geometry/texture result channel.
+    /// UI file imports share the workers' pool without feeding their results
+    /// into the scene's geometry/texture result channel.
     pub fn execute(&self, work: impl FnOnce() + Send + 'static) {
         #[cfg(test)]
         if EXECUTE_INLINE.get() {
@@ -1253,9 +1548,9 @@ impl Jobs {
     /// image staged again for drawing): once the quit has drawn its last
     /// frame ([`Self::no_more_frames`]), it does not start, and what it
     /// captured is freed before the quit's wait counts it done. A LiveMesh
-    /// restage could otherwise hold the close 100 ms for each image it
-    /// cannot stage (`StagingPool::stage`), waiting for staging memory no
-    /// frame will give back.
+    /// restage could otherwise hold the close for a second, one image after
+    /// the other waiting for staging memory no frame will give back
+    /// (`StagingPool::stage`).
     pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
         // (no frame to come: dropped here, on the caller's thread)
         if self.frames_over.load(Ordering::Relaxed) {
@@ -1273,7 +1568,8 @@ impl Jobs {
     /// the logout reply), and at the start of the shutdown, before its
     /// saves: no frame is expected again, so the `run_skipped_at_quit`
     /// jobs not started yet go without running. The result jobs still run
-    /// until the quit's wait (`finish_for_exit`): the saves may need them.
+    /// until the quit's wait (`finish_with_mesh_saves`): the saves may need
+    /// them.
     pub fn no_more_frames(&self) {
         self.frames_over.store(true, Ordering::Relaxed);
     }
@@ -1297,7 +1593,7 @@ impl Jobs {
         if items.is_empty() || self.closing.load(Ordering::Relaxed) {
             return;
         }
-        let (tx, closing, busy) = (self.tx.clone(), self.closing.clone(), self.busy.clone());
+        let (tx, closing) = (self.tx.clone(), self.closing.clone());
         let n = self.in_flight.clone();
         n.fetch_add(items.len(), Ordering::Relaxed);
         let f = Arc::new(f);
@@ -1306,11 +1602,12 @@ impl Jobs {
         // is counted before it is queued, so the count never falls to zero
         // in between)
         let pool = if kept { &self.save_pool } else { &self.pool };
-        pool.spawn(counted(Busy::new(&self.busy), move || {
+        let count = self.counter(pool);
+        pool.spawn(counted(count(), move || {
             for item in items {
                 let (f, tx, n, closing) = (f.clone(), tx.clone(), n.clone(), closing.clone());
                 // (on a pool thread: queued in this pool)
-                rayon::spawn_fifo(counted(Busy::new(&busy), move || {
+                rayon::spawn_fifo(counted(count(), move || {
                     if !kept && closing.load(Ordering::Relaxed) {
                         n.fetch_sub(1, Ordering::Relaxed);
                         return;
@@ -1393,7 +1690,7 @@ impl Jobs {
     }
 
     /// Holds `held` until `hold` after the quit's wait for the jobs has
-    /// begun (`finish_for_exit`), counted like a job, for the demo's
+    /// begun (`finish_with_mesh_saves`), counted like a job, for the demo's
     /// `AURORA_DEMO_JOB_HOLD`. It waits on a thread of its own, not on the
     /// pool's: with three CPUs or fewer the pool has one worker, which the
     /// hold would keep from the scene's jobs until the quit.
@@ -1844,7 +2141,8 @@ fn finish_face(
 
 #[derive(Clone, Default)]
 struct MeshPool {
-    /// Estimate of worker demand, excluding helpers already lent to a decoder.
+    /// Estimate of worker demand, the workers at the common work of the
+    /// textures included.
     in_flight: Arc<AtomicUsize>,
     closing: Arc<AtomicBool>,
 }
@@ -2868,6 +3166,258 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_is_lent_to_a_common_work_when_the_small_pool_is_busy() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(60);
+        // a free pool: one of its own, and half of it is no more than that
+        let (told, heard) = crossbeam_channel::unbounded();
+        let tell = {
+            let told = told.clone();
+            move |crew: &Crew| {
+                let name = std::thread::current().name().unwrap_or_default().to_owned();
+                told.send((name, crew.others_wait(), crew.share(), crew.idle())).unwrap();
+            }
+        };
+        assert_eq!((jobs.crew(1), jobs.texture_worker_is_free()), (1, false));
+        jobs.call_workers(1, tell.clone());
+        let (name, others, share, idle) = heard.recv_timeout(wait).unwrap();
+        assert!(name.starts_with("aurora-jobs-"), "{name}");
+        assert_eq!((others, share, idle), (false, 0, 0));
+        assert!(jobs.texture_worker.get().is_none());
+        while jobs.pending() > 0 || jobs.busy.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+        // a busy one: the thread of its own, that keeps nobody waiting
+        let (release, blocked) = crossbeam_channel::bounded::<()>(0);
+        let (started, ready) = crossbeam_channel::bounded(1);
+        jobs.execute(move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+        });
+        ready.recv_timeout(wait).unwrap();
+        assert!(jobs.texture_worker_is_free());
+        let of_the_pool = Crew {
+            closing: jobs.closing.clone(),
+            load: jobs.load(),
+            lent: false,
+            inside: false,
+        };
+        assert_eq!(of_the_pool.share(), 0, "its only worker leaves");
+        let slot = jobs.texture_slot().map(|(_, slot)| slot).unwrap();
+        assert_eq!(of_the_pool.share(), 1, "but not because of the one that is lent");
+        drop(slot);
+        let (go, wait_for_it) = crossbeam_channel::bounded::<()>(0);
+        let (began, begun) = crossbeam_channel::bounded(2);
+        jobs.call_workers(2, move |crew| {
+            began.send(()).unwrap();
+            let _ = wait_for_it.recv();
+            tell(crew);
+        });
+        begun.recv_timeout(wait).expect("the one lent has it");
+        assert_eq!(jobs.crew(1), 2, "half of the pool, and the one lent");
+        assert!(!jobs.texture_worker_is_free());
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO), "the quit counts it");
+        drop(go);
+        let (name, others, share, idle) = heard.recv_timeout(wait).unwrap();
+        assert_eq!(name, "aurora-texture");
+        // (the second call waits for the pool: it is not one of the others)
+        assert_eq!((others, share, idle), (false, usize::MAX, 0));
+        drop(release);
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!((jobs.pending(), jobs.aside.load(Ordering::Acquire)), (0, 0));
+        // larger pools have enough of their own
+        let (jobs, _results) = Jobs::with_parallelism(8);
+        assert_eq!((jobs.crew(6), jobs.texture_slot().is_none()), (6, true));
+    }
+
+    /// A common work that takes every worker it may have while it `waits`,
+    /// and holds them until its gate opens.
+    struct Hungry {
+        waits: AtomicBool,
+        crew: AtomicUsize,
+        came: Sender<(bool, usize)>,
+        gate: Receiver<()>,
+    }
+
+    impl CommonWork for Hungry {
+        fn take_in(&self, part: usize) -> bool {
+            let one_more = |n| (n < part).then_some(n + 1);
+            self.waits.load(Ordering::Relaxed) && self.crew.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more).is_ok()
+        }
+
+        fn help(self: Arc<Self>, crew: &Crew) {
+            self.came.send((crew.others_wait(), crew.share())).unwrap();
+            let _ = self.gate.recv();
+            self.crew.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Six workers and their common work, with what tells who came to it and
+    /// what opens its gate.
+    fn hungry() -> (Jobs, Arc<Hungry>, Receiver<(bool, usize)>, Sender<()>) {
+        let (jobs, _results) = Jobs::with_parallelism(8);
+        let (came, heard) = crossbeam_channel::unbounded();
+        let (open, gate) = crossbeam_channel::bounded(0);
+        let work = Arc::new(Hungry {
+            waits: AtomicBool::new(true),
+            crew: AtomicUsize::new(0),
+            came,
+            gate,
+        });
+        let common: Weak<Hungry> = Arc::downgrade(&work);
+        jobs.share_with(common);
+        (jobs, work, heard, open)
+    }
+
+    #[test]
+    fn half_of_the_workers_go_to_the_common_work_before_the_jobs_that_were_there_first() {
+        let (jobs, work, came, open) = hungry();
+        work.waits.store(false, Ordering::Relaxed);
+        let wait = std::time::Duration::from_secs(60);
+        let (free, busy) = crossbeam_channel::bounded::<()>(0);
+        for _ in 0..6 {
+            let busy = busy.clone();
+            jobs.run(move || {
+                let _ = busy.recv();
+            });
+        }
+        // each of these keeps its worker
+        let (end, held) = crossbeam_channel::bounded::<()>(0);
+        let (began, begun) = crossbeam_channel::unbounded();
+        for n in 0..100 {
+            let (began, held) = (began.clone(), held.clone());
+            jobs.run(move || {
+                began.send(n).unwrap();
+                let _ = held.recv();
+            });
+        }
+        work.waits.store(true, Ordering::Relaxed);
+        drop(free);
+        for _ in 0..3 {
+            assert_eq!(came.recv_timeout(wait), Ok((true, 3)), "a part of six, and others wait");
+        }
+        let mut first: Vec<usize> = (0..3).map(|_| begun.recv_timeout(wait).unwrap()).collect();
+        assert!(came.is_empty() && begun.is_empty(), "nobody else is free");
+        // nothing waits there any more: the jobs that they put back come next
+        work.waits.store(false, Ordering::Relaxed);
+        drop(open);
+        first.extend((0..3).map(|_| begun.recv_timeout(wait).unwrap()));
+        first.sort_unstable();
+        assert_eq!(first, [0, 1, 2, 3, 4, 5]);
+        drop(end);
+        assert!(jobs.finish_for_exit(wait));
+        let mut all: Vec<usize> = first.into_iter().chain(begun.try_iter()).collect();
+        all.sort_unstable();
+        assert_eq!(all, (0..100).collect::<Vec<_>>(), "each job once");
+        assert_eq!((jobs.pending(), work.crew.load(Ordering::Relaxed)), (0, 0));
+    }
+
+    #[test]
+    fn a_worker_in_the_middle_of_a_job_never_goes_to_the_common_work() {
+        let (jobs, work, came, _open) = hungry();
+        work.waits.store(false, Ordering::Relaxed);
+        let wait = std::time::Duration::from_secs(60);
+        let (end, held) = crossbeam_channel::bounded::<()>(0);
+        let (began, begun) = crossbeam_channel::unbounded();
+        for _ in 0..5 {
+            let (began, held) = (began.clone(), held.clone());
+            jobs.run(move || {
+                began.send(()).unwrap();
+                let _ = held.recv();
+            });
+        }
+        (0..5).for_each(|_| begun.recv_timeout(wait).unwrap());
+        // the sixth waits for a part of its own job, and runs others meanwhile
+        let (told, heard) = crossbeam_channel::unbounded();
+        let inside = jobs.clone();
+        jobs.run(move || {
+            work.waits.store(true, Ordering::Relaxed);
+            let tell = told.clone();
+            inside.run(move || tell.send((false, 0)).unwrap());
+            inside.call_workers(1, move |crew| told.send((crew.others_wait(), crew.share())).unwrap());
+            while rayon::yield_now() == Some(rayon::Yield::Executed) {}
+            work.waits.store(false, Ordering::Relaxed);
+        });
+        // that job at once, and a call that gives its place back
+        let mut both: Vec<(bool, usize)> = (0..2).map(|_| heard.recv_timeout(wait).unwrap()).collect();
+        both.sort_unstable();
+        assert_eq!(both, [(false, 0), (true, 0)]);
+        drop(end);
+        assert!(jobs.finish_for_exit(wait));
+        assert!(came.is_empty());
+    }
+
+    #[test]
+    fn calls_that_wait_are_not_jobs_that_wait() {
+        let (jobs, _results) = Jobs::with_parallelism(8);
+        let wait = std::time::Duration::from_secs(60);
+        let (end, held) = crossbeam_channel::bounded::<()>(0);
+        let hold = |n| {
+            let held = held.clone();
+            jobs.call_workers(n, move |_| {
+                let _ = held.recv();
+            });
+        };
+        hold(9);
+        // six hold the workers, or will: the three others are calls as well
+        assert_eq!((jobs.crew(6), jobs.idle()), (6, 0));
+        jobs.run(|| ());
+        while jobs.calls.load(Ordering::Relaxed) > 3 {
+            std::thread::yield_now();
+        }
+        assert_eq!(jobs.crew(6), 3, "that one waits");
+        drop(end);
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!(jobs.calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_common_work_that_panics_is_no_longer_counted() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(60);
+        let (began, begun) = crossbeam_channel::bounded(1);
+        jobs.call_workers(1, move |_| {
+            began.send(()).unwrap();
+            panic!("a bug of the workshop");
+        });
+        begun.recv_timeout(wait).expect("a worker has it");
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!((jobs.pending(), jobs.busy.load(Ordering::Acquire)), (0, 0));
+    }
+
+    /// A worker of the pool that is at something else until the sender goes.
+    fn holds_the_only_worker(jobs: &Jobs) -> Sender<()> {
+        let (release, blocked) = crossbeam_channel::bounded::<()>(0);
+        jobs.run(move || {
+            let _ = blocked.recv();
+        });
+        release
+    }
+
+    #[test]
+    fn nobody_is_called_after_the_quits_wait() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(60)));
+        // (a call would wait for that one)
+        let _busy = holds_the_only_worker(&jobs);
+        jobs.call_workers(1, |_| ());
+        assert_eq!(jobs.pending(), 0);
+    }
+
+    #[test]
+    fn a_worker_called_before_the_quit_does_not_begin_after_it() {
+        let (jobs, _results) = Jobs::with_parallelism(2);
+        jobs.without_texture_worker();
+        let busy = holds_the_only_worker(&jobs);
+        let (told, heard) = crossbeam_channel::unbounded::<()>();
+        jobs.call_workers(1, move |_| told.send(()).unwrap());
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO), "the quit waits for both");
+        drop(busy);
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(60)));
+        assert!(heard.recv().is_err(), "it began");
+    }
+
+    #[test]
     fn only_one_decode_can_leave_the_shared_pool_and_quit_counts_it() {
         let (jobs, results) = Jobs::with_parallelism(2);
         let wait = std::time::Duration::from_secs(30);
@@ -3023,6 +3573,7 @@ mod tests {
             JobResult::Texture {
                 id: Uuid::from_u128(9),
                 discard: 0,
+                from: usize::MAX,
                 mips: vec![],
                 staged: None,
                 alpha: AlphaKind::Opaque,
@@ -3247,8 +3798,7 @@ mod tests {
         jobs.hold_past_quit(hold, held);
         // counted on this thread, before any job runs
         assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
-        // (the workers run below normal priority; a loaded runner can keep
-        // one waiting for seconds)
+        // (a loaded runner can keep one of the workers waiting for seconds)
         let wait = std::time::Duration::from_secs(30);
         // One job per worker, meeting at a barrier: they all get past it
         // only if every worker is free at the same time.
