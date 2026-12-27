@@ -122,7 +122,9 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             Tab::Memory,
             false,
         );
-    } else if t.pressure > 0 {
+    } else if t.pressure > 1 {
+        // (at 1 hardly anything is lost on screen: a small card is there all
+        // the time)
         push(
             tr!(
                 "monitor-alert-texture-pressure",

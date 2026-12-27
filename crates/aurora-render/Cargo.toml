@@ -28,8 +28,8 @@ wgpu = { version = "30.0.2", features = ["counters", "naga-ir"] }
 # opcodes its rewrite reads
 naga = { version = "30.0.2", features = ["wgsl-in", "spv-out"] }
 spirv = "0.4"
-bcdec_rs = "0.2.0"
-intel_tex_2 = "0.5.0"
+# BC7 blocks for textures: our own encoder and reader.
+aurora-bc7 = { path = "../aurora-bc7" }
 
 # Vulkan under wgpu: memory budget (vram.rs), texture pages in memory of
 # their own (dedicated.rs); macOS draws through Metal instead

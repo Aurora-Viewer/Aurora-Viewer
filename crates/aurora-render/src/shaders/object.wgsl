@@ -42,6 +42,9 @@
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llrender/llrendertarget.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // From PyKat Resident's Radiance Viewer, ported with the author's permission
 // (indra/):
 //   newview/rdwetlook.cpp
@@ -487,20 +490,61 @@ fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
     return placed_model(rec, in, frame.eye.xyz, true);
 }
 
-// Clip position of an eye view (`ep` relative to the eye) with the face's
-// layer rank (DrawRecord::set_layer_rank): a higher rank comes a few depth
-// steps nearer, about 2^-20 of the distance each (some micrometres), so a
-// worn layer lying exactly on the body wins on every face whatever the order
-// of the draw records. Rank 0 leaves the depth untouched. Every pass that
-// tests depth against another goes through it (prepasses and scene pass).
+// How much nearer a see-through face is tested than it lies, as a share of
+// its distance: as if it stood SHEET_LEAD of its distance off its surface, on
+// the eye's side (0.15 mm at 10 m, a sixtieth of a pixel or so of a window),
+// whatever the angle it is seen under.
+//
+// A see-through face lying exactly on a solid one (moss or dirt laid on a
+// floor, a decal) shows over it: it passes equal depths. The two depths are
+// equal only where both faces have the very same triangles. Those of another
+// object have their corners rounded to the pixels' grid apart, which turns
+// each plane a little: seen from low, by many times what the depth can tell,
+// and differently at each size drawn. The sheet showed in hard bands, others
+// in the view than in a saved photo, in a mirror above all (2026-12-24, grid).
+// The Second Life viewer, Firestorm and Alchemy draw the see-through faces
+// last with GL_LEQUAL too (LLDrawPoolAlpha::renderAlpha, LLGLDepthTest), over
+// a depth of 24 bits (LLRenderTarget::allocateDepth) whose steps, 0.06 mm at
+// 10 m and 6 mm at 100 m, make most of these depths one: the lead is of that
+// size, and leaves none torn.
+//
+// `edge`: the least cosine between the normal and the ray. Seen from low, the
+// lead along the ray grows a hundredfold: only a normal that is the surface's
+// own may ask for it (OWN_NORMALS_MARK). A plant's leaves often have theirs
+// all up, and would show through the wall they stand behind.
+fn sheet_lead(normal: vec3<f32>, ep: vec3<f32>, edge: f32) -> f32 {
+    let whole = sqrt(dot(normal, normal) * dot(ep, ep));
+    if (whole <= 0.0) {
+        return SHEET_LEAD;
+    }
+    return SHEET_LEAD * whole / max(abs(dot(normal, ep)), whole * edge);
+}
+
+// Clip position of an eye view (`ep` relative to the eye, placed by
+// `model`) with the face's layer rank (DrawRecord::set_layer_rank): a higher
+// rank comes a few depth steps nearer, about 2^-20 of the distance each (some
+// micrometres), so a worn layer lying exactly on the body wins on every face
+// whatever the order of the draw records. Rank 0 leaves the depth untouched.
+// A see-through face that is not rigged also has its `sheet_lead` (a rigged
+// one lies on a body of the same bones, which its rank settles), but in a
+// view without an eye: a HUD, placed on the screen and seen from the front,
+// where a millimetre behind a panel hides a button. Every pass that tests
+// depth against another goes through it (prepasses and scene pass).
 // The planet's curvature bends it here (curve_eye), and only here: the
 // prepasses and the scene pass keep the same operations, and `ep` stays
 // the flat position the rest of the vertex uses.
-fn eye_clip(rec: DrawRecord, ep: vec4<f32>) -> vec4<f32> {
+fn eye_clip(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, ep: vec4<f32>) -> vec4<f32> {
     let clip = frame.eye_view_proj * curve_eye(ep);
     let rank = (rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX;
+    var nearer = f32(rank) * LAYER_DEPTH_STEP;
+    // (a perspective's w is 0 at the eye, `ep`'s origin; 1 everywhere without)
+    let from_eye = abs(frame.eye_view_proj[3].w) < 0.5;
+    if (from_eye && (rec.flags.x & (FLAG_ALPHA_BLEND | FLAG_SKINNED)) == FLAG_ALPHA_BLEND) {
+        let edge = select(SHEET_BENT_EDGE, SHEET_EDGE, (rec.identity.z & OWN_NORMALS_MARK) != 0u);
+        nearer += sheet_lead(cofactor(model) * in.normal.xyz, ep.xyz, edge);
+    }
     // reverse Z: a greater depth is nearer
-    return vec4<f32>(clip.xy, clip.z * (1.0 + f32(rank) * LAYER_DEPTH_STEP), clip.w);
+    return vec4<f32>(clip.xy, clip.z * (1.0 + nearer), clip.w);
 }
 
 struct VsOut {
@@ -801,7 +845,7 @@ fn vs_main(in: VsIn) -> VsOut {
     // (lighting, shadows and fog keep region coordinates)
     let wp = vec4<f32>(ep.xyz + frame.eye.xyz, ep.w);
     var out: VsOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = wp.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     // enhanced water on avatars: the water line around it and its wet
@@ -948,7 +992,7 @@ fn vs_depth(in: VsIn) -> DepthOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.record = in.instance;
     return out;
@@ -1018,7 +1062,7 @@ fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthNormalOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
@@ -1053,7 +1097,7 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthMaskOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
@@ -1200,7 +1244,7 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: VsOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     // (`texel_lies` measures the face's turn from the surface behind it)
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
@@ -1222,7 +1266,7 @@ fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthMaskOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
@@ -2299,9 +2343,14 @@ fn avatar_wet_lit(m: Material, v: vec3<f32>, lobes: WetLobes) -> Material {
 var<private> wet_lobes: WetLobes;
 var<private> wet_view: vec3<f32>;
 
+// Whether they take light.
+fn wet_lit() -> bool {
+    return wet_lobes.sheen > 0.0 || wet_lobes.bead > 0.0 || wet_lobes.meniscus > 0.0;
+}
+
 fn avatar_wet_local_light(in: VsOut) -> vec3<f32> {
     let w = wet_lobes;
-    if (w.sheen <= 0.0 && w.bead <= 0.0 && w.meniscus <= 0.0) {
+    if (!wet_lit()) {
         return vec3<f32>(0.0);
     }
     // added to the emissive, which a classic sky scales by its final scale
@@ -2959,23 +3008,35 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
             add_light_glare(sc);
         }
         if (env > 0.0) {
-            // the view reflected to the plane the projector emits from
-            let pj = frame.projectors[i];
-            let ref_dir = reflect(-v, n);
-            let ds = dot(ref_dir, pj.dir.xyz);
-            if (ds < 0.0) {
-                let plane = pj.origin.xyz + pj.dir.xyz * (pj.params.x + 0.01);
-                let hit = world_pos + ref_dir * dot(plane - world_pos, pj.dir.xyz) / ds;
-                let stc = pj.matrix * vec4<f32>(hit, 1.0);
-                let uv = stc.xy / stc.w;
-                if (stc.z > 0.0 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
-                    let image = projector_specular(pj.tex.x, uv, (1.0 - spec.a) * 0.6);
-                    col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
-                }
+            let place = projector_image_at(i, world_pos, reflect(-v, n));
+            if (place.z > 0.0) {
+                let image = projector_specular(frame.projectors[i].tex.x, place.xy, (1.0 - spec.a) * 0.6);
+                col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
             }
         }
     }
     return col;
+}
+
+// The softboxes' shadows on the material `m` (`softbox_prepare`), for all that
+// takes their light below: `legacy_local_spec` shows their image in a face with an
+// environment, and the wet look's drops and water line have normals of their own
+// (`avatar_wet_local`; its film has that of the face, but under snow).
+fn material_softboxes(m: Material, world_pos: vec3<f32>, frag: vec2<f32>) {
+    let w = wet_lobes;
+    let wet = w.bead > 0.0 || w.meniscus > 0.0 || (w.sheen > 0.0 && any(w.sheen_n != m.n));
+    let v = normalize(frame.camera_pos.xyz - world_pos);
+    let mirrored = select(vec3<f32>(0.0), reflect(-v, m.n), m.legacy_env > 0.0);
+    softbox_prepare(world_pos, m.n, frag, mirrored, wet);
+}
+
+// Whether a softbox's shadow changes the light of a face. No lamp lights a
+// `fullbright` one. Under a classic sky the lamps' light is multiplied by the
+// face's colour, zero for a `black` one (`shade_material`); under any other, their
+// highlights do not take that colour (`shade_pbr`). The wet look's highlights are
+// over all of these faces.
+fn softbox_counts(black: bool, fullbright: bool) -> bool {
+    return wet_lit() || !(fullbright || (black && is_classic_sky()));
 }
 
 struct Shaded {
@@ -3352,20 +3413,25 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             }
         }
     }
-    // the wet look's highlights from the local lights, kept by avatar_wet_on:
-    // here, once the layer's own share of the lamps is set above (a wet
-    // strand takes its own, not the skin's behind it)
-    m.emissive += avatar_wet_local_light(in);
     // What the lighting below leaves out with the same result (common.wgsl
     // `light_skip`). `plain`: a legacy face without highlights nor
     // environment, which takes the sun, the sky and the local lights on its
     // colour alone, and the sun's shadow on its sunlight alone (legacy_light
     // and legacy_local_spec return before anything else for it). `black`:
     // such a face of no colour, where each of those terms is a product by
-    // zero whatever its emissive mask (it mixes black with black).
+    // zero whatever its emissive mask (it mixes black with black). Under a
+    // sky that is not classic the local lights also give both a highlight,
+    // which does not take the colour (`shade_pbr`).
     let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
     let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
+    if (SOFTBOX_PATH && softbox_counts(black, (rec.flags.x & FLAG_FULLBRIGHT) != 0u)) {
+        material_softboxes(m, in.world_pos, in.clip.xy);
+    }
+    // the wet look's highlights from the local lights, kept by avatar_wet_on:
+    // here, once the layer's own share of the lamps is set above (a wet
+    // strand takes its own, not the skin's behind it)
+    m.emissive += avatar_wet_local_light(in);
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
@@ -5283,9 +5349,10 @@ fn in_poser_part(joint: u32) -> bool {
 @vertex
 fn vs_part_mask(in: VsIn) -> PoserPartOut {
     let rec = records[in.instance];
-    let ep = eye_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PoserPartOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.uv = poser_part_uv(rec, in);
     out.record = in.instance;
@@ -5351,9 +5418,10 @@ fn poser_pick_class(joint: u32) -> u32 {
 @vertex
 fn vs_part_pick(in: VsIn) -> PoserPickOut {
     let rec = records[in.instance];
-    let ep = eye_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PoserPickOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.uv = poser_part_uv(rec, in);
     out.record = in.instance;
@@ -5421,7 +5489,15 @@ struct PickOut {
     @location(1) st: vec2<f32>,
     @location(2) @interpolate(flat) record: u32,
     @location(3) world_pos: vec3<f32>,
+    // depth and w of the surface itself: `clip` has the face's leads, which
+    // say what is in front, not where it is (`pick_depth`)
+    @location(4) surface: vec2<f32>,
 };
+
+// The depth of the point clicked (drawn_pick.rs places it from it).
+fn pick_depth(in: PickOut) -> u32 {
+    return bitcast<u32>(in.surface.x / in.surface.y);
+}
 
 @vertex
 fn vs_pick(in: VsIn) -> PickOut {
@@ -5429,7 +5505,8 @@ fn vs_pick(in: VsIn) -> PickOut {
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PickOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
+    out.surface = (frame.eye_view_proj * curve_eye(ep)).zw;
     let st = face_st(in, rec);
     out.st = st;
     out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);
@@ -5452,7 +5529,7 @@ fn pick_clip(rec: DrawRecord, world_pos: vec3<f32>) {
 @fragment
 fn fs_pick_overlay(in: PickOut) -> @location(0) vec4<u32> {
     pick_clip(records[in.record], in.world_pos);
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLToolPie::handleMouseDown's transparent pick includes object Mask holes.
@@ -5465,7 +5542,7 @@ fn fs_pick_mask(in: PickOut) -> @location(0) vec4<u32> {
         discard;
     }
     pick_clip(rec, in.world_pos);
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLImageGL::updatePickMask (indra/llrender/llimagegl.cpp, LGPL 2.1).
@@ -5489,7 +5566,7 @@ fn fs_pick(in: PickOut) -> @location(0) vec4<u32> {
             discard;
         }
     }
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // LLToolCamera::handleMouseDown / LLImageGL::updatePickMask (LGPL 2.1):
@@ -5512,7 +5589,7 @@ fn fs_pick_visible(in: PickOut) -> @location(0) vec4<u32> {
     if (hidden_texel || (rec.base_color.a < 0.004 && !gltf_opaque)) {
         discard;
     }
-    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
+    return vec4<u32>(in.record + 1u, pick_depth(in), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
 
 // ------------------------------------------------------------- shadow pass

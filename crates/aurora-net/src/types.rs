@@ -854,6 +854,19 @@ pub enum NetEvent {
         handle: RegionHandle,
         objects: Vec<ObjectUpdate>,
     },
+    /// Objects the region has only named by local id and CRC, read from the
+    /// object cache: `ObjectUpdates` follows for one the region sends itself.
+    SavedObjects {
+        handle: RegionHandle,
+        objects: Vec<ObjectUpdate>,
+    },
+    /// What the region has at local ids of the `NetCommand::CheckObjects` of
+    /// this number, just before the `ObjectUpdates` of the same message.
+    ObjectsAnswered {
+        handle: RegionHandle,
+        check: u64,
+        objects: Vec<ObjectUpdate>,
+    },
     TerseUpdates {
         handle: RegionHandle,
         updates: Vec<TerseUpdate>,
@@ -1452,6 +1465,14 @@ pub enum NetEvent {
         id: Uuid,
         parent: Uuid,
         folder: bool,
+        /// The name the server's MoveInventoryItem gives it, if any.
+        name: Option<String>,
+    },
+    /// The simulator took these out of the inventory (RemoveInventoryItem,
+    /// RemoveInventoryFolder, RemoveInventoryObjects).
+    InventoryRemoved {
+        folders: Vec<Uuid>,
+        items: Vec<Uuid>,
     },
     InventoryProgress {
         request: Uuid,
@@ -1986,6 +2007,15 @@ pub enum NetCommand {
         handle: RegionHandle,
         local_ids: Vec<u32>,
     },
+    /// Which objects the region has at these local ids, asked before one is
+    /// paid or bought (RequestMultipleObjects). `NetEvent::ObjectsAnswered`
+    /// has what the region sends for them. The last question alone waits for
+    /// an answer, by its number (`check`), and each local id is answered once.
+    CheckObjects {
+        handle: RegionHandle,
+        check: u64,
+        local_ids: Vec<u32>,
+    },
     TeleportHome,
     /// The teleport screen's Cancel (LLAgent::teleportCancel): TeleportCancel
     /// to the region we are leaving. The simulator may ignore it or get it
@@ -2202,8 +2232,10 @@ pub enum NetCommand {
         experience: Uuid,
         body: aurora_llsd::Llsd,
     },
-    /// Touch an object (ObjectGrab + ObjectDeGrab), like a left click in SL.
+    /// Touch an object of a region (ObjectGrab + ObjectDeGrab), like a left
+    /// click in SL.
     Touch {
+        handle: RegionHandle,
         local_id: u32,
     },
     ObjectGrab {
