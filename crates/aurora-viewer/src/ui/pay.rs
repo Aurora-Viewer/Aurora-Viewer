@@ -2733,10 +2733,19 @@ mod tests {
         assert!(!accepted(&twice), "not known which");
         twice.on_balance(25);
         assert!(accepted(&twice));
-        // another amount is the object's own
+        // another amount is the object's own, though the resident's second
+        // payment is still awaited
+        let mut twice = PayUi::default();
+        twice.open(to, false);
+        twice.give(25, &world, &mut Vec::new());
+        twice.pay_again();
+        twice.give(25, &world, &mut Vec::new());
+        twice.on_balance(50);
+        assert!(sent(&twice) && twice.awaited);
+        world.apply(NetEvent::Balance(50));
         object_paid(&mut twice, &world, 7, 10);
-        twice.on_balance(65);
-        assert!(accepted(&twice));
+        twice.on_balance(40);
+        assert!(accepted(&twice) && twice.awaited);
     }
 
     /// After a login on a grid that names its transactions, one on a grid
