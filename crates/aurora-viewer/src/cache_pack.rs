@@ -293,6 +293,11 @@ pub(super) fn clear() {
     let packs: Vec<_> = [&TEXTURES, &MESHES].into_iter().filter_map(Place::pack).collect();
     if !empty(&packs, Duration::from_secs(60)) {
         log::warn!("cache: the packs are still removing their files after a minute");
+        return;
+    }
+    let left: usize = packs.iter().map(|pack| pack.stats().left).sum();
+    if left > 0 {
+        log::warn!("cache: {left} files of the packs stay: another program holds them");
     }
 }
 

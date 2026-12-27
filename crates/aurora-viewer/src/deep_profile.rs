@@ -491,10 +491,12 @@ impl DeepProfile {
             mesh_cache: p.mesh_cache,
         };
         let before = before.unwrap_or(Before {
-            texture_cache: sample.texture_cache,
+            // (these reads begin with the frames, as the time given to the arrivals
+            // does: the first line has all of them)
+            texture_cache: [0; 3],
             geometry_uploaded: sample.geometry_uploaded,
             page_faults: sample.process.map_or(0, |p| p.page_faults),
-            given_to_arrivals: sample.given_to_arrivals,
+            given_to_arrivals: Duration::ZERO,
         });
         log::info!("asset summary: {}", asset_line(&frames, &jobs, &sample, &before, secs));
         log::info!("object flow: {}", object_line(&sample, &before));

@@ -67,8 +67,9 @@ pub struct PhotoLight {
     /// The lights worn by avatars light the scene
     /// (LLPipeline::sRenderAttachedLights).
     pub attached_lights: bool,
-    /// The studio spots that ask for a shadow map: not a choice, the app
-    /// counts them each frame (`app::placed_lights`).
+    /// The studio lights with a beam, spots and softboxes, which ask for a
+    /// shadow map: not a choice, the app counts them each frame
+    /// (`app::placed_lights`).
     pub placed_spots: u8,
 }
 
@@ -144,16 +145,17 @@ pub fn drawn_shadows(settings: &crate::settings::Settings, light: &PhotoLight, o
 }
 
 /// How many projector shadow maps the world is drawn with: Preferences'
-/// (none with the projectors' shadows off), or more while the photo mode's
-/// studio spots ask for more. Without sun shadows no map is drawn: the spots
-/// ask for none.
+/// (none with the projectors' shadows off), or more while the studio lights'
+/// spots and softboxes ask for more, the photo window open or, in the Avatar
+/// Studio, without it (`PhotoLight::placed_spots` counts those that shine).
+/// With the shadows off no map is drawn: they ask for none.
 pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> u8 {
     let own = if settings.projector_shadows {
         settings.projector_shadow_limit
     } else {
         0
     };
-    if open && drawn_levels(settings, light, open).0 > 0 {
+    if drawn_levels(settings, light, open).0 > 0 {
         own.max(light.placed_spots)
     } else {
         own
@@ -302,7 +304,9 @@ mod tests {
         assert_eq!(budget(false, 2, 8, 4, true), 8, "as many as there can be: a map each");
         assert_eq!(budget(false, 8, 1, 3, true), 1, "the projectors' shadows off: theirs alone");
         assert_eq!(budget(false, 8, 1, 0, true), 0, "no shadows, no map");
-        assert_eq!(budget(true, 2, 4, 3, false), 2, "the window closed");
+        assert_eq!(budget(true, 2, 0, 3, false), 2, "the window closed: none shines");
+        assert_eq!(budget(false, 2, 4, 3, false), 4, "in the Avatar Studio, without the window");
+        assert_eq!(budget(false, 2, 4, 0, false), 0, "nor there without shadows");
     }
 
     /// A level of Preferences with no photo quality on.

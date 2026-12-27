@@ -19,7 +19,9 @@
 //! window has the focus, for the typing. A headset that
 //! presents ends it too: the OpenXR frame waiter paces VR, and a world that
 //! stops drawing in front of the eyes is not a pause (busy_pause.rs leaves
-//! VR alone the same way).
+//! VR alone the same way). A live recording of the Director is let finish:
+//! gaming mode waits for its end, its button lit, and starts then; a message
+//! says so.
 //!
 //! Memory goes back too, so that the game gets it: the textures' video
 //! memory a second in, at the next computation of the textures' wants
@@ -33,6 +35,7 @@
 //! sharpening over a few seconds. Not in the Legacy Viewer.
 
 use super::*;
+use crate::scene::texture_budget::Film;
 
 /// Frames per second while the window is in sight: the interface over the
 /// blurred world still answers a click, slowly.
@@ -105,6 +108,18 @@ pub(super) fn event_budget(on: bool, outside: bool) -> Duration {
     if on && !outside { EVENT_BUDGET } else { Duration::from_millis(8) }
 }
 
+/// Whether gaming mode, `on` or not, rests the viewer now: not while a live
+/// `recording` films the world.
+fn rests(on: bool, recording: bool) -> bool {
+    on && !recording
+}
+
+/// Whether gaming mode, just turned `on` or off, says that it waits: only
+/// what a live `recording` holds back does.
+fn says_it_waits(on: bool, recording: bool) -> bool {
+    on && !rests(on, recording)
+}
+
 /// Whether the memory goes back now, due at `at`.
 fn due(at: Option<Instant>, now: Instant) -> bool {
     at.is_some_and(|at| now >= at)
@@ -166,6 +181,9 @@ impl App {
         self.gaming_mode.on = on;
         self.gaming_mode.release_at = on.then(|| Instant::now() + RELEASE_AFTER);
         log::info!("gaming mode {}", if on { "on" } else { "off" });
+        if says_it_waits(on, self.director_film() == Film::Live) {
+            self.world.system_message(aurora_i18n::tr!("gaming-mode-after-recording"));
+        }
     }
 
     /// The memory the viewer can do without while gaming mode lasts goes
@@ -195,10 +213,16 @@ impl App {
         }
     }
 
+    /// Gaming mode is on and rests the viewer, or waits for the end of a
+    /// live recording.
+    pub(super) fn gaming_mode_rests(&self) -> bool {
+        rests(self.gaming_mode.on, self.director_film() == Film::Live)
+    }
+
     /// The 3D drawing pauses for gaming mode; a photo being taken is
     /// drawn all the same.
     pub(super) fn gaming_mode_pauses(&self) -> bool {
-        self.gaming_mode.on && !self.snapshots.drawing()
+        self.gaming_mode_rests() && !self.snapshots.drawing()
     }
 
     /// Every frame, after the render: a headset presenting ends gaming mode
@@ -239,6 +263,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaming_mode_waits_for_the_end_of_a_live_recording() {
+        assert!(rests(true, false));
+        assert!(!rests(true, true));
+        assert!(!rests(false, false) && !rests(false, true));
+        // its memory goes back once the recording is over, however long ago
+        // it was due
+        let start = Instant::now();
+        let at = Some(start + RELEASE_AFTER);
+        let now = start + Duration::from_secs(60);
+        assert!(!(due(at, now) && rests(true, true)));
+        assert!(due(at, now) && rests(true, false));
+    }
+
+    #[test]
+    fn gaming_mode_says_that_it_waits_only_when_turned_on_during_a_recording() {
+        assert!(says_it_waits(true, true));
+        assert!(!says_it_waits(true, false), "it starts at once");
+        assert!(!says_it_waits(false, true), "turned off again");
+        assert!(!says_it_waits(false, false));
+    }
 
     #[test]
     fn the_demo_turns_it_on_then_off_at_its_frames() {

@@ -152,6 +152,32 @@ fn publish_if(path: &Path, bytes: &[u8], durable: bool, still: impl FnOnce() -> 
     publish_from_if(path, durable, |file| file.write_all(bytes), still)
 }
 
+/// Whether `name` is one of the temporary files written here, beside the
+/// file they become.
+pub fn is_temporary(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(".aurora-") && name.ends_with(".tmp"))
+}
+
+/// How the names of the temporary files of this launch begin. Its own id,
+/// not the process's: the system gives that number again, and a sandbox
+/// often the same one at every launch.
+fn own_prefix() -> &'static str {
+    static PREFIX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(".aurora-{}-", uuid::Uuid::new_v4().simple()));
+    &PREFIX
+}
+
+/// The name of a new temporary file of this launch.
+pub fn own_temporary() -> String {
+    format!("{}{}.tmp", own_prefix(), uuid::Uuid::new_v4())
+}
+
+/// Whether `name` is a temporary file of this launch: a write of its own,
+/// however long ago it began (the computer slept in the middle of it).
+pub fn is_own_temporary(name: &std::ffi::OsStr) -> bool {
+    is_temporary(name) && name.to_str().is_some_and(|name| name.starts_with(own_prefix()))
+}
+
 fn publish_from_if(
     path: &Path,
     durable: bool,
@@ -159,7 +185,7 @@ fn publish_from_if(
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = parent.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
+    let temporary = parent.join(own_temporary());
     let result = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
         write(&mut file)?;
@@ -338,6 +364,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_write_that_fails_half_way_leaves_the_old_file() {
+        use std::io::Write;
+        let dir = folder("failed");
+        let path = dir.join("file");
+        std::fs::write(&path, "old").unwrap();
+        let failed = super::publish_from(&path, |file| {
+            file.write_all(b"half")?;
+            Err(ErrorKind::StorageFull.into())
+        });
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::StorageFull);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
