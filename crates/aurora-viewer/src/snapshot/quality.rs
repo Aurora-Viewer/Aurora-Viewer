@@ -246,6 +246,7 @@ pub fn boost(s: &mut Settings) -> Held {
     }
     let values = Values::read(s);
     let shadows = s.shadows;
+    crate::settings::autotune::Hold::rest(s);
     boosted(values).write(s);
     Held {
         values,

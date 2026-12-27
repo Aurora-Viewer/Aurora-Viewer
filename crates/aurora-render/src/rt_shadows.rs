@@ -234,6 +234,11 @@ pub struct Motion {
     /// How far its pose moves its points a frame besides, lately (m): a
     /// skeleton built again ([`Skeleton::pace`]).
     pub pace: f32,
+    /// The body it is part of ([`body_of`]): an avatar's or an animated
+    /// object's skeleton, one with a rigged face traced, with all it wears,
+    /// which move together; or an object that moves, alone. 0 for a placed
+    /// face, part of none.
+    pub body: u32,
 }
 
 impl Motion {
@@ -242,6 +247,7 @@ impl Motion {
     const UNKNOWN: Self = Self {
         came: [0.0; 12],
         pace: PACE_UNKNOWN,
+        body: 0,
     };
 
     /// Of an instance placed by `then` last frame and by `now` this one
@@ -260,6 +266,7 @@ impl Motion {
         Self {
             came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
             pace: 0.0,
+            body: 0,
         }
     }
 
@@ -270,6 +277,7 @@ impl Motion {
         for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
             *word = value.to_bits();
         }
+        words[MOTION_WORDS - 1] = self.body;
         words
     }
 
@@ -285,7 +293,31 @@ impl Motion {
 
 /// Words before the records of each instance of the posed top level: its
 /// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
-const MOTION_WORDS: usize = 13;
+const MOTION_WORDS: usize = 14;
+
+/// The bit of the body of an object that moves alone ([`body_of`]).
+const BODY_ALONE: u32 = 1 << 31;
+
+/// The body of the instance keyed `key`, never 0. `worn`: its block of the
+/// palettes buffer (`types::PALETTE_STRIDE` entries) is a skeleton's, whose
+/// first entry keys its rigged meshes, and whose attachment points key the
+/// objects it wears unrigged: one body, the block's, plus one. Otherwise
+/// the key is the matrix of an object that moves (the viewer's
+/// `scene/anchors.rs` movers, up to 256 unrelated ones a block): a body of
+/// its own.
+///
+/// A block is known for a skeleton's by a rigged face traced in it: the
+/// records say nothing else of it, and a mover's matrix can sit where an
+/// attachment point's would. What an avatar with no such face wears (its
+/// own skin hidden, nothing rigged on it) are so bodies alone, and their
+/// shadows on each other count as ones that move, as they always did.
+fn body_of(key: u32, worn: bool) -> u32 {
+    if worn {
+        key / crate::types::PALETTE_STRIDE + 1
+    } else {
+        BODY_ALONE | key
+    }
+}
 /// How far a live morph at its full weight usually moves a vertex (m): an
 /// eyelid, a lip.
 const MORPH_REACH: f32 = 0.005;
@@ -2672,6 +2704,12 @@ fn choose_rebuilds(
             out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
+    // the blocks of the palettes that are a skeleton's (`body_of`), in order
+    let rigged: Vec<u32> = skeletons
+        .iter()
+        .filter(|(_, s)| s.first & flags::SKINNED != 0)
+        .map(|(&key, _)| key / stride as u32)
+        .collect();
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
@@ -2685,6 +2723,7 @@ fn choose_rebuilds(
         s.anchor_was = anchor;
         let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
+        motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -3174,6 +3213,8 @@ struct Ab {
     /// `around`: the ambient occlusion's frame taken with its surface around
     /// where its history is short.
     around: bool,
+    /// `body`: a lamp's shadow that a body casts on itself.
+    body: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3211,6 +3252,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         motion: false,
         smooth: false,
         around: false,
+        body: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3239,6 +3281,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "motion" => ab.motion = true,
             "smooth" => ab.smooth = true,
             "around" => ab.around = true,
+            "body" => ab.body = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3388,6 +3431,13 @@ pub(crate) fn ab_lying_off() -> bool {
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `body` is taken out this frame: the shadow a lamp's ray finds
+/// then counts as one that moves by how far what casts it moved, as it
+/// did, whatever it falls on (rt_lights.wgsl `lamp_trace`).
+fn ab_body_off() -> bool {
+    ab_out().is_some_and(|ab| ab.body)
 }
 
 /// Whether `facet` is taken out this frame: a ray from a face turned from
@@ -3561,7 +3611,7 @@ fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {
 
 /// The traced lights' shader: the shared parts, `diag_note` (`noted`: with
 /// `AURORA_RT_LIGHTS_DIAG`'s notes), then rt_lights.wgsl.
-fn lights_source(noted: bool) -> String {
+pub(crate) fn lights_source(noted: bool) -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -3622,8 +3672,9 @@ struct TracedLightU {
     color_falloff: [f32; 4],
     source: [f32; 4],
     /// A projector's world to texture and its frustum's apex, which its
-    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`); zero for a
-    /// point light.
+    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`), with the
+    /// radius of its light in w (`Projector::light_radius`, `light_size`);
+    /// zero for a point light.
     beam: [[f32; 4]; 4],
     apex: [f32; 4],
 }
@@ -7738,7 +7789,7 @@ impl Gi {
 
 /// The traced indirect light's shader: the shared parts, the probes' read
 /// (crate::gi), then rt_gi.wgsl.
-fn reflect_source() -> String {
+pub(crate) fn reflect_source() -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -7752,7 +7803,7 @@ fn reflect_source() -> String {
 
 /// `counted`: with the hooks of `AURORA_RT_GI_DIAG=count`
 /// (rt_gi_counts.rs).
-fn gi_source(counted: bool) -> String {
+pub(crate) fn gi_source(counted: bool) -> String {
     let read = if counted {
         crate::gi::bound_sample_source_with(&crate::rt_gi_counts::hooks())
     } else {
@@ -8139,7 +8190,7 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                     emitter_key(l.source_id),
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
-                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
+                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(p.light_radius).to_array()),
             }
         })
         .collect()
@@ -8345,7 +8396,7 @@ impl RtShadows {
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
                     // (16 more for the history's old place, `ab_off`)
-                    uncovered as f32 + if old_place { 16.0 } else { 0.0 },
+                    uncovered as f32 + if old_place { 16.0 } else { 0.0 } + if ab_body_off() { 32.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -10762,6 +10813,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             motion: false,
             smooth: false,
             around: false,
+            body: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10803,6 +10855,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
+        assert_eq!(ab_of("body"), Ok(Ab { body: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
             Ok(Ab {
@@ -10829,6 +10882,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 motion: false,
                 smooth: false,
                 around: false,
+                body: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -11395,18 +11449,100 @@ fn rule(v: vec4<f32>) -> f32 {{
         let moved = Motion {
             came: std::array::from_fn(|k| k as f32),
             pace: 0.25,
+            body: 5,
         };
         let mut list = Vec::new();
         let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
         let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
         // an instance's custom index: its records, its motion just before
-        assert_eq!((starts, more), (vec![13, 28], vec![42]));
-        assert_eq!(list.len(), 43);
-        assert_eq!((&list[..13], &list[13..15]), (&[0u32; 13][..], &[7, 8][..]));
-        let words: Vec<f32> = list[15..28].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!((starts, more), (vec![14, 30], vec![45]));
+        assert_eq!(list.len(), 46);
+        assert_eq!((&list[..14], &list[14..16]), (&[0u32; 14][..], &[7, 8][..]));
+        let words: Vec<f32> = list[16..29].iter().map(|w| f32::from_bits(*w)).collect();
         assert_eq!(words[..12], moved.came);
-        assert_eq!((words[12], list[28]), (0.25, 9));
-        assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+        // its pace, then its body in the word before its records
+        // (rt_common.wgsl `caster_body`)
+        assert_eq!((words[12], list[29], list[30]), (0.25, 5, 9));
+        assert_eq!((f32::from_bits(list[43]), list[44], list[45]), (PACE_UNKNOWN, 0, 10));
+        let wgsl = include_str!("shaders/rt_common.wgsl");
+        assert!(wgsl.contains("return posed_records[custom - 1u];"));
+    }
+
+    #[test]
+    fn rt_shadows_an_avatar_and_what_it_wears_are_one_body() {
+        let stride = crate::types::PALETTE_STRIDE;
+        // a skeleton's own key is its palette's first entry; an unrigged
+        // object it wears is keyed by its attachment point's, an anchor of
+        // the same palette
+        let avatar = 3 * stride;
+        let worn = avatar + crate::types::SKELETON_ANCHOR + 5;
+        assert_eq!(body_of(avatar, true), body_of(worn, true));
+        assert_eq!(body_of(avatar, true), body_of(avatar + stride - 1, true));
+        // the next skeleton is another body, and none is 0, a placed face's
+        assert_ne!(body_of(avatar, true), body_of(avatar + stride, true));
+        assert_ne!(body_of(0, true), 0);
+        assert_eq!(Motion::default().body, 0);
+        // objects that move share a block of matrices, a matrix each, and
+        // nothing else: each is a body alone, and none a skeleton's
+        let (car, door) = (7 * stride + 208, 7 * stride + 209);
+        assert_ne!(body_of(car, false), body_of(door, false));
+        assert_ne!(body_of(car, false), body_of(car, true));
+        assert_ne!(body_of(0, false), 0);
+        // in the tracker: a rigged skeleton, an object worn on it, and an
+        // object that moves in another block, at an attachment point's place
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let identity = glam::Mat4::IDENTITY;
+        read_placed(&mut t, crate::types::SKELETON_ANCHOR + 5, 40, identity, flags::ANCHORED);
+        read_placed(&mut t, stride + crate::types::SKELETON_ANCHOR + 5, 41, identity, flags::ANCHORED);
+        let palettes = vec![identity.to_cols_array_2d(); 2 * stride as usize];
+        let bodies: Vec<u32> = motions(&mut t, &palettes).iter().map(|m| m.1.body).collect();
+        assert_eq!(bodies, [1, 1, BODY_ALONE | (stride + crate::types::SKELETON_ANCHOR + 5)]);
+    }
+
+    /// A skeleton keyed 0 that did not move: nothing but its body.
+    const STILL: Motion = Motion {
+        came: [0.0; 12],
+        pace: 0.0,
+        body: 1,
+    };
+
+    /// A lamp's shadow that a body casts on itself is no shadow that moves:
+    /// what casts it and what it falls on go together. Counted by how far
+    /// the caster went, as on a wall, every such shadow on an avatar that
+    /// sways lost its history, and under two lamps or more the lamps' share
+    /// was a grain on it (`AURORA_RT_AB`'s `body` shows it).
+    #[test]
+    fn a_lamp_s_shadow_on_the_body_that_casts_it_keeps_its_history() {
+        let shader = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // asked only of a shadow that moves, cast by a part of a body, and
+        // never with the rule out
+        assert!(shader.contains("return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;"));
+        // the pixel's own surface: the nearest of the posed level behind
+        // where its rays start, as far as their lift may leave it, which
+        // grows with the distance
+        assert!(shader.contains("return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
+        let own = "rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));";
+        // one body, with nothing of what stands before it (a wall is no
+        // part of the body behind it): no movement
+        let same = "caster_body(under.instance_custom_data) == caster_body(stopper)";
+        let before = "rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));";
+        let (own, same, before) = (shader.find(own), shader.find(same), shader.find(before));
+        assert!(own.is_some() && own < same && same < before, "{own:?} {same:?} {before:?}");
+        // either stretch of a lamp's ray comes to the rule, and nothing
+        // reads the caster's movement past it
+        assert_eq!(shader.matches("stopper = hit.instance_custom_data;").count(), 2);
+        assert_eq!(shader.matches("stopped = hit.t;").count(), 2);
+        assert_eq!(shader.matches("caster_shift(").count(), 1);
+        assert!(shader.contains("var by = caster_shift(stopper, origin + dir * stopped);"));
+        // the one query of the ray serves: a second one in the shader cost
+        // the lamps' rays a third more, asked or not
+        let trace = &shader[shader.find("fn lamp_trace(").expect("lamp_trace")..];
+        let trace = &trace[..trace.find("\nfn ").expect("the next function")];
+        assert_eq!(trace.matches("var rq: ray_query;").count(), 1);
+        assert_eq!(shader.matches("var rq: ray_query;").count(), 1);
+        // the switch's bit, apart from the other one of the same word
+        assert!(shader.contains("if ((u32(params.tuning.w) & 16u) != 0u) {"));
     }
 
     #[test]
@@ -11426,7 +11562,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             assert!(!m.0 && (m.1.shift(at) < last || last == 0.0), "frame {frame}");
             last = m.1.shift(at);
         }
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
         // it walks, its pose held: its level follows, and its shadow goes
         // as far as it does at each frame
         for frame in 1..4 {
@@ -11440,7 +11576,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             );
         }
         // it stops: still again at once
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
     }
 
     #[test]
@@ -11455,7 +11591,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // a joint turns where it is (an eye): past what a shadow shows a
         // metre from it, its level is built again, and no shadow moves
         palettes[5] = glam::Mat4::from_rotation_x(0.5).to_cols_array_2d();
-        assert_eq!(motions(&mut t, &palettes)[0], (true, Motion::default()));
+        assert_eq!(motions(&mut t, &palettes)[0], (true, STILL));
         // a joint goes two centimetres from its place (a hand that sways):
         // its level is built again, and its shadow jumps by as much
         let jump = 0.02;
@@ -13512,6 +13648,323 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
     }
 
+    #[test]
+    fn rt_shadows_a_softbox_gives_its_size_to_its_rays() {
+        use crate::types::{PointLight, Projector};
+        let at = glam::Vec3::new(3.0, 4.0, 5.0);
+        let params = glam::Vec3::new(1.0, 0.0, 0.0);
+        let beam = Projector::new(at, glam::Quat::IDENTITY, glam::Vec3::splat(0.5), 10.0, params, 0);
+        let light = |light_radius: f32| PointLight {
+            position: at,
+            radius: 10.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: Some(Projector { light_radius, ..beam }),
+            source_radius: 0.4,
+            source_id: 3,
+        };
+        let (sized, plain) = (light(0.5), light(0.0));
+        let listed = traced_lights(&[sized, plain], &mut HashMap::new(), crate::RtTuning::default());
+        assert_eq!([listed[0].apex[3], listed[1].apex[3]], [0.5, 0.0]);
+        // where they aim is the same
+        assert_eq!(listed[0].apex[..3], listed[1].apex[..3]);
+    }
+
+    #[test]
+    fn rt_shadows_a_softbox_keeps_its_size_and_its_near_casters() {
+        let shader = include_str!("shaders/rt_lights.wgsl");
+        // whatever the lamps' softness in Preferences, and over 30 cm
+        assert!(shader.contains("if (lights[i].apex.w > 0.0) { return lights[i].apex.w; }"));
+        // what stands nearer than the light is wide still casts
+        assert!(shader.contains("let body = max(lt.source.x, select(max(size, 0.05), 0.05, lt.apex.w > 0.0));"));
+        // its disc lies across its beam, as in its shadow map's filter
+        assert!(shader.contains("if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }"));
+        // a translucent layer sends it four rays, with that softness at 0 too
+        assert!(shader.contains("sized = sized || lights[i].apex.w > 0.0;"));
+        assert!(shader.contains("let count = select(1u, 4u, sized || params.tuning.x > 0.0 ||"));
+    }
+
+    /// What rt_lights.wgsl `light_ray` lays a softbox's disc across: the w of
+    /// the first three columns of `beam` is the way the lamp shines.
+    #[test]
+    fn rt_shadows_a_projector_tells_its_rays_which_way_it_shines() {
+        use crate::types::{PointLight, Projector};
+        use glam::{Quat, Vec3};
+        let at = Vec3::new(120.0, 34.0, 2603.5);
+        for rotation in [
+            // straight down, straight up, and level
+            Quat::IDENTITY,
+            Quat::from_rotation_x(std::f32::consts::PI),
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            // on each side of where the shader takes another vector for the
+            // disc's sides (0.9 of the way down)
+            Quat::from_rotation_x(0.44),
+            Quat::from_rotation_x(0.46),
+            Quat::from_euler(glam::EulerRot::ZYX, 0.7, -1.1, 0.3),
+        ] {
+            let beam = Projector {
+                light_radius: 0.5,
+                ..Projector::new(at, rotation, Vec3::new(0.3, 0.2, 0.1), 15.0, Vec3::new(1.6, 0.0, 0.0), 0)
+            };
+            let light = PointLight {
+                position: at,
+                radius: 15.0,
+                color: Vec3::ONE,
+                falloff: 0.0,
+                projector: Some(beam),
+                source_radius: 0.0,
+                source_id: 0,
+            };
+            let listed = traced_lights(&[light], &mut HashMap::new(), crate::RtTuning::default());
+            let [x, y, z, _] = listed[0].beam.map(|column| column[3]);
+            let shines = Vec3::new(x, y, z).normalize();
+            // (either way along it: a disc is the same from both sides)
+            assert!(shines.dot(rotation * Vec3::NEG_Z).abs() > 1.0 - 1e-6, "{rotation}: {shines}");
+        }
+    }
+
+    /// The places on a softbox's disc of `frames` frames at each of 16 x 16
+    /// pixels, a pixel after the other, run on the GPU as the lamps' pass draws
+    /// them (rt_view.wgsl `disc_point`, rt_lights.wgsl `disc_place`): in radii,
+    /// for each of `planes`, a surface's: how far over it the centre of the disc
+    /// stands, in radii, and towards where the plane rises across the disc
+    /// (radians). None without a GPU.
+    fn disc_places(frames: u32, planes: &[[f32; 2]]) -> Option<Vec<Vec<glam::Vec2>>> {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let function = crate::blend_tests::shader_function;
+        // v.x: twice the pixel's number times the frames, and the frame, plus 1
+        // for the place's y; v.y the height, v.zw the way the plane rises
+        let rule = format!(
+            "const PI: f32 = 3.14159265;\n{}{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    let number = u32(v.x) / 2u;
+    let pixel = number / {frames}u;
+    let u = disc_point(vec2<u32>(pixel % 16u, pixel / 16u), number % {frames}u);
+    return disc_place(u, v.y, v.zw)[u32(v.x) % 2u];
+}}",
+            function(&view, "ign", &[]),
+            function(&view, "disc_point", &[]),
+            function(&lights, "disc_place", &[]),
+        );
+        let count = 2 * 256 * frames;
+        let inputs: Vec<[f32; 4]> = planes
+            .iter()
+            .flat_map(|[height, uphill]| (0..count).map(move |i| [i as f32, *height, uphill.cos(), uphill.sin()]))
+            .collect();
+        let places = crate::blend_tests::evaluate(&rule, &inputs)?;
+        let of_a_plane = |found: &[f32]| found.as_chunks::<2>().0.iter().map(|p| glam::Vec2::from_array(*p)).collect();
+        Some(places.chunks(count as usize).map(of_a_plane).collect())
+    }
+
+    /// The part of the disc over the plane, in small squares of the same size:
+    /// what the places of [`disc_places`] must cover evenly.
+    fn disc_over(height: f32, uphill: f32) -> Vec<glam::Vec2> {
+        let way = glam::Vec2::from_angle(uphill);
+        let across = |i: i32| (i as f32 + 0.5) / 200.0 - 1.0;
+        (0..400)
+            .flat_map(|i| (0..400).map(move |j| glam::Vec2::new(across(i), across(j))))
+            .filter(|p| p.length_squared() < 1.0 && height + p.dot(way) > 0.0)
+            .collect()
+    }
+
+    // A surface nearly edge-on to a softbox, a wall beside it, has a part of
+    // the disc below its own plane. That part gives it no light, with a caster
+    // or without: the filter of the shadow maps leaves it out
+    // (softbox_shadow.wgsl `faced`). The rays that went to it were stopped by
+    // the surface itself and counted as shadow: a bare wall a quarter of the
+    // light's radius away lost a third of its light.
+    #[test]
+    fn rt_shadows_a_softbox_sends_no_ray_under_the_surface() {
+        // (what the sine of the adapter rounds, in radii)
+        let rounding = if crate::test_gpu::software() { 1e-4 } else { 1e-5 };
+        let planes: Vec<[f32; 2]> = [0.0, 0.9, 2.5, -1.7]
+            .into_iter()
+            .flat_map(|uphill| [2.0, 0.75, 0.5, 0.25, 0.0].map(|height| [height, uphill]))
+            .collect();
+        let Some(drawn) = disc_places(64, &planes) else {
+            return;
+        };
+        for ([height, uphill], places) in planes.into_iter().zip(&drawn) {
+            let way = glam::Vec2::from_angle(uphill);
+            let name = format!("{height} of the radius over the plane, uphill {uphill}");
+            let under = places.iter().filter(|p| height + p.dot(way) < -rounding).count();
+            assert_eq!(under, 0, "{name}: of {} rays, these go under the plane", places.len());
+            assert!(places.iter().all(|p| p.length() < 1.0 + 1e-5), "{name}: off the disc");
+            // every part of what is seen has its share of them: squares a
+            // quarter of the radius wide
+            let seen = disc_over(height, uphill);
+            let square = |p: &glam::Vec2| ((p.y * 4.0 + 4.0) as usize).min(7) * 8 + ((p.x * 4.0 + 4.0) as usize).min(7);
+            let shares = |places: &[glam::Vec2]| {
+                let mut shares = [0.0f32; 64];
+                for p in places {
+                    shares[square(p)] += 1.0 / places.len() as f32;
+                }
+                shares
+            };
+            for (k, (found, due)) in shares(places).iter().zip(shares(&seen)).enumerate() {
+                assert!((found - due).abs() < 0.004, "{name}: square {k} has {found} of the rays for {due}");
+            }
+        }
+    }
+
+    // The plane whose far side a softbox's rays leave out is the triangle's while
+    // the middle of the disc is over it, else the smooth normal's, else none; and
+    // the place on the disc that the pass draws is over it (rt_lights.wgsl
+    // `disc_rise`, as `light_ray` hands it to `disc_place`). A slope of the wrong
+    // sign would send every ray under the surface.
+    #[test]
+    fn rt_shadows_a_softbox_sends_its_rays_over_the_plane_that_faces_it() {
+        use glam::{Quat, Vec3};
+        const SIZE: f32 = 0.8;
+        // a normal by which the centre of the disc, along `aim`, is `height` over
+        // the surface, turned about `aim` by `about`
+        let rising = |aim: Vec3, height: f32, about: f32| {
+            let along = aim.normalize();
+            let across = Quat::from_axis_angle(along, about) * along.any_orthonormal_vector();
+            let part = height / aim.length();
+            along * part + across * (1.0 - part * part).sqrt()
+        };
+        let mut cases = Vec::new();
+        for axis in [Vec3::NEG_Z, Vec3::Y, Vec3::new(0.6, -0.3, -0.7).normalize()] {
+            // (the lamp's beam goes to the point, about: `aim` comes back)
+            let aim = -2.0 * axis + Vec3::new(0.3, 0.4, -0.2);
+            for about in [0.0, 1.1, 2.9, 4.4] {
+                for height in [0.05, 0.3, 0.6f32] {
+                    let (low, under) = (rising(aim, height, about), rising(aim, -0.4, about + 2.0));
+                    let other = rising(aim, 0.5, about + 1.0);
+                    // the triangle's normal, the smooth one, and which has the plane
+                    cases.push((axis, aim, [low, other], Some(low)));
+                    cases.push((axis, aim, [under, low], Some(low)));
+                    cases.push((axis, aim, [under, under], None));
+                }
+            }
+        }
+        let vector = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let list = |of: &dyn Fn(usize) -> Vec3| (0..cases.len()).map(|k| vector(of(k))).collect::<Vec<_>>().join(", ");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // the disc's two sides and the ray, as `light_ray` has them
+        const SIDES: &str =
+            "    let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
+    let up = cross(axis, side);
+";
+        const RAY: &str = "over = disc_rise(aim, size * side, size * up, flat, n); }
+    let at = size * disc_place(u, over.x, over.yz);
+    let toward = aim + side * at.x + up * at.y;
+";
+        assert!(lights.contains(SIDES) && lights.contains(RAY), "light_ray draws its rays otherwise");
+        let function = crate::blend_tests::shader_function;
+        // v.x the case, v.yz the ray's two numbers, v.w: 0, 1, 2 for the way to
+        // the place on the disc
+        let rule = format!(
+            "const PI: f32 = 3.14159265;\n{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    var axes = array({});
+    var aims = array({});
+    var flats = array({});
+    var smooths = array({});
+    let k = u32(v.x);
+    let axis = axes[k];
+    let aim = aims[k];
+{SIDES}    let over = disc_rise(aim, {SIZE:?} * side, {SIZE:?} * up, flats[k], smooths[k]);
+    let at = {SIZE:?} * disc_place(v.yz, over.x, over.yz);
+    return (aim + side * at.x + up * at.y)[u32(v.w)];
+}}",
+            function(&lights, "disc_place", &[]),
+            function(&lights, "disc_rise", &[]),
+            list(&|k| cases[k].0),
+            list(&|k| cases[k].1),
+            list(&|k| cases[k].2[0]),
+            list(&|k| cases[k].2[1]),
+        );
+        const RAYS: usize = 16;
+        let part = |i: usize| (i as f32 + 0.5) / RAYS as f32;
+        let inputs: Vec<[f32; 4]> = (0..cases.len())
+            .flat_map(|k| (0..RAYS * RAYS).map(move |i| (k, i)))
+            .flat_map(|(k, i)| [0.0, 1.0, 2.0].map(|axis| [k as f32, part(i / RAYS), part(i % RAYS), axis]))
+            .collect();
+        let Some(found) = crate::blend_tests::evaluate(&rule, &inputs) else {
+            return;
+        };
+        for ((axis, aim, normals, plane), found) in cases.iter().zip(found.chunks(3 * RAYS * RAYS)) {
+            let name = format!("a beam along {axis}, normals {normals:?}");
+            let places: Vec<Vec3> = found.as_chunks::<3>().0.iter().map(|p| Vec3::from_array(*p)).collect();
+            for place in &places {
+                let off = place - aim;
+                assert!(
+                    off.dot(*axis).abs() < 1e-4 && off.length() < SIZE + 1e-4,
+                    "{name}: {off} is off the disc"
+                );
+            }
+            // how far the rays go from the centre, each way: to the rim, or to
+            // the plane
+            let over = plane.unwrap_or(normals[1]);
+            let heights = places.iter().map(|place| place.dot(over));
+            let (lowest, highest) = heights.fold((f32::MAX, f32::MIN), |(low, high), h| (low.min(h), high.max(h)));
+            let rise = SIZE * (over - *axis * over.dot(*axis)).length();
+            let bottom = aim.dot(over) - rise;
+            let due = if plane.is_some() { bottom.max(0.0) } else { bottom };
+            assert!(
+                lowest > due - 1e-4 && lowest < due + 0.1 * rise && highest > aim.dot(over) + 0.9 * rise,
+                "{name}: from {lowest} to {highest} over the plane, {due} the lowest that is seen"
+            );
+        }
+    }
+
+    // The history of a pixel averages twelve frames, and the denoiser the
+    // pixels around: the places must fill the disc as evenly over those few
+    // when a part of it is left out as when none is, or the penumbra is
+    // grainier.
+    #[test]
+    fn rt_shadows_a_softbox_cut_by_the_surface_stays_as_even() {
+        // how far the light found is from the true one by the 12 frames of a
+        // pixel, and by the 4 x 4 pixels of a frame, under casters that hide a
+        // quarter, a half and three quarters of what is seen, from 16 sides
+        let errors = |height: f32, places: &[glam::Vec2]| -> [f32; 2] {
+            let block = |k: usize| {
+                let (frame, x, y) = (k % 12, k / 12 % 4 * 4, k / 48 * 4);
+                (0..16).map(|i| places[((y + i / 4) * 16 + x + i % 4) * 12 + frame]).collect()
+            };
+            let of_a_pixel: Vec<Vec<glam::Vec2>> = places.chunks(12).map(<[_]>::to_vec).collect();
+            let of_a_frame: Vec<Vec<glam::Vec2>> = (0..192).map(block).collect();
+            let seen = disc_over(height, 0.9);
+            let mut sums = [0.0f32; 2];
+            for side in 0..16 {
+                let way = glam::Vec2::from_angle(side as f32 * std::f32::consts::TAU / 16.0);
+                let mut order: Vec<f32> = seen.iter().map(|p| p.dot(way)).collect();
+                order.sort_by(f32::total_cmp);
+                for hidden in [0.25, 0.5, 0.75f32] {
+                    let edge = order[(hidden * order.len() as f32) as usize];
+                    for (sum, sets) in sums.iter_mut().zip([&of_a_pixel, &of_a_frame]) {
+                        for set in sets {
+                            let lit = set.iter().filter(|p| p.dot(way) > edge).count() as f32 / set.len() as f32;
+                            *sum += (lit - (1.0 - hidden)).powi(2) / (48 * sets.len()) as f32;
+                        }
+                    }
+                }
+            }
+            sums.map(f32::sqrt)
+        };
+        // (on the plane itself, the light has faded to nothing)
+        let cuts = [(0.75, 1.1), (0.5, 1.1), (0.25, 1.15), (0.0, 1.3)];
+        let mut planes = vec![[2.0, 0.9]];
+        planes.extend(cuts.map(|(height, _)| [height, 0.9]));
+        let Some(drawn) = disc_places(12, &planes) else {
+            return;
+        };
+        let whole = errors(2.0, &drawn[0]);
+        // (places drawn at random: 0.13 and 0.11)
+        assert!(whole[0] < 0.08 && whole[1] < 0.065, "{whole:?} with the whole disc");
+        for ((height, more), places) in cuts.into_iter().zip(&drawn[1..]) {
+            let cut = errors(height, places);
+            assert!(
+                cut[0] < more * whole[0] && cut[1] < more * whole[1],
+                "{height} of the radius over the plane: off by {cut:?}, {whole:?} with the whole disc"
+            );
+        }
+    }
+
     /// `AURORA_RT_POSED_BUILD`: `trace` alone asks the fast trace.
     #[test]
     fn rt_shadows_posed_build_flags_by_name() {
@@ -13968,6 +14421,84 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // shadow's, as one that does not move
         assert_eq!(word(frames(0.0005, 0.04, pixel)), None);
         assert_eq!(word(frames(0.0, 0.04, pixel)), None);
+    }
+
+    /// How late the shadow of what walks may be under a softbox, in the
+    /// shader's own numbers, run on the GPU: as under a lamp of 20 cm of radius
+    /// at most (rt_lights.wgsl `lag_penumbra`). A lamp without a size, and a
+    /// softbox no larger than that, keep to the bit what `lamp_frames` gave
+    /// them.
+    #[test]
+    fn rt_shadows_a_softbox_lags_no_more_than_a_lamp_of_20_cm() {
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let ray = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
+        // (each light's own radius goes to the rule, never the size its rays
+        // take from Preferences)
+        assert!(lights.contains("most = min(most, lamp_frames(shift, lag_penumbra(ray.w, lights[to].apex.w), across));"));
+        let function = crate::blend_tests::shader_function;
+        let shader = format!(
+            "{}{}{}",
+            function(&ray, "shadow_haste", &["HASTE_MOST"]),
+            function(&lights, "lamp_frames", &["LAMP_BEHIND"]),
+            function(&lights, "lag_penumbra", &["LAG_RADIUS"]),
+        );
+        // v: how far the shadow moved this frame, its penumbra, the light's own
+        // radius (m), and 1 for the penumbra as it is; a pixel is 4 mm wide
+        let rule = format!(
+            "{shader}fn rule(v: vec4<f32>) -> f32 {{ return lamp_frames(v.x, select(lag_penumbra(v.y, v.z), v.y, v.w > 0.0), 0.004); }}"
+        );
+        // the penumbra of a light of `radius`, `ratio` as far behind what casts
+        // the shadow as that is from the light (`light_ray`)
+        let under = |radius: f32, own: f32| -> Vec<[f32; 4]> {
+            [0.0005, 0.01, 0.03, 0.084, 0.3f32]
+                .into_iter()
+                .flat_map(|shift| [0.1, 0.5714, 1.5f32].map(|ratio| [shift, 2.0 * radius * ratio, own, 0.0]))
+                .collect()
+        };
+        let as_it_is = |given: Vec<[f32; 4]>| {
+            given
+                .into_iter()
+                .map(|[shift, penumbra, own, _]| [shift, penumbra, own, 1.0])
+                .collect()
+        };
+        let softboxes = [0.25, 0.5, 1.0f32];
+        let lamps = [(0.04, 0.0), (0.3, 0.0), (1.2, 0.0), (0.15, 0.15), (0.2, 0.2f32)];
+        // all of them in one run: under a lamp of 20 cm, the softboxes, each lamp
+        // that keeps its frames with what it had, and an avatar that stands and
+        // breathes, which moves its shadow by half a millimetre a frame
+        let mut sets: Vec<Vec<[f32; 4]>> = vec![as_it_is(under(0.2, 0.0))];
+        sets.extend(softboxes.map(|radius| under(radius, radius)));
+        sets.extend(
+            lamps
+                .into_iter()
+                .flat_map(|(radius, own)| [under(radius, own), as_it_is(under(radius, own))]),
+        );
+        sets.push(vec![[0.0005, 1.0, 0.5, 0.0], [0.0005, 2.0, 1.0, 0.0]]);
+        let Some(all) = crate::blend_tests::evaluate(&rule, &sets.concat()) else {
+            return;
+        };
+        let mut rest = all.as_slice();
+        let mut found = sets.iter().map(|set| {
+            let (these, after) = rest.split_at(set.len());
+            rest = after;
+            these
+        });
+        let mut next = || found.next().expect("a set of frames");
+        let least = next();
+        for radius in softboxes {
+            for ((found, due), v) in next().iter().zip(least).zip(under(radius, radius)) {
+                assert!(
+                    (found - due).abs() < 1e-3 * due,
+                    "a softbox of {radius} m of radius, {v:?}: {found} frames, {due} under a lamp of 20 cm"
+                );
+            }
+        }
+        for (radius, own) in lamps {
+            assert_eq!(next(), next(), "a light of {radius} m, {own} of its own");
+        }
+        // (still for the history, of 12 frames)
+        let breathes = next();
+        assert!(breathes.iter().all(|frames| *frames > 12.0), "{breathes:?}");
     }
 
     /// The share's history keeps, with its frames, the frames left to the

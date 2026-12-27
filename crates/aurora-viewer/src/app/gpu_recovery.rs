@@ -17,8 +17,10 @@ pub(super) struct WindowPlan {
 
 impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
+        let inputs = self.main_title_inputs();
+        let title = self.attention.title.text(inputs).to_owned();
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
-            .with_title(crate::cli::window_title())
+            .with_title(title.as_str())
             // unpainted yet: not to be seen before its first frame
             // (window_show.rs)
             .with_visible(false)
@@ -32,6 +34,7 @@ impl App {
             attrs = attrs.with_position(position);
         }
         let window = Arc::new(event_loop.create_window(attrs)?);
+        self.attention.title.applied(window.id(), title);
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
@@ -342,6 +345,7 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        self.director_films_lost();
         // an item's picture under way: failed, or the world would stay drawn
         // bare (`photo_pending`) with no answer to come
         if let Some(request) = self.inventory_images.capturing.take() {
@@ -535,9 +539,24 @@ impl App {
     fn replace_renderer(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> Option<Instant> {
         let old = self.gfx.take()?;
         let started = Instant::now();
+        // Windows gives a minimized window no size and a place off every
+        // screen: the ones it had before, as the settings keep them
+        // (`record_window_geometry`)
+        let minimized = old.window.is_minimized().unwrap_or(false);
+        // (AURORA_WINDOW_SIZE is this run's size, never kept)
+        let (width, height) = forced_window_size().unwrap_or((self.settings.window_width.max(800), self.settings.window_height.max(600)));
         let plan = WindowPlan {
-            size: old.window.inner_size().into(),
-            position: old.window.outer_position().ok(),
+            size: if minimized {
+                winit::dpi::LogicalSize::new(width, height).into()
+            } else {
+                old.window.inner_size().into()
+            },
+            position: if minimized {
+                // (as at the start: its screen may be gone since)
+                self.kept_placement(event_loop, (width, height)).map(|(position, _)| position)
+            } else {
+                old.window.outer_position().ok()
+            },
             active: old.window.has_focus(),
             maximized: old.window.is_maximized(),
             // (borderless again only on a screen the system still
