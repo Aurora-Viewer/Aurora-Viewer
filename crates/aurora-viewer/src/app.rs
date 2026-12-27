@@ -13246,6 +13246,10 @@ impl App {
             if let Some(e) = crate::demo::crowd_skin::motion(self.frame_count, &self.scene).and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
+            // AURORA_DEMO_HALL=1,<seconds>: a panel of its roof goes and comes
+            if let Some(e) = crate::demo::hall::tick().and_then(|ev| self.world.apply(ev)) {
+                self.on_app_event(e);
+            }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
             for ev in crate::demo::shape_morph::tick(self.frame_count, &self.world.avatar_lib.shape_params) {
                 if let Some(e) = self.world.apply(ev) {

@@ -231,6 +231,7 @@ pub mod shader_prune;
 pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
+mod shadow_occlusion;
 mod shutter;
 mod skin_products;
 mod soft_shadows;
