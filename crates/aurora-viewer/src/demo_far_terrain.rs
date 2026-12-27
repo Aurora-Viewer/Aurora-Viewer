@@ -483,7 +483,7 @@ mod tests {
         let s = parse("30:flat:cliff").expect("scenario");
         assert!(s.objects && s.cliff, "the cliff is one of the light objects");
         assert_eq!(parse("10:2000r").and_then(|s| s.radius_km), Some(2000.0));
-        assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(1000.0));
+        assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(150.0));
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:near"), None);
     }

@@ -60,7 +60,7 @@ pub fn draw(
         let name = world.avatar_name(&s.id);
         let color = crate::ui::colors::arrow_color(world, &s.id, name.as_deref().unwrap_or_default());
         if settings.mouselook_iff {
-            let clip = proj.view_proj * s.position.extend(1.0);
+            let clip = proj.clip(s.position);
             if let Some((at, false, direction)) = super::minimap::beacon_marker(clip, inner, proj) {
                 arrow(&painter, p, at, direction, color);
             }

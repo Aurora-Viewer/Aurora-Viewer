@@ -346,15 +346,21 @@ fn milky_way(q: vec3<f32>, ax: vec3<f32>, ay: vec3<f32>, pixel: f32) -> vec3<f32
 // overdrive.
 fn sky_stars(d: vec3<f32>, background: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let catalogue = frame.sky_stars[0].w;
-    let gain = min(smoothstep(0.0, 0.9, frame.sky_misc.w / 500.0) * 8.0, 1.0);
-    if (catalogue < 0.0 || gain <= 0.0 || d.z <= 0.0) {
+    // above planet curvature's thin air the stars show by day too, as the
+    // sky overhead goes black (`air_sky_share`), and down to the planet's
+    // edge, undimmed by the air (0 on the ground and with it off); under
+    // eye level they fade in with it, from none
+    let space = smoothstep(0.4, 0.97, 1.0 - air_sky_share(vec3<f32>(0.0, 0.0, 1.0)));
+    let below = select(1.0, space, d.z <= 0.0);
+    let gain = max(min(smoothstep(0.0, 0.9, frame.sky_misc.w / 500.0) * 8.0, 1.0), space) * below;
+    if (catalogue < 0.0 || gain <= 0.0) {
         return vec3<f32>(0.0);
     }
     let q = vec3<f32>(dot(frame.sky_stars[0].xyz, d), dot(frame.sky_stars[1].xyz, d), dot(frame.sky_stars[2].xyz, d));
     let legacy = catalogue > 0.5;
     // atmospheric extinction: stars dim and vanish towards the horizon
-    let airmass = 1.0 / (d.z + 0.025);
-    let extinction = select(exp(-0.3 * (airmass - 1.0)), 1.0, legacy);
+    let airmass = 1.0 / (max(d.z, 0.0) + 0.025);
+    let extinction = mix(select(exp(-0.3 * (airmass - 1.0)), 1.0, legacy), 1.0, space);
     let glow = dot(background, vec3<f32>(0.2126, 0.7152, 0.0722)) / 0.045;
     let glow2 = glow * glow;
     let glare = select(1.0 / (1.0 + glow2 * glow2), 1.0, legacy);
@@ -482,19 +488,186 @@ fn sky_full(dir: vec3<f32>) -> vec3<f32> {
     var foot: SkyFootprint;
     foot.across = u * length(middle.across);
     foot.down = cross(d, u) * length(middle.down);
-    return sky_full_at(dir, foot);
+    // without the thin air's physical sky: its only callers are the water
+    // seen from under it (`water_underside`), never over the air's base, and
+    // it keeps that sky's marches out of `fs_water`, a heavy shader for the
+    // drivers' compilers
+    if (frame.studio_aurora[0].w > 0.0) {
+        return studio_sky_full(d, foot);
+    }
+    return sky_over_haze(sky_haze_at(d), d, foot);
+}
+
+// --------------------------------------------------------- physical sky
+//
+// Above the thin air's base (common.wgsl `air_*`) the sky is worked out from
+// the air itself: Rayleigh, Mie and ozone single scattering along the view
+// ray, after Hillaire, "A Scalable and Production Ready Sky and Atmosphere
+// Rendering Technique" (EGSR 2020), marched per pixel without its tables;
+// the sun's light reaches each point through the air, or not at all in the
+// planet's shadow, so the sunsets redden, the edge of the planet glows and
+// the night side is dark. A cheap isotropic term stands in for the multiple
+// scattering. The air's columns hold the Earth's optical depths whatever the
+// planet's size: seen from the base, it is an Earth sky. The region's EEP
+// sky stays below the base and fades into this one above it (`ps_weight`).
+const PS_TAU_R: vec3<f32> = vec3<f32>(0.0464, 0.1085, 0.2648); // Rayleigh, the Earth's vertical optical depth
+const PS_TAU_M: f32 = 0.02;      // Mie scattering: a light haze
+const PS_ALB_M: f32 = 0.9;       // Mie single-scattering albedo
+const PS_TAU_O: vec3<f32> = vec3<f32>(0.00975, 0.0282, 0.00128); // ozone absorption
+const PS_MIE_SHARE: f32 = 0.15;  // Mie's scale height against Rayleigh's (1.2 km / 8 km)
+const PS_TOP: f32 = 12.0;        // the air's top, in scale heights over the base
+const PS_SUN: f32 = 14.0;        // the sun's irradiance against the EEP sky's units (tuned by eye)
+const PS_STEPS: u32 = 24u;
+const PS_SUN_STEPS: u32 = 6u;
+
+// Densities (Rayleigh, Mie, ozone) at a height over the sea (m): 1 in the
+// full air under the base, thinning over it; the ozone a tent 3 scale
+// heights up, as the Earth's at 25 km.
+fn ps_density(h: f32) -> vec3<f32> {
+    let hs = air_scale_h();
+    let x = max(h - air_base(), 0.0);
+    let oz = max(0.0, 1.0 - abs(x - 3.1 * hs) / (1.9 * hs));
+    return vec3<f32>(exp(-x / hs), exp(-x / (hs * PS_MIE_SHARE)), oz);
+}
+
+// Where a ray from radius `r0` with cosine `mu` to the vertical crosses the
+// sphere of radius `r`: x near, y far; x > y when it misses. Roots taken
+// without cancellation (q, then c / q).
+fn ps_hits(r0: f32, mu: f32, r: f32) -> vec2<f32> {
+    let b = r0 * mu;
+    let c = (r0 - r) * (r0 + r);
+    let disc = b * b - c;
+    if (disc < 0.0) { return vec2<f32>(1.0, -1.0); }
+    let q = -b - select(1.0, -1.0, b < 0.0) * sqrt(disc);
+    if (abs(q) < 1e-6) { return vec2<f32>(0.0, 0.0); }
+    let c_q = c / q;
+    return vec2<f32>(min(q, c_q), max(q, c_q));
+}
+
+// Extinction coefficients (per m) for the densities `d`.
+fn ps_extinction(d: vec3<f32>, br: vec3<f32>, bm: f32, bo: vec3<f32>) -> vec3<f32> {
+    return br * d.x + vec3<f32>(bm / PS_ALB_M * d.y) + bo * d.z;
+}
+
+// Optical depth from radius `r` towards the sun (cosine `mu_s`): huge in
+// the planet's shadow.
+fn ps_sun_tau(r: f32, mu_s: f32, br: vec3<f32>, bm: f32, bo: vec3<f32>) -> vec3<f32> {
+    let big_r = air_planet_r();
+    let g = ps_hits(r, mu_s, big_r);
+    if (g.x <= g.y && g.x > 0.0) { return vec3<f32>(1e4); }
+    let t_end = ps_hits(r, mu_s, big_r + air_base() + PS_TOP * air_scale_h()).y;
+    if (t_end <= 0.0) { return vec3<f32>(0.0); }
+    let ds = t_end / f32(PS_SUN_STEPS);
+    var tau = vec3<f32>(0.0);
+    for (var i = 0u; i < PS_SUN_STEPS; i++) {
+        let t = (f32(i) + 0.5) * ds;
+        let h = sqrt(max(r * r + t * t + 2.0 * r * t * mu_s, 0.0)) - big_r;
+        tau += ps_extinction(ps_density(h), br, bm, bo) * ds;
+    }
+    return tau;
+}
+
+// The physical sky's radiance along `dir` (z-up), in the EEP sky's linear
+// units (before its HDR scale).
+fn ps_sky(dir: vec3<f32>) -> vec3<f32> {
+    let big_r = air_planet_r();
+    let hs = air_scale_h();
+    let base = air_base();
+    let hc = max(frame.camera_pos.z - frame.params.y, 0.0);
+    let top = big_r + base + PS_TOP * hs;
+    let rc = big_r + hc;
+    let mu = clamp(dir.z, -1.0, 1.0);
+    let a = ps_hits(rc, mu, top);
+    if (a.x > a.y || a.y <= 0.0) { return vec3<f32>(0.0); }
+    let t0 = max(a.x, 0.0);
+    var t1 = a.y;
+    let g = ps_hits(rc, mu, big_r);
+    if (g.x <= g.y && g.x > 0.0) { t1 = min(t1, g.x); }
+    if (t1 <= t0) { return vec3<f32>(0.0); }
+    // the full air's columns hold the Earth's optical depths
+    let br = PS_TAU_R / (base + hs);
+    let bm = PS_TAU_M / (base + hs * PS_MIE_SHARE);
+    let bo = PS_TAU_O / (1.9 * hs);
+    let sun = normalize(frame.sky_sun.xyz);
+    let c = dot(dir, sun);
+    let pr = 3.0 / (16.0 * PI) * (1.0 + c * c);
+    // Cornette-Shanks, g 0.8
+    let gm = 0.8;
+    let pm = 3.0 / (8.0 * PI) * (1.0 - gm * gm) * (1.0 + c * c) / ((2.0 + gm * gm) * pow(max(1.0 + gm * gm - 2.0 * gm * c, 1e-4), 1.5));
+    let ds = (t1 - t0) / f32(PS_STEPS);
+    var tau = vec3<f32>(0.0);
+    var l = vec3<f32>(0.0);
+    for (var i = 0u; i < PS_STEPS; i++) {
+        let t = t0 + (f32(i) + 0.5) * ds;
+        let p = vec3<f32>(dir.xy * t, rc + dir.z * t);
+        let r = length(p);
+        let d = ps_density(r - big_r);
+        let ext = ps_extinction(d, br, bm, bo);
+        let seen = exp(-(tau + ext * ds * 0.5));
+        let mu_s = dot(p / r, sun);
+        let lit = exp(-ps_sun_tau(r, mu_s, br, bm, bo));
+        let sr = br * d.x;
+        let sm = vec3<f32>(bm * d.y);
+        // multiple scattering: isotropic, from light that came through the
+        // same air as the single scattering's (reddened at a low sun), with
+        // a faint glow left through the twilight
+        let ms_light = max(lit, vec3<f32>(0.03 * smoothstep(-0.2, 0.0, mu_s)));
+        let ms = (sr + sm) * (0.5 / (4.0 * PI)) * ms_light;
+        l += ((sr * pr + sm * pm) * lit + ms) * seen * ds;
+        tau += ext * ds;
+    }
+    return l * PS_SUN;
+}
+
+// How much of the sky is the physical one: none at or under the base, all
+// of it a couple of scale heights over it.
+fn ps_weight() -> f32 {
+    if (!air_on()) { return 0.0; }
+    let x = max(frame.camera_pos.z - frame.params.y - air_base(), 0.0);
+    return 1.0 - exp(-x / air_scale_h());
+}
+
+fn ps_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
 fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let d = normalize(dir);
     if (frame.studio_aurora[0].w > 0.0) {
-        let c = studio_sky_color(d);
-        return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z);
+        return studio_sky_full(d, foot);
     }
+    var c = sky_haze_at(d);
+    // planet curvature's thin air: over its base the physical sky takes
+    // over (`ps_weight`)
+    let ps_w = ps_weight();
+    if (ps_w > 0.001) {
+        c = ps_linear_to_srgb(mix(srgb_to_linear(c), ps_sky(d), ps_w));
+    }
+    return sky_over_haze(c, d, foot);
+}
+
+// The studio backdrop with its stars (Director, studio_sky_color).
+fn studio_sky_full(d: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
+    let c = studio_sky_color(d);
+    return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z);
+}
+
+// The region sky's haze along `d` (skyF.glsl), before the sun, the moon and
+// the clouds, in the space they are blended in.
+fn sky_haze_at(d: vec3<f32>) -> vec3<f32> {
     let a = atmos_eval(d, false);
     // skyF.glsl: added to the haze color before its x 2, under the clouds
     let haze = a.color + sky_rainbow(a.light_dot) + sky_halo(a.light_dot);
-    var c = clamp(haze * 2.0, vec3<f32>(0.0), vec3<f32>(5.0));
+    // planet curvature's thin air: the sky light thins with the camera's
+    // height (`air_sky_share`; 1 with it off)
+    return clamp(haze * 2.0, vec3<f32>(0.0), vec3<f32>(5.0)) * air_sky_share(d);
+}
+
+// The sun, the moon, the clouds and the stars over the sky's haze `c_in`.
+fn sky_over_haze(c_in: vec3<f32>, d: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
+    var c = c_in;
     // Sun then moon over the haze, under the clouds, like
     // LLDrawPoolWLSky::renderHeavenlyBodies (lldrawpoolwlsky.cpp): plain alpha
     // blending (BT_ALPHA) of the texel as stored, in the same space as the
