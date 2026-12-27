@@ -590,12 +590,16 @@ pub(super) struct Snapshots {
     /// (`photo_paths`) and the projectors' shadow maps last given to the
     /// renderer (`photo_render_settings`).
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
-    /// The studio lights lit the world last frame (`app::placed_lights`).
-    pub(super) placed_lit: bool,
+    /// The studio lights that lit the world last frame, by their
+    /// `source_id` (`app::placed_lights`).
+    pub(super) placed_lit: Vec<u32>,
+    /// The file of those kept on.
+    pub(super) placed_kept: crate::snapshot::kept_lights::KeptFile,
     /// The world's lights were left out last frame (`App::placed_only`).
     pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
-    /// light was when they were grabbed (its slot, global metres).
+    /// light was when they were grabbed (its slot, in the space of what it
+    /// stays with).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
     pub(super) placed_from: Option<(u8, [f64; 3])>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
@@ -1089,7 +1093,8 @@ impl Default for Snapshots {
             click: None,
             vf_tick_slot: None,
             quality_drawn: None,
-            placed_lit: false,
+            placed_lit: Vec::new(),
+            placed_kept: Default::default(),
             world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,

@@ -29,7 +29,7 @@
 use super::CameraShot;
 use crate::dof::PhotoDof;
 use crate::snapshot::looks::Layer;
-use crate::snapshot::placed_lights::{LightTexture, PlacedLight, Space};
+use crate::snapshot::placed_lights::{LightTexture, PlacedLight, Stage, Stays};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -155,12 +155,12 @@ pub fn out_of_frame(position: Vec3, rotation: Quat, local: [f32; 3]) -> Vec3 {
 /// How far from the avatar or the object that holds its camera a preset's
 /// studio light may be (m): wide of any draw distance, and far under the
 /// grid's own metres.
-const HELD_REACH: f64 = 2048.0;
+pub(crate) const HELD_REACH: f64 = 2048.0;
 
 /// What a preset's studio lights (`CameraShot::placed`) are placed in: what
 /// holds its camera, so that they stay around the subject with it. Those of
-/// the Avatar Studio are kept as the world's are, from where they shine: a
-/// preset is given back in either.
+/// the Avatar Studio, and those that follow our avatar, are kept as the
+/// world's are, from where they shine: a preset is given back on either stage.
 #[derive(Debug, Clone, Copy)]
 pub enum LightFrame {
     /// A fixed place: global metres, as the world's lights themselves.
@@ -170,33 +170,44 @@ pub enum LightFrame {
 }
 
 impl LightFrame {
-    /// A light of `space`, as the preset keeps it.
-    pub fn keep(&self, space: &Space, light: &PlacedLight) -> PlacedLight {
+    /// A light of `stage`, as the preset keeps it; None for one of the other
+    /// stage. Whether it is kept on is not the picture's, but the light's.
+    pub fn keep(&self, stage: &Stage, light: &PlacedLight) -> Option<PlacedLight> {
+        let space = stage.space(light.stays)?;
         let kept = |p: [f64; 3]| match *self {
             LightFrame::World => space.world(p),
             LightFrame::Held { position, rotation } => into_frame(position, rotation, space.render(p)).map(f64::from),
         };
-        PlacedLight {
+        Some(PlacedLight {
             position: kept(light.position),
             target: kept(light.target),
+            keep: false,
             // (without an image of this PC, the spot comes back with its
             // round beam)
             texture: light.texture.filter(LightTexture::lasts),
             ..*light
-        }
+        })
     }
 
-    /// A light the preset kept, back in `space`.
-    pub fn give(&self, space: &Space, light: &PlacedLight) -> PlacedLight {
+    /// A light the preset kept, back on `stage`: with our avatar if it
+    /// followed it, else where the stage's own lights stay.
+    pub fn give(&self, stage: &Stage, light: &PlacedLight) -> Option<PlacedLight> {
+        let stays = match light.stays {
+            Stays::Avatar => Stays::Avatar,
+            Stays::Place | Stays::Studio => stage.own(),
+        };
+        let space = stage.space(stays)?;
         let given = |p: [f64; 3]| match *self {
             LightFrame::World => space.store_world(p),
             LightFrame::Held { position, rotation } => space.store(out_of_frame(position, rotation, p.map(|v| v as f32))),
         };
-        PlacedLight {
+        Some(PlacedLight {
             position: given(light.position),
             target: given(light.target),
+            stays,
+            keep: false,
             ..*light
-        }
+        })
     }
 }
 
@@ -337,11 +348,25 @@ mod tests {
 
     /// Two studio lights around a subject, in global metres.
     fn lights(subject: [f64; 3]) -> Vec<PlacedLight> {
-        let mut lights = crate::snapshot::placed_lights::PlacedLights::default();
-        let eye = [subject[0] - 3.0, subject[1] + 0.5, subject[2] + 0.2];
-        lights.add(eye, subject);
-        lights.add([subject[0] + 1.0, subject[1] + 2.0, subject[2] + 1.0], subject);
-        lights.lights
+        let light = |slot: u8, offset: [f64; 3]| PlacedLight {
+            slot,
+            id: Uuid::from_u128(u128::from(slot) + 1),
+            position: std::array::from_fn(|i| subject[i] + offset[i]),
+            target: subject,
+            ..Default::default()
+        };
+        vec![light(0, [-3.0, 0.5, 0.2]), light(1, [1.0, 2.0, 1.0])]
+    }
+
+    /// The world, our avatar at `avatar`.
+    fn world(origin: (u32, u32), avatar: (Vec3, Quat)) -> Stage {
+        Stage {
+            origin,
+            avatar,
+            podium: None,
+            near: avatar.0,
+            range: 128.0,
+        }
     }
 
     #[test]
@@ -398,24 +423,28 @@ mod tests {
     #[test]
     fn studio_lights_follow_what_holds_the_camera() {
         let origin = (256_000, 256_000);
-        let world = Space::World { origin };
+        let world = world(origin, (Vec3::ZERO, Quat::IDENTITY));
         let held = |position: Vec3, yaw: f32| LightFrame::Held {
             position,
             rotation: Quat::from_rotation_z(yaw),
+        };
+        let again = |from: LightFrame, to: LightFrame, l: &PlacedLight| {
+            let kept = from.keep(&world, l).expect("a light of the world");
+            to.give(&world, &kept).expect("back in the world")
         };
         let (here, there) = (Vec3::new(128.0, 128.0, 25.0), Vec3::new(20.0, 200.0, 60.0));
         let placed = lights(to_global(origin, here));
         let quarter = std::f32::consts::FRAC_PI_2;
         for l in &placed {
-            let back = held(here, 0.4).give(&world, &held(here, 0.4).keep(&world, l));
-            let moved = held(there, quarter).give(&world, &held(here, 0.0).keep(&world, l));
+            let back = again(held(here, 0.4), held(here, 0.4), l);
+            let moved = again(held(here, 0.0), held(there, quarter), l);
             for (from, back, moved) in [(l.position, back.position, moved.position), (l.target, back.target, moved.target)] {
                 let [from, back, moved] = [from, back, moved].map(|g| from_global(origin, g));
                 assert!(from.distance(back) < 1e-3, "{from} {back}");
                 let turned = there + Quat::from_rotation_z(quarter) * (from - here);
                 assert!(turned.distance(moved) < 1e-3, "{turned} {moved}");
             }
-            assert_eq!(LightFrame::World.give(&world, &LightFrame::World.keep(&world, l)), *l);
+            assert_eq!(again(LightFrame::World, LightFrame::World, l), *l);
         }
     }
 
@@ -425,27 +454,36 @@ mod tests {
     #[test]
     fn studio_lights_of_the_avatar_studio_are_kept_as_the_worlds() {
         let origin = (256_000, 256_000);
-        let world = Space::World { origin };
-        let podium = Space::Podium {
-            origin,
-            floor: Vec3::new(20.0, 200.0, 60.0),
-            facing: 1.1,
+        let avatar = (Vec3::new(20.0, 200.0, 61.0), Quat::from_rotation_z(1.1));
+        let world = world(origin, avatar);
+        let podium = Stage {
+            podium: Some((Vec3::new(20.0, 200.0, 60.0), 1.1)),
+            ..world
         };
+        let render = |stage: &Stage, l: &PlacedLight, p: [f64; 3]| stage.space(l.stays).expect("on the stage").render(p);
         let at = |yaw: f32| LightFrame::Held {
             position: Vec3::new(20.0, 200.0, 61.0),
             rotation: Quat::from_rotation_z(yaw),
         };
-        for l in &lights(podium.store(Vec3::new(20.2, 200.0, 61.6))) {
-            for frame in [LightFrame::World, at(0.3)] {
-                let kept = frame.keep(&podium, l);
-                let (there, back) = (frame.give(&world, &kept), frame.give(&podium, &kept));
-                for (from, there, back) in [(l.position, there.position, back.position), (l.target, there.target, back.target)] {
-                    let from = podium.render(from);
-                    assert!(from.distance(world.render(there)) < 1e-2, "{frame:?}: {from}");
-                    assert!(from.distance(podium.render(back)) < 1e-2, "{frame:?}: {from}");
+        for (stays, in_world) in [(Stays::Studio, Stays::Place), (Stays::Avatar, Stays::Avatar)] {
+            let subject = podium.space(stays).expect("on the stage").store(Vec3::new(20.2, 200.0, 61.6));
+            for l in lights(subject) {
+                let l = PlacedLight { stays, keep: true, ..l };
+                for frame in [LightFrame::World, at(0.3)] {
+                    let kept = frame.keep(&podium, &l).expect("a light of the stage");
+                    let (there, back) = (frame.give(&world, &kept).unwrap(), frame.give(&podium, &kept).unwrap());
+                    assert_eq!((there.stays, back.stays, there.id), (in_world, stays, l.id));
+                    assert!(!kept.keep && !there.keep && !back.keep, "kept on by the user alone");
+                    for (from, there_at, back_at) in [(l.position, there.position, back.position), (l.target, there.target, back.target)] {
+                        let from = render(&podium, &l, from);
+                        assert!(from.distance(render(&world, &there, there_at)) < 1e-2, "{frame:?}: {from}");
+                        assert!(from.distance(render(&podium, &back, back_at)) < 1e-2, "{frame:?}: {from}");
+                    }
                 }
             }
         }
+        // the lights of the stage that is not on screen are not the picture's
+        assert!(LightFrame::World.keep(&podium, &lights([256_128.0, 256_128.0, 25.0])[0]).is_none());
     }
 
     /// A preset keeps the inventory item of a spot's texture, not an image of
@@ -460,8 +498,9 @@ mod tests {
         ] {
             light.texture = texture;
             (light.roll, light.blur) = (30.0, 0.5);
-            let world = Space::World { origin: (0, 0) };
-            let back = LightFrame::World.give(&world, &LightFrame::World.keep(&world, &light));
+            let world = world((0, 0), (Vec3::ZERO, Quat::IDENTITY));
+            let saved = LightFrame::World.keep(&world, &light).unwrap();
+            let back = LightFrame::World.give(&world, &saved).unwrap();
             assert_eq!((back.texture, back.roll, back.blur), (kept, 30.0, 0.5));
         }
     }

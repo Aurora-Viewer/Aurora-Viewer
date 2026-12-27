@@ -75,12 +75,10 @@ pub struct SnapshotUi {
     /// The quick light, for the photo only (never saved), set in the
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
-    /// The studio lights placed around the subject (never saved but in a
-    /// camera preset; they last until the logout): those of the stage on
-    /// screen, the world or the Avatar Studio.
+    /// The studio lights of the session, in the world and in the Avatar
+    /// Studio. They last until the logout, but for those kept on
+    /// (`snapshot::kept_lights`).
     pub placed: crate::snapshot::placed_lights::PlacedLights,
-    /// The other stage's.
-    pub placed_away: crate::snapshot::placed_lights::Away,
     /// The choice of a studio spot's texture.
     pub placed_texture: super::viewfinder::placed_lights::TexturePick,
     /// The free camera's switch and flight (never saved).

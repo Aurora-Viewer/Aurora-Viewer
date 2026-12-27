@@ -1,0 +1,403 @@
+//! The studio lights kept on (`PlacedLight::keep`), from a session to the
+//! next: one file per account and per grid (`studio_lights-<grid>.json`, in
+//! the account's folder), for a place of one grid is nowhere on another.
+//!
+//! A light kept is never lost to its file: one that cannot be read is not
+//! written over, a damaged one is copied aside before it is, a value that
+//! cannot be read costs that value only, and a refused save is tried again
+//! (`save_retry`). The four follow what the review of kiss-spicoli's "My
+//! Lights" (K-Aurora) found.
+//!
+//! A spot's texture is kept as its item of the inventory, never as an asset
+//! id: the right to copy it is looked up again at every frame. An image of
+//! this PC is not kept, as in a camera preset.
+
+use super::placed_lights::{LightTexture, PlacedLight, PlacedLights, mend_kept};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const PREFIX: &str = "studio_lights-";
+const SUFFIX: &str = ".json";
+/// How long until a file that could not be read is tried again.
+const AGAIN: Duration = Duration::from_secs(10);
+
+/// The account's file on one grid (`grid` from `chat_log::grid_name`).
+pub fn file_name(grid: &str) -> String {
+    format!("{PREFIX}{grid}{SUFFIX}")
+}
+
+/// Whether `name` is one of [`file_name`]'s, for the settings backup: a name
+/// read from a backup is never taken as a path.
+pub fn is_file(name: &str) -> bool {
+    let grid = name.strip_prefix(PREFIX).and_then(|n| n.strip_suffix(SUFFIX));
+    grid.is_some_and(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// The files whose write was refused: tried again, once more at exit, and read
+/// from here by a login meanwhile.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-studio-lights", "studio lights kept on");
+
+/// The viewer closing: a file still owed is tried once more.
+pub fn save_before_exit() {
+    OWED.finish();
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct File {
+    lights: Vec<PlacedLight>,
+}
+
+/// The account's file, as this session holds it.
+#[derive(Debug, Default)]
+pub struct KeptFile {
+    /// None: nothing is saved (the demo, or no session).
+    path: Option<PathBuf>,
+    /// The lights the file holds, or will once written.
+    saved: Vec<PlacedLight>,
+    /// The file is there and could not be read (another program holds it):
+    /// when it is tried again. Nothing is written over it until then.
+    unread: Option<Instant>,
+}
+
+/// A light as the file holds it.
+fn stored(light: &PlacedLight) -> PlacedLight {
+    PlacedLight {
+        texture: light.texture.filter(LightTexture::lasts),
+        ..*light
+    }
+}
+
+impl KeptFile {
+    /// The file at `path`, its lights put in `lights`.
+    pub fn open(path: PathBuf, lights: &mut PlacedLights) -> Self {
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+        let mut file = KeptFile {
+            path: Some(path.clone()),
+            ..Self::default()
+        };
+        // (one whose last write was refused is read from memory)
+        if let Some(bytes) = OWED.owed(&path) {
+            file.take(bytes, lights);
+            return file;
+        }
+        let read = crate::tolerant::read_list(path);
+        if read.save_to.is_none() {
+            file.unread = Some(Instant::now() + AGAIN);
+        } else if let Some(bytes) = read.bytes {
+            file.take(bytes, lights);
+        }
+        file
+    }
+
+    /// The file's lights, beside those there are.
+    fn take(&mut self, bytes: Vec<u8>, lights: &mut PlacedLights) {
+        let Some(path) = &self.path else { return };
+        let read = crate::tolerant::from_slice::<File>(&bytes, "studio lights");
+        let whole = read.as_ref().is_some_and(|r| !r.repaired());
+        let mut kept = read.map(|r| r.value.lights).unwrap_or_default();
+        let count = kept.len();
+        mend_kept(&mut kept);
+        if !whole || kept.len() != count {
+            crate::tolerant::backup_bytes(path, bytes);
+        }
+        log::info!("studio lights: {} kept on", kept.len());
+        self.saved.clone_from(&kept);
+        lights.restore(kept);
+    }
+
+    /// A file that could not be read, tried again: its lights come beside
+    /// those kept since. Read once, without the patience of the login: this
+    /// is the frame thread.
+    fn read_again(&mut self, lights: &mut PlacedLights) {
+        let Some(path) = &self.path else { return };
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                self.unread = None;
+                self.take(bytes, lights);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.unread = None,
+            Err(_) => self.unread = Some(Instant::now() + AGAIN),
+        }
+    }
+
+    /// Written if the lights kept are no longer those of the file.
+    pub fn save(&mut self, lights: &mut PlacedLights) {
+        if self.unread.is_some_and(|at| Instant::now() >= at) {
+            self.read_again(lights);
+        }
+        let Some(path) = self.path.clone().filter(|_| self.unread.is_none()) else {
+            return;
+        };
+        if lights.kept().map(stored).eq(self.saved.iter().copied()) {
+            return;
+        }
+        self.saved = lights.kept().map(stored).collect();
+        let file = File {
+            lights: self.saved.clone(),
+        };
+        let bytes = match serde_json::to_vec_pretty(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                log::warn!("studio lights not saved: {e}");
+                return;
+            }
+        };
+        crate::saves::replace(path.clone(), move || {
+            if let Err(e) = OWED.write(&path, bytes) {
+                log::warn!("studio lights not saved ({e}); kept, tried again later");
+            }
+        });
+    }
+
+    /// The session or the viewer ends: the last save. A file that still cannot
+    /// be read is left as it is, without the lights kept since the login.
+    pub fn close(&mut self, lights: &mut PlacedLights) {
+        if self.unread.is_some() {
+            self.unread = Some(Instant::now());
+        }
+        self.save(lights);
+        if self.unread.is_some() && lights.kept().next().is_some() {
+            log::warn!("studio lights: the file could not be read, those kept on in this session are not saved");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::placed_lights::{Kind, MAX_KEPT, Stays};
+    use uuid::Uuid;
+
+    /// A folder of the test's own, taken away with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("aurora-kept-lights-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join(file_name("agni"))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn light(n: u8, keep: bool) -> PlacedLight {
+        PlacedLight {
+            slot: n,
+            id: Uuid::from_u128(u128::from(n) + 1),
+            keep,
+            kind: Kind::Spot,
+            position: [256_100.0 + f64::from(n), 256_128.0, 25.0],
+            target: [256_100.0, 256_128.0, 25.0],
+            ..Default::default()
+        }
+    }
+
+    fn lights(list: impl IntoIterator<Item = PlacedLight>) -> PlacedLights {
+        let mut all = PlacedLights::default();
+        all.lights.extend(list);
+        all
+    }
+
+    /// The file's lights, as a login finds them.
+    fn login(path: &std::path::Path) -> (KeptFile, PlacedLights) {
+        let mut found = PlacedLights::default();
+        let file = KeptFile::open(path.to_owned(), &mut found);
+        (file, found)
+    }
+
+    fn written(path: &std::path::Path) -> bool {
+        crate::saves::wait_for(path, Duration::from_secs(10))
+    }
+
+    #[test]
+    fn the_lights_kept_are_back_after_the_next_login() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let (mut file, mut now) = login(&path);
+        assert!(now.lights.is_empty());
+        file.save(&mut now);
+        assert!(written(&path) && !path.exists(), "nothing kept: no file");
+        let follows = PlacedLight {
+            stays: Stays::Avatar,
+            position: [2.0, 0.5, 1.0],
+            target: [0.0, 0.0, 0.7],
+            ..light(1, true)
+        };
+        let podium = PlacedLight {
+            stays: Stays::Studio,
+            ..PlacedLight {
+                slot: 2,
+                id: Uuid::from_u128(99),
+                ..follows
+            }
+        };
+        now = lights([light(0, true), follows, podium, light(3, false)]);
+        file.save(&mut now);
+        assert!(written(&path));
+        let (_, back) = login(&path);
+        assert_eq!(back.lights, [light(0, true), follows, podium], "all but the one that was not kept");
+        // no longer kept: gone from the file too
+        now.lights.iter_mut().for_each(|l| l.keep = false);
+        file.close(&mut now);
+        assert!(written(&path));
+        assert!(login(&path).1.lights.is_empty());
+    }
+
+    #[test]
+    fn a_texture_is_kept_by_its_item_and_never_an_image_of_the_pc() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let (item, local) = (Uuid::from_u128(0x17E3), Uuid::from_u128(0x10CA1));
+        let mut now = lights([
+            PlacedLight {
+                texture: Some(LightTexture::Item(item)),
+                ..light(0, true)
+            },
+            PlacedLight {
+                texture: Some(LightTexture::Local(local)),
+                ..light(1, true)
+            },
+        ]);
+        let (mut file, _) = login(&path);
+        file.save(&mut now);
+        assert!(written(&path));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&item.to_string()) && !text.contains(&local.to_string()));
+        let (_, back) = login(&path);
+        let textures: Vec<_> = back.lights.iter().map(|l| l.texture).collect();
+        assert_eq!(textures, [Some(LightTexture::Item(item)), None], "the light itself is kept");
+        // (and it is no change to save again at each frame)
+        std::fs::remove_file(&path).unwrap();
+        file.save(&mut now);
+        assert!(written(&path) && !path.exists());
+    }
+
+    /// One bad value costs that value; what could not be read is copied aside
+    /// before anything is saved over it.
+    #[test]
+    fn a_damaged_file_costs_what_is_damaged() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let place = r#""position":[1.0,2.0,3.0],"target":[1.0,2.0,2.0]"#;
+        let text = format!(
+            r#"{{"lights":[{{"kind":"Laser","brightness":0.7,{place}}},{{"brightness":"bright",{place}}},{{"kind":"Spot"}}],"later":1}}"#
+        );
+        std::fs::write(&path, &text).unwrap();
+        let (mut file, mut found) = login(&path);
+        let read: Vec<_> = found.lights.iter().map(|l| (l.kind, l.brightness, l.keep)).collect();
+        assert_eq!(
+            read,
+            [(Kind::Bulb, 0.7, true), (Kind::Bulb, 0.5, true)],
+            "but the one without a place"
+        );
+        let aside = crate::tolerant::backup_path(&path);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
+        found.lights.truncate(1);
+        file.save(&mut found);
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights.len(), 1);
+        // not a list of lights at all
+        for bytes in [&b"{ not json"[..], b"[1,2]", b""] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(login(&path).1.lights.is_empty());
+            assert_eq!(std::fs::read(&aside).unwrap(), bytes);
+        }
+    }
+
+    /// A file held by another program at the login: nothing is written over
+    /// it, and its lights come beside those kept meanwhile once it is free.
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_written_over() {
+        let folder = Folder::new();
+        let path = folder.file();
+        // (a folder in its place is refused on every system)
+        std::fs::create_dir(&path).unwrap();
+        let (mut file, mut now) = login(&path);
+        assert!(file.unread.is_some());
+        now.lights.push(light(7, true));
+        file.save(&mut now);
+        file.close(&mut now);
+        assert!(written(&path) && path.is_dir(), "left as it is");
+        std::fs::remove_dir(&path).unwrap();
+        let kept = File {
+            lights: vec![light(0, true), light(7, true)],
+        };
+        std::fs::write(&path, serde_json::to_vec(&kept).unwrap()).unwrap();
+        file.save(&mut now);
+        assert_eq!(now.lights.len(), 1, "not tried again at every frame");
+        file.close(&mut now);
+        assert_eq!(now.lights, [light(0, true), light(7, true)], "each once");
+        now.lights.push(light(9, true));
+        file.save(&mut now);
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights.len(), 3);
+    }
+
+    /// The write is refused (a folder stands there): the lights are owed, and
+    /// a login meanwhile finds them.
+    #[test]
+    fn a_refused_save_is_kept_and_written_later() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let (mut file, _) = login(&path);
+        std::fs::create_dir(&path).unwrap();
+        let mut now = lights([light(0, true)]);
+        file.close(&mut now);
+        assert!(written(&path));
+        assert_eq!(login(&path).1.lights, now.lights, "read from memory");
+        std::fs::remove_dir(&path).unwrap();
+        OWED.retry_now();
+        assert_eq!(login(&path).1.lights, now.lights);
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn no_more_than_the_most_are_read() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let many = File {
+            lights: (0..100).map(|n| light(n, true)).collect(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&many).unwrap()).unwrap();
+        assert_eq!(login(&path).1.lights.len(), MAX_KEPT);
+        assert!(crate::tolerant::backup_path(&path).is_file(), "the others are not lost");
+    }
+
+    #[test]
+    fn a_file_name_is_one_grids_and_never_a_path() {
+        for grid in ["agni", "aditi", "custom_https___example_org_8002"] {
+            assert!(is_file(&file_name(grid)), "{grid}");
+        }
+        for name in [
+            "studio_lights-.json",
+            "studio_lights-../../settings.json",
+            "studio_lights-a\\b.json",
+            "studio_lights-a.newer-backup.json",
+            "settings.json",
+            "studio_lights-agni",
+        ] {
+            assert!(!is_file(name), "{name}");
+        }
+    }
+
+    /// Without a session, as in the demo, nothing is written.
+    #[test]
+    fn nothing_is_saved_without_a_file() {
+        let mut now = lights([light(0, true)]);
+        let mut file = KeptFile::default();
+        file.save(&mut now);
+        file.close(&mut now);
+        assert!(file.path.is_none() && file.saved.is_empty());
+    }
+}

@@ -37,7 +37,7 @@ avatar-studio-animation-timeline = Chronologie de l’animation
 avatar-studio-animation-timeline-short = Chronologie
 avatar-studio-animation-timeline-show = Afficher la chronologie de l’animation
 avatar-studio-lights-tip = Placez vos propres lumières autour de votre avatar : ampoules, spots et softbox.
-avatar-studio-lights-none = Vos propres lumières, autour de la scène. Vous seul les voyez. Vous les retrouvez à chaque ouverture du studio avatar, jusqu'à la déconnexion.
+avatar-studio-lights-empty = Vos propres lumières, autour de la scène. Vous seul les voyez. Vous les retrouvez à chaque ouverture du studio avatar, jusqu'à la déconnexion, ou pour de bon avec Garder allumée.
 avatar-studio-lights-only-hint = Éteint les lampes et la lumière du jour de la scène. Avec Environnement actuel, le soleil et le ciel restent.
 avatar-studio-lights-bulb-tip = Éclaire tout autour, sans ombre.
 avatar-studio-lights-no-shadows = Pas d'ombre : les ombres sont désactivées dans les Préférences.
@@ -7423,6 +7423,10 @@ camera-preset-choose-object = Choisissez l'objet que la caméra suit.
 camera-preset-object-gone = Cet objet n'est plus dans la scène.
 camera-preset-object-away = { $name } n'est pas à proximité : la caméra n'a pas bougé.
 camera-preset-too-far = L'endroit de « { $name } » est à { $meters } m : la caméra n'a pas bougé.
+camera-preset-lights-left-out = { $count ->
+    [one] { $count } lumière de studio du préréglage n'a pas été reprise : { $most } au maximum autour de vous.
+   *[other] { $count } lumières de studio du préréglage n'ont pas été reprises : { $most } au maximum autour de vous.
+    }
 camera-preset-no-region = Pas encore dans une région.
 camera-preset-locked = Les presets caméra sont verrouillés par RLVa.
 controls-use-preset = Utiliser un préréglage
@@ -9026,6 +9030,28 @@ photo-placed-to-camera-tip = Amène la lumière à la caméra, à 5 m du sujet a
 photo-placed-aim = Viser le sujet
 photo-placed-aim-tip = Vise droit sur le sujet mis au point, ou sur votre avatar s'il n'y en a pas. La lumière reste où elle est, et ses angles reviennent à 0.
 photo-placed-remove = Retirer cette lumière
+studio-lights-none = Vos propres lumières, autour de vous. Vous seul les voyez. Elles éclairent quand cette fenêtre, le mode photo ou le studio avatar est ouvert, et à tout moment avec Garder allumée.
+studio-lights-nearest = Il y en a plus de { $most } autour de vous : les { $most } plus proches éclairent.
+studio-lights-elsewhere = { $count ->
+    [one] { $count } lumière ailleurs
+   *[other] { $count } lumières ailleurs
+    }
+studio-lights-elsewhere-remove = Les retirer
+studio-lights-elsewhere-ask = { $count ->
+    [one] Retirer { $count } lumière laissée ailleurs ?
+   *[other] Retirer { $count } lumières laissées ailleurs ?
+    }
+studio-lights-elsewhere-text = Celles gardées allumées sont retirées aussi. C'est définitif. Les lumières autour de vous restent.
+studio-lights-keep = Garder allumée
+studio-lights-keep-hint = Éclaire à tout moment, et revient à la prochaine connexion.
+studio-lights-keep-hint-studio = Toujours là à la prochaine connexion.
+studio-lights-keep-most = { $most } lumières au maximum peuvent rester allumées.
+studio-lights-stays = Reste avec
+studio-lights-stays-place = Ce lieu
+studio-lights-stays-place-tip = Elle reste où elle est quand vous partez.
+studio-lights-stays-avatar = Mon avatar
+studio-lights-stays-avatar-tip = Elle bouge et tourne avec votre avatar, dans le monde et dans le studio avatar.
+studio-lights-stays-studio-tip = Elle reste autour du podium, à chaque ouverture du studio avatar.
 photo-dof-enable = Profondeur de champ
 photo-dof-enable-hint = Tant que cette fenêtre est ouverte ; les Préférences › Graphismes gardent leur propre réglage.
 photo-dof-enable-short = En mode photo seulement

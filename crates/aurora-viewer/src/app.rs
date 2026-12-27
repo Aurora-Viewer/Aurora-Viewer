@@ -5597,6 +5597,16 @@ impl App {
                         crate::settings::account_dir(&l.agent_id).join(crate::world::parcel_env::file_name(&grid)),
                     )
                 };
+                // the studio lights kept on, on the grid of the login; the
+                // demo keeps them in memory
+                let kept_lights = if self.demo {
+                    crate::demo::light_texture::kept_file()
+                } else {
+                    let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, false);
+                    let name = crate::snapshot::kept_lights::file_name(&grid);
+                    Some(crate::settings::account_dir(&l.agent_id).join(name))
+                };
+                self.placed_begin_session(kept_lights);
                 // the saved smart searches of the inventory; the demo keeps
                 // them in memory
                 if !self.demo {
@@ -9004,6 +9014,8 @@ impl App {
         self.world.finish_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        // the studio lights kept on, a slider still held included
+        self.placed_save();
         // the saved interfaces the disk refused, tried once more
         self.toolbar_ui.notecards.library.save_before_exit();
         // and the files handed to the save threads theirs (the settings, the
@@ -9022,6 +9034,7 @@ impl App {
         crate::world::derender::save_before_exit();
         crate::world::eep_env::save_before_exit();
         crate::world::region_tracker::save_before_exit();
+        crate::snapshot::kept_lights::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
         // once everything is saved: an encoder may need a while, and a quit
@@ -15392,7 +15405,7 @@ impl App {
                     crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
                     gfx.renderer.max_texture_dimension(),
                 ),
-                placed_shadows: self.photo_shadow_quality() > 0,
+                placed_shadows: self.placed_shadows(),
                 // (the Avatar Studio shows none of the world: none of its lights)
                 world_lights: studio_view.is_none() && !self.placed_only(),
                 others_attached_lights: self.settings.others_attached_lights,
@@ -24916,6 +24929,10 @@ impl App {
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
                 self.second_camera_window(&ctx, &p);
+                // (the Avatar Studio's bar has its own way to them)
+                if !self.avatar_studio.active {
+                    self.studio_lights(&ctx, projector);
+                }
                 self.portals_window(&ctx, &p);
                 self.report_abuse_ui(&ctx, &p);
                 self.particle_editor_window(&ctx, &p);
