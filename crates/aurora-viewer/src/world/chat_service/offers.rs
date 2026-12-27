@@ -119,10 +119,13 @@ pub fn transcript_copies(row: &HistoryRow, agent: Uuid, peer: Uuid) -> Vec<(Uuid
         return Vec::new();
     };
     if dialog == AUTO_RESPONSE {
-        return vec![(
-            row.from_id,
-            aurora_i18n::tr!("world-status-auto-response", value0 = row.message.clone()),
-        )];
+        let text = aurora_i18n::tr!("world-status-auto-response", value0 = row.message.clone());
+        let normalized = text
+            .split('\n')
+            .map(|part| part.strip_suffix('\r').unwrap_or(part))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return vec![(row.from_id, normalized.trim_end_matches('\n').to_owned())];
     }
     if !matches!(
         dialog,

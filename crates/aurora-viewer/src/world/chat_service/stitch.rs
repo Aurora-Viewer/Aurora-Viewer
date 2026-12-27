@@ -161,7 +161,7 @@ pub fn service_message(row: &HistoryRow, agent: Uuid, resident: Uuid) -> History
             && !resident.is_nil()
             && matches!(
                 u8::try_from(row.dialog),
-                Ok(im::INVENTORY_OFFERED | im::LURE_USER | im::TELEPORT_REQUEST)
+                Ok(im::INVENTORY_OFFERED | im::LURE_USER | im::TELEPORT_REQUEST | im::FRIENDSHIP_OFFERED)
             ),
         ..HistoryMessage::default()
     }
@@ -778,6 +778,41 @@ mod tests {
             service.dialog = dialog;
             assert_eq!(stitch(vec![missing], &[service], &[], 0, agent, peer).len(), 2);
         }
+    }
+
+    #[test]
+    fn automatic_response_copies_match_transcript_line_endings() {
+        use crate::world::status::AUTO_RESPONSE;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        for body in ["Busy", "Busy\n", "Busy\r\n", "Busy\r\nAway\r\n\r\n"] {
+            let mut service = row_from(peer, "2026-11-24T19:11:01Z", body, 0);
+            service.dialog = AUTO_RESPONSE.into();
+            let normalized = body.replace("\r\n", "\n");
+            let notice = aurora_i18n::tr!("world-status-auto-response", value0 = normalized.trim_end_matches('\n'));
+            let local = legacy_message(&entry("2026/11/24 11:11", "Some One", &notice), agent);
+            let all = stitch(vec![local], &[service], &[], 0, agent, peer);
+            assert_eq!(all.len(), 1, "{body:?}");
+            assert!(all[0].is_service());
+        }
+    }
+
+    #[test]
+    fn delayed_friendship_offer_is_reconciled_on_reload() {
+        use crate::world::notifications::im;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let mut service = row_from(peer, "2026-11-24T19:11:01Z", "be my friend", 0);
+        service.dialog = im::FRIENDSHIP_OFFERED.into();
+        let title = aurora_i18n::tr!(
+            "world-mod-offers-you-friendship",
+            from = crate::world::teleport_invites::agent_link(peer)
+        );
+        let notice = format!("{title}\nbe my friend");
+        let local = legacy_message(&entry("2026/11/26 11:00", SYSTEM_FROM, &notice), agent);
+        let all = stitch(vec![local], &[service], &[], 0, agent, peer);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].is_service());
     }
 
     #[test]

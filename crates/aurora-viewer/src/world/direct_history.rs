@@ -74,7 +74,7 @@ enum Reply {
     Swept(u64, bool),
     StateWritten(u64, bool),
     /// A view's stitched read (`resident`, its token).
-    Read(Uuid, u64, ReadResult),
+    Read(Uuid, u64, Option<ReadResult>),
 }
 
 struct PendingRead {
@@ -90,20 +90,18 @@ struct ReadCompletion {
     tx: Sender<Reply>,
     resident: Uuid,
     token: u64,
-    result: ReadResult,
+    result: Option<ReadResult>,
 }
 
 impl ReadCompletion {
     fn finish(mut self, result: ReadResult) {
-        self.result = result;
+        self.result = Some(result);
     }
 }
 
 impl Drop for ReadCompletion {
     fn drop(&mut self) {
-        let _ = self
-            .tx
-            .send(Reply::Read(self.resident, self.token, std::mem::take(&mut self.result)));
+        let _ = self.tx.send(Reply::Read(self.resident, self.token, self.result.take()));
     }
 }
 
@@ -563,7 +561,10 @@ impl World {
             Reply::StateWritten(t, ok) => m.state_written(t, ok),
             Reply::Read(id, token, result) => {
                 self.chat_service.read_active = false;
-                return self.direct_read_done(id, token, result);
+                return match result {
+                    Some(result) => self.direct_read_done(id, token, result),
+                    None => self.direct_read_aborted(id, token),
+                };
             }
         }
         self.chat_service.dirty = true;
@@ -858,7 +859,7 @@ impl World {
             tx: self.chat_service.sender(),
             resident: id,
             token,
-            result: ReadResult::default(),
+            result: None,
         };
         self.chat_service.read_active = true;
         self.chat_log.run_job(move || {
@@ -875,6 +876,28 @@ impl World {
             // appends and deletion can proceed during a large merge.
             rayon::spawn(move || completion.finish(input.finish(agent, id, &read, limit)));
         });
+    }
+
+    /// A refused or abandoned job completes without historical rows.
+    /// A superseded read must not complete the current History window.
+    fn direct_read_aborted(&mut self, id: Uuid, token: u64) {
+        if !self.chat_service.read_is_current(id, token) {
+            return;
+        }
+        let suppressed = self.chat_service.manager.history_suppressed();
+        if let Some((pid, view)) = self.chat_service.preview.as_mut()
+            && *pid == id
+            && view.token == token
+        {
+            view.loading = false;
+            if !suppressed {
+                self.chat_service.preview_result = Some((id, Vec::new()));
+            }
+        } else if let Some(view) = self.chat_service.views.get_mut(&id)
+            && view.token == token
+        {
+            view.loading = false;
+        }
     }
 
     /// A stitched read ended: dropped when another started since, read

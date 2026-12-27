@@ -1539,3 +1539,28 @@ fn our_first_inventory_offer_s_row_goes_once_its_offer_is_confirmed() {
     assert_eq!(lines(&w), [(noted, Origin::Live, ChatKind::System)]);
     clean(&w, &root);
 }
+
+#[test]
+fn an_abandoned_history_read_completes_the_current_preview_only() {
+    let root = temp();
+    let mut w = world(&root);
+    settle(&mut w);
+    let old = w.chat_service.next_read();
+    let token = w.chat_service.next_read();
+    w.chat_service.preview = Some((
+        JANE,
+        DirectView {
+            token,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+    w.direct_read_aborted(JANE, old);
+    assert!(w.chat_service.preview.as_ref().unwrap().1.loading);
+    assert!(w.chat_service.take_preview(JANE).is_none());
+
+    w.direct_read_aborted(JANE, token);
+    assert!(!w.chat_service.preview.as_ref().unwrap().1.loading);
+    assert!(w.chat_service.take_preview(JANE).expect("completed preview").is_empty());
+    clean(&w, &root);
+}
