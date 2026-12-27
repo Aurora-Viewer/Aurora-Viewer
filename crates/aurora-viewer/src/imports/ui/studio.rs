@@ -697,9 +697,10 @@ impl Crumb {
 }
 
 /// The folders the entry lands in, from the top of the inventory down: the
-/// existing ones, then those its upload path plans under the destination.
+/// existing ones, then those its upload path plans under the destination. A
+/// pinned entry (`imports::pinned`) follows no plan: its own folder's path.
 fn crumbs(imports: &Imports, entry: &Entry, inventory: &crate::world::inventory::Inventory) -> Vec<Crumb> {
-    let (base, planned) = if imports.folders.active() {
+    let (base, planned) = if imports.folders.active() && !imports.is_pinned(entry) {
         (imports.folders.destination, entry.upload_path.clone().unwrap_or_default())
     } else {
         (entry.folder, Vec::new())
@@ -3170,6 +3171,39 @@ mod tests {
         assert_eq!(queue_snap(150.0, QUEUE_MOST), QUEUE_LEAST);
         assert_eq!(queue_snap(300.0, QUEUE_MOST), 300.0);
         assert_eq!(queue_snap(900.0, QUEUE_MOST), QUEUE_MOST);
+    }
+
+    /// The folder plan leaves a pinned file alone (`imports::pinned`): its
+    /// path is its own folder's, not the batch's.
+    #[test]
+    fn a_pinned_file_shows_its_own_folder() {
+        let [root, batch, pin] = [1, 2, 3].map(Uuid::from_u128);
+        let mut inventory = crate::world::inventory::Inventory {
+            root,
+            ..Default::default()
+        };
+        inventory.created_folders(
+            [(root, Uuid::nil()), (batch, root), (pin, root)]
+                .map(|(id, parent)| aurora_net::inventory::InvFolder {
+                    id,
+                    parent,
+                    name: "Folder".into(),
+                    ..Default::default()
+                })
+                .into(),
+        );
+        let mut imports = Imports::default();
+        imports.folders.enabled = true;
+        imports.folders.destination = batch;
+        let mut entry = Entry::new("kiss.png".into(), Err("fixture".into()), Default::default());
+        entry.folder = pin;
+        let shown = |imports: &Imports| crumbs(imports, &entry, &inventory).last().and_then(|crumb| crumb.id);
+        assert_eq!(shown(&imports), Some(batch), "an unpinned file follows the plan");
+
+        imports.pinned.insert(entry.id, pin);
+
+        assert_eq!(shown(&imports), Some(pin));
+        assert_eq!(imports.folders.destination, batch);
     }
 
     /// A folder of the planned path, even one already there, is no
