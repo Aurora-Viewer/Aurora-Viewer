@@ -438,6 +438,21 @@ fn body_disc(dir: vec3<f32>, body: vec3<f32>, radius: f32, scale: f32, slot: u32
     return sample_tex_level(slot, uv, 0.0);
 }
 
+// How much of the sun or the moon is seen toward `d` (0 to 1): they go down
+// at the far edge of the flat sea, 16 km out, though from high up the sea
+// itself is faded there (`water_far_keep`), and so within 3 degrees instead of
+// at a line. Without this a moon that is down showed under a skybox as a dark
+// disc.
+fn body_over_sea(d: vec3<f32>) -> f32 {
+    let height = frame.camera_pos.z - frame.params.y;
+    // (y: the water is not drawn at all)
+    if (height <= 32.0 || frame.water_air.y > 0.5) {
+        return 1.0;
+    }
+    let edge = -height / length(vec2<f32>(height, 16384.0));
+    return smoothstep(edge - 0.05, edge, d.z);
+}
+
 // Rainbow and 22° halo, port of skyF.glsl's rainbow() and halo22() (Second
 // Life viewer, Copyright (C) Linden Research, Inc., LGPL 2.1). `d` is the
 // cosine between the view and the light. The textures hold Second Life's
@@ -505,19 +520,20 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     // 90 % opacity) blew soft halos out to a white disc with stepped rings and
     // a visible quad (#2782).
     var hidden = 0.0;
+    let over_sea = body_over_sea(d);
     let sd = normalize(frame.sky_sun.xyz);
     if (frame.tex_slots.y != 0u) {
         let s = body_disc(d, sd, 0.5, frame.sky_sun.w, frame.tex_slots.y);
-        c = mix(c, s.rgb, s.a);
+        c = mix(c, s.rgb, s.a * over_sea);
         // the Legacy Viewer's sun quad writes depth and hides every star
         // behind it, even where it is clear: here only as much as it covers
-        hidden = s.a;
+        hidden = s.a * over_sea;
     }
     if (frame.tex_slots.z != 0u) {
         let md = normalize(frame.sky_moon.xyz);
         let m = body_disc(d, md, 0.45, frame.sky_moon.w, frame.tex_slots.z);
-        if (m.a > 2.0 / 255.0) {
-            let fade = select(1.0, clamp(md.z * md.z * 4.0, 0.0, 1.0), md.z > 0.0);
+        if (m.a * over_sea > 2.0 / 255.0) {
+            let fade = over_sea * select(1.0, clamp(md.z * md.z * 4.0, 0.0, 1.0), md.z > 0.0);
             c = mix(c, m.rgb * frame.sky_misc.z, m.a * fade);
             // SL-14113: the moon's kept texels write depth, the stars behind
             // them are hidden
@@ -538,7 +554,7 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     col += (sky_stars(d, col, foot) * (1.0 - hidden) + aurora_sky(d)) * cover;
     if (frame.tex_slots.y == 0u) {
         let mu = dot(d, sd);
-        let disk = smoothstep(0.99955, 0.9997, mu) * clamp(sd.z * 10.0 + 1.0, 0.0, 1.0);
+        let disk = smoothstep(0.99955, 0.9997, mu) * clamp(sd.z * 10.0 + 1.0, 0.0, 1.0) * over_sea;
         col += frame.sun_color.rgb * disk * 6.0 * cover;
     }
     return col;
