@@ -519,11 +519,19 @@ impl WebView {
             if !self.nav_pending && !self.url.is_empty() {
                 // Re-navigate to the current page (or the requested one before
                 // a page commits) so the SSO redirect runs without losing a page
-                // the resident followed to inside the browser.
-                if !self.location.is_empty() {
-                    self.url = self.location.clone();
-                }
-                self.nav_pending = true;
+                // the resident followed to. Keep self.url unchanged: navigate()
+                // compares against it to decide whether to load the requested page.
+                let target = if self.location.is_empty() {
+                    self.url.clone()
+                } else {
+                    self.location.clone()
+                };
+                p.load_uri(&target);
+                self.nav_started = Some(Instant::now());
+                self.load_secs = None;
+                asked_location(self.committed, &mut self.location, &target);
+                self.loading = true;
+                self.document = None;
             }
         }
         if std::mem::take(&mut self.nav_pending) {
