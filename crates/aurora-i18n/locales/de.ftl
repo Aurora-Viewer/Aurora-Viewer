@@ -6073,7 +6073,6 @@ ui-options-camera-preset = Voreinstellung
 ui-options-warn-before-external-links = Vor externen Links warnen
 ui-options-link-previews = Linkvorschauen
 ui-options-link-previews-load = Automatisch laden
-ui-options-link-previews-load-hint = Bilder und Videos unter Links im Fenster „Unterhaltungen“ (Stile „Aurora“, „Kompakt“ und „Blasen“). Bekannte Websites: diejenigen, deren Links das grüne Häkchen haben. Eine andere Website würde Ihre IP-Adresse sehen, sodass ihre Vorschau auf einen Klick wartet. Die von Objekten gesendeten Links und Links zu einer Region oder einem Skript warten immer auf einen Klick
 ui-options-link-previews-never = Niemals
 ui-options-link-previews-trusted = Bekannte Seiten
 ui-options-link-previews-all = Alle Links

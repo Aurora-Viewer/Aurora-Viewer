@@ -6007,7 +6007,6 @@ ui-options-camera-preset = 预设
 ui-options-warn-before-external-links = 打开外部链接前警告
 ui-options-link-previews = 链接预览
 ui-options-link-previews-load = 自动加载
-ui-options-link-previews-load-hint = 对话窗口（Aurora、紧凑和气泡风格）中链接下方的图片和视频。已知网站：链接带有绿色对勾的网站。其他网站会看到您的 IP 地址，因此其预览需点击后才会加载。物件发送的链接，以及指向区域或脚本的链接，始终需要点击后才会加载。
 ui-options-link-previews-never = 从不
 ui-options-link-previews-trusted = 已知网站
 ui-options-link-previews-all = 所有链接

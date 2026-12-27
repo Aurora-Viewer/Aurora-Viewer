@@ -6125,7 +6125,6 @@ ui-options-camera-preset = Набір
 ui-options-warn-before-external-links = Попереджати перед зовнішніми посиланнями
 ui-options-link-previews = Попередній перегляд посилань
 ui-options-link-previews-load = Завантажувати самостійно
-ui-options-link-previews-load-hint = Зображення й відео під посиланнями у вікні «Розмови» (стилі «Aurora», «Компактно» і «Бульбашки»). Відомі сайти — ті, посилання на які мають зелену галочку. Інший сайт побачив би вашу IP-адресу, тому його попередній перегляд чекає на клацання. Посилання, які надсилають об'єкти, і посилання на регіон чи скрипт завжди чекають на клацання
 ui-options-link-previews-never = Ніколи
 ui-options-link-previews-trusted = Відомі сайти
 ui-options-link-previews-all = Усі посилання

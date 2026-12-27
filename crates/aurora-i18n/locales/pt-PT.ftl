@@ -6049,7 +6049,6 @@ ui-options-camera-preset = Predefinição
 ui-options-warn-before-external-links = Avisar antes de ligações externas
 ui-options-link-previews = Pré-visualizações de ligações
 ui-options-link-previews-load = Carregar automaticamente
-ui-options-link-previews-load-hint = Imagens e vídeos por baixo das ligações, na janela Conversas (estilos Aurora, Compacto e Balões). Sites conhecidos: os que têm o visto verde nas ligações. Outro site veria o seu endereço IP, por isso as suas pré-visualizações esperam por um clique. As ligações enviadas por objetos, e as ligações para uma região ou um script, esperam sempre por um clique
 ui-options-link-previews-never = Nunca
 ui-options-link-previews-trusted = Sites conhecidos
 ui-options-link-previews-all = Todas as ligações

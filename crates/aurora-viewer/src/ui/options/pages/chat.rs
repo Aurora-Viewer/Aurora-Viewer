@@ -672,7 +672,7 @@ fn link_previews(cx: &mut Cx) {
     cx.group(tr!("ui-options-link-previews"), |cx| {
         cx.choice(
             tr!("ui-options-link-previews-load"),
-            tr!("ui-options-link-previews-load-hint"),
+            tr!("ui-options-link-previews-load-hint-music"),
             &field!(link_previews.load),
             &[
                 (Load::Never, tr!("ui-options-link-previews-never"), true),

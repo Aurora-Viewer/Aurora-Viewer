@@ -6048,7 +6048,6 @@ ui-options-camera-preset = Vista predefinida
 ui-options-warn-before-external-links = Avisar antes de abrir enlaces externos
 ui-options-link-previews = Vistas previas de enlaces
 ui-options-link-previews-load = Cargar automáticamente
-ui-options-link-previews-load-hint = Imágenes y vídeos bajo los enlaces, en la ventana Conversaciones (estilos Aurora, Compacto y Burbujas). Sitios conocidos: aquellos cuyos enlaces tienen la marca verde. Otro sitio vería su dirección IP, así que sus vistas previas esperan un clic. Los enlaces que envían los objetos, y los enlaces a una región o a un script, siempre esperan un clic.
 ui-options-link-previews-never = Nunca
 ui-options-link-previews-trusted = Sitios conocidos
 ui-options-link-previews-all = Todos los enlaces
