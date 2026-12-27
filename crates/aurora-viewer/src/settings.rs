@@ -8571,12 +8571,17 @@ mod tests {
         })
         .expect("synthetic settings");
         file["download_connections"] = serde_json::json!("SomethingLater");
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         let s = s.finished(newer);
         assert_eq!(s.download_connections, DownloadConnections::Automatic);
         assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
-        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the file is kept aside"
+        );
         let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
@@ -8791,15 +8796,20 @@ mod tests {
     fn a_newer_builds_file_keeps_everything_else_and_loses_nothing_on_save() {
         let path = scratch_settings_file();
         let file = file_from_a_newer_build();
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         let s = s.finished(newer);
         // only what is not understood falls back to its default
         assert_eq!(s.draw_distance, 200.0);
         assert_eq!(s.username, "Someone Resident");
         assert_eq!(s.chat_style, ChatStyle::Aurora);
         assert_eq!(s.keybinds, Settings::default().keybinds);
-        assert!(crate::tolerant::backup_path(&path).exists(), "the newer file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the newer file is kept aside"
+        );
         // saved unchanged: the newer build finds its own values again
         s.save_to(&path);
         let written = read_back(&path);
@@ -8825,7 +8835,8 @@ mod tests {
         assert_eq!(written["chat_style"], "Legacy");
         assert_eq!(written["future_option"], serde_json::json!({ "x": 1 }));
         // read again here: the change stays, the newer values are still kept
-        let (again, newer) = Settings::read_document(written, &path, b"{}").expect("readable settings");
+        let (again, newer) =
+            Settings::read_document(written.clone(), &path, &serde_json::to_vec(&written).expect("serialize")).expect("readable settings");
         assert_eq!(again.chat_style, ChatStyle::Legacy);
         assert_eq!(again.draw_distance, 128.0);
         assert!(newer.is_some());
@@ -8841,13 +8852,18 @@ mod tests {
         .expect("synthetic settings");
         file["chat_style"] = serde_json::json!(42);
         file["former_key"] = serde_json::json!(true);
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         assert!(newer.is_none(), "same version: nothing to keep on save");
         let s = s.finished(newer);
         assert_eq!(s.draw_distance, 180.0);
         assert_eq!(s.chat_style, ChatStyle::Aurora);
-        assert!(crate::tolerant::backup_path(&path).exists(), "the damaged file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the damaged file is kept aside"
+        );
         s.save_to(&path);
         let written = read_back(&path);
         // a key no build writes any more is not carried forward

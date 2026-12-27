@@ -21728,6 +21728,7 @@ impl App {
             self.interface.set_ui_off(&ctx, false);
         }
         self.follow_shader_notice(&ctx);
+        self.toolbar_ui.notecards.library.retry();
         // (none of the notices while the UI is not drawn: Ctrl+Alt+F1)
         if !self.interface.ui_off {
             self.busy_pause_notice(&ctx, &p);

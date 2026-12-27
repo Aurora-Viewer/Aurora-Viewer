@@ -280,16 +280,8 @@ impl Library {
     /// the list changed. Called every frame: only a changed file is read
     /// here, the watch looks at it on its own thread.
     pub(crate) fn refresh(&mut self) -> bool {
-        {
-            let mut unsaved = self.unsaved.lock();
-            if !unsaved.changes.is_empty() {
-                if unsaved.retry_at.is_some_and(|at| at <= Instant::now()) {
-                    unsaved.retry_at = None;
-                    drop(unsaved);
-                    self.save();
-                }
-                return false;
-            }
+        if !self.unsaved.lock().changes.is_empty() {
+            return false;
         }
         let (Some(path), Some(watch)) = (&self.path, &mut self.watch) else {
             return false;
@@ -323,12 +315,31 @@ impl Library {
         crate::saves::change(path.clone(), move || save_unsaved(&path, &unsaved));
     }
 
-    /// The viewer closing: changes the disk refused are tried once more, by
-    /// the save threads it then waits for.
+    /// Tries again the changes the disk refused, once their wait is over.
+    /// Called every frame, on every screen and with the interface off too.
+    pub(crate) fn retry(&self) {
+        {
+            let mut unsaved = self.unsaved.lock();
+            if unsaved.retry_at.is_none_or(|at| at > Instant::now()) {
+                return;
+            }
+            unsaved.retry_at = None;
+        }
+        self.save();
+    }
+
+    /// The viewer closing: changes not in the file yet are tried once more,
+    /// by the save threads it then waits for. After a write under way, which
+    /// may be refused; one that is not leaves nothing to do.
     pub(crate) fn save_before_exit(&self) {
-        if self.unsaved.lock().retry_at.is_some() {
+        if !self.unsaved.lock().changes.is_empty() {
             self.save();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn refuse_for_test(&self) {
+        self.unsaved.lock().tell = true;
     }
 
     /// True once when the last changes could not be saved: they stay in the
@@ -738,7 +749,7 @@ mod tests {
         // the file can be read again, before the mark's own turn
         std::fs::remove_file(&path).expect("free");
         library.unsaved.lock().retry_at = Some(Instant::now());
-        library.refresh();
+        library.retry();
         flush();
         let saved = Library::open(path.clone());
         assert_eq!(names(&saved), ["Studio"]);
