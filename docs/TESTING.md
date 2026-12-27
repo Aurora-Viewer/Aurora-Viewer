@@ -1709,7 +1709,7 @@ when unfocused") is ignored during a screenshot.
   past the minute behind. Past the driver's memory budget
   (`AURORA_VRAM_BUDGET_MB` below what the viewer uses) a render gives them back
   all the same (`freeing up video memory`) and waits. A live recording goes
-  on, its textures lowered step by step (`texture memory: pressure`); short
+  on, its textures lowered as in front (`texture memory: pressure`); short
   behind for 10 seconds, it stops with a note over its film (`the video
   memory stays past the driver's budget behind, the recording ends`), the
   track's playback ends with it, and the textures go then. Gaming mode (`AURORA_DEMO_GAMING_MODE=<frame>`) waits for

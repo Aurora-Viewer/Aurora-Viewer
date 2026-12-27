@@ -15054,8 +15054,9 @@ impl Backend {
 
     /// The image of a live film's frame without the window: the last one's,
     /// or a new one at the first and after a change of size. `None` while the
-    /// video memory refuses it: the film repeats its last picture then. Drawn
-    /// to all the same, each of its pictures would be black or an old one.
+    /// video memory refuses it: the film gets no picture then, and its next
+    /// one fills the gap. Drawn to all the same, each of its pictures would be
+    /// black or an old one.
     fn film_image(&mut self, now: Instant) -> Option<wgpu::Texture> {
         let (size, format) = ((self.config.width, self.config.height), self.config.format);
         let image = match self.film_image.take() {
@@ -15071,7 +15072,7 @@ impl Backend {
                     }
                     Err(e) => {
                         log::warn!(
-                            "film without a window ({} x {}): its image was refused, the last picture is repeated for now: {e}",
+                            "film without a window ({} x {}): its image was refused, the film gets no picture for now: {e}",
                             size.0,
                             size.1
                         );

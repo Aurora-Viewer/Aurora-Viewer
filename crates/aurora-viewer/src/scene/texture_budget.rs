@@ -436,12 +436,11 @@ pub enum Film {
 }
 
 /// How long a live recording goes on behind past the driver's budget. The
-/// textures come down meanwhile, a step every one to three seconds
-/// ([`RAISE_AFTER`], [`RAISE_UNSETTLED_AFTER`]): at the fourth of the seven
-/// at least by then. Counted from the budget and not from the highest step,
-/// 18 s away at the slowest, and never reached when it is not the textures
-/// that fill the card. Two viewers filled one in 25 to 40 s (#1808), and a
-/// device was lost where the memory stayed past the budget (#1561).
+/// textures come down meanwhile, as in front (`texture_fit.rs`). Counted from
+/// the budget and not from the smallest textures: those are never reached
+/// when it is not the textures that take the memory. Two viewers filled a
+/// card in 25 to 40 s (#1808), and a device was lost where the memory stayed
+/// past the budget (#1561).
 pub const FILM_SHORT_FOR: Duration = Duration::from_secs(10);
 
 /// The longest time one reading counts for: past it the computer slept.
