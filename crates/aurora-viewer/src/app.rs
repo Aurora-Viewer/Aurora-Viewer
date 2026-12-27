@@ -15372,6 +15372,7 @@ impl App {
                     gfx.renderer.max_texture_dimension(),
                 ),
                 placed_shadows: self.photo_shadow_quality() > 0,
+                world_lights: !self.placed_only(),
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
