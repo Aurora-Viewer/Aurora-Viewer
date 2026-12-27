@@ -99,17 +99,20 @@ struct Light {
     source: vec4<f32>,
     // A projector's: world to its texture (common.wgsl `projector_at`:
     // inside its frustum where z >= 0 and x / w, y / w are in 0..1), and
-    // the apex of its frustum (xyz), which its rays aim at, and how far it
-    // turned about its own direction since last frame (w, radians). Zero for
-    // a point light.
+    // the apex of its frustum (xyz), which its rays aim at, with the radius
+    // of its light (w, m; 0: none of its own, rt_lights.wgsl `light_size`).
+    // Zero for a point light.
     beam: mat4x4<f32>,
     apex: vec4<f32>,
     // A projector's direction (xyz) and the depth of its frustum (w), then
     // its image's texture slot (x), its ambiance (y) and the distance past
-    // which the image blurs (z): what a hit is lit by (`projector_light`),
-    // and how far its direction turned since last frame (w, radians).
+    // which the image blurs (z): what a hit is lit by (`projector_light`).
     aim: vec4<f32>,
     image: vec4<f32>,
+    // How far a projector turned since last frame (rt_gi.wgsl `lamp_step`):
+    // its direction (x, radians), and about that direction (y, its sine, 1
+    // past a quarter turn).
+    turn: vec4<f32>,
 };
 
 // The point lights at a hit.

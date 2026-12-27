@@ -4,7 +4,7 @@
 use crate::blend_tests::{evaluate, frame_accessors, shader_function};
 
 /// The source of the shader struct `name`.
-fn shader_struct(shader: &str, name: &str) -> String {
+pub(crate) fn shader_struct(shader: &str, name: &str) -> String {
     let start = shader
         .find(&format!("struct {name} {{"))
         .unwrap_or_else(|| panic!("production struct {name}"));

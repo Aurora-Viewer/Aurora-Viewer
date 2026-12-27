@@ -390,7 +390,7 @@ fn lamp_step(lt: Light, p: vec3<f32>, hit: bool) -> f32 {
     // a ray landed by its distance from it, and a place that receives the
     // bounce, which takes it from all of the image, by the beam's length
     let off = select(length(d), length(cross(lt.aim.xyz, d)), hit);
-    return lt.source.z + lt.image.w * length(d) + lt.apex.w * off;
+    return lt.source.z + lt.turn.x * length(d) + lt.turn.y * off;
 }
 
 // The share of a frame in the history of the light at `p`, `slowest` where

@@ -190,9 +190,10 @@ impl App {
         true
     }
 
-    /// Every frame, before the renderer's settings: how many spots ask for a
-    /// shadow map, and the reflections drawn again once the lights go out
-    /// (a probe keeps the light it was captured in until its next turn).
+    /// Every frame, before the renderer's settings: how many spots and
+    /// softboxes ask for a shadow map, and the reflections drawn again once
+    /// the lights go out (a probe keeps the light it was captured in until its
+    /// next turn).
     pub(super) fn placed_update(&mut self) {
         self.placed_demo();
         // closed with a handle held: Escape has nothing to put back. Nor may
@@ -217,18 +218,21 @@ impl App {
         }
     }
 
-    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:picker]`, with the
+    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:folded|:picker]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
-    /// front light on our avatar (`bulb`, `spot`, `angled`), a spot through a
+    /// front light on our avatar (`bulb`, `spot`, `angled`, `softbox`), a
+    /// softbox far from it over a wide floor (`softbox-far`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
-    /// `texture-blurred`: as blurred as it gets), or four
-    /// lights (`four`: two spots and two bulbs, `spots`: spots alone);
-    /// `panel` opens their page of the light panel, `picker` the choice of
-    /// the first one's texture too. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
-    /// `save-object`), the presets saved at 610 keep them, they are taken
-    /// away at 650 and the preset applied at 660 brings them back: the log
-    /// gives where they are at 605 and 700. At 780 they are aimed at the
-    /// subject: with `viewfinder-point-focus`, the point in focus.
+    /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
+    /// spots and two bulbs, `spots`: spots alone), or eight spots, the most
+    /// lights there can be (`eight`); `panel` opens their page of the light
+    /// panel, `folded` with every row closed, `picker` the choice of the first
+    /// one's texture too. With
+    /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
+    /// saved at 610 keep them, they are taken away at 650 and the preset
+    /// applied at 660 brings them back: the log gives where they are at 605 and
+    /// 700. At 780 they are aimed at the subject: with
+    /// `viewfinder-point-focus`, the point in focus.
     fn placed_demo(&mut self) {
         if !self.demo || !matches!(self.frame_count, 605 | 650 | 700 | 780) || !self.viewfinder_on() {
             return;
@@ -261,7 +265,8 @@ impl App {
     fn placed_demo_add(&mut self, asked: &str) {
         let (scenario, word) = asked.split_once(':').unwrap_or((asked, ""));
         let picker = word == "picker";
-        let panel = picker || word == "panel";
+        let folded = word == "folded";
+        let panel = picker || folded || word == "panel";
         let front = PlacedLight {
             brightness: 0.8,
             ..Default::default()
@@ -270,6 +275,11 @@ impl App {
             kind: Kind::Spot,
             brightness: 1.0,
             beam: 40.0,
+            ..front
+        };
+        let softbox = PlacedLight {
+            kind: Kind::Softbox,
+            brightness: 1.0,
             ..front
         };
         // on the avatar and the wall behind it (demo.rs)
@@ -281,6 +291,16 @@ impl App {
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
+            "softbox" => vec![(softbox, [40.0, 25.0, 3.0])],
+            // as far as it reaches, for a wide floor under it
+            "softbox-far" => vec![(
+                PlacedLight {
+                    brightness: 2.0,
+                    reach: 20.0,
+                    ..softbox
+                },
+                [40.0, 45.0, 12.0],
+            )],
             "angled" => vec![(
                 PlacedLight {
                     tilt: -20.0,
@@ -325,9 +345,21 @@ impl App {
                     [-130.0, -10.0, 2.0],
                 ),
             ],
+            // a ring of weak spots, from warm to cool, each with its shadow
+            "eight" => (0..8u8)
+                .map(|i| {
+                    let i = f32::from(i);
+                    let light = PlacedLight {
+                        brightness: 0.35,
+                        tint: Tint::Kelvin(2500.0 + 900.0 * i),
+                        ..spot
+                    };
+                    (light, [22.5 + 45.0 * i, 30.0, 3.0])
+                })
+                .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four or spots, then :panel or :picker"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded or :picker"
                 );
                 return;
             }
@@ -356,6 +388,9 @@ impl App {
         self.snapshots.vf.light |= panel;
         self.snapshots.vf.studio |= panel;
         log::info!("studio lights demo: {} placed", placed.lights.len());
+        if folded {
+            placed.selected = None;
+        }
         if picker {
             placed.selected = Some(0);
             let shown = self.placed_texture_shown().map(|t| t.asset);
@@ -366,8 +401,9 @@ impl App {
         }
     }
 
-    /// The studio lights that shine here, the spots through the image in
-    /// slot `beam` or their texture; none while they are out.
+    /// The studio lights that shine here, the spots and the softboxes through
+    /// the image in slot `beam`, or a spot through its texture; none while
+    /// they are out.
     fn placed_frame_lights(&self, beam: u32) -> Vec<FrameLight> {
         let Some(origin) = self.world.main_origin().filter(|_| self.placed_shine()) else {
             return Vec::new();
@@ -379,7 +415,7 @@ impl App {
     }
 
     /// The frame's studio lights (the beam's image is made with the first
-    /// spot).
+    /// spot or softbox).
     pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<FrameLight> {
         let lights = self.placed_frame_lights(0);
         if lights.iter().all(|l| l.light.projector.is_none()) {

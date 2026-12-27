@@ -24,6 +24,7 @@
 
 use super::super::cx::{Custom, Cx, Nothing, field, fields};
 use super::super::{COMBO_W, blend_order_choice, blend_precisions, preset_choice, stepped, toggle};
+use crate::ui::widgets::ChoiceList as _;
 use egui::RichText;
 
 /// A slider of a share, 0 to 1, shown in percent.
@@ -78,9 +79,9 @@ fn environment(cx: &mut Cx) {
                 egui::ComboBox::from_id_salt(ui.scope_id().with("tod"))
                     .width(COMBO_W)
                     .selected_text(names[s.time_of_day.min(crate::world::env::TIME_OF_DAY_PRESETS) as usize])
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for i in std::iter::once(0).chain(crate::world::env::TIME_OF_DAY_ORDER) {
-                            changed |= ui.selectable_value(&mut s.time_of_day, i, names[i as usize]).changed();
+                            changed |= crate::ui::widgets::choice_value(ui, &mut s.time_of_day, i, names[i as usize]).changed();
                         }
                     });
                 changed
@@ -747,7 +748,7 @@ fn frames_per_second(cx: &mut Cx) {
         // switch is turned on for
         cx.unfolded().toggle(
             tr!("extra-limit-frame-rate"),
-            tr!("ui-options-caps-frames-per-second-less-heat-and-noise-enabled"),
+            tr!("ui-options-limit-frame-rate-help"),
             &field!(fps_cap),
         );
         let off = !cx.s.fps_cap;

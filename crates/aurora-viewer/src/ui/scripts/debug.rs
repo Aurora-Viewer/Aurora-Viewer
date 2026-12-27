@@ -15,7 +15,7 @@
 
 use crate::{
     theme::Palette,
-    ui::widgets::{Floater, flat_button},
+    ui::widgets::{self, ChoiceList as _, Floater, flat_button},
     world::{ChatKind, script_debug::Messages},
 };
 use egui::{RichText, Vec2};
@@ -53,12 +53,12 @@ impl Debug {
                     .map(|line| line.from.as_str());
                 egui::ComboBox::from_id_salt("script_debug_object")
                     .selected_text(name.unwrap_or(aurora_i18n::tr!("script-debug-all")))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.selected, None, aurora_i18n::tr!("script-debug-all"));
+                    .show_choices(ui, |ui| {
+                        widgets::choice_value(ui, &mut self.selected, None, aurora_i18n::tr!("script-debug-all"));
                         let mut seen = std::collections::HashSet::new();
                         for line in &messages.lines {
                             if seen.insert(line.source) {
-                                ui.selectable_value(&mut self.selected, Some(line.source), &line.from)
+                                widgets::choice_value(ui, &mut self.selected, Some(line.source), &line.from)
                                     .on_hover_text(line.source.to_string());
                             }
                         }

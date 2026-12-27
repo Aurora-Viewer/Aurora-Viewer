@@ -213,9 +213,12 @@ pub(crate) fn export_csv(rows: &[(Uuid, String, [String; 3])], banned: bool) -> 
     }
     out.push('\n');
     for (id, name, extra) in rows {
-        out.push_str(&format!("{name},{id}"));
+        out.push_str(&format!("{},{id}", crate::ui::land::csv_field(name)));
         if banned {
-            out.push_str(&format!(",{},{},{}", extra[0], extra[1], extra[2]));
+            for text in extra {
+                out.push(',');
+                out.push_str(&crate::ui::land::csv_field(text));
+            }
         }
         out.push('\n');
     }

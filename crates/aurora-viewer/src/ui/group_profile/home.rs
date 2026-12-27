@@ -29,7 +29,7 @@ use super::view::{self, View};
 use super::{Env, GroupAction, GroupWindow, Tab};
 use crate::theme::Palette;
 use crate::ui::place_details::Ctx;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use crate::world::names::NameScope;
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 
@@ -317,9 +317,9 @@ pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<Gro
                     egui::ComboBox::from_id_salt(("group_title", v.id))
                         .width(130.0)
                         .selected_text(text)
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for t in &choices {
-                                if ui.selectable_label(t.selected, &t.title).clicked() && !t.selected {
+                                if widgets::choice_label(ui, t.selected, &t.title).clicked() && !t.selected {
                                     actions.push(GroupAction::SetTitle { group: v.id, role: t.role });
                                 }
                             }

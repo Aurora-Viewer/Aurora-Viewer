@@ -154,6 +154,7 @@ fn modules() -> Vec<Module> {
     let scene_files: &[&str] = &[
         "common.wgsl",
         "shadow_plane.wgsl",
+        "softbox_shadow.wgsl",
         "water_spectrum.wgsl",
         "object.wgsl",
         "env.wgsl",
