@@ -510,12 +510,15 @@ pub struct OpenSimExtras {
 }
 
 /// A STUN address (RFC 7064): `stun:`, a name or an address, and a port or
-/// none. Nothing else: no `//`, no query, no second address behind it.
+/// none. Nothing else: no `//`, no second address behind it. A query has no
+/// meaning there, but lists have `?transport=udp`: the server is kept
+/// without it, as webrtc's own `stun_server_addrs` does.
 fn stun_address(url: &str) -> Option<String> {
     let (scheme, server) = url.split_once(':')?;
     if !scheme.eq_ignore_ascii_case("stun") {
         return None;
     }
+    let server = server.split_once('?').map_or(server, |(server, _)| server);
     let (host, port) = match server.strip_prefix('[') {
         Some(rest) => {
             let (address, port) = rest.split_once(']')?;
@@ -3057,10 +3060,14 @@ mod opensim_extras_tests {
                 "stun:[2001:db8::1]"
             ]
         );
+        assert_eq!(
+            list("stun:one.example:3478?transport=udp,stun:[2001:db8::1]?transport=udp"),
+            ["stun:one.example:3478", "stun:[2001:db8::1]"]
+        );
         // one of these would fail the whole connection
         for bad in [
             "stun://one.example:3478",
-            "stun:one.example:3478?transport=udp",
+            "stun:?transport=udp",
             "stun:one.example:3478 stun:two.example:3478",
             "stun:one.example;stun:two.example",
             "stun::3478",

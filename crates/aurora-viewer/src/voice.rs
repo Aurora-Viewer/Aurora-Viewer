@@ -257,6 +257,14 @@ impl Voice {
         true
     }
 
+    /// The primary connection is on the channel `key`, and not to be joined
+    /// afresh ([`Link::outdated`]).
+    fn joined(&self, key: &ChannelKey, stun_servers: Option<&[String]>) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|(k, link)| k == key && !link.outdated(stun_servers))
+    }
+
     /// Joins the neighbouring regions' channels within 100 m and leaves the
     /// others; none off the region-wide channel
     /// (estateSessionState::processConnectionStates).
@@ -506,8 +514,8 @@ impl Voice {
         let wanted = Self::wanted(&v, kept);
         match self.through_crossing(wanted, current.as_ref(), v.parcel.is_some()) {
             Ok(Some((key, channel, provision, signaling))) => {
-                let joined = current.as_ref() == Some(&key) && !outdated;
-                if !joined && !self.promote(&key) {
+                // (asked of the session itself: a crossing just promoted it)
+                if !self.joined(&key, v.stun_servers) && !self.promote(&key) {
                     // changing channel: leave the old one first (the drop
                     // detaches the microphone at once, then logs out)
                     self.leave();
@@ -1385,6 +1393,11 @@ mod tests {
         let (key, primary) = voice.session.as_ref().expect("primary");
         assert_eq!(key, &ChannelKey::Local { region: 2, parcel: None });
         assert!(primary.session.is_primary() && primary.session.has_mic());
+        // the connection promoted is the one to keep: not left, then joined
+        // again (`update`), unless its region names other STUN servers
+        assert!(voice.joined(&ChannelKey::Local { region: 2, parcel: None }, None));
+        assert!(!voice.joined(&ChannelKey::Local { region: 1, parcel: None }, None));
+        assert!(!voice.joined(&ChannelKey::Local { region: 2, parcel: None }, Some(&[])));
         let former = &voice.neighbours[&1];
         assert!(!former.session.is_primary() && !former.session.has_mic() && !former.session.is_transmitting());
         assert_eq!(voice.neighbours.len(), 1);
