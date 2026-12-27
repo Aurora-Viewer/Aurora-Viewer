@@ -6418,6 +6418,35 @@ fn once_oct_decode(e: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
+// A smooth normal on 2 x 16 bits (octahedral, signed), and 2 x 8 more for
+// what they round off: beside the plane (`ThinNormalOut::c`), in a target that
+// keeps them (renderer.rs `thin_fine`), nothing otherwise. Signed, so that the
+// normal of a face along the axes is exact: a flat wall one step off would
+// change side of a grazing light or of its own shadow.
+fn once_normal_bits(n: vec3<f32>) -> vec2<u32> {
+    let e = (oct_encode(n) * 2.0 - vec2<f32>(1.0)) * 32767.0;
+    let high = round(e);
+    let low = vec2<u32>(vec2<i32>(round((e - high) * 254.0)) + vec2<i32>(128));
+    return vec2<u32>(pack2x16snorm(high / 32767.0), low.x | (low.y << 8u));
+}
+
+// `low` 0: a target that kept none.
+fn once_normal(high: u32, low: u32) -> vec3<f32> {
+    let e = round(unpack2x16snorm(high) * 32767.0);
+    let rest = (vec2<f32>(f32(low & 0xffu), f32((low >> 8u) & 0xffu)) - vec2<f32>(128.0)) / 254.0;
+    return once_oct_decode((e + select(rest, vec2<f32>(0.0), low == 0u)) / 65534.0 + vec2<f32>(0.5));
+}
+
+// A direction on 2 x 12 bits (octahedral), exact along the axes too.
+fn once_axis_bits(v: vec3<f32>) -> u32 {
+    let e = vec2<u32>(oct_encode(v) * 4094.0 + vec2<f32>(0.5));
+    return e.x | (e.y << 12u);
+}
+
+fn once_axis(bits: u32) -> vec3<f32> {
+    return once_oct_decode(vec2<f32>(f32(bits & 0xfffu), f32((bits >> 12u) & 0xfffu)) / 4094.0);
+}
+
 struct ThinOut {
     // the coordinates, then their derivatives across and down (halves)
     @location(0) a: vec4<u32>,
@@ -6483,10 +6512,9 @@ fn thin_out(clip: vec4<f32>, normal: vec3<f32>, tangent: vec3<f32>, st: vec2<f32
     }
     var packed_t = 0u;
     if (hand != 0u) {
-        let e = vec2<u32>(oct_encode(t) * 4095.0 + vec2<f32>(0.5));
-        packed_t = e.x | (e.y << 12u) | (u32(clamp(length(t), 0.0, 1.0) * 255.0 + 0.5) << 24u);
+        packed_t = once_axis_bits(t) | (u32(clamp(length(t), 0.0, 1.0) * 255.0 + 0.5) << 24u);
     }
-    o.b = vec4<u32>(word, pack2x16unorm(oct_encode(n)), packed_t, bitcast<u32>(clip.w));
+    o.b = vec4<u32>(word, once_normal_bits(n).x, packed_t, bitcast<u32>(clip.w));
     return o;
 }
 
@@ -6517,8 +6545,9 @@ struct ThinNormalOut {
     @location(1) b: vec4<u32>,
     @location(2) normal: vec4<f32>,
     // the face's plane for its shadow (`set_shadow_surface`): its normal (two
-    // 12-bit octahedral), how flat it is (1 to 255; 0: no plane)
-    @location(3) c: u32,
+    // 12-bit octahedral), how flat it is (1 to 255; 0: no plane) | the rest
+    // of the smooth normal, dropped by a target of one channel
+    @location(3) c: vec2<u32>,
 };
 
 fn thin_normal_out(v: ThinNormalVs, front: bool) -> ThinNormalOut {
@@ -6526,13 +6555,13 @@ fn thin_normal_out(v: ThinNormalVs, front: bool) -> ThinNormalOut {
     set_shadow_surface(v.clip, thin_place(v.clip), v.normal);
     var plane = 0u;
     if (dot(shadow_face, shadow_face) > 0.5) {
-        let e = vec2<u32>(oct_encode(shadow_face) * 4095.0 + vec2<f32>(0.5));
-        plane = e.x | (e.y << 12u) | (u32(shadow_flat * 254.0 + 1.5) << 24u);
+        plane = once_axis_bits(shadow_face) | (u32(shadow_flat * 254.0 + 1.5) << 24u);
     }
+    let rest = once_normal_bits(normalize(v.normal)).y;
     let w = 1.0 / v.clip.w;
     let composition = select(0.0, NORMAL_COMPOSITION, (v.word & ONCE_COMPOSITION) != 0u);
     let motion_prev = vec4<f32>(v.motion_prev.xy, 0.0, v.motion_prev.z);
-    return ThinNormalOut(t.a, t.b, depth_normal(v.normal, front, vec4<f32>(v.motion_cur, 0.0, w), motion_prev, composition), plane);
+    return ThinNormalOut(t.a, t.b, depth_normal(v.normal, front, vec4<f32>(v.motion_cur, 0.0, w), motion_prev, composition), vec2<u32>(plane, rest));
 }
 
 @fragment
@@ -6550,7 +6579,7 @@ fn fs_thin_mask_n(in: ThinNormalVs, @builtin(front_facing) front: bool) -> ThinN
 @fragment
 fn fs_thin_none_n(in: DepthNormalOut, @builtin(front_facing) front: bool) -> ThinNormalOut {
     let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, in.composition);
-    return ThinNormalOut(vec4<u32>(0u), vec4<u32>(0xffffffffu, 0u, 0u, 0u), n, 0u);
+    return ThinNormalOut(vec4<u32>(0u), vec4<u32>(0xffffffffu, 0u, 0u, 0u), n, vec2<u32>(0u));
 }
 
 // What the forward pass still lights (the terrain): no record.
@@ -6599,6 +6628,33 @@ fn once_tex(idx: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> 
     return sample_tex_grad(idx, uv, gx, gy);
 }
 
+// The normal `n` turned by a normal map's texel (`perturb_normal` with the
+// vertices' tangents).
+fn once_relief(in: VsOut, n: vec3<f32>, front: bool, map: vec3<f32>) -> vec3<f32> {
+    let f = select(-1.0, 1.0, front);
+    let vn = n * f;
+    let mv = map * 2.0 - vec3<f32>(1.0);
+    let rv = normalize(mv.x * in.tangent + mv.y * (in.tangent_sign * cross(vn, in.tangent)) + mv.z * vn) * f;
+    return select(n, rv, dot(rv, rv) > 0.5);
+}
+
+// The surface's offsets of one pixel right and of one pixel down, on the plane
+// of its smooth normal (`once_offset`): the pixels of a group of four may lie
+// on several surfaces, so no derivative of the position gives them.
+var<private> once_across: vec3<f32>;
+var<private> once_down: vec3<f32>;
+
+// How far the point of a plane of normal `n` moves along with its pixel: `step`
+// at the same depth, then along `ray` back to the plane. A plane seen edge-on
+// keeps the first.
+fn once_offset(step: vec3<f32>, ray: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let facing = dot(ray, n);
+    if (abs(facing) < 1e-3 * length(ray)) {
+        return step;
+    }
+    return step - ray * (dot(step, n) / facing);
+}
+
 // `eval_material_base` with the derivatives given.
 fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f32>, gy: vec2<f32>) -> Material {
     var m: Material;
@@ -6611,6 +6667,9 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
     var mr_s = vec4<f32>(1.0);
     var em_s = vec4<f32>(1.0);
+    // (the normal map's own)
+    var nx = vec2<f32>(0.0);
+    var ny = vec2<f32>(0.0);
     if (rec.tex.y != 1u) {
         var vx = ux;
         var vy = uy;
@@ -6622,6 +6681,8 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
             vy = pbr_uv_step(gy, rec.mat_uv.xy, rec.legacy.x);
         }
         nrm_s = once_tex(rec.tex.y, in.uv_n, vx, vy);
+        nx = vx;
+        ny = vy;
     }
     if (rec.tex.z != 0u) {
         var vx = ux;
@@ -6653,13 +6714,12 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     m.geo_n = n;
     m.n = n;
     if (rec.tex.y != 1u && dot(in.tangent, in.tangent) > 1e-12) {
-        let f = select(-1.0, 1.0, front);
-        let vn = n * f;
-        let mv = nrm_s.xyz * 2.0 - vec3<f32>(1.0);
-        let rv = normalize(mv.x * in.tangent + mv.y * (in.tangent_sign * cross(vn, in.tangent)) + mv.z * vn) * f;
-        m.n = select(n, rv, dot(rv, rv) > 0.5);
+        m.n = once_relief(in, n, front, nrm_s.xyz);
     }
-    m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
+    m.occlusion = 0.0;
+    if (rec.tex.y != 1u && frame_misc().x >= 0.5 && frame_misc().x <= 1.5) {
+        m.occlusion = normal_map_occlusion_of(n, m.n, once_across, once_down, 1.0 / in.clip.w);
+    }
     m.metallic = clamp(rec.params.y * mr_s.b, 0.0, 1.0);
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
     m.ao = select(1.0, mr_s.r, pbr && frame_sky_ll().z > 0.5);
@@ -6680,11 +6740,28 @@ fn once_material(in: VsOut, rec: DrawRecord, word: u32, front: bool, gx: vec2<f3
     // geometry pass read it on the pixel's own triangle; with the relief of a
     // normal map where the group of four lies on that surface alone (the same
     // draw, the same turn of the smooth normal), as the forward pass reads it.
+    // Along the edge of a surface the group holds another one: the map is read
+    // where the forward pass's triangle would carry it, at the two other
+    // pixels of the group.
     var turn = once_turn(word >> 24u);
     let relief = normal_variance(m.n);
     let smooth_turn = normal_variance(n);
-    if (rec.tex.y != 1u && fwidth(f32(in.record)) == 0.0 && abs(smooth_turn - turn) <= turn * 0.25 + 0.0005) {
-        turn = relief;
+    // (read out here: a neighbour without a normal map skips the branch below,
+    // and a derivative taken inside it would not see that pixel)
+    let edge = fwidth(f32(in.record));
+    if (rec.tex.y != 1u && (frame_light_mode_z() & SPECULAR_AA) != 0u) {
+        if (edge == 0.0 && abs(smooth_turn - turn) <= turn * 0.25 + 0.0005) {
+            turn = relief;
+        } else if (dot(in.tangent, in.tangent) > 1e-12) {
+            // (from the group's first pixel, as the cards take a derivative)
+            let step = exp2(-frame_tex_lod_x());
+            let at = vec2<f32>(vec2<u32>(in.clip.xy) & vec2<u32>(1u)) * step;
+            let first = in.uv_n - nx * at.x - ny * at.y;
+            let corner = once_relief(in, n, front, once_tex(rec.tex.y, first, nx, ny).xyz);
+            let across = once_relief(in, n, front, once_tex(rec.tex.y, first + nx * step, nx, ny).xyz) - corner;
+            let down = once_relief(in, n, front, once_tex(rec.tex.y, first + ny * step, nx, ny).xyz) - corner;
+            turn += SPECULAR_AA_VARIANCE * (dot(across, across) + dot(down, down));
+        }
     }
     let n_var = turn + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
     m.own_roughness = m.roughness;
@@ -6726,13 +6803,20 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
     vo.clip = vec4<f32>(in.clip.xy, 0.0, bitcast<f32>(b.w));
     vo.world_pos = ep + frame.eye.xyz;
     vo.view_depth = distance(ep, frame.camera_pos.xyz - frame.eye.xyz);
-    let n = once_oct_decode(unpack2x16unorm(b.y));
+    // (the rest of the normal's bits, where the third target has them)
+    var plane = vec2<u32>(0u);
+    if (ONCE_PLANES) {
+        plane = textureLoad(thin_c, px, 0).xy;
+    }
+    let n = once_normal(b.y, plane.y);
     vo.normal = select(-n, n, front);
+    let ray = vec3<f32>(dot(in.x, vec3<f32>(ndc, 1.0)), dot(in.y, vec3<f32>(ndc, 1.0)), dot(in.z, vec3<f32>(ndc, 1.0)));
+    once_across = once_offset(vec3<f32>(in.x.x, in.y.x, in.z.x) * (2.0 * w * frame.screen.z), ray, n);
+    once_down = once_offset(vec3<f32>(in.x.y, in.y.y, in.z.y) * (-2.0 * w * frame.screen.w), ray, n);
     vo.record = record;
     vo.tangent_sign = select(-1.0, 1.0, hand == ONCE_HAND_RIGHT);
     if (hand != 0u) {
-        let e = vec2<f32>(f32(b.z & 0xfffu), f32((b.z >> 12u) & 0xfffu)) / 4095.0;
-        vo.tangent = once_oct_decode(e) * (f32(b.z >> 24u) / 255.0);
+        vo.tangent = once_axis(b.z) * (f32(b.z >> 24u) / 255.0);
     }
     let st = bitcast<vec2<f32>>(a.xy);
     vo.uv = once_uv(st, rec);
@@ -6747,13 +6831,10 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
         vo.uv_s = pbr_uv(st, rec.spec_uv, rec.legacy.y);
         vo.uv_e = pbr_uv(st, rec.spec_color, rec.legacy.z);
     }
-    if (ONCE_PLANES) {
-        let plane = textureLoad(thin_c, px, 0).x;
-        if (plane != 0u) {
-            shadow_face = once_oct_decode(vec2<f32>(f32(plane & 0xfffu), f32((plane >> 12u) & 0xfffu)) / 4095.0);
-            shadow_flat = f32((plane >> 24u) - 1u) / 254.0;
-            shadow_smooth = n;
-        }
+    if (plane.x != 0u) {
+        shadow_face = once_axis(plane.x);
+        shadow_flat = f32((plane.x >> 24u) - 1u) / 254.0;
+        shadow_smooth = n;
     }
     rez_fw = fwidth(vo.world_pos);
     // (the frame's mip bias, as `sample_tex` takes it)

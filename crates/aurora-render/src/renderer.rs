@@ -2918,7 +2918,20 @@ mod mask_depth_tests {
 /// The attributes `fs_thin` writes, twice (object.wgsl `ThinOut`).
 const THIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The planes of the faces beside them (`ThinNormalOut::c`).
-const THIN_PLANE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+fn thin_plane_format() -> wgpu::TextureFormat {
+    if thin_fine() {
+        wgpu::TextureFormat::Rg32Uint
+    } else {
+        wgpu::TextureFormat::R32Uint
+    }
+}
+
+/// AURORA_SHADE_ONCE_FINE=1: the shade-once pass keeps the smooth normals on
+/// 2 x 24 bits instead of 2 x 16, for four more bytes a pixel.
+fn thin_fine() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_SHADE_ONCE_FINE").is_ok_and(|v| v.trim() == "1"))
+}
 
 /// The draw records `ThinOut::b` can name (object.wgsl `ONCE_RECORD`).
 const THIN_RECORDS: u64 = 0x1f_ffff + 1;
@@ -2965,7 +2978,7 @@ impl Thin {
         let views = [
             ("thin a", THIN_FORMAT, (w, h)),
             ("thin b", THIN_FORMAT, (w, h)),
-            ("thin planes", THIN_PLANE_FORMAT, plane),
+            ("thin planes", thin_plane_format(), plane),
         ]
         .map(|(label, format, (w, h))| make_view(device, label, w, h, format, 1, usage).1);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5919,7 +5932,7 @@ fn make_pipeline_folded(
         }));
         if d.albedo && format == THIN_FORMAT {
             // (beside the mesh normals: `ThinNormalOut`)
-            for format in [crate::gtao::NORMAL_FORMAT, THIN_PLANE_FORMAT] {
+            for format in [crate::gtao::NORMAL_FORMAT, thin_plane_format()] {
                 targets.push(Some(wgpu::ColorTargetState {
                     format,
                     blend: None,

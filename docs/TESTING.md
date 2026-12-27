@@ -16749,6 +16749,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OPAQUE_DEPTH=write` | Without MSAA, the opaque faces of the scene pass write again the depth the prepass already holds (as before), instead of only testing it (A/B) |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_SHADE_ONCE=1` or `alt` | Without MSAA, the depth prepass also writes what the lighting needs of each pixel, and one full-screen pass lights the opaque and masked faces once a pixel (A/B) |
+| `AURORA_SHADE_ONCE_FINE=1` | The shade-once pass keeps the smooth normals on 2 x 24 bits instead of 2 x 16, for 4 more bytes a pixel (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
