@@ -1140,7 +1140,10 @@ view, on the left; drag one with `AURORA_DEMO_POINTER`). A spot and a
 softbox cast the avatar's shadow on the podium, the stage's own lamps none, ray
 tracing on or off; with no `AURORA_DEMO_PLACED_LIGHTS` the Studio is as it was
 without them. `cycle` leaves the Studio at frame 960: none of its lights is left
-in the world (the log counts the shadow maps again). With both
+in the world (the log counts the shadow maps again); add
+`AURORA_DEMO_PROJECTOR=1`, `AURORA_PROJECTOR_SHADOWS=1` and
+`AURORA_PROJECTOR_TRACE=1`: the prims' projectors have their maps back, at a fade
+of 1, in the first frame after it. With both
 `AURORA_DEMO_SNAPSHOT=viewfinder` and the Studio, they are in its photo mode.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move

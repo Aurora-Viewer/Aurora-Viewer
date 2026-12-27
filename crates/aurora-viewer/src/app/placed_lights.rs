@@ -81,7 +81,12 @@ impl App {
         let ui = &mut self.snapshots.ui;
         if ui.placed_away.show(self.avatar_studio.active, &mut ui.placed) {
             self.placed_let_go();
+            // what was in focus stayed on the other stage: a light aimed at it
+            // would miss this one
+            self.snapshots.vf.subjects.clear();
+            self.snapshots.vf.last_point = None;
         }
+        self.scene.light_stage(self.avatar_studio.active);
     }
 
     /// The choice of a texture and the handles let go of their light.
@@ -106,13 +111,18 @@ impl App {
 
     /// What a light is aimed at: the avatar or the point in focus (the first
     /// of a group), else our avatar's head, else what the camera looks at.
-    /// In the Avatar Studio outside its photo mode, where nothing is in
-    /// focus, our avatar's head as it is shown.
+    /// In the Avatar Studio outside its photo mode nothing is in focus.
     fn placed_subject(&self) -> Vec3 {
         let now = Instant::now();
-        if let Some(view) = self.studio_view(1.0).filter(|_| !self.viewfinder_on()) {
-            let head = self.scene.joint_world(&self.world, &self.world.agent_id, "mHead", now);
-            return head.unwrap_or(view.target);
+        let stage = self.studio_view(1.0);
+        let head = || {
+            let (world, id) = (&self.world, &self.world.agent_id);
+            // (on the stage, as its Hover menu lifts it)
+            let shown = stage.and_then(|_| self.scene.joint_world(world, id, "mHead", now));
+            shown.or_else(|| self.scene.head_world(world, id, now))
+        };
+        if let Some(view) = stage.filter(|_| !self.viewfinder_on()) {
+            return head().unwrap_or(view.target);
         }
         let v = &self.snapshots.vf;
         // (not a point left behind by a teleport, of a group or not: the
@@ -125,7 +135,7 @@ impl App {
             .and_then(|s| self.vf_subject_at(s, now))
             .filter(near)
             .or_else(clicked)
-            .or_else(|| self.scene.head_world(&self.world, &self.world.agent_id, now))
+            .or_else(head)
             .unwrap_or(self.camera.target)
     }
 

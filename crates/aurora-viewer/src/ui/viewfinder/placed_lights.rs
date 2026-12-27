@@ -374,13 +374,19 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
 /// shadow now: in the label's column, the three types would cover the hint
 /// where their names are long (Japanese).
 fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
+    // (nothing is ray traced on the Avatar Studio's stage)
+    let bulb = if view.stage {
+        tr!("avatar-studio-lights-bulb-tip")
+    } else {
+        tr!("photo-placed-bulb-tip")
+    };
     level_row(ui, p, tr!("photo-placed-type"), None, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // (right to left: the bulb first, the softbox last)
         for (kind, label, tip) in [
             (Kind::Softbox, tr!("photo-placed-softbox"), tr!("photo-placed-softbox-tip")),
             (Kind::Spot, tr!("photo-placed-spot"), tr!("photo-placed-spot-tip")),
-            (Kind::Bulb, tr!("photo-placed-bulb"), tr!("photo-placed-bulb-tip")),
+            (Kind::Bulb, tr!("photo-placed-bulb"), bulb),
         ] {
             if chip(ui, p, label, None, light.kind == kind, true).on_hover_text(tip).clicked() {
                 light.kind = kind;

@@ -796,11 +796,21 @@ mod tests {
         shown.replace(Vec::new());
         away.show(true, &mut shown);
         assert_eq!(shown, studio, "back in the Studio");
-        // the logout, from either
-        shown = PlacedLights::default();
-        away.clear();
-        away.show(false, &mut shown);
-        assert_eq!(shown, PlacedLights::default());
+        // the logout, from the Studio or the world, with lights in both
+        for studio in [true, false] {
+            for stage in [true, false, studio] {
+                away.show(stage, &mut shown);
+                if shown.lights.is_empty() {
+                    shown.add(EYE, SUBJECT);
+                }
+            }
+            shown = PlacedLights::default();
+            away.clear();
+            for stage in [true, false] {
+                away.show(stage, &mut shown);
+                assert_eq!(shown, PlacedLights::default(), "from the Studio: {studio}, in the Studio: {stage}");
+            }
+        }
     }
 
     /// What the frame draws, and what asks for a shadow map: not the lights

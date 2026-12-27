@@ -241,6 +241,14 @@ impl SpotShadowSlots {
     }
 }
 
+/// What the world's projectors hold, set aside while the Avatar Studio is on
+/// screen (`Scene::light_stage`).
+#[derive(Debug, Default)]
+pub struct WorldLights {
+    pub(super) textures: std::collections::HashMap<usize, (Uuid, u32)>,
+    shadows: SpotShadowSlots,
+}
+
 /// LLVOVolume::updateSpotLightPriority: apparent size of a sphere of the
 /// light's radius, one radius down its beam and one radius towards the
 /// camera (LLPipeline::calcPixelArea's angle; only the order matters).
@@ -293,6 +301,29 @@ fn light_visible(wearer: Option<Uuid>, agent: Uuid, photo_attached: bool, others
 }
 
 impl Scene {
+    /// The Avatar Studio opened (`studio`) or closed. Its stage has a light
+    /// list of its own: the world's projectors keep their textures and their
+    /// shadow maps meanwhile, and shine again as they did. Let go, their
+    /// shadows took a second to fade in again, their light going through the
+    /// walls until then.
+    pub fn light_stage(&mut self, studio: bool) {
+        match (studio, self.world_lights.take()) {
+            (true, None) => {
+                self.world_lights = Some(WorldLights {
+                    textures: std::mem::take(&mut self.light_textures),
+                    shadows: std::mem::take(&mut self.spot_shadows),
+                });
+            }
+            (false, Some(world)) => {
+                for (id, _) in std::mem::replace(&mut self.light_textures, world.textures).into_values() {
+                    self.textures.release(&id);
+                }
+                self.spot_shadows = world.shadows;
+            }
+            (_, kept) => self.world_lights = kept,
+        }
+    }
+
     /// The lights that reach the view, nearest first, then the other
     /// nearest ones (`select`), after the studio lights `placed`, and those
     /// of them that cast shadows.
@@ -999,6 +1030,37 @@ mod tests {
         assert_eq!(lit(true), [prim]);
         assert!(lit(false).is_empty());
         assert_eq!(lit(true), [prim], "back");
+    }
+
+    /// The world's projectors come back from the Avatar Studio with the shadow
+    /// maps and the textures they had, whatever the stage's did meanwhile.
+    #[test]
+    fn the_worlds_projectors_wait_out_the_avatar_studio() {
+        let (_, mut scene, prim, other) = crate::scene::picking::tests::scene_with_two_objects();
+        let held = |scene: &Scene| {
+            (
+                scene.spot_shadows.lights.clone(),
+                scene.spot_shadows.fade.clone(),
+                scene.light_textures.clone(),
+            )
+        };
+        scene.spot_shadows.lights = vec![Some(prim), Some(other)];
+        scene.spot_shadows.fade = vec![1.0, 0.4];
+        scene.light_textures.insert(prim, (Uuid::from_u128(5), 7));
+        let world = held(&scene);
+        scene.light_stage(false);
+        assert_eq!(held(&scene), world, "not in the Studio: nothing to give back");
+        scene.light_stage(true);
+        assert_eq!(held(&scene), Default::default(), "the stage starts with none");
+        scene.spot_shadows.lights = vec![Some(usize::MAX - 1)];
+        scene.spot_shadows.fade = vec![0.5];
+        scene.light_textures.insert(usize::MAX - 1, (Uuid::from_u128(6), 8));
+        let stage = held(&scene);
+        scene.light_stage(true);
+        assert_eq!(held(&scene), stage, "still open");
+        scene.light_stage(false);
+        assert_eq!(held(&scene), world);
+        assert!(scene.world_lights.is_none());
     }
 
     /// A linked light that comes before its root has no place yet: listed,

@@ -39,6 +39,7 @@ avatar-studio-animation-timeline-show = Afficher la chronologie de l’animation
 avatar-studio-lights-tip = Placez vos propres lumières autour de votre avatar : ampoules, spots et softbox.
 avatar-studio-lights-none = Vos propres lumières, autour de la scène. Vous seul les voyez. Vous les retrouvez à chaque ouverture du studio avatar, jusqu'à la déconnexion.
 avatar-studio-lights-only-hint = Éteint les lampes et la lumière du jour de la scène. Avec Environnement actuel, le soleil et le ciel restent.
+avatar-studio-lights-bulb-tip = Éclaire tout autour, sans ombre.
 avatar-studio-lights-no-shadows = Pas d'ombre : les ombres sont désactivées dans les Préférences.
 anim-timeline-readout = { $frame } / { $end } · { $seconds } s
 anim-timeline-readout-hint = Frame { $frame } sur { $end } à { $fps } images/s. Les flèches gauche et droite avancent d’une frame.
