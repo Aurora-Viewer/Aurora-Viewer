@@ -1372,6 +1372,9 @@ pub struct Scene {
     light_scratch: lights::Scratch,
     /// The projectors that cast shadows (`lights.rs`).
     spot_shadows: lights::SpotShadowSlots,
+    /// The world's `light_textures` and `spot_shadows` while the Avatar Studio
+    /// is on screen (`light_stage`).
+    world_lights: Option<lights::WorldLights>,
     /// Rain prototype: the terrain's heights around the camera
     /// (`rain_ground.rs`).
     rain_ground: rain_ground::RainGroundCache,
@@ -2577,6 +2580,7 @@ impl Scene {
             light_textures: HashMap::new(),
             light_scratch: Default::default(),
             spot_shadows: Default::default(),
+            world_lights: None,
             rain_ground: Default::default(),
             fog_ground: Default::default(),
             mirror_objects: Default::default(),
@@ -3737,7 +3741,12 @@ impl Scene {
             }
         }
         self.face_pattern.forget(&mut self.textures);
-        for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
+        // (the world's too, set aside while the Avatar Studio is open)
+        let world = self.world_lights.as_mut().map(|kept| std::mem::take(&mut kept.textures));
+        for (_, (id, _)) in std::mem::take(&mut self.light_textures)
+            .into_iter()
+            .chain(world.into_iter().flatten())
+        {
             self.textures.release(&id);
         }
         // the snow's and the water's own textures, made again on the new

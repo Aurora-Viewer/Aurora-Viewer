@@ -4467,7 +4467,7 @@ impl App {
         self.vf_end_session();
         self.director.session_ended();
         self.attention.title.set_account(None);
-        self.placed_reset();
+        self.placed_end_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -15180,9 +15180,7 @@ impl App {
             );
         if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             env = Environment::from_eep(
-                &crate::world::eep::SkyFrame::with_sun(
-                    glam::Quat::from_rotation_z(self.avatar_studio.yaw) * Vec3::new(0.3, -0.4, 0.86).normalize(),
-                ),
+                &crate::avatar_studio::sky(self.avatar_studio.yaw, !self.placed_only()),
                 &crate::world::eep::WaterFrame::default(),
                 glam::Vec2::ZERO,
                 64.0,
@@ -15379,7 +15377,7 @@ impl App {
             }
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
+        let (lights, spot_shadows) = if in_world && !scene_paused {
             let placed = self.placed_lights_frame(&mut gfx.renderer);
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
@@ -15395,7 +15393,8 @@ impl App {
                     gfx.renderer.max_texture_dimension(),
                 ),
                 placed_shadows: self.photo_shadow_quality() > 0,
-                world_lights: !self.placed_only(),
+                // (the Avatar Studio shows none of the world: none of its lights)
+                world_lights: studio_view.is_none() && !self.placed_only(),
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
@@ -15403,7 +15402,12 @@ impl App {
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
-        let (lights, spot_shadows) = self.with_moment_light(lights, spot_shadows);
+        // (nor do the moments light the Studio's own stage)
+        let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
+            (lights, spot_shadows)
+        } else {
+            self.with_moment_light(lights, spot_shadows)
+        };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
@@ -15662,6 +15666,7 @@ impl App {
             water_height: self.world.main_water_height(),
             void_water: self.scene.void_water(),
             shadows: sun_shadows,
+            projector_shadows_only: false,
             shadows_to_come,
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
@@ -15992,37 +15997,44 @@ impl App {
                 _ => {}
             }
         }
-        // AURORA_DEMO_POINTER="x,y[,l|r|s|h][;x,y…]": the pointer at these window
+        // AURORA_DEMO_POINTER="x,y[,l|r|s|h|d][;x,y…]": the pointer at these window
         // pixels from frame 300, one point every 60 frames (hover states,
         // sub-menus); ",l"/",r" left-/right-clicks the interface there; ",s"
         // leaves the pointer at rest there instead of moving it every frame
-        // (egui only shows a tooltip under a pointer at rest)
+        // (egui only shows a tooltip under a pointer at rest); ",d" drags from
+        // there to the next point with the left button
         if self.demo
             && self.frame_count >= 300
             && let Ok(v) = std::env::var("AURORA_DEMO_POINTER")
         {
-            let points: Vec<(f32, f32, Option<egui::PointerButton>, bool, u64)> = v
+            let points: Vec<(f32, f32, Option<egui::PointerButton>, bool, u64, bool)> = v
                 .split(';')
                 .filter_map(|pt| {
                     let mut it = pt.split(',').map(str::trim);
                     let x = it.next()?.parse().ok()?;
                     let y = it.next()?.parse().ok()?;
-                    let (button, still, release) = match it.next() {
+                    let word = it.next();
+                    let (button, still, release) = match word {
                         Some("l") => (Some(egui::PointerButton::Primary), false, 3),
                         Some("r") => (Some(egui::PointerButton::Secondary), false, 3),
                         Some("h") => (Some(egui::PointerButton::Primary), true, 59),
+                        Some("d") => (Some(egui::PointerButton::Primary), false, 55),
                         Some("s") => (None, true, 3),
                         _ => (None, false, 3),
                     };
-                    Some((x, y, button, still, release))
+                    Some((x, y, button, still, release, word == Some("d")))
                 })
                 .collect();
             let step = (self.frame_count - 300) / 60;
             let i = (step as usize).min(points.len().saturating_sub(1));
-            if let Some(&(x, y, button, still, release)) = points.get(i) {
+            if let Some(&(x, y, button, still, release, drag)) = points.get(i) {
                 let ppp = self.egui_ctx.pixels_per_point().max(0.1);
-                let pos = egui::pos2(x / ppp, y / ppp);
                 let click_frame = (self.frame_count - 300) % 60;
+                let mut pos = egui::pos2(x / ppp, y / ppp);
+                if drag && let Some(to) = points.get(i + 1) {
+                    let way = (click_frame.saturating_sub(8) as f32 / 40.0).min(1.0);
+                    pos = pos.lerp(egui::pos2(to.0 / ppp, to.1 / ppp), way);
+                }
                 // at rest: only brought (back) there when it is elsewhere
                 if !still || self.egui_ctx.input(|i| i.pointer.latest_pos()) != Some(pos) {
                     raw.events.push(egui::Event::PointerMoved(pos));
@@ -16277,7 +16289,7 @@ impl App {
             // the layers the bars no longer draw at their scale lose it
             ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
-            self.studio_overlay(ui.ctx());
+            self.studio_overlay(ui.ctx(), &projector);
             if self.demo {
                 crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
             }
