@@ -9563,6 +9563,7 @@ impl App {
                 size: (r.heightmap.size_x, r.heightmap.size_y),
                 caps: &r.caps,
                 voice_server: &r.voice_server,
+                stun_servers: (!second_life).then_some(&r.opensim.stun_servers[..]),
             })
             .collect();
         let inputs = crate::voice::VoiceInputs {

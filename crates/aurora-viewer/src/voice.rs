@@ -64,9 +64,10 @@ pub struct VoiceInputs<'a> {
     pub agent_id: Uuid,
     /// Grid id for the STUN servers ("agni" / "aditi").
     pub grid: &'a str,
-    /// The only STUN servers of another grid, those its region names, none
-    /// when it names none; None on Second Life, whose own are asked
-    /// (getConnectionOptions, Firestorm, indra/newview/llvoicewebrtc.cpp).
+    /// The only STUN servers of another grid, those the agent's region
+    /// names, none when it names none; None on Second Life, whose own are
+    /// asked (getConnectionOptions, Firestorm,
+    /// indra/newview/llvoicewebrtc.cpp).
     pub stun_servers: Option<&'a [String]>,
     pub region: Option<u64>,
     /// Current region permissions, unknown until its handshake arrives.
@@ -115,6 +116,10 @@ pub struct VoiceRegion<'a> {
     pub caps: &'a HashMap<String, String>,
     /// SimulatorFeatures VoiceServerType ("" until known).
     pub voice_server: &'a str,
+    /// As `VoiceInputs::stun_servers`, for this region: its voice server may
+    /// be reached through others than the agent's region names. (Firestorm
+    /// asks those of the agent's region for a neighbour too.)
+    pub stun_servers: Option<&'a [String]>,
 }
 
 /// The channel to be on ([`Voice::wanted`]): its key, its kind and the
@@ -129,12 +134,15 @@ struct Link {
     muted: HashSet<Uuid>,
     /// Volumes sent to this connection, per resident.
     volumes: HashMap<Uuid, f32>,
+    /// The STUN servers it was given (`VoiceConnectParams::stun_servers`).
+    stun_servers: Option<Vec<String>>,
 }
 
 impl Link {
-    fn new(session: VoiceSession) -> Self {
+    fn new(session: VoiceSession, stun_servers: Option<&[String]>) -> Self {
         Self {
             session,
+            stun_servers: stun_servers.map(<[String]>::to_vec),
             muted: HashSet::new(),
             volumes: HashMap::new(),
         }
@@ -142,6 +150,13 @@ impl Link {
 
     fn connected(&self) -> bool {
         matches!(self.session.status(), VoiceStatus::Connected)
+    }
+
+    /// Its region names other STUN servers now, and it is not connected: it
+    /// would try again with the old ones only. Firestorm reads the list at
+    /// each attempt (getConnectionOptions); a connection that works stays.
+    fn outdated(&self, stun_servers: Option<&[String]>) -> bool {
+        self.stun_servers.as_deref() != stun_servers && !self.connected()
     }
 }
 
@@ -249,8 +264,7 @@ impl Voice {
         let Some(wanted) = wanted_neighbours(self.session.as_ref().map(|(k, _)| k), v) else {
             return;
         };
-        let gone: Vec<u64> = self.neighbours.keys().filter(|h| !wanted.contains(h)).copied().collect();
-        for handle in gone {
+        for handle in self.neighbours_to_leave(&wanted, v.regions) {
             if let Some(link) = self.neighbours.remove(&handle) {
                 log::info!("voice: leaving neighbour region");
                 self.closing.push(link.session.disconnect());
@@ -260,24 +274,25 @@ impl Voice {
             if !wanted.contains(&r.handle) || self.neighbours.contains_key(&r.handle) {
                 continue;
             }
-            let Some(provision) = r.caps.get("ProvisionVoiceAccountRequest") else {
+            let Some(params) = neighbour_params(r, v) else {
                 continue;
             };
             log::info!("voice: joining neighbour region (listen-only)");
-            let params = VoiceConnectParams {
-                provision_cap_url: provision.clone(),
-                signaling_cap_url: r.caps.get("VoiceSignalingRequest").cloned(),
-                agent_id: v.agent_id,
-                voice_server_type: r.voice_server.to_owned(),
-                // the neighbour's region-wide channel: no parcel id
-                channel: ChannelKind::Local { parcel_local_id: None },
-                grid: v.grid.to_owned(),
-                stun_servers: v.stun_servers.map(<[String]>::to_vec),
-            };
             let session = VoiceSession::connect(v.http.clone(), params, engine.voice_sink());
             session.set_primary(false);
-            self.neighbours.insert(r.handle, Link::new(session));
+            self.neighbours.insert(r.handle, Link::new(session, r.stun_servers));
         }
+    }
+
+    /// The neighbours' channels to leave: those no longer `wanted`, and the
+    /// outdated ones, joined afresh.
+    fn neighbours_to_leave(&self, wanted: &HashSet<u64>, regions: &[VoiceRegion]) -> Vec<u64> {
+        let outdated = |handle: u64, link: &Link| regions.iter().any(|r| r.handle == handle && link.outdated(r.stun_servers));
+        self.neighbours
+            .iter()
+            .filter(|&(h, link)| !wanted.contains(h) || outdated(*h, link))
+            .map(|(h, _)| *h)
+            .collect()
     }
 
     /// The primary connection, then the neighbours'.
@@ -488,7 +503,11 @@ impl Voice {
         let wanted = Self::wanted(&v, current.as_ref());
         match self.through_crossing(wanted, current.as_ref(), v.parcel.is_some()) {
             Ok(Some((key, channel, provision, signaling))) => {
-                if self.session.as_ref().map(|(k, _)| k) != Some(&key) && !self.promote(&key) {
+                let joined = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|(k, link)| *k == key && !link.outdated(v.stun_servers));
+                if !joined && !self.promote(&key) {
                     // changing channel: leave the old one first (the drop
                     // detaches the microphone at once, then logs out)
                     self.leave();
@@ -508,7 +527,7 @@ impl Voice {
                         };
                         let s = VoiceSession::connect(v.http.clone(), params, engine.voice_sink());
                         s.set_mic(self.mic.clone());
-                        self.session = Some((key, Link::new(s)));
+                        self.session = Some((key, Link::new(s, v.stun_servers)));
                         self.receive_volume = None;
                     }
                 }
@@ -753,6 +772,20 @@ fn wanted_neighbours(current: Option<&ChannelKey>, v: &VoiceInputs) -> Option<Ha
 /// is joined once they are, as the Legacy Viewer looks again at each update.
 fn joinable(region: &VoiceRegion) -> bool {
     aurora_voice::is_webrtc_voice_server(region.voice_server) && region.caps.contains_key("ProvisionVoiceAccountRequest")
+}
+
+/// What joins the region-wide channel of the neighbour `r` (no parcel id);
+/// None without its provisioning capability.
+fn neighbour_params(r: &VoiceRegion, v: &VoiceInputs) -> Option<VoiceConnectParams> {
+    Some(VoiceConnectParams {
+        provision_cap_url: r.caps.get("ProvisionVoiceAccountRequest")?.clone(),
+        signaling_cap_url: r.caps.get("VoiceSignalingRequest").cloned(),
+        agent_id: v.agent_id,
+        voice_server_type: r.voice_server.to_owned(),
+        channel: ChannelKind::Local { parcel_local_id: None },
+        grid: v.grid.to_owned(),
+        stun_servers: r.stun_servers.map(<[String]>::to_vec),
+    })
 }
 
 /// The regions of a crossing from one region-wide channel to another's,
@@ -1162,6 +1195,7 @@ mod tests {
                 size: (256, 256),
                 caps,
                 voice_server: "webrtc",
+                stun_servers: Some(&[]),
             })
             .collect()
     }
@@ -1212,6 +1246,7 @@ mod tests {
             size: (256, 256),
             caps,
             voice_server,
+            stun_servers: Some(&[]),
         };
         assert!(joinable(&region(&caps, "webrtc")));
         assert!(!joinable(&region(&caps, "vivox")));
@@ -1264,6 +1299,52 @@ mod tests {
         )
     }
 
+    /// Two OpenSim regions side by side can name other STUN servers: the
+    /// neighbour's connection asks its own region's.
+    #[test]
+    fn a_neighbours_connection_asks_its_own_regions_stun_servers() {
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let (here, there) = (["stun:here.invalid".to_owned()], ["stun:there.invalid".to_owned()]);
+        let v = VoiceInputs {
+            stun_servers: Some(&here),
+            ..inputs(&http)
+        };
+        let mut region = grid_regions(&caps)[0];
+        region.stun_servers = Some(&there);
+        assert_eq!(neighbour_params(&region, &v).expect("joined").stun_servers, Some(there.to_vec()));
+        // Second Life's: its own servers (VoiceConnectParams::stun_servers)
+        region.stun_servers = None;
+        assert_eq!(neighbour_params(&region, &v).expect("joined").stun_servers, None);
+    }
+
+    /// A region that names other STUN servers: a connection still trying with
+    /// the old ones is joined afresh, the others stay.
+    #[test]
+    fn a_connection_that_tries_old_stun_servers_is_joined_afresh() {
+        let caps = HashMap::new();
+        let (old, new) = (["stun:old.invalid".to_owned()], ["stun:new.invalid".to_owned()]);
+        let mut regions = grid_regions(&caps);
+        regions.truncate(3);
+        let handles: Vec<u64> = regions.iter().map(|r| r.handle).collect();
+        let mut voice = Voice::default();
+        for r in &mut regions {
+            r.stun_servers = Some(&old);
+            voice.neighbours.insert(r.handle, Link::new(vivox_session(), r.stun_servers));
+        }
+        let wanted: HashSet<u64> = handles.iter().copied().collect();
+        assert!(voice.neighbours_to_leave(&wanted, &regions).is_empty());
+        regions[1].stun_servers = Some(&new);
+        assert_eq!(voice.neighbours_to_leave(&wanted, &regions), [handles[1]]);
+        // no longer wanted, whatever its servers
+        let fewer = HashSet::from([handles[0], handles[1]]);
+        let mut leave = voice.neighbours_to_leave(&fewer, &regions);
+        leave.sort_unstable();
+        let mut both = [handles[1], handles[2]];
+        both.sort_unstable();
+        assert_eq!(leave, both);
+    }
+
     /// A crossing onto a joined neighbour: its connection becomes the
     /// primary one with the microphone, the old region's a listen-only
     /// neighbour; the microphone is never on two connections.
@@ -1276,10 +1357,10 @@ mod tests {
         };
         let old = vivox_session();
         old.set_mic(Some(mic));
-        voice.session = Some((ChannelKey::Local { region: 1, parcel: None }, Link::new(old)));
+        voice.session = Some((ChannelKey::Local { region: 1, parcel: None }, Link::new(old, None)));
         let neighbour = vivox_session();
         neighbour.set_primary(false);
-        voice.neighbours.insert(2, Link::new(neighbour));
+        voice.neighbours.insert(2, Link::new(neighbour, None));
 
         // a parcel's own channel next door is joined afresh
         assert!(!voice.promote(&ChannelKey::Local {
@@ -1424,12 +1505,12 @@ mod tests {
         };
         let waiting = Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned());
         let mut voice = Voice {
-            session: Some((estate(1), Link::new(vivox_session()))),
+            session: Some((estate(1), Link::new(vivox_session(), None))),
             ..Default::default()
         };
         let neighbour = vivox_session();
         neighbour.set_primary(false);
-        voice.neighbours.insert(2, Link::new(neighbour));
+        voice.neighbours.insert(2, Link::new(neighbour, None));
         let key = |voice: &Voice| voice.session.as_ref().map(|(key, _)| key.clone());
 
         // a region whose channel is not joined (a teleport): the parcel first
