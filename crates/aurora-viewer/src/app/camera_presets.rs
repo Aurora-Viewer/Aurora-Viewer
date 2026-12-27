@@ -99,6 +99,7 @@ impl App {
                 && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
             {
                 shot.placed = Some(placed.iter().map(|l| frame.keep(l)).collect());
+                shot.placed_only = Some(self.snapshots.ui.placed.only);
             }
         }
         Ok(shot)
@@ -239,8 +240,10 @@ impl App {
             && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
         {
             let lights = lights.iter().map(|l| frame.give(l)).collect();
+            let only = shot.placed_only.unwrap_or(self.snapshots.ui.placed.only);
             self.placed_reset();
             self.snapshots.ui.placed.replace(lights);
+            self.snapshots.ui.placed.only = only;
         }
         self.snapshots.preview_wanted = true;
         self.settings.save();

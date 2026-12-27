@@ -742,13 +742,13 @@ fn build_commands_reserve_logical_keys_and_preserve_text_alt_camera_and_closed_t
         kb.set(Action::Forward, 0, Some(Binding::captured(input.clone(), KeyMods::default())));
         kb.set(Action::CamZoomIn, 0, Some(Binding::captured(input.clone(), KeyMods::default())));
         let mut down = std::collections::HashSet::from([input.clone()]);
-        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, true, &mut down).is_some());
+        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, true, &mut down).is_some());
         assert!(down.is_empty());
         assert!(!kb.held(Action::Forward, &down, KeyMods::default()));
         assert!(!kb.held(Action::CamZoomIn, &down, KeyMods::default()));
         // A focused field owns its own editing events, even if build is open.
-        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, &mut down).is_none());
-        assert!(super::super::Shortcut::take_native_key(&key, code, KeyMods { alt: true, ..mods }, true, true, &mut down).is_none());
+        assert!(super::super::Shortcut::take_native_key(&key, code, mods, true, false, false, &mut down).is_none());
+        assert!(super::super::Shortcut::take_native_key(&key, code, KeyMods { alt: true, ..mods }, true, false, true, &mut down).is_none());
     }
     assert!(
         super::super::Shortcut::from_key(
@@ -757,11 +757,12 @@ fn build_commands_reserve_logical_keys_and_preserve_text_alt_camera_and_closed_t
                 ctrl: true,
                 ..Default::default()
             },
+            false,
             false
         )
         .is_none()
     );
-    assert!(super::super::Shortcut::from_key(egui::Key::G, KeyMods::default(), false).is_none());
+    assert!(super::super::Shortcut::from_key(egui::Key::G, KeyMods::default(), false, false).is_none());
 }
 
 #[test]

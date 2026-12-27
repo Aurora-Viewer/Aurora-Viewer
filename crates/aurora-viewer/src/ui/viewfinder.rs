@@ -21,6 +21,8 @@ mod light;
 mod looks;
 pub mod placed_lights;
 mod presets;
+pub(super) mod side_panel;
+pub(super) use controls::segmented;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
@@ -111,6 +113,8 @@ pub struct Viewfinder {
     covered: Option<(String, Option<(String, bool)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
+    /// The dock's columns this frame (`columns_on`).
+    columns: usize,
     /// AE-L: the automatic exposure held.
     pub ae_lock: bool,
     /// The self-timer runs: when the photo goes (egui's clock).
@@ -195,6 +199,9 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
+    /// The dock's Inventory and Edit buttons.
+    pub inventory: DockTool,
+    pub edit: DockTool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
     /// What the light panel's studio lights are placed with; None where
@@ -204,6 +211,19 @@ pub struct Frame<'a> {
     pub placed_texture: Option<placed_lights::ShownTexture>,
     /// The interface's pictures, by texture.
     pub images: &'a std::collections::HashMap<uuid::Uuid, egui::TextureHandle>,
+}
+
+/// The dock's Inventory and Edit buttons (app/photo_inventory.rs,
+/// app/photo_edit.rs).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum DockTool {
+    /// None in the outfit's square photo mode.
+    #[default]
+    Absent,
+    /// Greyed: RLVa's @showinv, or its locks on building.
+    Blocked,
+    Closed,
+    Open,
 }
 
 /// The keys the help and the hints name.
@@ -240,6 +260,10 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
+    /// The inventory opened over the picture, or closed (#2349).
+    Inventory,
+    /// The Build tools opened over the picture, or closed.
+    Edit,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
@@ -709,6 +733,7 @@ impl Viewfinder {
         let before = s.clone();
         let light_before = panel.light;
         let screen = ctx.content_rect();
+        self.columns = columns_on(screen, f.inventory);
         let display = s.viewfinder.display;
         let full = display == Display::Full;
         let shows = display != Display::Hidden;
@@ -1090,7 +1115,10 @@ impl Viewfinder {
         if panel.light.clouds_paused {
             line(&mut y, "cloud-filled", aurora_i18n::tr!("photo-vf-clouds-frozen"), p.ink);
         }
-        if !panel.light.attached_lights {
+        // (the world's lights: the worn ones among them)
+        if f.placed.as_ref().is_some_and(|v| v.world_out) {
+            line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-world-lights-off"), p.amber);
+        } else if !panel.light.attached_lights {
             line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-lights-off"), p.amber);
         }
 
@@ -1184,7 +1212,7 @@ impl Viewfinder {
         }
 
         // the histogram
-        let h = Rect::from_min_size(Pos2::new(screen.right() - GAP - 150.0, screen.top() + 52.0), Vec2::new(150.0, 62.0));
+        let h = histogram_place(screen, self.columns);
         back.rect_filled(h, ctx.global_style().visuals.window_corner_radius, p.navy.gamma_multiply(0.45));
         back.rect_stroke(
             h,
@@ -1784,141 +1812,197 @@ impl Viewfinder {
         f: &Frame,
         out: &mut Vec<Out>,
     ) {
-        egui::Area::new(Id::unique("vf_dock"))
+        let one = self.columns < 2;
+        let first = egui::Area::new(Id::unique("vf_dock"))
             .order(Order::Foreground)
             .fade_in(false)
             .pivot(Align2::RIGHT_CENTER)
             .fixed_pos(Pos2::new(screen.right() - 20.0, screen.center().y))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("layout-grid-filled"),
-                        &aurora_i18n::tr!("photo-vf-menu-tip", key = f.keys.menu),
-                        self.menu,
-                    ) {
-                        self.menu = !self.menu;
-                        self.help = false;
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("adjustments-horizontal-filled"),
-                        aurora_i18n::tr!("photo-vf-drawer-tip"),
-                        self.drawer,
-                    ) {
-                        self.drawer = !self.drawer;
-                        self.looks &= !self.drawer;
-                        self.presets &= !self.drawer;
-                        self.light &= !self.drawer;
-                        if self.drawer && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    if dock_button(ui, p, Face::Text("DISP"), aurora_i18n::tr!("photo-vf-disp-tip"), false) {
-                        s.viewfinder.display = s.viewfinder.display.next();
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("device-gamepad-filled"),
-                        aurora_i18n::tr!("photo-vf-pad-toggle-tip"),
-                        s.viewfinder.pad,
-                    ) {
-                        s.viewfinder.pad = !s.viewfinder.pad;
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("snowflake"),
-                        aurora_i18n::tr!("photo-freeze-world-tip"),
-                        panel.freeze_world,
-                    ) {
-                        panel.freeze_world = !panel.freeze_world;
-                    }
-                    // the photo's light, next to the shutter
-                    if dock_button(ui, p, Face::Icon("sun-filled"), aurora_i18n::tr!("photo-vf-light-tip"), self.light) {
-                        self.light = !self.light;
-                        self.drawer &= !self.light;
-                        self.looks &= !self.light;
-                        self.presets &= !self.light;
-                        if self.light && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    // six above the shutter, six under it (the panels of
-                    // the shot together; the session's photos are bottom
-                    // left, `reel_tray`)
-                    ui.add_space(6.0);
-                    self.shutter_button(ui, p, out);
-                    ui.add_space(6.0);
-                    let isolating = self.isolate || f.isolation.mode != crate::snapshot::isolate::Mode::Off;
-                    if dock_button(ui, p, Face::Icon("user-scan"), aurora_i18n::tr!("photo-isolate-tip"), isolating) {
-                        self.isolate = !self.isolate;
-                        self.drawer &= !self.isolate;
-                        self.looks &= !self.isolate;
-                        self.presets &= !self.isolate;
-                        self.light &= !self.isolate;
-                        if !self.isolate {
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("color-filter"),
-                        aurora_i18n::tr!("photo-looks-tip"),
-                        self.looks || !s.looks.is_empty(),
-                    ) {
-                        self.looks = !self.looks;
-                        self.drawer &= !self.looks;
-                        self.presets &= !self.looks;
-                        self.light &= !self.looks;
-                        // opens on the tab of the chosen look
-                        if self.looks
-                            && let Some(layer) = s.looks.get(panel.looks.selected)
-                        {
-                            panel.looks.tab = crate::snapshot::looks::tab_of(&layer.id);
-                        }
-                        if self.looks && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    if dock_button(
-                        ui,
-                        p,
-                        Face::Icon("bookmark-filled"),
-                        aurora_i18n::tr!("camera-presets-tip"),
-                        self.presets,
-                    ) {
-                        self.presets = !self.presets;
-                        self.drawer &= !self.presets;
-                        self.looks &= !self.presets;
-                        self.light &= !self.presets;
-                        if self.presets && self.isolate {
-                            self.isolate = false;
-                            out.push(Out::Isolate(Isolate::Picking(false)));
-                        }
-                    }
-                    // the toolbar's Poser, the interface being hidden: pose
-                    // the avatar without leaving the shot
-                    if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
-                        out.push(Out::Poser);
-                    }
-                    if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
-                        self.help = !self.help;
-                        self.menu = false;
-                    }
-                    if dock_button(ui, p, Face::Icon("x"), aurora_i18n::tr!("photo-vf-exit-tip"), false) {
-                        out.push(Out::Exit);
+                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    self.dock_shot(ui, p, s, panel, f, out);
+                    if one {
+                        ui.add_space(SHUTTER_ROOM);
+                        self.dock_scene(ui, p, s, panel, f, out);
                     }
                 });
             });
+        if one {
+            return;
+        }
+        // (their tops in line)
+        let top = first.response.rect.top();
+        egui::Area::new(Id::unique("vf_dock_scene"))
+            .order(Order::Foreground)
+            .fade_in(false)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(Pos2::new(screen.right() - 20.0 - SHUTTER_SIDE - DOCK_GAP, top))
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    self.dock_scene(ui, p, s, panel, f, out);
+                });
+            });
+    }
+
+    /// The dock down to the shutter: the display and the photo's light.
+    fn dock_shot(&mut self, ui: &mut egui::Ui, p: &Palette, s: &mut Settings, panel: &mut SnapshotUi, f: &Frame, out: &mut Vec<Out>) {
+        if dock_button(
+            ui,
+            p,
+            Face::Icon("layout-grid-filled"),
+            &aurora_i18n::tr!("photo-vf-menu-tip", key = f.keys.menu),
+            self.menu,
+        ) {
+            self.menu = !self.menu;
+            self.help = false;
+        }
+        if dock_button(
+            ui,
+            p,
+            Face::Icon("adjustments-horizontal-filled"),
+            aurora_i18n::tr!("photo-vf-drawer-tip"),
+            self.drawer,
+        ) {
+            self.drawer = !self.drawer;
+            self.looks &= !self.drawer;
+            self.presets &= !self.drawer;
+            self.light &= !self.drawer;
+            if self.drawer && self.isolate {
+                self.isolate = false;
+                out.push(Out::Isolate(Isolate::Picking(false)));
+            }
+        }
+        if dock_button(ui, p, Face::Text("DISP"), aurora_i18n::tr!("photo-vf-disp-tip"), false) {
+            s.viewfinder.display = s.viewfinder.display.next();
+        }
+        if dock_button(
+            ui,
+            p,
+            Face::Icon("device-gamepad-filled"),
+            aurora_i18n::tr!("photo-vf-pad-toggle-tip"),
+            s.viewfinder.pad,
+        ) {
+            s.viewfinder.pad = !s.viewfinder.pad;
+        }
+        if dock_button(
+            ui,
+            p,
+            Face::Icon("snowflake"),
+            aurora_i18n::tr!("photo-freeze-world-tip"),
+            panel.freeze_world,
+        ) {
+            panel.freeze_world = !panel.freeze_world;
+        }
+        // the photo's light, next to the shutter
+        if dock_button(ui, p, Face::Icon("sun-filled"), aurora_i18n::tr!("photo-vf-light-tip"), self.light) {
+            self.light = !self.light;
+            self.drawer &= !self.light;
+            self.looks &= !self.light;
+            self.presets &= !self.light;
+            if self.light && self.isolate {
+                self.isolate = false;
+                out.push(Out::Isolate(Isolate::Picking(false)));
+            }
+        }
+        // six above the shutter, the rest under it (the panels
+        // of the shot together; the session's photos are bottom
+        // left, `reel_tray`)
+        ui.add_space(SHUTTER_ROOM);
+        self.shutter_button(ui, p, out);
+    }
+
+    /// The dock from the shutter down, or its second column: what the photo
+    /// shows, the tools of the scene, the help and the way out.
+    fn dock_scene(&mut self, ui: &mut egui::Ui, p: &Palette, s: &mut Settings, panel: &mut SnapshotUi, f: &Frame, out: &mut Vec<Out>) {
+        let isolating = self.isolate || f.isolation.mode != crate::snapshot::isolate::Mode::Off;
+        if dock_button(ui, p, Face::Icon("user-scan"), aurora_i18n::tr!("photo-isolate-tip"), isolating) {
+            self.isolate = !self.isolate;
+            self.drawer &= !self.isolate;
+            self.looks &= !self.isolate;
+            self.presets &= !self.isolate;
+            self.light &= !self.isolate;
+            if !self.isolate {
+                out.push(Out::Isolate(Isolate::Picking(false)));
+            }
+        }
+        if dock_button(
+            ui,
+            p,
+            Face::Icon("color-filter"),
+            aurora_i18n::tr!("photo-looks-tip"),
+            self.looks || !s.looks.is_empty(),
+        ) {
+            self.looks = !self.looks;
+            self.drawer &= !self.looks;
+            self.presets &= !self.looks;
+            self.light &= !self.looks;
+            // opens on the tab of the chosen look
+            if self.looks
+                && let Some(layer) = s.looks.get(panel.looks.selected)
+            {
+                panel.looks.tab = crate::snapshot::looks::tab_of(&layer.id);
+            }
+            if self.looks && self.isolate {
+                self.isolate = false;
+                out.push(Out::Isolate(Isolate::Picking(false)));
+            }
+        }
+        if dock_button(
+            ui,
+            p,
+            Face::Icon("bookmark-filled"),
+            aurora_i18n::tr!("camera-presets-tip"),
+            self.presets,
+        ) {
+            self.presets = !self.presets;
+            self.drawer &= !self.presets;
+            self.looks &= !self.presets;
+            self.light &= !self.presets;
+            if self.presets && self.isolate {
+                self.isolate = false;
+                out.push(Out::Isolate(Isolate::Picking(false)));
+            }
+        }
+        // the toolbar's Poser, the interface being hidden: pose
+        // the avatar without leaving the shot
+        if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
+            out.push(Out::Poser);
+        }
+        // the toolbar's Inventory: change clothes or add an item
+        // without leaving the shot
+        if f.inventory != DockTool::Absent {
+            let blocked = f.inventory == DockTool::Blocked;
+            let tip = if blocked {
+                aurora_i18n::tr!("photo-vf-inventory-blocked-tip")
+            } else {
+                aurora_i18n::tr!("photo-vf-inventory-tip")
+            };
+            let lit = f.inventory == DockTool::Open;
+            if dock_button_if(ui, p, Face::Icon("briefcase-filled"), tip, lit, !blocked) {
+                out.push(Out::Inventory);
+            }
+        }
+        // the toolbar's "Build - Edit": move a prop, or what is worn
+        if f.edit != DockTool::Absent {
+            let blocked = f.edit == DockTool::Blocked;
+            let tip = if blocked {
+                aurora_i18n::tr!("photo-vf-edit-blocked-tip")
+            } else {
+                aurora_i18n::tr!("photo-vf-edit-tip")
+            };
+            if dock_button_if(ui, p, Face::Icon("pointer-filled"), tip, f.edit == DockTool::Open, !blocked) {
+                out.push(Out::Edit);
+            }
+        }
+        if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
+            self.help = !self.help;
+            self.menu = false;
+        }
+        if dock_button(ui, p, Face::Icon("x"), aurora_i18n::tr!("photo-vf-exit-tip"), false) {
+            out.push(Out::Exit);
+        }
     }
 
     /// The session's photos (`ui::photo_reel::tray`), floating: dragged by
@@ -2020,7 +2104,7 @@ impl Viewfinder {
     /// The round shutter: pressed, the focus; released on it, the photo;
     /// let go elsewhere, nothing.
     fn shutter_button(&mut self, ui: &mut egui::Ui, p: &Palette, out: &mut Vec<Out>) {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(66.0), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SHUTTER_SIDE), Sense::click_and_drag());
         let down = resp.is_pointer_button_down_on();
         if down && !self.mouse_down {
             self.mouse_down = true;
@@ -2208,7 +2292,7 @@ impl Viewfinder {
                             ));
                             v.push((
                                 aurora_i18n::tr!("photo-vf-help-escape").to_owned(),
-                                aurora_i18n::tr!("photo-vf-help-escape-text"),
+                                aurora_i18n::tr!("photo-vf-help-escape-order"),
                             ));
                             v
                         }),
@@ -2258,33 +2342,14 @@ impl Viewfinder {
         view: &View,
         out: &mut Vec<Out>,
     ) {
-        egui::Area::new(Id::unique("vf_drawer"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(Pos2::new(screen.right() - 84.0, screen.top() + 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(316.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-drawer"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.drawer = false;
-                            }
-                        });
-                    });
-                    let mut actions = Vec::new();
-                    // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 190.0).max(160.0);
-                    panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
-                    out.extend(actions.into_iter().map(Out::Panel));
-                });
-            });
+        side_panel::shell(ctx, p, "vf_drawer", screen, dock_left(screen, self.columns), &mut |ui| {
+            if side_panel::title(ui, p, aurora_i18n::tr!("photo-vf-drawer")) {
+                self.drawer = false;
+            }
+            let mut actions = Vec::new();
+            panel.drawer(ui, p, s, fov, default_fov, view, screen, &mut actions);
+            out.extend(actions.into_iter().map(Out::Panel));
+        });
     }
 }
 
@@ -2433,6 +2498,54 @@ enum Face<'a> {
 
 /// The side of a dock button.
 pub(crate) const DOCK_SIDE: f32 = 44.0;
+/// Between two of the dock's buttons.
+const DOCK_GAP: f32 = 10.0;
+/// The shutter's button, and the room above and under it.
+const SHUTTER_SIDE: f32 = 66.0;
+const SHUTTER_ROOM: f32 = 6.0;
+/// Kept clear at the top and at the bottom of the window: the top bar and the
+/// sharp zone's text, at the dock's side.
+const DOCK_CLEAR: f32 = 58.0;
+
+/// The dock's columns, for `buttons` in `room` points of height: a second
+/// one, left of the shutter's, when one is too tall (a 1080p screen at 125 %).
+fn dock_columns(room: f32, buttons: usize) -> usize {
+    let height = buttons as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM;
+    if height <= room { 1 } else { 2 }
+}
+
+/// Left of the dock: where its panels open and the windows over the picture
+/// stop.
+fn dock_left(screen: Rect, columns: usize) -> f32 {
+    // (the second column stands clear of the shutter, wider than the buttons)
+    let second = if columns > 1 {
+        DOCK_SIDE + DOCK_GAP + (SHUTTER_SIDE - DOCK_SIDE) / 2.0
+    } else {
+        0.0
+    };
+    screen.right() - 84.0 - second
+}
+
+/// The histogram: beside the dock, above where the panels start.
+fn histogram_place(screen: Rect, columns: usize) -> Rect {
+    let size = Vec2::new(150.0, 62.0);
+    Rect::from_min_size(Pos2::new(dock_left(screen, columns) - size.x, screen.top() + 52.0), size)
+}
+
+/// The dock's columns on this `screen`: twelve buttons, and the inventory's
+/// with Edit's, which are absent together (the outfit's square photo mode).
+fn columns_on(screen: Rect, inventory: DockTool) -> usize {
+    let buttons = if inventory == DockTool::Absent { 12 } else { 14 };
+    dock_columns(screen.height() - 2.0 * DOCK_CLEAR, buttons)
+}
+
+/// The room of the windows over the picture (the poser's, the inventory's…):
+/// the whole `screen` but the dock, whose shutter stays in reach. A window
+/// against the right edge moves clear of it, and comes back with the room.
+pub(crate) fn windows_room(screen: Rect, inventory: DockTool) -> Rect {
+    let right = dock_left(screen, columns_on(screen, inventory));
+    Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom()))
+}
 
 /// The face of the dock's buttons, shared by everything of photo mode that
 /// sits over the world like them (the reel's tray, its quick view): the
@@ -2466,14 +2579,23 @@ pub(crate) fn dock_frame(p: &Palette, visuals: &egui::Visuals, margin: i8) -> eg
 
 /// A 44-point button of the dock; true when clicked.
 fn dock_button(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DOCK_SIDE), Sense::click());
-    dock_face(ui.painter(), p, rect, resp.hovered(), on, 1.0);
+    dock_button_if(ui, p, face, tip, on, true)
+}
+
+/// `dock_button`; not `enabled`, it is greyed, takes no click and its tip
+/// says why.
+fn dock_button_if(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool, enabled: bool) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DOCK_SIDE), sense);
+    let alpha = if enabled { 1.0 } else { 0.5 };
+    let ink = p.ink.gamma_multiply(alpha);
+    dock_face(ui.painter(), p, rect, enabled && resp.hovered(), on, alpha);
     match face {
-        Face::Icon(name) => icon(ui.painter(), name, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), p.ink),
+        Face::Icon(name) => icon(ui.painter(), name, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), ink),
         Face::Text(text) => {
             let size = if text.chars().count() == 1 { 16.0 } else { 11.0 };
             ui.painter()
-                .text(rect.center(), Align2::CENTER_CENTER, text, bold(ui.ctx(), size), p.ink);
+                .text(rect.center(), Align2::CENTER_CENTER, text, bold(ui.ctx(), size), ink);
         }
     }
     keep_keys(&resp);
@@ -2812,6 +2934,92 @@ mod origin_tests {
         assert!(!v.follow_origin((256_256, 256_000)), "the same one again");
         assert!(v.follow_origin((256_000, 256_000)));
         assert_eq!(v.last_point, Some(p));
+    }
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    #[test]
+    fn the_dock_folds_in_two_when_the_window_is_too_short() {
+        // a column of 12 is 726 points tall, of 14, 834
+        assert_eq!(dock_columns(834.0, 14), 1);
+        assert_eq!(dock_columns(833.0, 14), 2);
+        assert_eq!(dock_columns(726.0, 12), 1);
+        assert_eq!(dock_columns(725.0, 12), 2);
+        let on = |height: f32, inventory| columns_on(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), inventory);
+        assert_eq!(on(950.0, DockTool::Closed), 1);
+        assert_eq!(on(949.0, DockTool::Closed), 2);
+        assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
+        assert_eq!(on(864.0, DockTool::Absent), 1);
+    }
+
+    /// The Inventory button with @showinv: seen, greyed, and it does nothing.
+    #[test]
+    fn a_greyed_button_takes_no_click() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let clicked = |enabled: bool| {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let at = Pos2::new(100.0 + DOCK_SIDE / 2.0, 100.0 + DOCK_SIDE / 2.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let frames = [vec![], vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]];
+            let mut clicks = 0;
+            for (n, events) in frames.into_iter().enumerate() {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                        time: Some(n as f64 * 0.1),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::Area::new(Id::unique("dock_button_test"))
+                            .fade_in(false)
+                            .fixed_pos(Pos2::new(100.0, 100.0))
+                            .show(ui.ctx(), |ui| {
+                                clicks += usize::from(dock_button_if(ui, &p, Face::Text("?"), "tip", false, enabled));
+                            });
+                    },
+                );
+                let _ = crate::ui::login::test_output(output);
+            }
+            clicks
+        };
+        assert_eq!(clicked(true), 1);
+        assert_eq!(clicked(false), 0);
+    }
+
+    #[test]
+    fn the_histogram_stands_clear_of_the_dock_and_the_panels() {
+        for (w, h) in [(1280.0, 640.0), (1600.0, 900.0), (1920.0, 1080.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            for columns in [1, 2] {
+                let place = histogram_place(screen, columns);
+                assert_eq!(place.right(), dock_left(screen, columns));
+                assert_eq!(place.size(), Vec2::new(150.0, 62.0));
+                assert!(place.bottom() < screen.top() + side_panel::TOP);
+            }
+        }
+    }
+
+    #[test]
+    fn panels_and_windows_stop_at_the_dock() {
+        let tall = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 1080.0));
+        let short = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 800.0));
+        assert_eq!(dock_left(tall, 1), 1452.0);
+        assert_eq!(dock_left(short, 2), 1387.0);
+        for (screen, right) in [(tall, 1452.0), (short, 1387.0)] {
+            let room = windows_room(screen, DockTool::Open);
+            assert_eq!(room, Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom())));
+        }
     }
 }
 

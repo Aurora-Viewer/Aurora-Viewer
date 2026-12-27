@@ -1286,6 +1286,29 @@ pub struct Projector {
     /// its near plane, 1 at its reach), as LLPipeline::generateSunShadow
     /// draws the shadow of a projector.
     pub shadow_matrix: Mat4,
+    /// Radius of the light (m): its shadows soften with the distance from
+    /// what casts them, those of its map (softbox_shadow.wgsl) and those of
+    /// its traced rays, which go to a disc of this radius (rt_lights.wgsl
+    /// `light_size`). 0: a lamp without a size.
+    pub light_radius: f32,
+}
+
+/// The radius of a light whose size, in metres from edge to edge, is `value`
+/// (`AURORA_PROJECTOR_SIZE`): 0.3 to 2 m; 0, no size, for anything that is
+/// not a positive number.
+fn radius_of_size(value: Option<&str>) -> f32 {
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(size) if size.is_finite() && size > 0.0 => size.clamp(0.3, 2.0) * 0.5,
+        _ => 0.0,
+    }
+}
+
+/// The radius every projector is made with, read once: `AURORA_PROJECTOR_SIZE`,
+/// to see and measure the softbox's shadows on any projector. A studio softbox
+/// then takes its own size (the viewer's snapshot/placed_lights.rs).
+fn radius_from_env() -> f32 {
+    static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RADIUS.get_or_init(|| radius_of_size(std::env::var("AURORA_PROJECTOR_SIZE").ok().as_deref()))
 }
 
 /// A projector of the frame's light list that casts shadows: Firestorm draws
@@ -1345,6 +1368,7 @@ impl Projector {
             focus: params.y,
             ambiance: params.z,
             texture,
+            light_radius: radius_from_env(),
         }
     }
 }
@@ -1953,6 +1977,12 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
+    /// `other` asks for the same shadow atlas (`Backend::make_shadows`).
+    pub(crate) fn asks_same_atlas(&self, other: &RenderSettings) -> bool {
+        (self.shadow_resolution, self.shelter_resolution, self.projector_shadow_limit)
+            == (other.shadow_resolution, other.shelter_resolution, other.projector_shadow_limit)
+    }
+
     /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
     /// or the rain; the renderer draws it for Ray Reconstruction's guides
     /// too (renderer.rs, `rr_wanted`).
@@ -3116,9 +3146,39 @@ impl ShaderWork {
     }
 }
 
+/// The video memory of the render targets that follow the image's size, as
+/// last made (`RenderStats::target_memory`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetMemory {
+    /// The world's targets, and the pixels the world is drawn at: fewer than
+    /// the image's when it is upscaled.
+    pub world: u64,
+    pub world_pixels: u64,
+    /// The anti-aliasing's (TAA, FSR, DLSS), and the pixels it draws.
+    pub taa: u64,
+    pub taa_pixels: u64,
+    /// The lists of the exact blend order (`blend_exact.rs`) for the world's
+    /// pixels while that order is on, whether this view has made them or not:
+    /// a view makes them with its first blended face, and one too large for a
+    /// binding of the device has none (`Renderer::blend_lists_fit`).
+    pub blend_lists: u64,
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
+    /// The reflection probe slots the backend holds (`Probes::slots`): fewer
+    /// than the settings ask for while the video memory refuses the larger
+    /// set. In a headset session, those both eyes hold. 0 until the backend
+    /// has answered a frame.
+    pub probe_slots: u32,
+    /// Which reflection probe set the frame was drawn with, a later made one
+    /// having the higher number: a new set holds no capture, also when it
+    /// has as many slots as the viewer already placed probes in. In a headset
+    /// session, once its eyes draw, the later made of theirs, also for the
+    /// frames the headset skips and the window draws. 0 until the backend has answered a
+    /// frame.
+    pub probe_set: u32,
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
     /// The window's image is kept, not presented: the compositor has not
@@ -3183,6 +3243,8 @@ pub struct RenderStats {
     /// when they were last made. A photo pass needs as much for each of its
     /// pixels, besides its output and readback.
     pub target_bytes_per_pixel: Option<f32>,
+    /// The same video memory in its two parts, measured then.
+    pub target_memory: Option<TargetMemory>,
     /// CPU time the main thread spent on the frame's rendering (ms): the
     /// whole encoding when the renderer runs on it, only the frame packet
     /// with a render thread.
@@ -3488,6 +3550,18 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_projector_size_is_read_in_metres_edge_to_edge() {
+        use super::radius_of_size;
+        assert_eq!(radius_of_size(None), 0.0);
+        assert_eq!(radius_of_size(Some("1")), 0.5);
+        assert_eq!(radius_of_size(Some(" 0.1 ")), 0.15); // 0.3 m at least
+        assert_eq!(radius_of_size(Some("9")), 1.0); // 2 m at most
+        for none in ["wide", "0", "-1", "NaN", "inf"] {
+            assert_eq!(radius_of_size(Some(none)), 0.0, "{none}");
+        }
+    }
+
     #[test]
     fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
         use super::WindFrame;
