@@ -19,6 +19,21 @@ const EXTENSION: &str = "rev";
 const GENERATION: &str = "generation";
 const CLEARED: &str = "cleared";
 const CLEAR_INCOMPLETE: &str = "clear-incomplete";
+
+static DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refuse new writes and key creation (in-app uninstall removes the key
+/// while the viewer is still running).
+pub(crate) fn disable_writes() {
+    DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The vault lock that also guards key creation/deletion.
+pub(crate) fn vault_lock() -> io::Result<std::fs::File> {
+    let dir = crate::settings::config_dir();
+    fs::create_dir_all(&dir)?;
+    lock_file(&dir.join("script-history-vault.lock"))
+}
 const VERSION: u32 = 1;
 pub(crate) const STORE_ENTRY: (&str, &str) = ("Aurora Viewer script history", "local revisions v1");
 
@@ -110,6 +125,9 @@ fn vault_key_inner(scope: &Scope, create: bool) -> io::Result<(Key, bool)> {
     match entry.get_secret() {
         Ok(bytes) => bytes.try_into().map(Key::from_bytes).map(|key| (key, false)).map_err(|_| failed()),
         Err(keyring::Error::NoEntry) if create => {
+            if DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(failed());
+            }
             let key = Key::random().ok_or_else(failed)?;
             entry.set_secret(key.as_bytes()).map_err(|_| failed())?;
             Ok((key, true))
@@ -341,6 +359,9 @@ pub(super) fn append(
     saved: Revision,
     limit: usize,
 ) -> io::Result<()> {
+    if DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(io::Error::other("script history disabled"));
+    }
     let _lock = scope.lock()?;
     let (key, created) = vault_key_inner(scope, true)?;
     if created && scope.account.is_dir() {

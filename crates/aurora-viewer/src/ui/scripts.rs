@@ -33,7 +33,7 @@ mod folding;
 mod graphemes;
 mod history;
 mod indent;
-pub(crate) use history::{STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope};
+pub(crate) use history::{STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope, disable_writes as disable_history_writes, vault_lock as history_vault_lock};
 mod preprocessor;
 pub mod recovery;
 mod reference;
