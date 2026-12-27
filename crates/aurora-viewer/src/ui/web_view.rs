@@ -13,6 +13,9 @@
 //   newview/llweb.cpp, newview/llweb.h, media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llfloatermarketplace.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
@@ -467,8 +470,9 @@ impl WebView {
                 Some(launched) => match launched {
                     Ok(mut p) => {
                         // LLViewerMedia::getOpenIDCookie before the first page, like
-                        // Firestorm's postBuild: set the OpenID cookie before navigation
-                        // so the SSO redirect can complete.
+                        // Firestorm's LLFloaterMarketplace::postBuild
+                        // (newview/llfloatermarketplace.cpp): set the OpenID cookie
+                        // before navigation so the SSO redirect can complete.
                         if let Some(c) = cookie {
                             p.set_cookie(c);
                             self.cookie_set = true;
