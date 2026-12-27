@@ -35,7 +35,7 @@ use super::options::{self, Shown};
 use super::settings::{self, Setting};
 use super::{Dialog, LandUi};
 use crate::ui::sheet::{editable, icon_at, lock_line};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use crate::world::World;
 use crate::world::land::{EnvState, PrimUsage, powers};
 use aurora_net::land::{AL_ALLOW_EXPERIENCE, AL_BLOCK_EXPERIENCE, OS_LEASED, RT_GROUP, RT_OTHER, RT_OWNER};
@@ -140,9 +140,9 @@ fn general(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
                 egui::ComboBox::from_id_salt("land_category_aurora")
                     .selected_text(current)
                     .width(if e.compact() { 200.0 } else { e.control_w - 8.0 })
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for (id, label) in options::categories() {
-                            if ui.selectable_label(id == parcel.category, label).clicked() && id != parcel.category {
+                            if widgets::choice_label(ui, id == parcel.category, label).clicked() && id != parcel.category {
                                 extra = Some(Box::new(move |u| u.category = id as u8));
                             }
                         }

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     theme::Palette,
-    ui::widgets::{Floater, flat_button, icon_button},
+    ui::widgets::{ChoiceList as _, Floater, choice_label, flat_button, icon_button},
 };
 use egui::{Id, RichText, Vec2};
 
@@ -536,13 +536,12 @@ impl Help {
             let mut selected = None;
             egui::ComboBox::from_id_salt((id, "help_word"))
                 .selected_text(&self.keyword)
-                .height(220.0)
-                .show_ui(ui, |ui| {
+                .show_choices_within(ui, 220.0, |ui| {
                     for entry in reference::all(self.lua)
                         .iter()
                         .filter(|e| self.filter.is_empty() || e.name.to_lowercase().contains(&self.filter.to_lowercase()))
                     {
-                        if crate::ui::widgets::search_list_item(ui, entry.name == self.keyword, &entry.name).clicked() {
+                        if choice_label(ui, entry.name == self.keyword, &entry.name).clicked() {
                             selected = Some(entry.name.clone());
                         }
                     }
@@ -572,6 +571,24 @@ impl Help {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_help_s_words_open_on_the_current_one() {
+        use crate::ui::widgets::choice_tests::{assert_opens_on, opened};
+        let mut help = Help {
+            open: true,
+            keyword: "llSay".into(),
+            ..Default::default()
+        };
+        let mut settings = ScriptSettings::default();
+        let p = crate::theme::Theme::default().palette();
+        let texts = opened("llSay", |ui| {
+            help.show(ui.ctx(), &p, Id::unique("script_help_words"), "", &mut settings);
+        });
+        assert_opens_on(&texts, "llSay", &reference::all(false)[0].name);
+        assert_eq!(help.keyword, "llSay");
+    }
+
     #[test]
     fn opening_find_preserves_the_selected_match_and_replaces_that_one() {
         let ctx = egui::Context::default();

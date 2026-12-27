@@ -57,7 +57,8 @@
 
 use super::avatar_picker::AvatarPicker;
 use super::context::{self, CtxAction};
-use super::{menu, widgets};
+use super::menu;
+use super::widgets::{self, ChoiceList as _};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::contact_sets::{self, ContactSets};
@@ -2044,9 +2045,9 @@ pub(super) fn sets_tab(
                 egui::ComboBox::from_id_salt("contact_set_combo")
                     .width(combo_w - 8.0)
                     .selected_text(set_label(&choice))
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for s in &set_names {
-                            if ui.selectable_label(choice == *s, s).clicked() {
+                            if widgets::choice_label(ui, choice == *s, s).clicked() {
                                 st.set_choice = Some(s.clone());
                                 st.set_sel.clear();
                             }
@@ -2060,7 +2061,7 @@ pub(super) fn sets_tab(
                             contact_sets::PSEUDONYM,
                             contact_sets::EXTRA_AVS,
                         ] {
-                            if ui.selectable_label(choice == s, set_label(s)).clicked() {
+                            if widgets::choice_label(ui, choice == s, set_label(s)).clicked() {
                                 st.set_choice = Some(s.to_owned());
                                 st.set_sel.clear();
                             }

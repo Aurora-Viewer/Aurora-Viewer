@@ -213,7 +213,7 @@ struct ProjectorU {
     origin: [f32; 4],
     /// Direction, depth of the frustum.
     dir: [f32; 4],
-    /// Near distance, ambiance.
+    /// Near distance, ambiance, the light's radius (0: no size).
     params: [f32; 4],
     /// Texture slot.
     tex: [u32; 4],
@@ -2852,6 +2852,32 @@ fn mask_depth() -> MaskDepth {
     *MODE.get_or_init(|| MaskDepth::parse(std::env::var("AURORA_MASK_DEPTH").ok().as_deref()))
 }
 
+/// Whether the opaque faces of scene pass A write the depth they are tested
+/// against (AURORA_OPAQUE_DEPTH=write, the state before, for an A/B), with
+/// `samples` per pixel.
+fn opaque_depth_write(value: Option<&str>, samples: u32) -> bool {
+    samples > 1 || value.map(str::trim) == Some("write")
+}
+
+#[cfg(test)]
+mod opaque_depth_tests {
+    use super::opaque_depth_write;
+
+    #[test]
+    fn opaque_faces_leave_the_prepass_depth_as_it_is_without_msaa() {
+        assert!(!opaque_depth_write(None, 1));
+        assert!(!opaque_depth_write(Some("anything"), 1));
+        assert!(opaque_depth_write(Some(" write "), 1));
+    }
+
+    #[test]
+    fn opaque_faces_write_their_depth_with_msaa() {
+        for samples in [2, 4, 8] {
+            assert!(opaque_depth_write(None, samples), "x{samples}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod mask_depth_tests {
     use super::MaskDepth;
@@ -4763,6 +4789,12 @@ fn paths_used(u: &FrameU) -> ShaderPaths {
         .with(ShaderPaths::WEATHER, (u.fog_look[2][3] as u32) & 3 != 0)
         // debug_view, light_tiles_checked, LEGACY_NAN_CHECK
         .with(ShaderPaths::DEBUG, mode[2] & 0xff != 0 || mode[1] != 0 || mode[2] & 0x40_0000 != 0)
+        // projector_shadow: a light with a size (params.z) and a shadow map
+        // (tex.y)
+        .with(
+            ShaderPaths::SOFTBOX,
+            u.projectors.iter().any(|p| p.params[2] > 0.0 && p.tex[1] != 0),
+        )
 }
 
 /// The common shader with the optional `paths` compiled in, the others'
@@ -9027,9 +9059,20 @@ impl Backend {
                 ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
             },
         );
+        // Without MSAA, scene pass A starts from the single-sample prepass,
+        // which holds the depth of every opaque face it draws (the same
+        // draws, the same position): written again, that depth stays what it
+        // is, and the write costs the early test (fs_opaque can discard, in
+        // portal_clip, so a face that writes depth is tested after its
+        // shader). Every layer of skin and clothing behind the one seen was
+        // lit for a colour the test then threw away. With MSAA they write it
+        // as before: the pass can then start from an empty depth
+        // (AURORA_MSAA_PREPASS=0).
+        let opaque_depth = opaque_depth_write(std::env::var("AURORA_OPAQUE_DEPTH").ok().as_deref(), samples);
         let opaque = fold_pipe(
             pipeline_fold::Slot::Opaque,
             PipeDesc {
+                depth_write: opaque_depth,
                 gbuf,
                 albedo,
                 ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -9042,6 +9085,7 @@ impl Backend {
         let opaque_2s = fold_pipe(
             pipeline_fold::Slot::Opaque2s,
             PipeDesc {
+                depth_write: opaque_depth,
                 cull: None,
                 gbuf,
                 albedo,
@@ -9188,9 +9232,11 @@ impl Backend {
         // Legacy Viewer's alpha pass (LLDrawPoolAlpha::renderAlpha,
         // LLGLDepthTest's GL_LEQUAL): a blended face lying exactly on an
         // opaque face of the same mesh (a dirt track over a road's grass
-        // base, a decal) shows over it (#3059). The same vertex shader
-        // (`@invariant` position) gives both the very same depth; over a
-        // face of another object, its lead settles it (`sheet_lead`).
+        // base, a decal) shows over it (#3059). The opaque face's depth comes
+        // from the prepass (`vs_depth`), this one's from `vs_main`: the same
+        // computation with an `@invariant` position gives both the very same
+        // depth; over a face of another object, its lead settles it
+        // (`sheet_lead`).
         let static_compare = wgpu::CompareFunction::GreaterEqual;
         let blend = blend_pipe("blend", blend_discard != BlendDiscard::Late, false, 1.0, static_compare);
         let blend_late =
@@ -14554,7 +14600,7 @@ impl Backend {
                     matrix: p.matrix.to_cols_array_2d(),
                     origin: p.origin.extend(p.focus).to_array(),
                     dir: p.direction.extend(p.range).to_array(),
-                    params: [p.near, p.ambiance, 0.0, 0.0],
+                    params: [p.near, p.ambiance, p.light_radius, 0.0],
                     tex: [p.texture, 0, 0, 0],
                 };
                 u.light_projectors[i / 32] |= 1 << (i % 32);
@@ -24996,6 +25042,13 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
         // a reflection pass (misc.w) with nothing on takes none
         assert_eq!(with(&|u| u.misc = [0.0, 0.0, 0.0, 1.0]), ShaderPaths::NONE);
+        // a softbox: a projector with a size and a shadow map
+        let sized = |u: &mut FrameU| (u.projectors[3].params[2], u.projectors[3].tex[1]) = (0.5, 1);
+        assert_eq!(with(&sized), ShaderPaths::SOFTBOX);
+        // without a shadow map there is nothing to soften
+        assert_eq!(with(&|u| u.projectors[3].params[2] = 0.5), ShaderPaths::NONE);
+        // a lamp without a size casts as before
+        assert_eq!(with(&|u| u.projectors[3].tex[1] = 1), ShaderPaths::NONE);
     }
 
     /// The traced bits of the frame are read through the switch only: a
