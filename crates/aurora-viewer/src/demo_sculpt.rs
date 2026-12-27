@@ -96,9 +96,10 @@ impl MissingMapDemo {
             self.sent = true;
             let tex = textures.cache_dir().join("tex");
             // (left by a previous `late` run)
-            for ext in ["j2c", "part", "bc7"] {
+            for ext in ["j2c", "part"] {
                 let _ = std::fs::remove_file(tex.join(format!("{MISSING_MAP}.{ext}")));
             }
+            crate::cache::forget_texture(&MISSING_MAP);
             let mut volume = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE, 175, 0, 0);
             volume.sculpt = Some(SculptParams {
                 texture: MISSING_MAP,
@@ -139,13 +140,15 @@ impl MissingMapDemo {
                 Vec3::new(ring * phi.cos(), ring * phi.sin(), 0.15 * theta.sin()) * 2.0
             });
             match aurora_assets::j2k::encode_texture_j2k(SIDE, SIDE, 3, &pixels, true) {
-                Ok(encoded) => match std::fs::write(textures.cache_dir().join("tex").join(format!("{MISSING_MAP}.j2c")), encoded) {
-                    Ok(()) => {
-                        textures.demo_reread(&MISSING_MAP);
-                        log::info!("demo sculpt missing: its map turned up");
+                Ok(encoded) => {
+                    match crate::cache::write_plain(textures.cache_dir().join("tex").join(format!("{MISSING_MAP}.j2c")), &encoded) {
+                        Ok(()) => {
+                            textures.demo_reread(&MISSING_MAP);
+                            log::info!("demo sculpt missing: its map turned up");
+                        }
+                        Err(e) => log::warn!("demo sculpt missing: cannot write the map ({e})"),
                     }
-                    Err(e) => log::warn!("demo sculpt missing: cannot write the map ({e})"),
-                },
+                }
                 Err(e) => log::warn!("demo sculpt missing: cannot encode the map ({e})"),
             }
         }

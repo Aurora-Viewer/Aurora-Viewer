@@ -29,8 +29,10 @@ pub struct Stats {
     pub failing: u64,
     /// Taken, and lost with a write that failed, or that came minutes after them.
     pub lost: u64,
-    /// Files whose place records took, left to be removed at a quiet moment.
+    /// Files whose place records took, left to be removed at a quiet moment...
     pub replaced: usize,
+    /// ... and the bytes of those that this viewer has removed.
+    pub freed: u64,
     /// Read, and found damaged.
     pub damaged: u64,
     /// Not read: the disk did not answer.
@@ -60,6 +62,7 @@ pub struct Counts {
     refused: [AtomicU64; 4],
     pub lost: AtomicU64,
     pub replaced: AtomicUsize,
+    pub freed: AtomicU64,
     pub damaged: AtomicU64,
     pub late: AtomicU64,
 }
@@ -86,6 +89,7 @@ impl Counts {
             failing,
             lost: self.lost.load(Relaxed),
             replaced: self.replaced.load(Relaxed),
+            freed: self.freed.load(Relaxed),
             damaged: self.damaged.load(Relaxed),
             late: self.late.load(Relaxed),
         }
