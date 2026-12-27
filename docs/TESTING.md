@@ -713,7 +713,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:folded\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), and the choice of a spot's texture with `picker` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1079,7 +1079,10 @@ click on a joint selects it without moving the AF point), `inventory` the
 inventory opened over it (the dock's briefcase button lit, its window above
 the dock and the bars), `interface` the photo's "Interface" on for the run
 (greyed in the drawer: with `frozen` and `shoot`, the photo saved is the same
-with and without `inventory`), `focus`
+with and without `inventory`), `edit` Edit on over it, one of the plaza's
+objects selected (the dock's pointer button lit, the Build window above the
+viewfinder, stopping at the dock; the arrows and the outline in the world,
+none in the photo of `shoot`), `focus`
 the own avatar's face aimed at
 and the shutter half-pressed at `AURORA_DEMO_SNAPSHOT_FRAME`, `shoot` the
 same then released two frames later (the photo saved to disk; with `timer`
@@ -1103,13 +1106,19 @@ panel for the run.
 frame 605, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
 avatar, also with the projectors' shadows off in Preferences), `angled` the same
-spot pointed 20° down and 25° to its right of the head, `four` a spot, a
+spot pointed 20° down and 25° to its right of the head, `softbox` a softbox of
+1 m where `spot` stands (its shadow crisp at the feet and softer further away),
+`softbox-far` the same 12 m away and 45° up, with a longer reach, for a wide
+floor under it (in a skybox with `AURORA_DEMO_ALTITUDE=2500`, the lit floor
+stays clean), `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb, `spots` four spots (the
 cost of four shadow maps), `eight` a ring of weak spots from warm to cool, the
 most lights there can be (eight shadow maps, and eight rows with
 `:folded`; on a card whose textures stop at 8,192 pixels, four maps at the
 highest shadow quality and eight at the others); the log gives `studio lights
-demo: <n> placed` and `projector shadow maps active: <n>`.
+demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
+`AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
+eight softboxes cost: their beams, 90° and not 40°, light more of the view.)
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`
@@ -1118,14 +1127,20 @@ as far; `texture-blurred` blurs it as much as the slider does.
 `:picker` opens the texture picker over the page: "Arched window (light)" is
 chosen, "Arched window (light, no copy)" is greyed out, and there is no
 Default, Blank nor UUID.
+`:only` opens the page with "Only studio lights" on: the lamps of the plaza and
+the worn lights are out, on the ground and in the reflections, and the
+viewfinder says "World lights off" (`none:only`: with no studio light, the sun,
+the moon and the sky alone). Compare with `:panel` at midnight, with
+`AURORA_DEMO_LIGHTS=<n>` for more lamps.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
 has the lights and neither the bulbs nor the handles. With
 `AURORA_DEMO_CAMERA_PRESETS=save-apply` (a place) or `save-object`, the presets
-keep the lights: taken away at frame 650, they come back with the preset, and
-the `studio lights demo: frame` lines of 605 and 700 give the same places. At
-780 they are aimed at the subject: with `viewfinder-point-focus`, the point in
+keep the lights, and `:only` with them (not with `none`: a preset without a
+studio light leaves the switch alone): taken away at frame 650, they come back
+with the preset, and the `studio lights demo: frame` lines of 605 and 700 say the
+same. At 780 they are aimed at the subject: with `viewfinder-point-focus`, the point in
 focus instead of the head (the last place of each light in the line).
 `open` shows the photo window at frame 600;
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
@@ -1706,9 +1721,24 @@ when unfocused") is ignored during a screenshot.
   recording keep their speed and their picture: no background frame rate,
   no pause on a busy card (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
   window before and after them, not during them), and the textures stay
-  past the minute behind. Past the driver's memory budget they go all the same
-  (`freeing up video memory`, with `AURORA_VRAM_BUDGET_MB` below what the
-  viewer uses).
+  past the minute behind. Past the driver's memory budget
+  (`AURORA_VRAM_BUDGET_MB` below what the viewer uses) a render gives them back
+  all the same (`freeing up video memory`) and waits. A live recording goes
+  on, its textures lowered as in front (`texture memory: pressure`); short
+  behind for 10 seconds, it stops with a note over its film (`the video
+  memory stays past the driver's budget behind, the recording ends`), the
+  track's playback ends with it, and the textures go then. Minimised, with
+  `AURORA_GPU_OOM=4,10,30` refusing its image (`film without a window: its
+  image was refused`), a live recording leaves those pictures out, and the
+  next ones stand for them. Gaming mode (`AURORA_DEMO_GAMING_MODE=<frame>`)
+  waits for the end of a live recording, and a chat line says so. `record`
+  is over too soon for these: start with `AURORA_DEMO_DIRECTOR=1` and
+  `AURORA_DEMO_DIRECTOR_FILM=<file>`, choose Live on the Output tab, and in
+  the bar at the bottom turn on Loop, then click Record: the recording goes on
+  until it is stopped. For the refused image take `AURORA_GPU_OOM=4,10,30`,
+  click Record and minimise the window between the 30th and the 40th second,
+  and leave it so for half a minute: the image is asked for only once the
+  window gives none.
 - **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:
@@ -1993,7 +2023,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -2074,6 +2104,13 @@ when unfocused") is ignored during a screenshot.
   the camera; the system head, red skull/Jaw attachments and linked skull child
   are absent from the direct view. With the preference off, the whole own body
   and its 3D attachments disappear. Other avatars and HUDs remain visible.
+  `ml-look` enters first person at 600 and turns the view by mouse from 620 to
+  660, then the other way from 700 to 780, the cursor locked, and leaves at
+  840. With `AURORA_DEMO_LOOKAT=own` (and `AURORA_FPS_LIMIT=60`), the
+  `demo camera` lines end with our look-at target: `kind 9` (mouselook), 0
+  degrees off the view while it turns (640, 740) and once the mouse rests
+  (662, 690, 782, 830); then `kind 1` (idle, ahead of us) once out of
+  mouselook (860, 1000).
   `ml-floor` enters first person at 600, looks down at the floor at the
   avatar's feet from 620 to 659 and stays there, the body not drawn (the
   preference's default); the avatar walks on from 1500 to 1560. It is the
@@ -3043,8 +3080,8 @@ offline in the demo cache; no grid asset is used.
 position (x=134, y=130), north of the `AURORA_DEMO_SCULPT_ZERO` objects, at
 frame 300. Its map is in no cache and the asset server answers 404: the
 sculpt shows the Legacy Viewer's sphere placeholder (radius 0.3 of its size)
-instead of nothing. With `late`, the map turns up at frame 900 (written to
-the disk cache and read again, as a retry finding it on the server): the
+instead of nothing. With `late`, the map turns up 600 frames later (written
+to the disk cache and read again, as a retry finding it on the server): the
 torus it describes replaces the sphere. A map still loading draws nothing,
 as in the Legacy Viewer. Capture with `AURORA_FPS_LIMIT=60` around frames
 700 and 1100.
@@ -3102,7 +3139,7 @@ same colour, intensity, range and falloff, and its projector controls become
 disabled. Cancel instead restores its texture and projector settings. Use
 `features` without the suffix to inspect the light before or after editing.
 
-`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|photo-touch[-ctrl]|photo-hud[-ctrl]`:
+`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|build-zero[-off]|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]`:
 install the fixture at frame 600, issue a real left press at 700 and release
 at 701, with the asynchronous GPU pick and input queue. Capture at frame 780
 or later. Add `-seated` to a `worn-*` mode (before any `-moving` / `-held`
@@ -3241,7 +3278,17 @@ clicker worn partly inside a mesh body (#1241): the press must touch it too
 enters mouselook with nothing taken and puts a touchable panel under the
 crosshair: `click bits 0x10000000`, `ObjectGrab 975`, `click bits
 0x20000000`. `ground` presses the floor beside the avatar: `click bits
-0x10000000` then `0x20000000` (a click nothing takes). All scenarios
+0x10000000` then `0x20000000` (a click nothing takes). `hud-plain` wears
+the demo HUDs without their touch scripts and set to the Disabled click
+action, makes a script take the left button and presses the top-left HUD
+(#6228): `demo hud-plain press: hud=Some(8240)`, the card linked in front
+of it (the press lands on the HUD, not on the ground, which sends the same
+bits), `demo world click UI: over_ui=false`, then `click bits 0x10000000`
+and `0x20000000`, and no `ObjectGrab`. The HUDs follow the saved Show HUDs
+setting, which the scenario leaves as it is: hidden HUDs give `hud=None`.
+`hud-plain-object-view` presses it in Object View (turned off again at the
+release): the same `hud=Some(8240)` and `over_ui=false`, and no `click
+bits`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.
@@ -3251,8 +3298,8 @@ whose file in the disk cache is stale, a grey picture crossed in red written
 as its `.j2c` before the panel arrives (frame 300), while a local asset
 server (the one of `AURORA_DEMO_STREAM`'s `net=`, 150 ms a request) holds
 the right one, violet and teal stripes. The panel shows the cross, read from
-the disk. "Refresh textures" in its menu (right click), or `auto` at frame
-900, forgets the texture, takes it out of the disk cache (its `.j2c` and
+the disk. "Refresh textures" in its menu (right click), or `auto` 600 frames
+later, forgets the texture, takes it out of the disk cache (its `.j2c` and
 `.part` files, what the texture pack has of it) and
 downloads it again: the stripes replace the cross (`refreshing 1 textures:
 downloaded again` in the log). Capture before with `AURORA_FPS_LIMIT=60`
@@ -8905,7 +8952,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
 | `AURORA_DEMO_GPU_RESTART_FAIL=1\|all\|device\|device-all` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts; `device`: the card refuses the device instead; `all`, `device-all`: every start |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
-| `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
+| `AURORA_DEMO_GPU_HANG=<frame>[,<frame>…]` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs); a second frame for the renderer the recovery makes, and so on |
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
@@ -12273,7 +12320,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   replaces the window as with `AURORA_DEMO_GPU_LOST`; no crash window, and
   the session's `panic.txt` stays empty. Before the guard, egui-wgpu's
   "Failed to create staging buffer…" panic ended the render thread.
-- **`AURORA_DEMO_GPU_HANG=<frame>`**, with `AURORA_DEMO=1`: a real GPU hang
+- **`AURORA_DEMO_GPU_HANG=<frame>[,<frame>…]`**, with `AURORA_DEMO=1`: a real GPU hang
   at that frame, for testing the recovery on a real driver reset. One
   compute dispatch whose loop runs about 12 s on a recent card (the log says
   `AURORA_DEMO_GPU_HANG: submitting a GPU hang`): the driver's watchdog
@@ -12283,7 +12330,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   The reset is shared: other programs drawing with the GPU at that moment
   (a GPU-drawn terminal, a browser, another viewer) may lose their work or
   close. With the recovery off (`AURORA_GPU_RECOVERY=0`, or Preferences ›
-  Graphics) the viewer then closes as after any loss. Once a run.
+  Graphics) the viewer then closes as after any loss. One frame of the
+  list for each renderer of the run, counted from its own start:
+  `600,600` hangs again on the device the recovery opened.
 - **`AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: at
   that frame a thread of its own, counted with the background jobs, takes
   the renderer's staging memory and keeps it until `<seconds>` (8 by
@@ -16720,6 +16769,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_FADE=0` or `1` | Overrides the "Smooth detail changes" setting (Graphics › Quality): 0 swaps the levels of detail at once, as the other viewers do |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
+| `AURORA_OPAQUE_DEPTH=write` | Without MSAA, the opaque faces of the scene pass write again the depth the prepass already holds (as before), instead of only testing it (A/B) |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
@@ -16794,7 +16844,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
 | `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
-| `AURORA_GPU_MARKERS=1` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`) |
+| `AURORA_GPU_MARKERS=1` / `=0` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`); `=0` never, not even after a loss. Unset, on after a loss until one is recorded |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_OPENXR_LAYERS=keep` | Windows: loads OpenKneeboard's OpenXR layer in VR, which the viewer keeps out because it crashes it |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
@@ -16904,6 +16954,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
+| `AURORA_PROJECTOR_SIZE=<m>` | Every projector gets a light of this size, 0.3 to 2 m, but a studio softbox, which keeps its own Size (to see and measure the softbox's shadows) |
 | `AURORA_SHADER_LOOPS=bounded` | Measure only, Metal: the compute passes' shaders keep the counter wgpu writes into every loop, as before (`compute_modules.rs`), to compare the frame time; the picture is the same |
 | `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
@@ -16947,6 +16998,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
+| `AURORA_LAMP_WALKS=1` or `2` | Under a classic sky, a shiny legacy face takes its colour and its highlights from one walk of the lamps (`1`, the default except on a Mac), or from a walk for each, as before (`2`, the default on a Mac): same image, to compare the cost |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | Submit even faces excluded by the opacity tests for occlusion depth and the rigged solid, fringe colour and coverage passes, continuously or five seconds in ten, to compare the cost at the same image |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
@@ -17651,22 +17703,57 @@ What the inventory must show with these scenarios:
   `not read: the loss was simulated` where the report was asked for, and
   keeps `not offered by the driver` or `offered by the driver, not asked
   for` otherwise.
-- **`AURORA_GPU_MARKERS=1`**: the window's frame writes a marker after
-  each of its 21 passes (`VK_AMD_buffer_marker`, on NVIDIA's and Mesa's
-  RADV drivers among others), and after a real loss the crash report
-  gets a **GPU pass at the first loss** row naming the pass the card stopped in,
-  as the markers infer it: the first of the frame not finished, later
-  passes possibly overlapping it (`after the frame's last pass, or at the
-  next frame's start` for work between frames, as
-  `AURORA_DEMO_GPU_HANG`'s, which runs outside the frame). It costs a
-  little every frame, hence opt-in; unset, the frame is recorded as
-  before. The log says at each start `GPU pass markers: on; no loss`,
-  `asked for; the driver does not offer them` or `asked for; this device
-  opened without them`, and after a loss `GPU pass at the first loss: …`. A
-  device that does not open with the markers opens without them and the
-  fault report, the log saying why, before anything else is given up.
-  Not covered: frame generation's present queue, the second camera, the
-  headset's eyes, photos.
+- **`AURORA_GPU_MARKERS=1` / `=0`**: with `=1`, the window's frame writes a
+  marker after each of its 21 passes (`VK_AMD_buffer_marker`, on NVIDIA's and
+  Mesa's RADV drivers among others), and after a real loss the crash report
+  gets a **GPU pass at the first loss** row naming the pass the card stopped
+  in, as the markers infer it: the first of the frame not finished, later
+  passes possibly overlapping it (`after the frame's last pass, or at the next
+  frame's start` for work between frames, as `AURORA_DEMO_GPU_HANG`'s, which
+  runs outside the frame). It costs a little every frame.
+  Unset, nothing is written until a GPU loss that Vulkan confirms. The devices
+  the viewer opens after that are asked for the markers, all but the
+  headset's, for the rest of the session and at the starts of the next seven
+  days (`gpu-lost-at` in the crash folder, the time of the loss that turned
+  them on; a demo run keeps it only in a folder of its own,
+  `AURORA_DEMO_CRASH_DIR`). A loss after the session's first gets a row of its
+  own, **GPU pass at a later loss** (`loss 2: …`): the first later loss whose
+  markers say where the card stopped, else the newest whose device was asked
+  for them. A session closed normally after a loss it recovered from has no
+  report: its pass is kept (`gpu-pass-kept` in the crash
+  folder, but for the demo runs that have no such folder of their own) and
+  every report of the next seven days has it in a row **GPU pass in another
+  session** (close the viewer, then start it again with
+  `AURORA_DEMO_CRASH=panic` and the same `AURORA_DEMO_CRASH_DIR`; on Linux the
+  report comes at the start after that one).
+  The loss of a device that recorded by itself turns them off again, for the
+  session and the next starts (`GPU pass markers: off again, this loss was
+  recorded with them`): markers that made a driver lose the card would
+  otherwise do so at every start. A loss whose markers named no pass (`none: no
+  pass had finished`, the card lost before a frame was through) leaves them on
+  for one more loss, within the same seven days (`on for one more loss, this
+  one named no pass`), and that one ends it either way. The next confirmed
+  loss, on a device not recording by itself, turns them on again.
+  They do not turn themselves on for a device opened while the PC has less
+  than 4 GB of memory free, or on Windows less than 4 GB left under its commit
+  limit (they take up to a quarter of a gigabyte; the log says `not turned on
+  after a GPU loss, the PC is short of memory`). A device lost without Vulkan
+  losing it (wgpu says so when memory runs out, which the markers' extra
+  command pools can bring about) turns nothing on. Where the markers had
+  turned themselves on, it turns them off until the viewer ends, whatever loss
+  follows, and for the next starts, and a device opened before Vulkan has
+  answered, up to two seconds after such a loss, has none either.
+  `=0` never writes them, not even after a loss: for a measurement on a PC
+  that lost its card lately. To see it: `AURORA_DEMO=1` with
+  `AURORA_DEMO_GPU_HANG=600,600` and `AURORA_GPU_RECOVERY=1`. The log says at
+  each start `GPU pass markers: on; no loss`, `asked for; the driver does not
+  offer them` or `asked for; this device opened without them`, each with
+  `(turned on after a GPU loss)` behind it when the variable did not ask, and
+  after a loss `GPU pass at the first loss: …` or `GPU pass at loss 2: …`. A
+  device that does not open with the markers opens without them and the fault
+  report, the log saying why, before anything else is given up. Not covered:
+  frame generation's present queue, the second camera, the headset's eyes,
+  photos.
 - **`AURORA_GPU_START_FAIL=1`**: the renderer is not created, as when no
   adapter can present or Vulkan is missing. Before #894's follow-up the
   viewer exited silently in that case, its window still hidden (no crash
@@ -19685,6 +19772,17 @@ What the inventory must show with these scenarios:
   lies whole in one state give both figures from one session, one place).
   Main view only: the reflections and the probes' captures always take the
   shortcuts.
+- **`AURORA_LAMP_WALKS=1|2`**: under a classic sky a legacy face takes its
+  colour and its highlights from the lamps around it. `1`: one walk of the
+  lamps gives both (`legacy_local` in `object.wgsl`); `2`: a walk for each,
+  as before. The image is the same, `1` costs less where many lamps reach
+  shiny faces: compare the `g_objects` time on the same scene with
+  `AURORA_PROFILE=1`. A Mac takes `2` by default: Apple's compiler for the
+  M3, M4 and M5 refused pipelines written like `1` before (#4687). To try
+  one, launch the demo with `1` under a classic sky, for a minute or two:
+  the log must say `pipeline fold: a set made for the frame's switches` and
+  never `a folded pipeline was refused` (the picture stays right then, as
+  the general pipelines draw), and the faces must not go black.
 - **`AURORA_DEPTH_FACE_CULL=off|alt`** also controls the rigged depth
   and split passes. The half-covered passes can omit a face whose
   tint is below 50 % opacity. The nearly opaque depth pass can omit it
@@ -20135,8 +20233,9 @@ What the inventory must show with these scenarios:
   the log names the first time, `job kind`, with the microseconds that it
   took), and how long each mesh waited for its place in the staging memory
   (`MeshStaged`, level 1 if it got none). A texture is a number there, never
-  its id, nor a place its name. The file grows every 120 frames. The load of the
-  other programs (`Others`) is written on Windows only.
+  its id, nor a place its name. The file grows every 120 frames, and as the
+  viewer ends. The load of the other programs (`Others`) is written on Windows
+  only.
   `python scripts/texture-trace.py <file.csv>…` sums it up, several files
   side by side.
 - **`AURORA_STORMS=<seed>[,<many>[,<frames>]]`** (tests only):
@@ -20527,6 +20626,20 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
+- **`AURORA_OPAQUE_DEPTH=write`**: without MSAA (SMAA, FXAA, TAA, none), scene
+  pass A starts from the single-sample prepass, which holds the depth of every
+  opaque face (the same draws, the same `@invariant` position). By default
+  their pipelines test that depth and leave it as it is: a layer behind the
+  nearest one (the skin under the clothes, the hidden part of an object that
+  sticks out from behind a wall) is rejected before the shader. `write`
+  restores the old state: the same depth written again, which makes the card
+  test it after a shader that can discard (`portal_clip`), so every hidden
+  layer was lit, then thrown away. The image is the same, and so is everything
+  that reads the depth, the normals or the colour afterwards. Compare them on
+  the same scene with `AURORA_PROFILE=1` and the `g_objects` time, with
+  Autotune off (it shows more when a frame costs less). With MSAA the opaque
+  faces write depth in both modes, since the pass can start from an empty
+  depth (`AURORA_MSAA_PREPASS=0`).
 - **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
   scene pass A starts from the single-sample prepass, which already holds the
   depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as

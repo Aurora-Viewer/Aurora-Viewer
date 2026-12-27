@@ -9798,7 +9798,6 @@ monitor-last-trim = Ostatnie przycięcie { $minutes } min temu: pliki: { $files 
 monitor-hits-title = Trafienia w pamięci podręcznej
 monitor-since-open = od otwarcia tego widoku
 monitor-hits-j2k = Tekstury (JPEG 2000)
-monitor-hits-bc7 = Tekstury już skompresowane (BC7)
 monitor-reads = odczyty: { $count }
 monitor-origins-title = Odczyty i zapisy według źródła
 monitor-last-seconds = ostatnie sekundy

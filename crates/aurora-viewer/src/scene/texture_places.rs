@@ -239,6 +239,11 @@ impl Visit {
             .is_none_or(|last| now.saturating_duration_since(self.began) >= last + LOOKS)
     }
 
+    /// How far into the visit the last [`look`](Self::look) was.
+    pub fn looked(&self) -> Option<Duration> {
+        self.looked
+    }
+
     /// Notes every texture that the place has in use now.
     ///
     /// Not while the viewer holds all of them low (its window behind another):
@@ -296,7 +301,10 @@ impl Visit {
         lines.sort_unstable_by_key(|line| line.shown.id);
         let mut out = head(&self.place);
         lines.iter().for_each(|line| line.write(&mut out));
-        (!lines.is_empty()).then_some(out)
+        // (an empty one too, in place of a list whose last texture leaves: the old
+        // one would come back at each visit)
+        let nothing = lines.is_empty() && self.before.is_empty();
+        (!nothing).then_some(out)
     }
 }
 

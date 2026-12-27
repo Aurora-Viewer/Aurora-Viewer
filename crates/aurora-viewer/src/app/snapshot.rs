@@ -590,6 +590,8 @@ pub(super) struct Snapshots {
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
     /// The studio lights lit the world last frame (`app::placed_lights`).
     pub(super) placed_lit: bool,
+    /// The world's lights were left out last frame (`App::placed_only`).
+    pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
     /// light was when they were grabbed (its slot, global metres).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
@@ -611,6 +613,8 @@ pub(super) struct Snapshots {
     pub(super) isolate_hover: Option<Uuid>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
+    /// The Build tools over it (app/photo_edit.rs).
+    pub(super) edit: super::photo_edit::PhotoEdit,
 }
 
 impl Snapshots {
@@ -853,6 +857,8 @@ struct DemoViewfinder {
     poser: bool,
     /// The inventory opened over it (the dock's Inventory, #2349).
     inventory: bool,
+    /// Edit on, with an object selected (the dock's Edit).
+    edit: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -1037,6 +1043,7 @@ impl Default for Snapshots {
             vf_tick_slot: None,
             quality_drawn: None,
             placed_lit: false,
+            world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,
             roll_kept: 0.0,
@@ -1046,6 +1053,7 @@ impl Default for Snapshots {
             isolate_point: None,
             isolate_hover: None,
             inventory_over: Default::default(),
+            edit: Default::default(),
         }
     }
 }
@@ -2597,6 +2605,7 @@ impl App {
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
         let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
         self.snapshots.inventory_over.follow(full_frame, facts);
+        self.photo_edit_follow();
         if !full_frame {
             crate::ui::widgets::end_photo_windows(&self.egui_ctx);
         }
@@ -3475,7 +3484,10 @@ LUT_3D_SIZE {n}
                 crate::camera::DEFAULT_FOV,
                 photo,
             ));
-            if !self.snapshots.inventory_over.keeps_full_frame() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let editing = self.photo_editing();
+            let inventory = self.snapshots.inventory_over.keeps_full_frame();
+            let edit = self.snapshots.edit.keeps_full_frame(editing);
+            if !inventory && !edit && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {
@@ -3663,9 +3675,13 @@ LUT_3D_SIZE {n}
 
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
-    /// closes, then the inventory over the picture, the free camera comes
+    /// closes, then the selection, Edit and the inventory over the picture,
+    /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        if self.photo_edit_asks() {
+            return true;
+        }
         if self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
             if v.countdown.is_some() {
@@ -3684,9 +3700,8 @@ LUT_3D_SIZE {n}
                 v.isolate = false;
                 v.presets = false;
                 v.light = false;
-            } else if !self.build.selection.is_empty() {
-                self.build.deselect_all(&self.world);
-                self.flush_build();
+            } else if self.photo_edit_escape() {
+                // Edit's own steps, or the selection's
             } else if self.snapshots.inventory_over.escape() {
                 // the inventory over the picture closes, the shot stays
             } else if self.camera.free().is_some() {
@@ -3700,9 +3715,7 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.photo_full_frame() {
-            if !self.build.selection.is_empty() {
-                self.build.deselect_all(&self.world);
-                self.flush_build();
+            if self.photo_edit_escape() {
                 return true;
             }
             if self.snapshots.inventory_over.escape() {
@@ -4343,6 +4356,7 @@ LUT_3D_SIZE {n}
                     },
                     poser: has("poser"),
                     inventory: has("inventory"),
+                    edit: has("edit"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4498,6 +4512,13 @@ LUT_3D_SIZE {n}
                 self.snapshots.quality_ask = v.quality_warning;
             }
         }
+        // Edit pressed once the photo mode has begun, then an object clicked
+        if self.frame_count == 604 && demo.viewfinder.as_ref().is_some_and(|v| v.edit) {
+            self.photo_edit_demo();
+        }
+        let Some(demo) = self.snapshots.demo.as_ref() else {
+            return;
+        };
         // (once the settings are laid out)
         if self.frame_count == 640 && (demo.dof.is_some() || demo.viewfinder.as_ref().is_some_and(|v| v.drawer && v.aperture)) {
             self.snapshots.ui.reveal_dof = true;

@@ -431,6 +431,15 @@ fn a_finer_picture_waits_for_its_room_and_a_first_one_does_not() {
     assert_eq!((b.s.decodes, b.s.coming.values().sum::<u32>()), (2, 2));
 }
 
+/// Less is wanted of it since a worker took it.
+#[test]
+fn a_picture_on_its_way_counts_for_the_level_that_is_made() {
+    let mut s = streamer(vec![texture(1, 1024, None)]);
+    let e = s.entries.get_mut(&id(1)).unwrap();
+    (e.decoding, e.making, e.want) = (true, 0, 2);
+    assert_eq!(s.share_out(false, Instant::now())[0].coming, Some(0));
+}
+
 /// What is out of view casts its shadow, and shows in the water.
 #[test]
 fn a_card_short_of_memory_still_makes_the_last_level_of_what_nothing_shows() {

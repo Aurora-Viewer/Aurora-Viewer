@@ -9875,7 +9875,6 @@ monitor-last-trim = Последняя очистка { $minutes } мин наз
 monitor-hits-title = Доля попаданий в кеш
 monitor-since-open = с открытия этого окна
 monitor-hits-j2k = Текстуры (JPEG 2000)
-monitor-hits-bc7 = Уже сжатые текстуры (BC7)
 monitor-reads = Чтений: { $count }
 monitor-origins-title = Чтение и запись по источникам
 monitor-last-seconds = последние секунды

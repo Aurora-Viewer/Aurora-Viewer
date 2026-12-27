@@ -9793,7 +9793,6 @@ monitor-last-trim = Останнє очищення { $minutes } хв тому: 
 monitor-hits-title = Частка влучань у кеш
 monitor-since-open = відколи відкрито цей вигляд
 monitor-hits-j2k = Текстури (JPEG 2000)
-monitor-hits-bc7 = Текстури, уже стиснені (BC7)
 monitor-reads = Читань: { $count }
 monitor-origins-title = Читання й записи за джерелом
 monitor-last-seconds = останні секунди

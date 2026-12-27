@@ -9649,7 +9649,6 @@ monitor-last-trim = Son kırpma { $minutes } dk önce: { $files } dosya, { $free
 monitor-hits-title = Önbellek isabet oranı
 monitor-since-open = bu görünüm açıldığından beri
 monitor-hits-j2k = Dokular (JPEG 2000)
-monitor-hits-bc7 = Zaten sıkıştırılmış dokular (BC7)
 monitor-reads = { $count } okuma
 monitor-origins-title = Kaynağa göre okumalar ve yazmalar
 monitor-last-seconds = son saniyeler
