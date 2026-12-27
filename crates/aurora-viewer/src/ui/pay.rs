@@ -347,10 +347,10 @@ impl PayUi {
         };
     }
 
-    /// The resident's window goes: the answer its payment waits for, if any,
-    /// is not the next one's.
-    fn leave_payee(&mut self) {
-        if let Some(payee) = self.payee.take()
+    /// The resident's window goes, or pays again: an answer its payment still
+    /// waits for is kept apart from the next one's.
+    fn set_aside(&mut self) {
+        if let Some(payee) = self.payee.as_ref()
             && let Stage::Sending { amount, .. } | Stage::Unanswered { amount } = payee.stage
         {
             self.unanswered.push(Unanswered {
@@ -359,6 +359,20 @@ impl PayUi {
                 amount,
             });
         }
+    }
+
+    /// "Pay again", after a payment sent, refused or without an answer.
+    fn pay_again(&mut self) {
+        self.set_aside();
+        if let Some(payee) = self.payee.as_mut() {
+            payee.stage = Stage::Edit;
+            payee.focus = true;
+        }
+    }
+
+    fn leave_payee(&mut self) {
+        self.set_aside();
+        self.payee = None;
     }
 
     /// A payment to an object just left (`Interactions::confirm`).
@@ -387,35 +401,37 @@ impl PayUi {
         if !mine || !(object || kind == TRANS_GIFT) {
             return;
         }
-        if let Some(payee) = self.payee.as_mut().filter(|payee| !object && dest == payee.id) {
-            match payee.stage {
-                Stage::Sending { amount: sent, .. } | Stage::Unanswered { amount: sent } if success && sent == amount => {
-                    payee.stage = Stage::Sent { amount, balance: None };
-                    self.confirmed = true;
-                    return;
-                }
-                // a balance that came first was taken for the answer
-                Stage::Sent { amount: sent, .. } if success && sent == amount => {
-                    self.confirmed = true;
-                    return;
-                }
-                // (confirmed: the refusal is of an earlier payment)
-                Stage::Sending { .. } | Stage::Unanswered { .. } | Stage::Sent { .. } if !success && !self.confirmed => {
-                    payee.stage = Stage::Failed(description.to_owned());
-                    return;
-                }
-                _ => {}
-            }
-        }
-        // several alike: the answers come in the order of the payments, and
-        // the window says "accepted" with the last one
+        // several alike: the answers come in the order of the payments
         let answered = Unanswered { object, to: dest, amount };
-        if let Some(first) = self.unanswered.iter().position(|sent| *sent == answered) {
-            self.unanswered.remove(first);
-            let last = !self.unanswered.contains(&answered);
+        let earlier = self.unanswered.iter().position(|sent| *sent == answered);
+        if let Some(earlier) = earlier {
+            self.unanswered.remove(earlier);
+        }
+        let last = !self.unanswered.contains(&answered);
+        if object {
             if let Some(shown) = self.object_receipt.as_mut() {
-                shown.answered |= object && success && last && (shown.to, shown.amount) == (dest, amount);
+                shown.answered |= earlier.is_some() && success && last && (shown.to, shown.amount) == (dest, amount);
             }
+            return;
+        }
+        let Some(payee) = self.payee.as_mut().filter(|payee| dest == payee.id) else {
+            return;
+        };
+        match payee.stage {
+            // "Pay again" is the same payment to the user: the success of the
+            // first attempt is told at once, and the refusal of the second
+            // one after it (not `confirmed`)
+            Stage::Sending { amount: sent, .. } | Stage::Unanswered { amount: sent } | Stage::Sent { amount: sent, .. }
+                if success && sent == amount =>
+            {
+                payee.stage = Stage::Sent { amount, balance: None };
+                self.confirmed = earlier.is_none();
+            }
+            // (an earlier one's refusal says nothing of this one)
+            Stage::Sending { .. } | Stage::Unanswered { .. } | Stage::Sent { .. } if !success && !self.confirmed && earlier.is_none() => {
+                payee.stage = Stage::Failed(description.to_owned());
+            }
+            _ => {}
         }
     }
 
@@ -423,42 +439,58 @@ impl PayUi {
     /// went down by exactly a payment since the balance before it is that
     /// payment's answer. With several payments of that amount on the way it
     /// answers one of them, not known which: only the last debit of them
-    /// tells. A payment already answered shows its new balance.
+    /// tells, unless they are all the resident's of the window ("Pay again").
+    /// A payment already answered shows its new balance.
     pub fn on_balance(&mut self, balance: i32) {
         let before = self.last_balance.replace(balance);
-        let mut taken = before
+        let taken = before
             .and_then(|before| before.checked_sub(balance))
             .filter(|taken| *taken > 0 && !self.names_transactions);
-        if let Some(amount) = taken
-            && let Some(first) = self.unanswered.iter().position(|sent| sent.amount == amount)
-        {
-            self.unanswered.remove(first);
-            let given = self.payee.as_ref().is_some_and(
-                |payee| matches!(payee.stage, Stage::Sending { amount: sent, .. } | Stage::Unanswered { amount: sent } if sent == amount),
-            );
-            let last = !given && !self.unanswered.iter().any(|sent| sent.amount == amount);
-            if let Some(shown) = self.object_receipt.as_mut() {
-                shown.answered |= last && shown.amount == amount;
-            }
-            taken = None;
-        }
-        if let Some(payee) = self.payee.as_mut() {
-            match payee.stage {
-                Stage::Sending { amount, .. } | Stage::Unanswered { amount } if taken == Some(amount) => {
+        let Some(payee) = self.payee.as_mut() else {
+            self.debited(taken, None);
+            return;
+        };
+        match payee.stage {
+            Stage::Sending { amount, .. } | Stage::Unanswered { amount } => {
+                let to = payee.id;
+                if self.debited(taken, Some((to, amount)))
+                    && let Some(payee) = self.payee.as_mut()
+                {
                     payee.stage = Stage::Sent {
                         amount,
                         balance: Some(balance),
-                    }
+                    };
                 }
-                Stage::Sent { amount, balance: None } => {
-                    payee.stage = Stage::Sent {
-                        amount,
-                        balance: Some(balance),
-                    }
-                }
-                _ => {}
+                return;
             }
+            Stage::Sent { amount, balance: None } => {
+                payee.stage = Stage::Sent {
+                    amount,
+                    balance: Some(balance),
+                }
+            }
+            _ => {}
         }
+        self.debited(taken, None);
+    }
+
+    /// A debit on a grid that names no transaction: takes the payment it
+    /// answers off those unanswered, and says whether it answers the one the
+    /// resident's window waits for (`shown`: its payee and amount).
+    fn debited(&mut self, taken: Option<i32>, shown: Option<(Uuid, i32)>) -> bool {
+        let Some(amount) = taken else { return false };
+        let shown = shown.filter(|(_, sent)| *sent == amount).map(|(to, _)| to);
+        let mut others = self.unanswered.iter().filter(|sent| sent.amount == amount);
+        let only_shown = shown.is_some_and(|to| others.all(|sent| !sent.object && sent.to == to));
+        let Some(first) = self.unanswered.iter().position(|sent| sent.amount == amount) else {
+            return only_shown;
+        };
+        self.unanswered.remove(first);
+        let last = shown.is_none() && !self.unanswered.iter().any(|sent| sent.amount == amount);
+        if let Some(receipt) = self.object_receipt.as_mut() {
+            receipt.answered |= last && receipt.amount == amount;
+        }
+        only_shown
     }
 
     /// The window of the look chosen; `rules.classic`: floater_pay.xml.
@@ -837,9 +869,8 @@ impl PayUi {
                 None => {}
             }
         });
-        if again && let Some(payee) = self.payee.as_mut() {
-            payee.stage = Stage::Edit;
-            payee.focus = true;
+        if again {
+            self.pay_again();
         }
         if let Some(amount) = pay {
             self.pay(amount, world, confirm, threshold, actions);
@@ -2404,6 +2435,51 @@ mod tests {
         object_paid(&mut pay, &world, 7, 25);
         answer(&mut pay, false, 7, 25);
         assert!(!accepted(&pay) && pay.unanswered.is_empty());
+    }
+
+    /// "Pay again" after no answer: the late answer of the first attempt and
+    /// the second one's are told apart, whichever is a refusal or lost.
+    #[test]
+    fn the_answers_of_two_attempts_are_told_apart() {
+        let to = Uuid::from_u128(1);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        let twice = || {
+            let mut pay = PayUi::default();
+            pay.open(to, false);
+            pay.give(25, &world, &mut Vec::new());
+            pay.payee.as_mut().unwrap().stage = Stage::Unanswered { amount: 25 };
+            pay.pay_again();
+            pay.give(25, &world, &mut Vec::new());
+            pay
+        };
+        let answer = |pay: &mut PayUi, success, balance| {
+            pay.on_transaction(success, TRANS_GIFT, true, to, 25, "Refused");
+            pay.on_balance(balance);
+            pay.payee.as_ref().unwrap().stage.clone()
+        };
+        let sent = |balance| Stage::Sent {
+            amount: 25,
+            balance: Some(balance),
+        };
+        // both taken, with the balance after the second
+        let mut pay = twice();
+        assert_eq!(answer(&mut pay, true, 75), sent(75));
+        assert_eq!(answer(&mut pay, true, 50), sent(50));
+        assert_eq!(answer(&mut pay, false, 50), sent(50), "none left to refuse");
+        // the second refused after the first was taken
+        let mut pay = twice();
+        assert_eq!(answer(&mut pay, true, 75), sent(75));
+        assert_eq!(answer(&mut pay, false, 75), Stage::Failed("Refused".into()));
+        // the first refused late, then the second taken
+        let mut pay = twice();
+        assert!(matches!(answer(&mut pay, false, 100), Stage::Sending { .. }));
+        assert_eq!(answer(&mut pay, true, 75), sent(75));
+        // a grid that names none, the first attempt lost
+        let mut pay = twice();
+        pay.on_balance(75);
+        assert_eq!(pay.payee.as_ref().unwrap().stage, sent(75));
+        assert!(pay.unanswered.is_empty());
     }
 
     /// One debit answers one payment, on a grid that names none.
