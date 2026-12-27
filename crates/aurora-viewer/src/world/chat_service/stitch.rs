@@ -60,8 +60,18 @@ pub struct ReadResult {
     pub included_service: bool,
     /// The archive could not be read as valid: the manager rescans it.
     pub maintenance_needed: bool,
+    /// Cap used by the archive scan and final stitch, zero for no cap.
+    pub limit: usize,
     /// Oldest first.
     pub messages: Messages,
+}
+
+impl ReadResult {
+    /// More live rows than the read allowed for may consume its history.
+    /// An uncapped or non-full result already has every available row.
+    pub fn needs_more_rows(&self, required: usize) -> bool {
+        self.limit > 0 && self.messages.len() >= self.limit && required > self.limit
+    }
 }
 
 /// An SLT wall clock of a transcript ("2026/10/12 14:05" or with AM/PM),
@@ -319,6 +329,7 @@ impl StitchInput {
         } else {
             Vec::new()
         };
+        result.limit = limit;
         result.messages = stitch(legacy, &archive_rows, &preview, limit, agent, resident);
         result
     }
@@ -639,6 +650,21 @@ mod tests {
             composed.iter().map(|message| message.message.as_str()).collect::<Vec<_>>(),
             ["older", "newer"]
         );
+    }
+
+    #[test]
+    fn a_full_read_is_repeated_if_live_traffic_exceeds_its_reservation() {
+        let mut result = ReadResult {
+            limit: 4,
+            messages: vec![HistoryMessage::default(); 4],
+            ..ReadResult::default()
+        };
+        assert!(!result.needs_more_rows(4));
+        assert!(result.needs_more_rows(6));
+        result.messages.pop();
+        assert!(!result.needs_more_rows(6));
+        result.limit = 0;
+        assert!(!result.needs_more_rows(6));
     }
 
     #[test]

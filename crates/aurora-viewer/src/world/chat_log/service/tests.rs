@@ -62,7 +62,10 @@ fn plaintext_copy(delivery: &Hm) -> Hm {
     Hm {
         from: delivery.from.clone(),
         message: delivery.message.clone(),
-        legacy_wall_time: Some(f64::from(delivery.timestamp.unwrap_or(0) / 60 * 60) - 7.0 * 3600.0),
+        legacy_wall_time: {
+            let minute = i64::from(delivery.timestamp.unwrap_or(0) / 60 * 60);
+            Some((minute + crate::world::chat_log::format::pacific_offset_hours(minute) * 3600) as f64)
+        },
         ..Hm::default()
     }
 }
@@ -261,7 +264,8 @@ fn case_17_plaintext_compares_the_logged_minute_and_body() {
     };
     assert!(same(&legacy, &delivered), "plaintext matches the delivery minute");
     legacy.legacy_wall_time = Some(logged_minute - 8.0 * 3600.0);
-    assert!(same(&legacy, &delivered), "plaintext accepts the standard-time SLT offset");
+    assert!(!same(&legacy, &delivered), "standard time is not valid in September");
+    legacy.legacy_wall_time = Some(logged_minute - 7.0 * 3600.0);
     legacy.message = "hello 1".to_owned();
     assert!(!same(&legacy, &delivered), "plaintext matches its logged body exactly");
     legacy.message = delivered.message.clone();
@@ -1810,70 +1814,89 @@ fn case_60_one_live_row_covers_its_service_row_and_next_minute_log() {
 }
 
 #[test]
-fn case_61_slt_offset_chains_keep_their_anchors() {
-    let base = 1_789_005_900;
-    let mut first_live = Hm {
-        time_source: Some(TimeSource::Sent),
-        ..local_echo(&outgoing_repeat(1, base + 8 * 3600), 0)
-    };
-    let second_live = local_echo(&outgoing_repeat(2, base + 9 * 3600), 0);
-    let first = Hm {
-        legacy_wall_time: Some(f64::from(base)),
-        ..plaintext_copy(&first_live)
-    };
-    let second = Hm {
-        legacy_wall_time: Some(f64::from(base + 3600)),
-        ..first.clone()
-    };
-    let third = Hm {
-        legacy_wall_time: Some(f64::from(base + 2 * 3600)),
-        ..first.clone()
-    };
-    let mut history = History::default();
-    history.set_loaded(vec![first.clone(), second.clone(), third.clone()]);
-    assert_eq!(
-        history.compose(&[], &[second_live.clone(), first_live.clone()], 200, true).len(),
-        1,
-        "two live messages leave one plaintext occurrence"
-    );
-
-    let later = Hm {
-        timestamp: Some(base + 10 * 3600),
-        ..context_row(4)
-    };
-    history.set_loaded(vec![later.clone()]);
-    for _ in 0..3 {
-        let result = history.compose(&[], &[live_copy(&later), second_live.clone(), first_live.clone()], 200, true);
-        assert_eq!(result.len(), 1, "plaintext matching chains survive rollover");
-        assert_eq!(result[0], third, "the third occurrence is still historical");
-    }
-
-    history.clear();
-    first_live.time_source = Some(TimeSource::Receipt);
-    let service = outgoing_repeat(5, base + 8 * 3600);
-    let service_live = Hm {
-        time_source: Some(TimeSource::Sent),
-        ..local_echo(&service, 0)
-    };
-    history.set_loaded(vec![first, second, third.clone(), service]);
-    assert_eq!(
-        history
-            .compose(&[], &[second_live.clone(), first_live.clone(), service_live.clone()], 200, true)
-            .len(),
-        1,
-        "service matching preserves the extra plaintext counts"
-    );
-    history.set_loaded(vec![later.clone()]);
-    for _ in 0..3 {
-        let result = history.compose(
-            &[],
-            &[live_copy(&later), second_live.clone(), first_live.clone(), service_live.clone()],
-            200,
-            true,
+fn case_61_repeated_plaintext_an_hour_apart_keeps_the_older_occurrence() {
+    for (created, offset) in [("2026-09-09T19:10:00Z", 7), ("2026-11-24T19:10:00Z", 8)] {
+        let at = seconds(created);
+        let live = repeated_delivery(0);
+        let live = Hm {
+            timestamp: Some(at + 5),
+            log_timestamp: Some(at + 5),
+            ..live
+        };
+        let actual = Hm {
+            legacy_wall_time: Some(f64::from(at - offset * 3600)),
+            ..plaintext_copy(&live)
+        };
+        let older = Hm {
+            legacy_wall_time: actual.legacy_wall_time.map(|wall| wall - 3600.0),
+            ..actual.clone()
+        };
+        let newer = Hm {
+            legacy_wall_time: actual.legacy_wall_time.map(|wall| wall + 3600.0),
+            ..actual.clone()
+        };
+        assert!(!same(&older, &live));
+        assert!(same(&actual, &live));
+        assert!(!same(&newer, &live));
+        assert_eq!(
+            filter(&[older.clone(), actual.clone(), newer.clone()], std::slice::from_ref(&live)),
+            vec![older.clone(), newer.clone()]
         );
-        assert_eq!(result.len(), 1, "service anchors still protect retained plaintext anchors");
-        assert_eq!(result[0], third, "the protected occurrence remains unchanged");
+
+        // A separately logged system notice must use the same minute rule.
+        let notice = Hm {
+            from_id: Some(Uuid::nil()),
+            ..actual
+        };
+        let delivery = Hm {
+            legacy_copies: vec![(Uuid::nil(), notice.message.clone())],
+            message: "live card".into(),
+            ..live
+        };
+        let earlier_notice = Hm {
+            legacy_wall_time: older.legacy_wall_time,
+            ..notice.clone()
+        };
+        let later_notice = Hm {
+            legacy_wall_time: newer.legacy_wall_time,
+            ..notice.clone()
+        };
+        assert_eq!(
+            filter(&[earlier_notice.clone(), notice, later_notice.clone()], &[delivery]),
+            vec![earlier_notice, later_notice]
+        );
     }
+}
+
+#[test]
+fn the_repeated_autumn_hour_accepts_both_real_occurrences() {
+    let first = seconds("2026-11-01T08:15:00Z");
+    let second = first + 3600;
+    let first_live = Hm {
+        timestamp: Some(first),
+        log_timestamp: Some(first),
+        ..repeated_delivery(0)
+    };
+    let second_live = Hm {
+        timestamp: Some(second),
+        log_timestamp: Some(second),
+        ..first_live.clone()
+    };
+    let line = plaintext_copy(&first_live);
+    assert!(same(&line, &first_live));
+    assert!(same(&line, &second_live));
+    let mut history = History::default();
+    history.set_loaded(vec![line.clone(), line.clone(), line.clone()]);
+    assert_eq!(
+        history.compose(&[], &[second_live.clone(), first_live.clone()], 200, true),
+        vec![line.clone()]
+    );
+    let later = context_row(4);
+    history.set_loaded(vec![later.clone()]);
+    assert_eq!(
+        history.compose(&[], &[live_copy(&later), second_live, first_live], 200, true),
+        vec![line]
+    );
 }
 
 #[test]

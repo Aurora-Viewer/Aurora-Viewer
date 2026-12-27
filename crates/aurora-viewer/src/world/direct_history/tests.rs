@@ -1564,3 +1564,103 @@ fn an_abandoned_history_read_completes_the_current_preview_only() {
     assert!(w.chat_service.take_preview(JANE).expect("completed preview").is_empty());
     clean(&w, &root);
 }
+
+#[test]
+fn refused_stitched_read_retries_without_blocking_another_view() {
+    let root = temp();
+    let mut w = world(&root);
+    settle(&mut w);
+    let now = Instant::now();
+    let token = w.chat_service.next_read();
+    let other = w.chat_service.next_read();
+    w.chat_service.preview = Some((
+        JANE,
+        DirectView {
+            token,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+    w.chat_service.views.insert(
+        JANE,
+        DirectView {
+            token: other,
+            loading: true,
+            ..DirectView::default()
+        },
+    );
+    let request = PendingRead {
+        resident: JANE,
+        token,
+        family: None,
+        read: ViewRead {
+            epoch: w.chat_service.manager.epoch(),
+            include_service: false,
+            archive_serial: 0,
+            deleted_before_ticks: 0,
+            preview: Vec::new(),
+        },
+        limit: PREVIEW_LIMIT,
+        retry_at: now,
+        retry_until: None,
+    };
+    w.chat_service.pending_reads.push_back(PendingRead {
+        token: other,
+        limit: SESSION_LIMIT,
+        ..request.clone()
+    });
+    w.chat_service.active_read = Some(request);
+    let completion = ReadCompletion {
+        tx: w.chat_service.sender(),
+        resident: JANE,
+        token,
+        result: None,
+    };
+    drop(completion);
+    let replies: Vec<_> = w.chat_service.channel.as_ref().unwrap().1.try_iter().collect();
+    assert!(
+        replies
+            .iter()
+            .any(|reply| matches!(reply, Reply::Read(id, t, None) if *id == JANE && *t == token))
+    );
+    for reply in replies {
+        w.chat_service_reply(reply);
+    }
+    assert!(w.chat_service.active_read.is_none());
+    assert!(w.chat_service.preview.as_ref().unwrap().1.loading);
+    assert!(w.chat_service.take_preview(JANE).is_none());
+    let retry_at = w.chat_service.pending_reads.back().unwrap().retry_at;
+    assert_eq!(w.chat_service.take_pending_read(now).unwrap().token, other);
+    assert!(w.chat_service.take_pending_read(now).is_none());
+    let retry = w.chat_service.take_pending_read(retry_at).unwrap();
+    assert_eq!(retry.token, token);
+    // Persistent refusal ends the retry window without leaving the preview
+    // indefinitely loading.
+    let until = retry.retry_until.unwrap();
+    w.retry_stitched_read(retry, until);
+    assert!(!w.chat_service.preview.as_ref().unwrap().1.loading);
+    assert!(w.chat_service.take_preview(JANE).unwrap().is_empty());
+    clean(&w, &root);
+}
+
+#[test]
+fn a_superseded_view_still_reports_archive_damage() {
+    let root = temp();
+    let mut w = world(&root);
+    settle(&mut w);
+    let epoch = w.chat_service.manager.epoch();
+    let archive_serial = w.chat_service.manager.snapshot(JANE).archive_serial;
+    w.chat_service.dirty = false;
+    w.direct_read_done(
+        JANE,
+        u64::MAX,
+        ReadResult {
+            epoch,
+            archive_serial,
+            maintenance_needed: true,
+            ..ReadResult::default()
+        },
+    );
+    assert!(w.chat_service.dirty, "archive maintenance is independent of view publication");
+    clean(&w, &root);
+}

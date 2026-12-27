@@ -77,13 +77,19 @@ enum Reply {
     Read(Uuid, u64, Option<ReadResult>),
 }
 
+#[derive(Clone)]
 struct PendingRead {
     resident: Uuid,
     token: u64,
     family: Option<TranscriptFamily>,
     read: ViewRead,
     limit: usize,
+    retry_at: Instant,
+    retry_until: Option<Instant>,
 }
+
+const STITCH_RETRY_DELAY: Duration = Duration::from_millis(250);
+const STITCH_RETRY_WINDOW: Duration = Duration::from_secs(30);
 
 /// A refused or dropped job must also release the single read slot.
 struct ReadCompletion {
@@ -246,7 +252,7 @@ pub struct ChatService {
     preview_result: Option<(Uuid, Messages)>,
     /// One read can own parsed inputs. Waiting requests only hold view metadata
     /// and the manager's bounded preview, and superseded requests are dropped.
-    read_active: bool,
+    active_read: Option<PendingRead>,
     pending_reads: VecDeque<PendingRead>,
     /// The manager has inputs it has not run yet.
     dirty: bool,
@@ -316,11 +322,16 @@ impl ChatService {
                 .is_some_and(|(resident, view)| *resident == id && current(view))
     }
 
-    fn take_pending_read(&mut self) -> Option<PendingRead> {
-        while let Some(request) = self.pending_reads.pop_front() {
-            if self.read_is_current(request.resident, request.token) {
+    fn take_pending_read(&mut self, now: Instant) -> Option<PendingRead> {
+        for _ in 0..self.pending_reads.len() {
+            let request = self.pending_reads.pop_front()?;
+            if !self.read_is_current(request.resident, request.token) {
+                continue;
+            }
+            if request.retry_at <= now {
                 return Some(request);
             }
+            self.pending_reads.push_back(request);
         }
         None
     }
@@ -560,10 +571,18 @@ impl World {
             Reply::Swept(t, ok) => m.transcripts_swept(t, ok),
             Reply::StateWritten(t, ok) => m.state_written(t, ok),
             Reply::Read(id, token, result) => {
-                self.chat_service.read_active = false;
+                if self
+                    .chat_service
+                    .active_read
+                    .as_ref()
+                    .is_none_or(|request| (request.resident, request.token) != (id, token))
+                {
+                    return;
+                }
+                let request = self.chat_service.active_read.take().unwrap();
                 return match result {
                     Some(result) => self.direct_read_done(id, token, result),
-                    None => self.direct_read_aborted(id, token),
+                    None => self.retry_stitched_read(request, Instant::now()),
                 };
             }
         }
@@ -827,30 +846,35 @@ impl World {
             family,
             read,
             limit,
+            retry_at: Instant::now(),
+            retry_until: None,
         });
         self.chat_service.pending_reads = pending;
         self.start_next_stitched_read();
     }
 
     fn start_next_stitched_read(&mut self) {
-        if self.chat_service.read_active || self.chat_service.manager.history_suppressed() {
+        if self.chat_service.active_read.is_some() || self.chat_service.manager.history_suppressed() {
             return;
         }
         let Some(storage) = self.chat_service.storage.clone() else {
             return;
         };
-        let Some(PendingRead {
+        let Some(request) = self.chat_service.take_pending_read(Instant::now()) else {
+            return;
+        };
+        let PendingRead {
             resident: id,
             token,
             family,
             read,
             limit,
-        }) = self.chat_service.take_pending_read()
-        else {
-            return;
-        };
+            ..
+        } = request.clone();
         let limit = if limit == SESSION_LIMIT {
-            History::read_limit(limit, self.direct_live_rows(id).len())
+            // Leave room for another session's worth of live deliveries
+            // while the disk read and the reconciliation run.
+            History::read_limit(limit, self.direct_live_rows(id).len().saturating_add(SESSION_LIMIT))
         } else {
             limit
         };
@@ -861,7 +885,9 @@ impl World {
             token,
             result: None,
         };
-        self.chat_service.read_active = true;
+        self.chat_service.active_read = Some(request);
+        // A refusal drops the completion guard and sends Read(None), just
+        // like an abandoned job. The reply owns the retry and slot release.
         self.chat_log.run_job(move || {
             let input = stitch::read_stitch_input(
                 || {
@@ -878,7 +904,24 @@ impl World {
         });
     }
 
-    /// A refused or abandoned job completes without historical rows.
+    /// Retry an abandoned read without blocking the frame or the other
+    /// views. The request keeps its original token and bounded preview;
+    /// normal publication checks still reject an out-of-date archive.
+    fn retry_stitched_read(&mut self, mut request: PendingRead, now: Instant) {
+        if !self.chat_service.read_is_current(request.resident, request.token) {
+            return;
+        }
+        let until = *request.retry_until.get_or_insert(now + STITCH_RETRY_WINDOW);
+        if !self.chat_service.manager.history_suppressed() && now < until {
+            request.retry_at = now + STITCH_RETRY_DELAY;
+            self.chat_service.pending_reads.push_back(request);
+        } else {
+            log::warn!("Stitched chat history read did not complete");
+            self.direct_read_aborted(request.resident, request.token);
+        }
+    }
+
+    /// A read that cannot be retried completes without historical rows.
     /// A superseded read must not complete the current History window.
     fn direct_read_aborted(&mut self, id: Uuid, token: u64) {
         if !self.chat_service.read_is_current(id, token) {
@@ -903,6 +946,9 @@ impl World {
     /// A stitched read ended: dropped when another started since, read
     /// again when its inputs changed, else loaded and placed.
     fn direct_read_done(&mut self, id: Uuid, token: u64, result: ReadResult) {
+        // Archive maintenance belongs to the login and archive generation,
+        // not the tab. The manager checks both before accepting damage.
+        self.report_stitched_read_damage(id, result.epoch, result.archive_serial, result.maintenance_needed);
         if !self.chat_service.read_is_current(id, token) {
             return;
         }
@@ -936,9 +982,9 @@ impl World {
             v.history.set_loaded(result.messages);
             let composed = v.history.compose(&[], &[], PREVIEW_LIMIT, false);
             self.chat_service.preview_result = Some((id, composed));
-            self.report_stitched_read_damage(id, result.epoch, result.archive_serial, result.maintenance_needed);
             return;
         }
+        let required = History::read_limit(SESSION_LIMIT, self.direct_live_rows(id).len());
         let Some(v) = self.chat_service.views.get_mut(&id) else {
             return;
         };
@@ -957,16 +1003,19 @@ impl World {
             self.direct_load(id);
             return;
         }
+        if result.needs_more_rows(required) {
+            self.direct_load(id);
+            return;
+        }
         v.archive_serial = result.archive_serial;
         v.history.set_loaded(result.messages);
         v.read_once = true;
         v.settle();
-        self.report_stitched_read_damage(id, result.epoch, result.archive_serial, result.maintenance_needed);
         self.direct_place(id);
     }
 
     fn report_stitched_read_damage(&mut self, id: Uuid, epoch: u32, archive_serial: u32, damaged: bool) {
-        if damaged {
+        if damaged && !self.chat_service.manager.history_suppressed() {
             self.chat_service.manager.view_read_damaged(epoch, id, archive_serial);
             self.chat_service.dirty = true;
         }
@@ -1564,10 +1613,10 @@ impl World {
         for _ in 0..30 {
             assert!(self.chat_log.flush(Duration::from_secs(10)));
             let deadline = Instant::now() + Duration::from_secs(10);
-            while self.chat_service.read_active {
+            while self.chat_service.active_read.is_some() {
                 self.poll_chat_service();
                 assert!(Instant::now() < deadline, "stitched history read did not finish");
-                if self.chat_service.read_active {
+                if self.chat_service.active_read.is_some() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }

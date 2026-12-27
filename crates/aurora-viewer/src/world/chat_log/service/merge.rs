@@ -116,7 +116,8 @@ pub fn same_direct_sender_name(left: &str, right: &str) -> bool {
 /// with the original body and by the clock of `timed` (receipt -5/+60 s,
 /// local ±59 s and newer than its pre-send boundary, otherwise the exact
 /// second); a plaintext line with the displayed body, by the SLT minute
-/// `timed` was logged in under either Pacific offset. Port of
+/// `timed` was logged in using the applicable Pacific offset (both in the repeated
+/// autumn hour). Port of
 /// LLChatServiceHistoryCore::sameDirectHistoryOccurrence.
 pub fn same_direct_history_occurrence(history: &HistoryMessage, timed: &HistoryMessage) -> bool {
     let Some(timestamp) = timed.timestamp.filter(|t| *t > 0) else {
@@ -173,7 +174,7 @@ fn legacy_minute_matches(line: &HistoryMessage, timestamp: i32) -> bool {
         return false;
     };
     let logged = f64::from(timestamp);
-    SLT_OFFSETS.iter().any(|&offset| {
+    archive_offsets(wall).any(|offset| {
         let minute = wall + offset as f64;
         logged >= minute && logged < minute + 60.0
     })
@@ -213,12 +214,9 @@ fn same_legacy_copy(line: &HistoryMessage, row: &HistoryMessage) -> bool {
 fn same_live_plaintext(line: &HistoryMessage, delivery: &HistoryMessage) -> bool {
     same_direct_history_occurrence(line, delivery)
         || (same_legacy_copy(line, delivery)
-            && line.legacy_wall_time.zip(delivery.log_timestamp).is_some_and(|(wall, timestamp)| {
-                archive_offsets(wall).any(|offset| {
-                    let minute = wall as i64 + offset;
-                    (minute..minute + 60).contains(&i64::from(timestamp))
-                })
-            }))
+            && delivery
+                .log_timestamp
+                .is_some_and(|timestamp| legacy_minute_matches(line, timestamp)))
 }
 
 /// Interpret a dated SLT minute using the same Pacific time rule as the
@@ -521,7 +519,7 @@ fn filter_history_duplicates(history: &[HistoryMessage], live: &[HistoryMessage]
     }
 
     // Skip old session traffic outside both clock windows before sorting;
-    // plaintext uses the logging time under either Pacific offset.
+    // the broad plaintext prefilter covers both Pacific offsets.
     let service_time = time_range(history.iter().map(|row| row.timestamp.map(f64::from)));
     let legacy_time = time_range(history.iter().map(|row| row.legacy_wall_time));
     let mut deliveries: Vec<&HistoryMessage> = live
@@ -601,7 +599,7 @@ pub fn filter_direct_history_duplicates(history: &[HistoryMessage], live: &[Hist
 /// Keep, ahead of the visible rows, the consumed occurrences that later
 /// compositions need to consume the same rows again once the archive
 /// window has moved on: plaintext matches whose live row still covers a
-/// retained line (walked backwards, as the two SLT offsets chain them),
+/// retained line (including the ambiguous repeated autumn hour),
 /// and every service match of a connected cluster (timestamps within twice
 /// the skew) that protects a retained row or a loaded plaintext line. Port
 /// of retainHistoryAnchors (llchatservicehistorycore.cpp).
