@@ -8,6 +8,9 @@
 //   newview/llpanelexperiencepicker.cpp
 //     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelexperiencelisteditor.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -892,6 +895,9 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 let (there, default) = shown_ids(world, *list);
                 let results = world.land.experience_search.clone();
                 let mut double = false;
+                // the buttons act on a result the list still shows: the
+                // rating or a new search can hide the selected one
+                let mut ok = false;
                 crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_xp_picker")
                     .max_height(220.0)
@@ -918,6 +924,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                                     if r.clicked() {
                                         *selected = Some(e.id);
                                     }
+                                    ok |= *selected == Some(e.id);
                                     if r.double_clicked() {
                                         *selected = Some(e.id);
                                         double = true;
@@ -926,7 +933,6 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                             }
                         }
                     });
-                let ok = selected.is_some();
                 ui.add_space(14.0);
                 let button = |label, kind, enabled| DialogButton {
                     icon: "",
@@ -934,6 +940,8 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                     kind,
                     enabled,
                 };
+                // "OK" in the reference viewers; "Select" says what it
+                // does, like the resident picker's
                 let buttons = [
                     button(aurora_i18n::tr!("common-view-profile"), ActionKind::Flat, ok),
                     button(aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
@@ -1348,13 +1356,42 @@ mod tests {
             assert_eq!(w.picking(), Some(Some(id)), "the picker stays open");
             assert!(w.world.estate.take_commands().is_empty(), "nothing is added");
 
+            // another search (About Land's picker shares it) hides the
+            // selected result: the buttons have nothing to act on
+            w.world.experiences.profile = None;
+            let mine = w
+                .world
+                .land
+                .experience_search
+                .replace(("other".into(), Some(Some(vec![xp(0x78, 13, XP_PROPERTY_GRID)]))));
+            w.click(view);
+            w.click(aurora_i18n::tr!("ui-avatar-picker-select"));
+            assert_eq!(w.world.experiences.profile, None, "classic: {classic}");
+            assert!(w.picking().is_some(), "nothing is chosen (classic: {classic})");
+            w.world.land.experience_search = mine;
+
             w.click(aurora_i18n::tr!("common-cancel"));
             assert_eq!(w.picking(), None);
+
+            // "Select" asks for which estates, with that experience
+            w.click(aurora_i18n::tr!("common-add"));
+            w.world.land.experience_search = Some((
+                "hunt".into(),
+                Some(Some(vec![FoundExperience {
+                    name: NAME.into(),
+                    ..xp(XP, 13, XP_PROPERTY_GRID)
+                }])),
+            ));
+            w.click(NAME);
+            w.click(aurora_i18n::tr!("ui-avatar-picker-select"));
+            let scope = matches!(w.ui.estate_wide.dialog, Some(Dialog::Scope { add: true, id: asked, .. }) if asked == id);
+            assert!(scope, "classic: {classic}");
         }
     }
 
-    /// The picker goes with its window, as the reference's list editor
-    /// closes its own.
+    /// The picker goes with its window, as
+    /// LLPanelExperienceListEditor::~LLPanelExperienceListEditor closes its
+    /// own (Second Life viewer, indra/newview/llpanelexperiencelisteditor.cpp).
     #[test]
     fn the_picker_closes_with_the_window() {
         let mut w = Window::on_experiences(false);

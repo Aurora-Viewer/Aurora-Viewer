@@ -929,6 +929,25 @@ fn the_experience_picker_shows_a_result_s_profile() {
         assert!(sel.allowed_experiences.is_empty(), "nothing is added");
         assert!(harness.lists_sent().is_empty(), "nothing is sent");
 
+        // a rating that hides the selected result leaves the buttons
+        // nothing to act on
+        harness.world.experiences.profile = None;
+        let rate = |harness: &mut Harness, maturity: u8, rating: u8| {
+            if let Some((_, Some(Some(found)))) = harness.world.land.experience_search.as_mut() {
+                found[0].maturity = maturity;
+            }
+            match harness.land.dialog.as_mut() {
+                Some(Dialog::ExperiencePicker(f)) => f.maturity = rating,
+                _ => panic!("the picker is open"),
+            }
+        };
+        rate(&mut harness, 42, 13);
+        harness.click(view);
+        harness.click(aurora_i18n::tr!("ui-avatar-picker-select"));
+        assert_eq!(harness.world.experiences.profile, None, "classic: {classic}");
+        assert!(harness.land.dialog.is_some(), "nothing is chosen (classic: {classic})");
+        rate(&mut harness, 42, 42);
+
         harness.click(aurora_i18n::tr!("ui-avatar-picker-select"));
         assert!(harness.land.dialog.is_none());
         let sel = harness.world.land.sel.as_ref().expect("selection");

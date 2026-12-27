@@ -13801,8 +13801,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   cycle…" opens the day editor on the region's day. `experiences` scrolls
   to Experiences (1 trusted, 2 allowed, 0 blocked, "n / 8" each),
   `pick-trusted` opens the experience picker on the trusted list with its
-  results, each with its rating's badge (the region's experiences and a
-  grid-wide one), and "Treasure hunt" selected: "View profile" opens it
+  results, each with its rating's badge (the experiences of the demo), and "Treasure hunt" selected: "View profile" opens it
   beside the picker, and `ask-xp` asks where to remove "Treasure hunt"
   (this estate / all the estates you own); the demo simulator applies each
   `estateexperiencedelta`, answers `setexperience` and sends the lists

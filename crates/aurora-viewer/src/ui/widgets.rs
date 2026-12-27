@@ -5801,14 +5801,17 @@ pub fn dialog_text(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui
 /// given, all as wide as the widest of them (Cancel as wide as "Pay L$
 /// 1,500"). Returns the index of the one clicked.
 pub fn dialog_buttons(ui: &mut egui::Ui, p: &Palette, buttons: &[DialogButton<'_>], height: f32) -> Option<usize> {
-    let width = buttons
-        .iter()
-        .map(|b| action_button_fit(ui, b.icon, b.label))
-        .fold(0.0_f32, f32::max);
+    let fits: Vec<f32> = buttons.iter().map(|b| action_button_fit(ui, b.icon, b.label)).collect();
+    let widest = fits.iter().copied().fold(0.0_f32, f32::max);
+    // a long translation whose width the others cannot take as well: each
+    // button keeps its own, rather than run out of the dialog
+    let gaps = ui.spacing().item_spacing.x * buttons.len().saturating_sub(1) as f32;
+    let alike = widest * buttons.len() as f32 + gaps <= ui.available_width() + 0.5;
     let mut clicked = None;
     let row = Vec2::new(ui.available_width(), height);
     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         for (i, b) in buttons.iter().enumerate().rev() {
+            let width = if alike { widest } else { fits[i] };
             if action_button_if(ui, p, b.icon, b.label, b.kind, Vec2::new(width, height), b.enabled).clicked() && b.enabled {
                 clicked = Some(i);
             }
@@ -5988,13 +5991,12 @@ pub fn maturity_badge_of(ui: &mut egui::Ui, p: &Palette, sim_access: u8, size: f
     maturity_badge(ui, p, super::bars::maturity_name(sim_access), size)
 }
 
-/// The same badge in a given square of a row already laid out, with its tip.
+/// The same badge in a given square of a row already laid out, for something
+/// other than a region (an experience): its tip is the rating alone.
 pub fn maturity_badge_at(ui: &egui::Ui, p: &Palette, sim_access: u8, rect: egui::Rect, id: egui::Id) {
     let maturity = super::bars::maturity_name(sim_access);
-    if paint_maturity_badge(ui.painter(), p, maturity, rect, inner_radius(ui.visuals()))
-        && let Some((letter, ..)) = maturity_style(p, maturity)
-    {
-        ui.interact(rect, id, Sense::hover()).on_hover_text(maturity_tip(letter));
+    if paint_maturity_badge(ui.painter(), p, maturity, rect, inner_radius(ui.visuals())) {
+        ui.interact(rect, id, Sense::hover()).on_hover_text(maturity);
     }
 }
 
