@@ -14,7 +14,7 @@
 use super::App;
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::kept_lights::KeptFile;
-use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint};
+use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
 use crate::ui::viewfinder::placed_lights::{PlacedView, ShownTexture, Textures, window};
@@ -80,6 +80,17 @@ impl App {
     /// projectors' and no more of them than for the lamps of the world.
     pub(super) fn placed_shadows(&self) -> bool {
         self.photo_shadow_quality() > 0 && (self.placed_staged() || self.settings.projector_shadows)
+    }
+
+    /// A softbox's shadow is as soft as its size makes it: in the photo mode and
+    /// the Avatar Studio, and where the lamps' shadows are ray traced, which
+    /// costs no more than a spot's. Elsewhere it casts a spot's plain shadow:
+    /// the filter of its map takes 10 ms of a frame alone (RTX 5070,
+    /// 2880 x 1620), too much for a light that stays on.
+    fn placed_soft(&self) -> bool {
+        let rt = self.settings.ray_tracing;
+        let traced = rt.enabled && rt.lights && self.options_ui.ray_tracing == aurora_render::RayTracingSupport::Ready;
+        self.placed_staged() || traced && self.photo_shadow_quality() > 0
     }
 
     /// Their page is shown: the photo mode's, or their window, the Avatar
@@ -203,6 +214,7 @@ impl App {
             subject: self.placed_subject(),
             locked: self.placed_locked(),
             shadows: self.placed_shadows(),
+            soft: self.placed_soft(),
             world_out: stage.podium.is_none() && self.placed_only(),
             photo: self.viewfinder_on(),
         })
@@ -413,7 +425,8 @@ impl App {
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
     /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
     /// spots and two bulbs, `spots`: spots alone), eight spots, the most
-    /// lights there can be (`eight`), or no light (`none`); `panel` opens
+    /// lights there can be (`eight`), or as many softboxes (`softboxes`), or no
+    /// light (`none`); `panel` opens
     /// their page of the light panel or their window, `folded` with
     /// every row closed, `picker` the choice of the first one's texture too,
     /// `only` with "Only studio lights" on; `kept` keeps them on, `follow` does
@@ -550,21 +563,22 @@ impl App {
                     [-130.0, -10.0, 2.0],
                 ),
             ],
-            // a ring of weak spots, from warm to cool, each with its shadow
-            "eight" => (0..8u8)
+            // a ring of weak spots, from warm to cool, each with its shadow;
+            // or of softboxes, the most that studio lights can cost
+            "eight" | "softboxes" => (0..8u8)
                 .map(|i| {
                     let i = f32::from(i);
                     let light = PlacedLight {
                         brightness: 0.35,
                         tint: Tint::Kelvin(2500.0 + 900.0 * i),
-                        ..spot
+                        ..if scenario == "eight" { spot } else { softbox }
                     };
                     (light, [22.5 + 45.0 * i, 30.0, 3.0])
                 })
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots or eight, then :panel, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, bulb, spot, angled, softbox, softbox-far, texture, texture-turned, texture-blurred, four, spots, eight or softboxes, then :panel, :folded, :picker, :only, :kept or :follow"
                 );
                 return;
             }
@@ -626,7 +640,11 @@ impl App {
             return Vec::new();
         };
         let placed = &self.snapshots.ui.placed;
-        placed.frame_lights(&stage, beam, shine == Shine::Kept, &|texture| texture_now(&self.world, texture))
+        let mut lights = placed.frame_lights(&stage, beam, shine == Shine::Kept, &|texture| texture_now(&self.world, texture));
+        if !self.placed_soft() {
+            lights.iter_mut().filter_map(|l| l.light.projector.as_mut()).for_each(harden);
+        }
+        lights
     }
 
     /// The frame's studio lights (the beam's image is made with the first

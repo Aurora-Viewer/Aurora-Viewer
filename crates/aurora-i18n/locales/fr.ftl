@@ -9052,6 +9052,7 @@ studio-lights-stays-place-tip = Elle reste où elle est quand vous partez.
 studio-lights-stays-avatar = Mon avatar
 studio-lights-stays-avatar-tip = Elle bouge et tourne avec votre avatar, dans le monde et dans le studio avatar.
 studio-lights-stays-studio-tip = Elle reste autour du podium, à chaque ouverture du studio avatar.
+studio-lights-softbox-plain = Son ombre est simple ici, pour rester rapide. Elle est douce en mode photo et dans le studio avatar, ou avec les lampes en ray tracing.
 photo-dof-enable = Profondeur de champ
 photo-dof-enable-hint = Tant que cette fenêtre est ouverte ; les Préférences › Graphismes gardent leur propre réglage.
 photo-dof-enable-short = En mode photo seulement

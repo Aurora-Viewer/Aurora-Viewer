@@ -575,6 +575,12 @@ pub fn sharpen(projector: &mut Projector) {
     projector.focus = SHARP;
 }
 
+/// A softbox casts a spot's plain shadow (`App::placed_soft`): it keeps its
+/// wide beam, without the size that softens its shadows.
+pub fn harden(projector: &mut Projector) {
+    projector.light_radius = 0.0;
+}
+
 /// Whether a frame's light is a studio light's.
 pub fn is_placed(light: &PointLight) -> bool {
     light.source_id >= SOURCE_ID
@@ -1717,6 +1723,10 @@ mod tests {
         let drawn = l.frame_light(&WORLD, 7, Some(Uuid::from_u128(1))).unwrap();
         let p = drawn.light.projector.unwrap();
         assert_eq!((p.light_radius, p.texture, drawn.texture), (0.5, 7, None));
+        // where it is too heavy, the same beam with a plain shadow
+        let mut plain = p;
+        harden(&mut plain);
+        assert_eq!(plain, Projector { light_radius: 0.0, ..p });
         // half of its size, whatever that is
         let radius = |l: &PlacedLight| l.frame_light(&WORLD, 7, None).unwrap().light.projector.unwrap().light_radius;
         assert_eq!(radius(&PlacedLight { size: 1.6, ..l }), 0.8);

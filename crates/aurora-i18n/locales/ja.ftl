@@ -8916,6 +8916,7 @@ studio-lights-stays-place-tip = 離れても、ライトは今の場所に残り
 studio-lights-stays-avatar = 自分のアバター
 studio-lights-stays-avatar-tip = ワールドでもアバタースタジオでも、自分のアバターと一緒に動き、向きを変えます。
 studio-lights-stays-studio-tip = アバタースタジオを開くたびに、台座の周りの同じ位置にあります。
+studio-lights-softbox-plain = ここでは動作を軽く保つため、影は柔らかくなりません。写真モードとアバタースタジオ、またはランプがレイトレーシングの場合は柔らかくなります。
 photo-dof-enable = 被写界深度（ＤｏＦ）
 photo-dof-enable-hint = このウィンドウを開いている間のみ。初期設定 › グラフィックの設定は維持されます。
 photo-dof-enable-short = 写真モードの間だけです

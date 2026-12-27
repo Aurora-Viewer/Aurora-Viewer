@@ -40,6 +40,8 @@ pub struct PlacedView {
     /// The shadows are on, the photo's or Preferences': a spot or a softbox
     /// casts them.
     pub shadows: bool,
+    /// Those of a softbox are soft here (`App::placed_soft`).
+    pub soft: bool,
     /// The world's lights are left out now (`App::placed_only`).
     pub world_out: bool,
     /// The photo mode is open.
@@ -549,6 +551,8 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
             tr!("avatar-studio-lights-no-shadows")
         };
         hint(ui, p, off);
+    } else if light.kind == Kind::Softbox && !view.soft {
+        hint(ui, p, tr!("studio-lights-softbox-plain"));
     }
 }
 
@@ -678,6 +682,7 @@ mod tests {
         subject: Vec3::new(128.0, 128.0, 25.0),
         locked: false,
         shadows: true,
+        soft: true,
         world_out: false,
         photo: true,
     };
@@ -1272,6 +1277,17 @@ mod tests {
             page.frame(&view, Vec::new());
             page.frame(&view, Vec::new());
             assert!(page.has(hint), "photo mode {photo}");
+        }
+        // in the world a softbox's shadow is a spot's, and the page says so
+        page.lights.show(false);
+        add(&mut page.lights, &WORLD);
+        for (kind, soft) in [(Kind::Softbox, false), (Kind::Softbox, true), (Kind::Spot, false)] {
+            page.lights.current().unwrap().kind = kind;
+            let view = PlacedView { soft, ..WORLD };
+            page.frame(&view, Vec::new());
+            page.frame(&view, Vec::new());
+            let told = page.has(tr!("studio-lights-softbox-plain"));
+            assert_eq!(told, kind == Kind::Softbox && !soft, "{kind:?} {soft}");
         }
     }
 
