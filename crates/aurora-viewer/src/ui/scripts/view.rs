@@ -1191,8 +1191,8 @@ fn view_switch_applies(e: &Editor, settings: &ScriptSettings) -> bool {
 const PATH_ROW_H: f32 = 22.0;
 /// Room inside one path step on each side of its text.
 const PATH_PAD: f32 = 6.0;
-/// Room one separating chevron takes between steps (the glyph is 9pt).
-const PATH_SEP_W: f32 = 15.0;
+/// Room for the joined edge between steps.
+const PATH_SEP_W: f32 = 10.0;
 
 /// The caret-path row inside the bottom of the text editor frame
 /// (spanning full width under both the code and the minimap): the
@@ -1335,7 +1335,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let painter = ui.painter().clone();
     let mut jump_to: Option<usize> = None;
-    let mut x = row.left() + 2.0;
+    let mut x = row.left();
     let cy = row.center().y;
     let crumbs_len = crumbs.len();
     for (at, (crumb, width, text, color, line)) in crumbs.into_iter().enumerate() {
@@ -1346,9 +1346,12 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             id.with(("path_step", at, line.unwrap_or(usize::MAX))),
             if clickable { egui::Sense::click() } else { egui::Sense::hover() },
         );
-        let pill = rect.shrink2(Vec2::new(0.0, 2.0));
+        let face = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right() + if at + 1 < crumbs_len { PATH_SEP_W } else { 0.0 }, rect.bottom()),
+        );
         painter.rect_filled(
-            pill,
+            face,
             0.0,
             p.raised.gamma_multiply(if resp.hovered() && clickable { 0.55 } else { 0.24 }),
         );
@@ -1397,7 +1400,15 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         }
         x += width;
         if at + 1 < crumbs_len {
-            crate::ui::sheet::icon_at(ui, "chevron-right", egui::pos2(x + PATH_SEP_W / 2.0, cy), 9.0, p.muted_dim);
+            let mid = x + PATH_SEP_W / 2.0;
+            painter.line(
+                vec![
+                    egui::pos2(mid - 3.0, row.top()),
+                    egui::pos2(mid + 3.0, cy),
+                    egui::pos2(mid - 3.0, row.bottom()),
+                ],
+                egui::Stroke::new(1.0, p.muted_dim),
+            );
             x += PATH_SEP_W;
         }
     }
@@ -3530,8 +3541,8 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 .layouter(&mut layouter)
                                                 .desired_width(f32::INFINITY)
                                                 .desired_rows(1)
-                                                .min_size(Vec2::new(0.0, viewport.height()))
-                                                .frame(egui::Frame::NONE)
+                                                .min_size(Vec2::new(0.0, (viewport.height() - 8.0).max(0.0)))
+                                                .frame(egui::Frame::new().inner_margin(4.0))
                                                 .interactive(interactive)
                                                 .show(ui)
                                         };
@@ -6138,7 +6149,7 @@ mod tests {
                     let gutter = rectangles.iter().find(|rect| (rect.width() - 56.0).abs() < 0.5).expect("gutter");
                     let input = ctx.read_response(Id::unique("resize_source")).expect("source input");
                     assert!(
-                        input.rect.height() >= gutter.height() - 0.5,
+                        input.rect.height() + 8.0 >= gutter.height() - 0.5,
                         "clickable editor: {:?} / {editor:?}",
                         input.rect
                     );
