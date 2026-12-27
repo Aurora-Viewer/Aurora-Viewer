@@ -1049,6 +1049,23 @@ fn pictures_on_their_way_are_counted() {
 }
 
 #[test]
+fn no_cut_from_the_target_that_the_pages_wanted_pass_on() {
+    let mut draw = Draw(23);
+    for _ in 0..50 {
+        let looks: Vec<Look> = (0..200).map(|_| draw.look()).collect();
+        let settle = |target| {
+            let mut card = Card::new(target, looks.clone());
+            card.read();
+            card.share.settle(card.now, &card.looks);
+            card.share
+        };
+        let least = settle(u64::MAX).wants() as f64 / GOAL;
+        assert_eq!(settle((least * 1.0001) as u64).cut(), NONE);
+        assert!(settle((least * 0.9999) as u64).cut() > NONE);
+    }
+}
+
+#[test]
 fn the_textures_are_looked_at_when_room_lacks() {
     let mut share = Share::default();
     let now = Instant::now();
