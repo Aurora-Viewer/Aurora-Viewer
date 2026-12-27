@@ -385,6 +385,17 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         super::folders::move_menu(ui, p, inv, st, &[id], actions);
     }
     menu::separator(ui, p);
+    // an Aurora addition: the outfit's folder in the main inventory, as
+    // "Show original" does for an item; @showinv greys it the same way
+    if menu::item_if(
+        ui,
+        p,
+        "folder-filled",
+        aurora_i18n::tr!("ui-context-show-in-inventory"),
+        !world.rlva.has("showinv"),
+    ) {
+        actions.push(Action::ShowOriginal(id));
+    }
     // the inventory's entry, which @showinv leaves out of reach
     // (`showcase::preview_panel`)
     let list = outfit_list(inv, id).filter(|_| !world.rlva.has("showinv"));
@@ -401,17 +412,6 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         list.is_some(),
     ) {
         copy_list(ui.ctx(), world, st, id);
-    }
-    // an Aurora addition: the outfit's folder in the main inventory, as
-    // "Show original" does for an item; @showinv greys it the same way
-    if menu::item_if(
-        ui,
-        p,
-        "folder-filled",
-        aurora_i18n::tr!("ui-context-show-in-inventory"),
-        !world.rlva.has("showinv"),
-    ) {
-        actions.push(Action::ShowOriginal(id));
     }
     if let Some(enabled) = rules.delete
         && menu::item_if(
