@@ -917,6 +917,9 @@ pub struct Refusals {
     /// a frame whose render targets were there: what they hold may be what
     /// left it no room (`Backend::rebuild_targets`).
     pub first_use_refused: bool,
+    /// A photo or a 360° picture was drawn since the window's last own frame
+    /// ([`Self::picture_over`]).
+    picture: bool,
     /// The render targets before these were let go first and the frames sent
     /// waited for (`Backend::let_targets_go`), and no frame went through
     /// since: a required target refused now has no room ([`Self::remake`]).
@@ -999,13 +1002,23 @@ impl Refusals {
         first
     }
 
-    /// The first frame after a photo's or a 360° picture's: the window's
-    /// render targets, refused as it ended, are tried at once, not after the
-    /// wait of a refused set: they were asked for while the picture's still
-    /// held their room. Returns whether they were refused.
-    pub fn picture_over(&mut self) -> bool {
-        self.first_use_refused |= self.targets;
-        self.targets
+    /// A picture of its own size is drawn, `id` its `SnapshotSpec::id`: 0 for
+    /// a preview.
+    pub fn picture_drawn(&mut self, id: u32) {
+        self.picture |= id != 0;
+    }
+
+    /// The window's first own frame after pictures: its render targets,
+    /// refused as a photo or a 360° picture ended, are tried at once, not
+    /// after the wait of a refused set: they were asked for while the
+    /// picture's still held their room. Returns whether they are. Not after
+    /// previews alone, drawn again every second or sooner: each would cost a
+    /// refused set. (The Photo window draws one right after its photo.) Nor
+    /// while the renderer waits for its `remake`, which makes them all.
+    pub fn picture_over(&mut self, remake: bool) -> bool {
+        let retry = std::mem::take(&mut self.picture) && self.targets && !remake;
+        self.first_use_refused |= retry;
+        retry
     }
 
     /// The render targets are about to be made again. `beside`: a required
@@ -1566,17 +1579,37 @@ pub(crate) mod tests {
     #[test]
     fn the_window_refused_as_a_photo_ends_is_tried_at_once() {
         let t0 = Instant::now();
-        let mut r = Refusals::default();
-        assert!(!r.picture_over() && !r.first_use_refused, "a photo with room");
-        r.targets_failed(t0);
-        assert!(!r.targets_due(t0), "the wait of a refused set");
-        assert!(r.picture_over());
-        // the same set with the photo's gone, then without ray tracing
-        // (`Backend::rebuild_targets`)
-        let beside = std::mem::take(&mut r.first_use_refused);
-        assert!(beside && !r.remake(beside), "the photo's may still have held the room");
-        r.targets_made();
-        assert!(!r.picture_over() && !r.first_use_refused);
+        // (the Photo window's preview comes right after its photo)
+        for pictures in [&[7][..], &[7, 0]] {
+            let drawn = |r: &mut Refusals| pictures.iter().for_each(|&id| r.picture_drawn(id));
+            let mut r = Refusals::default();
+            drawn(&mut r);
+            assert!(!r.picture_over(false) && !r.first_use_refused, "a photo with room");
+            drawn(&mut r);
+            r.targets_failed(t0);
+            assert!(!r.targets_due(t0), "the wait of a refused set");
+            assert!(r.picture_over(false));
+            // the same set with the photo's gone, then without ray tracing
+            // (`Backend::rebuild_targets`)
+            let beside = std::mem::take(&mut r.first_use_refused);
+            assert!(beside && !r.remake(beside), "the photo's may still have held the room");
+            assert!(!r.picture_over(false) && !r.first_use_refused, "once");
+        }
+    }
+
+    /// #7166: an outfit's preview is drawn every second: tried at once after
+    /// each, a full card spent its frames on refused sets. A renderer waiting
+    /// for its remake makes no targets: asked for, they were at every frame.
+    #[test]
+    fn the_window_refused_after_a_preview_or_before_a_remake_keeps_its_wait() {
+        for (id, remake) in [(0, false), (7, true)] {
+            let t0 = Instant::now();
+            let mut r = Refusals::default();
+            r.picture_drawn(id);
+            r.targets_failed(t0);
+            assert!(!r.picture_over(remake) && !r.first_use_refused);
+            assert!(!r.targets_due(t0) && r.targets_due(t0 + Duration::from_secs(2)));
+        }
     }
 
     #[test]

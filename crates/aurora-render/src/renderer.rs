@@ -15249,6 +15249,7 @@ impl Backend {
         let held = self.cube_hold && self.snapshot_window.is_some();
         self.snapshot_id = s.id;
         self.snapshot_preview = s.preview;
+        self.oom.picture_drawn(s.id);
         if !held {
             self.snapshot_window = Some((self.config.width, self.config.height));
         }
@@ -16527,7 +16528,7 @@ impl Backend {
         // frames still counted as held (`rebuild_targets`): refused, they are
         // tried again now, before anything else asks for them. (Not between a
         // film's frames, which would not match)
-        let retry = was_held && !held && params.film_job.is_none() && self.oom.picture_over();
+        let retry = was_held && !held && params.film_job.is_none() && self.oom.picture_over(self.remake);
         // a capture's first frame decides for all of it whether a refused
         // Ray Reconstruction is tried again (an external renderer has none)
         if !self.external {
