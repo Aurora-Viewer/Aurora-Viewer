@@ -687,7 +687,8 @@ struct Entry {
     last_error: Option<String>,
     /// The failure was already logged at info level.
     error_logged: bool,
-    /// The last fetch was answered 404: asked again much later.
+    /// The last fetch was answered 404, or what the server sends does not
+    /// decode: asked again much later.
     gone: bool,
     /// Listed in `TextureStreamer::todo`.
     queued: bool,
@@ -3874,7 +3875,10 @@ impl TextureStreamer {
             if let Some(size) = full_size(&e) {
                 self.evicted_sizes.insert(id, size);
             }
+            // (not a damaged file whose start decodes: that start is shown
+            // again when it is used again)
             if e.gone
+                && (e.decoded.is_none() || e.rejected <= 1)
                 && let Some(at) = e.retry_at
             {
                 remember_gone(&mut self.evicted_gone, id, at, Instant::now());
@@ -5987,8 +5991,9 @@ impl TextureStreamer {
                                 if e.rejected == 2 {
                                     log::info!("texture {id}: what the server sends does not decode");
                                 }
-                                // (a coarser level already shown stays)
-                                e.gone = e.decoded.is_none();
+                                // (a coarser level already shown stays, and
+                                // who waits for more of it is told)
+                                e.gone = true;
                                 wait = Duration::from_secs(600);
                             }
                         }
@@ -14861,7 +14866,18 @@ mod tests {
         b.s.entries.get_mut(&id).unwrap().decoded = Some(3);
         reject(&mut b, true);
         let e = &b.s.entries[&id];
-        assert!(!e.gone && e.retry_at.is_some_and(|t| t > Instant::now() + Duration::from_secs(500)));
+        // it stays shown, nothing waits for more of it, and a sculpt made of
+        // it gets its placeholder
+        assert!(e.gone && !e.unavailable() && e.sharp() && !e.grows());
+        assert!(e.retry_at.is_some_and(|t| t > Instant::now() + Duration::from_secs(500)));
+        assert!(b.s.sculpt_unavailable(&id) && !b.s.is_unavailable(&id) && b.s.unavailable.is_empty());
+        // used again after its eviction, its start is asked for at once
+        let mut shown = entry(Some(3), 200.0);
+        (shown.gone, shown.rejected, shown.retry_at) = (true, 2, e.retry_at);
+        let evicted = Uuid::from_u128(19);
+        b.s.entries.insert(evicted, shown);
+        b.s.evict(&mut Slots::default(), vec![evicted]);
+        assert!(b.s.evicted_gone.is_empty());
         b.s.entries.get_mut(&id).unwrap().decoded = None;
         reject(&mut b, true);
         assert!(b.s.entries[&id].gone && b.s.is_unavailable(&id));
