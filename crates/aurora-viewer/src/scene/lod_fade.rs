@@ -239,8 +239,9 @@ mod tests {
         assert!(!level_change(tree(1, 2), tree(1, 2)));
         assert!(!level_change(tree(1, 3), tree(2, 2)));
         // the placeholder of a sculpt, a flexible prim, grass: at once
-        assert!(!level_change(GeomKey::SculptPlaceholder { hash: 5, lod: 2 }, sculpt(5, 3)));
-        assert!(!level_change(sculpt(5, 2), GeomKey::SculptPlaceholder { hash: 5, lod: 3 }));
+        let placeholder = |lod| GeomKey::SculptPlaceholder { hash: 5, lod, part: 0 };
+        assert!(!level_change(placeholder(2), sculpt(5, 3)));
+        assert!(!level_change(sculpt(5, 2), placeholder(3)));
         let flexible = |lod| GeomKey::Flexible {
             id: Uuid::from_u128(1),
             hash: 1,

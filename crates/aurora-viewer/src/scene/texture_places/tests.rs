@@ -234,6 +234,18 @@ fn the_third_long_visit_without_a_texture_drops_it() {
 }
 
 #[test]
+fn the_last_texture_of_a_place_leaves_its_list_too() {
+    let mut kept = long_visit(None, &[shown(1, 0, 40_000, 800)]);
+    for missed in [1, 2] {
+        kept = long_visit(Some(&kept), &[]);
+        assert_eq!(lines(&kept)[0].missed, missed);
+    }
+    let empty = long_visit(Some(&kept), &[]);
+    assert_eq!(empty, head(HERE), "written in place of the old one");
+    assert!(visit(Some(&empty), 120, &[]).is_none());
+}
+
+#[test]
 fn a_visit_counts_once_however_often_its_list_is_written() {
     let kept = long_visit(None, &[shown(1, 0, 100, 10), shown(2, 0, 100, 10)]);
     let began = Instant::now();

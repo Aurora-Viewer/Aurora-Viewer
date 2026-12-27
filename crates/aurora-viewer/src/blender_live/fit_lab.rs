@@ -3,7 +3,7 @@
 //! only, like the rest of LiveMesh: nothing is saved.
 
 use crate::theme::Palette;
-use crate::ui::widgets::{self, ActionKind};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _};
 use crate::world::fit_poses::Pose;
 use crate::world::mannequins::{Body, Motion};
 use egui::Vec2;
@@ -107,10 +107,10 @@ pub(super) fn section(fit: &mut FitLab, ui: &mut egui::Ui, p: &Palette, primary:
             egui::ComboBox::from_id_salt("fit_lab_pose")
                 .selected_text((*pose).map_or(all, Pose::label))
                 .width(ui.available_width().min(220.0))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(pose, None, all);
+                .show_choices(ui, |ui| {
+                    widgets::choice_value(ui, pose, None, all);
                     for each in Pose::ALL {
-                        ui.selectable_value(pose, Some(each), each.label());
+                        widgets::choice_value(ui, pose, Some(each), each.label());
                     }
                 });
         });

@@ -1899,12 +1899,6 @@ impl DeleteWarning {
     }
 }
 
-/// The question of the menus' Delete. `flags`: the update flags of every
-/// prim deleted.
-pub fn delete_warning(flags: &[u32]) -> Option<String> {
-    DeleteWarning::from_flags(flags.iter().copied()).map(DeleteWarning::text)
-}
-
 /// The delete confirmation; Some(true) to delete, Some(false) to cancel.
 pub fn delete_confirm(ctx: &egui::Context, p: &Palette, text: &str) -> Option<bool> {
     use crate::ui::widgets::{ActionKind, action_button};
@@ -3407,14 +3401,15 @@ mod tests {
     #[test]
     fn delete_asks_first_for_locked_no_copy_or_others_objects() {
         let mine = MINE | flags::OBJECT_MOVE;
-        assert_eq!(delete_warning(&[mine, mine]), None);
-        let w = delete_warning(&[mine, mine & !flags::OBJECT_COPY]).unwrap_or_default();
+        let delete_warning = |flags: [u32; 2]| DeleteWarning::from_flags(flags).map(DeleteWarning::text);
+        assert_eq!(delete_warning([mine, mine]), None);
+        let w = delete_warning([mine, mine & !flags::OBJECT_COPY]).unwrap_or_default();
         assert!(
             w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"))
                 && !w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"))
                 && !w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"))
         );
-        let w = delete_warning(&[THEIRS | flags::OBJECT_MODIFY]).unwrap_or_default();
+        let w = delete_warning([THEIRS | flags::OBJECT_MODIFY; 2]).unwrap_or_default();
         assert!(
             w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"))
                 && w.contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"))

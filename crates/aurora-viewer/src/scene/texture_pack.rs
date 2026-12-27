@@ -175,6 +175,22 @@ pub fn file(pack: &Pack, id: &Uuid) -> Option<(Vec<u8>, bool)> {
     Some((bytes.to_vec(), whole))
 }
 
+/// Whether bytes of the file of a texture are there that nobody rejected
+/// (`rejected` as in [`ask`]). Those that were go, and they alone: another
+/// viewer may put good ones there meanwhile. On a worker.
+pub fn has_good_file(pack: &Pack, id: &Uuid, rejected: &[[u8; 32]]) -> bool {
+    let Some(found) = pack.find(&file_key(id)).filter(|found| bytes_of(found).is_some()) else {
+        return false;
+    };
+    let Ok(bytes) = found.read(..) else { return false };
+    crate::disk_io::read(crate::disk_io::Origin::Textures, bytes.len());
+    let good = !rejected.contains(&Sha256::digest(&bytes[..]).into());
+    if !good {
+        found.forget();
+    }
+    good
+}
+
 /// Keeps the file of a texture, or its first bytes (`whole`: that is all of
 /// it), in place of fewer. `rejected` as in [`ask`]: such bytes are not kept,
 /// and those that are there give their place. On a worker. False: as many are
@@ -186,14 +202,11 @@ pub fn keep_file(pack: &Pack, id: &Uuid, bytes: &Arc<Vec<u8>>, whole: bool, reje
             &self.0
         }
     }
-    let bad = |bytes: &[u8]| rejected.contains(&Sha256::digest(bytes).into());
     if !rejected.is_empty() {
-        if bad(bytes) {
+        if rejected.contains(&Sha256::digest(&bytes[..]).into()) {
             return false;
         }
-        if file(pack, id).is_some_and(|(held, _)| bad(&held)) {
-            forget_file(pack, id);
-        }
+        has_good_file(pack, id, rejected);
     }
     let size = bytes.len() as u32;
     let new = New {
@@ -235,8 +248,8 @@ pub fn forget(pack: &Pack, id: &Uuid) {
 /// Takes out the record of a texture when it came of rejected bytes. On a
 /// worker.
 pub fn forget_rejected(pack: &Pack, id: &Uuid, rejected: &[[u8; 32]]) {
-    if pack.find(&record_key(id)).is_some_and(|record| known(&record, rejected).is_none()) {
-        forget_record(pack, id);
+    if let Some(record) = pack.find(&record_key(id)).filter(|record| known(record, rejected).is_none()) {
+        record.forget();
     }
 }
 
@@ -253,7 +266,7 @@ pub fn wants(pack: &Pack, id: &Uuid, discard: u8) -> bool {
     {
         // (whatever its grade, it would have this texture decoded at each
         // visit)
-        forget_record(pack, id);
+        found.forget();
     }
     pack.wants(&record_key(id), grade(discard))
 }
@@ -854,6 +867,20 @@ mod tests {
             // (good ones stay)
             bench.written();
             assert!(!keep_file(pack, &id, &Arc::new(vec![3; 40]), false, &rejected));
+            assert_eq!(bench.file(id), Some((good.to_vec(), true)));
+        });
+    }
+
+    #[test]
+    fn only_the_file_that_was_looked_at_goes() {
+        in_a_pack(|bench, pack| {
+            let id = Uuid::from_u128(20);
+            let [bad, good] = [1u8, 2].map(|value| Arc::new(vec![value; 500]));
+            bench.keep_file(id, &bad, true);
+            let looked_at = pack.find(&file_key(&id)).expect("it is there");
+            // (another viewer puts good bytes there meanwhile)
+            bench.keep_file(id, &good, true);
+            looked_at.forget();
             assert_eq!(bench.file(id), Some((good.to_vec(), true)));
         });
     }

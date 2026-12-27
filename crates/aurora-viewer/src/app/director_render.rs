@@ -149,12 +149,20 @@ pub(super) struct Films {
     to_mux: Option<SoundToMux>,
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
+    /// The threads deleting the sound of films that could not be written,
+    /// once its writer has ended.
+    discarding: Vec<std::thread::JoinHandle<()>>,
     cards: Vec<Card>,
     /// The titles' fonts were asked for (`Films::fonts_due`).
     fonts_asked: bool,
 }
 
 impl Films {
+    /// A render is under way and has a frame of its film to draw at `now`.
+    pub(super) fn frame_due(&self, now: Instant) -> bool {
+        self.job.as_ref().is_some_and(|job| job.frame_due(now))
+    }
+
     /// Whether the titles' fonts are to be loaded now: once, when the
     /// Director first opens. Thousands of system fonts take a second or
     /// more to read, and a render started with the first title would wait
@@ -189,10 +197,17 @@ fn picture_in(frame: (f32, f32), aspect: Option<f32>) -> [f32; 4] {
     }
 }
 
+impl Films {
+    /// A render is under way.
+    pub(super) fn rendering(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 impl App {
     /// A render is under way.
     pub(super) fn director_rendering(&self) -> bool {
-        self.director.films.job.is_some()
+        self.director.films.rendering()
     }
 
     /// The number of the render under way (`FrameParams::film_job`).
@@ -203,6 +218,11 @@ impl App {
     /// A film's files are being finished (the render's, the sound added).
     pub(super) fn director_films_finishing(&self) -> bool {
         self.director.films.finishing.is_some() || self.director.films.muxing.is_some() || self.director.films.to_mux.is_some()
+    }
+
+    /// The sound of a film that could not be written is still being deleted.
+    pub(super) fn director_sound_discarding(&self) -> bool {
+        self.director.films.discarding.iter().any(|thread| !thread.is_finished())
     }
 
     /// At the start of a frame, during a render: the world's instant for it
@@ -490,6 +510,16 @@ impl App {
         self.director.d.stop();
     }
 
+    /// The renderer is replaced (a lost graphics card): the frames asked of
+    /// it never come. A render still under way stops, where the loss came
+    /// after this frame's own look at it (`director_films_after`); a live
+    /// film asks the new renderer.
+    pub(super) fn director_films_lost(&mut self) {
+        self.director.films.live_asked = None;
+        self.director.record_pending = false;
+        self.director_render_stop(Some(aurora_i18n::tr!("director-render-draw-failed").to_owned()));
+    }
+
     /// Escape, or Cancel: the render stops; true when there was one.
     pub(super) fn director_render_cancel(&mut self) -> bool {
         if !self.director_rendering() {
@@ -584,11 +614,13 @@ impl App {
             }
             Err(why) => {
                 // (the sound of a film that could not be written goes too)
-                std::thread::spawn(move || {
+                let discarding = &mut self.director.films.discarding;
+                discarding.retain(|thread| !thread.is_finished());
+                discarding.push(std::thread::spawn(move || {
                     if let Ok((path, _)) = sound.sound.join() {
                         let _ = std::fs::remove_file(path);
                     }
-                });
+                }));
                 self.director.film = Some(Err(why));
             }
         }
@@ -652,6 +684,13 @@ impl App {
             }
         }
         self.director_render_room(renderer);
+        self.director_files_poll();
+        self.director_cards(renderer);
+    }
+
+    /// The files being finished on threads: a render's, and the live film
+    /// given its sound.
+    pub(super) fn director_files_poll(&mut self) {
         if let Some(done) = self.director.films.finishing.as_mut().and_then(Finishing::done) {
             self.director.films.finishing = None;
             match &done {
@@ -677,7 +716,6 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        self.director_cards(renderer);
     }
 
     /// The height a title card is drawn for: the render's picture, or the
@@ -956,6 +994,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_user_s_frame_rate_limit_is_back_once_the_render_is_over() {
+        let settings = crate::settings::Settings {
+            fps_cap: true,
+            fps_limit: 60,
+            ..Default::default()
+        };
+        // in front, in the world
+        let start = Instant::now();
+        let rate_at =
+            |films: &Films, now| super::super::frame_limits(films.frame_due(now))(&settings, true, false, true, 144.0, false, None);
+        let rate = |films: &Films| rate_at(films, start + std::time::Duration::from_secs(1));
+        let mut films = Films::default();
+        assert_eq!(rate(&films), 60.0, "no render: a live recording either");
+        let root = std::env::temp_dir().join(format!("aurora-render-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let schedule = Schedule::new(1.0, 24);
+        let writer = Writer::Png(PngWriter::start(root.clone(), "f".to_owned(), schedule.count(), (2, 2)));
+        films.job = Some(RenderJob::new(
+            writer,
+            (2, 2),
+            schedule,
+            (start + std::time::Duration::from_millis(500), 0.0),
+            root.clone(),
+            false,
+        ));
+        assert_eq!(rate(&films), 0.0, "no limit");
+        assert_eq!(rate_at(&films, start), 60.0, "nothing to draw yet");
+        // finished, stopped or failed: `director_render_stop` takes the job
+        let job = films.job.take().expect("the render");
+        assert_eq!(rate(&films), 60.0);
+        // (while its files are finished too)
+        let mut finishing = job.finish();
+        while finishing.done().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_picture_stands_between_the_format_s_bars() {

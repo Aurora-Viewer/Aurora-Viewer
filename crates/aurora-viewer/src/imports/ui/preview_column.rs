@@ -562,10 +562,10 @@ fn texture_preview(
             egui::ComboBox::from_id_salt(("import_texture_target", id))
                 .width(150.0)
                 .selected_text(labels[entry.texture_target.min(9)])
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     crate::ui::menu::over_window(ui);
                     for (index, label) in labels.into_iter().enumerate() {
-                        selection(ui, &mut entry.texture_target, index, label);
+                        list_selection(ui, &mut entry.texture_target, index, label);
                     }
                 })
                 .response

@@ -6,9 +6,9 @@
 //! place (every clone of the handle follows: name plates, lists, profiles,
 //! the navigation bar).
 //!
-//! A copy can come before the texture's header (a coarse BC7 preview of the
-//! disk cache is taken while the size is unknown): it is followed until the
-//! size is known. One that stops getting finer for `UI_FOLLOWED` is given up
+//! A copy can be shown before the size is known (one that outlived its
+//! texture, taken back by `keep_ui_image`, or refreshed): it is followed
+//! until then. One that stops getting finer for `UI_FOLLOWED` is given up
 //! once nothing shows it any more, and retried slowly while something does
 //! (#5453: our own picture stayed blurred until its preview was opened).
 
@@ -374,9 +374,9 @@ mod tests {
         }
     }
 
-    /// A coarse disk-cache copy shown before the texture's header: followed
-    /// while the size is unknown, then the finer copy improves the handle
-    /// shown (and its clones) with no click on anything (#5453).
+    /// A copy shown before the size of its texture is known: followed until
+    /// then, and the finer copy improves the handle shown (and its clones)
+    /// with no click on anything (#5453).
     #[test]
     fn a_copy_shown_before_the_size_is_known_gets_finer_once_it_is() {
         let _inline = crate::scene::jobs::execute_inline_on_this_thread();

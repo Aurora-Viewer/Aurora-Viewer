@@ -50,6 +50,10 @@ pub mod curvature;
 mod cutout;
 #[cfg(test)]
 mod shadow_plane_tests;
+#[cfg(test)]
+mod softbox_shadow_tests;
+#[cfg(test)]
+mod softbox_share_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
@@ -468,13 +472,17 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
     wgpu::Backends::VULKAN
 };
 
-/// common.wgsl, shadow_plane.wgsl and water_spectrum.wgsl, included once
-/// each here and read through their accessors (never inlined): a const or a
-/// static read from many modules is emitted in every codegen unit that
-/// touches it, and the files were in the binary two and three times.
+/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and
+/// water_spectrum.wgsl, included once each here and read through their
+/// accessors (never inlined): a const or a static read from many modules is
+/// emitted in every codegen unit that touches it, and the files were in the
+/// binary two and three times.
 static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
 static SHADOW_PLANE_WGSL: &str = include_str!("shaders/shadow_plane.wgsl");
 static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
+/// The softbox's shadow filter, a file of its own: the frames without a light
+/// with a size leave it out (`ShaderPaths::SOFTBOX`).
+static SOFTBOX_SHADOW_WGSL: &str = include_str!("shaders/softbox_shadow.wgsl");
 
 /// common.wgsl alone, from its one copy above.
 #[inline(never)]
@@ -488,18 +496,31 @@ pub(crate) fn shadow_plane_wgsl() -> &'static str {
     SHADOW_PLANE_WGSL
 }
 
+/// softbox_shadow.wgsl alone, from its one copy above.
+#[inline(never)]
+pub(crate) fn softbox_shadow_wgsl() -> &'static str {
+    SOFTBOX_SHADOW_WGSL
+}
+
 /// water_spectrum.wgsl alone, from its one copy above.
 #[inline(never)]
 pub(crate) fn water_spectrum_wgsl() -> &'static str {
     WATER_SPECTRUM_WGSL
 }
 
-/// common.wgsl + shadow_plane.wgsl + water_spectrum.wgsl together, as the
-/// scene module takes them: built once from the copies above, so the binary
-/// holds each file once and only this text (280 KB) exists twice, in
-/// memory.
-static COMMON_SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| [crate::common_wgsl(), crate::shadow_plane_wgsl(), crate::water_spectrum_wgsl()].join("\n"));
+/// common.wgsl + shadow_plane.wgsl + softbox_shadow.wgsl +
+/// water_spectrum.wgsl together, as the scene module takes them: built once
+/// from the copies above, so the binary holds each file once and only this
+/// text (280 KB) exists twice, in memory.
+static COMMON_SHADER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    [
+        crate::common_wgsl(),
+        crate::shadow_plane_wgsl(),
+        crate::softbox_shadow_wgsl(),
+        crate::water_spectrum_wgsl(),
+    ]
+    .join("\n")
+});
 
 /// The combined common shader, built once (see [`COMMON_SHADER`]).
 #[inline(never)]
@@ -552,11 +573,14 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl, shadow_plane.wgsl and water_spectrum.wgsl as they are, the
-/// tests of the optional shader paths in (shader_paths.rs): the scene's pipelines take
-/// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
+/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and water_spectrum.wgsl
+/// as they are, the tests of the optional shader paths in (shader_paths.rs):
+/// the scene's pipelines take it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "shadow_plane.wgsl", "water_spectrum.wgsl"], crate::common_shader())
+    water_shader_source(
+        &["common.wgsl", "shadow_plane.wgsl", "softbox_shadow.wgsl", "water_spectrum.wgsl"],
+        crate::common_shader(),
+    )
 }
 
 /// The common shader of the modules that compile every optional path
@@ -1607,6 +1631,21 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 
     fn has_line(lines: &[&str], line: &str, what: &str) {
         assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
+    }
+
+    /// The four number tables of the Avatar Studio's sky stay vectors: as
+    /// arrays read by the loop's index they made AMD's Windows driver reset
+    /// the card once splashes were drawn, whose shader holds that sky too
+    /// (#6763).
+    #[test]
+    fn the_studio_sky_reads_its_numbers_from_vectors() {
+        let sky = fn_lines(crate::common_wgsl(), "studio_sky_color");
+        for table in ["bases", "heights", "speeds", "phases"] {
+            let vector = format!("let {table} = vec4<f32>(");
+            assert!(sky.iter().any(|line| line.starts_with(&vector)), "{table} is not a vec4<f32>");
+        }
+        let array = sky.iter().find(|line| !line.starts_with("//") && line.contains("array<f32"));
+        assert_eq!(array, None, "an array of numbers in the studio's sky");
     }
 
     /// Without MSAA the masked faces of scene pass A pass only the surface

@@ -28,7 +28,7 @@
 //! "Transparent" and "None" buttons, the UUID field, and lists
 //! materials for a PBR material (PICK_MATERIAL), plus published local previews.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
 use crate::world::inventory::{Inventory, actions};
 use crate::world::{LocalAssetRequest, World};
@@ -1426,12 +1426,9 @@ impl TexturePicker {
                     egui::ComboBox::from_id_salt("picker_bom")
                         .width(ui.available_width())
                         .selected_text(RichText::new(label).size(12.0))
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for (name, asset) in choices {
-                                if ui
-                                    .selectable_label(self.selected == Some(asset), RichText::new(name).size(12.0))
-                                    .clicked()
-                                {
+                                if widgets::choice_label(ui, self.selected == Some(asset), RichText::new(name).size(12.0)).clicked() {
                                     self.select(asset, None, true);
                                 }
                             }

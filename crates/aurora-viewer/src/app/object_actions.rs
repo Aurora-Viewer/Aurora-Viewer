@@ -378,7 +378,7 @@ impl App {
         if self
             .delete_confirm
             .as_ref()
-            .is_some_and(|(asked, _)| asked.iter().any(|id| ids.contains(id)))
+            .is_some_and(|(asked, _)| asked.picked().iter().any(|id| ids.contains(id)))
         {
             self.delete_confirm = None;
         }
