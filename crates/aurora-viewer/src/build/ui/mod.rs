@@ -589,9 +589,12 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         }
         return;
     }
-    // (its Close would do it outside the photo mode)
-    if photo && tool.open && tool.place.active && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        tool.toggle_place(world);
+    // (its Close, or its Create window, would do it outside the photo mode)
+    if photo && tool.open && (tool.place.active || tool.capturing_shape()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        tool.shape_capture = false;
+        if tool.place.active {
+            tool.toggle_place(world);
+        }
         return;
     }
     let pressed = ctx.input(|i| i.events.clone());
@@ -652,7 +655,6 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     }
 }
 
-/// The floater. Returns true when a setting changed (to save them).
 /// Escape is the Build tools' while one of these is on: a question, a
 /// colour picker or a pipette, Organize, a list being renamed, a
 /// replacement, "Place on surface"… Each ends it itself, from egui
@@ -672,6 +674,7 @@ pub fn asks(ctx: &egui::Context, tool: &BuildTool) -> bool {
         || tool.place.active
 }
 
+/// The floater. Returns true when a setting changed (to save them).
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,

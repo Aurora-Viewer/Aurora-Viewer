@@ -25,6 +25,8 @@ pub(super) struct PhotoEdit {
     windows: Option<Windows>,
     /// The Build windows were drawn over the picture last frame.
     drawn: bool,
+    /// Edit just took an Escape (`keeps_full_frame`).
+    escaped: bool,
 }
 
 /// What the app does with the Build tools this frame.
@@ -54,7 +56,15 @@ impl PhotoEdit {
         }
     }
 
-    /// `@edit` came: the tools put away do not come back.
+    /// The panel look's full-frame view reads Escape itself, on the frame
+    /// after: not the press that Edit took, nor while Edit is on (typed in
+    /// one of its fields). Asked once a frame.
+    pub fn keeps_full_frame(&mut self, editing: bool) -> bool {
+        std::mem::take(&mut self.escaped) || editing
+    }
+
+    /// `@edit` came, or the session ended: the tools put away do not come
+    /// back.
     pub fn forget(&mut self) {
         self.put_away = false;
         self.windows = None;
@@ -127,6 +137,18 @@ pub(super) fn marks_shown(full_frame: bool, editing: bool, capturing: bool) -> b
     !full_frame || editing && !capturing
 }
 
+/// `FrameInput::edit_tracking`: None, the camera follows the object it is
+/// focused on as usual. `edits_focus`: that object is the one being edited,
+/// which "Follow edited object" decides about; in the photo mode, moving it
+/// never moves the framing.
+pub(super) fn edit_tracking(moves: bool, edits_focus: bool, photo: bool, follow: bool) -> Option<bool> {
+    if !moves {
+        Some(false)
+    } else {
+        edits_focus.then_some(follow && !photo)
+    }
+}
+
 /// The Build tools turn the lens off (`dof::Settings::in_edit`): never the
 /// photo's, whose blur is what is framed.
 pub(super) fn tools_turn_lens_off(open: bool, in_edit: bool, photo: bool) -> bool {
@@ -158,19 +180,34 @@ impl App {
         self.photo_full_frame() && !self.outfit_photo_mode() && !self.interface.ui_off && !self.director_playing()
     }
 
+    /// Escape answers a question, a picker or a menu shown over the picture
+    /// while Edit is on, before anything of the photo mode's own: they read
+    /// it from egui, this same frame. (Not with the interface off: none is
+    /// drawn.)
+    pub(super) fn photo_edit_asks(&self) -> bool {
+        self.photo_editing()
+            && !self.interface.ui_off
+            && (crate::build::ui::asks(&self.egui_ctx, &self.build)
+                || self.contents_copies.confirm.is_some()
+                || !self.task_transfer.is_empty()
+                || egui::Popup::is_any_open(&self.egui_ctx)
+                || self.egui_ctx.memory(|m| m.top_modal_layer()).is_some())
+    }
+
     /// Escape, before the inventory and the photo mode: true when taken. A
     /// selection left with Edit off is cleared too.
     pub(super) fn photo_edit_escape(&mut self) -> bool {
         let selected = !self.build.selection.is_empty();
-        let asks = crate::build::ui::asks(&self.egui_ctx, &self.build) || egui::Popup::is_any_open(&self.egui_ctx);
-        match edit_escape(self.photo_editing(), asks, selected) {
+        match edit_escape(self.photo_editing(), self.photo_edit_asks(), selected) {
             EditEscape::No if !selected => return false,
             // they read it from egui this same frame
-            EditEscape::Tools => {}
+            EditEscape::Tools => return true,
             EditEscape::No | EditEscape::Deselect => self.build.deselect_all(&self.world),
             EditEscape::Leave => self.build.close(&mut self.world, &mut self.settings.build),
         }
         self.flush_build();
+        // (the viewfinder reads no Escape of its own)
+        self.snapshots.edit.escaped = !self.viewfinder_on();
         true
     }
 
@@ -190,12 +227,11 @@ impl App {
         match self.snapshots.edit.follow(full_frame, outfit, self.build.open) {
             Tools::Leave => return,
             Tools::PutAway => {
-                self.photo_edit_let_go();
                 self.snapshots.edit.windows = Some(Windows::of(&self.build, &self.settings.build));
-                self.build.put_away();
+                self.build.put_away(&mut self.world);
             }
             Tools::BringBack => {
-                self.photo_edit_let_go();
+                self.build.let_go(&self.world);
                 if let Some(windows) = self.snapshots.edit.windows.take() {
                     windows.give_back(&mut self.build, &mut self.settings.build);
                 }
@@ -203,16 +239,6 @@ impl App {
             Tools::Close => self.build.close(&mut self.world, &mut self.settings.build),
         }
         self.flush_build();
-    }
-
-    /// Nothing selected nor held any more.
-    fn photo_edit_let_go(&mut self) {
-        self.build.drop_press();
-        self.build.grab_up();
-        self.build.land.cancel();
-        self.build.manip.cancel();
-        self.build.deselect_all(&self.world);
-        self.build.faces.clear();
     }
 
     /// The dock's button: Edit on, or the tools closed.
@@ -332,6 +358,24 @@ mod tests {
         assert_eq!(e.follow(false, false, false), Tools::Leave);
     }
 
+    /// The session ends in the photo mode: the next one, another account's
+    /// perhaps, does not find Build open.
+    #[test]
+    fn a_logout_in_photo_mode_does_not_open_build_at_the_next_login() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut build = BuildTool::default();
+        build.open_build(Tool::Edit);
+        let mut e = PhotoEdit::default();
+        assert_eq!(e.follow(true, false, build.open), Tools::PutAway);
+        e.windows = Some(Windows::of(&build, &BuildSettings::default()));
+        build.put_away(&mut world);
+        // `App::close_account_windows`
+        build.session_ended();
+        e.forget();
+        assert_eq!(e.follow(false, false, build.open), Tools::Leave);
+        assert!(e.windows.is_none());
+    }
+
     #[test]
     fn the_outfit_photo_never_edits() {
         let mut e = PhotoEdit::default();
@@ -399,6 +443,64 @@ mod tests {
         }
     }
 
+    /// A dancer or a vehicle the camera is on stays in the frame; only our own
+    /// edits leave the framing alone.
+    #[test]
+    fn the_camera_follows_its_subject_in_photo_mode_but_not_what_we_move() {
+        assert_eq!(edit_tracking(true, false, true, true), None, "a subject that moves");
+        assert_eq!(edit_tracking(true, true, true, true), Some(false), "the object being moved");
+        assert_eq!(
+            edit_tracking(true, true, false, true),
+            Some(true),
+            "outside the photo mode, the option"
+        );
+        assert_eq!(edit_tracking(true, true, false, false), Some(false));
+        assert_eq!(edit_tracking(false, false, false, true), Some(false), "kept still while posing");
+    }
+
+    #[test]
+    fn the_escape_that_edit_takes_keeps_the_full_frame_view() {
+        let mut e = PhotoEdit::default();
+        assert!(e.keeps_full_frame(true), "on: Escape is its");
+        e.escaped = true;
+        assert!(e.keeps_full_frame(false), "the press that turned it off");
+        assert!(!e.keeps_full_frame(false), "the next one leaves the view");
+    }
+
+    /// Photo mode entered with a drag under way and Build's pickers and
+    /// questions open: nothing of them stays, to take Escape unseen.
+    #[test]
+    fn put_away_mid_drag_with_questions_leaves_nothing_behind() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let settings = BuildSettings::default();
+        let mut build = BuildTool::default();
+        build.open_build(Tool::Create);
+        build.open_build(Tool::Edit);
+        let (chair, _) = world
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.parent_id == 0)
+            .expect("a prop");
+        build.click_select(&mut world, &settings, Some(chair), false);
+        assert!(!build.selection.is_empty());
+        build.rect = Some(((0.0, 0.0), (9.0, 9.0), true));
+        build.shape_capture = true;
+        build.place.active = true;
+        build.ui.color_picker.open([1.0; 3], false);
+        build.ui.picker.open = true;
+        build.ui.link_error = Some("no".into());
+        build.ui.layout.organizing = true;
+        build.out.clear();
+        build.put_away(&mut world);
+        assert!(!build.open && build.selection.is_empty() && build.rect.is_none() && !build.manip.dragging());
+        assert!(!crate::build::ui::asks(&egui::Context::default(), &build));
+        assert!(!build.shape_capture && !build.ui.picker.open);
+        assert!(!build.out.is_empty(), "the simulator hears that nothing is selected");
+    }
+
     /// Edit, turned off in the photo mode, closes every Build window: those
     /// open before it are all back, with the tool in use.
     #[test]
@@ -409,7 +511,7 @@ mod tests {
         build.open_build(Tool::Create);
         settings.edit_linked = true;
         let before = Windows::of(&build, &settings);
-        build.put_away();
+        build.put_away(&mut world);
         assert!(!build.open);
         build.open_build(Tool::Edit);
         assert_eq!(build.tool_windows(), [], "Edit alone over the picture");

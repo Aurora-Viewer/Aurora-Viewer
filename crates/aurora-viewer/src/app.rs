@@ -4450,6 +4450,8 @@ impl App {
         self.build.session_ended();
         // (as `BuildTool::close` leaves it)
         self.settings.build.edit_linked = false;
+        // nor the windows the photo mode had put away
+        self.snapshots.edit.forget();
         // the object profile has an editor of its own
         self.object_profile = Default::default();
     }
@@ -10190,10 +10192,12 @@ impl App {
 
     /// CTRL + wheel cycles the edit selection before HUD, media or camera zoom.
     fn on_build_scroll(&mut self, delta: f32) -> bool {
-        if self.build.replacement_active() {
+        if self.build.open && self.build.replacement_active() {
             return true;
         }
-        if !self.ctrl || self.alt || !self.build.open || self.build.tool != crate::build::Tool::Edit || self.camera.mouselook() {
+        // (Ctrl + Shift + wheel tilts the viewfinder's camera, Edit on too)
+        let tilts = self.shift && self.viewfinder_on();
+        if !self.ctrl || self.alt || tilts || !self.build.open || self.build.tool != crate::build::Tool::Edit || self.camera.mouselook() {
             self.build.reset_selection_wheel();
             return false;
         }
@@ -13673,14 +13677,14 @@ impl App {
                 now: world_now(),
                 steering: self.mouse_mode == MouseMode::Steer,
                 build_mode: self.build.open && !self.photo_full_frame(),
-                edit_tracking: if poser_auto_moves && !self.photo_full_frame() {
+                edit_tracking: photo_edit::edit_tracking(
+                    poser_auto_moves,
                     self.camera
                         .focus_object_id()
-                        .filter(|id| self.build.edits_object(&self.world, id))
-                        .map(|_| self.settings.build.follow_edit_object)
-                } else {
-                    Some(false)
-                },
+                        .is_some_and(|id| self.build.edits_object(&self.world, &id)),
+                    self.photo_full_frame(),
+                    self.settings.build.follow_edit_object,
+                ),
                 eye_offset: None,
                 eye_midpoint: None,
                 follow_joint_offset: None,

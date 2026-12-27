@@ -3481,7 +3481,10 @@ LUT_3D_SIZE {n}
                 crate::camera::DEFAULT_FOV,
                 photo,
             ));
-            if !self.snapshots.inventory_over.keeps_full_frame() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let editing = self.photo_editing();
+            let inventory = self.snapshots.inventory_over.keeps_full_frame();
+            let edit = self.snapshots.edit.keeps_full_frame(editing);
+            if !inventory && !edit && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {
@@ -3673,6 +3676,9 @@ LUT_3D_SIZE {n}
     /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        if self.photo_edit_asks() {
+            return true;
+        }
         if self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
             if v.countdown.is_some() {

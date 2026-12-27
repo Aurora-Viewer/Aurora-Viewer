@@ -1208,12 +1208,25 @@ impl ObjectStore {
         }
     }
 
+    /// `let_go`, its linked prims too.
+    fn let_go_family(&mut self, key: ObjKey) {
+        if self.held.is_none() {
+            return;
+        }
+        self.let_go(key);
+        for c in self.children.get(&key).cloned().unwrap_or_default() {
+            if let Some(child) = self.get(c).map(|o| o.key) {
+                self.let_go(child);
+            }
+        }
+    }
+
     /// We undid or redid an edit of these: a frozen world shows it.
     pub fn note_undone(&mut self, region: RegionHandle, ids: &[Uuid]) {
         for id in ids {
             let key = self.index_of_uuid(id).and_then(|idx| self.get(idx)).map(|o| o.key);
             if let Some(key) = key.filter(|key| key.region == region) {
-                self.let_go(key);
+                self.let_go_family(key);
             }
         }
     }
@@ -1234,7 +1247,13 @@ impl ObjectStore {
                 scale: u.scale,
             };
             self.sent_edits.note(key, sent, now);
-            self.let_go(key);
+            if u.linked && u.scale.is_none() {
+                self.let_go(key);
+            } else {
+                // (stretched, or the root moved alone: its prims are given
+                // new places in it)
+                self.let_go_family(key);
+            }
             if !(u.linked && u.scale.is_some()) {
                 continue;
             }
@@ -1246,9 +1265,7 @@ impl ObjectStore {
                     rotation: None,
                     scale: Some(o.scale),
                 };
-                let key = o.key;
-                self.sent_edits.note(key, child, now);
-                self.let_go(key);
+                self.sent_edits.note(o.key, child, now);
             }
         }
     }
@@ -4147,11 +4164,46 @@ mod tests {
         near(drawn(&s, chair), Vec3::X * 2.0);
     }
 
+    /// "Edit linked", the root moved alone: the build tools shift the other
+    /// prims the other way each time, so that they stay where they are.
+    #[test]
+    fn in_a_frozen_world_a_root_moved_alone_leaves_its_prims_in_place() {
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, update(10, PRIM, ""));
+        let mut child = update(11, PRIM, "");
+        child.parent_id = 10;
+        child.position = Vec3::Y;
+        let child = s.upsert(1, child);
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        for x in [1.0, 2.0] {
+            let place = Vec3::Y - Vec3::X * x;
+            s.get_mut(root).expect("root").position = Vec3::X * x;
+            s.get_mut(child).expect("child").position = place;
+            let alone = TransformUpdate {
+                local_id: 10,
+                position: Some(Vec3::X * x),
+                rotation: None,
+                scale: None,
+                linked: false,
+                uniform: false,
+            };
+            s.note_sent_transforms(1, &[alone], at);
+            s.apply_terse(root, &terse(10, Vec3::X * x, Vec3::ZERO));
+            s.apply_terse(child, &terse(11, place, Vec3::ZERO));
+            assert!(s.held_pose(s.get(child).expect("child")).is_none(), "move {x}");
+            near(s.predicted(s.get(child).expect("child"), at + Duration::from_secs(5)).0, place);
+        }
+    }
+
     /// Undo goes to the simulator, whose answer is a report like another's.
     #[test]
     fn in_a_frozen_world_an_undo_shows() {
         let mut s = ObjectStore::default();
         let chair = s.upsert(1, update(10, PRIM, ""));
+        let mut leg = update(11, PRIM, "");
+        leg.parent_id = 10;
+        let leg = s.upsert(1, leg);
         let at = Instant::now();
         s.hold_poses(at, []);
         let id = s.get(chair).expect("chair").full_id;
@@ -4161,6 +4213,9 @@ mod tests {
         let chair = s.get(chair).expect("chair");
         assert_eq!(chair.position, Vec3::X);
         assert!(s.held_pose(chair).is_none());
+        // its prims too: the simulator puts them back with it
+        s.apply_terse(leg, &terse(11, Vec3::Z, Vec3::ZERO));
+        assert!(s.held_pose(s.get(leg).expect("leg")).is_none());
     }
 
     #[test]
