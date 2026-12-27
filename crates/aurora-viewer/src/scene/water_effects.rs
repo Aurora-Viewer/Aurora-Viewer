@@ -975,7 +975,11 @@ impl Effects {
                                 }
                                 // (and the land further out, which shelters it)
                                 if let Some(far) = self.far.grid() {
-                                    far.land.mark(sea_origin, SEA_EXTENT, h);
+                                    // (its rim turns into the far sea, made
+                                    // for its own way of the swell)
+                                    if far.land.mark(sea_origin, SEA_EXTENT, h) {
+                                        far.way().hash(h);
+                                    }
                                 }
                             }),
                         ]

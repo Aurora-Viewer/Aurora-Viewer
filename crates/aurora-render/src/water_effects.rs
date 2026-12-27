@@ -686,9 +686,9 @@ impl WaterGround {
     /// bilinear, the previous grid faded out by `blend`, but for the travel:
     /// the new grid's, and last the previous one's, whose waves crossfade;
     /// outside the grid its nearest edge, fading into the far sea
-    /// (`FarSea::past_edge`). The travel is the plane wave along `d0` (the swell now)
-    /// plus the grid's refraction offset. Last the ray label's offset (its
-    /// edge's going on past the grid, as the travel's) and the seam.
+    /// (`FarSea::past_edge`). The travel is the plane wave along `d0` (the
+    /// swell now) plus the grid's refraction offset. Last the ray label's
+    /// offset (its edge's going on past the grid, as the travel's) and the seam.
     fn sea_cell(&self, xy: Vec2, d0: Vec2, blend: f32) -> Option<[f32; 9]> {
         if self.sea.len() != SEA_GRID * SEA_GRID || !self.sea_extent.is_finite() || self.sea_extent <= 0.0 || !xy.is_finite() {
             return None;

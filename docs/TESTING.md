@@ -21060,7 +21060,9 @@ parts, against the scene without weather. `--scenes` picks some,
     each frame until they show), `rez` the rez effect, `lod_fades` smooth
     changes of level of detail, `clouds` the loading clouds' particles and
     the rez effect's clouds dropped, `lost_textures` textures the GPU lost
-    sent again, `lines` ban lines, portals and the other animated markers;
+    sent again, `lines` ban lines, portals and the other animated markers
+    (and `land_map`, counted in `lists`: the coarse land map and the water left
+    out under the land);
   - the parts of the interface (`u_*`, in `ui`): `bars` top and bottom
     bars, `tags` avatar name tags and floating texts, `overlays` beacon,
     HUD texts, build tools, debug and chat bubbles, `chat` conversations
@@ -21790,7 +21792,7 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-mirror`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
-| `AURORA_WATER_FAR=0` | Open sea past the sea grid (some 250 m), whatever land there is, to compare (demo and grid) |
+| `AURORA_WATER_FAR=0` | The waves past the sea grid (some 250 m) as high as in open sea, whatever land there is, to compare (demo and grid) |
 | `AURORA_WATER_BURIED=0` | The water under the land drawn too, to compare (demo and grid) |
 | `AURORA_DEMO_SEA_PRESET=<preset>` | With the `:sea` modes: the Sea panel's preset (`calm`, `breeze`, `swell`, `storm`, `stylized`), set there |
 | `AURORA_DEMO_SEA_SHAPE=<wind m/s>,<swell>,<chop>,<crests>,<foam>,<spray>` | With the `:sea` modes: the Sea panel's sliders set to these (scales: 1 is 100 %), on `AURORA_DEMO_SEA_PRESET`'s shape or the default one, to reproduce a sea tuned on the grid |
@@ -21809,8 +21811,9 @@ sun glints, and no hole may show the sky where the far land has not come yet
 `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`). With
 `RUST_LOG=info,aurora_viewer=debug` the log says when a far sea is made
 (`water far sea:`) and how many of the water's 64 m patches lie under the land
-(`water: … under the land`). `AURORA_WATER_BURIED=0` must give the same picture
-as without it, seen from above the ground.
+(`water: … under the land`): only where the land goes on unbroken from the
+camera, and none with the second camera window open. `AURORA_WATER_BURIED=0`
+must give the same picture as without it, from anywhere.
 
 Water exclusion: compare `off:exclusion-control` with `off:exclusion`, then
 `medium:exclusion-control` with `medium:exclusion`. The left red floor must

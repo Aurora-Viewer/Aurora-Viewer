@@ -49,6 +49,11 @@ pub struct Far {
 }
 
 impl FarGrid {
+    /// The way the swell went when it was made (by 7.5 degrees).
+    pub fn way(&self) -> i32 {
+        self.made_of.1
+    }
+
     fn blend(&self, time: f32) -> f32 {
         let t = ((time - self.baked_at) / FADE).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)

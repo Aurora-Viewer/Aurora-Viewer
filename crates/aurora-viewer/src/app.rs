@@ -14666,9 +14666,14 @@ impl App {
                 } else {
                     world_clock()
                 };
+                let t_part = Instant::now();
                 let around = self.land_around();
+                // (a headset's eyes have their far land apart, sent and drawn
+                // later than the window's: only the real land counts there)
+                let far = self.far_drawn.clone().filter(|_| !gfx.renderer.vr_engaged());
                 self.scene
-                    .follow_land(&self.world, self.camera.position, &around, self.far_drawn.clone());
+                    .follow_land(&self.world, self.camera.position, &around, far, cull.second.is_none());
+                self.scene.parts.lap(Part::ExtrasLand, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
@@ -15396,7 +15401,7 @@ impl App {
         self.far_drawn = far_terrain
             .as_ref()
             .zip(self.world.main_origin())
-            .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position.truncate()));
+            .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position));
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another

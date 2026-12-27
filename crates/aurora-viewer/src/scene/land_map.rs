@@ -14,7 +14,7 @@
 use crate::far_terrain::heights::{Cell, RegionHeights, SAMPLES, STEP};
 use crate::world::World;
 use crate::world::terrain::Heightmap;
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,14 +96,23 @@ impl Land {
         )
     }
 
+    /// The ground of the cell at `at` (the world's coordinates).
+    pub fn ground(&self, main: (u32, u32), at: Vec2) -> Ground {
+        let cell = ((at - self.origin(main)) / CELL).floor();
+        let inside = cell.cmpge(Vec2::ZERO).all() && cell.cmplt(Vec2::splat(SIDE as f32)).all();
+        inside.then(|| self.cells[cell.y as usize * SIDE + cell.x as usize]).flatten()
+    }
+
+    /// The water's height over cell `i`.
+    fn level(&self, i: usize) -> f32 {
+        self.levels[i / SIDE / ACROSS * BLOCKS + i % SIDE / ACROSS]
+    }
+
     /// How deep the water is over each cell's highest ground (m), None
     /// where the ground is not known.
     pub fn depths(&self) -> Vec<Option<f32>> {
         (0..SIDE * SIDE)
-            .map(|i| {
-                let level = self.levels[i / SIDE / ACROSS * BLOCKS + i % SIDE / ACROSS];
-                self.cells[i].map(|[_, high]| level - high)
-            })
+            .map(|i| self.cells[i].map(|[_, high]| self.level(i) - high))
             .collect()
     }
 }
@@ -281,7 +290,7 @@ pub struct FarDrawn {
     /// Where our region was then (m on the grid).
     pub main: (u32, u32),
     /// The camera then, to 32 m, and how far from there the land is whole.
-    pub eye: Vec2,
+    pub eye: Vec3,
     pub whole: f32,
 }
 
@@ -295,7 +304,7 @@ pub struct FarSquare {
 }
 
 impl FarDrawn {
-    pub fn new(frame: &aurora_render::far_terrain::FarFrame, main: (u32, u32), eye: Vec2) -> FarDrawn {
+    pub fn new(frame: &aurora_render::far_terrain::FarFrame, main: (u32, u32), eye: Vec3) -> FarDrawn {
         let square = |d: &aurora_render::far_terrain::FarDraw| FarSquare {
             origin: Vec2::from_array(d.origin),
             size: d.size,
@@ -309,19 +318,27 @@ impl FarDrawn {
             main,
             eye: (eye / 32.0).round() * 32.0,
             // (it is dithered out over its last part; and the camera is up
-            // to 23 m from there, more by the next frame)
+            // to 28 m from there, more by the next frame)
             whole: frame.reach - frame.fade - 64.0,
         }
     }
 }
 
-/// The lowest land drawn about each place, for the water under it.
+/// The lowest land drawn about each place, for the water under it, as seen
+/// from one place: the land is a sheet with nothing at its edges, and where
+/// it stops above the water (a region's edge over the void, land that has not
+/// come, a hole in it) a camera sees in under it, however far. Water is
+/// hidden only where the land goes on unbroken from the camera to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cover {
     pub origin: Vec2,
     /// Per cell the lowest ground over `ABOUT` cells around, below any water
     /// where some of it is not drawn or not known.
     lowest: Vec<f32>,
+    /// Whether no such edge is within `ABOUT` cells of each.
+    unbroken: Vec<bool>,
+    /// The camera, in cells of the map.
+    eye: Vec2,
 }
 
 impl Land {
@@ -345,8 +362,11 @@ impl Land {
                         let middle = origin + (Vec2::new(x as f32, y as f32) + Vec2::splat(0.5)) * CELL;
                         // (it gives way there, whatever the real chunk is)
                         let left = d.real.is_some_and(|mask| has(mask, middle - d.origin));
-                        if !left && middle.distance(far.eye) < far.whole {
-                            drawn[y as usize * SIDE + x as usize] = true;
+                        // (its heights count: from high up it all fades out)
+                        let k = y as usize * SIDE + x as usize;
+                        let up = self.cells[k].map_or(0.0, |[low, high]| (far.eye.z - low).abs().max((far.eye.z - high).abs()));
+                        if !left && middle.distance(far.eye.truncate()).hypot(up) < far.whole {
+                            drawn[k] = true;
                         }
                     }
                 }
@@ -370,22 +390,32 @@ impl Land {
 }
 
 impl Cover {
-    /// `drawn`: `Land::drawn`'s.
-    pub fn new(land: &Land, main: (u32, u32), drawn: &[bool]) -> Cover {
+    /// `drawn`: `Land::drawn`'s; `eye`: the camera, over the ground (to a
+    /// cell: `ABOUT` leaves room for it).
+    pub fn new(land: &Land, main: (u32, u32), drawn: &[bool], eye: Vec2) -> Cover {
         let low: Vec<f32> = land
             .cells
             .iter()
             .zip(drawn)
             .map(|(ground, drawn)| ground.filter(|_| *drawn).map_or(f32::NEG_INFINITY, |[low, _]| low))
             .collect();
+        // (land not drawn that lies under the water, the sea bed far out:
+        // the land by it goes down to it, no edge over the water)
+        let whole: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| f32::from(drawn[i] || land.cells[i].is_some_and(|[_, high]| high < land.level(i))))
+            .collect();
+        let origin = land.origin(main);
         Cover {
-            origin: land.origin(main),
+            origin,
             lowest: lowest_about(&low),
+            unbroken: lowest_about(&whole).into_iter().map(|w| w > 0.0).collect(),
+            eye: (eye - origin) / CELL,
         }
     }
 
     /// Whether water `level` high is hidden under the land all over the
-    /// rectangle from `at`, `size` m.
+    /// rectangle from `at`, `size` m (64 at most: `ABOUT` cells about the
+    /// line to its middle take in all of it).
     pub fn hides(&self, at: Vec2, size: Vec2, level: f32) -> bool {
         let lo = ((at - self.origin) / CELL + Vec2::splat(1e-3)).floor();
         let hi = ((at + size - self.origin) / CELL - Vec2::splat(1e-3)).floor();
@@ -394,6 +424,21 @@ impl Cover {
         }
         let (lo, hi) = (lo.as_uvec2(), hi.as_uvec2());
         (lo.y..=hi.y).all(|y| (lo.x..=hi.x).all(|x| self.lowest[y as usize * SIDE + x as usize] > level + OVER))
+            && self.unbroken_to((at + size * 0.5 - self.origin) / CELL)
+    }
+
+    /// Whether the land goes on from the camera to `to` (cells).
+    fn unbroken_to(&self, to: Vec2) -> bool {
+        let way = to - self.eye;
+        let steps = way.abs().max_element().ceil();
+        // (also false for what is not a number)
+        let inside = |p: Vec2| p.cmpge(Vec2::ZERO).all() && p.cmplt(Vec2::splat(SIDE as f32)).all();
+        inside(self.eye)
+            && inside(to)
+            && (0..=steps as usize).all(|i| {
+                let p = self.eye + way * (i as f32 / steps.max(1.0));
+                self.unbroken[p.y as usize * SIDE + p.x as usize]
+            })
     }
 }
 
@@ -529,7 +574,7 @@ pub(super) mod tests {
     }
 
     fn cover(land: &Land, real: &HashMap<Cell, [u32; 2]>, far: Option<&FarDrawn>) -> Cover {
-        Cover::new(land, MAIN, &land.drawn(MAIN, real, far))
+        Cover::new(land, MAIN, &land.drawn(MAIN, real, far), Vec2::splat(128.0))
     }
 
     #[test]
@@ -566,7 +611,7 @@ pub(super) mod tests {
         let drawn = |squares: Vec<FarSquare>, main, whole| FarDrawn {
             squares,
             main,
-            eye: Vec2::splat(128.0),
+            eye: Vec3::new(128.0, 128.0, 40.0),
             whole,
         };
         let all = || vec![square(-768.0, 2048.0, None)];
@@ -575,10 +620,38 @@ pub(super) mod tests {
         assert!(!hides(&drawn(all(), (0, 0), 4000.0), 128.0), "drawn before a border was crossed");
         let near = drawn(all(), MAIN, 300.0);
         assert!(hides(&near, 128.0) && !hides(&near, 512.0), "where it ends");
+        let mut high = drawn(all(), MAIN, 1500.0);
+        assert!(hides(&high, 128.0));
+        high.eye.z = 1600.0;
+        assert!(!hides(&high, 128.0), "all of it faded out from so high up");
         // (its place left to a real chunk, which may have holes: that one
         // counts by itself)
         let left = |mask| drawn(vec![square(0.0, 256.0, Some(mask))], MAIN, 4000.0);
         assert!(hides(&left([0; 2]), 64.0));
         assert!(!hides(&left([1 << 27, 0]), 64.0));
+    }
+
+    /// Where the land stops over the water, a camera past its edge sees in
+    /// under it; where it goes down into the sea, never.
+    #[test]
+    fn water_under_the_land_shows_from_past_its_open_edge() {
+        let real = whole(&(998..=1002).flat_map(|y| [(1000, y), (1001, y)]).collect::<Vec<_>>());
+        let hides = |land: &Land, eye: Vec2| {
+            Cover::new(land, MAIN, &land.drawn(MAIN, &real, None), eye).hides(Vec2::splat(192.0), Vec2::splat(64.0), WATER)
+        };
+        // land 10 m over the water, nothing known past x = 0 and 512
+        let mut cut = land(|_| 30.0);
+        let known = |p: Vec2| (0.0..512.0).contains(&p.x);
+        cut.cells = (0..SIDE * SIDE)
+            .map(|i| cut.cells[i].filter(|_| known(cut.origin(MAIN) + Vec2::new((i % SIDE) as f32 + 0.5, 0.0) * CELL)))
+            .collect();
+        assert!(hides(&cut, Vec2::new(300.0, 200.0)), "from over the land");
+        assert!(!hides(&cut, Vec2::new(-150.0, 200.0)), "from past its edge");
+        // the sea bed out there, not drawn: the land goes down to it
+        let shore = land(|p| if (0.0..512.0).contains(&p.x) { 30.0 } else { 5.0 });
+        assert!(hides(&shore, Vec2::new(-150.0, 200.0)));
+        assert!(!hides(&shore, Vec2::NAN));
+        assert_eq!(shore.ground(MAIN, Vec2::splat(200.0)), Some([30.0; 2]));
+        assert_eq!(shore.ground(MAIN, Vec2::splat(-5000.0)), None);
     }
 }

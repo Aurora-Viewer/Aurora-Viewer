@@ -224,6 +224,9 @@ pub enum Part {
     ExtrasLostTextures,
     /// Ban lines, portals and the other animated markers (`Extras`).
     ExtrasLines,
+    /// `Scene::follow_land`: the coarse land map, the water left out under
+    /// the land (just after the `Extras` step, in the lists').
+    ExtrasLand,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -257,7 +260,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 45] = [
+    pub const ALL: [Part; 46] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -290,6 +293,7 @@ impl Part {
         Part::ExtrasClouds,
         Part::ExtrasLostTextures,
         Part::ExtrasLines,
+        Part::ExtrasLand,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -349,6 +353,7 @@ impl Part {
             Part::ExtrasClouds => "clouds",
             Part::ExtrasLostTextures => "lost_textures",
             Part::ExtrasLines => "lines",
+            Part::ExtrasLand => "land_map",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",

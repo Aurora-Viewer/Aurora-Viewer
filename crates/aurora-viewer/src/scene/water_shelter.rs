@@ -707,17 +707,21 @@ impl FarLand {
     }
 
     /// Which of the cells within reach of the sea grid at `at` are land:
-    /// what that grid's exposure takes from here.
-    pub fn mark(&self, at: Vec2, extent: f32, h: &mut impl std::hash::Hasher) {
+    /// what that grid's exposure takes from here. Whether any is.
+    pub fn mark(&self, at: Vec2, extent: f32, h: &mut impl std::hash::Hasher) -> bool {
         use std::hash::Hash;
+        let mut some = false;
         let lo = ((at - Vec2::splat(400.0) - self.origin) / FAR_CELL).floor().as_ivec2();
         let hi = ((at + Vec2::splat(extent + 400.0) - self.origin) / FAR_CELL).ceil().as_ivec2();
         let side = SEA_GRID as i32;
         for y in lo.y.clamp(0, side)..hi.y.clamp(0, side) {
             for x in lo.x.clamp(0, side)..hi.x.clamp(0, side) {
-                (self.off[(y * side + x) as usize] <= 0.0).hash(h);
+                let land = self.off[(y * side + x) as usize] <= 0.0;
+                land.hash(h);
+                some |= land;
             }
         }
+        some
     }
 }
 
