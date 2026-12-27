@@ -6224,16 +6224,23 @@ fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
 // stay behind it.
 // Only in a frame that draws the distant rain (`rain_far_drawn`: not in a
 // cut-out photo, whose solid faces stay clear).
-// When the camera is above water, faces under the water as drawn get no
-// per-face haze: `fs_rain_far` already caps its veil at the surface
-// (`water_drawn_distance`), so hazing the full underwater distance here
-// would double the grey on see-through underwater faces.
-fn rain_veiled(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+// When the camera is above water, ordinary blended faces under the water as
+// drawn get no per-face haze: `fs_rain_far` already caps its veil at the
+// surface (`water_drawn_distance`), so hazing the full underwater distance
+// here would double the grey on see-through underwater faces.
+// Portals bypass water clipping and draw in the blended pass after
+// `fs_rain_far`, so `portal` keeps their per-face veil even behind water
+// (otherwise a distant portal behind the surface would get none).
+fn rain_veiled(col: vec3<f32>, world: vec3<f32>, portal: bool) -> vec3<f32> {
     if (!rain_far_drawn() || in_reflection_pass() || camera_underwater()) { return col; }
     // Same water-side test as the blended split (`water_clip_above`): 1 is
     // behind the drawn surface, -1 unknown then the clip height decides.
-    let over = water_drawn_over(world);
-    if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }
+    // Portals skip this: they are not water-clipped and need the veil
+    // `fs_rain_far` already finished without them.
+    if (!portal) {
+        let over = water_drawn_over(world);
+        if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }
+    }
     let cam = frame.camera_pos.xyz;
     let to = world - cam;
     let dist = length(to);
