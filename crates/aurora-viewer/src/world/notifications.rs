@@ -911,6 +911,11 @@ impl Notifications {
                         older.iter().position(|n| !matches!(n.data, Data::Friend { .. })).unwrap_or(0)
                     }
                 });
+            // one the history has not collected yet still reaches it
+            if !script(&self.list[i]) {
+                let evicted = self.list[i].id;
+                self.snapshot_unseen(evicted);
+            }
             self.list.remove(i);
         }
         self.next
@@ -1116,17 +1121,21 @@ impl Notifications {
         self.outcomes.insert(id, outcome);
     }
 
-    /// [`Self::note`] for an entry about to be removed some other way: one
-    /// pushed this frame is not in `seen` yet, and `take_departures` only
-    /// collects what it has seen, so it is snapshot first.
+    /// [`Self::note`] for an entry about to be removed some other way.
     pub fn note_departing(&mut self, id: u64, outcome: Outcome) {
+        self.snapshot_unseen(id);
+        self.note(id, outcome);
+    }
+
+    /// Snapshot an entry about to be removed: one pushed this frame is not
+    /// in `seen` yet, and `take_departures` only collects what it has seen.
+    fn snapshot_unseen(&mut self, id: u64) {
         if !self.seen.iter().any(|(seen, _)| *seen == id) {
             let entry = self.listed().find(|n| n.id == id).map(|n| self.departure_entry(n));
             if let Some(entry) = entry {
                 self.seen.push((id, entry));
             }
         }
-        self.note(id, outcome);
     }
 
     /// Announce the Marketplace deliveries found in one pass (#752): one
@@ -1780,6 +1789,36 @@ mod tests {
         assert!(n.list.iter().all(Notification::interactive));
         assert!(n.list.iter().any(|e| e.id == friend), "the offer stays");
         assert!(!n.list.iter().any(|e| e.id == first_request), "the oldest other entry goes");
+    }
+
+    /// An entry dropped from a full list before the history collected it
+    /// still reaches the history.
+    #[test]
+    fn an_entry_dropped_unseen_from_a_full_list_reaches_the_history() {
+        let mut n = Notifications::default();
+        let from = Uuid::from_u128(7);
+        let friend = |tx: u128| Data::Friend {
+            from,
+            tx: Uuid::from_u128(tx),
+            offline: false,
+        };
+        for tx in 1..MAX as u128 {
+            n.push(Kind::Friendship, "", "", friend(tx));
+        }
+        assert!(n.take_departures().is_empty());
+        let invite = Data::Group {
+            group: Uuid::from_u128(0x6200),
+            tx: Uuid::nil(),
+            offline: false,
+            fee: 0,
+            confirming: false,
+        };
+        let invite = n.push(Kind::Group, "Join Aurora Builders", "", invite);
+        n.push(Kind::Friendship, "", "", friend(MAX as u128));
+        assert!(!n.list.iter().any(|e| e.id == invite), "the invitation made room");
+        let gone = n.take_departures();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].title, "Join Aurora Builders");
     }
 
     #[test]

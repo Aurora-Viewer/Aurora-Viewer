@@ -117,6 +117,9 @@ pub struct Kept {
 pub struct KeptOffers {
     /// Read at login, shown again once in the world.
     pub carried: Vec<Kept>,
+    /// The account's file, when it was there at login but could not be read:
+    /// not written until it has been (`World::friend_offers_file_read`).
+    unread: Option<std::path::PathBuf>,
     /// The offer of `carried` being shown again.
     carrying: Option<Kept>,
 }
@@ -145,8 +148,9 @@ fn unix_now() -> u64 {
 }
 
 /// The offers kept by the last session of the account, the ones too old
-/// dropped; none when there is no file or it cannot be read.
-pub fn load(path: &Path) -> Vec<Kept> {
+/// dropped; none when there is no file or it is damaged. An error when the
+/// file is there and cannot be read: it still holds them.
+pub fn load(path: &Path) -> std::io::Result<Vec<Kept>> {
     crate::saves::wait_for(path, crate::saves::BEFORE_READ);
     let kept = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<Vec<Kept>>(&bytes).unwrap_or_else(|e| {
@@ -162,14 +166,13 @@ pub fn load(path: &Path) -> Vec<Kept> {
             }
             Vec::new()
         }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("cannot read the friendship offers kept at the last logout: {e}");
-            }
-            Vec::new()
+            log::warn!("cannot read the friendship offers kept at the last logout: {e}");
+            return Err(e);
         }
     };
-    fresh(kept)
+    Ok(fresh(kept))
 }
 
 /// `kept` without the offers too old to show again, or dated ahead of the
@@ -201,6 +204,12 @@ pub fn read_from_save(written: Option<bool>) -> bool {
 /// Whether a save whose write failed is tried again, `since` it was asked.
 pub fn retry_due(written: Option<bool>, since: std::time::Duration) -> bool {
     written == Some(false) && since >= RETRY_AFTER
+}
+
+/// Whether a failed save of `path` is tried again by itself: not the file of
+/// the session in the world (`current`), which is written from the world.
+pub fn retries_alone(path: &Path, current: Option<&Path>, written: Option<bool>, since: std::time::Duration) -> bool {
+    current != Some(path) && retry_due(written, since)
 }
 
 /// Where an unreadable file of kept offers is set aside.
@@ -245,6 +254,28 @@ pub fn save(path: &Path, kept: Vec<Kept>) -> Arc<OnceLock<bool>> {
 }
 
 impl World {
+    /// At login: the offers of the account's file wait to be shown again.
+    /// A file that could not be read is remembered.
+    pub fn carry_friend_offers(&mut self, path: &Path, loaded: std::io::Result<Vec<Kept>>) {
+        self.friend_offers.unread = loaded.is_err().then(|| path.to_path_buf());
+        self.friend_offers.carried = loaded.unwrap_or_default();
+    }
+
+    /// Whether `path` may be written: `false` while it is the file not read
+    /// at login and it still cannot be, as writing would lose what it holds.
+    /// Once read, its offers join the ones to show again.
+    pub fn friend_offers_file_read(&mut self, path: &Path) -> bool {
+        if self.friend_offers.unread.as_deref() != Some(path) {
+            return true;
+        }
+        let Ok(kept) = load(path) else {
+            return false;
+        };
+        self.friend_offers.carried.extend(kept);
+        self.friend_offers.unread = None;
+        true
+    }
+
     /// IM_FRIENDSHIP_OFFERED (process_improved_im): the entry, the card, and
     /// its text in the sender's transcript (log_to_im). RLVa hides nothing of
     /// it there: neither the name nor the message is tested.

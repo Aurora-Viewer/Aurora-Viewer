@@ -117,7 +117,7 @@ fn waiting_offers_are_kept_for_the_next_login() {
     assert_eq!(saved[0].tx, Uuid::from_u128(0x10));
     let path = w.root.join("account").join(file_name("agni"));
     save(&path, saved.clone());
-    assert_eq!(load(&path), saved);
+    assert_eq!(load(&path).expect("read"), saved);
     // too old: dropped
     save(
         &path,
@@ -126,14 +126,14 @@ fn waiting_offers_are_kept_for_the_next_login() {
             ..saved[0].clone()
         }],
     );
-    assert!(load(&path).is_empty());
+    assert!(load(&path).expect("read").is_empty());
     // sent more than a day ahead of the clock: it would never age
     let ahead = Kept {
         sent: now() + 3 * 24 * 3600,
         ..saved[0].clone()
     };
     save(&path, vec![ahead]);
-    assert!(load(&path).is_empty());
+    assert!(load(&path).expect("read").is_empty());
     // answered: nothing kept, and the file goes
     let card = cards(&w)[0];
     let _ = w.answer_teleport_invite(card, false);
@@ -144,7 +144,7 @@ fn waiting_offers_are_kept_for_the_next_login() {
     // a damaged file keeps nothing, and is set aside rather than replaced
     // at the next logout
     std::fs::write(&path, b"not a list").expect("write");
-    assert!(load(&path).is_empty());
+    assert!(load(&path).expect("read").is_empty());
     assert!(!path.exists());
     assert_eq!(std::fs::read(damaged_name(&path)).expect("set aside"), b"not a list");
 }
@@ -590,8 +590,8 @@ fn the_kept_offers_are_per_grid() {
     let path = dir.join(file_name("agni"));
     save(&path, vec![kept(0x10, now())]);
     crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
-    assert_eq!(load(&path).len(), 1);
-    assert!(load(&dir.join(file_name("aditi"))).is_empty());
+    assert_eq!(load(&path).expect("read").len(), 1);
+    assert!(load(&dir.join(file_name("aditi"))).expect("read").is_empty());
 }
 
 /// Two offers from one resident left waiting in a session: the next login
@@ -605,4 +605,38 @@ fn two_waiting_offers_from_one_resident_keep_the_newest() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].tx, Uuid::from_u128(0x20));
     assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+}
+
+/// A file there but not readable is not written over; once it reads, its
+/// offers come back. Another account's file is not held back.
+#[test]
+fn a_file_that_cannot_be_read_is_not_written_over() {
+    let mut other = world();
+    offer(&mut other, 0x10);
+    let kept = other.kept_friend_offers();
+    let mut w = world();
+    let path = w.root.join("account").join(file_name("agni"));
+    // a folder in its place: reading it fails, and not as a missing file
+    std::fs::create_dir_all(&path).expect("folder");
+    let loaded = load(&path);
+    assert!(loaded.is_err());
+    w.carry_friend_offers(&path, loaded);
+    assert!(!w.friend_offers_file_read(&path));
+    assert!(w.friend_offers_file_read(&path.with_file_name(file_name("aditi"))));
+    std::fs::remove_dir(&path).expect("remove");
+    save(&path, kept.clone());
+    crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
+    assert!(w.friend_offers_file_read(&path));
+    assert_eq!(w.kept_friend_offers(), kept);
+}
+
+/// A failed save of another account is tried again while in the world; the
+/// session's own file is written from the world.
+#[test]
+fn a_failed_save_of_another_account_is_retried_in_world() {
+    let (a, b) = (Path::new("a"), Path::new("b"));
+    assert!(retries_alone(a, Some(b), Some(false), RETRY_AFTER));
+    assert!(retries_alone(a, None, Some(false), RETRY_AFTER));
+    assert!(!retries_alone(b, Some(b), Some(false), RETRY_AFTER));
+    assert!(!retries_alone(a, Some(b), Some(true), RETRY_AFTER));
 }

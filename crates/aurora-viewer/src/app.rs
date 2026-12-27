@@ -5644,20 +5644,21 @@ impl App {
                 // failed, is read from that save: no wait for its write, and
                 // nothing lost if it failed; once written, from the file,
                 // which another viewer may have changed since)
-                self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().as_deref() == Some("kept") {
+                if !self.demo || crate::demo::friend_prompt::mode().as_deref() == Some("kept") {
                     let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
                     let path = crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid));
-                    match self
+                    let loaded = match self
                         .friend_offers_saved
                         .get(&path)
                         .filter(|last| crate::world::friend_offers::read_from_save(last.written.get().copied()))
                     {
-                        Some(last) => crate::world::friend_offers::fresh(last.kept.clone()),
+                        Some(last) => Ok(crate::world::friend_offers::fresh(last.kept.clone())),
                         None => crate::world::friend_offers::load(&path),
-                    }
+                    };
+                    self.world.carry_friend_offers(&path, loaded);
                 } else {
-                    Vec::new()
-                };
+                    self.world.friend_offers.carried.clear();
+                }
                 self.restore_gestures(&l.raw);
                 self.net_profile.reset();
                 self.login_form.transition = None;
@@ -9359,16 +9360,20 @@ impl App {
         // (a failed write is tried again from the login screen, and the next
         // login of the account reads them from here: `friend_offers_saved`)
         if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
-            let (path, kept) = (self.friend_offers_path(), self.world.kept_friend_offers());
-            let written = crate::world::friend_offers::save(&path, kept.clone());
-            self.friend_offers_saved.insert(
-                path,
-                FriendOffersSave {
-                    kept,
-                    written,
-                    at: Instant::now(),
-                },
-            );
+            let path = self.friend_offers_path();
+            // a file that still cannot be read is left as it is
+            if self.world.friend_offers_file_read(&path) {
+                let kept = self.world.kept_friend_offers();
+                let written = crate::world::friend_offers::save(&path, kept.clone());
+                self.friend_offers_saved.insert(
+                    path,
+                    FriendOffersSave {
+                        kept,
+                        written,
+                        at: Instant::now(),
+                    },
+                );
+            }
         }
         self.friend_offers_checked = None;
     }
@@ -9389,13 +9394,7 @@ impl App {
             // out of the world: the saves written are forgotten (the next
             // login reads their file), one that failed (the one at the end
             // of the session) is tried again, every 30 s
-            self.friend_offers_saved.retain(|_, last| last.written.get() != Some(&true));
-            for (path, last) in &mut self.friend_offers_saved {
-                if crate::world::friend_offers::retry_due(last.written.get().copied(), now.duration_since(last.at)) {
-                    last.written = crate::world::friend_offers::save(path, last.kept.clone());
-                    last.at = now;
-                }
-            }
+            self.retry_friend_offer_saves(None, now);
             return;
         }
         if self.demo && crate::demo::friend_prompt::mode().is_none() {
@@ -9408,10 +9407,17 @@ impl App {
             return;
         }
         self.friend_offers_checked = Some(now);
+        let path = self.friend_offers_path();
+        // another account's failed save, from earlier in this run
+        self.retry_friend_offer_saves(Some(&path), now);
+        if !self.world.friend_offers_file_read(&path) {
+            // not read yet: tried again in 30 s
+            self.friend_offers_checked = Some(now + Duration::from_secs(28));
+            return;
+        }
         let kept = self.world.kept_friend_offers();
         // the same list again only if its write failed, and after a failure
         // not before a while
-        let path = self.friend_offers_path();
         if let Some(last) = self.friend_offers_saved.get(&path) {
             if last.written.get() == Some(&false) {
                 if !crate::world::friend_offers::retry_due(Some(false), now.duration_since(last.at)) {
@@ -9423,6 +9429,21 @@ impl App {
         }
         let written = crate::world::friend_offers::save(&path, kept.clone());
         self.friend_offers_saved.insert(path, FriendOffersSave { kept, written, at: now });
+    }
+
+    /// The saves of files other than `current` (the session in the world):
+    /// the written ones are forgotten (their next login reads the file), a
+    /// failed one is tried again every 30 s.
+    fn retry_friend_offer_saves(&mut self, current: Option<&std::path::Path>, now: Instant) {
+        self.friend_offers_saved
+            .retain(|path, last| current == Some(path.as_path()) || last.written.get() != Some(&true));
+        for (path, last) in &mut self.friend_offers_saved {
+            let since = now.duration_since(last.at);
+            if crate::world::friend_offers::retries_alone(path, current, last.written.get().copied(), since) {
+                last.written = crate::world::friend_offers::save(path, last.kept.clone());
+                last.at = now;
+            }
+        }
     }
 
     /// Remember the normal (not maximized / minimized) window size and
