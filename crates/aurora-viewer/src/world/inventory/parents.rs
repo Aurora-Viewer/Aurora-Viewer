@@ -163,6 +163,7 @@ impl Inventory {
             self.repair_lost_folders();
             self.lost_folder_retry_generation = self.generation;
         }
+        self.recover_unresolved_folder_metadata();
         self.retry_deferred_parents();
         let ids: Vec<_> = self.pending_parent_repairs.iter().take(32).copied().collect();
         let mut operations = Vec::new();
@@ -223,6 +224,62 @@ impl Inventory {
             }
         }
         self.parent_retry_generation = if progressed { before } else { self.generation };
+    }
+
+    /// Contents of a Descendents stub can complete without the folder's own
+    /// name/parent packet. File those folders under Lost and Found (bounded)
+    /// so their items remain reachable in the inventory tree.
+    fn recover_unresolved_folder_metadata(&mut self) {
+        if self.unresolved_folder_metadata.is_empty() || self.owner.is_nil() {
+            return;
+        }
+        let lost = self
+            .folders
+            .values()
+            .filter(|f| !f.library && f.info.type_default == 16)
+            .map(|f| f.info.id)
+            .min();
+        let Some(lost) = lost else {
+            self.deferred_lost_folders = true;
+            return;
+        };
+        let ids: Vec<_> = self.unresolved_folder_metadata.iter().take(32).copied().collect();
+        for id in ids {
+            let Some((state, name_empty, parent)) = self.folders.get(&id).map(|f| (f.state, f.info.name.is_empty(), f.info.parent)) else {
+                self.unresolved_folder_metadata.remove(&id);
+                continue;
+            };
+            if state != FetchState::Fetched {
+                continue;
+            }
+            let parent_ok = !parent.is_nil() && parent != id && self.folders.contains_key(&parent);
+            if !name_empty && parent_ok {
+                self.unresolved_folder_metadata.remove(&id);
+                continue;
+            }
+            if parent == lost {
+                self.unresolved_folder_metadata.remove(&id);
+                continue;
+            }
+            if let Some(folder) = self.folders.get_mut(&id) {
+                folder.info.parent = lost;
+            }
+            if !parent.is_nil()
+                && let Some(old_parent) = self.folders.get_mut(&parent)
+            {
+                old_parent.children.retain(|child| *child != id);
+            }
+            if let Some(lost_folder) = self.folders.get_mut(&lost)
+                && !lost_folder.children.contains(&id)
+            {
+                lost_folder.children.push(id);
+            }
+            self.repaired_folder_parents.insert(id, lost);
+            self.pending_folder_repairs.insert(id);
+            self.unresolved_folder_metadata.remove(&id);
+            self.generation += 1;
+            self.sort_children(lost);
+        }
     }
 }
 
@@ -587,5 +644,57 @@ mod tests {
             matches!(&change.operations[..], [Operation::Patch { id: item, folder: false, body }] if *item == id(20) && body["parent_id"].as_uuid() == id(2))
         );
         assert!(inv.folders[&id(2)].items.contains(&id(20)));
+    }
+
+    /// A stub folder whose contents fetch succeeds without its parent folder
+    /// packet must keep unresolved metadata tracked so bounded recovery still
+    /// files it under Lost and Found; purchased items must not stay outside
+    /// the inventory tree.
+    #[test]
+    fn descendents_contents_without_folder_packet_recovers_metadata() {
+        let mut inv = fixture(FetchState::Fetched);
+        inv.hierarchy_repaired = true;
+        let bought = id(40);
+        let item = object(20, bought);
+        inv.descendents_updated(bought, 1, Vec::new(), vec![item.clone()]);
+        assert!(inv.descendents_parent_stub(bought));
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetching);
+        assert!(inv.folders[&bought].info.parent.is_nil());
+
+        // Contents succeed (FetchInventoryDescendents2) without name/parent.
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: bought,
+                owner_id: inv.owner,
+                version: 1,
+                folders: Vec::new(),
+                items: vec![item],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetched);
+        assert_eq!(inv.folders[&bought].info.version, 1);
+        assert!(inv.folders[&bought].info.parent.is_nil());
+        assert!(inv.folders[&bought].info.name.is_empty());
+        assert!(
+            !inv.descendents_parent_stub(bought),
+            "nonnegative version leaves the stub predicate"
+        );
+        assert!(
+            inv.unresolved_folder_metadata.contains(&bought),
+            "contents success without folder packet keeps metadata unresolved"
+        );
+        assert_eq!(inv.items[&id(20)].parent, bought);
+        assert!(inv.folders[&bought].items.contains(&id(20)));
+
+        let change = inv.take_parent_repairs().expect("folder recovery under Lost and Found");
+        assert_eq!(inv.folders[&bought].info.parent, id(2));
+        assert!(inv.folders[&id(2)].children.contains(&bought));
+        assert_eq!(inv.items[&id(20)].parent, bought);
+        assert!(inv.folders[&bought].items.contains(&id(20)));
+        assert!(!inv.unresolved_folder_metadata.contains(&bought));
+        assert!(
+            matches!(&change.operations[..], [Operation::Patch { id: folder, folder: true, body }] if *folder == bought && body["parent_id"].as_uuid() == id(2))
+        );
     }
 }

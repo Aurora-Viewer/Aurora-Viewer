@@ -5646,6 +5646,10 @@ impl World {
                 self.inventory.apply_snapshots(c, true);
                 None
             }
+            NetEvent::InventoryUdpContents(c) => {
+                self.inventory.apply_udp_snapshots(c, true);
+                None
+            }
             NetEvent::InventoryTreeFetched {
                 request,
                 mut result,

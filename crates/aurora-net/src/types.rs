@@ -1447,6 +1447,10 @@ pub enum NetEvent {
         sources: Vec<Uuid>,
     },
     InventoryContents(Vec<crate::inventory::FolderContents>),
+    /// Complete UDP InventoryDescendents snapshot. Distinct from
+    /// [`Self::InventoryContents`] so stale rejection applies while a folder
+    /// refetch is in flight, without gating HTTP refetches.
+    InventoryUdpContents(Vec<crate::inventory::FolderContents>),
     /// Unsolicited server changes, distinct from snapshots fetched by the client.
     InventoryUpdated {
         folders: Vec<crate::inventory::InvFolder>,

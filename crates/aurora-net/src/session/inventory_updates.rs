@@ -298,7 +298,7 @@ pub(super) fn descendents(pkt: &IncomingPacket, agent: Uuid) -> Result<Option<Ve
         && m.agent_data.descendents >= 0
         && m.agent_data.descendents as usize == folders.len() + items.len()
     {
-        events.push(NetEvent::InventoryContents(vec![FolderContents {
+        events.push(NetEvent::InventoryUdpContents(vec![FolderContents {
             folder_id: m.agent_data.folder_id,
             owner_id: m.agent_data.owner_id,
             version: m.agent_data.version,
@@ -481,14 +481,14 @@ mod tests {
             other => panic!("expected InventoryDescendents, got {other:?}"),
         }
         match &events[1] {
-            NetEvent::InventoryContents(contents) => {
+            NetEvent::InventoryUdpContents(contents) => {
                 assert_eq!(contents.len(), 1);
                 assert_eq!(contents[0].folder_id, bought);
                 assert_eq!(contents[0].version, 1);
                 assert_eq!(contents[0].items.len(), 1);
                 assert_eq!(contents[0].items[0].id, item);
             }
-            other => panic!("expected InventoryContents for the listed folder version, got {other:?}"),
+            other => panic!("expected InventoryUdpContents for the listed folder version, got {other:?}"),
         }
     }
 
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(matches!(
             &events[0],
-            NetEvent::InventoryContents(contents)
+            NetEvent::InventoryUdpContents(contents)
                 if contents.len() == 1
                     && contents[0].folder_id == listed
                     && contents[0].version == 2

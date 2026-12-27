@@ -4086,7 +4086,10 @@ impl App {
                 if matches!(cmd, NetCommand::ObjectRelease { .. }) {
                     crate::demo::hud::preserve_touch_transform(&self.world, &mut ev);
                 }
-                if let NetEvent::InventoryContents(contents) | NetEvent::InventoryTreeFetched { result: Ok(contents), .. } = &mut ev {
+                if let NetEvent::InventoryContents(contents)
+                | NetEvent::InventoryUdpContents(contents)
+                | NetEvent::InventoryTreeFetched { result: Ok(contents), .. } = &mut ev
+                {
                     for c in contents {
                         // the synthetic listing of its folder keeps the offered item
                         if let Some(offer) = self.world.inventory.items.get(&crate::demo::DEMO_OFFER)
@@ -8808,7 +8811,7 @@ impl App {
             }
             let folder_reply = matches!(
                 &ev,
-                NetEvent::InventoryContents(_) | NetEvent::InventoryTreeFetched { result: Ok(_), .. }
+                NetEvent::InventoryContents(_) | NetEvent::InventoryUdpContents(_) | NetEvent::InventoryTreeFetched { result: Ok(_), .. }
             );
             // (`sent`: when the session read the datagram, the time its
             // motion starts from)

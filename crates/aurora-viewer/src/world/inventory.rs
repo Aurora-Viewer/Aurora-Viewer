@@ -134,6 +134,15 @@ pub struct Inventory {
     pub(crate) hierarchy_repaired: bool,
     pub(crate) deferred_lost_folders: bool,
     pub(crate) lost_folder_retry_generation: u64,
+    /// Highest InventoryDescendents listing version received per folder.
+    /// Used only for stale-listing rejection; the folder's confirmed
+    /// `info.version` stays the complete-listing value used for cache
+    /// certification.
+    pub(crate) listing_versions: HashMap<Uuid, i32>,
+    /// Folders whose contents completed while name/parent are still missing
+    /// (a Descendents stub that never received its folder packet). Bounded
+    /// recovery files them under Lost and Found so their items stay in the tree.
+    pub(crate) unresolved_folder_metadata: HashSet<Uuid>,
     /// Undo and redo of the session's inventory changes, shared by every
     /// inventory window (`undo`); a new login starts it empty.
     pub undo: undo::History,
@@ -431,6 +440,28 @@ impl Inventory {
         self.apply_snapshots(contents, false)
     }
 
+    /// Complete UDP InventoryDescendents snapshot. Rejects with the same
+    /// stale-listing rule as partial UDP records, including while Fetching,
+    /// without changing HTTP refetch behaviour on [`Self::apply_snapshots`].
+    pub(super) fn apply_udp_snapshots(&mut self, contents: Vec<FolderContents>, acknowledge: bool) -> Vec<Uuid> {
+        let mut kept = Vec::with_capacity(contents.len());
+        let mut stale = Vec::new();
+        for c in contents {
+            if self.stale_descendents_listing(c.folder_id, c.version) {
+                stale.push(c.folder_id);
+                continue;
+            }
+            kept.push(c);
+        }
+        let mut queued = self.apply_snapshots(kept, acknowledge);
+        for id in stale {
+            if !queued.contains(&id) {
+                queued.push(id);
+            }
+        }
+        queued
+    }
+
     pub(super) fn apply_snapshots(&mut self, contents: Vec<FolderContents>, acknowledge: bool) -> Vec<Uuid> {
         if acknowledge {
             self.accepted_snapshot_items.clear();
@@ -470,6 +501,8 @@ impl Inventory {
             // is canonical: AISUpdate::parseCategory resets the version to
             // unknown before it refetches), or a folder whose local version
             // ran ahead of the server's would be read again forever.
+            // UDP complete listings use [`Self::apply_udp_snapshots`] so a
+            // stale packet is rejected while Fetching without gating HTTP.
             if self.changed_while_read.remove(&c.folder_id)
                 || self
                     .folders
@@ -531,6 +564,23 @@ impl Inventory {
                 f.items = item_ids;
                 f.state = FetchState::Fetched;
                 f.info.version = c.version;
+            }
+            if c.version >= 0 && !c.folder_id.is_nil() {
+                let listing = self.listing_versions.entry(c.folder_id).or_insert(-1);
+                *listing = (*listing).max(c.version);
+            }
+            // A contents snapshot does not carry the listed folder's own name
+            // or parent. Keep unresolved metadata tracked so recovery still
+            // runs when the folder packet never arrives.
+            if !c.folder_id.is_nil() {
+                let meta = self.folders.get(&c.folder_id).map(|f| (f.info.name.is_empty(), f.info.parent));
+                let unresolved =
+                    meta.is_some_and(|(empty_name, parent)| empty_name && (parent.is_nil() || !self.folders.contains_key(&parent)));
+                if unresolved {
+                    self.unresolved_folder_metadata.insert(c.folder_id);
+                } else {
+                    self.unresolved_folder_metadata.remove(&c.folder_id);
+                }
             }
             self.retrying_folders.remove(&c.folder_id);
             // A folder that fits again (the resident split it, or a later read
@@ -730,21 +780,33 @@ impl Inventory {
         // same version would look stale and drop its items.
         let prior_version = self.folders.get(&folder_id).map(|f| f.info.version);
         self.apply_server_records(folders, items, parents::ItemSource::Descendents);
-        // Restore the listed folder's pre-apply version, then adopt this
-        // listing's version only when the folder was already known (not a
-        // parent stub seeded for out-of-order items).
+        // Restore the confirmed version: a partial listing must not certify
+        // the cache. Track the highest received listing version separately
+        // for stale rejection of later packets.
         if let Some(prior) = prior_version
             && let Some(folder) = self.folders.get_mut(&folder_id)
         {
             folder.info.version = prior;
-            if version >= 0 && prior >= 0 {
-                folder.info.version = prior.max(version);
-            }
+        }
+        if version >= 0 && !folder_id.is_nil() && self.folders.contains_key(&folder_id) {
+            let listing = self.listing_versions.entry(folder_id).or_insert(-1);
+            *listing = (*listing).max(version);
         }
         for id in delivered {
             if self.folders.get(&id).is_some_and(|f| !matches!(f.state, FetchState::Fetched)) {
                 self.request(id);
             }
+        }
+    }
+
+    /// Highest version known for stale InventoryDescendents rejection: the
+    /// confirmed folder version and any partial listing version received.
+    fn known_descendents_version(&self, folder_id: Uuid) -> Option<i32> {
+        let confirmed = self.folders.get(&folder_id).map(|f| f.info.version).filter(|&v| v >= 0);
+        let listing = self.listing_versions.get(&folder_id).copied().filter(|&v| v >= 0);
+        match (confirmed, listing) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -755,9 +817,11 @@ impl Inventory {
     pub(crate) fn stale_descendents_listing(&self, folder_id: Uuid, version: i32) -> bool {
         version >= 0
             && !folder_id.is_nil()
-            && self.folders.get(&folder_id).is_some_and(|f| {
-                f.info.version >= 0 && version < f.info.version && matches!(f.state, FetchState::Fetched | FetchState::Fetching)
-            })
+            && self
+                .folders
+                .get(&folder_id)
+                .is_some_and(|f| matches!(f.state, FetchState::Fetched | FetchState::Fetching))
+            && self.known_descendents_version(folder_id).is_some_and(|known| version < known)
     }
 
     /// LLInventoryModel::accountForUpdate / updateItem / updateCategory:
@@ -815,7 +879,11 @@ impl Inventory {
                 changed.insert(parent);
                 resort.insert(parent);
             }
+            let resolved_meta = !folder.name.is_empty() || !parent.is_nil();
             self.upsert_folder(folder, false);
+            if resolved_meta {
+                self.unresolved_folder_metadata.remove(&id);
+            }
             if adopt_after {
                 adopt.push(id);
             }
@@ -2272,7 +2340,8 @@ mod tests {
     }
 
     /// Several partial InventoryDescendents packets of the same newer version
-    /// must all apply; only an older listing version is rejected.
+    /// must all apply; only an older listing version is rejected. Partials
+    /// must not certify the confirmed cache version.
     #[test]
     fn inventory_descendents_partial_packets_of_same_version_all_apply() {
         let mut inv = fixture();
@@ -2320,7 +2389,8 @@ mod tests {
         assert!(inv.items.contains_key(&Uuid::from_u128(9827)));
         assert!(inv.items.contains_key(&Uuid::from_u128(9828)));
         assert!(inv.items.contains_key(&Uuid::from_u128(9829)));
-        assert_eq!(inv.folders[&folder].info.version, 6);
+        assert_eq!(inv.folders[&folder].info.version, 5, "partials do not certify cache version");
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
 
         let mut stale = mk(9827, "Stale");
         inv.descendents_updated(folder, 5, Vec::new(), vec![stale.clone()]);
@@ -2328,7 +2398,94 @@ mod tests {
         stale.name = "Still stale".into();
         inv.descendents_updated(folder, 5, Vec::new(), vec![stale]);
         assert_eq!(inv.items[&Uuid::from_u128(9827)].name, "Second");
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+    }
+
+    /// A partial higher-version listing must not certify the cache at the new
+    /// version, while still accepting later same-version partials and rejecting
+    /// strictly older listings.
+    #[test]
+    fn inventory_descendents_partial_does_not_certify_cache_version() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let owner = inv.owner;
+        let folder = Uuid::from_u128(9850);
+        let mk = |n: u128, name: &str| InvItem {
+            id: Uuid::from_u128(n),
+            parent: folder,
+            name: name.into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9851, "One"), mk(9852, "Two")],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        // Partial version-6 listing: items arrive, confirmed version stays 5.
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9853, "Three")]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9853)));
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+
+        let bytes = inv.cache_bytes().expect("cache");
+        let (doc, _) = aurora_llsd::from_binary_local(&bytes).expect("cache llsd");
+        let cached = doc["folders"]
+            .as_array()
+            .iter()
+            .find(|f| f["id"].as_uuid() == folder)
+            .expect("cached folder");
+        assert_eq!(cached["version"].as_i32(), 5, "incomplete listing must not certify version 6");
+        assert_eq!(cached["id"].as_uuid(), folder);
+
+        // Later same-version partial still applies; older listing is rejected.
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9854, "Four")]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9854)));
+        let mut stale = mk(9853, "Stale");
+        inv.descendents_updated(folder, 5, Vec::new(), vec![stale.clone()]);
+        assert_eq!(inv.items[&Uuid::from_u128(9853)].name, "Three");
+        stale.name = "Still stale".into();
+        inv.descendents_updated(folder, 4, Vec::new(), vec![stale]);
+        assert_eq!(inv.items[&Uuid::from_u128(9853)].name, "Three");
+        assert_eq!(inv.folders[&folder].info.version, 5);
+
+        // A complete listing certifies the new version.
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 6,
+                folders: Vec::new(),
+                items: vec![mk(9851, "One"), mk(9852, "Two"), mk(9853, "Three"), mk(9854, "Four")],
+            }],
+            true,
+        );
         assert_eq!(inv.folders[&folder].info.version, 6);
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
     }
 
     /// A stale complete listing starts a refetch; a stale partial that arrives
@@ -2399,6 +2556,108 @@ mod tests {
         assert_eq!(inv.items[&item].name, "Current name");
         assert_eq!(inv.folders[&folder].info.version, 5);
         assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+    }
+
+    /// A second stale complete UDP listing during a refetch must not overwrite
+    /// newer contents, while an authoritative HTTP refetch still applies.
+    #[test]
+    fn inventory_udp_snapshot_rejects_stale_complete_during_refetch() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let folder = Uuid::from_u128(9860);
+        let item = Uuid::from_u128(9861);
+        let current = InvItem {
+            id: item,
+            parent: folder,
+            name: "Current name".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![current.clone()],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        // Start a refetch the same way a stale HTTP snapshot would.
+        let stale_ids = inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 4,
+                folders: Vec::new(),
+                items: vec![InvItem {
+                    name: "Stale HTTP".into(),
+                    ..current.clone()
+                }],
+            }],
+            true,
+        );
+        assert_eq!(stale_ids, vec![folder]);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+
+        // Stale complete UDP snapshot while Fetching: rejected.
+        let udp_stale = inv.apply_udp_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 4,
+                folders: Vec::new(),
+                items: vec![InvItem {
+                    name: "Stale UDP".into(),
+                    ..current.clone()
+                }],
+            }],
+            true,
+        );
+        assert_eq!(udp_stale, vec![folder]);
+        assert_eq!(inv.items[&item].name, "Current name");
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+
+        // Authoritative HTTP refetch still applies while Fetching.
+        let fresh = InvItem {
+            name: "HTTP refetch".into(),
+            ..current
+        };
+        assert!(
+            inv.apply_snapshots(
+                vec![FolderContents {
+                    folder_id: folder,
+                    owner_id: inv.owner,
+                    version: 3,
+                    folders: Vec::new(),
+                    items: vec![fresh.clone()],
+                }],
+                true,
+            )
+            .is_empty()
+        );
+        assert_eq!(inv.items[&item].name, "HTTP refetch");
+        assert_eq!(inv.folders[&folder].info.version, 3);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
     }
 
     /// A delayed older InventoryDescendents listing must not apply folder or
