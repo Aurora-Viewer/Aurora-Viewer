@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer sources (indra/):
 //   [Second Life viewer] llwindow/llwindow.cpp, llwindow/llwindowwin32.cpp,
-//   llwindow/llwindowsdl.cpp, llwindow/llwindowmacosx.cpp
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowmacosx.cpp, newview/llweb.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Translated to Rust and modified by the Aurora Viewer contributors from
@@ -59,18 +59,37 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     spawn(Command::new(program).arg(path))
 }
 
-/// Hands a web link to the system's browser, without waiting for it. Only
-/// an http(s) link leaves (LLWindow's gURLProtocolWhitelist, narrowed as
-/// `link_trust::refused_scheme`): anything else could start a local program.
+/// Hands a web link to the system's browser, without waiting for it, as
+/// [`system_url`] writes it. The link itself is never logged.
 pub fn open_url(url: &str) {
-    let url = url.trim();
-    if let Some(scheme) = crate::link_trust::refused_scheme(url) {
-        log::warn!("open: link not handed to the system, the {scheme} scheme is not a web page");
-        return;
-    }
-    if let Err(e) = launch_url(url) {
+    let url = match system_url(url) {
+        Ok(url) => url,
+        Err(why) => {
+            log::warn!("open: link not handed to the system: {why}");
+            return;
+        }
+    };
+    if let Err(e) = launch_url(&url) {
         log::warn!("open: the system browser could not be started ({e})");
     }
+}
+
+/// A web link as the system receives it, or why it stays here. Only an
+/// http(s) link leaves (LLWindow's gURLProtocolWhitelist, narrowed as
+/// `link_trust::refused_scheme`): anything else could start a local program.
+/// It leaves percent-encoded, since a launcher or a browser may take a raw
+/// space or quote for the end of the link: the Second Life viewer escapes it
+/// just before spawnWebBrowser (LLWeb::escapeURL, llweb.cpp: spaces and
+/// backslashes only). Here it is read as a browser reads it (the WHATWG
+/// rules), as egui-winit's `webbrowser` did; what is already encoded stays.
+fn system_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if let Some(scheme) = crate::link_trust::refused_scheme(url) {
+        return Err(format!("the {scheme} scheme is not a web page"));
+    }
+    reqwest::Url::parse(url)
+        .map(String::from)
+        .map_err(|e| format!("not a valid address ({e})"))
 }
 
 /// ShellExecuteEx "open" (LLWindowWin32::spawnWebBrowser): Windows chooses
@@ -283,12 +302,35 @@ mod url_tests {
             "secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about",
             "",
         ] {
-            assert!(crate::link_trust::refused_scheme(url.trim()).is_some(), "{url}");
+            assert!(super::system_url(url).is_err(), "{url}");
             // (refused before any launcher: nothing to observe but the log)
             super::open_url(url);
         }
         for url in ["https://example.org/", "HTTP://example.org/x", " https://example.org/ "] {
-            assert!(crate::link_trust::refused_scheme(url.trim()).is_none(), "{url}");
+            assert!(super::system_url(url).is_ok(), "{url}");
+        }
+    }
+
+    /// The system never receives a raw space, quote or accented letter (Open
+    /// media's link is what the parcel's owner typed); a link already encoded
+    /// is not encoded twice, and one that is no address is dropped.
+    #[test]
+    fn links_leave_percent_encoded() {
+        for (typed, handed) in [
+            (
+                " https://example.org/my page/\"café\".html?q=été \"x\" ",
+                "https://example.org/my%20page/%22caf%C3%A9%22.html?q=%C3%A9t%C3%A9%20%22x%22",
+            ),
+            ("https://example.org/a\\b", "https://example.org/a/b"),
+            (
+                "https://example.org/a%20b?q=1%2B2&r=%C3%A9#top",
+                "https://example.org/a%20b?q=1%2B2&r=%C3%A9#top",
+            ),
+        ] {
+            assert_eq!(super::system_url(typed).as_deref(), Ok(handed));
+        }
+        for broken in ["https://", "https://exa mple.org/", "https://[::1"] {
+            assert!(super::system_url(broken).is_err(), "{broken}");
         }
     }
 }
