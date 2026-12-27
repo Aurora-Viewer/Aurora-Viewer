@@ -6157,6 +6157,10 @@ lights button opens their window. Their spots and softboxes are all that casts a
 shadow in the Studio: `FrameParams::projector_shadows_only` draws the projectors'
 maps alone, with the sun's cascades empty and nothing traced, as the ray tracer
 holds the world that is not drawn. With none of them lit no map is drawn at all.
+"Only studio lights" there leaves out the three lamps and the daylight
+(`avatar_studio::sky`, a faint glow left), not the current environment's sun.
+On a screen too narrow for the whole bar, its mouse hints keep their icons and
+tooltips and lose their names (`studio_hints_width`).
 The pedestal is a closed, rounded-bevel cylinder with a satin-metal PBR
 finish using the renderer's built-in neutral textures. Its supplemental CPU
 draw is included in the main view and both water captures, alongside GPU

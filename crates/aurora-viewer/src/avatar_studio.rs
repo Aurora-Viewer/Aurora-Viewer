@@ -19,7 +19,7 @@ pub const SOLE_HEIGHT: f32 = 0.06;
 const MIN_DISTANCE: f32 = 0.001;
 const RESPONSE: f32 = 0.09;
 /// What is left of the sky's light on the stage without its daylight.
-const DARK_STAGE: f32 = 0.2;
+const DARK_STAGE: f32 = 0.25;
 
 const FADE_OUT: f32 = 0.12;
 const FADE_IN: f32 = 0.18;
@@ -102,6 +102,8 @@ pub fn sky(yaw: f32, daylight: bool) -> crate::world::eep::SkyFrame {
         ambient: sky.ambient * DARK_STAGE,
         blue_horizon: sky.blue_horizon * DARK_STAGE,
         haze_horizon: sky.haze_horizon * DARK_STAGE,
+        // (it adds to the ambient: `world::env::sky_tmp_ambient`)
+        cloud_shadow: 0.0,
         ..sky
     }
 }
@@ -400,8 +402,8 @@ mod tests {
     /// "Only studio lights": no sun on the stage, and a little of the sky.
     #[test]
     fn the_dark_stage_has_no_sun_and_a_faint_glow() {
-        use crate::world::env::Environment;
         use crate::world::eep::{SkyFrame, WaterFrame};
+        use crate::world::env::Environment;
         let light = |sky: &SkyFrame| Environment::from_eep(sky, &WaterFrame::default(), Vec2::ZERO, 64.0);
         for yaw in [0.0, 2.4] {
             let (day, dark) = (light(&sky(yaw, true)), light(&sky(yaw, false)));
@@ -409,7 +411,7 @@ mod tests {
             assert_eq!(dark.sun_color, Vec3::ZERO);
             for (day, dark) in [(day.zenith, dark.zenith), (day.horizon, dark.horizon), (day.ground, dark.ground)] {
                 assert!(
-                    dark.min_element() > 0.0 && dark.max_element() < 0.2 * day.max_element(),
+                    dark.min_element() > 0.0 && dark.max_element() < 0.1 * day.max_element(),
                     "{dark} of {day}"
                 );
             }

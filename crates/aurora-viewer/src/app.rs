@@ -15974,37 +15974,44 @@ impl App {
                 _ => {}
             }
         }
-        // AURORA_DEMO_POINTER="x,y[,l|r|s|h][;x,y…]": the pointer at these window
+        // AURORA_DEMO_POINTER="x,y[,l|r|s|h|d][;x,y…]": the pointer at these window
         // pixels from frame 300, one point every 60 frames (hover states,
         // sub-menus); ",l"/",r" left-/right-clicks the interface there; ",s"
         // leaves the pointer at rest there instead of moving it every frame
-        // (egui only shows a tooltip under a pointer at rest)
+        // (egui only shows a tooltip under a pointer at rest); ",d" drags from
+        // there to the next point with the left button
         if self.demo
             && self.frame_count >= 300
             && let Ok(v) = std::env::var("AURORA_DEMO_POINTER")
         {
-            let points: Vec<(f32, f32, Option<egui::PointerButton>, bool, u64)> = v
+            let points: Vec<(f32, f32, Option<egui::PointerButton>, bool, u64, bool)> = v
                 .split(';')
                 .filter_map(|pt| {
                     let mut it = pt.split(',').map(str::trim);
                     let x = it.next()?.parse().ok()?;
                     let y = it.next()?.parse().ok()?;
-                    let (button, still, release) = match it.next() {
+                    let word = it.next();
+                    let (button, still, release) = match word {
                         Some("l") => (Some(egui::PointerButton::Primary), false, 3),
                         Some("r") => (Some(egui::PointerButton::Secondary), false, 3),
                         Some("h") => (Some(egui::PointerButton::Primary), true, 59),
+                        Some("d") => (Some(egui::PointerButton::Primary), false, 55),
                         Some("s") => (None, true, 3),
                         _ => (None, false, 3),
                     };
-                    Some((x, y, button, still, release))
+                    Some((x, y, button, still, release, word == Some("d")))
                 })
                 .collect();
             let step = (self.frame_count - 300) / 60;
             let i = (step as usize).min(points.len().saturating_sub(1));
-            if let Some(&(x, y, button, still, release)) = points.get(i) {
+            if let Some(&(x, y, button, still, release, drag)) = points.get(i) {
                 let ppp = self.egui_ctx.pixels_per_point().max(0.1);
-                let pos = egui::pos2(x / ppp, y / ppp);
                 let click_frame = (self.frame_count - 300) % 60;
+                let mut pos = egui::pos2(x / ppp, y / ppp);
+                if drag && let Some(to) = points.get(i + 1) {
+                    let way = (click_frame.saturating_sub(8) as f32 / 40.0).min(1.0);
+                    pos = pos.lerp(egui::pos2(to.0 / ppp, to.1 / ppp), way);
+                }
                 // at rest: only brought (back) there when it is elsewhere
                 if !still || self.egui_ctx.input(|i| i.pointer.latest_pos()) != Some(pos) {
                     raw.events.push(egui::Event::PointerMoved(pos));
