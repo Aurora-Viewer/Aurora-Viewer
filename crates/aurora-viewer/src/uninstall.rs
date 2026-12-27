@@ -205,6 +205,16 @@ pub fn run(plan: &Plan, system: &mut dyn System) -> (Vec<(Part, Done)>, Vec<Addo
                 Part::NotificationId(_) => removed(system.remove_notification_id()),
                 Part::Secret(secret) => {
                     let (service, account) = secret.entry();
+                    // Hold the vault lock so no in-flight writer recreates
+                    // the key between disable/flush and deletion.
+                    let _vault = if matches!(secret, Secret::ScriptHistoryKey) {
+                        match crate::ui::scripts::history_vault_lock() {
+                            Ok(lock) => Some(lock),
+                            Err(e) => return (part.clone(), Done::Failed(e.to_string())),
+                        }
+                    } else {
+                        None
+                    };
                     match system.delete_secret(service, &account) {
                         Ok(true) => Done::Removed,
                         Ok(false) => Done::Absent,

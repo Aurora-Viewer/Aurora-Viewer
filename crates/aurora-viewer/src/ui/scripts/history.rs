@@ -2,7 +2,7 @@
 
 mod storage;
 
-pub(crate) use storage::{STORE_ENTRY, Scope};
+pub(crate) use storage::{STORE_ENTRY, Scope, disable_writes, vault_lock};
 
 use storage::{List, Outcome, Revision};
 
@@ -136,8 +136,8 @@ impl History {
         self.list = None;
         self.generation_pending = None;
         self.last_generation_check = None;
-        self.marker_pending = None;
-        self.clear_after_marker = false;
+        // A confirmed clear keeps its marker/intent outside the window
+        // lifecycle: closing or switching targets must not drop it.
         self.restore_confirmation = None;
         self.preview = Preview::default();
     }

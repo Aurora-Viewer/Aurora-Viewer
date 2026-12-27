@@ -75,6 +75,13 @@ impl App {
             return;
         }
         self.uninstall.ui.report = None;
+        // Stop history writes before removal so a later save cannot
+        // recreate the vault key after it is deleted, and drain queued
+        // writes first.
+        if plan.parts.iter().any(|p| matches!(p, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey))) {
+            crate::ui::scripts::disable_history_writes();
+            self.script_editors.flush_history_before_exit(ctx, std::time::Duration::from_secs(5));
+        }
         let settings = self.settings.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
