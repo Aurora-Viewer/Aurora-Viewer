@@ -102,6 +102,8 @@ struct Slot {
     layer: Option<egui::LayerId>,
     clip: Option<Rect>,
     vertical: bool,
+    /// In the top bar, green in god mode (`Palette::top_bar`).
+    top: bool,
 }
 
 impl Slot {
@@ -210,6 +212,7 @@ impl Thumbnails {
                 layer,
                 clip: None,
                 vertical: false,
+                top: false,
             });
         }
     }
@@ -278,13 +281,14 @@ pub fn reserve_top(ctx: &egui::Context, rect: Rect, size: f32, island: bool, lay
                     layer,
                     clip: None,
                     vertical: false,
+                    top: true,
                 },
             ),
         )
     });
 }
 
-pub fn reserve_toolbar(ctx: &egui::Context, rect: Rect, size: f32, layer: egui::LayerId, clip: Rect, vertical: bool) {
+pub fn reserve_toolbar(ctx: &egui::Context, rect: Rect, size: f32, layer: egui::LayerId, clip: Rect, vertical: bool, top: bool) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|data| {
         data.insert_temp(
@@ -298,6 +302,7 @@ pub fn reserve_toolbar(ctx: &egui::Context, rect: Rect, size: f32, layer: egui::
                     layer: Some(layer),
                     clip: Some(clip),
                     vertical,
+                    top,
                 },
             ),
         )
@@ -518,7 +523,6 @@ pub fn show(
     if t.items.is_empty() {
         return;
     }
-    let in_top_bar = t.place == ChatThumbnails::TopRight && top_slot(&ctx).is_some();
     let slot = match (t.place, t.slot, top_slot(&ctx)) {
         (ChatThumbnails::Off, _, _) => return,
         (ChatThumbnails::ChatBar, Some(slot), _) => slot,
@@ -550,6 +554,7 @@ pub fn show(
                 layer: None,
                 clip: None,
                 vertical: false,
+                top: false,
             }
         }
     };
@@ -557,9 +562,8 @@ pub fn show(
     let now = ctx.input(|i| i.time);
     st.thumbnails.flashes.begin(now);
     let mut moving = false;
+    let p = &if slot.top { p.top_bar() } else { *p };
     if slot.island {
-        // an island of the top bar, green with the others in god mode
-        let p = &if in_top_bar { p.top_bar() } else { *p };
         islands::area(&ctx, p, "conversation_thumbnails", slot.rect, |ui| {
             if editing {
                 crate::ui::toolbar::edit_mode::preview(ui);
@@ -928,6 +932,7 @@ mod tests {
             layer: None,
             clip: None,
             vertical: true,
+            top: false,
         };
         let (shown, rest) = arrange(&items(&[0, 0, 0, 0, 3, 1]), fit(slot.rect.height(), slot.size, slot.padding()));
         assert_eq!(shown, [0, 4, 5]);
@@ -944,6 +949,7 @@ mod tests {
         let row = Slot {
             rect: Rect::from_min_size(slot.rect.min, Vec2::new(slot.rect.height(), 36.0)),
             vertical: false,
+            top: false,
             ..slot
         };
         assert_eq!(row.square(0).center().y, row.square(1).center().y);
@@ -967,6 +973,7 @@ mod tests {
                 layer: Some(egui::LayerId::background()),
                 clip: Some(rect),
                 vertical: false,
+                top: false,
             }
         };
         let (usual, raised) = (slot(islands::HEIGHT), slot(islands::HEIGHT + 26.0));
@@ -989,6 +996,7 @@ mod tests {
             layer: Some(egui::LayerId::background()),
             clip: None,
             vertical: false,
+            top: false,
         };
         assert_eq!(legacy.padding(), 0.0);
         assert_eq!(legacy.square(0).top(), legacy.rect.top());

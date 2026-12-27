@@ -580,7 +580,12 @@ pub fn show(
     let tip_id = Id::unique("toolbar_system_tip_control");
     let previous_tip = ui.ctx().data(|data| data.get_temp::<String>(tip_id)).unwrap_or_default();
     let mut tip = None;
+    let usual = p;
     for slot in slots {
+        // green in god mode, with the top bar it stands in; the favourites'
+        // row under it left as it is
+        let top = slot.bar == Bar::Top && !slot.floating;
+        let p = &if top { usual.top_bar() } else { *usual };
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("toolbar_chrome", &slot.button.command))
@@ -654,7 +659,7 @@ pub fn show(
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
-                    let (favorites, next) = super::favorites::row(child.ctx(), p, icons, st.favorites, rect);
+                    let (favorites, next) = super::favorites::row(child.ctx(), usual, icons, st.favorites, rect);
                     if slot.bar == Bar::Top {
                         super::islands::set_favorites_row_bottom(child.ctx(), Some(favorites.bottom()));
                     }
@@ -743,6 +748,7 @@ pub fn show(
                 slot.layer,
                 slot.clip,
                 slot.bar.vertical(),
+                top,
             ),
             "aurora_menu" => {
                 let response = super::top::native_styled(
