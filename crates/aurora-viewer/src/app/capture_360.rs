@@ -522,7 +522,6 @@ impl App {
             started: Instant::now(),
             faces_ms,
         });
-        self.picture_order_drawn(false, false);
     }
 
     /// The panorama the renderer made, if it came back.
@@ -560,6 +559,8 @@ impl App {
         );
         crash_photo::ended(false, crash_photo::End::Drawn);
         self.capture_360.look = None;
+        // (not once its faces are drawn: the panorama can still be refused)
+        self.picture_order_drawn(false, false);
         self.capture_360_arrived(width, height, rgba);
     }
 

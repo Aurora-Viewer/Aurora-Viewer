@@ -60,6 +60,12 @@ impl PictureOrder {
         say
     }
 
+    /// An outfit batch starts: it is said for it too, though the window of the
+    /// one before was never closed (`Drew::batch` stays true then).
+    pub(super) fn batch_begun(&mut self) {
+        self.batch_said = false;
+    }
+
     /// The picture is complete; true when it is to be said: each one, the
     /// first alone of an outfit batch (`batch`), never a preview (`quiet`).
     fn picture(&mut self, quiet: bool, batch: bool) -> bool {
@@ -90,8 +96,8 @@ impl App {
         }
     }
 
-    /// A photo or a 360° picture is drawn (`quiet`: a preview, `batch`: an
-    /// outfit batch's picture).
+    /// A photo is drawn or a 360° picture is made (`quiet`: a preview,
+    /// `batch`: an outfit batch's picture).
     pub(super) fn picture_order_drawn(&mut self, quiet: bool, batch: bool) {
         if self.picture_order.picture(quiet, batch) {
             self.say_standard_order(aurora_i18n::tr!("picture-order-photo"));
@@ -221,6 +227,47 @@ mod tests {
         });
         o.frame(batch);
         assert!(o.picture(false, true));
+    }
+
+    /// #7166: a batch started from the window of the one before said nothing.
+    #[test]
+    fn the_next_outfit_batch_is_said_too_with_its_window_still_open() {
+        let batch = Drew { batch: true, ..PART };
+        let mut o = PictureOrder::default();
+        for _ in 0..2 {
+            o.batch_begun();
+            o.frame(batch);
+            assert!(o.picture(false, true));
+            o.frame(batch);
+            assert!(!o.picture(false, true), "once a batch");
+            // finished, its window open
+            o.frame(Drew {
+                taking: false,
+                part: false,
+                ..batch
+            });
+        }
+    }
+
+    /// #7166: a 360° picture is said once its panorama is made, frames after
+    /// its last face; one that could not be made says nothing.
+    #[test]
+    fn a_360_picture_keeps_its_order_until_its_panorama_is_made() {
+        let waits = Drew {
+            standard: false,
+            part: false,
+            ..PART
+        };
+        let mut o = PictureOrder::default();
+        o.frame_of((0, 1), true, PART);
+        o.frame_of((0, 1), true, waits);
+        o.frame_of((0, 1), true, waits);
+        assert!(o.picture(false, false));
+        // given up while it waits
+        o.frame_of((0, 2), true, PART);
+        o.frame_of((0, 2), true, waits);
+        o.frame_of((0, 2), false, Drew { taking: false, ..waits });
+        assert!(!o.picture(false, false));
     }
 
     #[test]
