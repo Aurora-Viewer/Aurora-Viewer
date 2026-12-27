@@ -9637,7 +9637,6 @@ monitor-last-trim = Siste beskjæring for { $minutes } min siden: { $files } fil
 monitor-hits-title = Treffrate i hurtigbufferen
 monitor-since-open = siden denne visningen ble åpnet
 monitor-hits-j2k = Teksturer (JPEG 2000)
-monitor-hits-bc7 = Teksturer som allerede er komprimert (BC7)
 monitor-reads = { $count } lesinger
 monitor-origins-title = Lesing og skriving etter opphav
 monitor-last-seconds = siste sekunder

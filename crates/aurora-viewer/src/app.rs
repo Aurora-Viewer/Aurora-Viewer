@@ -3375,11 +3375,14 @@ impl App {
                 let code = blocked.code.clone();
                 self.world.apply(NetEvent::TeleportAccessBlocked(blocked));
                 // the prompt replaces the simulator's reason and its popup
-                self.world.apply(NetEvent::TeleportFailed {
+                let failed = self.world.apply(NetEvent::TeleportFailed {
                     reason: String::new(),
                     code: Some(code),
                     region: String::new(),
                 });
+                if let Some(e) = failed {
+                    self.on_app_event(e);
+                }
                 return;
             }
         }
@@ -9488,11 +9491,14 @@ impl App {
             return false;
         };
         self.world.apply(NetEvent::TeleportStarted { flags: 0 });
-        self.world.apply(NetEvent::TeleportFailed {
+        let failed = self.world.apply(NetEvent::TeleportFailed {
             code: Some(reason.clone()),
             reason,
             region: String::new(),
         });
+        if let Some(e) = failed {
+            self.on_app_event(e);
+        }
         true
     }
 
@@ -14982,8 +14988,11 @@ impl App {
                 &self.net.stats,
             );
             self.demo_tp_start = None;
-            self.world.give_up_arrival();
+            let failed = self.world.give_up_arrival();
             self.net.send(NetCommand::ArrivalGivenUp);
+            if let Some(e) = failed {
+                self.on_app_event(e);
+            }
         }
         let tp = self.world.teleporting && self.world.tp_show_progress && matches!(self.screen, Screen::World);
         if tp && !self.was_teleporting {
@@ -29471,6 +29480,8 @@ impl ApplicationHandler for App {
             gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
+        // (the render thread has told by now when the last frame was shown)
+        crate::scene::texture_trace::write();
         #[cfg(target_os = "linux")]
         crate::crash::renderer_dropped();
         // (their surfaces went with the renderer)

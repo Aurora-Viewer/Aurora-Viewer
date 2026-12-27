@@ -2558,6 +2558,12 @@ impl Renderer {
                 }
             }
         }
+        // (the render thread's loop tells it, where there is one)
+        if !self.host.threaded()
+            && let Some(told) = crate::ON_PRESENTED.get()
+        {
+            told(index);
+        }
         for r in results.into_iter().flatten() {
             self.apply(*r);
         }

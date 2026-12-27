@@ -107,6 +107,8 @@ struct Here {
     visit: Option<Arc<Visit>>,
     coming: Option<Receiver<Visit>>,
     written: Instant,
+    /// How far the visit was in the list that the file has.
+    saved: Arc<Mutex<Option<Duration>>>,
 }
 
 /// The textures that a teleport has loaded.
@@ -144,12 +146,17 @@ pub(super) struct Room {
     pub(super) bytes: u64,
 }
 
-/// Writes the list of a place, after a visit or during it.
-fn keep(visit: &Visit, file: &Path) {
-    if let Some(list) = visit.to_keep()
-        && let Err(e) = crate::cache::write(file, &list)
-    {
-        log::warn!("texture places: a list was not written: {e}");
+/// Writes the list of a place, after a visit or during it. Two workers may be at
+/// it at once: the list of a moment before does not replace the newer one.
+fn keep(visit: &Visit, file: &Path, saved: &Mutex<Option<Duration>>) {
+    let Some(list) = visit.to_keep() else { return };
+    let mut saved = saved.lock().unwrap_or_else(|e| e.into_inner());
+    if *saved > visit.looked() {
+        return;
+    }
+    match crate::cache::write(file, &list) {
+        Ok(()) => *saved = visit.looked(),
+        Err(e) => log::warn!("texture places: a list was not written: {e}"),
     }
 }
 
@@ -258,6 +265,7 @@ impl TextureStreamer {
             visit: None,
             coming: Some(coming),
             written: now,
+            saved: Arc::default(),
         });
     }
 
@@ -266,7 +274,7 @@ impl TextureStreamer {
         if let Some(here) = self.places.here.take()
             && let Some(visit) = here.visit
         {
-            jobs.run(move || keep(&visit, &here.file));
+            jobs.run(move || keep(&visit, &here.file, &here.saved));
         }
     }
 
@@ -304,8 +312,8 @@ impl TextureStreamer {
             && let Some(visit) = here.visit.clone()
         {
             here.written = now;
-            let file = here.file.clone();
-            jobs.run(move || keep(&visit, &file));
+            let (file, saved) = (here.file.clone(), here.saved.clone());
+            jobs.run(move || keep(&visit, &file, &saved));
         }
     }
 

@@ -3,7 +3,8 @@
 //   newview/app_settings/shaders/class1/deferred/bumpF.glsl,
 //   newview/lldrawpoolbump.cpp,
 //   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h,
-//   llimage/llimage.h, llrender/llimagegl.cpp, llrender/llimagegl.h,
+//   llimage/llimage.h, llmath/llvolume.cpp,
+//   llrender/llimagegl.cpp, llrender/llimagegl.h,
 //   newview/llpanelface.cpp, newview/llpanelface.h,
 //   newview/lltexturecache.cpp, newview/lltexturecache.h,
 //   newview/lltexturefetch.cpp, newview/lltexturefetch.h,
@@ -65,7 +66,7 @@ use aurora_render::textures::{ReadAs, ShrinkResult};
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
 use aurora_texture_pack::Pack;
 use std::borrow::Cow;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, Weak};
@@ -201,6 +202,21 @@ fn reserved_preview(id: &Uuid) -> Option<[u8; 4]> {
     } else {
         None
     }
+}
+
+/// `reserved_preview` as the map of a sculpt. One `Arc` for each colour: the 3D
+/// view of an object makes its model again when that of a map changes
+/// (object_stage::Input).
+fn painted_map(id: &Uuid) -> Option<Arc<SculptMap>> {
+    static MADE: Mutex<BTreeMap<[u8; 4], Arc<SculptMap>>> = Mutex::new(BTreeMap::new());
+    let colour = reserved_preview(id)?;
+    let map = || SculptMap {
+        width: 1,
+        height: 1,
+        components: 4,
+        pixels: colour.to_vec(),
+    };
+    Some(MADE.lock().unwrap().entry(colour).or_insert_with(|| Arc::new(map())).clone())
 }
 
 /// Bytes of the first request of a texture that covers `px` pixels on
@@ -615,6 +631,8 @@ struct Entry {
     gpu_format: TexelFormat,
     fetching: bool,
     decoding: bool,
+    /// The level that it makes: `want` may have changed since.
+    making: u8,
     /// That decode is of a part of a download on its way.
     growing: bool,
     /// Its number (`Shop::filed`), 0 for one filed by the frame.
@@ -632,9 +650,12 @@ struct Entry {
     retry_at: Option<Instant>,
     keep_pixels: bool,
     sculpt: Option<Arc<SculptMap>>,
-    /// The level of the picture that gave it. None: there is none, or it is
-    /// that of the version before a refresh, which stays until the new one comes.
-    sculpt_level: Option<u8>,
+    /// It was made of the file as it is now. (Not after a refresh: that of the
+    /// version before stays until the new one comes.)
+    sculpt_made: bool,
+    /// What the first bytes of that file gave (`TextureStreamer::sculpt_part`),
+    /// with its number.
+    sculpt_part: Option<(u32, Arc<SculptMap>)>,
     alpha: AlphaKind,
     unused_since: Option<Instant>,
     fetch_key: u64,
@@ -761,6 +782,7 @@ impl Entry {
             gpu_format: TexelFormat::Rgba8,
             fetching: false,
             decoding: false,
+            making: 0,
             growing: false,
             filed: 0,
             decode_attempt: DecodeAttempt::First,
@@ -771,7 +793,8 @@ impl Entry {
             retry_at: None,
             keep_pixels: false,
             sculpt: None,
-            sculpt_level: None,
+            sculpt_made: false,
+            sculpt_part: None,
             alpha: AlphaKind::Opaque,
             unused_since: None,
             fetch_key: 0,
@@ -902,10 +925,10 @@ impl Entry {
         self.urgent || self.boosted
     }
 
-    /// A picture of this level would give its shape, or a finer one than the one
-    /// held: the first bytes of a file may have made that one.
+    /// A picture of this level is to give its shape. (A coarser one gives what
+    /// stands in for it at most, see `handed`.)
     fn needs_sculpt_pixels(&self, discard: u8) -> bool {
-        self.keep_pixels && self.sculpt_level.is_none_or(|level| discard < level)
+        self.keep_pixels && !self.sculpt_made && discard == 0
     }
 
     /// GPU residency does not fulfill a late request for sculpt-map pixels.
@@ -1222,7 +1245,8 @@ impl Entry {
         self.complete = false;
         self.info = None;
         self.decoded = None;
-        self.sculpt_level = None;
+        self.sculpt_made = false;
+        self.sculpt_part = None;
         self.waits = false;
         // (2: the JPEG 2000 data is read, or not on the disk)
         self.cache_state = 2;
@@ -2193,6 +2217,8 @@ pub struct TextureStreamer {
     /// Bumped whenever a slot's alpha class or alpha channel, or a sculpt
     /// map, changes.
     pub generation: u64,
+    /// The number of the last map that came in part (`sculpt_part_number`).
+    sculpt_parts: u32,
     /// Slots whose alpha class or alpha channel changed since the scene
     /// last took them: it classifies the faces using them again (their
     /// pass is cached, and the GPU lists read it).
@@ -2830,6 +2856,7 @@ impl TextureStreamer {
             legacy_bump_entries: HashMap::new(),
             legacy_bump_jobs: 0,
             generation: 0,
+            sculpt_parts: 0,
             max_decodes: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(2),
             decodes: 0,
             shop: None,
@@ -3859,7 +3886,8 @@ impl TextureStreamer {
                     AlphaKind::Opaque,
                 );
             }
-            self.evicted.push((e.data, e.sculpt, e.last_error));
+            let map = e.sculpt.or(e.sculpt_part.map(|(_, part)| part));
+            self.evicted.push((e.data, map, e.last_error));
         }
     }
 
@@ -4038,8 +4066,31 @@ impl TextureStreamer {
         }
     }
 
+    /// The pixels of a sculpt map, once its whole file has come. A texture that
+    /// the viewer paints itself has none: its one colour gives the sphere, as any
+    /// flat picture does but at the lowest detail (LLVolume::sculpt,
+    /// SCULPT_MIN_AREA).
     pub fn sculpt_map(&self, id: &Uuid) -> Option<Arc<SculptMap>> {
-        self.entries.get(id).and_then(|e| e.sculpt.clone())
+        match self.entries.get(id) {
+            Some(e) => e.sculpt.clone(),
+            None => painted_map(id),
+        }
+    }
+
+    /// The pixels that came of a map so far. When its rest does not come
+    /// (`sculpt_unavailable`), their blurred shape stands in for its own, as the
+    /// Second Life viewer keeps the level that it has
+    /// (LLViewerFetchedTexture::updateFetch). None: the sphere does.
+    pub fn sculpt_part(&self, id: &Uuid) -> Option<Arc<SculptMap>> {
+        let (_, part) = self.entries.get(id)?.sculpt_part.as_ref()?;
+        Some(part.clone())
+    }
+
+    /// Which pixels `sculpt_part` gives, 0 without any: more of the map may come
+    /// once something stands in for it, and gives another shape.
+    pub(super) fn sculpt_part_number(&self, id: &Uuid) -> u32 {
+        let part = self.entries.get(id).and_then(|e| e.sculpt_part.as_ref());
+        part.map_or(0, |(number, _)| *number)
     }
 
     /// State only, for the explicitly selected avatar's attachment diagnostic.
@@ -4280,6 +4331,15 @@ impl TextureStreamer {
     pub fn is_unavailable(&self, id: &Uuid) -> bool {
         self.entries.get(id).is_some_and(Entry::unavailable)
             || self.local_slots.get(id).is_some_and(|slot| self.local_missing.contains(slot))
+    }
+
+    /// This map does not come whole for now, whatever the card shows of it: it
+    /// is missing, or fails again and again.
+    pub(super) fn sculpt_unavailable(&self, id: &Uuid) -> bool {
+        match self.entries.get(id) {
+            Some(e) => e.sculpt.is_none() && (e.gone || e.failures > 3),
+            None => self.is_unavailable(id),
+        }
     }
 
     /// A face with this texture shows what it will show for now: loaded,
@@ -4590,14 +4650,21 @@ impl TextureStreamer {
         // (what the frame files has no number: its epoch tells one of before
         // a refresh)
         let last = |e: &Entry, w: &DecodeWork| e.decoding && (e.epoch, e.filed) == (w.epoch, w.number);
+        let mut coarser = Vec::new();
         let revisit = |w: &Filed<DecodeWork>| match entries.get(&w.id) {
             Some(e) if last(e, &w.work) && (e.refs == 0 || !e.needs_decode(w.level.max(e.want))) => Again::Withdraw,
-            Some(e) => Again::Keep {
-                first: e.decoded.is_none() && !uploads.hold(&w.id, e.epoch) && !e.only_held(),
-                pixels: e.priority_pixels(e.rank_px(), now),
+            Some(e) => {
                 // (a picture shown finer than that is made again as fine)
-                level: e.decoded.map_or(e.want, |shown| shown.min(e.want)),
-            },
+                let level = e.decoded.map_or(e.want, |shown| shown.min(e.want));
+                if last(e, &w.work) && level > w.level {
+                    coarser.push((w.id, level));
+                }
+                Again::Keep {
+                    first: e.decoded.is_none() && !uploads.hold(&w.id, e.epoch) && !e.only_held(),
+                    pixels: e.priority_pixels(e.rank_px(), now),
+                    level,
+                }
+            }
             None => Again::Keep {
                 first: false,
                 pixels: 0.0,
@@ -4611,6 +4678,11 @@ impl TextureStreamer {
         // (None: the next frame asks again)
         let Some(gone) = gone else { return };
         self.decodes_to_revisit = false;
+        for (id, level) in coarser {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.making = level;
+            }
+        }
         self.decodes = self.decodes.saturating_sub(gone.len());
         for Filed { id, work, .. } in gone {
             if let DecodeSource::File(data) = work.source
@@ -4949,6 +5021,9 @@ impl TextureStreamer {
             // the size estimate would miss the last quality layers
             Some(_) if e.want == 0 => usize::MAX,
             Some(info) => aurora_assets::bytes_for_discard(info, e.want),
+            // the map of a shape: the whole file too, whose first bytes alone
+            // give none (`handed`) and would only cost one more round trip
+            None if e.keep_pixels => usize::MAX,
             None => first_bytes(e.px_now().min(e.limit().map_or(f32::INFINITY, |side| side as f32))),
         }
     }
@@ -5248,7 +5323,7 @@ impl TextureStreamer {
                 if let Some(source) = demo_source.filter(|s| e.data.is_empty() && (s.has)(&id)) {
                     // (its first texels come from the scenario)
                     if wants_picture && e.decoded.is_some() && *decodes < *max_decodes {
-                        e.decoding = true;
+                        (e.decoding, e.making) = (true, e.want);
                         *decodes += 1;
                         let (want, pool) = (e.want, staging.clone());
                         jobs.spawn_texture_or(
@@ -5300,7 +5375,16 @@ impl TextureStreamer {
                             }
                             // Decode at the best level the data allows.
                             None => {
-                                let picture = e.usual_picture();
+                                let mut picture = e.usual_picture();
+                                // (that rule ends a lossless file with a quarter
+                                // of the bytes that the early one asks for: the
+                                // others still come, once this picture is shown)
+                                if after_failure
+                                    && e.may_show_early(ui_wanted.contains(&id))
+                                    && e.info.is_some_and(|info| !early::enough(&info, &e.data, e.complete, picture.level))
+                                {
+                                    picture.from = e.data.len();
+                                }
                                 e.needs_decode(picture.level).then_some(picture)
                             }
                         };
@@ -5453,7 +5537,7 @@ impl TextureStreamer {
             if let Some(chain) = chain.filter(|&chain| e.takes_layer(chain)) {
                 *coming.entry(chain).or_default() += 1;
             }
-            e.decoding = true;
+            (e.decoding, e.making) = (true, discard);
             e.filed = 0;
             *decodes += 1;
             load.again += u64::from(e.decoded.is_some());
@@ -5811,11 +5895,16 @@ impl TextureStreamer {
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
                     return;
                 }
-                // (the first bytes of a file may give a coarser one after its record
-                // gave the right one: a new card has both made)
-                if sculpt.is_some() && e.sculpt_level.is_none_or(|level| discard <= level) {
-                    (e.sculpt, e.sculpt_level) = (sculpt, Some(discard));
-                    self.generation += 1;
+                match sculpt {
+                    Some((map, true)) => {
+                        (e.sculpt, e.sculpt_part, e.sculpt_made) = (Some(map), None, true);
+                        self.generation += 1;
+                    }
+                    Some((part, false)) if !e.sculpt_made => {
+                        self.sculpt_parts += 1;
+                        e.sculpt_part = Some((self.sculpt_parts, part));
+                    }
+                    _ => {}
                 }
                 let original_pixels = e.capped(e.need_px.max(e.waited_px)).max(e.fixed_px);
                 let pixels = if self.scene_priority {
@@ -6093,7 +6182,23 @@ impl TextureStreamer {
             components: 3,
             pixels: vec![128; 3],
         }));
-        e.sculpt_level = Some(0);
+        e.sculpt_made = true;
+    }
+
+    /// The same with some of its sculpt map only.
+    #[cfg(test)]
+    pub(crate) fn test_sculpt_part(&mut self, id: Uuid) {
+        self.on_job(JobResult::Texture {
+            id,
+            discard: 2,
+            from: 600,
+            mips: Vec::new(),
+            staged: None,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+            pick_mask: None,
+            sculpt: Some((sculpt_map(3, 1, 1, &[200, 90, 40, 255]), false)),
+        });
     }
 
     /// AURORA_DEMO_SCULPT_MISSING=late: the texture's file is in the disk
@@ -7048,6 +7153,7 @@ pub fn texture_result(
     let mips = owned_levels(mips);
     let pick_mask = pick_mask_of(alpha.0, &mips);
     let shown = Picture::finished(discard);
+    let sculpt = sculpt.map(|map| (map, true));
     texture_result_from(id, shown, mips, None, alpha, pick_mask, sculpt, pool, false)
 }
 
@@ -7181,7 +7287,7 @@ fn texture_result_from<'a>(
     compressed: Option<Vec<Level<'a>>>,
     (alpha, alpha_channel): (AlphaKind, bool),
     pick_mask: Option<PickMask>,
-    sculpt: Option<Arc<SculptMap>>,
+    sculpt: Option<(Arc<SculptMap>, bool)>,
     pool: Option<&StagingPool>,
     nonblocking_rgba: bool,
 ) -> JobResult {
@@ -7337,20 +7443,12 @@ impl Invalidation {
         if self.refreshing() {
             return;
         }
-        let mut found = false;
-        // (rejected bytes in the pack give their place to the good ones:
-        // `texture_pack::keep_file`)
-        if let Some(pack) = &self.pack
-            && let Some((bytes, _)) = texture_pack::file(pack, id)
-        {
-            use sha2::{Digest, Sha256};
-            if self.recovered.contains(&Sha256::digest(&bytes).into()) {
-                texture_pack::forget_file(pack, id);
-            } else {
-                found = true;
-            }
-        }
-        let in_pack = found;
+        // (rejected bytes in the pack give their place to the good ones)
+        let in_pack = self
+            .pack
+            .as_ref()
+            .is_some_and(|pack| texture_pack::has_good_file(pack, id, &self.recovered));
+        let mut found = in_pack;
         for complete in [true, false] {
             let path = TextureStreamer::cache_path(dir, id, complete);
             let reader = match crate::cache::reader(&path) {
@@ -8193,13 +8291,14 @@ fn handed(
     });
     let mips: Vec<Level> = mips.collect();
     let pixels = picture.levels.first().map_or(0, |l| l.width * l.height);
+    // Only the whole file, or its record, gives a shape: who takes one takes it
+    // once, and would keep a blurred one. Its first bytes give what stands in for
+    // it. (By the level asked: those of a file that is not halved give level 0
+    // whatever they are asked.)
+    let whole = (discard, from) == (0, FINISHED);
     let sculpt = picture.levels.first().filter(|_| keep_pixels).map(|l| {
-        sculpt_map(
-            source.components(),
-            l.width,
-            l.height,
-            &picture.pixels[l.start..l.start + 4 * pixels],
-        )
+        let texels = &picture.pixels[l.start..l.start + 4 * pixels];
+        (sculpt_map(source.components(), l.width, l.height, texels), whole)
     });
     let applied = picture.discard as u8;
     let alpha = (alpha, picture.has_alpha_channel);
@@ -8327,7 +8426,8 @@ mod tests {
             assert_eq!(&mask.bits[16..48], &[0x55; 32]);
             assert_eq!(&mask.bits[48..], &[0xaa; 32]);
             assert_eq!(sculpt.is_some(), keep_pixels);
-            if let Some(map) = sculpt {
+            if let Some((map, whole)) = sculpt {
+                assert!(whole);
                 assert_eq!((map.width, map.height, map.components), (32, 16, 4));
                 assert_eq!(map.pixels, pixels);
             }
@@ -8802,6 +8902,7 @@ mod tests {
             gpu_format: TexelFormat::Rgba8,
             fetching: false,
             decoding: false,
+            making: 0,
             growing: false,
             filed: 0,
             decode_attempt: DecodeAttempt::First,
@@ -8812,7 +8913,8 @@ mod tests {
             retry_at: None,
             keep_pixels: false,
             sculpt: None,
-            sculpt_level: None,
+            sculpt_made: false,
+            sculpt_part: None,
             alpha: AlphaKind::Opaque,
             unused_since: None,
             fetch_key: 0,
@@ -9426,6 +9528,14 @@ mod tests {
         // never the whole file before its size is known
         assert_eq!(first_bytes(600.0), level(1));
         assert_eq!(first_bytes(4096.0), level(1));
+    }
+
+    #[test]
+    fn the_map_of_a_shape_is_asked_for_whole() {
+        let mut e = entry(None, 4096.0);
+        assert_eq!(TextureStreamer::bytes_needed(&e), first_bytes(4096.0));
+        e.keep_pixels = true;
+        assert_eq!(next_range(0, TextureStreamer::bytes_needed(&e)), ByteRange { start: 0, end: None });
     }
 
     #[test]
@@ -13448,6 +13558,29 @@ mod tests {
         }
     }
 
+    /// A failed request leaves a lossless file with the blurred picture of the
+    /// usual rule, rather than with nothing. Its rest is still asked for, and
+    /// makes the last one.
+    #[test]
+    fn a_lossless_file_is_finished_once_its_rest_comes_after_a_failure() {
+        let mut b = RefreshBench::with_pack();
+        let (id, file) = (Uuid::from_u128(0x7ea2), textured_as(1024, true));
+        let info = aurora_assets::j2k_info(&file).unwrap();
+        let part = aurora_assets::bytes_for_discard(&info, 2);
+        assert!(!early::enough(&info, &file[..part], false, 2));
+        b.received(id, (&file[..part], false), 256.0);
+        for failures in 1..=4 {
+            b.range_error(id);
+            b.s.entries.get_mut(&id).unwrap().retry_at = None;
+            let first = if failures == 1 { vec![(2, false)] } else { vec![] };
+            assert_eq!(b.shows(id), first, "made once, and kept");
+            assert_eq!(b.s.entries[&id].sharp(), failures > 3, "what waits for it goes on in the end");
+        }
+        assert_eq!(b.answers(id, &file), part - 1);
+        assert_eq!(b.shows(id), [(2, false)]);
+        assert!(b.s.entries[&id].made_from == FINISHED && !b.s.entries[&id].has_work());
+    }
+
     #[test]
     fn the_first_bytes_of_a_file_make_no_blurred_picture_for_a_window() {
         let cache = texture_pack::Bench::new();
@@ -13680,47 +13813,72 @@ mod tests {
         }
     }
 
+    /// A grey file whose header says that it is halved, and that of its only tile
+    /// that it is not.
+    fn not_halved(side: u32) -> Vec<u8> {
+        let grey = vec![128; (side * side * 3) as usize];
+        let mut file = aurora_assets::j2k::encode_texture_j2k(side, side, 3, &grey, true).unwrap();
+        let at = |marker| file.windows(2).position(|two| *two == [0xff, marker]).unwrap();
+        let (style, tile) = (at(0x52), at(0x90));
+        let mut own = file[style..style + 14].to_vec();
+        own[9] = 0;
+        // (the bytes of the tile, then its header)
+        let length = u32::from_be_bytes(file[tile + 6..tile + 10].try_into().unwrap()) + own.len() as u32;
+        file[tile + 6..tile + 10].copy_from_slice(&length.to_be_bytes());
+        file.splice(tile + 12..tile + 12, own);
+        file
+    }
+
     /// Whatever comes last, and whatever the card has.
     #[test]
-    fn a_shape_gives_its_place_to_none_that_is_coarser() {
-        let file = textured(64);
-        let made = |discard| {
+    fn only_the_whole_file_gives_a_shape() {
+        let (file, odd) = (textured(64), not_halved(64));
+        let made = |file: &[u8], discard, from| {
             let job = DecodeJob {
                 id: id(1),
                 discard,
-                from: FINISHED,
+                from,
                 keep_pixels: true,
                 bc7: false,
                 harmed: false,
                 nonblocking_rgba: false,
                 cache: None,
             };
-            decoded(job, &file, None, &DecodeMeter::default())
+            decoded(job, file, None, &DecodeMeter::default())
         };
         let mut e = entry(None, 64.0);
         (e.keep_pixels, e.want) = (true, 0);
         let mut s = pressed(0, vec![(1, e)]);
         let shape = |s: &TextureStreamer| (s.sculpt_map(&id(1)).map(|map| map.width), s.generation);
-        // first a blurred one, then the right one
+        let part = |s: &TextureStreamer| s.sculpt_part(&id(1)).map(|map| map.width);
+        // first what its first bytes give, which only stands in for it
         let begins = s.generation;
-        for (times, (level, side)) in (1..).zip([(2, 16), (1, 32), (0, 64)]) {
-            assert!(s.entries[&id(1)].needs_sculpt_pixels(0));
-            s.on_job(made(level));
-            assert_eq!(shape(&s), (Some(side), begins + times));
+        for (file, level, from, side) in [
+            (&file, 2, FINISHED, 16),
+            (&file, 1, FINISHED, 32),
+            (&file, 0, 900, 64),
+            (&odd, 1, FINISHED, 64),
+        ] {
+            s.on_job(made(file, level, from));
+            assert_eq!((shape(&s), part(&s)), ((None, begins), Some(side)));
         }
-        // then what the first bytes of a download give
-        s.on_job(made(1));
-        assert_eq!(shape(&s), (Some(64), begins + 3));
         let e = s.entries.get_mut(&id(1)).unwrap();
         (e.decoded, e.made_from) = (Some(0), FINISHED);
-        assert!(!e.needs_decode(0));
-        e.sculpt_level = Some(1);
-        assert!(e.needs_decode(0), "the card has it whole, the shape is blurred");
-        // that of the version before stays until the new one gives any
-        e.forget(7);
-        assert_eq!(shape(&s).0, Some(64));
-        s.on_job(made(2));
-        assert_eq!(shape(&s).0, Some(16));
+        assert!(e.needs_decode(0), "the card has it whole, its shape is still to be made");
+        assert!(!e.needs_decode(1), "a coarser one gives none");
+        // then the whole file, and its first bytes again
+        for level in [0, 1] {
+            s.on_job(made(&file, level, FINISHED));
+            assert_eq!((shape(&s), part(&s)), ((Some(64), begins + 1), None));
+            assert!(!s.entries[&id(1)].needs_decode(0));
+        }
+        // that of the version before stays until the new one gives its own
+        s.entries.get_mut(&id(1)).unwrap().forget(7);
+        for (level, shapes, stands_in) in [(2, 1, Some(16)), (0, 2, None)] {
+            assert!(s.entries[&id(1)].needs_sculpt_pixels(0));
+            s.on_job(made(&file, level, FINISHED));
+            assert_eq!((shape(&s), part(&s)), ((Some(64), begins + shapes), stands_in));
+        }
     }
 
     /// Its picture may wait long for the card: its pixels are there meanwhile.
@@ -13739,13 +13897,12 @@ mod tests {
                 begun
             })
         };
-        // of its first bytes, by the usual rule, then of the whole file
+        // its first bytes give what stands in for it, then the whole file its shape
         let one = id(1);
-        let half = file.len() / 2;
-        let level = level_held(&aurora_assets::j2k_info(&file).unwrap(), half, 0);
-        b.received(one, (&file[..half], false), 256.0);
+        b.received(one, (&file[..file.len() / 2], false), 256.0);
         b.s.want_sculpt(&one);
-        assert_eq!((begun(&mut b, one), side(&b, one)), ([true, false], Some(256 >> level)));
+        assert_eq!((begun(&mut b, one), side(&b, one)), ([true, false], None));
+        assert!(b.s.sculpt_part(&one).is_some());
         let e = b.s.entries.get_mut(&one).unwrap();
         (e.data, e.complete) = (Arc::new(file.clone()), true);
         b.s.want_sculpt(&one);
@@ -13756,6 +13913,46 @@ mod tests {
         b.comes(other, 256.0);
         b.s.want_sculpt(&other);
         assert_eq!((begun(&mut b, other), side(&b, other)), ([true, false], Some(256)));
+    }
+
+    /// None would keep the object, and the avatar that wears it, waiting for ever.
+    #[test]
+    fn a_map_that_the_viewer_paints_itself_gives_the_sphere() {
+        use aurora_prim::{
+            params::{LL_SCULPT_TYPE_PLANE, SculptParams, VolumeParams},
+            te::{BLANK_TEXTURE, IMG_DEFAULT, TRANSPARENT_TEXTURE},
+        };
+        let s = TextureStreamer::new(PathBuf::new());
+        for texture in [BLANK_TEXTURE, IMG_DEFAULT, TRANSPARENT_TEXTURE] {
+            let map = s.sculpt_map(&texture).expect("its colour");
+            assert!(Arc::ptr_eq(&map, &s.sculpt_map(&texture).unwrap()));
+            let sculpt = SculptParams {
+                texture,
+                sculpt_type: LL_SCULPT_TYPE_PLANE,
+            };
+            let volume = VolumeParams {
+                sculpt: Some(sculpt),
+                ..Default::default()
+            };
+            let made = aurora_prim::generate_sculpt(&volume, 4.0, map.width, map.height, map.components, &map.pixels);
+            assert_eq!(made.grid_area, aurora_prim::sculpt_placeholder(&volume, 4.0).grid_area);
+        }
+        assert!(s.sculpt_map(&Uuid::nil()).is_none());
+    }
+
+    #[test]
+    fn a_map_whose_rest_is_missing_gives_no_shape_whatever_the_card_shows_of_it() {
+        let map = id(1);
+        let mut s = pressed(0, vec![(1, entry(Some(3), 64.0))]);
+        assert!(!s.sculpt_unavailable(&map), "its rest may come");
+        for (gone, failures) in [(true, 1), (false, 4)] {
+            let e = s.entries.get_mut(&map).unwrap();
+            (e.gone, e.failures) = (gone, failures);
+            assert!(s.sculpt_unavailable(&map) && !s.is_unavailable(&map));
+        }
+        // the shape held stays, whatever becomes of its file
+        s.test_sculpt_map(map);
+        assert!(s.entries[&map].failures > 3 && !s.sculpt_unavailable(&map));
     }
 
     #[test]

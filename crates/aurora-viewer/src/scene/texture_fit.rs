@@ -161,7 +161,7 @@ impl TextureStreamer {
             let used = Look {
                 wish,
                 gone: e.sight.gone(now),
-                coming: uploads.level(id, e.epoch).or(e.decoding.then_some(e.want)),
+                coming: uploads.level(id, e.epoch).or(e.decoding.then_some(e.making)),
                 floor: e.held_level().filter(|_| !drops_all),
                 // (our own avatar goes too when everything does)
                 kept: shown || if drops_all { e.keep_pixels || e.fixed_px > 0.0 } else { e.spared() },

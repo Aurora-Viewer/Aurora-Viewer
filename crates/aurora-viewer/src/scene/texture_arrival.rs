@@ -224,6 +224,7 @@ pub struct Grows {
     id: Uuid,
     epoch: u32,
     info: J2kInfo,
+    level: u8,
     number: u64,
 }
 
@@ -515,6 +516,7 @@ impl Shop {
             id: ticket.id,
             epoch: ticket.epoch,
             info,
+            level: picture.level,
             number,
         })));
         let keep = early::enough(&info, &data, false, picture.level);
@@ -1108,7 +1110,7 @@ impl TextureStreamer {
             e.info = Some(g.info);
             e.want_for_its_size();
         }
-        e.decoding = true;
+        (e.decoding, e.making) = (true, g.level);
         e.growing = true;
         e.filed = g.number;
         // (its failure would say nothing of the file)
@@ -1147,8 +1149,8 @@ impl TextureStreamer {
             e.info = a.info;
             e.want_for_its_size();
         }
-        if a.decoding.is_some() {
-            e.decoding = true;
+        if let Some(picture) = a.decoding {
+            (e.decoding, e.making) = (true, picture.level);
             e.filed = a.number;
             self.load.again += u64::from(e.decoded.is_some());
             self.load.small += u64::from(a.small);
