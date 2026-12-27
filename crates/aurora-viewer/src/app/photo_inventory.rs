@@ -252,7 +252,7 @@ impl App {
         }
     }
 
-    fn photo_inventory_line(&mut self, text: String) {
+    pub(super) fn photo_inventory_line(&mut self, text: String) {
         let now = self.egui_ctx.input(|i| i.time);
         self.snapshots.vf.say(text, false, now);
     }

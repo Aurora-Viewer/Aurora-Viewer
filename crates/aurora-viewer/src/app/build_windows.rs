@@ -65,6 +65,7 @@ impl App {
                 &self.build,
             ));
             self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
+            self.build.ui.over_photo = self.photo_full_frame();
             crate::build::ui::shortcuts(ctx, &mut self.build, &mut self.world, &mut self.settings.build);
         }
     }

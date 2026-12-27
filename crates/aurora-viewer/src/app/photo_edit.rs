@@ -97,6 +97,51 @@ pub(super) fn button(outfit: bool, open: bool, can_build: bool) -> DockTool {
     }
 }
 
+/// Who an Escape of the photo mode is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EditEscape {
+    /// Edit is off.
+    No,
+    /// The Build tools' own.
+    Tools,
+    Deselect,
+    Leave,
+}
+
+/// `asks`: something of the Build tools' takes it first (`build::ui::asks`).
+pub(super) fn edit_escape(editing: bool, asks: bool, selected: bool) -> EditEscape {
+    if !editing {
+        EditEscape::No
+    } else if asks {
+        EditEscape::Tools
+    } else if selected {
+        EditEscape::Deselect
+    } else {
+        EditEscape::Leave
+    }
+}
+
+/// The Build tools draw in the world: not behind the photo view, nor in the
+/// frame a photo is taken from.
+pub(super) fn marks_shown(full_frame: bool, editing: bool, capturing: bool) -> bool {
+    !full_frame || editing && !capturing
+}
+
+/// The Build tools turn the lens off (`dof::Settings::in_edit`): never the
+/// photo's, whose blur is what is framed.
+pub(super) fn tools_turn_lens_off(open: bool, in_edit: bool, photo: bool) -> bool {
+    open && !in_edit && !photo
+}
+
+/// The request opens a window the photo mode does not draw: it waits behind.
+pub(super) fn request_waits_behind(r: &crate::build::ui::Request) -> bool {
+    use crate::build::ui::Request;
+    matches!(
+        r,
+        Request::AboutLand | Request::BuyLand | Request::Profile(_) | Request::GroupProfile(_) | Request::Script { .. }
+    )
+}
+
 impl App {
     /// In the photo mode with the Build tools open.
     pub(super) fn photo_editing(&self) -> bool {
@@ -105,6 +150,36 @@ impl App {
 
     pub(super) fn photo_edit_button(&self) -> DockTool {
         button(self.outfit_photo_mode(), self.photo_editing(), self.world.rlva_can_build())
+    }
+
+    /// The Build tools read their shortcuts over the photo mode (Ctrl+B turns
+    /// Edit on): not in the outfit's square one.
+    pub(super) fn photo_edit_hears(&self) -> bool {
+        self.photo_full_frame() && !self.outfit_photo_mode() && !self.interface.ui_off && !self.director_playing()
+    }
+
+    /// Escape, before the inventory and the photo mode: true when taken. A
+    /// selection left with Edit off is cleared too.
+    pub(super) fn photo_edit_escape(&mut self) -> bool {
+        let selected = !self.build.selection.is_empty();
+        let asks = crate::build::ui::asks(&self.egui_ctx, &self.build) || egui::Popup::is_any_open(&self.egui_ctx);
+        match edit_escape(self.photo_editing(), asks, selected) {
+            EditEscape::No if !selected => return false,
+            // they read it from egui this same frame
+            EditEscape::Tools => {}
+            EditEscape::No | EditEscape::Deselect => self.build.deselect_all(&self.world),
+            EditEscape::Leave => self.build.close(&mut self.world, &mut self.settings.build),
+        }
+        self.flush_build();
+        true
+    }
+
+    /// A window opened from Build waits behind the photo mode: said on the
+    /// viewfinder's line, or nothing would show for the click.
+    pub(super) fn photo_window_waits(&mut self) {
+        if self.photo_full_frame() {
+            self.photo_inventory_line(aurora_i18n::tr!("photo-vf-window-waits").to_owned());
+        }
     }
 
     /// Each frame: the tools put away as the photo mode begins, brought back
@@ -145,9 +220,33 @@ impl App {
         match self.photo_edit_button() {
             DockTool::Absent | DockTool::Blocked => return,
             DockTool::Open => self.build.close(&mut self.world, &mut self.settings.build),
-            DockTool::Closed => self.build.open_build(Tool::Edit),
+            DockTool::Closed => {
+                self.build.open_build(Tool::Edit);
+                // (its line says a click focuses)
+                self.snapshots.vf.hinted = true;
+            }
         }
         self.flush_build();
+    }
+
+    /// What the ordinary frame asks for the Contents section: a copy to the
+    /// inventory, an item dropped in an object. A notecard opened there waits
+    /// behind.
+    fn build_questions_over_photo(&mut self, ctx: &egui::Context, p: &Palette) {
+        if let Some(confirm) = ui::object_actions::confirm_copy(ctx, p, &mut self.contents_copies.confirm) {
+            self.contents_copy_confirmed(confirm);
+        }
+        for action in ui::inventory::task_drop::confirm(ctx, p, &mut self.task_transfer) {
+            self.apply_inventory_action(action);
+        }
+        if let Some((object, item)) = self.build.ui.open_notecard.take() {
+            self.open_task_notecard(object, item);
+            if self.world.rlva.has("viewnote") {
+                self.photo_inventory_line(rlva::view_blocked_notice(7));
+            } else {
+                self.photo_window_waits();
+            }
+        }
     }
 
     /// `AURORA_DEMO_SNAPSHOT=viewfinder-edit`: Edit pressed, one of the
@@ -168,7 +267,7 @@ impl App {
     pub(super) fn build_over_photo(&mut self, ctx: &egui::Context, p: &Palette) {
         let mut contents_actions = Vec::new();
         if !self.photo_editing() && !self.snapshots.edit.drawn {
-            if !self.outfit_photo_mode() && self.snapshots.edit.inside {
+            if self.snapshots.edit.inside && self.photo_edit_hears() {
                 self.build_shortcuts(ctx, &mut contents_actions);
             }
             return;
@@ -189,6 +288,7 @@ impl App {
             },
         );
         self.build_windows(ctx, p, &mut contents_actions);
+        self.build_questions_over_photo(ctx, p);
         ui::widgets::set_photo_windows(ctx, PhotoWindows::Ordinary);
         for action in contents_actions {
             self.apply_contents_action(action);
@@ -247,6 +347,58 @@ mod tests {
         assert_eq!(button(false, false, false), DockTool::Blocked);
         assert_eq!(button(false, true, false), DockTool::Open);
         assert_eq!(button(false, false, true), DockTool::Closed);
+    }
+
+    #[test]
+    fn escape_answers_the_tools_then_clears_then_leaves_edit() {
+        assert_eq!(edit_escape(true, true, true), EditEscape::Tools);
+        assert_eq!(edit_escape(true, true, false), EditEscape::Tools);
+        assert_eq!(edit_escape(true, false, true), EditEscape::Deselect);
+        assert_eq!(edit_escape(true, false, false), EditEscape::Leave);
+        assert_eq!(edit_escape(false, true, true), EditEscape::No);
+    }
+
+    #[test]
+    fn the_marks_show_while_editing_but_never_in_the_photo() {
+        assert!(marks_shown(true, true, false));
+        assert!(!marks_shown(true, true, true));
+        assert!(!marks_shown(true, false, false));
+        assert!(marks_shown(false, true, true), "the other looks do not change");
+    }
+
+    #[test]
+    fn the_photo_keeps_its_lens_while_editing() {
+        assert!(tools_turn_lens_off(true, false, false));
+        assert!(!tools_turn_lens_off(true, false, true));
+        assert!(!tools_turn_lens_off(true, true, false));
+        assert!(!tools_turn_lens_off(false, false, false));
+    }
+
+    #[test]
+    fn only_build_requests_that_open_another_window_wait() {
+        use crate::build::ui::Request;
+        let id = uuid::Uuid::from_u128(1);
+        for r in [
+            Request::AboutLand,
+            Request::BuyLand,
+            Request::Profile(id),
+            Request::GroupProfile(id),
+            Request::Script { object: id, item: id },
+        ] {
+            assert!(request_waits_behind(&r));
+        }
+        let here = [
+            Request::ZoomFraction(0.5),
+            Request::PasteVector(0),
+            Request::LoadLayoutNotecard(id),
+            Request::CopyContents {
+                object: id,
+                items: Vec::new(),
+            },
+        ];
+        for r in here {
+            assert!(!request_waits_behind(&r));
+        }
     }
 
     /// Edit, turned off in the photo mode, closes every Build window: those
