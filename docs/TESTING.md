@@ -16748,7 +16748,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_OPAQUE_DEPTH=write` | Without MSAA, the opaque faces of the scene pass write again the depth the prepass already holds (as before), instead of only testing it (A/B) |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
-| `AURORA_SHADE_ONCE=1` or `alt` | Without MSAA, the depth prepass also writes what the lighting needs of each pixel, and one full-screen pass lights the opaque and masked faces once a pixel (A/B) |
+| `AURORA_SHADE_ONCE=0`, `1` or `alt` | The opaque and masked faces lit once a pixel by one full-screen pass: never, wherever the frame allows it, or both alternately, instead of by the scene's triangles (A/B) |
 | `AURORA_SHADE_ONCE_FINE=1` | The shade-once pass keeps the smooth normals on 2 x 24 bits instead of 2 x 16, for 4 more bytes a pixel (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
@@ -20619,18 +20619,30 @@ What the inventory must show with these scenarios:
   Autotune off (it shows more when a frame costs less). With MSAA the opaque
   faces write depth in both modes, since the pass can start from an empty
   depth (`AURORA_MSAA_PREPASS=0`).
-- **`AURORA_SHADE_ONCE=1|alt`** (experimental, off by default): a card
-  shades by groups of two by two pixels, so a triangle a few pixels wide pays
-  for pixels it does not cover, and an avatar's lighting ran about twice for
-  each pixel seen. The depth prepass writes the coordinates, their
-  derivatives, the normal, the tangent and the draw record of each pixel
-  (`fs_thin`, 32 bytes a pixel, 36 beside the mesh normals), and `fs_once`
-  lights each pixel once with the forward pass's own functions. The forward
-  pass comes back by itself under MSAA, with a G-buffer, with the sun's
-  shadows but no mesh normals, on wet or snowy avatars, with a portal or deep
-  snow in the prepass, or a terrain drawn through a mask (`OnceLimits`).
-  `alt` changes every `AURORA_ALT_SECONDS`. Read `g_objects` and `g_depth`
-  together: a light scene can lose what a dense one gains.
+- **`AURORA_SHADE_ONCE=0|1|alt`**: a card shades by groups of two by two
+  pixels, so a triangle a few pixels wide pays for pixels it does not cover,
+  and an avatar's lighting ran about twice for each pixel seen. The depth
+  prepass can write the coordinates, their derivatives, the normal, the
+  tangent and the draw record of each pixel (`fs_thin`, 32 bytes a pixel, 36
+  beside the mesh normals), and `fs_once` then lights each pixel once with
+  the forward pass's own functions.
+  - Without the variable the scene chooses (`shade_once.rs`): the pass is
+    taken from 1.5 solid triangles in view for each pixel of the world and left
+    under 1, a second after the scene changed. A light scene would lose
+    a little (its targets cost the same whatever it holds). Its video memory
+    is given back after a minute unused. `0` never takes it, `1` takes it
+    wherever it can, `alt` changes every `AURORA_ALT_SECONDS`.
+  - The forward pass always lights the frames it does not fit (`Limits`):
+    MSAA, a G-buffer, the sun's shadows without mesh normals, wet or snowy
+    avatars, a portal or deep snow in the prepass, a terrain drawn through a
+    mask, a world drawn smaller than the window with sharper textures (FSR),
+    photos.
+  - `shade_once=` in the `perf summary` line is the share of the frames that
+    took it, `solid_tris_k=` the thousands of triangles the choice follows
+    (opaque and masked faces in view, without those the occlusion hides).
+    Read `g_objects` and `g_depth` together.
+  - The picture is the forward pass's but for rounding: about 0.15 % of the
+    pixels differ, by one step in 255.
 - **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
   scene pass A starts from the single-sample prepass, which already holds the
   depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as

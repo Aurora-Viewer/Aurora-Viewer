@@ -59,6 +59,8 @@ const COUNT_PRE2: u32 = 38u;
 const COUNT_CLAMPED: u32 = 51u;
 // profile (F_SHADOW_STATS): triangles drawn into the probe capture
 const COUNT_PROBE_TRIS: u32 = 52u;
+// triangles of the main draws the occlusion hides
+const COUNT_HIDDEN_TRIS: u32 = 53u;
 // profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
 // rigged casters (avatars and rigged meshes), then their triangles
 const COUNT_SHADOW: u32 = 42u;
@@ -237,7 +239,7 @@ struct OcclParams {
 @group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
-@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 53>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 54>;
 // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
 @group(0) @binding(7) var<storage, read_write> args: array<u32>;
 @group(0) @binding(8) var<uniform> occl: OcclParams;
@@ -858,5 +860,6 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     }
     if (!vis) {
         atomicAdd(&counts[COUNT_HIDDEN], 1u);
+        atomicAdd(&counts[COUNT_HIDDEN_TRIS], args[a] / 3u);
     }
 }

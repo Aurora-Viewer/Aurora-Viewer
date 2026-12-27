@@ -2933,34 +2933,6 @@ fn thin_fine() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_SHADE_ONCE_FINE").is_ok_and(|v| v.trim() == "1"))
 }
 
-/// The draw records `ThinOut::b` can name (object.wgsl `ONCE_RECORD`).
-const THIN_RECORDS: u64 = 0x1f_ffff + 1;
-
-/// What a frame has that the shade-once pass does not light.
-#[derive(Clone, Copy, Default)]
-struct OnceLimits {
-    /// More than one sample, or the G-buffer beside the picture.
-    other_targets: bool,
-    /// The sun's shadows without the prepass's normals, which the faces'
-    /// planes go with (`set_shadow_surface`).
-    shadows_alone: bool,
-    /// The prepass cuts the faces at a portal, or holds deep snow.
-    other_prepass: bool,
-    /// The rain on the avatars and their snow (`eval_material`).
-    wet_avatars: bool,
-    /// Terrain drawn through a mask.
-    terrain_mask: bool,
-    /// The draw records of the scene.
-    records: u64,
-}
-
-impl OnceLimits {
-    fn fits(self) -> bool {
-        let refused = self.other_targets || self.shadows_alone || self.other_prepass || self.wet_avatars || self.terrain_mask;
-        !refused && self.records <= THIN_RECORDS
-    }
-}
-
 /// The targets of the shade-once pass, and the group it reads them by.
 struct Thin {
     views: [wgpu::TextureView; 3],
@@ -2999,32 +2971,6 @@ fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             tex_entry(42, wgpu::TextureSampleType::Uint),
         ],
     })
-}
-
-/// AURORA_SHADE_ONCE: `1` lights the opaque faces once a pixel, in one
-/// full-screen pass (object.wgsl `fs_once`), `alt` does it every other
-/// `AURORA_ALT_SECONDS` (5).
-fn shade_once() -> bool {
-    static MODE: std::sync::OnceLock<(u8, u64)> = std::sync::OnceLock::new();
-    let (mode, seconds) = *MODE.get_or_init(|| {
-        let mode = match std::env::var("AURORA_SHADE_ONCE").as_deref().map(str::trim) {
-            Ok("1") => 1,
-            Ok("alt") => 2,
-            // (the study of the two passes: once_check.rs)
-            Ok("check") => 1,
-            _ => 0,
-        };
-        let seconds = std::env::var("AURORA_ALT_SECONDS").ok().and_then(|v| v.trim().parse().ok());
-        (mode, seconds.unwrap_or(5u64).max(1))
-    });
-    match mode {
-        0 => false,
-        1 => true,
-        _ => {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            now.map_or(0, |t| t.as_secs()) / seconds % 2 == 1
-        }
-    }
 }
 
 /// AURORA_REFLECT_LATE_MASK=1: the planar reflections light their faces
@@ -3467,6 +3413,8 @@ pub(crate) struct Backend {
     /// Since when `Targets::water_copy` has gone unused (the scene dry, no
     /// water drawn): released after `WATER_COPY_IDLE`.
     water_copy_idle: Option<Instant>,
+    /// Whether the frames light each pixel once (shade_once.rs).
+    shade_once: crate::shade_once::Choice,
     surface_srgb: bool,
     egui: EguiSlot,
     /// egui's textures video memory refused, kept to be made again
@@ -8342,6 +8290,7 @@ impl Backend {
             target_bytes: None,
             taa_bytes: 0,
             water_copy_idle: None,
+            shade_once: Default::default(),
             surface_srgb,
             egui,
             ui_textures: Default::default(),
@@ -12458,6 +12407,7 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        self.targets.thin = None;
         if self.targets.water_copy.take().is_some() {
             self.groups.b_water = None;
         }
@@ -17229,10 +17179,14 @@ impl Backend {
                 self.remake_frame_groups();
             }
         }
+        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY;
+        if !still && self.targets.thin.is_some() && self.shade_once.lets_go(Instant::now()) {
+            self.targets.thin = None;
+        }
         let thin_fits = self.targets.thin.as_ref().is_some_and(|t| t.planes || !self.motion_now);
         // (what video memory refuses is tried again later: the forward pass
         // lights the faces meanwhile)
-        if shade_once() && !thin_fits {
+        if self.shade_once.makes_targets(crate::shade_once::Mode::from_env()) && !still && !thin_fits {
             let size = self.targets.depth_ss_tex.size();
             let planes = self.motion_now;
             let lost = self.lost.get();
@@ -18738,6 +18692,15 @@ impl Backend {
             stats.visible_objects = Some(c.visible_objects);
             stats.gpu_cull = true;
         }
+        // what the next frame's pass is chosen by (shade_once.rs)
+        if !rt_still {
+            let solid = main_lists.iter().filter(|(_, kind)| *kind == crate::occlusion::KIND_PREPASS);
+            let from_cpu: u64 = solid.flat_map(|(list, _)| list.iter()).map(|c| u64::from(c.index_count / 3)).sum();
+            let from_gpu = if gpu.is_some() { self.cull.last.solid_triangles() } else { 0 };
+            let pixels = u64::from(world_size.0) * u64::from(world_size.1);
+            stats.solid_triangles = from_cpu + from_gpu;
+            self.shade_once.follow(stats.solid_triangles, pixels, Instant::now());
+        }
 
         let mut water_settings = self.settings.water_effects;
         water_settings.enabled &= !f.hide_water;
@@ -19623,19 +19586,19 @@ impl Backend {
         };
         // each pixel lit once (`shade_once`): the prepass writes what the
         // full-screen pass of scene pass A lights
-        let limits = OnceLimits {
+        let limits = crate::shade_once::Limits {
             other_targets: self.targets.color_msaa.is_some() || self.targets.gbuf.is_some(),
             shadows_alone: normals.is_none() && main.params[2] >= 0.5,
             other_prepass: draw_lists.portal_clipping || snow_in_prepass,
             wet_avatars: !scene.dry_avatars,
             terrain_mask: rg.terrain_mask.1 != 0,
+            mip_bias: main.tex_lod[0] != 0.0,
+            still: rt_still,
             records: scene.records.size() / std::mem::size_of::<DrawRecord>() as u64,
         };
-        let once = if shade_once() && limits.fits() {
-            self.targets.thin.as_ref()
-        } else {
-            None
-        };
+        let takes_once = self.shade_once.takes(crate::shade_once::Mode::from_env(), limits);
+        let once = if takes_once { self.targets.thin.as_ref() } else { None };
+        stats.shade_once = once.is_some();
         let thin_target = |load: wgpu::LoadOp<wgpu::Color>| -> Vec<Option<wgpu::RenderPassColorAttachment<'_>>> {
             let kept = |view| {
                 Some(wgpu::RenderPassColorAttachment {
@@ -25642,48 +25605,6 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_frame_the_shade_once_pass_cannot_light_keeps_the_forward_pass() {
-        let plain = OnceLimits {
-            records: 40_000,
-            ..Default::default()
-        };
-        assert!(plain.fits());
-        for refused in [
-            OnceLimits {
-                other_targets: true,
-                ..plain
-            },
-            OnceLimits {
-                shadows_alone: true,
-                ..plain
-            },
-            OnceLimits {
-                other_prepass: true,
-                ..plain
-            },
-            OnceLimits {
-                wet_avatars: true,
-                ..plain
-            },
-            OnceLimits {
-                terrain_mask: true,
-                ..plain
-            },
-            OnceLimits {
-                records: THIN_RECORDS + 1,
-                ..plain
-            },
-        ] {
-            assert!(!refused.fits());
-        }
-        // the word of a pixel holds them all, and no lit pixel reads as an
-        // empty one: its hand is never ONCE_HAND_PIXEL
-        let object = include_str!("shaders/object.wgsl");
-        assert!(object.contains(&format!("const ONCE_RECORD: u32 = {:#x}u;", THIN_RECORDS - 1)));
-        assert!(object.contains(&format!("const ONCE_FRONT: u32 = {THIN_RECORDS:#x}u;")));
     }
 
     #[test]
