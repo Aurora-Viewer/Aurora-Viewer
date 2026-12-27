@@ -58,14 +58,14 @@ pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry
                     .map(|instance| instance.name.as_str())
                     .unwrap_or(aurora_i18n::tr!("import-mesh"))
             })
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 // (in the stage's own menu, over the opaque stage)
                 crate::ui::menu::over_window(ui);
                 if scene_supported {
-                    selection(ui, &mut model, None, aurora_i18n::tr!("import-local-mesh-scene"));
+                    list_selection(ui, &mut model, None, aurora_i18n::tr!("import-local-mesh-scene"));
                 }
                 for (index, instance) in draft.scene.instances.iter().enumerate() {
-                    selection(ui, &mut model, Some(index), &instance.name);
+                    list_selection(ui, &mut model, Some(index), &instance.name);
                 }
             });
         entry.local_scene = model.is_none();

@@ -18,7 +18,7 @@
 
 use super::{Session, emit};
 use crate::build::{BuildCmd, ObjectProps, PhysicsParams, brush_index};
-use crate::types::NetEvent;
+use crate::types::{NetEvent, RegionHandle};
 use aurora_llsd::Llsd;
 use aurora_msg::msgs::{self, *};
 use aurora_msg::{IncomingPacket, Msg, field_str, str_field};
@@ -203,14 +203,14 @@ impl Session<'_> {
             }
             BuildCmd::Delink { handle, local_ids } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
-                let mut m = ObjectDelink::default();
-                m.agent_data.agent_id = agent_id;
-                m.agent_data.session_id = session_id;
-                m.object_data = local_ids
-                    .iter()
-                    .map(|&id| object_delink::ObjectData { object_local_id: id })
-                    .collect();
-                self.send(addr, &m, true);
+                // LLSelectMgr::sendDelink through sendListToRegions
+                for chunk in local_ids.chunks(MAX_PER_PACKET) {
+                    let mut m = ObjectDelink::default();
+                    m.agent_data.agent_id = agent_id;
+                    m.agent_data.session_id = session_id;
+                    m.object_data = chunk.iter().map(|&id| object_delink::ObjectData { object_local_id: id }).collect();
+                    self.send(addr, &m, true);
+                }
             }
             BuildCmd::Attach { handle, point, objects } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
@@ -370,21 +370,31 @@ impl Session<'_> {
             }
             BuildCmd::Undo { handle, ids, group_id } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
-                let mut m = Undo::default();
-                m.agent_data.agent_id = agent_id;
-                m.agent_data.session_id = session_id;
-                m.agent_data.group_id = group_id;
-                m.object_data = ids.iter().map(|&id| undo::ObjectData { object_id: id }).collect();
-                self.send(addr, &m, true);
+                let message = |ids: &[uuid::Uuid]| {
+                    let mut m = Undo::default();
+                    m.agent_data.agent_id = agent_id;
+                    m.agent_data.session_id = session_id;
+                    m.agent_data.group_id = group_id;
+                    m.object_data = ids.iter().map(|&id| undo::ObjectData { object_id: id }).collect();
+                    m
+                };
+                for range in mtu_bounded_ranges(&ids, |ids| encoded_packet_len(&message(ids))) {
+                    self.send(addr, &message(&ids[range]), true);
+                }
             }
             BuildCmd::Redo { handle, ids, group_id } => {
                 let Some(addr) = self.sim_for_handle(handle) else { return };
-                let mut m = Redo::default();
-                m.agent_data.agent_id = agent_id;
-                m.agent_data.session_id = session_id;
-                m.agent_data.group_id = group_id;
-                m.object_data = ids.iter().map(|&id| redo::ObjectData { object_id: id }).collect();
-                self.send(addr, &m, true);
+                let message = |ids: &[uuid::Uuid]| {
+                    let mut m = Redo::default();
+                    m.agent_data.agent_id = agent_id;
+                    m.agent_data.session_id = session_id;
+                    m.agent_data.group_id = group_id;
+                    m.object_data = ids.iter().map(|&id| redo::ObjectData { object_id: id }).collect();
+                    m
+                };
+                for range in mtu_bounded_ranges(&ids, |ids| encoded_packet_len(&message(ids))) {
+                    self.send(addr, &message(&ids[range]), true);
+                }
             }
             BuildCmd::ModifyLand {
                 handle,
@@ -944,12 +954,13 @@ impl Session<'_> {
         Ok(true)
     }
 
-    /// Build-related event queue messages; false when not one of them.
-    pub(super) fn on_build_eq(&mut self, message: &str, b: &Llsd) -> bool {
+    /// Build-related event queue messages of region `handle`; false when not
+    /// one of them.
+    pub(super) fn on_build_eq(&mut self, message: &str, handle: RegionHandle, b: &Llsd) -> bool {
         match message {
             // LLSelectMgr::processObjectPhysicsProperties
             "ObjectPhysicsProperties" => {
-                let list = b["ObjectData"]
+                let prims = b["ObjectData"]
                     .as_array()
                     .iter()
                     .map(|o| {
@@ -965,7 +976,7 @@ impl Session<'_> {
                         )
                     })
                     .collect();
-                emit(self.sh, NetEvent::PhysicsProperties(list));
+                emit(self.sh, NetEvent::PhysicsProperties { handle, prims });
             }
             // the event queue form carries the Mono, Luau and LuauLanguage
             // flags (LLLiveLSLEditor::processScriptRunningReply)

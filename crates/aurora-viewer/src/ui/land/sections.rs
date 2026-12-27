@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterland.cpp, newview/llfloaterland.h,
+//   [Firestorm] newview/llfloaterland.cpp, newview/llfloaterland.h,
 //   newview/llpanellandaudio.cpp, newview/llpanellandaudio.h,
 //   newview/llpanellandmedia.cpp, newview/llpanellandmedia.h,
 //   newview/llpanelenvironment.cpp, newview/llpanelexperiencelisteditor.cpp,
@@ -10,6 +10,9 @@
 //     with changes by Testicular Slingshot (FS:Testy, rejected stream URL
 //     cleanup), Ansariel Hiller (FS:Ansariel, teleport to landing point) and
 //     Cinder Roxley (FS:CR, saved stream URLs)
+//   [Firestorm] llui/llspinctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -32,7 +35,7 @@ use super::options::{self, Shown};
 use super::settings::{self, Setting};
 use super::{Dialog, LandUi};
 use crate::ui::sheet::{editable, icon_at, lock_line};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use crate::world::World;
 use crate::world::land::{EnvState, PrimUsage, powers};
 use aurora_net::land::{AL_ALLOW_EXPERIENCE, AL_BLOCK_EXPERIENCE, OS_LEASED, RT_GROUP, RT_OTHER, RT_OWNER};
@@ -137,9 +140,9 @@ fn general(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
                 egui::ComboBox::from_id_salt("land_category_aurora")
                     .selected_text(current)
                     .width(if e.compact() { 200.0 } else { e.control_w - 8.0 })
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for (id, label) in options::categories() {
-                            if ui.selectable_label(id == parcel.category, label).clicked() && id != parcel.category {
+                            if widgets::choice_label(ui, id == parcel.category, label).clicked() && id != parcel.category {
                                 extra = Some(Box::new(move |u| u.category = id as u8));
                             }
                         }
@@ -339,24 +342,34 @@ fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_know
     // staged: nothing goes out while a value is dragged
     rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-price"), ""), |ui| {
         editable(ui, can, |ui| {
-            ui.add(
+            let before = now.price;
+            let mut r = ui.add(
                 egui::DragValue::new(&mut now.price)
                     .custom_parser(aurora_i18n::parse_number)
                     .range(0..=500)
+                    // what the region has stays until it is edited
+                    // (LLSpinCtrl::setValue does not clamp, #5700)
+                    .clamp_existing_to_range(false)
                     .suffix(format!(" {}", aurora_i18n::currency())),
             );
+            widgets::keep_edit_in(&mut r, &mut now.price, before, 0..=500);
         });
     });
     rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-hours"), ""), |ui| {
         editable(ui, can, |ui| {
-            ui.add(
+            let before = now.hours;
+            let mut r = ui.add(
                 egui::DragValue::new(&mut now.hours)
                     .custom_parser(aurora_i18n::parse_number)
                     .range(0.0..=24.0)
+                    // what the region has stays until it is edited
+                    // (LLSpinCtrl::setValue does not clamp, #5700)
+                    .clamp_existing_to_range(false)
                     .speed(0.1)
                     .fixed_decimals(2)
                     .suffix(" h"),
             );
+            widgets::keep_edit_in(&mut r, &mut now.hours, before, 0.0..=24.0);
         });
     });
     rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-to"), ""), |ui| {
@@ -844,9 +857,12 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
     let can_media = !e.lock && v.can(powers::LAND_CHANGE_MEDIA);
     let mut streams_changed = false;
     // FIRE-29157: the region answered with another URL than the one we set
-    if let Some((local_id, url)) = s.last_music_url.clone()
-        && local_id == parcel.local_id
-        && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
+    if let Some((target, url)) = s.last_music_url.clone()
+        && world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|sel| target == (sel.handle, parcel.local_id) && sel.properties > s.last_music_rev)
     {
         // the region's answer, not the stage shown over it
         let answered = world
@@ -1121,36 +1137,25 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
             ),
             |ui| {
                 // disallowed sizes show 0 (findAllowResize)
-                let (mut width, mut height) = if allow_resize {
+                let shown = if allow_resize {
                     (parcel.media.width, parcel.media.height)
                 } else {
                     (0, 0)
                 };
+                let target = super::media::media_target(world);
+                let (mut width, mut height) = super::media::media_size_start(ui, target, shown);
                 let (rh, rw) = editable(ui, can_media && allow_resize, |ui| {
-                    let rh = ui.add(
-                        egui::DragValue::new(&mut height)
-                            .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024)
-                            // a scripted 2048 stays until it is edited, as the reference
-                            // viewers keep it (#5700): drawing it must not change it
-                            .clamp_existing_to_range(false),
-                    );
-                    ui.label(RichText::new("×").size(12.0).color(p.muted));
-                    let rw = ui.add(
-                        egui::DragValue::new(&mut width)
-                            .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024)
-                            // a scripted 2048 stays until it is edited, as the reference
-                            // viewers keep it (#5700): drawing it must not change it
-                            .clamp_existing_to_range(false),
-                    );
-                    (rh, rw)
+                    super::media::media_size_fields(ui, target, |ui| {
+                        let rh = ui.add(super::media::media_size_field(&mut height));
+                        ui.label(RichText::new("×").size(12.0).color(p.muted));
+                        let rw = ui.add(super::media::media_size_field(&mut width));
+                        (rh, rw)
+                    })
                 });
-                let done = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
-                if done(&rw) || done(&rh) {
+                if let Some((w, h)) = super::media::media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
                     world.land.update(|u| {
-                        u.media_width = width;
-                        u.media_height = height;
+                        u.media_width = w;
+                        u.media_height = h;
                     });
                 }
             },

@@ -149,6 +149,10 @@ struct Seat {
 pub struct Object {
     pub key: ObjKey,
     pub full_id: Uuid,
+    /// Read from the object cache, and not sent by the region since
+    /// (`NetEvent::SavedObjects`): the region has named its local id and CRC
+    /// and no more.
+    pub saved: bool,
     pub parent_id: u32,
     /// Region of the parent's key: this object's own, except after its
     /// parent moved to another region and until its own update comes from
@@ -208,6 +212,12 @@ pub struct Object {
     /// not seen it yet (every update re-applies it, as LL does).
     pub sound: aurora_net::objects::AttachedSound,
     pub sound_update: bool,
+    /// When the current sound was asked for by its last AttachedSound
+    /// packet: full updates re-sending the snapshot leave it unchanged,
+    /// so a deferred restore of a one-shot can tell a stale request
+    /// from a fresh one, while a repeated packet (a second honk) does
+    /// restamp it.
+    pub sound_asked: Option<Instant>,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
@@ -339,6 +349,7 @@ impl Object {
                 local_id: u.local_id,
             },
             full_id: u.full_id,
+            saved: false,
             parent_id: u.parent_id,
             parent_region: region,
             pcode: u.pcode,
@@ -388,6 +399,7 @@ impl Object {
             },
             sound: u.sound,
             sound_update: true,
+            sound_asked: Some(Instant::now()),
             media_url: u.media_url,
         }
     }
@@ -434,6 +446,7 @@ impl Object {
             self.foot_plane = None;
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
+        self.saved = false;
         match &u.particles {
             ParticleUpdate::Keep => {}
             p => {
@@ -443,6 +456,9 @@ impl Object {
                 };
                 self.particle_update = Some(p.clone());
             }
+        }
+        if u.sound.id != self.sound.id || u.sound.flags != self.sound.flags {
+            self.sound_asked = Some(Instant::now());
         }
         self.sound = u.sound;
         self.sound_update = true;
@@ -977,6 +993,9 @@ pub struct ObjectStore {
 struct HeldPoses {
     at: Instant,
     poses: HashMap<ObjKey, HeldPose>,
+    /// The objects we move ourselves meanwhile (the photo mode's Edit): they
+    /// show where we put them, each time, and are held no more.
+    ours: HashSet<ObjKey>,
 }
 
 /// An object's place when the world froze, in its parent's coordinates.
@@ -1119,7 +1138,11 @@ impl ObjectStore {
             }
         }
         log::info!("world frozen: {} moving objects held", poses.len());
-        self.held = Some(HeldPoses { at, poses });
+        self.held = Some(HeldPoses {
+            at,
+            poses,
+            ours: HashSet::new(),
+        });
     }
 
     /// Thaw the world: every object held is drawn where it is now (the
@@ -1162,13 +1185,49 @@ impl ObjectStore {
         let Some(o) = self.get(idx) else {
             return;
         };
-        if self.held.as_ref().is_some_and(|h| h.poses.contains_key(&o.key)) || self.worn_on_hud(idx) {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|h| h.poses.contains_key(&o.key) || h.ours.contains(&o.key))
+            || self.worn_on_hud(idx)
+        {
             return;
         }
         let (key, parent_id) = (o.key, o.parent_id);
         let pose = o.predicted(at, self.motion_time(o.key.region));
         if let Some(held) = &mut self.held {
             held.poses.insert(key, HeldPose { parent_id, pose });
+        }
+    }
+
+    /// We move `key` ourselves: a frozen world shows it from now on.
+    fn let_go(&mut self, key: ObjKey) {
+        if let Some(held) = &mut self.held {
+            held.poses.remove(&key);
+            held.ours.insert(key);
+        }
+    }
+
+    /// `let_go`, its linked prims too.
+    fn let_go_family(&mut self, key: ObjKey) {
+        if self.held.is_none() {
+            return;
+        }
+        self.let_go(key);
+        for c in self.children.get(&key).cloned().unwrap_or_default() {
+            if let Some(child) = self.get(c).map(|o| o.key) {
+                self.let_go(child);
+            }
+        }
+    }
+
+    /// We undid or redid an edit of these: a frozen world shows it.
+    pub fn note_undone(&mut self, region: RegionHandle, ids: &[Uuid]) {
+        for id in ids {
+            let key = self.index_of_uuid(id).and_then(|idx| self.get(idx)).map(|o| o.key);
+            if let Some(key) = key.filter(|key| key.region == region) {
+                self.let_go_family(key);
+            }
         }
     }
 
@@ -1188,6 +1247,13 @@ impl ObjectStore {
                 scale: u.scale,
             };
             self.sent_edits.note(key, sent, now);
+            if u.linked && u.scale.is_none() {
+                self.let_go(key);
+            } else {
+                // (stretched, or the root moved alone: its prims are given
+                // new places in it)
+                self.let_go_family(key);
+            }
             if !(u.linked && u.scale.is_some()) {
                 continue;
             }
@@ -2014,12 +2080,14 @@ impl ObjectStore {
     /// An object and everything linked under it.
     pub fn subtree(&self, idx: usize) -> Vec<usize> {
         let mut out = vec![idx];
+        // (an OpenSim linkset may hold thousands of prims)
+        let mut seen = HashSet::from([idx]);
         let mut next = 0;
         while let Some(&i) = out.get(next) {
             next += 1;
             if let Some(o) = self.get(i) {
                 for &k in self.children_of(&o.key) {
-                    if !out.contains(&k) {
+                    if seen.insert(k) {
                         out.push(k);
                     }
                 }
@@ -2079,6 +2147,43 @@ impl ObjectStore {
                 self.displaced
             );
         }
+    }
+
+    /// Whether an object of the object cache can come into the scene
+    /// (`NetEvent::SavedObjects`): not under an avatar or what it wears, nor
+    /// in the place of one that a region has sent.
+    pub fn has_room_for_saved(&self, region: RegionHandle, u: &ObjectUpdate) -> bool {
+        let at = |local_id: u32| ObjKey { region, local_id };
+        let parent = self.index_of(&at(u.parent_id)).and_then(|idx| self.get(idx));
+        let same = self.index_of_uuid(&u.full_id).and_then(|idx| self.get(idx));
+        !(u.parent_id != 0 && parent.is_some_and(|p| p.is_avatar() || p.is_attachment()))
+            && same.is_none_or(|o| o.saved || o.key == at(u.local_id))
+    }
+
+    /// Whether the object, or what it is a part of, is known from the object
+    /// cache alone.
+    pub fn is_saved(&self, mut idx: usize) -> bool {
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(o) = self.get(idx) else { return false };
+            if o.saved {
+                return true;
+            }
+            let Some(parent) = self.parent_of(o) else { return false };
+            idx = parent;
+        }
+        false
+    }
+
+    pub fn mark_saved(&mut self, key: &ObjKey) {
+        if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
+            o.saved = true;
+        }
+    }
+
+    /// Whether another object took the local id of this one (`displace`):
+    /// its region has not said since where it is, if it is there at all.
+    pub fn is_displaced(&self, key: &ObjKey) -> bool {
+        (1..=self.displaced).contains(&CARRIED_LOCAL_ID.wrapping_sub(key.local_id))
     }
 
     /// Objects whose local id another one took (`displace`).
@@ -4008,6 +4113,109 @@ mod tests {
         assert_eq!(touched, [walker, door, own_idx]);
         let later = at + Duration::from_secs(1);
         near(s.predicted(s.get(door).expect("door"), later).0, Vec3::Z * 2.0);
+    }
+
+    /// The photo mode's Edit: an object we move shows where we put it, each
+    /// time, while everything else keeps still.
+    #[test]
+    fn in_a_frozen_world_what_we_move_shows_every_time() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let door = s.upsert(1, update(20, PRIM, ""));
+        let lamp = s.upsert(1, update(30, PRIM, ""));
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        // (well after any correction has faded)
+        let later = at + Duration::from_secs(5);
+        let drawn = |s: &ObjectStore, idx: usize| s.predicted(s.get(idx).expect("object"), later).0;
+        let to = |local_id: u32, x: f32| TransformUpdate {
+            local_id,
+            position: Some(Vec3::X * x),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        };
+        // each move: placed by the build tools, sent, then echoed
+        let place = |s: &mut ObjectStore, idx: usize, local_id: u32, x: f32| {
+            s.get_mut(idx).expect("object").position = Vec3::X * x;
+            s.note_sent_transforms(1, &[to(local_id, x)], at);
+            s.apply_terse(idx, &terse(local_id, Vec3::X * x, Vec3::ZERO));
+        };
+        for x in [1.0, 2.0] {
+            place(&mut s, chair, 10, x);
+            near(drawn(&s, chair), Vec3::X * x);
+        }
+        // someone else's door opens: not on screen
+        s.apply_terse(door, &terse(20, Vec3::Z, Vec3::ZERO));
+        near(drawn(&s, door), Vec3::ZERO);
+        // held by a report before our first move, it shows all the same
+        s.apply_terse(lamp, &terse(30, Vec3::Y, Vec3::ZERO));
+        near(drawn(&s, lamp), Vec3::ZERO);
+        place(&mut s, lamp, 30, 3.0);
+        near(drawn(&s, lamp), Vec3::X * 3.0);
+        s.release_poses();
+        near(drawn(&s, chair), Vec3::X * 2.0);
+        near(drawn(&s, door), Vec3::Z);
+        near(drawn(&s, lamp), Vec3::X * 3.0);
+        // the next freeze holds them all again
+        s.hold_poses(at, []);
+        s.apply_terse(chair, &terse(10, Vec3::X * 9.0, Vec3::ZERO));
+        near(drawn(&s, chair), Vec3::X * 2.0);
+    }
+
+    /// "Edit linked", the root moved alone: the build tools shift the other
+    /// prims the other way each time, so that they stay where they are.
+    #[test]
+    fn in_a_frozen_world_a_root_moved_alone_leaves_its_prims_in_place() {
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, update(10, PRIM, ""));
+        let mut child = update(11, PRIM, "");
+        child.parent_id = 10;
+        child.position = Vec3::Y;
+        let child = s.upsert(1, child);
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        for x in [1.0, 2.0] {
+            let place = Vec3::Y - Vec3::X * x;
+            s.get_mut(root).expect("root").position = Vec3::X * x;
+            s.get_mut(child).expect("child").position = place;
+            let alone = TransformUpdate {
+                local_id: 10,
+                position: Some(Vec3::X * x),
+                rotation: None,
+                scale: None,
+                linked: false,
+                uniform: false,
+            };
+            s.note_sent_transforms(1, &[alone], at);
+            s.apply_terse(root, &terse(10, Vec3::X * x, Vec3::ZERO));
+            s.apply_terse(child, &terse(11, place, Vec3::ZERO));
+            assert!(s.held_pose(s.get(child).expect("child")).is_none(), "move {x}");
+            near(s.predicted(s.get(child).expect("child"), at + Duration::from_secs(5)).0, place);
+        }
+    }
+
+    /// Undo goes to the simulator, whose answer is a report like another's.
+    #[test]
+    fn in_a_frozen_world_an_undo_shows() {
+        let mut s = ObjectStore::default();
+        let chair = s.upsert(1, update(10, PRIM, ""));
+        let mut leg = update(11, PRIM, "");
+        leg.parent_id = 10;
+        let leg = s.upsert(1, leg);
+        let at = Instant::now();
+        s.hold_poses(at, []);
+        let id = s.get(chair).expect("chair").full_id;
+        s.note_undone(1, &[id]);
+        s.apply_terse(chair, &terse(10, Vec3::X, Vec3::ZERO));
+        // held no more: it glides to its place like any report
+        let chair = s.get(chair).expect("chair");
+        assert_eq!(chair.position, Vec3::X);
+        assert!(s.held_pose(chair).is_none());
+        // its prims too: the simulator puts them back with it
+        s.apply_terse(leg, &terse(11, Vec3::Z, Vec3::ZERO));
+        assert!(s.held_pose(s.get(leg).expect("leg")).is_none());
     }
 
     #[test]

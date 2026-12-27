@@ -111,6 +111,31 @@ pub enum BlockedChat {
     Greyed,
 }
 
+/// Whose offers open in the middle of the view (`ui::gift_moment`,
+/// `ui::teleport_moment`; the human's request, 2026-12-23), the others'
+/// staying toasts. An Aurora addition: by default a stranger puts no picture
+/// in the middle of the screen.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MomentsFrom {
+    Everyone,
+    #[default]
+    Friends,
+    /// The partner of our profile only.
+    Partner,
+}
+
+impl MomentsFrom {
+    /// Whether the offers of a resident do. One whose name RLVa hides
+    /// (`named` false) is not told to be a friend or the partner.
+    pub fn includes(self, friend: bool, partner: bool, named: bool) -> bool {
+        match self {
+            MomentsFrom::Everyone => true,
+            MomentsFrom::Friends => named && (friend || partner),
+            MomentsFrom::Partner => named && partner,
+        }
+    }
+}
+
 /// What shows and hides the recent emojis' row from the chat fields
 /// (Preferences › Chat; the human's request, 2026-12-01): a right click on
 /// the emoji button, with no arrow (the default, the human's choice of
@@ -716,6 +741,13 @@ pub const FPS_LIMIT_MIN: u32 = 10;
 pub const FPS_LIMIT_MAX: u32 = 360;
 /// The nearest reach of the automatic reflection probes (`probe_range`).
 pub const PROBE_RANGE_MIN: f32 = 32.0;
+/// The reflection probes' refresh rate range (captures a second): the slider
+/// of Preferences › Graphics (`probe_refresh`). The default is the pace the
+/// Second Life viewer draws at 60 fps: one probe face a frame, with no
+/// setting.
+pub const PROBE_REFRESH_MIN: u32 = 5;
+pub const PROBE_REFRESH_MAX: u32 = 60;
+pub const PROBE_REFRESH_DEFAULT: u32 = 60;
 
 /// ToastGap's default (settings.xml) and its slider's top
 /// (panel_preferences_UI.xml).
@@ -929,6 +961,11 @@ pub struct Settings {
     /// (`aurora_render::vulkan_layers`), read by `allow_overlays_at_start`.
     pub allow_overlays: bool,
     pub vsync: bool,
+    /// Direct presentation (Preferences › Graphics › Smoothness; off): with
+    /// vsync off, on Windows with an NVIDIA card, the window leaves the
+    /// driver's slow path and may tear (aurora-render's present.rs
+    /// `VsyncFirst`). `AURORA_DIRECT_PRESENT` forces it for a launch.
+    pub direct_present: bool,
     pub shadows: bool,
     pub force_midday: bool,
     /// Local time of day: 0 shared (region EEP), 1 sunrise, 2 noon, 3 sunset, 4 midnight.
@@ -1329,6 +1366,11 @@ pub struct Settings {
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
+    /// With it, a compact line holding a keyword still alerts: sound and
+    /// "Keyword alert" (#6291; off, so #741's quiet stays the default). Not in
+    /// the reference viewers: Firestorm, which has no compact option, alerts
+    /// on every line.
+    pub compact_keyword_alerts: bool,
     /// What the nearby chat shows of a blocked resident's lines
     /// (FSShowMutedChatHistory, off: hidden; Preferences › Chat).
     pub blocked_chat: BlockedChat,
@@ -1526,8 +1568,8 @@ pub struct Settings {
     pub friends_online_in_chat: bool,
     /// Where those toasts stand with Aurora's notification center.
     pub presence_position: PresencePosition,
-    /// A friendship offer shows as a card in the middle of the screen
-    /// instead of a toast (`ui::friend_prompt`, #465; on, an Aurora
+    /// A friendship offer shows in the middle of the view
+    /// instead of a toast (`ui::friend_moment`, #465; on, an Aurora
     /// addition the Legacy Viewer does not have: its toast stays one switch
     /// away).
     pub friend_request_prompt: bool,
@@ -1536,6 +1578,26 @@ pub struct Settings {
     /// an Aurora addition: off gives back the Legacy Viewer's GodMessage
     /// toast). Its line of nearby chat stays either way.
     pub region_message_prompt: bool,
+    /// A resident's inventory offer opens in the middle of the view instead
+    /// of a toast (`ui::gift_moment`; on, an Aurora addition: off gives back
+    /// the toast of UserGiveItem).
+    pub gift_moment: bool,
+    /// Its light takes the colours of the gift's picture (on).
+    pub gift_moment_colours: bool,
+    /// A resident's teleport offer opens in the middle of the view, with a
+    /// picture of the place, instead of a toast (`ui::teleport_moment`; on,
+    /// an Aurora addition: off gives back the toast of TeleportOffered).
+    pub teleport_moment: bool,
+    /// A resident's request to join us does too, with their picture (on, an
+    /// Aurora addition: off gives back the toast of TeleportRequest).
+    pub request_moment: bool,
+    /// Whose gifts, teleport offers and requests do (friends).
+    pub moments_from: MomentsFrom,
+    /// Their light falls on the world around us (on).
+    pub moment_light: bool,
+    /// A light goes from us to who we give something to or invite, and comes
+    /// back when they accept, on this screen only (on).
+    pub moment_sent: bool,
     /// Toast of an IM or conference message out of sight (EnableIMChatPopups, on).
     pub toast_im: bool,
     /// Toast of a group chat message (EnableGroupChatPopups, off).
@@ -1875,9 +1937,9 @@ pub struct Settings {
     /// Preferences › Accessibility › Scrolling: the width, look and
     /// behaviour of every scroll bar (`crate::scroll_bars`).
     pub scroll_bars: crate::scroll_bars::ScrollBars,
-    /// Preferences › Appearance › Skin: the accent, background and text
-    /// colours of the interface (`crate::interface_colors`), each the
-    /// skin's by default.
+    /// Preferences › Appearance › Skin: the accent, background, text and
+    /// teal of the interface (`crate::interface_colors`), each the skin's
+    /// by default.
     pub interface_colors: crate::interface_colors::InterfaceColors,
     /// Firestorm's camera and movement windows (floater_camera.xml,
     /// floater_moveview.xml) instead of `ui/controls.rs`.
@@ -1924,6 +1986,14 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// The ordinary camera preference while the viewfinder uses a temporary
+    /// lens. All settings saves must write this preference, not the photo lens.
+    #[serde(skip)]
+    pub photo_fov_before: Option<f32>,
+    /// The same while the Director is open, whose track and lens turn
+    /// `camera.fov` too.
+    #[serde(skip)]
+    pub director_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -2289,6 +2359,11 @@ pub struct Settings {
     /// Legacy Viewer has no such limit (the draw distance); the largest
     /// value keeps its reach. 512 by default.
     pub probe_range: f32,
+    /// How fast the kept reflection probes are recaptured once they all
+    /// have a capture (captures a second, 5 to 60; 60 by default). A
+    /// probe's first capture is not paced. Lower saves graphics time;
+    /// reflections and the light the probes give update less often.
+    pub probe_refresh: u32,
     /// RenderAvatarMaxComplexity: avatars above it show as grey silhouettes
     /// (0 = no limit; Firestorm's Ultra preset is 350 000).
     pub max_complexity: u32,
@@ -2598,7 +2673,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 57;
+const SETTINGS_VERSION: u32 = 58;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3055,6 +3130,7 @@ impl Default for Settings {
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
             vsync: false,
+            direct_present: false,
             shadows: true,
             force_midday: false,
             time_of_day: 0,
@@ -3204,6 +3280,7 @@ impl Default for Settings {
             group_emotes: false,
             chat_show_usernames: false,
             compact_im_system_lines: false,
+            compact_keyword_alerts: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
             chat_keep_focus: true,
@@ -3268,6 +3345,13 @@ impl Default for Settings {
             presence_position: PresencePosition::TopRight,
             friend_request_prompt: true,
             region_message_prompt: true,
+            gift_moment: true,
+            gift_moment_colours: true,
+            teleport_moment: true,
+            request_moment: true,
+            moments_from: MomentsFrom::Friends,
+            moment_light: true,
+            moment_sent: true,
             toast_im: true,
             toast_group_im: false,
             ims_in_notification_center: false,
@@ -3397,6 +3481,8 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            photo_fov_before: None,
+            director_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -3505,6 +3591,7 @@ impl Default for Settings {
             reflection_probes: 3,
             probe_count: 256,
             probe_range: 512.0,
+            probe_refresh: PROBE_REFRESH_DEFAULT,
             max_complexity: 350_000,
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
@@ -3734,6 +3821,13 @@ pub fn cache_dir() -> PathBuf {
 pub const ASSET_STORE: &str = "store";
 
 pub fn asset_cache_dir() -> PathBuf {
+    // a demo run may have a store of its own, empty or left by an earlier
+    // run (docs/TESTING.md)
+    if std::env::var_os("AURORA_DEMO").is_some()
+        && let Some(store) = std::env::var_os("AURORA_DEMO_STORE").filter(|dir| !dir.is_empty())
+    {
+        return PathBuf::from(store);
+    }
     cache_dir().join(ASSET_STORE)
 }
 
@@ -3782,6 +3876,14 @@ fn saved_window_state(file: &serde_json::Value) -> (Option<bool>, bool) {
 /// (`forced`: a capture, which needs its exact window).
 pub(crate) fn window_starts_maximized(saved_maximized: Option<bool>, saved_size: bool, forced: bool) -> bool {
     !forced && saved_maximized.unwrap_or(!saved_size)
+}
+
+/// The lens held over the user's own view angle, set aside while that angle
+/// is edited ([`Settings::lend_own_fov`]).
+pub struct HeldLens {
+    lens: f32,
+    director: Option<f32>,
+    photo: Option<f32>,
 }
 
 impl Settings {
@@ -3865,7 +3967,7 @@ impl Settings {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&b) else {
                     // rewritten with the defaults at the next save: keep it
                     log::warn!("settings.json is not readable JSON, defaults used");
-                    crate::tolerant::backup(path);
+                    crate::tolerant::backup_bytes(path, b);
                     return None;
                 };
                 saved_window = saved_window_state(&value);
@@ -3874,7 +3976,7 @@ impl Settings {
                 let file = language_file_in(&value);
                 crate::language_file::start(file.as_deref());
                 crate::language_file::select(value["language"].as_str().unwrap_or("default"), file.is_some());
-                let (s, from_newer) = Self::read_document(value, path)?;
+                let (s, from_newer) = Self::read_document(value, path, &b)?;
                 newer = from_newer;
                 Some(s)
             })
@@ -3893,12 +3995,12 @@ impl Settings {
         s.finished(newer)
     }
 
-    /// Reads the parsed file, leaving out only what this build does not
+    /// Reads the parsed file (its `bytes`, for the copy kept of them), leaving out only what this build does not
     /// understand; for a newer build's file, also what to keep of it on save.
-    fn read_document(value: serde_json::Value, path: &Path) -> Option<(Settings, Option<(serde_json::Value, Vec<String>)>)> {
+    fn read_document(value: serde_json::Value, path: &Path, bytes: &[u8]) -> Option<(Settings, Option<(serde_json::Value, Vec<String>)>)> {
         let version = value["settings_version"].as_u64().unwrap_or(0);
         let Some(mut read) = crate::tolerant::from_value::<Settings>(value.clone(), "settings.json") else {
-            crate::tolerant::backup(path);
+            crate::tolerant::backup_bytes(path, bytes.to_vec());
             return None;
         };
         if version <= SETTINGS_VERSION as u64 && value.get("gamepad").is_none() && read.value.joystick.enabled {
@@ -3930,7 +4032,7 @@ impl Settings {
             newer = Some((value, kept));
         }
         if read.repaired() || newer.is_some() {
-            crate::tolerant::backup(path);
+            crate::tolerant::backup_bytes(path, bytes.to_vec());
         }
         Some((read.value, newer))
     }
@@ -4466,6 +4568,12 @@ impl Settings {
             // on once, and turning it off since stays
             self.lod_lighten = true;
         }
+        if self.settings_version < 58 {
+            // Alt+Shift+C, the second default key of Show / hide HUDs
+            // (human request, 2026-12-24): every earlier file wrote the
+            // former empty slot; the user's own shortcuts stay
+            self.keybinds.add_second_huds_key();
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4686,6 +4794,7 @@ impl Settings {
         } else {
             512.0
         };
+        self.probe_refresh = self.probe_refresh.clamp(PROBE_REFRESH_MIN, PROBE_REFRESH_MAX);
         self.tonemapper = self.tonemapper.min(1);
         self.tonemap_mix = if self.tonemap_mix.is_finite() {
             self.tonemap_mix.clamp(0.0, 1.0)
@@ -4876,21 +4985,6 @@ impl Settings {
         });
     }
 
-    /// `save`, with the view angle `fov` (radians) written as the user's
-    /// own: the viewfinder puts its focal length in `camera.fov` while it
-    /// is on and gives the user's back when it closes, so a save made in
-    /// the meantime must not keep the focal length.
-    pub fn save_with_fov(&self, fov: Option<f32>) {
-        match fov {
-            Some(fov) if (fov - self.camera.fov).abs() > 1e-6 => {
-                let mut copy = self.clone();
-                copy.camera.fov = fov;
-                copy.save();
-            }
-            _ => self.save(),
-        }
-    }
-
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, their own settings where a test
     /// variable of this launch holds others, no user name unless remembered.
@@ -4922,6 +5016,56 @@ impl Settings {
         copy
     }
 
+    /// The user's own view angle, under the lens the Director or the photo
+    /// mode holds.
+    pub fn own_fov(&mut self) -> &mut f32 {
+        // (the Director's first: the photo mode opened over it noted its lens)
+        self.director_fov_before
+            .as_mut()
+            .or(self.photo_fov_before.as_mut())
+            .unwrap_or(&mut self.camera.fov)
+    }
+
+    /// Puts the user's own view angle in `camera.fov` while the settings are
+    /// edited (Preferences, the Debug Settings): what is shown and changed
+    /// there is theirs, not the lens the Director or the photo mode holds.
+    /// The lens goes back with [`Settings::take_back_lens`].
+    pub fn lend_own_fov(&mut self) -> Option<HeldLens> {
+        if self.director_fov_before.is_none() && self.photo_fov_before.is_none() {
+            return None;
+        }
+        let own = *self.own_fov();
+        Some(HeldLens {
+            lens: std::mem::replace(&mut self.camera.fov, own),
+            director: self.director_fov_before.take(),
+            photo: self.photo_fov_before.take(),
+        })
+    }
+
+    /// The edit is over: the held lens is in place again, over the user's own
+    /// angle as it is now.
+    pub fn take_back_lens(&mut self, held: Option<HeldLens>) {
+        let Some(held) = held else { return };
+        let own = std::mem::replace(&mut self.camera.fov, held.lens);
+        self.director_fov_before = held.director;
+        self.photo_fov_before = held.photo;
+        *self.own_fov() = own;
+    }
+
+    /// The Director closes: the view angle to go back to, with `opened` the
+    /// one it opened over. The user's own one, which RLVa may have changed
+    /// meanwhile; the photo mode's lens while that one is still open.
+    pub fn end_director_fov(&mut self, opened: f32) -> f32 {
+        let own = self.director_fov_before.take().unwrap_or(opened);
+        match self.photo_fov_before.as_mut() {
+            Some(before) => {
+                *before = own;
+                opened
+            }
+            None => own,
+        }
+    }
+
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
@@ -4931,8 +5075,24 @@ impl Settings {
             held.sync(self);
             held.restore(self);
         }
-        // the draw distance being stepped: the user's
-        if let Some(steps) = self.draw_stepping.take() {
+        // (a distance the user set during the steps is told by them alone)
+        if let Some(mut hold) = self.autotune_hold {
+            hold.sync(self);
+            self.autotune_hold = Some(hold);
+        }
+        if let Some(fov) = self.photo_fov_before.take() {
+            self.camera.fov = fov;
+        }
+        // (last: the photo mode opened over the Director noted its lens)
+        if let Some(fov) = self.director_fov_before.take() {
+            self.camera.fov = fov;
+        }
+        // the draw distance being stepped: the user's, unless the user set
+        // another since the last step (a graphics level, the slider): that
+        // one is theirs, saved now (the next tick ends the steps on it)
+        if let Some(steps) = self.draw_stepping.take()
+            && self.draw_distance == steps.step
+        {
             self.draw_distance = steps.user;
         }
         // the values Autotune holds: the user's (after the two above, whose
@@ -5164,6 +5324,14 @@ impl Settings {
     pub fn normals_high(&self) -> bool {
         let traced = self.shadow_quality > 0 && self.ray_tracing.enabled && self.ray_tracing.reflections;
         self.normal_precision().high(true, traced)
+    }
+
+    /// What the window's presentation follows: vsync and direct presentation.
+    pub fn presentation(&self) -> aurora_render::present::Presentation {
+        aurora_render::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct_present,
+        }
     }
 
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
@@ -5696,7 +5864,10 @@ mod tests {
     fn selection_detail_and_occlusion_persist_independently() {
         let load = |build| {
             let document = serde_json::json!({ "build": build });
-            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+            Settings::read_document(document, Path::new("settings.json"), b"{}")
+                .unwrap()
+                .0
+                .sanitized()
         };
         for build in [
             serde_json::json!({}),
@@ -5922,6 +6093,19 @@ mod tests {
     }
 
     #[test]
+    fn probe_refresh_is_kept_on_its_slider() {
+        assert_eq!(super::Settings::default().probe_refresh, 60);
+        for (asked, kept) in [(0, 5), (5, 5), (20, 20), (60, 60), (240, 60)] {
+            let s = super::Settings {
+                probe_refresh: asked,
+                ..Default::default()
+            }
+            .sanitized();
+            assert_eq!(s.probe_refresh, kept, "{asked} captures a second");
+        }
+    }
+
+    #[test]
     fn far_terrain_is_off_by_default_and_kept_on_its_slider() {
         let s = super::Settings::default();
         assert!(!s.far_terrain && !s.far_objects);
@@ -6117,7 +6301,7 @@ mod tests {
         };
         old.raw_gamepad_preset();
         let document = serde_json::json!({"settings_version":30,"joystick":old});
-        let (loaded, newer) = super::Settings::read_document(document.clone(), &path).expect("legacy preset");
+        let (loaded, newer) = super::Settings::read_document(document.clone(), &path, b"{}").expect("legacy preset");
         let loaded = loaded.finished(newer);
         assert!(loaded.gamepad.enabled);
         assert!(!loaded.joystick.enabled);
@@ -6126,7 +6310,7 @@ mod tests {
         assert_eq!(loaded.gamepad.flycam, old.flycam);
         let mut explicit = document;
         explicit["gamepad"] = serde_json::to_value(crate::joystick::Settings::gamepad_defaults()).unwrap();
-        let (loaded, _) = super::Settings::read_document(explicit, &path).expect("existing profile");
+        let (loaded, _) = super::Settings::read_document(explicit, &path, b"{}").expect("existing profile");
         assert!(!loaded.gamepad.enabled);
         assert!(loaded.pending_legacy_gamepad.is_none());
     }
@@ -6135,7 +6319,7 @@ mod tests {
     fn legacy_raw_joystick_classification_preserves_the_original_input() {
         let path = scratch_settings_file();
         let document = serde_json::json!({"settings_version":30,"joystick":{"enabled":true,"device":"flight"}});
-        let (loaded, newer) = super::Settings::read_document(document, &path).expect("legacy flight stick");
+        let (loaded, newer) = super::Settings::read_document(document, &path, b"{}").expect("legacy flight stick");
         let mut loaded = loaded.finished(newer);
         let snapshot = crate::joystick::Snapshot {
             devices: vec![crate::joystick::Device::new("flight".into(), "Flight stick".into(), 6)],
@@ -6155,7 +6339,7 @@ mod tests {
             r#"{"settings_version":30,"joystick":{"enabled":true,"mapping":[2,1,0,3,5,4,6],"jump_button":1,"flycam_button":0}}"#,
         )
         .expect("write legacy settings");
-        let (loaded, newer) = super::Settings::read_document(read_back(&path), &path).expect("read legacy settings");
+        let (loaded, newer) = super::Settings::read_document(read_back(&path), &path, b"{}").expect("read legacy settings");
         let mut loaded = loaded.finished(newer);
         assert_eq!(loaded.gamepad, crate::joystick::Settings::gamepad_defaults());
         assert!(loaded.pending_legacy_gamepad.is_some(), "classification waits for the saved device");
@@ -7037,7 +7221,7 @@ mod tests {
             level(&mut s);
             let mut file = serde_json::to_value(s).expect("synthetic saved settings");
             file.as_object_mut().expect("settings object").remove("ray_tracing");
-            let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+            let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
             s.finished(newer)
         };
         let now = without(44, &|s| Preset::High.apply(s));
@@ -7333,6 +7517,24 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "lod_lighten": false }));
         assert!(!chosen.lod_lighten);
+    }
+
+    /// Show / hide HUDs has a second default key since version 58: an
+    /// earlier file gets it once, and clearing it since stays.
+    #[test]
+    fn the_second_huds_key_comes_once() {
+        use crate::keybinds::Action::ShowHuds;
+        let default = Settings::default();
+        let keys = default.keybinds.get(ShowHuds);
+        assert!(keys.iter().all(Option::is_some));
+        for (version, expected) in [(56, keys.clone()), (57, keys.clone()), (SETTINGS_VERSION, [keys[0].clone(), None])] {
+            let mut file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            file.keybinds.set(ShowHuds, 1, None);
+            assert_eq!(file.sanitized().keybinds.get(ShowHuds), expected, "version {version}");
+        }
     }
 
     /// The bandwidth is the Second Life viewer's 3,000 by default since
@@ -8445,12 +8647,17 @@ mod tests {
         })
         .expect("synthetic settings");
         file["download_connections"] = serde_json::json!("SomethingLater");
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         let s = s.finished(newer);
         assert_eq!(s.download_connections, DownloadConnections::Automatic);
         assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
-        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the file is kept aside"
+        );
         let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
@@ -8665,15 +8872,20 @@ mod tests {
     fn a_newer_builds_file_keeps_everything_else_and_loses_nothing_on_save() {
         let path = scratch_settings_file();
         let file = file_from_a_newer_build();
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         let s = s.finished(newer);
         // only what is not understood falls back to its default
         assert_eq!(s.draw_distance, 200.0);
         assert_eq!(s.username, "Someone Resident");
         assert_eq!(s.chat_style, ChatStyle::Aurora);
         assert_eq!(s.keybinds, Settings::default().keybinds);
-        assert!(crate::tolerant::backup_path(&path).exists(), "the newer file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the newer file is kept aside"
+        );
         // saved unchanged: the newer build finds its own values again
         s.save_to(&path);
         let written = read_back(&path);
@@ -8699,7 +8911,8 @@ mod tests {
         assert_eq!(written["chat_style"], "Legacy");
         assert_eq!(written["future_option"], serde_json::json!({ "x": 1 }));
         // read again here: the change stays, the newer values are still kept
-        let (again, newer) = Settings::read_document(written, &path).expect("readable settings");
+        let (again, newer) =
+            Settings::read_document(written.clone(), &path, &serde_json::to_vec(&written).expect("serialize")).expect("readable settings");
         assert_eq!(again.chat_style, ChatStyle::Legacy);
         assert_eq!(again.draw_distance, 128.0);
         assert!(newer.is_some());
@@ -8715,13 +8928,18 @@ mod tests {
         .expect("synthetic settings");
         file["chat_style"] = serde_json::json!(42);
         file["former_key"] = serde_json::json!(true);
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         assert!(newer.is_none(), "same version: nothing to keep on save");
         let s = s.finished(newer);
         assert_eq!(s.draw_distance, 180.0);
         assert_eq!(s.chat_style, ChatStyle::Aurora);
-        assert!(crate::tolerant::backup_path(&path).exists(), "the damaged file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the damaged file is kept aside"
+        );
         s.save_to(&path);
         let written = read_back(&path);
         // a key no build writes any more is not carried forward
@@ -8742,6 +8960,28 @@ mod tests {
         assert_eq!(super::auto_render_scale(-1.0), 100);
         assert_eq!(super::auto_render_scale(f64::NAN), 100);
         assert_eq!(super::auto_render_scale(f64::INFINITY), 100);
+    }
+
+    #[test]
+    fn whose_offers_open_in_the_middle_of_the_view() {
+        use MomentsFrom::{Everyone, Friends, Partner};
+        assert_eq!(Settings::default().moments_from, Friends);
+        // (friend, partner, named): for everyone, friends, the partner
+        for (who, shown) in [
+            ((false, false, true), [true, false, false]),
+            ((true, false, true), [true, true, false]),
+            ((true, true, true), [true, true, true]),
+            // a partner is not always on the friends list
+            ((false, true, true), [true, true, true]),
+            // hidden by RLVa: nothing tells that it is a friend
+            ((true, true, false), [true, false, false]),
+        ] {
+            assert_eq!(
+                [Everyone, Friends, Partner].map(|from| from.includes(who.0, who.1, who.2)),
+                shown,
+                "{who:?}"
+            );
+        }
     }
 
     #[test]

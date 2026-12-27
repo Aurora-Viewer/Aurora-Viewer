@@ -1,346 +1,513 @@
-//! Tangents and triangle order for a large face. Keep the codes of
-//! welded vertices once, in first-use order. Only corners at tangent
-//! seams need an explicit index. All other source numbers follow from
-//! the original triangles, even on a mesh with unused vertices.
+//! What is kept of a face: the tangent of each of its vertices, the corners that a
+//! seam gives a vertex of their own, and the order in which its triangles are
+//! drawn. Whatever else a vertex has (its place, its normal, its texture
+//! coordinates, its joints) comes from the asset each time.
 //!
-//! A compact file must take less room than the corner codes. Retain the
-//! ordinary representation on a face with too many seams or collisions.
+//! Some 3 bytes a triangle, numbers in little endian:
+//! - one byte of flags, the number of vertices less one (u16) and that of odd
+//!   sources (u16);
+//! - the tangent of each vertex, the byte that the card reads;
+//! - the vertex of the asset that each comes from. It is most often the one after
+//!   all those that came before, and takes nothing; an odd one says its place and
+//!   its source (u16 each). With too many of these, all the sources are written
+//!   ([`LISTED`]);
+//! - the triangles as they are drawn, each as the way to it from the one after the
+//!   last ([`write_step`]): one byte for most of them;
+//! - the seams: each corner that does not have the first vertex made of its source,
+//!   as the way to it from the one before (a byte) and its vertex (u16).
 
-use super::{HEADER, Key, Vertex, Welded};
-use std::borrow::Cow;
+use crate::scene::jobs::{order_mesh, order_mesh_for_cache};
+use crate::scene::tangents::{Layout, Welded};
+use aurora_render::Vertex;
 
-mod order;
+/// Split at its seams, the face would have more vertices than its indices can
+/// name: it keeps those of the asset, with a tangent for each.
+const ORIGINAL: u8 = 1;
+const LISTED: u8 = 2;
+/// The triangles are drawn as they come in the asset.
+const IN_ORDER: u8 = 4;
+/// Who sorted them did not say where each one went: they are sorted again.
+const UNSORTED: u8 = 8;
+/// In the place of a way to a seam: a longer one, a number of corners where a seam
+/// has its vertex, then the rest of it.
+const FAR: u8 = 255;
 
-// Also bump this tag when the triangle ordering algorithm changes output.
-pub(super) const TAG: &[u8; 5] = b"AUTG\x04";
-// Limit temporary triangle lists. Larger inputs use the corner format.
-pub(super) const MAX_CORNERS: usize = 3 << 17;
-const ENTRY: usize = 6;
-const DIRECT: u32 = 1 << 31;
-const SAME_ORDER: u32 = 1 << 30;
+/// Puts the triangles of a face that was just made in the order in which they are
+/// drawn, and gives what is kept of it. `vertices` and `original`: those of the
+/// asset, and its indices.
+pub(super) fn keep(vertices: &[Vertex], original: &[u16], layout: &mut Layout) -> Vec<u8> {
+    let tangents = |vertices: &[Vertex]| vertices.iter().map(|v| v.normal[3] as u8).collect::<Vec<_>>();
+    let welded = match layout {
+        Layout::Indexed(welded) => welded,
+        Layout::Original => return [&[ORIGINAL], &tangents(vertices)[..]].concat(),
+    };
+    let count = welded.vertices.len();
+    let (drawn, ids) = order_mesh_for_cache(&welded.indices, count);
+    let (order, ids) = match ids {
+        _ if drawn == welded.indices => (IN_ORDER, None),
+        Some(ids) => (0, Some(ids)),
+        None => (UNSORTED, None),
+    };
+    let unsorted = std::mem::replace(&mut welded.indices, drawn);
 
-/// This module and the corner format both require the source indices
-/// checked by the store. A welded vertex gets its index at first use.
-/// The result has one byte per vertex followed by the rare (corner,
-/// index) overrides and the GPU permutation of the resulting triangles.
-pub(super) fn encode(
-    key: &Key,
-    vertices: usize,
-    original: &[u16],
-    w: &Welded,
-    ordered: &[u16],
-    triangle_ids: Option<Vec<u32>>,
-) -> Option<Vec<u8>> {
-    let count = w.sources.len();
-    let corners = original.len();
-    if !(1..=65536).contains(&count)
-        || vertices > 65536
-        || count != w.vertices.len()
-        || corners > MAX_CORNERS
-        || corners != w.indices.len()
-        || corners != ordered.len()
-        || !corners.is_multiple_of(3)
-        || count + 12 >= corners
-    {
-        return None;
-    }
-    let direct = count == vertices && original == w.indices && w.sources.iter().enumerate().all(|(i, &v)| i == usize::from(v));
-    let same_order = w.indices == ordered;
-    let mut flags = count as u32;
-    if direct {
-        flags |= DIRECT;
-    }
-    if same_order {
-        flags |= SAME_ORDER;
-    }
-
-    let mut body = Vec::with_capacity(corners);
-    body.extend_from_slice(&flags.to_le_bytes());
-    body.extend_from_slice(&0u32.to_le_bytes());
-    body.extend(w.vertices.iter().map(|v| v.normal[3] as u8));
-    if !direct {
-        let mut first = vec![u32::MAX; vertices];
-        let mut split = false;
-        for (i, &src) in w.sources.iter().enumerate() {
-            let at = first.get_mut(usize::from(src))?;
-            if *at == u32::MAX {
-                *at = i as u32;
-            } else {
-                split = true;
-            }
+    let (mut odd, mut next) = (Vec::new(), 0);
+    for (at, &source) in welded.sources.iter().enumerate() {
+        if usize::from(source) != next {
+            odd.extend([at as u16, source]);
         }
-        if split {
-            for (corner, (&src, &index)) in original.iter().zip(&w.indices).enumerate() {
-                if *first.get(usize::from(src))? != u32::from(index) {
-                    if body.len() + ENTRY >= corners {
-                        return None;
-                    }
-                    body.extend_from_slice(&(corner as u32).to_le_bytes());
-                    body.extend_from_slice(&index.to_le_bytes());
-                }
-            }
-        }
+        next = next.max(usize::from(source) + 1);
     }
-    let start = body.len();
-    body[4..8].copy_from_slice(&(start as u32).to_le_bytes());
-    if !same_order {
-        if let Some(ids) = &triangle_ids {
-            if ids.len() != corners / 3 {
-                return None;
-            }
-            order::write_ids(&mut body, ids);
-        } else {
-            order::write(&mut body, &w.indices, ordered, count)?;
-        }
-    }
-    drop(triangle_ids);
-    if body.len() > corners * 2 {
-        return None;
-    }
-    file(key, &body, corners)
-}
-
-// The leading word is the size after expansion, zero for plain data.
-// Keep the capacity within the writer's existing per-face reservation.
-fn file(key: &Key, body: &[u8], corners: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(HEADER + corners);
-    bytes.extend_from_slice(TAG);
-    bytes.extend_from_slice(key);
-    let compressed = lz4_flex::block::compress_prepend_size(body);
-    if compressed.len() < corners && compressed.len() < body.len() + 4 {
-        bytes.extend_from_slice(&compressed);
-        return Some(bytes);
-    }
-    if body.len() + 4 >= corners {
-        return None;
-    }
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(body);
-    Some(bytes)
-}
-
-fn expand(payload: &[u8], corners: usize) -> Option<Cow<'_, [u8]>> {
-    let (size, body) = payload.split_first_chunk::<4>()?;
-    let size = u32::from_le_bytes(*size) as usize;
-    if size == 0 {
-        return Some(Cow::Borrowed(body));
-    }
-    if size > 2 * corners {
-        return None;
-    }
-    let mut out = vec![0; size];
-    let len = lz4_flex::block::decompress_into(body, &mut out).ok()?;
-    (size == len).then_some(Cow::Owned(out))
-}
-
-/// Rebuild sources for skinning and apply the permutation only for the
-/// matching draw order. Direct faces need no index remap.
-pub(super) fn restore(vertices: &[Vertex], original: &[u16], payload: &[u8], apply_order: bool) -> Option<Welded> {
-    if original.len() > MAX_CORNERS || !original.len().is_multiple_of(3) || vertices.len() > 65536 || payload.len() >= original.len() {
-        return None;
-    }
-    let body = expand(payload, original.len())?;
-    let (header, rest) = body.split_first_chunk::<8>()?;
-    let [a, b, c, d, e, f, g, h] = *header;
-    let flags = u32::from_le_bytes([a, b, c, d]);
-    let start = u32::from_le_bytes([e, f, g, h]) as usize;
-    let count = (flags & !(DIRECT | SAME_ORDER)) as usize;
-    if !(1..=65536).contains(&count) || count > original.len() {
-        return None;
-    }
-    let (table, order) = rest.split_at_checked(start.checked_sub(8)?)?;
-    let (codes, edges) = table.split_at_checked(count)?;
-    let (seams, tail) = edges.as_chunks::<ENTRY>();
-    if !tail.is_empty() || codes.contains(&128) || (flags & SAME_ORDER != 0) != order.is_empty() {
-        return None;
-    }
-
-    if flags & DIRECT != 0 {
-        if count != vertices.len() || !seams.is_empty() {
-            return None;
-        }
-        let indices = if apply_order && !order.is_empty() {
-            order::read(original, order)?
-        } else {
-            original.to_vec()
-        };
-        let mut vertices = vertices.to_vec();
-        for (v, &code) in vertices.iter_mut().zip(codes) {
-            v.normal[3] = code as i8;
-        }
-        let sources = (0..count).map(|i| i as u16).collect();
-        return Some(Welded {
-            vertices,
-            indices,
-            sources,
-        });
-    }
-    let mut w = split(vertices, original, codes, seams)?;
-    if apply_order && !order.is_empty() {
-        w.indices = order::read(&w.indices, order)?;
-    }
-    Some(w)
-}
-
-fn split(vertices: &[Vertex], original: &[u16], codes: &[u8], seams: &[[u8; ENTRY]]) -> Option<Welded> {
-    // No spare u16 sentinel when every vertex is in use.
-    let mut first = vec![u32::MAX; vertices.len()];
-    let mut indices = Vec::with_capacity(original.len());
-    let mut sources = Vec::with_capacity(codes.len());
-    if seams.is_empty() {
-        for &src in original {
-            let at = first.get_mut(usize::from(src))?;
-            if *at == u32::MAX {
-                *at = sources.len() as u32;
-                sources.push(src);
-            }
-            indices.push(*at as u16);
-        }
+    let (listed, pairs, said) = if odd.len() < count {
+        (0, odd.len() / 2, &odd)
     } else {
-        let mut entries = seams
-            .iter()
-            .map(|&[a, b, c, d, e, f]| (u32::from_le_bytes([a, b, c, d]) as usize, u16::from_le_bytes([e, f])));
-        let mut patch = entries.next();
-        // A seam can only refer back to a live source. Its first use
-        // claims exactly the next output index. Further uses must agree.
-        for (corner, &src) in original.iter().enumerate() {
-            let at = first.get_mut(usize::from(src))?;
-            let index = if let Some((pos, id)) = patch
-                && pos == corner
-            {
-                if *at == u32::MAX || *at == u32::from(id) {
-                    return None;
-                }
-                patch = entries.next();
-                u32::from(id)
-            } else {
-                if *at == u32::MAX {
-                    *at = sources.len() as u32;
-                }
-                *at
-            };
-            if index as usize == sources.len() {
-                sources.push(src);
-            } else if *sources.get(index as usize)? != src {
-                return None;
-            }
-            indices.push(index as u16);
-        }
-        if patch.is_some() {
+        (LISTED, 0, &welded.sources)
+    };
+    let Ok(last) = u16::try_from(count.wrapping_sub(1)) else {
+        return Vec::new();
+    };
+    let mut part = Vec::with_capacity(5 + count + 2 * said.len() + original.len() / 2);
+    part.push(order | listed);
+    part.extend([last, pairs as u16].map(u16::to_le_bytes).as_flattened());
+    part.extend(tangents(&welded.vertices));
+    part.extend(said.iter().flat_map(|n| n.to_le_bytes()));
+
+    let mut next = 0;
+    for &id in ids.iter().flatten() {
+        write_step(&mut part, &mut next, id);
+    }
+    // Where what the reader makes of all this is not the face: a seam.
+    let read = first_vertices(&welded.sources, vertices.len()).and_then(|first| match &ids {
+        Some(ids) => corners(original, &first, ids.iter().copied()),
+        None => corners(original, &first, 0..),
+    });
+    let Some(read) = read else { return Vec::new() };
+    let right = if ids.is_some() { &welded.indices } else { &unsorted };
+    write_seams(&mut part, &read, right);
+    part
+}
+
+/// The face that a part was kept of, from the same vertices and indices of its
+/// asset. None: this is no part of it, nor of any that they make.
+pub(super) fn restore(part: &[u8], vertices: &mut [Vertex], original: &[u16]) -> Option<Layout> {
+    let (&flags, rest) = part.split_first()?;
+    if flags == ORIGINAL {
+        if rest.len() != vertices.len() {
             return None;
         }
+        for (vertex, &tangent) in vertices.iter_mut().zip(rest) {
+            vertex.normal[3] = tangent as i8;
+        }
+        return Some(Layout::Original);
     }
-    if sources.len() != codes.len() {
-        return None;
+    let (&[a, b, c, d], rest) = rest.split_first_chunk()?;
+    let count = usize::from(u16::from_le_bytes([a, b])) + 1;
+    let pairs = usize::from(u16::from_le_bytes([c, d]));
+    let (tangents, rest) = rest.split_at_checked(count)?;
+    let listed = flags & LISTED != 0;
+    let (said, rest) = rest.split_at_checked(if listed { 2 * count } else { 4 * pairs })?;
+    let sources = if listed {
+        said.as_chunks().0.iter().map(|&n| u16::from_le_bytes(n)).collect()
+    } else {
+        in_sequence(said, count)?
+    };
+    let first = first_vertices(&sources, vertices.len())?;
+
+    let mut steps = Steps { bytes: rest, next: 0 };
+    let mut indices = if flags & (IN_ORDER | UNSORTED) == 0 {
+        corners(original, &first, &mut steps)?
+    } else {
+        corners(original, &first, 0..)?
+    };
+    read_seams(steps.bytes, &mut indices, count)?;
+    if flags & UNSORTED != 0 {
+        order_mesh(&mut indices, count);
     }
-    let vertices = sources
-        .iter()
-        .zip(codes)
-        .map(|(&s, &code)| {
-            let mut v = vertices[usize::from(s)];
-            v.normal[3] = code as i8;
-            v
-        })
-        .collect();
-    Some(Welded {
-        vertices,
+    let vertex = |(&source, &tangent): (&u16, &u8)| {
+        let mut vertex = vertices[usize::from(source)];
+        vertex.normal[3] = tangent as i8;
+        vertex
+    };
+    Some(Layout::Indexed(Welded {
+        vertices: sources.iter().zip(tangents).map(vertex).collect(),
         indices,
         sources,
-    })
+    }))
+}
+
+/// The sources of `count` vertices, from the odd ones.
+fn in_sequence(odd: &[u8], count: usize) -> Option<Vec<u16>> {
+    let (mut sources, mut next) = (Vec::with_capacity(count), 0);
+    let mut follow = |sources: &mut Vec<u16>, to: usize, source: usize| {
+        let run = next..next + to.checked_sub(sources.len())?;
+        next = run.end.max(source);
+        sources.extend(run.map(|source| source as u16));
+        Some(())
+    };
+    for &[a, b, c, d] in odd.as_chunks().0 {
+        let source = u16::from_le_bytes([c, d]);
+        follow(&mut sources, usize::from(u16::from_le_bytes([a, b])), usize::from(source) + 1)?;
+        sources.push(source);
+    }
+    follow(&mut sources, count, 0)?;
+    Some(sources)
+}
+
+/// The first vertex made of each vertex of the asset; of one that is not used, any.
+/// None: a source is not one of them.
+fn first_vertices(sources: &[u16], vertices: usize) -> Option<Vec<u16>> {
+    let mut first = vec![0; vertices];
+    for (at, &source) in sources.iter().enumerate().rev() {
+        *first.get_mut(usize::from(source))? = at as u16;
+    }
+    Some(first)
+}
+
+/// The triangles of `order`, their corners each with the first vertex made of its
+/// source. None: there are fewer, or one that the asset has not.
+fn corners(original: &[u16], first: &[u16], mut order: impl Iterator<Item = u32>) -> Option<Vec<u16>> {
+    let (triangles, _) = original.as_chunks::<3>();
+    let mut corners = vec![0; original.len()];
+    for to in corners.as_chunks_mut::<3>().0 {
+        let from = triangles.get(order.next()? as usize)?;
+        *to = from.map(|source| first.get(usize::from(source)).copied().unwrap_or(0));
+    }
+    Some(corners)
+}
+
+/// The corners whose vertex is not the one that the reader has for them.
+fn write_seams(part: &mut Vec<u8>, read: &[u16], right: &[u16]) {
+    let mut last = 0;
+    for (at, (read, right)) in read.iter().zip(right).enumerate() {
+        if read == right {
+            continue;
+        }
+        while at - last >= usize::from(FAR) {
+            let way = u16::try_from(at - last).unwrap_or(u16::MAX);
+            part.push(FAR);
+            part.extend(way.to_le_bytes());
+            last += usize::from(way);
+        }
+        part.push((at - last) as u8);
+        part.extend(right.to_le_bytes());
+        last = at;
+    }
+}
+
+/// None: these are not the seams of so many corners and `count` vertices.
+fn read_seams(seams: &[u8], corners: &mut [u16], count: usize) -> Option<()> {
+    let (seams, []) = seams.as_chunks::<3>() else { return None };
+    let mut at = 0;
+    for &[way, a, b] in seams {
+        let number = u16::from_le_bytes([a, b]);
+        if way == FAR {
+            at += usize::from(number);
+            continue;
+        }
+        at += usize::from(way);
+        if usize::from(number) >= count {
+            return None;
+        }
+        *corners.get_mut(at)? = number;
+    }
+    Some(())
+}
+
+/// The way from the triangle `next`, the one after the last, to `id`. Those of a
+/// strip follow one another, and the start of another strip is seldom far.
+fn write_step(part: &mut Vec<u8>, next: &mut u32, id: u32) {
+    let way = id.wrapping_sub(*next) as i32;
+    *next = id.wrapping_add(1);
+    let code = ((way << 1) ^ (way >> 31)) as u32;
+    match code {
+        0..192 => part.push(code as u8),
+        192..0x3f00 => part.extend([192 + (code >> 8) as u8, code as u8]),
+        _ => {
+            part.push(255);
+            part.extend(code.to_le_bytes());
+        }
+    }
+}
+
+/// The triangles that [`write_step`] wrote. What follows them is left in `bytes`.
+struct Steps<'a> {
+    bytes: &'a [u8],
+    next: u32,
+}
+
+impl Iterator for Steps<'_> {
+    type Item = u32;
+
+    #[inline]
+    fn next(&mut self) -> Option<u32> {
+        let (&head, rest) = self.bytes.split_first()?;
+        let (code, rest) = match head {
+            0..192 => (u32::from(head), rest),
+            192..255 => {
+                let (&low, rest) = rest.split_first()?;
+                (u32::from(head - 192) << 8 | u32::from(low), rest)
+            }
+            255 => {
+                let (&code, rest) = rest.split_first_chunk()?;
+                (u32::from_le_bytes(code), rest)
+            }
+        };
+        let way = (code >> 1) ^ 0u32.wrapping_sub(code & 1);
+        let id = self.next.wrapping_add(way);
+        (self.bytes, self.next) = (rest, id.wrapping_add(1));
+        Some(id)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::tangents::weld_packed;
+    use crate::scene::jobs::mesh_order_name;
+    use std::collections::HashMap;
+
+    /// Numbers as good as drawn at random.
+    fn draw(seed: u64) -> impl FnMut(usize) -> usize {
+        let mut x = seed;
+        move |below| {
+            x = x.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+            (x >> 33) as usize % below
+        }
+    }
+
+    /// `corners` corners of `count` vertices, one in `seams` of them with another
+    /// tangent than the others of its vertex; the vertices of the face as they are
+    /// met, or in any order.
+    fn face(count: usize, corners: usize, seams: usize, met: bool, seed: u64) -> (Vec<Vertex>, Vec<u16>, Welded) {
+        let mut draw = draw(seed);
+        let vertices: Vec<_> = (0..count)
+            .map(|i| Vertex::new([i as f32, 0.5, -0.0], [0., 0., 1.], [0.25, i as f32]))
+            .collect();
+        let mut original = Vec::new();
+        for corner in 0..corners {
+            // (strips, and now and then a vertex from anywhere)
+            let next = (corner / 3 + corner % 3) % count;
+            original.push(if draw(20) == 0 { draw(count) } else { next } as u16);
+        }
+        let (mut numbers, mut welded) = (HashMap::new(), Welded::default());
+        for &source in &original {
+            let tangent = if draw(seams) == 0 { draw(3) as i8 - 1 } else { source as i8 | 64 };
+            let new = numbers.len() as u16;
+            let index = *numbers.entry((source, tangent)).or_insert(new);
+            if index == new && welded.vertices.len() == usize::from(new) {
+                let mut vertex = vertices[usize::from(source)];
+                vertex.normal[3] = tangent;
+                welded.vertices.push(vertex);
+                welded.sources.push(source);
+            }
+            welded.indices.push(index);
+        }
+        if !met {
+            let count = welded.vertices.len();
+            let mut to: Vec<_> = (0..count).collect();
+            (1..count).for_each(|i| to.swap(i, draw(i + 1)));
+            let was = welded.clone();
+            for (i, &to) in to.iter().enumerate() {
+                (welded.vertices[to], welded.sources[to]) = (was.vertices[i], was.sources[i]);
+            }
+            welded.indices.iter_mut().for_each(|i| *i = to[usize::from(*i)] as u16);
+        }
+        (vertices, original, welded)
+    }
+
+    fn same(a: &Welded, b: &Welded) -> bool {
+        let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
+        (&a.indices, &a.sources) == (&b.indices, &b.sources) && a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex))
+    }
+
+    fn welded(layout: Option<Layout>) -> Welded {
+        layout.and_then(Layout::welded).expect("welded")
+    }
 
     #[test]
-    fn splits_and_different_draw_orders_recover_the_current_vertices_and_skin_sources() {
-        let vertices: Vec<_> = (0..256)
-            .map(|i| Vertex::new([i as f32, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0; 2]))
-            .collect();
-        for step in [1, 2, 19] {
-            let indices: Vec<_> = (0..256u16).map(|i| (i * step) % 256).cycle().take(6 * 256).collect();
-            for mirrors in [false, true] {
-                let mut codes = vec![3; indices.len()];
-                if mirrors {
-                    codes[256] = 255;
-                    codes[512] = 255;
-                    codes[1024] = 0;
-                    codes[1200] = 129;
-                }
-                let w = weld_packed(&vertices, &indices, &codes).unwrap();
-                let mut sorted = w.indices.clone();
-                sorted.as_chunks_mut::<3>().0.reverse();
-                let file = encode(&[19; 32], vertices.len(), &indices, &w, &sorted, None).unwrap();
-                // Equal triples may exchange IDs. Both encodings must recover
-                // the same ordered indices and the same welded skin sources.
-                let ids = (0..(sorted.len() / 3) as u32).rev().collect();
-                let traced = encode(&[19; 32], vertices.len(), &indices, &w, &sorted, Some(ids)).unwrap();
-                let direct = restore(&vertices, &indices, &traced[HEADER..], true).unwrap();
-                assert_eq!(direct.indices, sorted);
-                assert_eq!(direct.sources, w.sources);
-                assert!(file.len() < HEADER + indices.len());
-                assert!(file.capacity() <= HEADER + indices.len());
-                let payload = &file[HEADER..];
-                let unsorted = restore(&vertices, &indices, payload, false).unwrap();
-                assert_eq!(unsorted.indices, w.indices);
-                let replay = restore(&vertices, &indices, payload, true).unwrap();
-                assert_eq!(replay.indices, sorted);
-                assert_eq!(replay.sources, w.sources);
-                let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
-                assert!(replay.vertices.iter().map(vertex).eq(w.vertices.iter().map(vertex)));
-                assert!(direct.vertices.iter().map(vertex).eq(w.vertices.iter().map(vertex)));
-                let mut changed = vertices.clone();
-                changed[0].pos[1] = 42.0;
-                let replay = restore(&changed, &indices, payload, true).unwrap();
-                for (v, &s) in replay.vertices.iter().zip(&replay.sources) {
-                    assert_eq!(v.pos, changed[usize::from(s)].pos);
-                }
+    fn a_face_comes_back_with_its_seams_whatever_the_order_of_its_vertices() {
+        let mut kinds = [0; 16];
+        for (n, seams) in [(3, 1), (4, 2), (9, 5), (50, 40), (300, 4), (2000, 9000), (30_000, 30)]
+            .into_iter()
+            .enumerate()
+        {
+            for (corners, met) in [
+                (3, true),
+                (6, true),
+                (9, false),
+                (3 * seams.0, true),
+                (6 * seams.0, false),
+                (6 * seams.0, true),
+            ] {
+                let (vertices, original, right) = face(seams.0, corners, seams.1, met, n as u64);
+                let mut made = Layout::Indexed(right.clone());
+                let part = keep(&vertices, &original, &mut made);
+                kinds[usize::from(part[0])] += 1;
+                let made = welded(Some(made));
+                assert!(same(&made, &crate::scene::tangent_cache::ordered(right)));
+                let mut again = vertices.clone();
+                assert!(
+                    same(&welded(restore(&part, &mut again, &original)), &made),
+                    "{corners} corners of {}",
+                    seams.0
+                );
+            }
+        }
+        // each way to write the sources, sorted triangles or not (another order
+        // than the one of the game says less)
+        let all = [0, LISTED, IN_ORDER].iter().all(|&kind| kinds[usize::from(kind)] > 0);
+        assert!(all || mesh_order_name() != "adaptive", "{kinds:?}");
+    }
+
+    /// What the sort does not say where it put is sorted again.
+    #[test]
+    fn a_face_without_its_order_is_sorted_again() {
+        let (vertices, original, right) = face(400, 2400, 9, true, 5);
+        let mut made = Layout::Indexed(right.clone());
+        let part = keep(&vertices, &original, &mut made);
+        if mesh_order_name() != "adaptive" {
+            return;
+        }
+        assert_eq!(part[0], LISTED);
+        // the same without the triangles: its seams are those of the first order
+        let first = first_vertices(&right.sources, vertices.len()).unwrap();
+        let read = corners(&original, &first, 0..).unwrap();
+        let mut bytes = part[..5 + 3 * right.vertices.len()].to_vec();
+        bytes[0] |= UNSORTED;
+        write_seams(&mut bytes, &read, &right.indices);
+        let back = welded(restore(&bytes, &mut vertices.clone(), &original));
+        assert!(same(&back, &welded(Some(made))));
+    }
+
+    #[test]
+    fn a_face_that_keeps_its_vertices_has_a_tangent_for_each() {
+        let mut vertices = vec![Vertex::default(); 300];
+        for (i, vertex) in vertices.iter_mut().enumerate() {
+            vertex.normal[3] = i as i8;
+        }
+        let part = keep(&vertices, &[0, 1, 2], &mut Layout::Original);
+        assert_eq!(part.len(), 301);
+        let mut again = vec![Vertex::default(); 300];
+        assert!(matches!(restore(&part, &mut again, &[]), Some(Layout::Original)));
+        assert!(again.iter().zip(&vertices).all(|(a, b)| a.normal == b.normal));
+        for count in [299, 301] {
+            assert!(restore(&part, &mut vec![Vertex::default(); count], &[]).is_none());
+        }
+    }
+
+    /// Whatever the bytes, no panic, and no index without its vertex.
+    #[test]
+    fn a_part_that_is_harmed_gives_a_face_that_can_be_drawn_or_none() {
+        for (count, corners, seams, met) in [(5, 12, 3, true), (40, 180, 4, true), (40, 180, 4, false), (90, 90, 50, false)] {
+            let (vertices, original, right) = face(count, corners, seams, met, 3);
+            let part = keep(&vertices, &original, &mut Layout::Indexed(right));
+            let look = |bytes: &[u8]| {
+                let Some(Layout::Indexed(face)) = restore(bytes, &mut vertices.clone(), &original) else {
+                    return false;
+                };
+                assert_eq!((face.indices.len(), face.sources.len()), (original.len(), face.vertices.len()));
+                assert!(face.indices.iter().all(|&i| usize::from(i) < face.vertices.len()));
+                assert!(face.sources.iter().all(|&i| usize::from(i) < vertices.len()));
+                true
+            };
+            assert!(look(&part));
+            for bit in 0..8 * part.len() {
+                let mut harmed = part.clone();
+                harmed[bit / 8] ^= 1 << (bit % 8);
+                look(&harmed);
+            }
+            // (an end that is lost is seen: what is there says how much there is)
+            for len in 0..part.len() {
+                assert!(!look(&part[..len]) || (part.len() - len).is_multiple_of(3), "{len} bytes");
+            }
+            assert!(!look(&[&part[..], &[0]].concat()));
+            // other faces
+            assert!(restore(&part, &mut vertices[..1].to_vec(), &original).is_none());
+            if part[0] & (IN_ORDER | UNSORTED) == 0 {
+                assert!(restore(&part, &mut vertices.clone(), &original[3..]).is_none());
             }
         }
     }
 
     #[test]
-    fn keep_the_corner_format_when_every_vertex_is_split() {
-        let vertices = vec![Vertex::default(); 4];
-        let indices: Vec<_> = (0..4).cycle().take(96).collect();
-        let codes: Vec<_> = (0..96).map(|i| (i / 4) as u8).collect();
-        let w = weld_packed(&vertices, &indices, &codes).unwrap();
-        assert!(encode(&[0; 32], 4, &indices, &w, &w.indices, None).is_none());
+    fn a_source_that_does_not_follow_the_others_has_its_place() {
+        let read = |odd: &[[u16; 2]]| {
+            let bytes: Vec<u8> = odd.as_flattened().iter().flat_map(|n| n.to_le_bytes()).collect();
+            in_sequence(&bytes, 6)
+        };
+        assert_eq!(read(&[]), Some(vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(read(&[[2, 7], [4, 1]]), Some(vec![0, 1, 7, 8, 1, 9]));
+        // a place that is taken, and one after the end
+        assert!(read(&[[2, 7], [2, 1]]).is_none() && read(&[[6, 3]]).is_none());
     }
 
     #[test]
-    fn invalid_tangents_and_split_tables_are_rejected() {
-        let vertices = vec![Vertex::default(); 3];
-        let indices: Vec<_> = [0, 1, 2].into_iter().cycle().take(90).collect();
-        let mut codes = vec![0; indices.len()];
-        codes[3] = 4;
-        codes[6] = 4;
-        let w = weld_packed(&vertices, &indices, &codes).unwrap();
-        let file = encode(&[0; 32], 3, &indices, &w, &w.indices, None).unwrap();
-        let payload = &file[HEADER..];
-        let rejected = |data: &[u8]| restore(&vertices, &indices, data, true).is_none();
-        assert!(rejected(&payload[..3]));
-        assert!(rejected(&payload[..payload.len() - 1]));
-        let mut plain = vec![0; 4];
-        plain.extend_from_slice(&expand(payload, indices.len()).unwrap());
-        assert!(!rejected(&plain));
-        for (i, value) in [
-            (0, 255),  // expansion size
-            (4, 0),    // no vertices
-            (8, 1),    // table end
-            (12, 128), // invalid packed tangent
-            (16, 0),   // split at first use
-            (16, 99),  // corner past the end
-            (20, 4),   // index past the last vertex
-            (20, 0),   // names the base vertex
-            (22, 3),   // same corner twice
-            (22, 7),   // same split with a different source
+    fn a_seam_is_written_however_far_it_is_from_the_last_one() {
+        let far = usize::from(u16::MAX);
+        for (places, steps) in [
+            (&[][..], 0),
+            (&[0, 1, 255, 510, 764], 6),
+            (&[255 + far, 260 + 2 * far], 5),
+            (&[399_999], 8),
         ] {
-            let mut bad = plain.clone();
-            bad[i] = value;
-            assert!(rejected(&bad), "offset {i}, value {value}");
+            let read = vec![0; 400_000];
+            let mut right = read.clone();
+            places.iter().for_each(|&at| right[at] = 7);
+            let mut bytes = Vec::new();
+            write_seams(&mut bytes, &read, &right);
+            assert_eq!(bytes.len(), 3 * steps, "{places:?}");
+            let read = |bytes: &[u8], corners, count| {
+                let mut back = vec![0; corners];
+                read_seams(bytes, &mut back, count).map(|()| back)
+            };
+            assert_eq!(read(&bytes, 400_000, 8), Some(right));
+            if let Some(&last) = places.last() {
+                // a vertex too few, and a corner
+                assert!(read(&bytes, 400_000, 7).is_none());
+                assert!(read(&bytes, last, 8).is_none() && read(&bytes, last + 1, 8).is_some());
+            }
+            bytes.push(0);
+            assert!(read(&bytes, 400_000, 8).is_none());
+        }
+    }
+
+    #[test]
+    fn the_way_from_a_triangle_to_the_next_is_written_whatever_it_is() {
+        let ids = [
+            0,
+            1,
+            2,
+            98,
+            2,
+            97,
+            1,
+            200,
+            8300,
+            200,
+            8200,
+            100,
+            1 << 20,
+            0,
+            u32::MAX,
+            0,
+            1 << 31,
+            5,
+            u32::MAX - 1,
+            u32::MAX,
+            0,
+            1,
+        ];
+        let (mut bytes, mut next, mut sizes) = (Vec::new(), 0, Vec::new());
+        for &id in &ids {
+            let before = bytes.len();
+            write_step(&mut bytes, &mut next, id);
+            sizes.push(bytes.len() - before);
+        }
+        assert_eq!(sizes[..12], [1, 1, 1, 1, 2, 1, 2, 2, 5, 5, 2, 5][..]);
+        bytes.extend([7; 4]);
+        let mut steps = Steps { bytes: &bytes, next: 0 };
+        assert!(steps.by_ref().take(ids.len()).eq(ids));
+        assert_eq!(steps.bytes, [7; 4]);
+        for cut in [&[192][..], &[255, 1, 2, 3], &[]] {
+            assert!(Steps { bytes: cut, next: 0 }.next().is_none());
         }
     }
 }

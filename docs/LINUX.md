@@ -68,22 +68,41 @@ cd Aurora-Viewer-vX.Y.Z-linux-x64
 ./aurora-viewer
 ```
 
-To start it from your desktop's menu, with its icon in the panel and the
-dock, install the desktop entry and the icon of the archive, from its
-folder. The entry gets the viewer's real path, quoted and escaped as the
-desktop entry specification asks, so a folder name with spaces or symbols
-works:
+The first start puts the viewer in your desktop's menu, with its icon in
+the panel, the dock and the task switcher: it writes its desktop entry
+(`~/.local/share/applications/aurora-viewer.desktop`, with the viewer's
+path) and its icon (`~/.local/share/icons/hicolor/scalable/apps/aurora-viewer.svg`),
+under `$XDG_DATA_HOME` instead of `~/.local/share` when you set that to an
+absolute path.
+If you move the folder, the next start points the entry to the new place,
+and a deleted or outdated icon is put back. An `aurora-viewer.desktop` you
+installed yourself is left as it is (delete it to let the viewer manage
+it); when a distribution's package installed later brings its own entry,
+the viewer removes the one it wrote so the package's answers. Deleting the
+two files does not take the viewer out of the menu for good: the next start
+writes them again. To keep it out, put your own entry in place, which the
+viewer never touches:
 
 ```bash
-install -Dm644 aurora-viewer.svg ~/.local/share/icons/hicolor/scalable/apps/aurora-viewer.svg
-mkdir -p ~/.local/share/applications
-exe=$(printf '%s' "$PWD/aurora-viewer" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')
-EXEC="\"$exe\"" awk '/^Exec=/ { print "Exec=" ENVIRON["EXEC"]; next } 1' aurora-viewer.desktop > ~/.local/share/applications/aurora-viewer.desktop
+# the viewer ignores a relative XDG_DATA_HOME, as the XDG specification says
+case "${XDG_DATA_HOME-}" in /*) data="$XDG_DATA_HOME" ;; *) data="$HOME/.local/share" ;; esac
+mkdir -p "$data/applications"
+entry="$data/applications/aurora-viewer.desktop"
+# an entry of your own is kept: add Hidden=true to it instead. A link to a
+# missing file is yours too: remove the link and run this again
+if { [ -e "$entry" ] || [ -L "$entry" ]; } && ! grep -qsE '^[[:space:]]*X-Aurora-Managed=true[[:space:]]*$' "$entry"; then
+  echo "Your own $entry is kept: add Hidden=true to it to hide the viewer (a broken link: remove the link and run this again)." >&2
+else
+  # a new file takes its place: a link is replaced, not the file it points to
+  new="$(mktemp "$entry.XXXXXX")" &&
+    printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$new" &&
+    chmod 644 "$new" && mv -fT "$new" "$entry"
+fi
 ```
 
-Run the last two lines again if you move the folder. Avoid a `%` in the
-folder's path: GNOME and other GLib desktops then refuse the entry. The
-window identifies itself as `aurora-viewer` (Wayland app_id and X11
+Avoid a `%` in the folder's path: GNOME and other GLib desktops refuse such
+an entry. The archive still holds `aurora-viewer.desktop` and
+`aurora-viewer.svg` for packagers. The window identifies itself as `aurora-viewer` (Wayland app_id and X11
 `WM_CLASS`), the name of the entry and its `StartupWMClass`: that is how
 the desktop puts the window under the entry's icon. Compositor rules can
 match it too (Hyprland: `class:^(aurora-viewer)$`; KDE: window class
@@ -106,9 +125,33 @@ would show, and the same row shows the progress. They go to
   ldd ~/.local/share/auroraviewer/media-plugins/*/llplugin/libcef.so | grep "not found"
   ```
 
-- The built-in browser runs without Chromium's sandbox, as in the Legacy
-  Viewer, unless `chrome-sandbox` (in the same `llplugin` folder) belongs to
-  root and has the setuid bit.
+- **"Web pages are off because this system does not let the built-in browser
+  protect your files from them":** web pages only show behind Chromium's
+  sandbox, which needs unprivileged user namespaces. The button "How to turn
+  them on" under that message opens this section. Some systems switch them
+  off; Ubuntu 23.10 and later allow them only to the programs AppArmor knows.
+  To allow them to Aurora there, save this as `/etc/apparmor.d/aurora-viewer`
+  with the folder of your viewer, then run `sudo service apparmor reload` and
+  restart the viewer:
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile aurora-viewer /@{HOME}/.local/opt/aurora-viewer/aurora-viewer flags=(unconfined) {
+    userns,
+  }
+
+  profile aurora-media /@{HOME}/.local/share/auroraviewer/media-plugins/*/llplugin/{SLPlugin,dullahan_host} flags=(unconfined) {
+    userns,
+  }
+  ```
+
+  Where that is not possible, `chrome-sandbox` (in the same `llplugin`
+  folder) can belong to root and have the setuid bit instead.
+- **"This page used too much memory and was stopped":** a page may hold 2 GB
+  in one of its processes and 3 GB in all of them. Ask for its address again,
+  click the prim that shows it, or open it in your own browser.
 
 ## Updates
 

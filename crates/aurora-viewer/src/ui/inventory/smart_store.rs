@@ -59,8 +59,13 @@ fn read_saved(path: &Path) -> std::io::Result<Vec<Saved>> {
     // An older viewer rewrites the entire list and drops fields it doesn't
     // know. Import its list until the first v2 save, then keep the two files
     // separate so a downgrade cannot erase the new Name matching semantics.
-    let bytes = match std::fs::read(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::read(path.with_file_name(LEGACY_FILE)),
+    let read = |path: &Path| match crate::atomic_file::read_published(path) {
+        crate::atomic_file::Published::Bytes(bytes) => Ok(bytes),
+        crate::atomic_file::Published::Absent => Err(std::io::ErrorKind::NotFound.into()),
+        crate::atomic_file::Published::Refused(error) => Err(error),
+    };
+    let bytes = match read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => read(&path.with_file_name(LEGACY_FILE)),
         result => result,
     }?;
     serde_json::from_slice(&bytes).map_err(std::io::Error::other)
@@ -164,6 +169,24 @@ fn load_and_write(storage: &Mutex<Option<Store>>, path: PathBuf, writer: Sender<
         let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
         crate::atomic_file::write(&path, &bytes)
     });
+}
+
+/// Close the active writer and give all account workers a final write attempt.
+pub(crate) fn save_before_exit() {
+    if !finish_workers(&STORE, std::time::Duration::from_secs(3)) {
+        log::warn!("Timed out waiting for smart searches to finish saving");
+    }
+}
+
+fn finish_workers(storage: &Mutex<Option<Store>>, timeout: std::time::Duration) -> bool {
+    let workers = with_store(storage, |store| {
+        store.writer = None;
+        store.workers.values().cloned().collect::<Vec<_>>()
+    });
+    let started = std::time::Instant::now();
+    workers
+        .into_iter()
+        .all(|worker| worker.recv_timeout(timeout.saturating_sub(started.elapsed())) == Err(mpsc::RecvTimeoutError::Disconnected))
 }
 
 fn disable_saving(store: &mut Store, writer: &Sender<Vec<Saved>>) {
@@ -324,6 +347,49 @@ mod tests {
             completion.recv_timeout(std::time::Duration::from_secs(10)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn shutdown_flushes_early_searches_while_loading() -> std::io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join(FILE);
+        let early = early_search();
+        let mut original = early.clone();
+        original.name = "Existing search".into();
+        std::fs::write(&path, serde_json::to_vec(&[original.clone()])?)?;
+        let storage = Mutex::new(None);
+        let storage = &storage;
+
+        std::thread::scope(|scope| {
+            let _close = CloseWriter(storage);
+            start_load(storage, path.clone(), |job| {
+                scope.spawn(move || {
+                    while with_store(storage, |store| store.writer.is_some()) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    job.run(storage);
+                });
+                Ok(())
+            });
+            queue_searches(storage, vec![early.clone()]);
+            assert!(finish_workers(storage, std::time::Duration::from_secs(3)));
+            original.id = 2;
+            assert_eq!(read_saved(&path).unwrap(), [original, early]);
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_wait_is_bounded() {
+        let (writer, writes) = mpsc::unbounded();
+        let (_finished, completion) = mpsc::bounded(0);
+        let storage = Mutex::new(Some(Store {
+            writer: Some(writer),
+            workers: HashMap::from([(PathBuf::from(FILE), completion)]),
+            ..Store::default()
+        }));
+        assert!(!finish_workers(&storage, std::time::Duration::ZERO));
+        assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
