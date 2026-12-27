@@ -15,17 +15,18 @@
 //!
 //! Deliberate difference: Firestorm's Area Search knows the sale price only.
 //! No reference viewer asks for many pay prices, so they are asked for a few
-//! at a time, the nearest first, and only while something needs them.
+//! at a time, those of the agent's own level first, and only while something
+//! needs them.
 
 use crate::ui::area_search::PayPrice;
 use crate::ui::context::flags::TAKES_MONEY;
 use crate::world::objects::{Object, ObjectStore};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Questions sent at once, at each reading of the list (twice a second).
-const BATCH: usize = 8;
+const BATCH: usize = 16;
 const IN_FLIGHT: usize = 32;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// An object that stays silent is left alone after this many questions,
@@ -49,19 +50,39 @@ impl Asked {
 pub(super) struct Prices {
     /// What each object answered: None without a set price (a tip jar).
     known: HashMap<Uuid, Option<PayPrice>>,
+    /// Known, and to ask again: the old price shows meanwhile.
+    old: HashSet<Uuid>,
     asked: HashMap<Uuid, Asked>,
 }
 
 impl Prices {
-    /// Forget the answers. The questions still in flight stay counted, so
-    /// that Refresh or reopening the window cannot go around the limit.
+    /// Forget the answers, on leaving the region. The questions still in
+    /// flight stay counted.
     pub fn clear(&mut self, now: Instant) {
         self.known.clear();
+        self.old.clear();
         self.asked.retain(|_, a| a.waiting(now));
+    }
+
+    /// Ask again for every price, on Refresh or on opening the window again.
+    /// The questions still in flight stay counted: this cannot go around the
+    /// limit.
+    pub fn renew(&mut self, now: Instant) {
+        self.old = self.known.keys().copied().collect();
+        self.asked.retain(|_, a| a.waiting(now));
+    }
+
+    pub fn knows(&self, id: &Uuid) -> bool {
+        self.known.contains_key(id)
+    }
+
+    pub fn is_old(&self, id: &Uuid) -> bool {
+        self.old.contains(id)
     }
 
     pub fn retain(&mut self, exists: impl Fn(&Uuid) -> bool) {
         self.known.retain(|id, _| exists(id));
+        self.old.retain(&exists);
         // a question in flight counts even when its object is gone
         self.asked.retain(|id, a| a.at.elapsed() < TIMEOUT || exists(id));
     }
@@ -72,6 +93,7 @@ impl Prices {
         // the Pay window's own question brings a known price up to date
         if ours || self.known.contains_key(&object) {
             self.known.insert(object, set_price(default, buttons));
+            self.old.remove(&object);
         }
         ours
     }
@@ -105,7 +127,7 @@ impl Prices {
             if out.len() >= room {
                 break;
             }
-            if self.known.contains_key(&id) {
+            if self.knows(&id) && !self.is_old(&id) {
                 continue;
             }
             let tries = match self.asked.get(&id) {
@@ -184,7 +206,7 @@ mod tests {
             assert_eq!(prices.next_to_ask(all.iter().copied(), now).len(), BATCH);
         }
         assert!(prices.next_to_ask(all.iter().copied(), now).is_empty(), "the limit in flight");
-        prices.clear(now);
+        prices.renew(now);
         assert!(
             prices.next_to_ask(all.iter().copied(), now).is_empty(),
             "Refresh does not go around it"
@@ -197,8 +219,26 @@ mod tests {
         assert_eq!(prices.next_to_ask(one, second), one);
         let third = second + TIMEOUT;
         assert!(prices.next_to_ask(one, third).is_empty(), "left alone");
-        prices.clear(third);
+        prices.renew(third);
         assert_eq!(prices.next_to_ask(one, third), one, "until Refresh");
+    }
+
+    #[test]
+    fn a_known_price_shows_while_it_is_asked_again() {
+        let now = Instant::now();
+        let mut prices = Prices::default();
+        let one = [Uuid::from_u128(1)];
+        prices.next_to_ask(one, now);
+        prices.on_reply(one[0], -1, &[10]);
+        assert!(prices.next_to_ask(one, now).is_empty());
+        prices.renew(now);
+        assert_eq!(prices.of(&one), (price(10, false), false), "the old price");
+        assert_eq!(prices.next_to_ask(one, now), one);
+        assert!(prices.on_reply(one[0], -1, &[20]));
+        assert_eq!(prices.of(&one), (price(20, false), false));
+        assert!(prices.next_to_ask(one, now).is_empty(), "up to date");
+        prices.clear(now);
+        assert_eq!(prices.of(&one), (None, true), "another region");
     }
 
     #[test]

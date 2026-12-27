@@ -122,6 +122,8 @@ pub(crate) struct Row {
     pub group: String,
     pub group_id: Uuid,
     pub distance: f32,
+    /// Well above or below the agent: another platform of the sky.
+    pub other_level: bool,
     /// The sale price of an object to buy.
     pub price: Option<i32>,
     /// The set price of an object to pay, None for a tip jar.

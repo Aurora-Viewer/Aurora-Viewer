@@ -8299,7 +8299,8 @@ French and Japanese, at `AURORA_TEXT_SIZE=1`, `1.5` and `2`, at its first and it
 the chart's handles (drag, arrows, Shift + arrows), a drag over the bars, the
 kinds' three states and the chips, the sort of every column, the sideways scroll
 with the name in view, the folded and open card, Reset, Save as default, Copy as
-link, the separate resets of the "…" menu, Refresh preserving filters, Select
+link, the separate resets of the "…" menu, Refresh preserving filters (and what the
+list shows, names and prices, as closing and opening the window does), Select
 several, Ctrl+A and the arrow keys in the list, Inspect, Zoom / double click,
 Copy UUID, the top row selected as the window opens and for each new search or order (kept while you walk, replaced by the first click even with Ctrl, and none after Clear selection until another search), the 3D view empty once nothing is, and the toolbar button
 reopening a minimized window. The right-click menu (`menu`): Ctrl and Shift clicks select
