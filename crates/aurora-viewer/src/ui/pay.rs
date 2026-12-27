@@ -447,8 +447,10 @@ impl PayUi {
         if !mine || !(object || kind == TRANS_GIFT) {
             return;
         }
-        // several alike: the answers come in the order of the payments
-        self.unanswered.retain(|sent| sent.since.elapsed() < ANSWER_LOST);
+        // several alike: the answers come in the order of the payments. A
+        // gift stays however long: its late success must not hide the refusal
+        // of the one made again
+        self.unanswered.retain(|sent| !sent.object || sent.since.elapsed() < ANSWER_LOST);
         let earlier = self.unanswered.iter().position(|sent| sent.alike(object, dest, amount));
         if let Some(earlier) = earlier {
             self.unanswered.remove(earlier);
@@ -2612,6 +2614,13 @@ mod tests {
         assert_eq!(answer(&mut pay, false, 50), sent(50), "none left to refuse");
         // the second refused after the first was taken
         let mut pay = twice();
+        assert_eq!(answer(&mut pay, true, 75), sent(75));
+        assert_eq!(answer(&mut pay, false, 75), Stage::Failed("Refused".into()));
+        // the same with the first one's answer very late
+        let mut pay = twice();
+        if let Some(long_ago) = Instant::now().checked_sub(ANSWER_LOST * 2) {
+            pay.unanswered[0].since = long_ago;
+        }
         assert_eq!(answer(&mut pay, true, 75), sent(75));
         assert_eq!(answer(&mut pay, false, 75), Stage::Failed("Refused".into()));
         // the first refused late, then the second taken
