@@ -2222,6 +2222,36 @@ mod tests {
         assert_eq!(stage(&pay), Stage::Failed("Refused".into()));
     }
 
+    /// A grid that names no transaction answers with the balance alone, which
+    /// the world hands on after it took it (`App::receive_event`).
+    #[test]
+    fn a_balance_received_answers_the_payment() {
+        let to = Uuid::from_u128(1);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        for late in [false, true] {
+            let mut pay = PayUi::default();
+            pay.open(to, false);
+            pay.give(25, &world, &mut Vec::new());
+            if late {
+                pay.payee.as_mut().unwrap().stage = Stage::Unanswered { amount: 25 };
+            }
+            let Some(NetEvent::Balance(balance)) = world.apply_received(NetEvent::Balance(75), Instant::now()) else {
+                panic!("the balance is not handed on");
+            };
+            assert_eq!(world.balance, Some(75));
+            pay.on_balance(balance);
+            assert_eq!(
+                pay.payee.as_ref().unwrap().stage,
+                Stage::Sent {
+                    amount: 25,
+                    balance: Some(75)
+                }
+            );
+            world.apply(NetEvent::Balance(100));
+        }
+    }
+
     #[test]
     fn the_payee_picture_is_asked_of_the_app() {
         // issue #1195: the card showed the initials, its picture never asked for
