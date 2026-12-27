@@ -453,12 +453,16 @@ fn picture_ended(entries: &mut [Entry], error: Option<&str>) {
 /// Whether the one-time skeleton cleanup runs for this outfit entry.
 ///
 /// `trigger` is true the first time the look reports loaded, or when a
-/// timeout portrait is about to be accepted. Once `skeleton_reset` is true,
-/// never again: a readiness flicker (`loaded` dropping then rising) and the
-/// post-adjustment pass must not clear the pose a second time.
+/// timeout portrait is about to be accepted. `wore` must be true too: an
+/// already-worn outfit (`AlreadyWorn`, `wore` false) never changed the look,
+/// so clearing the held pose would leave restore with nothing to put back.
+/// Once `skeleton_reset` is true, never again: a readiness flicker
+/// (`loaded` dropping then rising) and the post-adjustment pass must not
+/// clear the pose a second time.
 ///
 /// Timing (not at wear-send):
 /// - A refused wear never triggers, so the pose is left alone.
+/// - An already-worn outfit never triggers: no wear was sent.
 /// - By the time the look is ready, the outgoing outfit's attachments are
 ///   gone and their deformer animations have stopped; resetting at send
 ///   time let those still-running deformers write offsets back onto the
@@ -469,8 +473,8 @@ fn picture_ended(entries: &mut [Entry], error: Option<&str>) {
 /// - A timeout portrait (attachments never arrived, `load_step` still
 ///   accepts a Shoot) needs the same one-time cleanup, then SETTLE via
 ///   `shoot_after`, so leftover outgoing deformer offsets are not saved.
-fn should_reset_skeleton_once(skeleton_reset: bool, adjusted: bool, trigger: bool) -> bool {
-    !skeleton_reset && !adjusted && trigger
+fn should_reset_skeleton_once(skeleton_reset: bool, adjusted: bool, wore: bool, trigger: bool) -> bool {
+    !skeleton_reset && !adjusted && wore && trigger
 }
 
 /// Whether a timeout Shoot must wait for `shoot_after` after the one-time
@@ -950,7 +954,7 @@ impl App {
                 };
                 let now_loaded = signals.loaded();
                 let mut skeleton_reset = skeleton_reset;
-                if should_reset_skeleton_once(skeleton_reset, adjusted, now_loaded) {
+                if should_reset_skeleton_once(skeleton_reset, adjusted, wore, now_loaded) {
                     self.reset_skeleton(self.world.agent_id, false);
                     skeleton_reset = true;
                 }
@@ -971,7 +975,7 @@ impl App {
                 match load_step(&signals, now.saturating_duration_since(since), ready_since.map(|t| now - t)) {
                     _ if failed => Some(State::Failed(self.appearance_ui.message.clone())),
                     Load::Wait => Some(loading(ready_since, skeleton_reset, shoot_after)),
-                    Load::Shoot(_) if should_reset_skeleton_once(skeleton_reset, adjusted, true) => {
+                    Load::Shoot(_) if should_reset_skeleton_once(skeleton_reset, adjusted, wore, true) => {
                         // Timeout portrait: attachments never made loaded(),
                         // but the look is still accepted. One-time cleanup,
                         // then SETTLE before capture.
@@ -1539,15 +1543,37 @@ mod tests {
     #[test]
     fn the_skeleton_resets_once_per_entry_on_load_or_timeout_not_on_flicker_or_adjust() {
         // Refused / not yet ready: leave the pose alone.
-        assert!(!should_reset_skeleton_once(false, false, false));
-        // First time the look is ready (loaded, or a timeout Shoot): clear.
-        assert!(should_reset_skeleton_once(false, false, true));
+        assert!(!should_reset_skeleton_once(false, false, true, false));
+        // First time the look is ready after a wear (loaded, or a timeout Shoot).
+        assert!(should_reset_skeleton_once(false, false, true, true));
         // Already cleaned up for this entry: a readiness flicker that makes
         // loaded() true again must not reset a second time.
-        assert!(!should_reset_skeleton_once(true, false, true));
+        assert!(!should_reset_skeleton_once(true, false, true, true));
         // After the camera adjustment pass: deformers may have stopped.
-        assert!(!should_reset_skeleton_once(false, true, true));
-        assert!(!should_reset_skeleton_once(true, true, true));
+        assert!(!should_reset_skeleton_once(false, true, true, true));
+        assert!(!should_reset_skeleton_once(true, true, true, true));
+    }
+
+    #[test]
+    fn already_worn_outfit_does_not_reset_skeleton_on_load_or_timeout() {
+        // AlreadyWorn path: Loading with wore false. Loaded and timeout
+        // triggers must leave the held pose alone; only an actual wear resets.
+        assert!(
+            !should_reset_skeleton_once(false, false, false, true),
+            "loaded path with AlreadyWorn must not clear the pose"
+        );
+        assert!(
+            !should_reset_skeleton_once(false, false, false, true),
+            "timeout path with AlreadyWorn must not clear the pose"
+        );
+        assert!(
+            should_reset_skeleton_once(false, false, true, true),
+            "an actual wear still resets once on load or timeout"
+        );
+        assert!(
+            !should_reset_skeleton_once(true, false, true, true),
+            "one-time guard still holds after an actual wear"
+        );
     }
 
     #[test]
@@ -1558,7 +1584,7 @@ mod tests {
         assert!(!should_wait_for_timeout_settle(Some(now), now));
         assert!(!should_wait_for_timeout_settle(Some(now - Duration::from_millis(1)), now));
         // The adjusted pass must not schedule another cleanup settle.
-        assert!(!should_reset_skeleton_once(true, true, true));
+        assert!(!should_reset_skeleton_once(true, true, true, true));
     }
 
     #[test]
