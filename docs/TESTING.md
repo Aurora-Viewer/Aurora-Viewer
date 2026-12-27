@@ -16767,7 +16767,7 @@ What the inventory must show with these scenarios:
 | `AURORA_TEXTURE_PLACES=0` or `1` | No texture of a known place loaded during the teleport there, or in demo mode too |
 | `AURORA_DEMO_STORE=<folder>` | Demo mode: the disk cache of the assets in this folder, empty or left by an earlier run |
 | `AURORA_DEMO_PEER=1` | Demo mode: the disk cache does as if another viewer were open, which writes in the same store |
-| `AURORA_DEMO_PEER_FRONT=1` | Demo mode: the window draws as if another viewer were in front on the same card: 10 frames a second at most while it is behind another program's window, unless the Director films |
+| `AURORA_DEMO_PEER_FRONT=1` | Demo mode: the window draws as if another viewer were in front on the same card: 10 frames a second at most while it is behind another program's window. Not while the Director films, in a capture or with `AURORA_PROFILE=1`, nor with "Limit when unfocused" off in Preferences |
 | `AURORA_RENDER_THREAD=0` | Frames drawn on the main thread |
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
