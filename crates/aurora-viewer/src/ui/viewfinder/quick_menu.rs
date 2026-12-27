@@ -14,7 +14,7 @@ use crate::snapshot::viewfinder::{self as vf, Peaking, Sounds};
 use crate::snapshot::{Aspect, FileFormat, Guide, Resolution, Settings};
 use crate::theme::Palette;
 use crate::ui::snapshot::{Action, Destination, SnapshotUi, chip};
-use crate::ui::widgets::{self, ActionKind};
+use crate::ui::widgets;
 use aurora_i18n::tr;
 use egui::{Align2, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -374,6 +374,7 @@ const MARGIN: f32 = 14.0;
 /// Between two groups, two tiles.
 const BETWEEN: f32 = 20.0;
 const TILE_GAP: f32 = 6.0;
+/// A tile's least height (two lines of text at the normal size).
 const TILE_HEIGHT: f32 = 36.0;
 
 /// The groups side by side, or one under the other.
@@ -420,6 +421,9 @@ pub(super) fn show(
                 crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("vf_menu_scroll")
                     .max_height(room)
+                    // (it takes the height it needs up to that, whatever
+                    // the menu's height was the frame before)
+                    .min_scrolled_height(room)
                     .show(ui, |ui| groups(ui, p, s, panel, given, out));
             });
         });
@@ -490,6 +494,8 @@ fn rows(ui: &mut egui::Ui, p: &Palette, rows: &[Row], picked: &mut Option<Pick>)
     for r in rows {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            // (a line is as tall as a chip: the name is level with it)
+            ui.spacing_mut().interact_size.y = 24.0;
             let galley = name(ui, r.label);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(named, 24.0), Sense::hover());
             let at = widgets::row_text_origin(ui.painter(), &galley, rect.left(), rect.center().y);
@@ -519,35 +525,85 @@ fn rows(ui: &mut egui::Ui, p: &Palette, rows: &[Row], picked: &mut Option<Pick>)
     }
 }
 
-/// The tiles, three a line; `turn`: "Turn to camera" after them, in the line
-/// when it fits. True when it is clicked.
+/// The tiles, three a line, or two when a text would take more than three
+/// lines (larger text); `turn`: "Turn to camera" after them, a button of their
+/// size. True when it is clicked.
 fn tiles(ui: &mut egui::Ui, p: &Palette, tiles: &[Tile], turn: bool, flipped: &mut Option<Flip>) -> bool {
-    let width = ((ui.available_width() - 2.0 * TILE_GAP) / 3.0).floor();
-    let (icon, label) = ("camera-selfie", tr!("photo-turn-to-camera"));
-    let fits = widgets::action_button_fit(ui, icon, label) <= width;
-    let button = |ui: &mut egui::Ui, size: Vec2| {
-        let resp = widgets::action_button(ui, p, icon, label, ActionKind::Flat, size);
-        keep_keys(&resp);
-        resp.on_hover_text(tr!("photo-turn-to-camera-tip")).clicked()
+    let cells: Vec<Option<&Tile>> = tiles.iter().map(Some).chain(turn.then_some(None)).collect();
+    let room = ui.available_width();
+    // (all of one height: the tallest text's)
+    let sized = |ui: &egui::Ui, per_line: usize| {
+        let n = per_line as f32;
+        let width = ((room - (n - 1.0) * TILE_GAP) / n).floor();
+        let texts = cells
+            .iter()
+            .map(|cell| cell.map_or(tr!("photo-turn-to-camera"), |t| t.label))
+            .map(|label| face_text(ui, label, width, p.ink));
+        let (lines, tallest) = texts.fold((0, 0.0_f32), |(lines, tall), g| (lines.max(g.rows.len()), tall.max(g.size().y)));
+        (lines, Vec2::new(width, (tallest + 6.0).ceil().max(TILE_HEIGHT)))
     };
+    let (lines, mut size) = sized(ui, 3);
+    let mut per_line = 3;
+    if lines > 3 {
+        per_line = 2;
+        size = sized(ui, 2).1;
+    }
     let mut turned = false;
-    for (n, line) in tiles.chunks(3).enumerate() {
+    for line in cells.chunks(per_line) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = TILE_GAP;
-            for t in line {
-                if tile(ui, p, Vec2::new(width, TILE_HEIGHT), t) {
-                    *flipped = Some(t.flip);
+            for cell in line {
+                match cell {
+                    Some(t) => {
+                        if tile(ui, p, size, t) {
+                            *flipped = Some(t.flip);
+                        }
+                    }
+                    None => turned = turn_button(ui, p, size),
                 }
-            }
-            if turn && fits && (n + 1) * 3 > tiles.len() {
-                turned = button(ui, Vec2::new(width, TILE_HEIGHT));
             }
         });
     }
-    if turn && !fits {
-        turned = button(ui, Vec2::new(0.0, 26.0));
-    }
     turned
+}
+
+/// "Turn to camera": something done, not a setting. The buttons' face and
+/// icon, in the tiles' size.
+fn turn_button(ui: &mut egui::Ui, p: &Palette, size: Vec2) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let visuals = if resp.hovered() {
+        ui.visuals().widgets.hovered
+    } else {
+        ui.visuals().widgets.inactive
+    };
+    ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+    let label = tr!("photo-turn-to-camera");
+    face(ui, rect, Some("camera-selfie"), label, p.ink);
+    keep_keys(&resp);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr!("photo-turn-to-camera-tip"))
+        .clicked()
+}
+
+/// Where a tile's text starts, after its icon. (The icon's place is kept
+/// without one: the text does not move with the tick.)
+const FACE_LEFT: f32 = 26.0;
+
+fn face_text(ui: &egui::Ui, label: &str, width: f32, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout(label.to_owned(), regular(12.0), ink, width - FACE_LEFT - 6.0)
+}
+
+/// A tile's icon and its text.
+fn face(ui: &egui::Ui, rect: Rect, icon: Option<&str>, label: &str, ink: egui::Color32) {
+    if let Some(texture) = icon.and_then(crate::ui::icons::global) {
+        let place = Rect::from_center_size(Pos2::new(rect.left() + 14.0, rect.center().y), Vec2::splat(14.0));
+        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(texture.id(), place, whole, ink);
+    }
+    let galley = face_text(ui, label, rect.width(), ink);
+    let at = Pos2::new(rect.left() + FACE_LEFT, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, ink);
 }
 
 /// A tile: ticked and lit when on; true when clicked.
@@ -571,20 +627,7 @@ fn tile(ui: &mut egui::Ui, p: &Palette, size: Vec2, t: &Tile) -> bool {
         (true, true) => p.ink,
         (true, false) => p.muted,
     };
-    // (the tick's place is kept: the text does not move with it)
-    let tick = Rect::from_center_size(Pos2::new(rect.left() + 14.0, rect.center().y), Vec2::splat(14.0));
-    if t.on
-        && let Some(texture) = crate::ui::icons::global("check")
-    {
-        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        ui.painter().image(texture.id(), tick, whole, ink);
-    }
-    let room = rect.right() - 6.0 - (tick.right() + 5.0);
-    let mut job = egui::text::LayoutJob::simple(t.label.to_owned(), regular(12.0), ink, room);
-    job.wrap.max_rows = 2;
-    let galley = ui.painter().layout_job(job);
-    let at = Pos2::new(tick.right() + 5.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, ink);
+    face(ui, rect, t.on.then_some("check"), t.label, ink);
     keep_keys(&resp);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, t.on, t.label));
     let clicked = enabled && resp.clicked();

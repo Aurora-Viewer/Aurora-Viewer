@@ -2561,11 +2561,19 @@ pub(crate) fn chip(ui: &mut egui::Ui, p: &Palette, label: &str, sub: Option<&str
     let mut x = rect.left() + 8.0;
     let main_w = main.size().x;
     let at = crate::ui::widgets::row_text_origin(ui.painter(), &main, x, rect.center().y);
-    ui.painter().galley(at, main, if on { text } else { p.ink });
+    if enabled {
+        ui.painter().galley(at, main, if on { text } else { p.ink });
+    } else {
+        ui.painter().galley_with_override_text_color(at, main, text);
+    }
     x += main_w + 4.0;
     if let Some(g) = sub {
         let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, x, rect.center().y);
-        ui.painter().galley(at, g, text.gamma_multiply(0.8));
+        if enabled {
+            ui.painter().galley(at, g, text.gamma_multiply(0.8));
+        } else {
+            ui.painter().galley_with_override_text_color(at, g, text);
+        }
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, label));
     resp

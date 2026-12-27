@@ -242,6 +242,10 @@ struct Drawn {
     panel: SnapshotUi,
     given: Given,
     texts: Vec<(String, Rect)>,
+    /// The texts drawn in the greyed ink.
+    dim: Vec<String>,
+    /// The faces of the tiles and chips.
+    faces: Vec<Rect>,
 }
 
 impl Drawn {
@@ -261,6 +265,8 @@ impl Drawn {
             panel,
             given: GIVEN,
             texts: Vec::new(),
+            dim: Vec::new(),
+            faces: Vec::new(),
         };
         for _ in 0..4 {
             drawn.frame(Vec::new());
@@ -279,6 +285,26 @@ impl Drawn {
         let output = crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
             show(ui.ctx(), p, screen, right, s, panel, given, "Q / Tab", &mut Vec::new());
         }));
+        let greyed = |t: &egui::epaint::TextShape| {
+            let ink = t.override_text_color.unwrap_or(t.galley.job.sections[0].format.color);
+            ink == self.p.muted_dim
+        };
+        self.dim = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if greyed(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        self.faces = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT && r.rect.height() < 100.0 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
         self.texts = output
             .shapes
             .iter()
@@ -325,6 +351,56 @@ fn the_menu_stays_clear_of_the_dock_and_on_the_screen() {
                     assert!(r.left() >= place.left() && r.right() <= place.right(), "{t}: {r:?}; {what}");
                 }
             }
+        }
+    }
+}
+
+/// Larger text makes the tiles taller: no label runs over its tile.
+#[test]
+fn a_tiles_text_stays_in_it() {
+    for text in [1.0, 1.5, 2.0] {
+        let drawn = Drawn::new(Vec2::new(1280.0, 900.0), 1, text, false);
+        let labels = all_tiles(&drawn.s, &drawn.panel, &GIVEN).into_iter().map(|t| t.label);
+        for label in labels.chain([tr!("photo-turn-to-camera")]) {
+            let (_, rect) = drawn.texts.iter().find(|(t, _)| t == label).expect(label);
+            let inside = drawn.faces.iter().any(|f| f.expand(0.5).contains_rect(*rect));
+            assert!(inside, "{label} at {text}: {rect:?}");
+        }
+    }
+}
+
+/// What cannot be picked looks it.
+#[test]
+fn what_is_greyed_is_drawn_greyed() {
+    let flat = Drawn::new(Vec2::new(1600.0, 900.0), 1, 1.0, false);
+    assert!(flat.dim.is_empty(), "{:?}", flat.dim);
+    let mut pano = Drawn::new(Vec2::new(1600.0, 900.0), 1, 1.0, true).dim;
+    let mut expected: Vec<String> = [
+        tr!("photo-destination-profile"),
+        tr!("photo-quality"),
+        tr!("photo-section-dof"),
+        tr!("photo-huds"),
+        tr!("photo-freeze"),
+        tr!("photo-freeze-world"),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    pano.sort();
+    expected.sort();
+    assert_eq!(pano, expected);
+}
+
+/// Nothing to scroll where there is room for all of it.
+#[test]
+fn the_menu_takes_the_height_it_needs() {
+    for (size, columns) in [([1600.0, 900.0], 2), ([1920.0, 1080.0], 1)] {
+        for pano in [false, true] {
+            let drawn = Drawn::new(Vec2::from(size), columns, 1.0, pano);
+            let place = drawn.place();
+            let lowest = drawn.texts.iter().map(|(_, r)| r.bottom()).fold(0.0, f32::max);
+            assert!(lowest <= place.bottom() - MARGIN, "{size:?}, 360 {pano}: {lowest} in {place:?}");
+            let last = drawn.texts.iter().any(|(t, _)| t == tr!("common-midnight"));
+            assert!(last, "{size:?}, 360 {pano}");
         }
     }
 }
