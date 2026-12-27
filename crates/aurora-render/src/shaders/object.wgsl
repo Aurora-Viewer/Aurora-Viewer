@@ -3031,7 +3031,8 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
 // highlights: `ll_local_diffuse` and `legacy_local_spec` in one walk, as
 // multiPointLightF and spotLightF do both, so that each light is worked out
 // once. The same terms are summed in the same order: whoever changes one of
-// the three changes the others (light_skip_tests.rs compares them).
+// the three changes the others (light_skip_tests.rs compares them). A Mac
+// keeps the two walks (lib.rs `one_lamp_walk`).
 fn legacy_local(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     var local = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);

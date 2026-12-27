@@ -590,15 +590,45 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
     shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
 }
 
+/// The line of object.wgsl that lights a legacy face with the local lights
+/// under a classic sky: its colour and its highlights in one walk.
+const ONE_LAMP_WALK: &str = "local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);";
+/// The same light from a walk for each ([`two_lamp_walks`]).
+const TWO_LAMP_WALKS: &str = "local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
+                + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();";
+
+/// Whether a legacy face takes its colour and its highlights from one walk
+/// of the lamps, `asked` being AURORA_LAMP_WALKS. Not on a Mac: Apple's
+/// compiler for the M3 to the M5 refused pipelines written that way
+/// ("Failed to encode", #4687), and no such Mac has tried this one yet.
+fn one_lamp_walk(asked: Option<&str>, mac: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("2") => false,
+        _ => !mac,
+    }
+}
+
+/// `source` (object.wgsl, or a module made of it) with the two walks of the
+/// lamps `legacy_local` replaces: the same light, worked out twice
+/// (light_skip_tests.rs compares them).
+fn two_lamp_walks(source: &str) -> String {
+    source.replace(ONE_LAMP_WALK, TWO_LAMP_WALKS)
+}
+
 /// object.wgsl as the device takes it: without the attributes of the early
 /// depth test (`fs_blend_once`; `fs_depth_occlusion`, which then runs for
 /// the texels the depth would have ruled out, and writes the same) where
 /// the device does not know them, as on Metal. naga refuses a whole module
 /// for one entry point it cannot read, so every module made from
 /// object.wgsl (the scene, the stochastic transparency, the impostors)
-/// takes it from here (#3751).
+/// takes it from here (#3751). With two walks of the lamps on a Mac
+/// ([`one_lamp_walk`]).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    let mut source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    if !one_lamp_walk(std::env::var("AURORA_LAMP_WALKS").ok().as_deref(), cfg!(target_os = "macos")) {
+        source = two_lamp_walks(&source).into();
+    }
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {

@@ -459,6 +459,28 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
     assert!(object.contains("let legacy = !pbr_lit;"));
 }
 
+/// One walk of the lamps everywhere but on a Mac, whose compiler has not
+/// been tried with it, unless AURORA_LAMP_WALKS says otherwise; the source
+/// with two walks is the source with that one line changed.
+#[test]
+fn a_mac_keeps_the_two_walks_of_the_lamps() {
+    for (asked, mac, one) in [
+        (None, false, true),
+        (None, true, false),
+        (Some("1"), true, true),
+        (Some(" 2 "), false, false),
+        (Some("else"), false, true),
+        (Some("else"), true, false),
+    ] {
+        assert_eq!(crate::one_lamp_walk(asked, mac), one, "{asked:?}, on a Mac: {mac}");
+    }
+    let object = crate::object_wgsl();
+    let two = crate::two_lamp_walks(object);
+    assert_eq!(two.matches(crate::TWO_LAMP_WALKS).count(), 1);
+    assert!(!two.contains(crate::ONE_LAMP_WALK));
+    assert_eq!(two.replace(crate::TWO_LAMP_WALKS, crate::ONE_LAMP_WALK), object);
+}
+
 /// Under a classic sky a legacy face takes its colour and its highlights
 /// from one walk of the lamps (`legacy_local`): the light and the glare of
 /// the two walks, one for each (`ll_local_diffuse`, `legacy_local_spec`),
@@ -469,7 +491,8 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
 fn one_walk_of_the_lamps_lights_a_legacy_face_as_two_gpu() {
     let common = crate::common_wgsl().replace("\r\n", "\n");
     let object = crate::object_wgsl().replace("\r\n", "\n");
-    let mut source = surroundings(&common) + &shader_function(&common, "ll_local_diffuse", &[]);
+    let mut source =
+        surroundings(&common) + &shader_function(&common, "ll_local_diffuse", &[]) + &shader_function(&common, "projector_image_at", &[]);
     for name in [
         "not_finite",
         "ll_light_func",
@@ -542,8 +565,9 @@ fn rule(v: vec4<f32>) -> f32 {
     if (shown > 0u) { out |= 512u; }
     return f32(out);
 }";
-    assert!(
-        object.contains("local = legacy_local(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);"),
+    assert_eq!(
+        object.matches(crate::ONE_LAMP_WALK).count(),
+        1,
         "shade_material takes the lamps in one walk"
     );
     let quarter = std::f32::consts::FRAC_PI_2;
