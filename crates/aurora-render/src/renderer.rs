@@ -3010,6 +3010,8 @@ fn shade_once() -> bool {
         let mode = match std::env::var("AURORA_SHADE_ONCE").as_deref().map(str::trim) {
             Ok("1") => 1,
             Ok("alt") => 2,
+            // (the study of the two passes: once_check.rs)
+            Ok("check") => 1,
             _ => 0,
         };
         let seconds = std::env::var("AURORA_ALT_SECONDS").ok().and_then(|v| v.trim().parse().ok());
@@ -4480,6 +4482,8 @@ mod depth_commands;
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
 
+#[path = "once_check.rs"]
+mod once_check;
 #[path = "pipeline_fold.rs"]
 mod pipeline_fold;
 pub(crate) use pipeline_fold::note_gpu_error as note_fold_gpu_error;
@@ -7961,7 +7965,7 @@ impl Backend {
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
             size: std::mem::size_of::<PostU>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -21392,6 +21396,36 @@ impl Backend {
 
         prof.mark("scene_a");
         mark(&mut encoder, MARK_SCENE_A_END);
+        if let (true, Some(thin)) = (once_check::wanted(), once) {
+            let p = &self.pipelines;
+            let mut forward = vec![("generic", [&p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s])];
+            forward.extend(folded.map(|s| ("folded", [&s.opaque, &s.opaque_2s, &s.mask, &s.mask_2s])));
+            let planes = normals.is_some();
+            let mut lit = vec![("generic", if planes { &p.once_planes } else { &p.once })];
+            lit.extend(folded.map(|s| ("folded", if planes { &s.once_planes } else { &s.once })));
+            let lent = once_check::Lent {
+                device: &self.device,
+                frame_layout: &self.frame_layout,
+                records_layout: &self.records_layout,
+                tex_layout: &self.tex_layout,
+                paths: self.shader_paths,
+                depth: &self.targets.depth_ss,
+                thin,
+                size: self.targets.depth_ss_tex.size(),
+                color: &self.targets.color_tex,
+                forward,
+                once: lit,
+                bind: &|pass| bind_mesh(pass, &self.groups.a),
+                draw: &|pass, pipes| {
+                    let ranges = [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s];
+                    for (b, (pipe, r)) in pipes.into_iter().zip(ranges).enumerate() {
+                        draw(pass, pipe, r);
+                        draw_bin(pass, Some(pipe), b, b);
+                    }
+                },
+            };
+            once_check::frame(&lent, &mut encoder);
+        }
         // ---- deep snow's colour, before the scene copy and the rest of
         // the frame (the wet pass and the blended faces come over it).
         // Single sample: on the pixels its prepass marked, into scene pass
@@ -22909,6 +22943,7 @@ impl Backend {
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
         );
+        once_check::post(&self.device, &mut encoder, &self.post_buffer);
         // the viewfinder's histogram, of the live view only
         if let Some(exposure) = histogram
             && snapshot.is_none()
