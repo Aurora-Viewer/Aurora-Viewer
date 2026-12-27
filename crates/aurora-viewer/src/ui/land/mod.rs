@@ -669,6 +669,7 @@ impl LandUi {
             } else {
                 let mut picker = dialogs::ExperiencePicker::new(aurora_net::land::AL_ALLOW_EXPERIENCE, 42);
                 picker.search_now = true;
+                picker.selected = Some(crate::demo::land::XP_BEACH);
                 Dialog::ExperiencePicker(picker)
             });
             return;

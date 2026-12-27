@@ -900,18 +900,26 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
                 }
             }
         });
-    if let Some(answer) = buttons(
-        ui,
-        p,
-        aurora_i18n::tr!("common-choose"),
-        aurora_i18n::tr!("common-cancel"),
-        f.selected.is_some(),
-    ) {
-        if answer && let Some(id) = f.selected {
-            world.land.add_experience(f.kind, id);
+    ui.add_space(6.0);
+    right_row(ui, |ui| {
+        if super::super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
+            *close = true;
         }
-        *close = true;
-    }
+        let chosen = f.selected.is_some();
+        if super::button(ui, p, aurora_i18n::tr!("common-choose"), chosen).clicked()
+            && let Some(id) = f.selected
+        {
+            world.land.add_experience(f.kind, id);
+            *close = true;
+        }
+        // LLPanelExperiencePicker::onList / onBtnProfile: with a result
+        // selected; the picker stays open and nothing is added
+        if super::button(ui, p, aurora_i18n::tr!("common-view-profile"), chosen).clicked()
+            && let Some(id) = f.selected
+        {
+            world.experiences.open_profile(id);
+        }
+    });
 }
 
 /// LLFloaterSettingsPicker: the settings of the inventory and the library

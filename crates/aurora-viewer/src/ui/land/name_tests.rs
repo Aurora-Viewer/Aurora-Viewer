@@ -895,3 +895,43 @@ fn a_friend_is_suggested_by_a_name_not_shown() {
     harness.frame(vec![]);
     assert_eq!((harness.drawn("Quill Account"), harness.drawn("Vesper")), (1, 0));
 }
+
+/// LLPanelExperiencePicker::onList and onBtnProfile, in the Aurora and the
+/// Legacy window: "View profile" waits for a result, opens its profile,
+/// leaves the picker open and adds nothing.
+#[test]
+fn the_experience_picker_shows_a_result_s_profile() {
+    let view = aurora_i18n::tr!("common-view-profile");
+    let id = Uuid::from_u128(0x77);
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        experiences::open_picker(&mut harness.land, &mut harness.world, aurora_net::land::AL_ALLOW_EXPERIENCE);
+        let found = aurora_net::land::FoundExperience {
+            id,
+            name: "Lantern hunt".into(),
+            owner: Uuid::nil(),
+            maturity: 13,
+            properties: 0,
+        };
+        harness.world.land.experience_search = Some(("hunt".into(), Some(Some(vec![found]))));
+        for _ in 0..3 {
+            harness.frame(vec![]);
+        }
+
+        harness.click(view);
+        assert_eq!(harness.world.experiences.profile, None, "no result selected (classic: {classic})");
+
+        harness.click("Lantern hunt");
+        harness.click(view);
+        assert_eq!(harness.world.experiences.profile, Some(id), "classic: {classic}");
+        assert!(harness.land.dialog.is_some(), "the picker stays open");
+        let sel = harness.world.land.sel.as_ref().expect("selection");
+        assert!(sel.allowed_experiences.is_empty(), "nothing is added");
+        assert!(harness.lists_sent().is_empty(), "nothing is sent");
+
+        harness.click(aurora_i18n::tr!("common-choose"));
+        assert!(harness.land.dialog.is_none());
+        let sel = harness.world.land.sel.as_ref().expect("selection");
+        assert_eq!(sel.allowed_experiences, [id]);
+    }
+}

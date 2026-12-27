@@ -1,8 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llestateinfomodel.cpp, newview/llestateinfomodel.h,
+//   [Firestorm] newview/llestateinfomodel.cpp, newview/llestateinfomodel.h,
 //   newview/llfloaterregioninfo.cpp, newview/llpanelenvironment.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterexperiencepicker.cpp,
+//   newview/llpanelexperiencepicker.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -32,7 +36,7 @@ use super::{RegionAction, RegionUi, View};
 use crate::theme::Palette;
 use crate::ui::inventory::InvDrag;
 use crate::ui::sheet::{self, RowText, editable, line, semibold, srow, srow_ext, why};
-use crate::ui::widgets::{self, ActionKind};
+use crate::ui::widgets::{self, ActionKind, DialogButton};
 use crate::world::World;
 use crate::world::env_select::{SettingsCatalog, SettingsKind};
 use crate::world::estate::Role;
@@ -88,6 +92,9 @@ impl XpList {
     }
 }
 
+/// The experience picker's window.
+const EXPERIENCE_PICKER: &str = "region_experience_picker";
+
 /// The dialog on screen.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Dialog {
@@ -104,6 +111,8 @@ pub(crate) enum Dialog {
         query: String,
         maturity: u8,
         selected: Option<Uuid>,
+        /// The search field takes the keyboard on the picker's first frame.
+        focus: bool,
     },
     /// "This estate" or "all estates" (Estate…ExperienceAdd / Remove).
     Scope { list: XpList, add: bool, id: Uuid, all: bool },
@@ -126,7 +135,17 @@ impl Dialog {
             query: String::new(),
             maturity: 42,
             selected: None,
+            focus: true,
         }
+    }
+
+    /// The picker with that result selected (demo captures).
+    pub(crate) fn experience_selected(list: XpList, id: Uuid) -> Dialog {
+        let mut dialog = Dialog::experience(list);
+        if let Dialog::Experience { selected, .. } = &mut dialog {
+            *selected = Some(id);
+        }
+        dialog
     }
 
     pub(crate) fn notecard() -> Dialog {
@@ -722,6 +741,9 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &Vi
     if let Some(d) = s.estate_wide.demo.take() {
         // once the lists are there
         if world.estate.experiences.is_some() && world.estate.environment.is_some() {
+            if matches!(d, Dialog::Experience { .. }) {
+                world.land.search_experiences("");
+            }
             s.estate_wide.dialog = Some(d);
         } else {
             s.estate_wide.demo = Some(d);
@@ -735,8 +757,13 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &Vi
 
 fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, world: &mut World, mut dialog: Dialog) -> Option<Dialog> {
     let mut answer: Option<bool> = None;
-    let modal = widgets::Modal::new(egui::Id::unique("region_estate_wide")).show(ctx, |ui| {
-        ui.set_width(420.0);
+    // LLFloaterExperiencePicker is a floater, not a modal: "View profile"
+    // opens the experience's window beside it
+    let floating = matches!(dialog, Dialog::Experience { .. });
+    if matches!(dialog, Dialog::Experience { focus: true, .. }) {
+        widgets::expand_floater(ctx, EXPERIENCE_PICKER);
+    }
+    let mut body = |ui: &mut egui::Ui| {
         match &mut dialog {
             Dialog::Environment { track, filter, selected } => {
                 if super::interventions::head(
@@ -824,14 +851,16 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 query,
                 maturity,
                 selected,
+                focus,
             } => {
-                if super::interventions::head(ui, p, "flask-filled", aurora_i18n::tr!("ui-land-picker-experience-title"), false) {
-                    answer = Some(false);
-                }
                 let mut search = false;
                 ui.horizontal(|ui| {
                     let w = ui.available_width() - 90.0;
                     let r = widgets::clearable_search_box(ui, p, query, aurora_i18n::tr!("ui-land-picker-experience-hint"), w);
+                    // LLPanelExperiencePicker::postBuild
+                    if std::mem::take(focus) {
+                        r.request_focus();
+                    }
                     search = r.lost_focus() && widgets::enter_pressed(ui);
                     if widgets::flat_button(ui, p, aurora_i18n::tr!("common-search")).clicked() {
                         search = true;
@@ -903,8 +932,28 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                         }
                     });
                 let ok = selected.is_some();
-                if let Some(main) = super::interventions::footer(ui, p, "", aurora_i18n::tr!("common-choose"), ActionKind::Primary, ok) {
-                    answer = Some(main);
+                ui.add_space(14.0);
+                let button = |label, kind, enabled| DialogButton {
+                    icon: "",
+                    label,
+                    kind,
+                    enabled,
+                };
+                let buttons = [
+                    button(aurora_i18n::tr!("common-view-profile"), ActionKind::Flat, ok),
+                    button(aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
+                    button(aurora_i18n::tr!("common-choose"), ActionKind::Primary, ok),
+                ];
+                match widgets::dialog_buttons(ui, p, &buttons, 28.0) {
+                    // LLPanelExperiencePicker::onBtnProfile: the picker stays
+                    // open and nothing is added
+                    Some(0) => {
+                        if let Some(id) = *selected {
+                            world.experiences.open_profile(id);
+                        }
+                    }
+                    Some(i) => answer = Some(i == 2),
+                    None => {}
                 }
                 if double {
                     answer = Some(true);
@@ -997,8 +1046,27 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 }
             }
         }
-    });
-    if modal.should_close() && answer.is_none() {
+    };
+    let closed = if floating {
+        let mut open = true;
+        widgets::Floater::new(
+            EXPERIENCE_PICKER,
+            aurora_i18n::tr!("ui-land-picker-experience-title"),
+            ctx.content_rect().center() - Vec2::new(210.0, 200.0),
+            Vec2::new(420.0, 160.0),
+        )
+        .fixed()
+        .show(ctx, p, &mut open, body);
+        !open
+    } else {
+        widgets::Modal::new(egui::Id::unique("region_estate_wide"))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                body(ui);
+            })
+            .should_close()
+    };
+    if closed && answer.is_none() {
         answer = Some(false);
     }
     match answer {
@@ -1081,6 +1149,7 @@ pub(super) fn remove_dialog(v: &View, world: &mut World, list: XpList, id: Uuid)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_net::NetEvent;
 
     fn xp(n: u128, maturity: u8, properties: i32) -> FoundExperience {
         FoundExperience {
@@ -1124,5 +1193,179 @@ mod tests {
         assert_eq!(day_seconds(4.0, -8.0), (4 * 3600, 16 * 3600));
         assert_eq!(day_seconds(24.0, 3.5), (24 * 3600, 3 * 3600 + 1800));
         assert_eq!(day_seconds(4.0, 0.0), (4 * 3600, 24 * 3600));
+    }
+
+    /// The Region / Estate window over the demo's region, its owner in it.
+    struct Window {
+        ctx: egui::Context,
+        ui: RegionUi,
+        world: World,
+        settings: crate::settings::Settings,
+        time: f64,
+        open: bool,
+    }
+
+    impl Window {
+        fn on_experiences(classic: bool) -> Window {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for event in crate::demo::events() {
+                if matches!(
+                    event,
+                    NetEvent::LoggedIn(_) | NetEvent::MainRegionChanged { .. } | NetEvent::RegionHandshake(_)
+                ) {
+                    let _ = world.apply(event);
+                }
+            }
+            let handle = world.main_region.unwrap();
+            let info = world.regions.get_mut(&handle).unwrap().info.as_mut().unwrap();
+            std::sync::Arc::make_mut(info).owner = world.agent_id;
+            let mut ui = RegionUi {
+                page: super::super::Page::Manage,
+                ..Default::default()
+            };
+            if classic {
+                ui.demo_classic(super::super::ClassicTab::Experiences);
+            }
+            let mut window = Window {
+                ctx,
+                ui,
+                world,
+                settings: Default::default(),
+                time: 0.0,
+                open: true,
+            };
+            window.frame(vec![]);
+            window.ui.manage.nav.go(super::super::manage::Section::Experiences);
+            // what the simulator answers to the window's opening
+            window.world.estate.region = Some(std::sync::Arc::new(crate::demo::region::region_details()));
+            window.world.estate.experiences = Some(Some(Default::default()));
+            // the last "Add" shown is the blocked list's: a grid-wide one
+            let mut found = xp(XP, 13, XP_PROPERTY_GRID);
+            found.name = NAME.into();
+            window.world.land.experience_search = Some(("hunt".into(), Some(Some(vec![found]))));
+            for _ in 0..12 {
+                window.frame(vec![]);
+            }
+            window
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time += 0.1;
+            let p = crate::theme::Theme::default().palette();
+            let mut output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1400.0, 1000.0))),
+                    time: Some(self.time),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    self.ui.show(
+                        &self.ctx,
+                        &p,
+                        &mut self.world,
+                        &Default::default(),
+                        &Default::default(),
+                        None,
+                        &mut self.settings,
+                        &mut self.open,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        }
+
+        /// Where that text is drawn, the front window's first.
+        fn at(&mut self, label: &str) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center()),
+                    egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            let output = self.frame(vec![]);
+            // not a text the page's scroll hides
+            output
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| find(&s.shape, label).filter(|at| s.clip_rect.contains(*at)))
+        }
+
+        fn click(&mut self, label: &str) {
+            let pos = self.at(label).expect(label);
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
+        }
+
+        fn picking(&self) -> Option<Option<Uuid>> {
+            match &self.ui.estate_wide.dialog {
+                Some(Dialog::Experience { selected, .. }) => Some(*selected),
+                _ => None,
+            }
+        }
+    }
+
+    const XP: u128 = 0x77;
+    const NAME: &str = "Lantern hunt";
+
+    /// LLPanelExperiencePicker::onList and onBtnProfile, in the Aurora and
+    /// the Legacy window: "View profile" waits for a result, opens its
+    /// profile, leaves the picker open and adds nothing.
+    #[test]
+    fn the_picker_shows_a_result_s_profile() {
+        let view = aurora_i18n::tr!("common-view-profile");
+        for classic in [false, true] {
+            let mut w = Window::on_experiences(classic);
+            w.click(aurora_i18n::tr!("common-add"));
+            assert_eq!(w.picking(), Some(None), "classic: {classic}");
+            assert!(w.ctx.memory(|m| m.focused()).is_some(), "the name can be typed at once");
+            w.world.estate.take_commands();
+            w.world.experiences.take_commands();
+
+            w.click(view);
+            assert_eq!(w.world.experiences.profile, None, "no result selected (classic: {classic})");
+
+            w.click(NAME);
+            w.click(view);
+            let id = Uuid::from_u128(XP);
+            assert_eq!(w.world.experiences.profile, Some(id), "classic: {classic}");
+            assert_eq!(w.picking(), Some(Some(id)), "the picker stays open");
+            assert!(w.world.estate.take_commands().is_empty(), "nothing is added");
+
+            w.click(aurora_i18n::tr!("common-cancel"));
+            assert_eq!(w.picking(), None);
+        }
+    }
+
+    /// The picker goes with its window, as the reference's list editor
+    /// closes its own.
+    #[test]
+    fn the_picker_closes_with_the_window() {
+        let mut w = Window::on_experiences(false);
+        w.click(aurora_i18n::tr!("common-add"));
+        assert!(w.picking().is_some());
+        w.open = false;
+        w.frame(vec![]);
+        assert_eq!(w.picking(), None);
     }
 }

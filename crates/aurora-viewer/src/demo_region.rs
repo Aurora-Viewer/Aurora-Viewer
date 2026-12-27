@@ -169,7 +169,7 @@ fn parse(v: &str) -> Scenario {
             }
             "pick-trusted" => {
                 s.manage.section = Some(6);
-                s.estate_wide = Some(EstateWideDialog::experience(XpList::Trusted));
+                s.estate_wide = Some(EstateWideDialog::experience_selected(XpList::Trusted, XP_HUNT));
             }
             "ask-xp" => {
                 s.manage.section = Some(6);
