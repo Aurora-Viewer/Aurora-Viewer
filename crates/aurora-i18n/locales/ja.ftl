@@ -17413,6 +17413,7 @@ toolbar-preset-save-replace = この個人インターフェースを上書き
 toolbar-preset-save-unavailable = ここには保存できません。別の名前か、使用可能で編集可能な個人インターフェースを選択してください。
 
 toolbar-saved-missing = この保存したインターフェースは、もう一覧にありません。
+toolbar-saved-not-written = 保存したインターフェースをこのコンピュータに書き込めませんでした。Auroraは終了するまで再試行します。
 toolbar-saved-delete-confirm = 保存したインターフェース「{ $name }」を削除しますか？このコンピュータのすべてのアカウントから削除されます。インベントリのノートカードは変更されません。
 toolbar-import-notecard = ノートカードからインポート
 toolbar-import-notecard-short = インポート
