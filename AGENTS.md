@@ -665,6 +665,10 @@ Before each significant commit, and always before the PR:
     process of its own, since the language is shared by every test of a run
     (`ui/scripts.rs`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`).
 
+  A test that names its language, as those of the catalogues do
+  (`text_in("en", …)`, `format_in`), keeps its words written by hand: they
+  are what it checks.
+
   No check sees it: read your new tests again for this before the PR, and
   those of a PR you review.
 - **A helper generic over a closure is a thin shell.** Every closure is a
