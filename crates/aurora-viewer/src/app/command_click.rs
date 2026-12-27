@@ -64,6 +64,9 @@ impl App {
             command_alone(self.command, self.ctrl, self.shift, self.alt) && !self.command_is_taken()
         });
         self.command_click = click;
+        if taken && state == ElementState::Pressed {
+            self.game_control.buttons.left_is_right();
+        }
         WindowEvent::MouseInput {
             device_id,
             state,

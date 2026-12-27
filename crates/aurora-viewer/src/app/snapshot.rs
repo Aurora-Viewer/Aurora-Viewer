@@ -1655,7 +1655,11 @@ impl App {
                 }
                 Err(_) => return,
             };
-            let _ = tx.send(ProfileStep::Encoded(png.len()));
+            // nobody listens any more: the session ended (`end_upload`), and
+            // its photo is not posted
+            if tx.send(ProfileStep::Encoded(png.len())).is_err() {
+                return;
+            }
             let known = auth
                 .lock()
                 .as_ref()
@@ -1674,6 +1678,10 @@ impl App {
                     }
                 },
             };
+            // (asked again: the cookie took its time)
+            if tx.send(ProfileStep::Encoded(png.len())).is_err() {
+                return;
+            }
             let result = profile::post(&web, &cookie, png, &caption, add_location).await;
             let _ = tx.send(ProfileStep::Done(result));
         });
@@ -1772,7 +1780,10 @@ impl App {
                 }
                 Err(_) => return,
             };
-            let _ = tx.send(PostcardStep::Encoded);
+            // (nobody listens any more: the session ended, `end_upload`)
+            if tx.send(PostcardStep::Encoded).is_err() {
+                return;
+            }
             log::info!("photo: postcard of {} bytes", jpeg.len());
             let result = match url {
                 Some(url) => aurora_net::postcard::send(&http, &url, &postcard, jpeg).await,

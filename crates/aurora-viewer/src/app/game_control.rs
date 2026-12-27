@@ -110,6 +110,9 @@ pub struct SharedButtons {
     mouse: [bool; 2],
     /// Pressed for the controller, its release still to be said.
     said: [bool; 2],
+    /// The left button held on the mouse is read as the right one: a
+    /// Command-click (app/command_click.rs), until its release.
+    as_right: bool,
     /// The event the window is reading is the controller's.
     replaying: bool,
 }
@@ -129,14 +132,29 @@ impl SharedButtons {
     pub fn window_event(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::MouseInput { state, button, .. } if !self.replaying => {
-                if let Some(i) = Self::index(*button) {
+                if let Some(mut i) = Self::index(*button) {
+                    if i == 0 && std::mem::take(&mut self.as_right) && *state == ElementState::Released {
+                        i = 1;
+                    }
                     self.mouse[i] = *state == ElementState::Pressed;
                     // (its release ended the controller's press as well)
                     self.said[i] &= self.mouse[i];
                 }
             }
-            WindowEvent::Focused(false) => self.mouse = [false; 2],
+            WindowEvent::Focused(false) => {
+                self.mouse = [false; 2];
+                self.as_right = false;
+            }
             _ => {}
+        }
+    }
+
+    /// The left press just followed is a Command-click: what the viewer
+    /// holds from here on is the right button.
+    pub fn left_is_right(&mut self) {
+        if !self.replaying {
+            self.mouse = [false, true];
+            self.as_right = true;
         }
     }
 
@@ -803,6 +821,17 @@ mod tests {
         b.window_event(&mouse(right, true));
         b.window_event(&WindowEvent::Focused(false));
         assert!(b.tells(right, true) && b.tells(right, false));
+        // a Command-click holds the right button, not the left one, and its
+        // release is the left button's
+        b.window_event(&mouse(left, true));
+        b.left_is_right();
+        assert!(b.tells(left, true) && b.tells(left, false), "the left one is free");
+        assert!(!b.tells(right, true) && !b.tells(right, false));
+        b.window_event(&mouse(left, false));
+        assert_eq!(b.mouse, [false; 2]);
+        b.window_event(&mouse(left, true));
+        assert!(!b.tells(left, true) && !b.tells(left, false), "a plain click after it");
+        b.window_event(&mouse(left, false));
         // its own events are not the mouse's
         b.replaying = true;
         b.window_event(&mouse(right, true));
