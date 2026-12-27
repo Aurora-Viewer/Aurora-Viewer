@@ -386,7 +386,7 @@ pub(super) fn editor(
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("{}\n{}", attachment.item.name, attachment.item.desc));
-            let menu_open = super::super::menu::context_menu(&response, p, |ui| {
+            let _ = super::super::menu::context_menu(&response, p, |ui| {
                 let open = ui.scope(|ui| super::super::menu::item(ui, p, "folder-open-filled", aurora_i18n::tr!("common-open")));
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(id.with(("demo_attachment_open", marker)), open.response.rect));
@@ -400,6 +400,9 @@ pub(super) fn editor(
                     result.copy = Some(marker);
                 }
             });
+            // The popup is still drawn on the frame an outside click closes
+            // it, so only its live state decides whether it owns that click.
+            let menu_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
             // Attachment menus use a different response id than the TextEdit,
             // so the global text menu would otherwise open on top. Claim the
             // right click for this editor for the rest of the frame.
@@ -1385,6 +1388,148 @@ mod tests {
             click(pos, egui::PointerButton::Secondary, false),
         );
         assert!(menu.is_open(), "right-click on text opens the text menu");
+    }
+
+    #[test]
+    fn closing_attachment_menu_by_right_clicking_text_opens_text_menu() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut menu = crate::ui::text_menu::TextMenu::default();
+        let (mut source, mut text) = fixture();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        let marker = '\u{100000}';
+        let attachment = ctx
+            .data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+            .expect("attachment");
+        let index = text.chars().position(|c| c == marker).expect("attachment index");
+        let popup = id.with(("attachment", index)).with("popup");
+        for pressed in [true, false] {
+            frame_with_text_menu(
+                &ctx,
+                &mut menu,
+                &mut source,
+                &mut text,
+                true,
+                Appearance::Classic,
+                click(attachment.center(), egui::PointerButton::Secondary, pressed),
+            );
+        }
+        assert!(egui::Popup::is_id_open(&ctx, popup), "attachment menu opens");
+        assert!(!menu.is_open(), "global text menu must stay closed");
+        for _ in 0..2 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        assert!(attachment_menu_entries_laid_out(&ctx, marker));
+
+        let editor = ctx.read_response(id).expect("editor").rect;
+        let pos = egui::pos2(editor.left() + 8.0, editor.top() + 8.0);
+        assert!(
+            ['\u{100000}', '\u{100001}', '\u{100002}'].into_iter().all(|marker| {
+                ctx.data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+                    .is_none_or(|rect| !rect.contains(pos))
+            }),
+            "pick a text point clear of attachments"
+        );
+        for pressed in [true, false] {
+            frame_with_text_menu(
+                &ctx,
+                &mut menu,
+                &mut source,
+                &mut text,
+                true,
+                Appearance::Classic,
+                click(pos, egui::PointerButton::Secondary, pressed),
+            );
+        }
+        assert!(
+            !egui::Popup::is_id_open(&ctx, popup),
+            "right-click on text closes the attachment menu"
+        );
+        assert!(menu.is_open(), "the first right-click on text opens the text menu");
+    }
+
+    #[test]
+    fn attachment_claim_expires_before_later_text_right_click() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut menu = crate::ui::text_menu::TextMenu::default();
+        let (mut source, mut text) = fixture();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        let marker = '\u{100000}';
+        let attachment = ctx
+            .data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+            .expect("attachment");
+        let index = text.chars().position(|c| c == marker).expect("attachment index");
+        let popup = id.with(("attachment", index)).with("popup");
+        for pressed in [true, false] {
+            frame_with_text_menu(
+                &ctx,
+                &mut menu,
+                &mut source,
+                &mut text,
+                true,
+                Appearance::Classic,
+                click(attachment.center(), egui::PointerButton::Secondary, pressed),
+            );
+        }
+        assert!(egui::Popup::is_id_open(&ctx, popup), "attachment menu opens");
+        assert!(!menu.is_open(), "global text menu must stay closed");
+
+        let editor = ctx.read_response(id).expect("editor").rect;
+        let pos = egui::pos2(editor.left() + 8.0, editor.top() + 8.0);
+        assert!(
+            ['\u{100000}', '\u{100001}', '\u{100002}'].into_iter().all(|marker| {
+                ctx.data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+                    .is_none_or(|rect| !rect.contains(pos))
+            }),
+            "pick a text point clear of attachments"
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            Appearance::Classic,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            Appearance::Classic,
+            vec![key(egui::Key::Escape, false)],
+        );
+        for _ in 0..2 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        assert!(!egui::Popup::is_id_open(&ctx, popup), "Escape closes the attachment menu");
+        assert!(!menu.is_open());
+
+        for pressed in [true, false] {
+            frame_with_text_menu(
+                &ctx,
+                &mut menu,
+                &mut source,
+                &mut text,
+                true,
+                Appearance::Classic,
+                click(pos, egui::PointerButton::Secondary, pressed),
+            );
+        }
+        assert!(menu.is_open(), "a later right-click on text opens the text menu");
     }
 
     #[test]
