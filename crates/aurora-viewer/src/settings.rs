@@ -5005,6 +5005,11 @@ impl Settings {
             held.sync(self);
             held.restore(self);
         }
+        // (a distance the user set during the steps is told by them alone)
+        if let Some(mut hold) = self.autotune_hold {
+            hold.sync(self);
+            self.autotune_hold = Some(hold);
+        }
         if let Some(fov) = self.photo_fov_before.take() {
             self.camera.fov = fov;
         }

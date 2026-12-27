@@ -820,3 +820,199 @@ fn a_value_chosen_under_the_photo_quality_is_the_users_even_at_the_tuned_one() {
     );
     typed_or_reset(true);
 }
+
+/// The user's 256 m, tuned to 100 m as the draw distance steps start, then
+/// the photo quality: the user's is saved, and given back.
+#[test]
+fn the_photo_quality_during_the_steps_keeps_the_users_over_autotunes() {
+    let mut s = Holds::new();
+    for event in [Event::Tune, Event::Arrive, Event::PhotoOn] {
+        s.on(event);
+    }
+    assert_eq!(s.0.draw_stepping.map(|st| st.step), Some(32.0));
+    assert_eq!(Tuned::read(&s.0.to_saved()), USERS, "in the file");
+    s.all_end();
+    assert_eq!(Tuned::read(&s.0), USERS, "given back");
+}
+
+const USERS: Tuned = Tuned {
+    draw_distance: 256.0,
+    max_avatars: 30,
+};
+const TUNED: Tuned = Tuned {
+    draw_distance: 100.0,
+    max_avatars: 6,
+};
+
+/// What starts or ends one of the three holds of the draw distance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Event {
+    /// Autotune sets its values.
+    Tune,
+    /// A teleport: the draw distance steps start (over).
+    Arrive,
+    PhotoOn,
+    PhotoOff,
+    /// Autotune's Stop.
+    Stop,
+    /// A frame, the next step due.
+    Frame,
+}
+
+/// The settings and their clock, driven as the app does.
+#[derive(Clone)]
+struct Holds(Settings, Instant);
+
+impl Holds {
+    const EVERY: Duration = Duration::from_secs(20);
+
+    fn new() -> Self {
+        let s = Settings {
+            draw_distance: USERS.draw_distance,
+            max_avatars: USERS.max_avatars,
+            ..Settings::default()
+        };
+        Self(s, Instant::now())
+    }
+
+    /// Whether `event` can happen now: Autotune waits while another holds.
+    fn can(&self, event: Event) -> bool {
+        let photo = self.0.photo_held.is_some();
+        match event {
+            Event::Tune => !Hold::others_hold(&self.0) && Tuned::read(&self.0) != TUNED,
+            Event::Arrive | Event::Frame => true,
+            Event::PhotoOn => !photo,
+            Event::PhotoOff => photo,
+            Event::Stop => self.0.autotune_hold.is_some(),
+        }
+    }
+
+    fn on(&mut self, event: Event) {
+        use crate::settings::draw_stepping::{Tick, start, tick};
+        let Self(s, now) = self;
+        match event {
+            Event::Tune => {
+                let mut h = s.autotune_hold.take().unwrap_or_else(|| Hold::new(s));
+                h.write(s, TUNED);
+                s.autotune_hold = Some(h);
+            }
+            // App::start_draw_stepping
+            Event::Arrive => {
+                let (steps, value) = start(s.draw_stepping, s.draw_distance, Self::EVERY, *now);
+                (s.draw_stepping, s.draw_distance) = (Some(steps), value);
+            }
+            // App::photo_quality
+            Event::PhotoOn => s.photo_held = Some(crate::snapshot::quality::boost(s)),
+            Event::PhotoOff => {
+                let mut held = s.photo_held.take().expect("held");
+                held.sync(s);
+                held.restore(s);
+            }
+            // App::autotune_stop
+            Event::Stop => s.autotune_hold.take().expect("held").restore(s),
+            // App::step_draw_distance
+            Event::Frame => {
+                *now += Self::EVERY;
+                if let Some(steps) = s.draw_stepping {
+                    match tick(steps, s.draw_distance, true, false, Self::EVERY, *now) {
+                        Tick::Wait => {}
+                        Tick::Step(next, value) => (s.draw_stepping, s.draw_distance) = (Some(next), value),
+                        Tick::End(value) => (s.draw_stepping, s.draw_distance) = (None, value),
+                    }
+                }
+                self.frame_ends();
+            }
+        }
+    }
+
+    /// The rest of a frame, after the interface: App::photo_quality, then
+    /// App::autotune_frame.
+    fn frame_ends(&mut self) {
+        let s = &mut self.0;
+        if let Some(mut held) = s.photo_held.take() {
+            held.sync(s);
+            s.photo_held = Some(held);
+        }
+        if let Some(mut h) = s.autotune_hold.take() {
+            h.sync(s);
+            s.autotune_hold = Some(h);
+        }
+    }
+
+    /// The photo window closed, the steps climbed, Autotune stopped.
+    fn all_end(&mut self) {
+        for event in [Event::PhotoOff, Event::Frame, Event::Frame, Event::Frame, Event::Frame, Event::Stop] {
+            if self.can(event) {
+                self.on(event);
+            }
+        }
+        assert_eq!(self.0.draw_stepping, None);
+    }
+}
+
+/// Every order in which Autotune, the draw distance steps and the photo
+/// quality can start and end, six events deep: after each, the user's values
+/// are the ones saved and given back, and a choice of theirs at the very
+/// tuned values is kept, by the sliders or by a level.
+#[test]
+fn the_three_holds_keep_the_users_values_in_any_order() {
+    fn check(at: &Holds, expected: Tuned, what: &str, path: &[Event]) {
+        assert_eq!(Tuned::read(at.0.own().as_ref()), expected, "{what}, saved after {path:?}");
+        let mut end = at.clone();
+        end.all_end();
+        assert_eq!(Tuned::read(&end.0), expected, "{what}, given back after {path:?}");
+    }
+    fn walk(at: &Holds, users: bool, path: &mut Vec<Event>, seen: &mut usize) {
+        *seen += 1;
+        // (a frame or an arrival with both the steps and the photo quality
+        // on: these two take each other's distance for the user's, without
+        // Autotune too)
+        if users {
+            check(at, USERS, "the user's", path);
+        }
+        // (a slider already at the tuned value is not moved)
+        let (mut slid, mut chosen, live) = (at.clone(), USERS, Tuned::read(&at.0));
+        if live.max_avatars != TUNED.max_avatars {
+            slid.0.max_avatars = TUNED.max_avatars;
+            chosen.max_avatars = TUNED.max_avatars;
+        }
+        if live.draw_distance != TUNED.draw_distance {
+            slid.0.draw_distance = TUNED.draw_distance;
+            chosen.draw_distance = TUNED.draw_distance;
+            assert_eq!(
+                Tuned::read(slid.0.own().as_ref()),
+                chosen,
+                "the sliders, saved at once after {path:?}"
+            );
+            slid.frame_ends();
+            check(&slid, chosen, "the sliders", path);
+        }
+        Hold::chosen(&mut slid.0);
+        check(&slid, TUNED, "a level", path);
+        if path.len() == 6 {
+            return;
+        }
+        for event in [
+            Event::Tune,
+            Event::Arrive,
+            Event::PhotoOn,
+            Event::PhotoOff,
+            Event::Stop,
+            Event::Frame,
+        ] {
+            if !at.can(event) {
+                continue;
+            }
+            let mut next = at.clone();
+            next.on(event);
+            let photo = at.0.photo_held.is_some();
+            let mixed = photo && (event == Event::Arrive || event == Event::Frame && at.0.draw_stepping.is_some());
+            path.push(event);
+            walk(&next, users && !mixed, path, seen);
+            path.pop();
+        }
+    }
+    let mut seen = 0;
+    walk(&Holds::new(), true, &mut Vec::new(), &mut seen);
+    assert!(seen > 1000, "{seen} orders");
+}
