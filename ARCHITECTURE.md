@@ -2543,6 +2543,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ packaging/licenses/         cargo-about configuration and template of THIRD-PARTY-LICENSES.md
 ├─ packaging/linux/            desktop entry of the Linux archive (`aurora-viewer.desktop`; its icon is the colour logo of `assets/branding/`)
 ├─ packaging/macos/            `Info.plist` of `Aurora Viewer.app` (its texts translated in `*.lproj/InfoPlist.strings`) and the entitlements of its hardened runtime; `scripts/package-macos.ps1` builds the bundle, the release signs it
+├─ packaging/media-plugins/    patches of Dullahan (Windows, Linux) and of the web page plugin (Windows) that the "Media plugins" workflow applies when it builds the media plugins pack
 ├─ scripts/                     tools for agents and humans (PowerShell)
 │  ├─ automation-window-border.ps1 dashed yellow outline of the automated-test windows (Windows)
 │  ├─ compile-cost.py           LLVM IR of the viewer crate per function, file and crate, and the copies of generic functions; compares two runs (Python, tested by `test-compile-cost.py`, docs/TESTING.md "Compile cost")
