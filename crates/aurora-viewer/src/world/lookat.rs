@@ -1,15 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/character/attentions.xml,
-//   newview/skins/default/xui/en/panel_preferences_firestorm.xml,
-//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//   [Firestorm] newview/character/attentions.xml,
+//     newview/skins/default/xui/en/panel_preferences_firestorm.xml,
+//     newview/skins/default/xui/en/panel_preferences_privacy.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
-//   newview/llagentcamera.h, llmath/llcoordframe.cpp, llmath/llcoordframe.h,
-//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
-//   newview/llstartup.cpp, newview/llviewercontrol.cpp,
-//   newview/llviewerwindow.cpp
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//     newview/llagentcamera.cpp, newview/llagentcamera.h,
+//     llmath/llcoordframe.cpp, llmath/llcoordframe.h,
+//     newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//     newview/llstartup.cpp, newview/llviewercontrol.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Armin Weatherwax (AW, private look-at, from the Kokua
@@ -19,6 +19,10 @@
 //     look-at options, static eyes), Liny Odell (FS:LO, look-at target
 //     limit) after a patch by Chaser Zaks, and Zi Ree (FS:Zi, Bento idle
 //     pose on arrival)
+//   [Second Life viewer] newview/llagentcamera.cpp,
+//     newview/llviewerwindow.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
