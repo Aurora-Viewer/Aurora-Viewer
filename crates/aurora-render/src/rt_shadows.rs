@@ -234,6 +234,11 @@ pub struct Motion {
     /// How far its pose moves its points a frame besides, lately (m): a
     /// skeleton built again ([`Skeleton::pace`]).
     pub pace: f32,
+    /// The body it is part of ([`body_of`]): an avatar's or an animated
+    /// object's skeleton, one with a rigged face traced, with all it wears,
+    /// which move together; or an object that moves, alone. 0 for a placed
+    /// face, part of none.
+    pub body: u32,
 }
 
 impl Motion {
@@ -242,6 +247,7 @@ impl Motion {
     const UNKNOWN: Self = Self {
         came: [0.0; 12],
         pace: PACE_UNKNOWN,
+        body: 0,
     };
 
     /// Of an instance placed by `then` last frame and by `now` this one
@@ -260,6 +266,7 @@ impl Motion {
         Self {
             came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
             pace: 0.0,
+            body: 0,
         }
     }
 
@@ -270,6 +277,7 @@ impl Motion {
         for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
             *word = value.to_bits();
         }
+        words[MOTION_WORDS - 1] = self.body;
         words
     }
 
@@ -285,7 +293,31 @@ impl Motion {
 
 /// Words before the records of each instance of the posed top level: its
 /// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
-const MOTION_WORDS: usize = 13;
+const MOTION_WORDS: usize = 14;
+
+/// The bit of the body of an object that moves alone ([`body_of`]).
+const BODY_ALONE: u32 = 1 << 31;
+
+/// The body of the instance keyed `key`, never 0. `worn`: its block of the
+/// palettes buffer (`types::PALETTE_STRIDE` entries) is a skeleton's, whose
+/// first entry keys its rigged meshes, and whose attachment points key the
+/// objects it wears unrigged: one body, the block's, plus one. Otherwise
+/// the key is the matrix of an object that moves (the viewer's
+/// `scene/anchors.rs` movers, up to 256 unrelated ones a block): a body of
+/// its own.
+///
+/// A block is known for a skeleton's by a rigged face traced in it: the
+/// records say nothing else of it, and a mover's matrix can sit where an
+/// attachment point's would. What an avatar with no such face wears (its
+/// own skin hidden, nothing rigged on it) are so bodies alone, and their
+/// shadows on each other count as ones that move, as they always did.
+fn body_of(key: u32, worn: bool) -> u32 {
+    if worn {
+        key / crate::types::PALETTE_STRIDE + 1
+    } else {
+        BODY_ALONE | key
+    }
+}
 /// How far a live morph at its full weight usually moves a vertex (m): an
 /// eyelid, a lip.
 const MORPH_REACH: f32 = 0.005;
@@ -2672,6 +2704,12 @@ fn choose_rebuilds(
             out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
+    // the blocks of the palettes that are a skeleton's (`body_of`), in order
+    let rigged: Vec<u32> = skeletons
+        .iter()
+        .filter(|(_, s)| s.first & flags::SKINNED != 0)
+        .map(|(&key, _)| key / stride as u32)
+        .collect();
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
@@ -2685,6 +2723,7 @@ fn choose_rebuilds(
         s.anchor_was = anchor;
         let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
+        motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -3143,6 +3182,8 @@ struct Ab {
     /// `fold`: whether an alpha-masked face met from its front lies on the
     /// surface under it.
     fold: bool,
+    /// `gap`: the normal of a pixel seen between nearer things.
+    gap: bool,
     /// `normal`: how a hit's normal is placed in the world.
     normal: bool,
     /// `layer`: the shadow of a pane of glass near the surface it shades.
@@ -3172,6 +3213,8 @@ struct Ab {
     /// `around`: the ambient occlusion's frame taken with its surface around
     /// where its history is short.
     around: bool,
+    /// `body`: a lamp's shadow that a body casts on itself.
+    body: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3195,6 +3238,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         march: false,
         facet: false,
         fold: false,
+        gap: false,
         normal: false,
         layer: false,
         lying: false,
@@ -3208,6 +3252,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         motion: false,
         smooth: false,
         around: false,
+        body: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3223,6 +3268,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "march" => ab.march = true,
             "facet" => ab.facet = true,
             "fold" => ab.fold = true,
+            "gap" => ab.gap = true,
             "normal" => ab.normal = true,
             "layer" => ab.layer = true,
             "lying" => ab.lying = true,
@@ -3235,6 +3281,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "motion" => ab.motion = true,
             "smooth" => ab.smooth = true,
             "around" => ab.around = true,
+            "body" => ab.body = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3386,6 +3433,13 @@ fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
 }
 
+/// Whether `body` is taken out this frame: the shadow a lamp's ray finds
+/// then counts as one that moves by how far what casts it moved, as it
+/// did, whatever it falls on (rt_lights.wgsl `lamp_trace`).
+fn ab_body_off() -> bool {
+    ab_out().is_some_and(|ab| ab.body)
+}
+
 /// Whether `facet` is taken out this frame: a ray from a face turned from
 /// the light is then stopped by every face it meets but its own rounding's,
 /// whichever side it meets it from, as it was (rt_common.wgsl
@@ -3400,6 +3454,22 @@ fn ab_facet_off() -> bool {
 fn ab_fold_off() -> bool {
     ab_out().is_some_and(|ab| ab.fold)
 }
+
+/// Whether `gap` is taken out this frame: a pixel seen between nearer
+/// things then takes its normal from them, as it did (rt_view.wgsl
+/// `normal_at`).
+fn ab_gap_off() -> bool {
+    ab_out().is_some_and(|ab| ab.gap)
+}
+
+/// The last word of a pass' `camera`: its normal mode (0 where it has
+/// none), with [`ab_gap_off`] beside it, as every pass that reads a normal
+/// from the depths has that word (rt_view.wgsl `gaps_as_before`).
+fn view_word(normals: f32) -> f32 {
+    normals + if ab_gap_off() { GAP_OUT } else { 0.0 }
+}
+
+const GAP_OUT: f32 = 0.0625;
 
 /// Whether `smooth` is taken out this frame: the lamps' and the indirect
 /// light's passes then take a mesh's smooth normal more than 45° from its
@@ -3541,7 +3611,7 @@ fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {
 
 /// The traced lights' shader: the shared parts, `diag_note` (`noted`: with
 /// `AURORA_RT_LIGHTS_DIAG`'s notes), then rt_lights.wgsl.
-fn lights_source(noted: bool) -> String {
+pub(crate) fn lights_source(noted: bool) -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -5929,7 +5999,7 @@ impl RtShadows {
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let u = ParamsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
-            camera: camera.extend(1.0).to_array(),
+            camera: camera.extend(view_word(1.0)).to_array(),
             light: light
                 .normalize_or(glam::Vec3::Z)
                 .extend(if light_up { 1.0 } else { 0.0 })
@@ -7718,7 +7788,7 @@ impl Gi {
 
 /// The traced indirect light's shader: the shared parts, the probes' read
 /// (crate::gi), then rt_gi.wgsl.
-fn reflect_source() -> String {
+pub(crate) fn reflect_source() -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -7732,7 +7802,7 @@ fn reflect_source() -> String {
 
 /// `counted`: with the hooks of `AURORA_RT_GI_DIAG=count`
 /// (rt_gi_counts.rs).
-fn gi_source(counted: bool) -> String {
+pub(crate) fn gi_source(counted: bool) -> String {
     let read = if counted {
         crate::gi::bound_sample_source_with(&crate::rt_gi_counts::hooks())
     } else {
@@ -8293,7 +8363,7 @@ impl RtShadows {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: history_projection(clip_from_world, light.unjittered, l.prev_unjittered).to_cols_array_2d(),
             prev_clip_from_clip: reproj.to_cols_array_2d(),
-            camera: camera.extend(normals).to_array(),
+            camera: camera.extend(view_word(normals)).to_array(),
             prev_camera: l.prev_camera.extend(if tinted { 1.0 } else { 0.0 }).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [
@@ -8325,7 +8395,7 @@ impl RtShadows {
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
                     // (16 more for the history's old place, `ab_off`)
-                    uncovered as f32 + if old_place { 16.0 } else { 0.0 },
+                    uncovered as f32 + if old_place { 16.0 } else { 0.0 } + if ab_body_off() { 32.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -8795,7 +8865,7 @@ impl RtShadows {
             // (2: the prepass's motion is not read, rt_history.wgsl)
             camera: light
                 .camera
-                .extend(round.normal_mode(receivers.motion.is_some(), ab_smooth_off()))
+                .extend(view_word(round.normal_mode(receivers.motion.is_some(), ab_smooth_off())))
                 .to_array(),
             prev_camera: g.prev_camera.extend(1.0).to_array(),
             lit: light.lit(),
@@ -9218,7 +9288,7 @@ impl RtShadows {
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
-            camera: light.camera.extend(if normals.is_some() { 1.0 } else { 0.0 }).to_array(),
+            camera: light.camera.extend(view_word(if normals.is_some() { 1.0 } else { 0.0 })).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [
@@ -10396,6 +10466,156 @@ mod tests {
         assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
     }
 
+    /// rt_view.wgsl's normal and ray start (`normal_at`, `ray_origin`) at a
+    /// pixel of what `scene` draws, as a rule for `blend_tests::evaluate`:
+    /// v.xy the pixel, v.zw `scene`'s own. `scene` is the body of a function
+    /// of the pixel `q`, `way` from the eye through it and `along` that way's
+    /// part of the view's axis, giving the depth (0: the sky). `gives` is
+    /// what the rule returns, of `here` the pixel's place from the eye, `n`
+    /// its normal, `start` its rays' and `lift`; `before`: with `gap` out.
+    fn depths_rule(scene: &str, gives: &str, before: bool) -> String {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let from = view.find("fn from_eye(").expect("from_eye");
+        let to = view
+            .find("// How far along a ray from a pixel the layers")
+            .expect("the layers' reach");
+        let read = "textureLoad(depth_tex, clamp(pixel, vec2<i32>(0), size - vec2<i32>(1)), 0)";
+        assert_eq!(view[from..to].matches(read).count(), 1, "depth_at reads the depth once");
+        let look = glam::Vec3::new(0.97, 0.0, -0.24);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, GAP_SCREEN[0] / GAP_SCREEN[1], 0.1);
+        let view_at = glam::camera::rh::view::look_at_mat4(GAP_EYE, GAP_EYE + look, glam::Vec3::Z);
+        let world_from_clip = (proj * view_at).inverse();
+        let columns: Vec<String> = world_from_clip.to_cols_array().iter().map(|v| format!("{v:?}")).collect();
+        format!(
+            "struct Params {{ world_from_clip: mat4x4<f32>, camera: vec4<f32>, screen: vec4<f32> }}
+var<private> params: Params;
+var<private> tex_clock: vec4<u32>;
+var<private> given: vec4<i32>;
+fn scene_depth(q: vec2<i32>) -> f32 {{
+    let way = from_eye(q, 0.05);
+    let along = dot(way, normalize(vec3<f32>(0.97, 0.0, -0.24)));
+    {scene}
+}}
+{}
+fn rule(v: vec4<f32>) -> f32 {{
+    params.world_from_clip = mat4x4<f32>({});
+    params.camera = vec4<f32>({:?}, {:?}, {:?}, {:?});
+    params.screen = vec4<f32>({:?}, {:?}, {:?}, {:?});
+    given = vec4<i32>(v);
+    let depth = scene_depth(given.xy);
+    if (depth <= 0.0) {{ return -9.0; }}
+    let here = from_eye(given.xy, depth);
+    let n = normal_at(given.xy, depth);
+    let lift = ray_lift(length(here));
+    let start = ray_origin(params.camera.xyz + here, n, length(here));
+    {gives}
+}}",
+            view[from..to].replace(read, "scene_depth(pixel)"),
+            columns.join(", "),
+            GAP_EYE.x,
+            GAP_EYE.y,
+            GAP_EYE.z,
+            if before { 1.0 + GAP_OUT } else { 1.0 },
+            GAP_SCREEN[0],
+            GAP_SCREEN[1],
+            1.0 / GAP_SCREEN[0],
+            1.0 / GAP_SCREEN[1],
+        )
+    }
+
+    /// For [`depths_rule`]: a level floor seen between leaves close to the
+    /// eye. v.z is how many more pixels show the floor to the pixel's left
+    /// and right, v.w above and below it (a + 3 b, each 0 to 2); a leaf hides
+    /// it everywhere else, 2 m from the eye and up to half as far again.
+    const LEAVES: &str = "let o = q - given.xy;
+    let floor_there = o.x >= -(given.z % 3) && o.x <= given.z / 3 && o.y >= -(given.w % 3) && o.y <= given.w / 3;
+    var h = u32(q.x / 2) * 73856093u ^ u32(q.y / 2) * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    let leaf = 2.0 + f32((h ^ (h >> 16u)) % 1000u) / 1000.0;
+    return 0.1 / select(leaf, params.camera.z / -way.z * along, floor_there && way.z < 0.0);";
+
+    /// For [`depths_rule`]: a ball v.z cm wide, 3 m from the eye in the
+    /// middle of the view, before the sky.
+    const BALL: &str = "let axis = normalize(vec3<f32>(0.97, 0.0, -0.24));
+    let dir = normalize(way);
+    let r = f32(given.z) * 0.005;
+    let b = dot(dir, axis) * 3.0;
+    let inside = r * r - (9.0 - b * b);
+    if (inside <= 0.0) { return 0.0; }
+    return 0.1 / ((b - sqrt(inside)) * dot(dir, axis));";
+
+    /// [`depths_rule`]'s eye over the floor (m) and its screen (pixels).
+    const GAP_EYE: glam::Vec3 = glam::Vec3::new(0.0, 0.0, 1.9);
+    const GAP_SCREEN: [f32; 2] = [1067.0, 667.0];
+
+    // A pixel's normal is read from the depths beside it. Where the view
+    // goes past a tree close to the eye, the ground shows in the gaps
+    // between its needles a pixel or two at a time, and what stands beside
+    // such a pixel is a leaf metres nearer. The normal then came from the
+    // leaf's place and the ground's, and the pixel's rays started under the
+    // ground, where every one is stopped: no sky, no sun, no moon. The
+    // pixel kept that for as long as its history lasts, and once the tree
+    // was past, the ground showed a dark dot in the place of each gap
+    // (2026-12-21, grid).
+    #[test]
+    fn a_floor_seen_between_leaves_starts_its_rays_over_itself() {
+        let sides = |least: i32| {
+            (0..9).flat_map(move |x| (0..9).map(move |y| (x, y))).filter(move |(x, y)| {
+                let told = |s: i32| s % 3 >= least || s / 3 >= least || (least == 1 && s % 3 >= 1 && s / 3 >= 1);
+                least == 0 || (told(*x) && told(*y))
+            })
+        };
+        let pixels = |least: i32| -> Vec<[f32; 4]> {
+            (0..12)
+                .flat_map(|x| (0..12).map(move |y| (40 + x * 89, 330 + y * 27)))
+                .flat_map(|(x, y)| sides(least).map(move |(a, b)| [x as f32, y as f32, a as f32, b as f32]))
+                .collect()
+        };
+        let every = pixels(0);
+        let Some(starts) = crate::blend_tests::evaluate(&depths_rule(LEAVES, "return start.z / lift;", false), &every) else {
+            return;
+        };
+        let under = starts.iter().filter(|start| **start <= 0.0).count();
+        // (a leaf's two pixels line up with the floor by chance now and then)
+        assert!(
+            under * 1000 <= every.len(),
+            "of {} pixels, {under} start their rays under the floor",
+            every.len()
+        );
+        // two pixels of the floor on a side of each axis tell its normal
+        let told = pixels(2);
+        let normals = crate::blend_tests::evaluate(&depths_rule(LEAVES, "return n.z;", false), &told).expect("a GPU, as above");
+        let off = normals.iter().filter(|up| **up < 0.999).count();
+        assert_eq!(off, 0, "of {} pixels, these lost the floor's normal", told.len());
+    }
+
+    // The outline of a round thing turns from the eye by more from one pixel
+    // to the next the nearer it is: its neighbours are the same surface
+    // still, and its normal stays read from them (`STEP_BEND`), no further
+    // from the ball's own than before `gap`.
+    #[test]
+    fn a_balls_outline_keeps_its_normal() {
+        for wide in [8, 30, 70] {
+            let pixels: Vec<[f32; 4]> = (0..160)
+                .flat_map(|x| (0..160).map(move |y| [(453 + x) as f32, (253 + y) as f32, wide as f32, 0.0]))
+                .collect();
+            let lean = "let own = normalize(here - 3.0 * normalize(vec3<f32>(0.97, 0.0, -0.24)));
+    return degrees(acos(clamp(dot(n, own), -1.0, 1.0)));";
+            let Some(now) = crate::blend_tests::evaluate(&depths_rule(BALL, lean, false), &pixels) else {
+                return;
+            };
+            let before = crate::blend_tests::evaluate(&depths_rule(BALL, lean, true), &pixels).expect("a GPU, as above");
+            let ball: Vec<(f32, f32)> = now.iter().copied().zip(before).filter(|(now, _)| *now >= 0.0).collect();
+            assert!(ball.len() > 100, "{wide} cm: {} pixels", ball.len());
+            let worse = ball.iter().filter(|(now, before)| *now > before + 3.0).count();
+            assert!(
+                worse * 200 <= ball.len(),
+                "{wide} cm: of {} pixels, {worse} lean further from the ball's normal",
+                ball.len()
+            );
+        }
+    }
+
     /// `name` of `shader` (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
     /// `face_normal`) as a rule for `blend_tests::evaluate`, in a pass whose
     /// normal mode is `mode`: v.xy what the normals target holds at the
@@ -10578,6 +10798,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             march: false,
             facet: false,
             fold: false,
+            gap: false,
             normal: false,
             layer: false,
             lying: false,
@@ -10591,6 +10812,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             motion: false,
             smooth: false,
             around: false,
+            body: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10611,6 +10833,17 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("march"), Ok(Ab { march: true, ..none }));
         assert_eq!(ab_of("facet"), Ok(Ab { facet: true, ..none }));
         assert_eq!(ab_of("fold"), Ok(Ab { fold: true, ..none }));
+        assert_eq!(ab_of("gap"), Ok(Ab { gap: true, ..none }));
+        // (`gap` rides in the normal mode's word and moves none of its own
+        // tests: rt_view.wgsl `gaps_as_before`, rt_history.wgsl)
+        for mode in [0.0, 1.0, 1.25, 2.0, 2.25f32] {
+            let word = mode + GAP_OUT;
+            assert!((mode * 8.0).fract() <= 0.25 && (word * 8.0).fract() > 0.25, "{mode}");
+            assert_eq!(
+                (word < 0.5, word < 1.5, word.fract() > 0.125),
+                (mode < 0.5, mode < 1.5, mode.fract() > 0.125)
+            );
+        }
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
@@ -10621,6 +10854,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
+        assert_eq!(ab_of("body"), Ok(Ab { body: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
             Ok(Ab {
@@ -10633,6 +10867,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 march: false,
                 facet: false,
                 fold: false,
+                gap: false,
                 normal: false,
                 layer: false,
                 lying: false,
@@ -10646,6 +10881,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 motion: false,
                 smooth: false,
                 around: false,
+                body: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -11212,18 +11448,100 @@ fn rule(v: vec4<f32>) -> f32 {{
         let moved = Motion {
             came: std::array::from_fn(|k| k as f32),
             pace: 0.25,
+            body: 5,
         };
         let mut list = Vec::new();
         let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
         let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
         // an instance's custom index: its records, its motion just before
-        assert_eq!((starts, more), (vec![13, 28], vec![42]));
-        assert_eq!(list.len(), 43);
-        assert_eq!((&list[..13], &list[13..15]), (&[0u32; 13][..], &[7, 8][..]));
-        let words: Vec<f32> = list[15..28].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!((starts, more), (vec![14, 30], vec![45]));
+        assert_eq!(list.len(), 46);
+        assert_eq!((&list[..14], &list[14..16]), (&[0u32; 14][..], &[7, 8][..]));
+        let words: Vec<f32> = list[16..29].iter().map(|w| f32::from_bits(*w)).collect();
         assert_eq!(words[..12], moved.came);
-        assert_eq!((words[12], list[28]), (0.25, 9));
-        assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+        // its pace, then its body in the word before its records
+        // (rt_common.wgsl `caster_body`)
+        assert_eq!((words[12], list[29], list[30]), (0.25, 5, 9));
+        assert_eq!((f32::from_bits(list[43]), list[44], list[45]), (PACE_UNKNOWN, 0, 10));
+        let wgsl = include_str!("shaders/rt_common.wgsl");
+        assert!(wgsl.contains("return posed_records[custom - 1u];"));
+    }
+
+    #[test]
+    fn rt_shadows_an_avatar_and_what_it_wears_are_one_body() {
+        let stride = crate::types::PALETTE_STRIDE;
+        // a skeleton's own key is its palette's first entry; an unrigged
+        // object it wears is keyed by its attachment point's, an anchor of
+        // the same palette
+        let avatar = 3 * stride;
+        let worn = avatar + crate::types::SKELETON_ANCHOR + 5;
+        assert_eq!(body_of(avatar, true), body_of(worn, true));
+        assert_eq!(body_of(avatar, true), body_of(avatar + stride - 1, true));
+        // the next skeleton is another body, and none is 0, a placed face's
+        assert_ne!(body_of(avatar, true), body_of(avatar + stride, true));
+        assert_ne!(body_of(0, true), 0);
+        assert_eq!(Motion::default().body, 0);
+        // objects that move share a block of matrices, a matrix each, and
+        // nothing else: each is a body alone, and none a skeleton's
+        let (car, door) = (7 * stride + 208, 7 * stride + 209);
+        assert_ne!(body_of(car, false), body_of(door, false));
+        assert_ne!(body_of(car, false), body_of(car, true));
+        assert_ne!(body_of(0, false), 0);
+        // in the tracker: a rigged skeleton, an object worn on it, and an
+        // object that moves in another block, at an attachment point's place
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let identity = glam::Mat4::IDENTITY;
+        read_placed(&mut t, crate::types::SKELETON_ANCHOR + 5, 40, identity, flags::ANCHORED);
+        read_placed(&mut t, stride + crate::types::SKELETON_ANCHOR + 5, 41, identity, flags::ANCHORED);
+        let palettes = vec![identity.to_cols_array_2d(); 2 * stride as usize];
+        let bodies: Vec<u32> = motions(&mut t, &palettes).iter().map(|m| m.1.body).collect();
+        assert_eq!(bodies, [1, 1, BODY_ALONE | (stride + crate::types::SKELETON_ANCHOR + 5)]);
+    }
+
+    /// A skeleton keyed 0 that did not move: nothing but its body.
+    const STILL: Motion = Motion {
+        came: [0.0; 12],
+        pace: 0.0,
+        body: 1,
+    };
+
+    /// A lamp's shadow that a body casts on itself is no shadow that moves:
+    /// what casts it and what it falls on go together. Counted by how far
+    /// the caster went, as on a wall, every such shadow on an avatar that
+    /// sways lost its history, and under two lamps or more the lamps' share
+    /// was a grain on it (`AURORA_RT_AB`'s `body` shows it).
+    #[test]
+    fn a_lamp_s_shadow_on_the_body_that_casts_it_keeps_its_history() {
+        let shader = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // asked only of a shadow that moves, cast by a part of a body, and
+        // never with the rule out
+        assert!(shader.contains("return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;"));
+        // the pixel's own surface: the nearest of the posed level behind
+        // where its rays start, as far as their lift may leave it, which
+        // grows with the distance
+        assert!(shader.contains("return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
+        let own = "rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));";
+        // one body, with nothing of what stands before it (a wall is no
+        // part of the body behind it): no movement
+        let same = "caster_body(under.instance_custom_data) == caster_body(stopper)";
+        let before = "rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));";
+        let (own, same, before) = (shader.find(own), shader.find(same), shader.find(before));
+        assert!(own.is_some() && own < same && same < before, "{own:?} {same:?} {before:?}");
+        // either stretch of a lamp's ray comes to the rule, and nothing
+        // reads the caster's movement past it
+        assert_eq!(shader.matches("stopper = hit.instance_custom_data;").count(), 2);
+        assert_eq!(shader.matches("stopped = hit.t;").count(), 2);
+        assert_eq!(shader.matches("caster_shift(").count(), 1);
+        assert!(shader.contains("var by = caster_shift(stopper, origin + dir * stopped);"));
+        // the one query of the ray serves: a second one in the shader cost
+        // the lamps' rays a third more, asked or not
+        let trace = &shader[shader.find("fn lamp_trace(").expect("lamp_trace")..];
+        let trace = &trace[..trace.find("\nfn ").expect("the next function")];
+        assert_eq!(trace.matches("var rq: ray_query;").count(), 1);
+        assert_eq!(shader.matches("var rq: ray_query;").count(), 1);
+        // the switch's bit, apart from the other one of the same word
+        assert!(shader.contains("if ((u32(params.tuning.w) & 16u) != 0u) {"));
     }
 
     #[test]
@@ -11243,7 +11561,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             assert!(!m.0 && (m.1.shift(at) < last || last == 0.0), "frame {frame}");
             last = m.1.shift(at);
         }
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
         // it walks, its pose held: its level follows, and its shadow goes
         // as far as it does at each frame
         for frame in 1..4 {
@@ -11257,7 +11575,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             );
         }
         // it stops: still again at once
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
     }
 
     #[test]
@@ -11272,7 +11590,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // a joint turns where it is (an eye): past what a shadow shows a
         // metre from it, its level is built again, and no shadow moves
         palettes[5] = glam::Mat4::from_rotation_x(0.5).to_cols_array_2d();
-        assert_eq!(motions(&mut t, &palettes)[0], (true, Motion::default()));
+        assert_eq!(motions(&mut t, &palettes)[0], (true, STILL));
         // a joint goes two centimetres from its place (a hand that sways):
         // its level is built again, and its shadow jumps by as much
         let jump = 0.02;

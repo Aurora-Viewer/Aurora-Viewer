@@ -310,6 +310,11 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 }
 
 impl ListingsUi {
+    /// A question of theirs waits for its answer.
+    pub fn asking(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
     pub fn open(&mut self, ctx: &egui::Context) -> bool {

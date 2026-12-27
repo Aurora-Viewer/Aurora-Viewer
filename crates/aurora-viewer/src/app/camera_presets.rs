@@ -24,9 +24,10 @@
 //! light are the photo mode's and the environment window's own.
 
 use super::App;
-use crate::camera::presets::{self, Anchor, AnchorKind, Include, Lens, Light};
+use crate::camera::presets::{self, Anchor, AnchorKind, Include, Lens, Light, LightFrame};
 use crate::camera::{CameraPreset, CameraShot, FreeCamera};
 use crate::world::notifications::{Data, Kind};
+use glam::Vec3;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -91,6 +92,14 @@ impl App {
                 environment: environment.map(|d| aurora_llsd::to_notation(&d)),
                 time_of_day,
             });
+            // and the studio lights, when there are any: a preset saved
+            // without leaves those placed since alone
+            let placed = &self.snapshots.ui.placed.lights;
+            if !placed.is_empty()
+                && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
+            {
+                shot.placed = Some(placed.iter().map(|l| frame.keep(l)).collect());
+            }
         }
         Ok(shot)
     }
@@ -118,13 +127,25 @@ impl App {
         Ok(())
     }
 
+    /// The camera goes to the preset or the view just chosen, whose offsets
+    /// are in the settings: over a seat's own camera too (#6937,
+    /// `Camera::show_preset`), unless RLVa locks the presets
+    /// (RlvActions::isCameraPresetLocked).
+    pub(super) fn show_camera_preset(&mut self) {
+        if self.world.rlva.camera_preset_locked(Uuid::nil()) {
+            self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+        } else {
+            self.camera.show_preset(&mut self.world.agent, &self.settings.camera);
+        }
+    }
+
     /// Rear, Front, Side or Shoulder view, as the user saved it or as its
     /// template (LLFloaterCamera::switchToPreset): the Controls window, the
     /// system island's menu.
     pub(super) fn switch_camera_view(&mut self, view: CameraPreset) {
         self.world.rlva.user_chose_camera_view();
         self.settings.camera.apply_view(view, &self.settings.camera_views);
-        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+        self.show_camera_preset();
         self.settings.save();
     }
 
@@ -147,7 +168,7 @@ impl App {
             return;
         }
         log::info!("camera view saved: {view:?} at {camera:.2?}, focus {focus:.2?}");
-        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+        self.show_camera_preset();
         self.settings.save();
     }
 
@@ -211,9 +232,38 @@ impl App {
             let max = crate::snapshot::viewfinder::ROLL_MAX;
             self.camera.roll = lens.tilt.clamp(-max, max).to_radians();
         }
+        // the studio lights around what holds the camera now; those of a
+        // place or an object that is not there stay where they are
+        if placed.is_ok()
+            && let Some(lights) = shot.placed.as_ref().filter(|l| !l.is_empty())
+            && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
+        {
+            let lights = lights.iter().map(|l| frame.give(l)).collect();
+            self.placed_reset();
+            self.snapshots.ui.placed.replace(lights);
+        }
         self.snapshots.preview_wanted = true;
         self.settings.save();
         placed
+    }
+
+    /// What the studio lights of a preset held by `anchor` are placed in:
+    /// the avatar for one that leaves the camera where it is.
+    fn preset_light_frame(&self, anchor: Option<&Anchor>) -> Option<LightFrame> {
+        let origin = self.world.main_origin()?;
+        let (position, rotation) = match anchor {
+            Some(Anchor::World { .. }) => return Some(LightFrame::World),
+            Some(Anchor::Object { id, .. }) => {
+                let g = crate::camera::focus_object_geom(&self.world, id, Instant::now())?;
+                (g.position, g.rotation)
+            }
+            Some(Anchor::Avatar) | None => self.camera.avatar_frame(&self.world.agent),
+        };
+        Some(LightFrame::Held {
+            origin,
+            position,
+            rotation,
+        })
     }
 
     /// The light of a preset, as a choice of the environment window: the
@@ -242,7 +292,7 @@ impl App {
                 self.end_preset_free_camera();
                 // LLFloaterCamera::switchToPreset with the preset's offsets
                 self.settings.camera.apply_shot(shot);
-                self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+                self.show_camera_preset();
             }
             Anchor::World { camera, focus } => {
                 let origin = self
@@ -308,7 +358,11 @@ impl App {
     /// position only), "Plaza" (the place, the lens and the light) and
     /// "Bench" (the nearest object) at 610; `apply` turns the camera away at
     /// 620 and applies "Plaza" at 660 (the view comes back); `object`
-    /// applies "Bench" at 660 instead; `pick` chooses the object in the
+    /// applies "Bench" at 660 instead; `avatar` saves "Close up" from the
+    /// avatar's side (the camera moved there at 605), resets the camera at
+    /// 620 and applies "Close up" at 660: on a seat with its own camera
+    /// (AURORA_DEMO_CAMERA=sit-stay, scripted-sit-stay), the preset shows
+    /// over it (#6937); `pick` chooses the object in the
     /// scene, the pointer at the middle of the window, 70 % down, from 630
     /// and a click there at 640. The log gives the camera where "Plaza" was
     /// saved and at 700, once applied.
@@ -323,6 +377,13 @@ impl App {
         let at = (size.0 as f32 / 2.0, size.1 as f32 * 0.7);
         match self.frame_count {
             600 => self.snapshots.vf.presets = true,
+            605 if steps.contains(&"avatar") => {
+                let me = self.world.agent.position;
+                let (eye, at) = (me + Vec3::new(3.0, 2.0, 1.5), me + Vec3::Z * 0.8);
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+                // (there before the save, whatever the smoothing)
+                self.camera.snap();
+            }
             610 if steps.contains(&"save") => {
                 let only_position = Include {
                     anchor: Some(AnchorKind::Avatar),
@@ -355,6 +416,11 @@ impl App {
                 self.camera.demo_orbit(1.4, 0.35, Some(9.0), &self.settings.camera);
                 log::info!("camera presets demo: camera turned away");
             }
+            620 if steps.contains(&"avatar") => {
+                self.camera.handle_reset_view(&mut self.world.agent, &self.settings.camera);
+                log::info!("camera presets demo: camera reset");
+            }
+            655 if steps.contains(&"avatar") => log::info!("camera presets demo: camera at {:.2?} once reset", self.camera.position),
             630 if steps.contains(&"pick") => {
                 let form = &mut self.snapshots.vf.preset_form;
                 form.include.anchor = Some(AnchorKind::Object);
@@ -368,7 +434,9 @@ impl App {
                 self.snapshots.isolate_point = Some((at, super::photo_isolate::Pick::Anchor));
             }
             660 => {
-                let name = if steps.contains(&"object") {
+                let name = if steps.contains(&"avatar") {
+                    "Close up"
+                } else if steps.contains(&"object") {
                     "Bench"
                 } else if steps.contains(&"apply") {
                     "Plaza"

@@ -453,7 +453,9 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
         },
         mode @ ("sit"
         | "sit-side"
+        | "sit-stay"
         | "scripted-sit"
+        | "scripted-sit-stay"
         | "sit-ml"
         | "sit-ml-reclined"
         | "sit-ml-periscope"
@@ -464,7 +466,7 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             if (250..=700).contains(&frame) {
                 out.push(Step::SitEvents);
             }
-            if mode == "scripted-sit" && matches!(frame, 320 | 500) {
+            if (mode == "scripted-sit" && matches!(frame, 320 | 500)) || (mode == "scripted-sit-stay" && frame == 320) {
                 out.push(Step::FollowEvents);
             }
             if mode.starts_with("sit-ml") {
@@ -504,6 +506,10 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
 }
 
 pub fn sit_events(spec: &str, frame: u64) -> Vec<aurora_net::NetEvent> {
+    // seated for good, the seat still: a parked vehicle or a pose stand
+    if spec.ends_with("sit-stay") && frame > 300 {
+        return Vec::new();
+    }
     let frame = if spec.starts_with("sit-ml") {
         frame.saturating_sub(400)
     } else {

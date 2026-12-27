@@ -1,23 +1,28 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/desktopnotifierlinux.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/desktopnotifierlinux.cpp
 //     Copyright (c) 2010 Discrete Dreamscape All rights reserved
 //     3-clause BSD
-//   newview/fskeywords.cpp, newview/fskeywords.h
+//   [Firestorm] newview/fskeywords.cpp, newview/fskeywords.h
 //     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kadah Coba (FS:KC, keyword alerts) and PanteraPolnocy
 //     (FS:PP, keyword alert sound)
-//   newview/growlmanager.cpp
+//   [Firestorm] newview/growlmanager.cpp
 //     Copyright (c) 2010 Katharine Berry All rights reserved
 //     3-clause BSD
 //     with changes by Liny Odell (FS:LO, Firestorm port of Growl)
-//   newview/growlnotifierwin.cpp
+//   [Firestorm] newview/growlnotifierwin.cpp
 //     Copyright (c) 2009, Greg Hendrickson (LordGregGreg Back)
 //     3-clause BSD
-//   newview/llchiclet.cpp, newview/llchicletbar.cpp, newview/llchicletbar.h,
-//   newview/llimprocessing.cpp, newview/llscriptfloater.cpp,
-//   newview/llscriptfloater.h, llwindow/llwindow.cpp, llwindow/llwindow.h,
+//   [Firestorm] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Tozh Taurog (FS:TT, account name in the window title)
+//   [Firestorm] newview/llchiclet.cpp, newview/llchicletbar.cpp,
+//   newview/llchicletbar.h, newview/llimprocessing.cpp,
+//   newview/llscriptfloater.cpp, newview/llscriptfloater.h,
+//   llwindow/llwindow.cpp, llwindow/llwindow.h,
 //   llwindow/llwindowmacosx.cpp, llwindow/llwindowmacosx.h,
 //   llwindow/llwindowsdl.cpp, llwindow/llwindowsdl.h,
 //   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
@@ -48,6 +53,7 @@ use crate::system_notify::Kind;
 use crate::world::attention::{Cause, Notice, Open};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
+use winit::window::WindowId;
 
 /// GROWL_THROTTLE_TIME: a second notification with the same title within
 /// this time is dropped.
@@ -73,9 +79,15 @@ pub struct State {
     /// Windows says between frames (LLWindowWin32::flashIcon asks
     /// GetForegroundWindow): the focus events can miss a minimize.
     behind: bool,
-    /// The window's own title, then the one last given to the window (the
-    /// unread count before it, `titled`).
-    title: Option<(String, String)>,
+    pub(super) title: MainTitle,
+}
+
+impl State {
+    /// A logout: a notification still in the system's list opens nothing in
+    /// the next account.
+    pub(super) fn session_ended(&mut self) {
+        self.opens.clear();
+    }
 }
 
 /// The titles told lately (GrowlManager::mTitleTimers).
@@ -137,12 +149,142 @@ pub fn titled(title: &str, unread: usize, on: bool) -> String {
     if !on || unread == 0 {
         return title.to_owned();
     }
-    let full = if unread > MAX_TITLE_COUNT {
-        format!("({MAX_TITLE_COUNT}+) {title}")
-    } else {
-        format!("({unread}) {title}")
-    };
-    full.chars().take(MAX_TITLE).collect()
+    format!("{}{title}", unread_prefix(unread)).chars().take(MAX_TITLE).collect()
+}
+
+fn unread_prefix(unread: usize) -> String {
+    match unread {
+        0 => String::new(),
+        1..=MAX_TITLE_COUNT => format!("({unread}) "),
+        _ => format!("({MAX_TITLE_COUNT}+) "),
+    }
+}
+
+/// The account's name after the window title, from the login response. Port
+/// of LLAppViewer::handleLoginComplete (Firestorm,
+/// indra/newview/llappviewer.cpp, originally LGPL 2.1), which leaves the
+/// "Resident" last name out. Alchemy adds the avatar's full name there; the
+/// Second Life viewer names no account. Aurora shortens the name when needed,
+/// so that the title and the build profile keep their space, and takes it
+/// away on the login screen, where those viewers close.
+pub(super) fn account_label(first: &str, last: &str) -> Option<String> {
+    fn single_line(input: &str) -> String {
+        input
+            .chars()
+            .filter_map(|c| match c {
+                '\r' | '\n' | '\t' | '\x0b' | '\x0c' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(' '),
+                c if c.is_control() => None,
+                c => Some(c),
+            })
+            .collect()
+    }
+    let first = single_line(first);
+    let first = first.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let last = single_line(last);
+    Some(crate::world::social::format_name(first, last.trim()))
+}
+
+/// Holds the account's place while the catalogue writes the title around
+/// it. The name goes in last: the localization layer writes the grid's
+/// currency for every "L$" of what it formats, a name's too. Neither a name
+/// (`account_label`) nor a command line can hold this character.
+const ACCOUNT_SLOT: &str = "\0";
+
+/// The title with the account in its place. Only the account gives way in a
+/// title too long: what stands around it is measured first, the statuses
+/// included, wherever and however often the catalogue puts the title. None
+/// when not even its first letter has room.
+fn place_account(around: &str, account: &str) -> Option<String> {
+    let slots = around.matches(ACCOUNT_SLOT).count();
+    let room = MAX_TITLE.saturating_sub(around.chars().count() - slots) / slots.max(1);
+    if account.chars().count() <= room {
+        return Some(around.replace(ACCOUNT_SLOT, account));
+    }
+    (room >= 2).then(|| {
+        let shortened: String = account.chars().take(room - 1).chain(std::iter::once('…')).collect();
+        around.replace(ACCOUNT_SLOT, &shortened)
+    })
+}
+
+/// What the main window's title says beside the account.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct TitleInputs {
+    /// The catalogue in use and the money symbol (`aurora_i18n::changes`).
+    changes: u64,
+    unread: usize,
+    /// Gaming mode (gaming_mode.rs), said in the pause's place.
+    gaming: bool,
+    /// The 3D paused behind on a busy card (busy_pause.rs).
+    paused: bool,
+    /// The render targets waiting for video memory.
+    video_memory_full: bool,
+}
+
+impl TitleInputs {
+    fn annotate(self, mut title: String) -> String {
+        if self.gaming {
+            title = aurora_i18n::tr!("gaming-mode-window-title", title = title.as_str());
+        } else if self.paused {
+            title = aurora_i18n::tr!("busy-pause-window-title", title = title.as_str());
+        }
+        if self.video_memory_full {
+            title = aurora_i18n::tr!("video-memory-full-window-title", title = title.as_str());
+        }
+        title
+    }
+
+    fn compose(self, base: &crate::cli::TitleParts<'_>, account: Option<&str>) -> String {
+        if let Some(account) = account {
+            let named = format!("{}{}", unread_prefix(self.unread), base.render(Some(ACCOUNT_SLOT)));
+            if let Some(title) = place_account(&self.annotate(named), account) {
+                return title;
+            }
+        }
+        self.annotate(titled(&base.render(None), self.unread, true))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MainTitle {
+    account: Option<String>,
+    composed: Option<(TitleInputs, String)>,
+    applied: Option<(WindowId, String)>,
+}
+
+impl MainTitle {
+    pub(super) fn set_account(&mut self, account: Option<String>) {
+        if self.account != account {
+            self.account = account;
+            self.composed = None;
+        }
+    }
+
+    pub(super) fn text(&mut self, inputs: TitleInputs) -> &str {
+        if self.composed.as_ref().is_some_and(|(previous, _)| *previous != inputs) {
+            self.composed = None;
+        }
+        &self
+            .composed
+            .get_or_insert_with(|| (inputs, inputs.compose(&crate::cli::window_title_parts(), self.account.as_deref())))
+            .1
+    }
+
+    pub(super) fn applied(&mut self, window: WindowId, title: String) {
+        self.applied = Some((window, title));
+    }
+
+    fn update(&mut self, window: WindowId, inputs: TitleInputs, set_title: impl FnOnce(&str)) {
+        self.text(inputs);
+        if let Some((_, want)) = &self.composed
+            && !self.applied.as_ref().is_some_and(|(id, shown)| *id == window && shown == want)
+        {
+            set_title(want);
+            self.applied(window, want.clone());
+        }
+    }
 }
 
 /// What a notification opens, without its session (for the log).
@@ -295,7 +437,7 @@ impl App {
         if let Some(g) = &self.gfx {
             self.attention.behind = !window_in_front(&g.window);
         }
-        self.unread_title();
+        self.update_main_title();
         if std::mem::take(&mut self.attention.flash)
             && let Some(g) = &self.gfx
         {
@@ -316,34 +458,36 @@ impl App {
         self.attention_clicks();
     }
 
-    /// The unread count before the window title, set only when it changes.
-    /// Counted like the Conversations button (IMs, group chats,
-    /// conferences), in world only.
-    fn unread_title(&mut self) {
-        let Some(g) = &self.gfx else {
-            return;
-        };
-        let in_world = matches!(self.screen, super::Screen::World);
+    /// What the main window's title says now. The unread count is that of
+    /// the Conversations button (IMs, group chats, conferences), in world
+    /// only.
+    pub(super) fn main_title_inputs(&self) -> TitleInputs {
         let on = self.settings.unread_ims_in_window_title || (self.demo && crate::demo::im_announce::forced());
-        let unread = if in_world { self.world.conversations_badge() } else { 0 };
-        let (base, shown) = self
-            .attention
-            .title
-            .get_or_insert_with(|| (crate::cli::window_title(), crate::cli::window_title()));
-        let mut want = titled(base, unread, on);
-        // (the 3D paused behind on a busy card, busy_pause.rs)
-        if self.gaming_mode.on {
-            want = aurora_i18n::tr!("gaming-mode-window-title", title = want.as_str());
-        } else if self.busy_pause.paused() {
-            want = aurora_i18n::tr!("busy-pause-window-title", title = want.as_str());
+        let unread = if on && matches!(self.screen, super::Screen::World) {
+            self.world.conversations_badge().min(MAX_TITLE_COUNT + 1)
+        } else {
+            0
+        };
+        TitleInputs {
+            changes: aurora_i18n::changes(),
+            unread,
+            gaming: self.gaming_mode.on,
+            paused: self.busy_pause.paused(),
+            video_memory_full: self.last_render.video_memory_full,
         }
-        // (the render targets waiting for video memory)
-        if self.last_render.video_memory_full {
-            want = aurora_i18n::tr!("video-memory-full-window-title", title = want.as_str());
-        }
-        if *shown != want {
-            g.window.set_title(&want);
-            *shown = want;
+    }
+
+    /// The title given to the window, only when it changes.
+    fn update_main_title(&mut self) {
+        if let Some(g) = &self.gfx {
+            let inputs = self.main_title_inputs();
+            self.attention.title.update(g.window.id(), inputs, |title| {
+                g.window.set_title(title);
+                // still on screen until the new one has drawn (gpu_recovery.rs)
+                if let Some(old) = &self.retired_window {
+                    old.set_title(title);
+                }
+            });
         }
     }
 
@@ -579,5 +723,134 @@ mod tests {
         assert_eq!(titled(t, 99, true), "(99) Aurora Viewer 0.8 (Dev)");
         assert_eq!(titled(t, 100, true), "(99+) Aurora Viewer 0.8 (Dev)");
         assert_eq!(titled(&"é".repeat(300), 1, true).chars().count(), MAX_TITLE);
+    }
+
+    fn title_inputs(unread: usize, paused: bool, video_memory_full: bool) -> TitleInputs {
+        TitleInputs {
+            changes: 0,
+            unread,
+            gaming: false,
+            paused,
+            video_memory_full,
+        }
+    }
+
+    #[test]
+    fn account_title_uses_trimmed_single_line_login_names() {
+        for last in ["", "  Resident ", "rEsIdEnT\0"] {
+            assert_eq!(account_label("  Example  ", last).as_deref(), Some("Example"));
+        }
+        assert_eq!(
+            account_label("  Zoë\t名\0  ", " Li\u{2028}nden\r\n ").as_deref(),
+            Some("Zoë 名 Li nden")
+        );
+        assert_eq!(account_label("\0\u{1b}\t ", "Linden"), None);
+        assert_eq!(account_label("", "Linden"), None);
+        assert_eq!(account_label("Example", "Linden").as_deref(), Some("Example Linden"));
+    }
+
+    // the expected titles are written with the catalogue's own words, whatever
+    // the language of the PC that runs the tests
+
+    #[test]
+    fn account_title_keeps_the_catalogue_s_order_and_the_profile() {
+        let separator = aurora_i18n::tr!("window-title-account-separator");
+        let tag = "Test account-title [AUTOMATION - DO NOT TOUCH]";
+        let base = crate::cli::title_with(Some(tag), "debugging", "1.2.3");
+        let version = format!("1.2.3 ({})", aurora_i18n::tr!("common-debug"));
+        let named = aurora_i18n::tr!("cli-aurora-viewer-2", version = version, t = tag);
+        let paused = aurora_i18n::tr!("busy-pause-window-title", title = format!("(99+) {named}{separator}Zoë 名"));
+        assert_eq!(
+            title_inputs(100, true, true).compose(&base, Some("Zoë 名")),
+            aurora_i18n::tr!("video-memory-full-window-title", title = paused)
+        );
+        for (profile, suffix) in [("ci", " (CI)"), ("release", " (Release)"), ("debug", " (Dev)"), ("other", "")] {
+            let base = crate::cli::title_with(None, profile, "1.2.3");
+            let plain = aurora_i18n::tr!("cli-aurora-viewer", version = format!("1.2.3{suffix}"));
+            assert_eq!(
+                title_inputs(0, false, false).compose(&base, Some("例")),
+                format!("{plain}{separator}例")
+            );
+        }
+    }
+
+    #[test]
+    fn gaming_mode_is_said_after_the_account_in_the_pause_s_place() {
+        let base = crate::cli::title_with(None, "release", "1.2.3");
+        for account in [Some("Example"), None] {
+            let gaming = aurora_i18n::tr!("gaming-mode-window-title", title = format!("(2) {}", base.render(account)));
+            let shown = aurora_i18n::tr!("video-memory-full-window-title", title = gaming);
+            for paused in [false, true] {
+                let inputs = TitleInputs {
+                    gaming: true,
+                    ..title_inputs(2, paused, true)
+                };
+                assert_eq!(inputs.compose(&base, account), shown);
+            }
+        }
+    }
+
+    #[test]
+    fn account_title_budgets_only_the_account_even_with_prefix_and_statuses() {
+        let separator = aurora_i18n::tr!("window-title-account-separator");
+        let name = "名".repeat(MAX_TITLE);
+        for unread in [0, 1, 99, 100] {
+            for (paused, full) in [(false, false), (true, false), (false, true), (true, true)] {
+                let inputs = title_inputs(unread, paused, full);
+                let base = crate::cli::title_with(Some("Test [AUTOMATION - DO NOT TOUCH]"), "debug", "1.2.3");
+                let composed = inputs.compose(&base, Some(&name));
+                assert_eq!(composed.chars().count(), MAX_TITLE);
+                assert!(composed.contains(&format!("[AUTOMATION - DO NOT TOUCH]{separator}名")));
+                assert!(composed.ends_with(&inputs.annotate("名…".into())));
+                let tag = "é".repeat(MAX_TITLE);
+                let overlong = crate::cli::title_with(Some(&tag), "debug", "1.2.3");
+                assert_eq!(inputs.compose(&overlong, Some("Example")), inputs.compose(&overlong, None));
+            }
+        }
+        let inputs = title_inputs(0, false, false);
+        let overhead = crate::cli::title_with(Some(""), "debug", "1.2.3").render(Some("")).chars().count();
+        for (room, shown) in [(0, None), (1, None), (2, Some("名…")), (3, Some("名名名"))] {
+            let tag = "é".repeat(MAX_TITLE - overhead - room);
+            let base = crate::cli::title_with(Some(&tag), "debug", "1.2.3");
+            assert_eq!(inputs.compose(&base, Some("名名名")), base.render(shown));
+        }
+    }
+
+    #[test]
+    fn the_account_goes_in_as_it_is_wherever_the_catalogue_puts_the_title() {
+        assert_eq!(
+            place_account("[Pause] A - \0", "L$ Example").as_deref(),
+            Some("[Pause] A - L$ Example")
+        );
+        assert_eq!(place_account("A \0 | A \0", "Example").as_deref(), Some("A Example | A Example"));
+        let twice = place_account("A \0 | A \0", &"名".repeat(MAX_TITLE)).unwrap();
+        assert!(twice.chars().count() <= MAX_TITLE && twice.ends_with("名…"));
+    }
+
+    #[test]
+    fn account_title_cache_tracks_the_session_inputs_and_native_window() {
+        let mut title = MainTitle::default();
+        let first = WindowId::from(1u64);
+        let replacement = WindowId::from(2u64);
+        let separator = aurora_i18n::tr!("window-title-account-separator");
+        let inputs = title_inputs(0, false, false);
+        let mut writes = Vec::new();
+        let mut record = |s: &str| writes.push(s.to_owned());
+        title.update(first, inputs, &mut record);
+        title.set_account(account_label("Example", "Resident"));
+        title.update(first, inputs, &mut record);
+        title.update(first, inputs, |_| panic!("unchanged title on the same window"));
+        title.update(replacement, inputs, &mut record);
+        title.update(replacement, title_inputs(1, true, true), &mut record);
+        title.set_account(None);
+        title.update(replacement, inputs, &mut record);
+        title.set_account(account_label("Other", "Linden"));
+        title.update(replacement, inputs, &mut record);
+        assert_eq!(writes.len(), 6);
+        assert_eq!(writes[1], writes[2]);
+        assert!(writes[1].ends_with(&format!("{separator}Example")));
+        assert!(writes[3].starts_with("(1) ") && writes[3].contains(&format!("{separator}Example")));
+        assert_eq!(writes[0], writes[4]);
+        assert!(writes[5].ends_with(&format!("{separator}Other Linden")) && !writes[5].contains("Example"));
     }
 }

@@ -676,6 +676,7 @@ fn drawer_contents_participate_in_live_menu_refresh_and_bug_visibility() {
                 separator: false,
                 enabled: true,
                 checked: None,
+                keys: String::new(),
             }],
             ..Default::default()
         },

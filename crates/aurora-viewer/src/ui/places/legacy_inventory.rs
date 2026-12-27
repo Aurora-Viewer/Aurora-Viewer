@@ -128,7 +128,7 @@ impl Env<'_> {
                     && inventory::clipboard_paste_allowed(inv, self.state, to, self.prefs, (self.facts)())
             }),
             Command::Rename => rules::renameable(inv, id),
-            Command::Delete => rules::system(inv, 14).is_some() && inventory::delete_allowed(inv, &[id], self.prefs, (self.facts)()),
+            Command::Delete => can_delete(inv, self.state, self.prefs, (self.facts)(), &[id]),
         }
     }
 }
@@ -189,13 +189,42 @@ pub(crate) fn execute(
                 Err(reason) => actions.push(InvAction::Notice(reason)),
             }
         }
-        Action::Delete => {
-            state.message.clear();
-            inventory::delete_confirm_or_run_from_places(inv, state, prefs, facts, &mut actions, vec![id]);
-            if !state.message.is_empty() {
-                actions.push(InvAction::Notice(state.message.clone()));
-            }
-        }
+        Action::Delete => actions = delete(inv, state, prefs, facts, vec![id]),
+    }
+    actions
+}
+
+/// Whether Delete may be asked for `ids` now, as the inventory window
+/// greys it out (protected folders, RLVa's locks, worn items).
+pub(crate) fn can_delete(inv: &Inventory, state: &InventoryUi, prefs: &InventoryPreferences, facts: &Facts, ids: &[Uuid]) -> bool {
+    state.external_edit_ready() && rules::system(inv, 14).is_some() && inventory::delete_allowed(inv, ids, prefs, facts)
+}
+
+/// Delete asked from either look of Places: the inventory's own question
+/// and rules (LLLandmarksPanel::onClipboardAction runs its "delete" action),
+/// and a word about why when it is refused.
+pub(crate) fn delete(
+    inv: &Inventory,
+    state: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    ids: Vec<Uuid>,
+) -> Vec<InvAction> {
+    if !state.external_edit_ready() {
+        return vec![InvAction::Notice(
+            aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").into(),
+        )];
+    }
+    if !can_delete(inv, state, prefs, facts, &ids) {
+        return vec![InvAction::Notice(
+            aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item").into(),
+        )];
+    }
+    let mut actions = Vec::new();
+    state.message.clear();
+    inventory::delete_confirm_or_run_from_places(inv, state, prefs, facts, &mut actions, ids);
+    if !state.message.is_empty() {
+        actions.push(InvAction::Notice(state.message.clone()));
     }
     actions
 }
