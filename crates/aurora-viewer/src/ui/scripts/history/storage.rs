@@ -594,7 +594,7 @@ pub(super) fn write_background(
 
 /// Wait until every queued write has run (the sentinel rides the same
 /// queue behind them): true when the queue drained within the limit.
-pub(super) fn flush(limit: Duration) -> bool {
+pub(crate) fn flush(limit: Duration) -> bool {
     let Some(worker) = write_worker() else { return true };
     let (tx, rx) = crossbeam_channel::bounded(1);
     let started = Instant::now();
