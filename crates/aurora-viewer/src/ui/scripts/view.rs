@@ -1332,7 +1332,6 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         ));
     }
 
-    let radius = ui.visuals().widgets.inactive.corner_radius;
     let painter = ui.painter().clone();
     let mut jump_to: Option<usize> = None;
     let mut x = row.left();
@@ -1427,8 +1426,10 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
                 let width = word_room(word_w);
                 let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(width, PATH_ROW_H));
                 let resp = ui.interact(rect, id.with(("path_view", value)), egui::Sense::click());
+                if processed == value || resp.hovered() {
+                    painter.rect_filled(rect, 0.0, p.raised.gamma_multiply(if resp.hovered() { 0.55 } else { 0.24 }));
+                }
                 if resp.hovered() {
-                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let color = if processed == value { p.ink } else { p.muted };
@@ -1443,8 +1444,8 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
         } else {
             let rect = egui::Rect::from_min_size(egui::pos2(sx, row.top()), Vec2::new(switch_w, PATH_ROW_H));
             let resp = ui.interact(rect, id.with("path_view"), egui::Sense::click());
+            painter.rect_filled(rect, 0.0, p.raised.gamma_multiply(if resp.hovered() { 0.55 } else { 0.24 }));
             if resp.hovered() {
-                painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let word = if processed { processed_word } else { source_word };
@@ -2891,14 +2892,18 @@ fn console_panel(
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), egui::Sense::hover());
     ui.spacing_mut().item_spacing.y = spacing_y;
     let handle_resp = ui.interact(row, id.with("script_console_splitter"), egui::Sense::drag());
-    let grip = egui::Rect::from_center_size(row.center(), Vec2::new(48.0, 2.0));
     let grip_color = if handle_resp.hovered() || handle_resp.dragged() {
         p.violet_light
     } else {
         p.muted.gamma_multiply(0.5)
     };
-    ui.painter()
-        .rect_filled(grip, ui.visuals().widgets.inactive.corner_radius, grip_color);
+    for offset in [-16.0, 0.0, 16.0] {
+        let center = row.center() + egui::vec2(offset, 0.0);
+        ui.painter().line_segment(
+            [center - egui::vec2(6.0, 0.0), center + egui::vec2(6.0, 0.0)],
+            egui::Stroke::new(2.0, grip_color),
+        );
+    }
     let delta = ui.input(|input| input.pointer.delta().y);
     if handle_resp.dragged() && delta != 0.0 {
         let hi = max_h.clamp(36.0, 480.0);
@@ -2927,16 +2932,14 @@ fn console_panel(
     // status bar below: top and side strokes at the bar's own
     // width, square corners, and the bottom segment covered back
     // over below so the bar's top stroke closes it (as the
-    // source's top stroke closes a tab). The left margin is
-    // widened so the title's left padding matches its top
-    // padding: centred in the buttons' row, its glyphs sat 16pt
-    // from the top edge against 8pt from the side edge.
+    // source's top stroke closes a tab). The title aligns with the
+    // left inset used by the editor controls.
     let framed = egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
         .stroke(surface_stroke(p))
         .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin {
-            left: 15,
+            left: 8,
             right: 8,
             top: 6,
             bottom: 6,
