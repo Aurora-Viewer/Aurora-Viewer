@@ -776,6 +776,65 @@ mod shader_tests {
         validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
     }
 
+    /// Mirrors `rain_veiled`'s water-side early exit (env.wgsl): when the
+    /// camera is above water, ordinary blended faces behind the drawn
+    /// surface (`over == 1`), or under the clip height when the surface is
+    /// unknown (`over < 0`), keep their colour so the fullscreen rain pass
+    /// alone hazes up to the water (`water_drawn_distance`). Portals never
+    /// take that skip: they draw after `fs_rain_far` without water clipping.
+    fn rain_veiled_skips_underwater_face(water_drawn_over: i32, world_z: f32, water_clip_z: f32, portal: bool) -> bool {
+        !portal && (water_drawn_over == 1 || (water_drawn_over < 0 && world_z < water_clip_z))
+    }
+
+    #[test]
+    fn rain_veiled_skips_underwater_faces_when_the_camera_is_above_water() {
+        let clip = 20.0;
+        // Behind the drawn water surface: no per-face haze on ordinary faces.
+        assert!(rain_veiled_skips_underwater_face(1, 10.0, clip, false));
+        assert!(rain_veiled_skips_underwater_face(1, 30.0, clip, false));
+        // In front of the surface: haze may apply (faces above water).
+        assert!(!rain_veiled_skips_underwater_face(0, 10.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(0, 30.0, clip, false));
+        // Unknown surface: the clip height decides, as `water_clip_above`.
+        assert!(rain_veiled_skips_underwater_face(-1, 19.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(-1, 20.0, clip, false));
+        assert!(!rain_veiled_skips_underwater_face(-1, 21.0, clip, false));
+        // Portals behind water still take the per-face veil: they bypass
+        // water clipping and draw after fs_rain_far.
+        assert!(!rain_veiled_skips_underwater_face(1, 10.0, clip, true));
+        assert!(!rain_veiled_skips_underwater_face(1, 30.0, clip, true));
+        assert!(!rain_veiled_skips_underwater_face(-1, 19.0, clip, true));
+
+        // The shader keeps the same test after the camera-underwater exit,
+        // gated so portals do not take it.
+        let env = crate::env_wgsl().replace("\r\n", "\n");
+        let body = &env[env.find("fn rain_veiled(").expect("rain_veiled")..env.find("fn snow_mesh_grid(").expect("after rain_veiled")];
+        assert!(
+            body.contains("fn rain_veiled(col: vec3<f32>, world: vec3<f32>, portal: bool)")
+                && body.contains("if (!portal)")
+                && body.contains("let over = water_drawn_over(world);")
+                && body.contains("if (over == 1 || (over < 0 && world.z < water_clip_level(world))) { return col; }"),
+            "rain_veiled must skip underwater faces with the water split's test, except portals"
+        );
+        assert!(
+            body.find("camera_underwater()").expect("camera check") < body.find("water_drawn_over(world)").expect("water-side check"),
+            "water-side skip follows the camera-underwater exit"
+        );
+
+        // Portal blend entry points pass portal=true; ordinary faces false.
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let blend = &object[object.find("fn fs_blend(").expect("fs_blend")..object.find("// ST_BEGIN").expect("after fs_blend")];
+        assert!(
+            blend.contains("rain_veiled(") && blend.contains(", true)") && blend.contains(", false)"),
+            "fs_blend must veil portals with portal=true and ordinary faces with false"
+        );
+        assert!(
+            object.contains("rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true)")
+                && object.contains("rain_veiled(c.rgb, in.world_pos, false)"),
+            "portal and ordinary rain_veiled call sites keep the portal flag"
+        );
+    }
+
     /// Use the actual water projection/depth entry points with a constant
     /// material. Real triangles must survive the near plane from both sides,
     /// preserve rolled coverage and still fail the test behind opaque depth.
