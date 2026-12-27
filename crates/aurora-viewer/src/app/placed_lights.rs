@@ -185,6 +185,11 @@ impl App {
     pub(super) fn studio_lights(&mut self, ctx: &egui::Context, projector: &Projector) {
         let p = self.palette;
         self.placed_handles(ctx, &p, projector);
+        // a press that came with the pointer, before a frame had the handle
+        // under it, was taken for the stage's too: it moves the light alone
+        if self.snapshots.placed_gizmo.dragging() {
+            self.avatar_studio.rotating = false;
+        }
         if let Some(view) = self.placed_view().filter(|_| self.avatar_studio.lights) {
             let shown = self.placed_texture_shown();
             let ui = &mut self.snapshots.ui;

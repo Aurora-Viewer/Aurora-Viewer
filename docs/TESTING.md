@@ -1135,8 +1135,9 @@ the moon and the sky alone). Compare with `:panel` at midnight, with
 With `AURORA_DEMO_AVATAR_STUDIO` (`1`, or `environment` for the light of the
 place) the same scenarios light the Avatar Studio, from frame 720, with no photo
 mode: capture after frame 900. `:panel` opens its window there, `:only` with the
-stage's lamps and daylight out (`four:only`: the last light's handles are in
-view, on the left; drag one with `AURORA_DEMO_POINTER`). A spot and a
+stage's lamps and daylight out (with `environment`, the sun and the sky stay;
+`four:only`: the last light's handles are in view, on the left; drag one with
+`AURORA_DEMO_POINTER`). A spot and a
 softbox cast the avatar's shadow on the podium, the stage's own lamps none, ray
 tracing on or off; with no `AURORA_DEMO_PLACED_LIGHTS` the Studio is as it was
 without them. `cycle` leaves the Studio at frame 960: none of its lights is left
