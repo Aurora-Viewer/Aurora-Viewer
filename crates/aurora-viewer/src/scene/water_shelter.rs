@@ -381,7 +381,7 @@ pub fn bake_grid(
     // then it rises gently away from what holds it, `ramp`)
     let clearance = ramp(&lowest(&clearance, SEA_GRID), SEA_GRID, CLEARANCE_RISE);
     let (calm, clearance) = (smooth(&calm, SEA_GRID, 1), smooth(&clearance, SEA_GRID, 1));
-    (0..SEA_GRID * SEA_GRID)
+    let mut cells: Vec<[f32; 8]> = (0..SEA_GRID * SEA_GRID)
         .map(|i| {
             let [c, h] = aurora_render::water_effects::quantize_shelter(calm[i], clearance[i]);
             // the refraction as its offset from the open sea's plane wave:
@@ -402,7 +402,54 @@ pub fn bake_grid(
             let label = (label[inner(i)] - (centre - origin).dot(across)) * (1.0 - open);
             [depth[inner(i)], c, h, offset, r, k, label, seam[inner(i)]]
         })
-        .collect()
+        .collect();
+    edge_over_land(&mut cells, |i| {
+        // (and the cells that smoothing the travel, twice over a cell each
+        // way, mixed land's into)
+        let at = inner(i);
+        (at / n - 2..=at / n + 2).any(|y| (at % n - 2..=at % n + 2).any(|x| depth[y * n + x] <= LAND))
+    });
+    cells
+}
+
+/// The swell's travel and ray label (their offsets) of the grid's outermost
+/// cells on `land`, taken from the water's either side along the edge, in a
+/// straight line from one to the other (the open sea's where the whole edge
+/// is land). Past the grid the edge's offsets go on for good
+/// (`WaterGround::sea_cell`), and land's, where the swell gains 160 m a cell
+/// (`index`), drew the sea beyond a coast that crosses the edge in stripes
+/// a cell or two wide, out to the horizon. Under the land itself no one sees
+/// them.
+fn edge_over_land(cells: &mut [[f32; 8]], land: impl Fn(usize) -> bool) {
+    const N: usize = SEA_GRID;
+    if cells.len() != N * N {
+        return;
+    }
+    // the edge's cells, once round the grid
+    let last = N - 1;
+    let ring: Vec<usize> = (0..last)
+        .chain((0..last).map(|y| y * N + last))
+        .chain((0..last).map(|x| last * N + last - x))
+        .chain((0..last).map(|y| (last - y) * N))
+        .collect();
+    let water: Vec<usize> = (0..ring.len()).filter(|&r| !land(ring[r])).collect();
+    let Some(&first) = water.first() else {
+        for &i in &ring {
+            (cells[i][3], cells[i][6]) = (0.0, 0.0);
+        }
+        return;
+    };
+    let ends = water[1..].iter().copied().chain([first + ring.len()]);
+    for (&from, to) in water.iter().zip(ends) {
+        let (a, b) = (cells[ring[from]], cells[ring[to % ring.len()]]);
+        for r in from + 1..to {
+            let t = (r - from) as f32 / (to - from) as f32;
+            let cell = &mut cells[ring[r % ring.len()]];
+            for k in [3, 6] {
+                cell[k] = a[k] + (b[k] - a[k]) * t;
+            }
+        }
+    }
 }
 
 /// The main swell the sea grid refracts: the way it travels (unit) and its
@@ -413,13 +460,16 @@ pub struct Swell {
     pub k: f32,
 }
 
+/// The wave depth (m) down to which a cell is land to the swell.
+const LAND: f32 = 0.02;
+
 /// How much slower than in open water (`OPEN_DEPTH`) the swell travels
 /// `depth` deep, the refraction index: shallow water slows it (Eckart's
 /// form of the dispersion relation, k·d ≈ k0·d / √tanh(k0·d)), up to 6
 /// times; land it cannot cross, but it can be reached across (for the
 /// swash) at a cost no wave takes when water goes round.
 fn index(depth: f32, k: f32) -> f32 {
-    if depth <= 0.02 {
+    if depth <= LAND {
         return 40.0;
     }
     ((k * OPEN_DEPTH).tanh() / (k * depth.max(0.05)).tanh()).sqrt().clamp(1.0, 6.0)
@@ -471,7 +521,7 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
             || (x == n - 1 && toward.x < -1e-3)
             || (y == 0 && toward.y > 1e-3)
             || (y == n - 1 && toward.y < -1e-3);
-        if entering && depth[i] > 0.02 {
+        if entering && depth[i] > LAND {
             travel[i] = plane(i);
             heap.push(Reverse((Key(travel[i]), i)));
         }
@@ -1055,6 +1105,45 @@ mod tests {
         // and behind the island, downwave, the swell is dimmed
         let lee = Vec2::splat(256.0) + swell.toward * 70.0;
         assert!(cell(lee.x, lee.y)[4] < 0.7, "shadow: {}", cell(lee.x, lee.y)[4]);
+    }
+
+    /// A coast crossing the grid's edge: the swell's offsets there go on
+    /// past the grid, over the sea beyond the land, and must not leap from a
+    /// cell to the next (by 160 m on land: stripes, seen from the air).
+    #[test]
+    fn a_coast_at_the_grids_edge_leaves_no_stripes_past_it() {
+        // a headland 160 m across over each edge in turn, and an island on a
+        // corner, in water 20 m deep
+        let headland = |at: Vec2| move |p: Vec2| [if (p - at).abs().max_element() < 80.0 { 23.0 } else { -80.0 }, 20.0];
+        let last = SEA_GRID - 1;
+        for at in [
+            Vec2::new(256.0, 512.0),
+            Vec2::new(512.0, 200.0),
+            Vec2::new(300.0, 0.0),
+            Vec2::new(0.0, 256.0),
+            Vec2::splat(512.0),
+        ] {
+            for toward in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y, Vec2::new(-0.6, 0.8)] {
+                let g = sea_grid(Vec2::ZERO, 512.0, headland(at), &[], Vec2::ZERO, Swell { toward, k: 0.1 });
+                for side in 0..4 {
+                    let cell = |j: usize| {
+                        g[match side {
+                            0 => j,
+                            1 => last * SEA_GRID + j,
+                            2 => j * SEA_GRID,
+                            _ => j * SEA_GRID + last,
+                        }]
+                    };
+                    for k in [3, 6] {
+                        let step = (1..SEA_GRID).map(|j| (cell(j)[k] - cell(j - 1)[k]).abs()).fold(0.0, f32::max);
+                        assert!(step < 12.0, "{at} {toward}, side {side}, value {k}: {step} m in a cell");
+                    }
+                }
+            }
+        }
+        // nothing but land all round: the open sea's
+        let g = sea_grid(Vec2::ZERO, 512.0, |_| [23.0, 20.0], &[], Vec2::ZERO, SWELL);
+        assert_eq!([g[5][3], g[5][6]], [0.0, 0.0]);
     }
 
     #[test]
