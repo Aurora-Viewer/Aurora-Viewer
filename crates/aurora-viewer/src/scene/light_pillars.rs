@@ -80,9 +80,7 @@ const AROUND_MOST: usize = 7;
 /// the slopes of a cap meet, which one ray may slip through, do not decide.
 const COVER_RAYS: [Vec3; 5] = [Vec3::ZERO, Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y];
 const COVER_MOST: usize = 3;
-/// The faces of one object a ray goes through before it is given up, and how
-/// far past each it goes on (m).
-const COVER_FACES: usize = 8;
+/// How far past a face that does not count a ray goes on (m).
 const COVER_PAST: f32 = 0.002;
 /// A lamp this near the eye has no pillar (m), and one from there on more and
 /// more of it, all of it this far.
@@ -166,19 +164,13 @@ impl Pillar {
         }
     }
 
-    /// Whether a cover was never looked for over it.
-    fn is_new(&self) -> bool {
-        self.chosen && self.looked.is_none()
-    }
-
-    /// Whether a cover is to be looked for (again): the `new` lamps first,
-    /// or a mall's hundreds, looked at again, would keep one waiting.
-    fn look_due(&self, now: Instant, new: bool) -> bool {
+    /// Whether a cover is to be looked for (again).
+    fn look_due(&self, now: Instant) -> bool {
         let Some((at, when)) = self.looked else {
             return self.chosen;
         };
         let again = if self.times < COVER_FIRST { COVER_SOON } else { COVER_AGAIN };
-        self.chosen && !new && (now.saturating_duration_since(when) >= again || at.distance(self.lamp.at) > COVER_MOVED)
+        self.chosen && (now.saturating_duration_since(when) >= again || at.distance(self.lamp.at) > COVER_MOVED)
     }
 
     /// What was seen over it at `now`.
@@ -220,6 +212,16 @@ impl LightPillars {
         }
     }
 
+    /// The lamps whose cover is looked for in this frame: those never looked
+    /// at first, then those that have waited the longest. A mall's hundreds,
+    /// or a few on the move, keep nobody else waiting.
+    fn due(&self, now: Instant) -> Vec<Uuid> {
+        let due = self.pillars.iter().filter(|(_, p)| p.look_due(now));
+        let mut due: Vec<(Option<Instant>, Uuid)> = due.map(|(id, p)| (p.looked.map(|(_, when)| when), *id)).collect();
+        due.sort_unstable();
+        due.into_iter().take(COVER_TESTS).map(|(_, id)| id).collect()
+    }
+
     /// The lamps found around become those that have a pillar: the ones
     /// kept go on as they are, the new ones come in, the others fade. Those
     /// known to be covered stay too, beside the others: a mall's lamps
@@ -239,19 +241,22 @@ impl LightPillars {
     }
 }
 
-/// How much of its pillar a lamp this far from the eye has (0..1).
-fn shown(dist: f32) -> f32 {
-    smoothstep(NONE_WITHIN, FULL_FROM, dist)
+/// How much of its pillar a lamp has (0..1), `to` it from the eye: none close
+/// by, nor from under or over it.
+fn shown(to: Vec3) -> f32 {
+    let dist = to.length();
+    let level = 1.0 - smoothstep(0.55, 0.9, to.z.abs() / dist.max(1e-3));
+    smoothstep(NONE_WITHIN, FULL_FROM, dist) * level
 }
 
 /// The lamps that have a pillar, `most` of them: those that show the most
 /// first, strong and near but not close by, those `kept` from the last time a
-/// little ahead, each taking in the lamps around it (`SHARED`). One too close
-/// to have any takes nobody's place.
+/// little ahead, each taking in the lamps around it (`SHARED`). One that
+/// shows none from here takes nobody's place.
 fn choose(mut found: Vec<(Uuid, usize, Lamp)>, eye: Vec3, most: usize, kept: impl Fn(&Uuid) -> bool) -> Vec<(Uuid, usize, Lamp)> {
     let weight = |(id, _, lamp): &(Uuid, usize, Lamp)| {
-        let dist = lamp.at.distance(eye);
-        lamp.strength * shown(dist) / (1.0 + dist / 80.0) * if kept(id) { KEPT } else { 1.0 }
+        let to = lamp.at - eye;
+        lamp.strength * shown(to) / (1.0 + to.length() / 80.0) * if kept(id) { KEPT } else { 1.0 }
     };
     // (each weight once: the lamps of a busy region are hundreds)
     let weights = found.iter().enumerate().map(|(i, l)| (weight(l), i));
@@ -404,14 +409,11 @@ const PEAK: f32 = 0.16;
 fn quad(lamp: &Lamp, lit: f32, look: &PillarLook, view: &PillarView) -> Option<ParticleInstance> {
     let to = lamp.at - view.eye;
     let (dist, flat) = (to.length(), to.truncate().length());
-    // none over the lamps close by, nor from under or over one
-    let near = shown(dist);
-    let level = 1.0 - smoothstep(0.55, 0.9, to.z.abs() / dist.max(1e-3));
-    // and it goes with the lamp, at the end of the draw distance
+    // it goes with the lamp, at the end of the draw distance
     let far = 1.0 - smoothstep(0.85, 1.0, dist / view.range.max(1.0));
     // the higher it hangs, the fainter
     let aloft = aloft(lamp, view.eye) * look.vary;
-    let light = PEAK * look.gain * view.night * lamp.strength * lit * near * level * far * (1.0 - 0.5 * aloft);
+    let light = PEAK * look.gain * view.night * lamp.strength * lit * shown(to) * far * (1.0 - 0.5 * aloft);
     if !light.is_finite() || light < 0.002 {
         return None;
     }
@@ -466,28 +468,26 @@ impl Scene {
                 state.chosen_at = Some(view.now);
                 state.choose(self.pillar_lamps(world, view), view.eye, look.most);
             }
-            let mut looks = COVER_TESTS;
-            let new = state.pillars.values().any(Pillar::is_new);
             for (id, p) in &mut state.pillars {
-                if !p.chosen {
-                    p.step(view.dt);
-                    continue;
-                }
                 // between two choices its lamp may move, change or go out
-                if p.open != Some(false) {
+                if p.chosen && p.open != Some(false) {
                     match self.pillar_lamp(world, p.idx).filter(|(now, _)| now == id) {
                         Some((_, lamp)) => p.lamp = lamp,
                         None => p.chosen = false,
                     }
                 }
-                if looks > 0 && p.look_due(view.now, new) {
-                    looks -= 1;
-                    let (idx, at) = (p.idx, p.lamp.at);
-                    let over = |from: Vec3, far: f32| self.meets(world, idx, (from, Vec3::Z), far, false, shine);
-                    let wall = |along: Vec3, far: f32| self.meets(world, idx, (at, along), far, true, shine);
-                    let covered = covered(at, p.lamp.size, over, wall);
-                    p.seen(covered, view.now);
-                }
+            }
+            for id in state.due(view.now) {
+                let Some(p) = state.pillars.get_mut(&id) else {
+                    continue;
+                };
+                let (idx, at) = (p.idx, p.lamp.at);
+                let over = |from: Vec3, far: f32| self.meets(world, idx, (from, Vec3::Z), far, false, shine);
+                let wall = |along: Vec3, far: f32| self.meets(world, idx, (at, along), far, true, shine);
+                let covered = covered(at, p.lamp.size, over, wall);
+                p.seen(covered, view.now);
+            }
+            for p in state.pillars.values_mut() {
                 p.step(view.dt);
             }
             state.pillars.retain(|_, p| p.chosen || p.fade > 0.0);
@@ -530,7 +530,8 @@ impl Scene {
             let own = world.objects.linkset_root(idx) == root;
             let holds = idx == lamp && !o.visual_volume().is_mesh();
             let mut gone = 0.0;
-            for _ in 0..COVER_FACES {
+            // (each turn goes on past a face, to the last one within `far`)
+            loop {
                 let on = (ray.0 + ray.1 * gone, ray.1);
                 let Some(hit) = self
                     .face_hit_mode(world, idx, on, now, true, FacePick::Geometry)
@@ -554,7 +555,6 @@ impl Scene {
                 }
                 gone += hit.t.max(0.0) + COVER_PAST;
             }
-            false
         })
     }
 
@@ -698,6 +698,12 @@ mod tests {
         lamps.push(lamp(Vec3::new(60.0, 0.0, 5.0)));
         let eye = Vec3::new(0.0, 0.0, 3.0);
         assert_eq!(indices(&choose(found(&lamps), eye, 48, |_| false)), [48]);
+        // nor do those of a skybox overhead
+        let mut lamps: Vec<Lamp> = (0..48u8)
+            .map(|i| lamp(Vec3::new(f32::from(i % 7) * 2.2 - 6.6, f32::from(i / 7) * 2.2 - 6.6, 48.0)))
+            .collect();
+        lamps.push(lamp(Vec3::new(20.0, 0.0, 3.0)));
+        assert_eq!(indices(&choose(found(&lamps), eye, 48, |_| false)), [48]);
         // nor does one that shows next to nothing come before it
         let two = [lamp(Vec3::new(14.0, 0.0, 5.0)), lamp(Vec3::new(60.0, 0.0, 5.0))];
         assert_eq!(indices(&choose(found(&two), eye, 1, |_| false)), [1]);
@@ -839,30 +845,46 @@ mod tests {
     }
 
     #[test]
-    fn a_new_lamp_is_looked_at_before_the_others_again() {
+    fn a_lamp_is_looked_at_again_soon_at_first_then_now_and_then() {
         let start = Instant::now();
         let mut p = Pillar::new(0, lamp(Vec3::ZERO));
-        assert!(p.is_new() && p.look_due(start, true));
+        assert!(p.look_due(start), "never looked at");
         p.seen(true, start);
         assert_eq!(p.open, Some(false));
         // seen a moment ago, it waits; its cap may still load, not for long
-        assert!(!p.is_new() && !p.look_due(start, false));
-        assert!(p.look_due(start + COVER_SOON, false));
-        assert!(!p.look_due(start + COVER_SOON, true), "a new one goes first");
+        assert!(!p.look_due(start) && p.look_due(start + COVER_SOON));
         for _ in 0..COVER_FIRST {
             p.seen(false, start);
         }
         assert_eq!(p.open, Some(true));
-        assert!(!p.look_due(start + COVER_SOON, false) && p.look_due(start + COVER_AGAIN, false));
+        assert!(!p.look_due(start + COVER_SOON) && p.look_due(start + COVER_AGAIN));
         // or once its lamp has moved
-        let now = start;
         p.lamp.at.x = 2.0 * COVER_MOVED;
-        assert!(p.look_due(now, false));
+        assert!(p.look_due(start));
         // no longer chosen, it is not looked at
         p.chosen = false;
-        assert!(!p.look_due(now, false));
+        assert!(!p.look_due(start));
         p.looked = None;
-        assert!(!p.is_new() && !p.look_due(now, true));
+        assert!(!p.look_due(start));
+    }
+
+    #[test]
+    fn no_lamp_waits_for_its_look_behind_new_ones_or_moving_ones() {
+        let start = Instant::now();
+        let mut state = LightPillars::default();
+        for i in 0..8u128 {
+            let mut p = Pillar::new(0, lamp(Vec3::ZERO));
+            // the first four on the move, looked at just now; the others long ago
+            let ago = if i < 4 { Duration::ZERO } else { Duration::from_secs(i as u64) };
+            p.seen(false, start + COVER_AGAIN - ago);
+            p.lamp.at.x = if i < 4 { 9.0 } else { 0.0 };
+            state.pillars.insert(Uuid::from_u128(i), p);
+        }
+        let ids = |ids: [u128; COVER_TESTS]| ids.map(Uuid::from_u128).to_vec();
+        assert_eq!(state.due(start + COVER_AGAIN), ids([7, 6, 5]), "the longest ago first");
+        // one never looked at comes before them all
+        state.pillars.insert(Uuid::from_u128(20), Pillar::new(0, lamp(Vec3::ZERO)));
+        assert_eq!(state.due(start + COVER_AGAIN), ids([20, 7, 6]));
     }
 
     #[test]
