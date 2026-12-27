@@ -235,6 +235,7 @@ mod attention;
 mod audio_mute;
 mod avatar_render_settings;
 mod bridge;
+mod build_windows;
 mod busy_pause;
 mod gaming_mode;
 mod movelock;
@@ -3228,6 +3229,12 @@ impl App {
         }
         if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
             self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
+        }
+        if let NetCommand::Build(
+            aurora_net::build::BuildCmd::Undo { handle, ids, .. } | aurora_net::build::BuildCmd::Redo { handle, ids, .. },
+        ) = &cmd
+        {
+            self.world.objects.note_undone(*handle, ids);
         }
         self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
         self.world.rlva_filter_lure(&mut cmd);
@@ -23315,57 +23322,8 @@ impl App {
                         prepared.animation,
                     );
                 }
-                {
-                    let mods = crate::build::Mods {
-                        shift: self.shift,
-                        ctrl: self.ctrl,
-                        alt: self.alt,
-                    };
-                    // Focused web/media pages already received the native
-                    // keys; their history must not also change world objects.
-                    if self.media.focus.is_none() && !self.web_has_focus() {
-                        contents_actions.extend(ui::object_actions::contents_shortcuts(
-                            &ctx,
-                            &self.interactions,
-                            &self.world,
-                            &self.build,
-                        ));
-                        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
-                        crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
-                    }
-                    self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
-                    self.build
-                        .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
-                    // (read before `env` borrows the media)
-                    let pipette_press = self.left_down && (self.texture_pipette() || self.color_pipette());
-                    let mut env = crate::build::ui::Env {
-                        images: &self.ui_images,
-                        media: &mut self.media,
-                        scene: &mut self.scene,
-                        zoom_fraction: self.camera.zoom_fraction(),
-                        property_lines: &mut self.settings.world_overlays.property_lines,
-                        demo: self.demo,
-                    };
-                    self.settings.build.show_parcel_owners = self.settings.world_overlays.land_owners;
-                    // the build windows step aside while the world holds the
-                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout);
-                    // a world press only once it drags, so a click does not
-                    // flash them
-                    let ppp = ctx.pixels_per_point().max(0.1);
-                    let at = (self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp);
-                    let press_dragged = self.build.ui.press_drag.update(self.left_down, at);
-                    self.build.ui.world_hold = crate::build::ui::held::WorldHold {
-                        press: press_dragged,
-                        camera: self.mouse_mode != MouseMode::None,
-                        hud: self.hud_drag.is_some(),
-                        pipette: pipette_press,
-                    };
-                    if crate::build::ui::show(&ctx, &p, &mut self.build, &mut self.world, &mut self.settings.build, mods, &mut env) {
-                        self.settings.save();
-                    }
-                    self.settings.world_overlays.land_owners = self.settings.build.show_parcel_owners;
-                }
+                self.build_windows(&ctx, &p, &mut contents_actions);
+                let icons = &self.skin.icons;
                 ui::debug_overlay::draw(
                     &ctx,
                     &self.world,
