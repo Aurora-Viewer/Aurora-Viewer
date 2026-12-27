@@ -21677,16 +21677,16 @@ impl Backend {
             })
             .flatten();
             if !photo {
-                if !ready && !self.oom.exact_refused {
+                // (a window too large for them is no lack of memory: the
+                // faces come as asked, for a photo of another size)
+                let max = self.device.limits().max_storage_buffer_binding_size;
+                let refused = crate::blend_exact::out_of_memory(order.is_some(), (size.width, size.height), max);
+                if self.oom.exact_outcome(refused, ready) {
                     log::info!(
                         "blend order fronts: a target the frames need was refused: the transparent surfaces in another order for {} s from then",
                         WATER_COPY_IDLE.as_secs()
                     );
                 }
-                // (a window too large for them is no lack of memory: the
-                // faces come as asked, for a photo of another size)
-                let max = self.device.limits().max_storage_buffer_binding_size;
-                self.oom.exact_refused = crate::blend_exact::out_of_memory(order.is_some(), (size.width, size.height), max);
             }
             self.targets.blend_exact = order;
         }

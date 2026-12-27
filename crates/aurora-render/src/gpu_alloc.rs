@@ -1043,6 +1043,16 @@ impl Refusals {
         let wait = if exact { &self.blend_exact } else { &self.blend_layers };
         wait.ready(now) && self.window_refused.is_none_or(|at| now.duration_since(at) >= quiet)
     }
+
+    /// Whether the window has no room for the exact order (`refused`), every
+    /// frame it is asked; true when it starts to wait for a required target
+    /// instead of its own refusal (`ready`, [`Self::blend_ready`]), which
+    /// nothing else says.
+    pub fn exact_outcome(&mut self, refused: bool, ready: bool) -> bool {
+        let waits = refused && !ready && !self.exact_refused;
+        self.exact_refused = refused;
+        waits
+    }
 }
 
 /// The outcome of an extra on `wait`; true the first time it is refused.
@@ -1533,6 +1543,29 @@ pub(crate) mod tests {
         r.first_use(true, t0 + s(10));
         r.targets_made();
         assert!(!r.blend_ready(true, t0 + s(69), quiet) && r.blend_ready(true, t0 + s(70), quiet));
+    }
+
+    /// #7166: in a window too large for the exact order, never refused it,
+    /// the line that it waits was written every frame for a minute.
+    #[test]
+    fn the_exact_order_says_once_that_it_waits_and_never_in_a_window_too_large_for_it() {
+        let max = 1 << 31;
+        let said = |size: (u32, u32), ready: bool| {
+            let mut r = Refusals::default();
+            let refused = crate::blend_exact::out_of_memory(false, size, max);
+            let said = (0..3).filter(|_| r.exact_outcome(refused, ready)).count();
+            assert_eq!(r.exact_refused, refused);
+            said
+        };
+        assert_eq!(said((7680, 4320), false), 0, "too large: nothing was refused");
+        assert_eq!(said((3840, 2160), false), 1);
+        assert_eq!(said((3840, 2160), true), 0, "its own refusal is said by `blend`");
+
+        // made again, the next wait is said too
+        let mut r = Refusals::default();
+        assert!(r.exact_outcome(true, false));
+        assert!(!r.exact_outcome(false, true) && !r.exact_refused);
+        assert!(r.exact_outcome(true, false));
     }
 
     /// #7166: a photo that did not fit left the window without the exact
