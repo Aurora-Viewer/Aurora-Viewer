@@ -15293,7 +15293,8 @@ impl App {
                     range: self.settings.draw_distance,
                     night: aurora_render::night(env.sky.sun_dir),
                     now: effects_now(),
-                    dt,
+                    // (the faces of a 360° snapshot must match at their edges)
+                    dt: if self.capture_360.capturing() { 0.0 } else { dt },
                     world_dt,
                 },
                 &|record| {

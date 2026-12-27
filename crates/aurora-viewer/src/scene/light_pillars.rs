@@ -82,8 +82,8 @@ pub struct PillarView {
     /// It goes on while the world is frozen for a photo: the camera flies on
     /// to other lamps.
     pub now: Instant,
-    /// Seconds since the last frame: 0 in the later parts of one photo,
-    /// which must show what the first did.
+    /// Seconds since the last frame: 0 in the later parts of one photo, and
+    /// all through a 360° one, which must show what the first did.
     pub dt: f32,
     /// The same for what moves in the world: 0 while it is frozen.
     pub world_dt: f32,
@@ -429,16 +429,20 @@ impl Scene {
             for _ in 0..COVER_FACES {
                 let on = (from + Vec3::Z * up, Vec3::Z);
                 let Some(hit) = self
-                    .face_hit_mode(world, idx, on, now, false, FacePick::Geometry)
+                    .face_hit_mode(world, idx, on, now, true, FacePick::Geometry)
                     .filter(|hit| hit.t.is_finite() && up + hit.t <= COVER_REACH)
                 else {
                     return false;
                 };
                 let inside = hit.normal.z > 0.0;
-                // (a face without a record, or never drawn, is invisible)
+                // (a face without a record, or never drawn, is invisible; so
+                // is one whose colour is, unless a glTF material replaces it)
                 let face = g.faces.iter().find(|f| usize::from(f.te_index) == hit.face);
                 let covers = face.is_some_and(|f| {
-                    f.pass != Pass::Hidden && !(bulb && inside) && !(own && shine(f.record).is_bulb(!f.aux_tex[2].is_nil(), inside))
+                    f.pass != Pass::Hidden
+                        && (f.pbr_alpha.is_some() || f.te_alpha >= 0.004)
+                        && !(bulb && inside)
+                        && !(own && shine(f.record).is_bulb(!f.aux_tex[2].is_nil(), inside))
                 });
                 if covers {
                     return true;
@@ -799,6 +803,19 @@ mod tests {
         assert!(!covered(&world, &scene, dark), "never drawn");
         scene.gpu[back].faces[0].pass = Pass::Blend;
         assert!(covered(&world, &scene, dark), "glass");
+        let clear = |world: &mut World, scene: &mut Scene, alpha: f32| {
+            let te = world.objects.get_mut(back).unwrap().te.as_mut().expect("its texture entry");
+            for face in &mut std::sync::Arc::make_mut(te).faces {
+                face.color[3] = alpha;
+            }
+            scene.gpu[back].faces[0].te_alpha = alpha;
+        };
+        clear(&mut world, &mut scene, 0.0);
+        assert!(!covered(&world, &scene, dark), "invisible, drawn while it is selected");
+        scene.gpu[back].faces[0].pbr_alpha = Some(0);
+        assert!(covered(&world, &scene, dark), "a glTF material over an invisible colour");
+        scene.gpu[back].faces[0].pbr_alpha = None;
+        clear(&mut world, &mut scene, 1.0);
         // worn by someone who walks over it
         scene.gpu[back].owner_avatar = Some(0);
         assert!(!covered(&world, &scene, dark), "worn");
