@@ -15,7 +15,8 @@
 use crate::grids::{self, Error, Grid};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::{context, widgets};
+use crate::ui::context;
+use crate::ui::widgets::{self, ChoiceList as _};
 use egui::{Context, RichText, Vec2};
 
 fn request_id() -> egui::Id {
@@ -39,24 +40,35 @@ pub fn request_open(ctx: &Context) {
 /// typed URI. The account cards name it with an icon (`lead`) instead of a
 /// label beside it.
 pub fn selector(ui: &mut egui::Ui, catalogue: &[Grid], uri: &mut String, lead: Option<&crate::ui::login::MenuLead>) {
-    let selected_uri = grids::service(uri).ok();
-    let selected = match crate::login_accounts::grid(uri) {
-        crate::settings::GridChoice::SecondLife => "Second Life",
-        crate::settings::GridChoice::SecondLifeBeta => "Aditi",
+    let typed = grids::service(uri).ok();
+    let entries: Vec<(&str, &str)> = [
+        (aurora_net::login::SL_MAIN_GRID, "Second Life"),
+        (aurora_net::login::SL_BETA_GRID, "Aditi"),
+    ]
+    .into_iter()
+    .chain(catalogue.iter().map(|grid| (grid.login.as_str(), grid.name.as_str())))
+    .collect();
+    // the entry in use: the same address may be typed another way
+    let current = match crate::login_accounts::grid(uri) {
+        crate::settings::GridChoice::SecondLife => Some(0),
+        crate::settings::GridChoice::SecondLifeBeta => Some(1),
         crate::settings::GridChoice::Custom => catalogue
             .iter()
-            .find(|grid| selected_uri.is_some() && grids::service(&grid.login).ok() == selected_uri)
-            .map_or(aurora_i18n::tr!("grids-custom"), |grid| grid.name.as_str()),
-    }
-    .to_owned();
+            .position(|grid| typed.is_some() && grids::service(&grid.login).ok() == typed)
+            .map(|at| at + 2),
+    };
+    let selected = current
+        .and_then(|at| entries.get(at))
+        .map_or(aurora_i18n::tr!("grids-custom"), |(_, name)| *name)
+        .to_owned();
     let combo = egui::ComboBox::from_id_salt(ui.scope_id().with("grid_catalogue"))
         .width(ui.available_width())
         .truncate();
-    let shown = crate::ui::login::MenuLead::selected_text(lead, combo, selected).show_ui(ui, |ui| {
-        ui.selectable_value(uri, aurora_net::login::SL_MAIN_GRID.to_owned(), "Second Life");
-        ui.selectable_value(uri, aurora_net::login::SL_BETA_GRID.to_owned(), "Aditi");
-        for grid in catalogue {
-            ui.selectable_value(uri, grid.login.clone(), &grid.name);
+    let shown = crate::ui::login::MenuLead::selected_text(lead, combo, selected).show_choices(ui, |ui| {
+        for (at, (login, name)) in entries.iter().enumerate() {
+            if widgets::choice_label(ui, current == Some(at), *name).clicked() {
+                (*login).clone_into(uri);
+            }
         }
         if ui.button(aurora_i18n::tr!("grids-manage")).clicked() {
             request_open(ui.ctx());
@@ -469,5 +481,57 @@ mod tests {
             grids::service(&manager.draft.service).as_deref(),
             Ok("http://grid.example.org:8002")
         );
+    }
+
+    #[test]
+    fn the_grid_list_knows_the_current_grid_however_its_address_is_typed() {
+        use crate::ui::widgets::elide_tests::Frames;
+
+        let catalogue: Vec<Grid> = (0..30)
+            .map(|i| Grid {
+                name: format!("Grid {i}"),
+                login: format!("http://grid{i}.example:8002/"),
+                ..Default::default()
+            })
+            .collect();
+        for typed in ["http://grid25.example:8002/", " HTTP://GRID25.example:8002", "grid25.example:8002"] {
+            let (mut frames, mut uri) = (Frames::new(), typed.to_owned());
+            let mut frame = |uri: &mut String, events| frames.run(events, |ui| selector(ui, &catalogue, uri, None));
+            frame(&mut uri, Vec::new());
+            let texts = frame(&mut uri, Vec::new());
+            let at = texts
+                .iter()
+                .find(|t| t.source == "Grid 25")
+                .expect("the list's value")
+                .rect
+                .center();
+            let click = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut uri, vec![egui::Event::PointerMoved(at), click(true)]);
+            frame(&mut uri, vec![click(false)]);
+            for _ in 0..3 {
+                frame(&mut uri, Vec::new());
+            }
+            let texts = frame(&mut uri, Vec::new());
+            assert_eq!(texts.iter().filter(|t| t.source == "Grid 25").count(), 2, "{typed:?} is in view");
+            assert_eq!(uri, typed, "the typed address stays until a grid is chosen");
+            for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+                for pressed in [true, false] {
+                    let press = egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    };
+                    frame(&mut uri, vec![press]);
+                }
+            }
+            assert_eq!(uri, "http://grid26.example:8002/", "the arrows start from it");
+        }
     }
 }

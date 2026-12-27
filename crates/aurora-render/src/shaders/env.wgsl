@@ -725,7 +725,7 @@ fn vs_terrain(in: VsIn) -> TerrainOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: TerrainOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     // (lighting, shadows and fog keep region coordinates)
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
@@ -745,7 +745,7 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: TerrainPbrOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
     if (rec.legacy.w >= 0.0) {
@@ -1034,6 +1034,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // tinted whole banks blue)
         wet_light=(sky_color(reflect(-v,n))*fresnel*0.25*(1.0-sheet)+sky_color(reflect(-v,mirror))*sheet_fresnel*0.4*sheet+frame.sun_color.rgb*sun_glass*min(glint,2.0)*(1.0+sheet)*select(sh, shadow_lift(sh), is_classic_sky()))*wet;
     }
+    if (softbox_on()) { softbox_prepare(in.world_pos, n, in.clip.xy, vec3<f32>(0.0), false); }
     // (asked once for both skies: water_fogs_source)
     let in_water = water_fogs_source(in.world_pos);
     if (is_classic_sky()) {
@@ -1080,6 +1081,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
+        if (softbox_on()) { softbox_prepare(in.world_pos, n, in.clip.xy, vec3<f32>(0.0), false); }
         let in_water = water_fogs_source(in.world_pos);
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
@@ -5526,6 +5528,7 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     }
     var color: vec3<f32>;
     var fog = false;
+    if (softbox_on()) { softbox_prepare(world, sn, clip, vec3<f32>(0.0), false); }
     if (is_classic_sky()) {
         let a = ll_atmos(world - cam);
         color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);

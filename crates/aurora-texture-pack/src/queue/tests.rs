@@ -229,7 +229,11 @@ fn the_same_room_is_never_given_twice() {
 fn too_many_files_wait_for_no_quiet_moment() {
     let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options());
     pack.reading.fetch_add(1, Relaxed);
-    let files = (0..LEFT + 2).map(|n| Replaced::new([0; 16], n.to_string().into()));
+    let files = (0..LEFT + 2).map(|n| Replaced {
+        id: [0; 16],
+        file: n.to_string().into(),
+        date: SystemTime::now(),
+    });
     pack.queue().replace(&pack, files);
     let mut removed = 0;
     while let Step::Remove(replaced) = pack.queue().step(&pack, Instant::now()) {

@@ -3871,3 +3871,151 @@ fn a_close_outside_while_the_interface_is_hidden_saves_once() {
     assert!(!watch.closed(&ctx, panel, true), "saved already");
     assert!(!watch.closed(&ctx, panel, false));
 }
+
+/// Click the row's list, whose value reads `shown`; the texts once it is open.
+fn open_list(frames: &mut Frames, s: &mut Settings, page: Page, tab: usize, shown: &str) -> Vec<crate::ui::widgets::elide_tests::Text> {
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut frame = |frames: &mut Frames, events| page_frame(frames, s, &mut st, &mut r, page, tab, events);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(frames, Vec::new());
+    }
+    let at = texts.iter().find(|t| t.source == shown).expect("the list's value").rect.center();
+    for events in click(at) {
+        frame(frames, events);
+    }
+    for _ in 0..4 {
+        texts = frame(frames, Vec::new());
+    }
+    texts
+}
+
+#[test]
+fn the_language_list_opens_on_the_current_language() {
+    let mut frames = Frames::new();
+    // (the system's own language is at the top of the list)
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let mut s = Settings {
+        language: code.to_owned(),
+        ..Default::default()
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let texts = open_list(&mut frames, &mut s, Page::System, 0, &name);
+    let first = aurora_i18n::tr!("language-system");
+    // (its row shows it too)
+    assert_eq!(
+        texts.iter().filter(|t| t.source == name).count(),
+        2,
+        "the current language is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first), "the list is longer than it shows");
+}
+
+#[test]
+fn a_list_of_the_shared_rows_opens_on_its_current_choice() {
+    use crate::world::names::GroupTitles;
+
+    let mut frames = Frames::new();
+    // (short enough for the four choices to need scrolling)
+    frames.ctx.all_styles_mut(|style| style.spacing.combo_height = 40.0);
+    let [first, .., last] = GroupTitles::ALL;
+    let mut s = Settings {
+        group_titles: last,
+        ..Default::default()
+    };
+    let texts = open_list(&mut frames, &mut s, Page::Avatars, 1, last.label());
+    assert_eq!(
+        texts.iter().filter(|t| t.source == last.label()).count(),
+        2,
+        "the current choice is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first.label()), "the list is longer than it shows");
+}
+
+/// Debug Settings takes any text for the language: what the list shows as
+/// current is where it opens and where the arrows start.
+#[test]
+fn the_language_list_knows_the_current_language_by_its_other_names() {
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let region = format!("{code}-{}", if code == "uk" { "UA" } else { "TR" });
+    let system = aurora_i18n::tr!("language-system");
+    // the entry below the current one
+    let next = |saved: &str, shown: &str| {
+        let mut frames = Frames::new();
+        let mut s = Settings {
+            language: saved.to_owned(),
+            ..Default::default()
+        };
+        let texts = open_list(&mut frames, &mut s, Page::System, 0, shown);
+        assert_eq!(texts.iter().filter(|t| t.source == shown).count(), 2, "{saved:?} is in view");
+        assert_eq!(s.language, saved, "opening the list changes nothing");
+        let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            for pressed in [true, false] {
+                let press = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                page_frame(&mut frames, &mut s, &mut st, &mut r, Page::System, 0, vec![press]);
+            }
+        }
+        assert!(r.changed);
+        s.language
+    };
+    assert_eq!(next(&region, &name), next(code, &name));
+    assert_eq!(next("", system), next("default", system));
+}
+
+#[test]
+fn a_sound_device_found_while_its_list_is_open_comes_into_view() {
+    let mut frames = Frames::new();
+    let mut s = Settings::default();
+    s.audio.output_device = "Device 25".to_owned();
+    let mut st = OptionsUi {
+        devices_listing: true,
+        ..Default::default()
+    };
+    let mut r = OptionsResult::default();
+    let mut frame = |st: &mut OptionsUi, events| page_frame(&mut frames, &mut s, st, &mut r, Page::Sound, 0, events);
+    let shown = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().filter(|t| t.source == "Device 25").count();
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(&mut st, Vec::new());
+    }
+    let at = texts
+        .iter()
+        .find(|t| t.source == "Device 25")
+        .expect("the device's row")
+        .rect
+        .center();
+    for events in click(at) {
+        frame(&mut st, events);
+    }
+    for _ in 0..4 {
+        texts = frame(&mut st, Vec::new());
+    }
+    assert_eq!(shown(&texts), 1, "only its row shows it");
+    let looking = aurora_i18n::tr!("ui-options-listing-devices");
+    assert!(texts.iter().any(|t| t.source == looking), "the list is open");
+
+    st.output_devices = (0..40).map(|i| format!("Device {i}")).collect();
+    st.devices_listing = false;
+    for _ in 0..4 {
+        texts = frame(&mut st, Vec::new());
+    }
+    assert_eq!(shown(&texts), 2, "the current device is in view");
+    // the page behind the list has not moved
+    assert!(texts.iter().any(|t| t.source == "Device 25" && t.rect.center().distance(at) < 1.0));
+}

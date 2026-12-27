@@ -153,13 +153,27 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 egui::TextEdit::singleline(b).desired_width(46.0)
             });
         if let Some(t) = s.clean_time.after(&r) {
-            // onCommitClean: only a changed value is sent
-            let minutes: i32 = t.parse().unwrap_or(0);
-            if minutes != parcel.other_clean_time {
+            // onCommitClean: only a changed value is sent. An empty field is
+            // 0, never return; a number too large for the message is not
+            let minutes: i32 = if t.trim().is_empty() {
+                0
+            } else {
+                t.trim().parse().unwrap_or(parcel.other_clean_time)
+            };
+            // (a region that is gone gets no command: nothing is shown as set)
+            let there = world.land.sel.as_ref().is_some_and(|sel| world.regions.contains_key(&sel.handle));
+            if minutes != parcel.other_clean_time && there {
                 world
                     .land
                     .parcel_command(|handle, local_id| LandCommand::SetOtherCleanTime { handle, local_id, minutes });
+                // (compared with what was sent, not with what the region had)
+                if let Some(p) = world.land.sel.as_mut().and_then(|s| s.parcel.as_mut()) {
+                    std::sync::Arc::make_mut(p).other_clean_time = minutes;
+                }
                 world.land.update(|_| {});
+            } else {
+                // (refused, or the same: what the parcel has, at once)
+                s.clean_time.reset(&parcel.other_clean_time.to_string());
             }
         }
     });

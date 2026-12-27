@@ -153,6 +153,22 @@ fn a_record_read_often_is_copied_once() {
     assert_eq!(b.pack.stats().copied, 3);
 }
 
+/// Whoever waits for what was given to be written does not wait for the copies too:
+/// in a full pack there may be thousands of them.
+#[test]
+fn nobody_waits_for_copies() {
+    let folder = Folder::new("nobody-waits");
+    let mut b = Bench::open(folder.path(), &options());
+    let t = Texture::new(1, 1, &[62_000]);
+    assert!(t.put(&b.pack));
+    b.work();
+    let found = b.find(&t).unwrap();
+    assert!(b.pack.queue().renew(&found.sheet, found.at));
+    b.pack.rest();
+    assert!(matches!(b.step(Instant::now()), Step::Renew(..)));
+    assert!(b.shared().flush(Duration::ZERO));
+}
+
 /// Very small textures, or textures forgotten, fill the index of a segment long
 /// before its data.
 #[test]
@@ -508,6 +524,8 @@ fn what_was_said_just_before_a_segment_leaves_is_said_again() {
     let held = std::fs::File::open(segment::file(folder.path(), first, "index")).unwrap();
     held.lock().unwrap();
     assert!(b.writer.remove(&b.pack, first).is_err() && segments(&folder).contains(&first));
+    // (closing it is not enough: a process that is being started has a copy)
+    held.unlock().unwrap();
     drop(held);
     b.writer.remove(&b.pack, first).unwrap();
     assert!(b.find(&all[1]).is_none() && !segments(&folder).contains(&first));
