@@ -2,7 +2,7 @@
 
 mod storage;
 
-pub(crate) use storage::{STORE_ENTRY, Scope, disable_writes, vault_lock};
+pub(crate) use storage::{STORE_ENTRY, Scope, disable_writes, flush as flush_storage, vault_lock};
 
 use storage::{List, Outcome, Revision};
 
@@ -244,18 +244,23 @@ impl History {
         // if it does and a clear was waiting on it, queue that clear and
         // drain again within the same overall bound.
         if let Some((scope, token, rx)) = self.marker_pending.take() {
-            match rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Ok(())) => {
-                    if std::mem::take(&mut self.clear_after_marker) {
-                        self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
-                        drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
+            let remaining = limit.saturating_sub(started.elapsed()).min(Duration::from_secs(2));
+            if remaining.is_zero() {
+                log::warn!("script history: clear marker still publishing at exit");
+            } else {
+                match rx.recv_timeout(remaining) {
+                    Ok(Ok(())) => {
+                        if std::mem::take(&mut self.clear_after_marker) {
+                            self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
+                            drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
+                        }
                     }
+                    Ok(Err(_)) => {
+                        log::warn!("script history: could not publish the clear marker at exit");
+                        self.clear_failed_scope = Some(scope);
+                    }
+                    _ => log::warn!("script history: clear marker still publishing at exit"),
                 }
-                Ok(Err(_)) => {
-                    log::warn!("script history: could not publish the clear marker at exit");
-                    self.clear_failed_scope = Some(scope);
-                }
-                _ => log::warn!("script history: clear marker still publishing at exit"),
             }
         }
         let mut failed = 0;
@@ -477,16 +482,18 @@ impl History {
         let Some(scope) = self.scope.clone().filter(|_| self.clear_confirmation) else {
             return;
         };
+        let pending_clear = self.has_pending_clear();
         let dialog = Modal::new(Id::unique("script_history_clear")).show(ctx, |ui| {
             ui.label(tr!("script-history-clear-confirm"));
             ui.horizontal(|ui| {
-                let accept = widgets::action_button(
+                let accept = widgets::action_button_if(
                     ui,
                     p,
                     "trash-filled",
                     tr!("script-history-clear"),
                     widgets::ActionKind::Danger,
                     Vec2::ZERO,
+                    !pending_clear,
                 )
                 .clicked();
                 let cancel = widgets::flat_button(ui, p, tr!("common-cancel")).clicked();
@@ -494,7 +501,7 @@ impl History {
             })
             .inner
         });
-        if dialog.inner.0 {
+        if dialog.inner.0 && !pending_clear {
             // The list stays until the clear lands (or fails and reloads):
             // poll refreshes it either way. The incomplete marker is
             // published on its own thread first, and the clear is queued
