@@ -3030,8 +3030,8 @@ offline in the demo cache; no grid asset is used.
 position (x=134, y=130), north of the `AURORA_DEMO_SCULPT_ZERO` objects, at
 frame 300. Its map is in no cache and the asset server answers 404: the
 sculpt shows the Legacy Viewer's sphere placeholder (radius 0.3 of its size)
-instead of nothing. With `late`, the map turns up at frame 900 (written to
-the disk cache and read again, as a retry finding it on the server): the
+instead of nothing. With `late`, the map turns up 600 frames later (written
+to the disk cache and read again, as a retry finding it on the server): the
 torus it describes replaces the sphere. A map still loading draws nothing,
 as in the Legacy Viewer. Capture with `AURORA_FPS_LIMIT=60` around frames
 700 and 1100.
@@ -3225,8 +3225,8 @@ whose file in the disk cache is stale, a grey picture crossed in red written
 as its `.j2c` before the panel arrives (frame 300), while a local asset
 server (the one of `AURORA_DEMO_STREAM`'s `net=`, 150 ms a request) holds
 the right one, violet and teal stripes. The panel shows the cross, read from
-the disk. "Refresh textures" in its menu (right click), or `auto` at frame
-900, forgets the texture, takes it out of the disk cache (its `.j2c` and
+the disk. "Refresh textures" in its menu (right click), or `auto` 600 frames
+later, forgets the texture, takes it out of the disk cache (its `.j2c` and
 `.part` files, what the texture pack has of it) and
 downloads it again: the stripes replace the cross (`refreshing 1 textures:
 downloaded again` in the log). Capture before with `AURORA_FPS_LIMIT=60`

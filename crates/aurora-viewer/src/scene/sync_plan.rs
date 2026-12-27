@@ -209,7 +209,8 @@ impl SyncState for FrameState<'_> {
                     let due = g.sculpt_wait.is_some_and(|t| {
                         self.textures.sculpt_map(&t).is_some()
                             || self.textures.sculpt_unavailable(&t) && {
-                                let placeholder = GeomKey::SculptPlaceholder { hash, lod };
+                                let part = self.textures.sculpt_part_number(&t);
+                                let placeholder = GeomKey::SculptPlaceholder { hash, lod, part };
                                 g.geom != Some(placeholder)
                                     && !matches!(
                                         self.geoms.get(&placeholder).map(|e| &e.state),
@@ -1195,7 +1196,9 @@ mod tests {
     #[test]
     fn a_sculpt_with_a_missing_map_waits_for_its_placeholder() {
         let map = Uuid::from_u128(7);
-        let (sculpt, placeholder) = (GeomKey::Sculpt { hash: 1, lod: 2 }, GeomKey::SculptPlaceholder { hash: 1, lod: 2 });
+        let sculpt = GeomKey::Sculpt { hash: 1, lod: 2 };
+        let stands_in = |part| GeomKey::SculptPlaceholder { hash: 1, lod: 2, part };
+        let placeholder = stands_in(0);
         let mut gpu = vec![ObjGpu {
             wanted_geom: Some(sculpt),
             sculpt_wait: Some(map),
@@ -1238,7 +1241,18 @@ mod tests {
         geoms.remove(&placeholder);
         gpu[0].geom = Some(placeholder);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
-        // the map decoded: the sculpt replaces the sphere
+        // some of it comes once the sphere is shown, then more of it: each time
+        // another shape stands in
+        for part in 1..=2 {
+            textures.test_sculpt_part(map);
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
+            geoms.insert(stands_in(part), entry(GeomState::Pending));
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+            geoms.remove(&stands_in(part));
+            gpu[0].geom = Some(stands_in(part));
+            assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Later);
+        }
+        // the map decoded: the sculpt replaces what stands in for it
         textures.test_sculpt_map(map);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         // being built: parked for it, until it is ready

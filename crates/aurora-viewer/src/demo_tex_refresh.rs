@@ -4,8 +4,8 @@
 //! `.j2c` before the panel arrives, so that the streamer reads it from the
 //! disk as it would a damaged cache entry. The local asset server
 //! (demo_asset_server.rs) holds the right picture, Aurora's violet and teal
-//! stripes. "Refresh textures" on the panel (right click), or `auto` at
-//! frame 900, forgets the texture, removes its files and downloads it
+//! stripes. "Refresh textures" on the panel (right click), or `auto` 600
+//! frames later, forgets the texture, removes its files and downloads it
 //! again: the stripes replace the cross.
 
 use super::{HANDLE, height, prim, shape, te};
@@ -24,9 +24,9 @@ const LOCAL_ID: u32 = 81_000;
 /// Size of the two pictures.
 const SIDE: u32 = 256;
 /// The panel arrives once the loading screen is gone; `auto` refreshes it
-/// at `AUTO_FRAME`.
+/// `AUTO_FRAMES` after that.
 const ARRIVE_FRAME: u64 = 300;
-const AUTO_FRAME: u64 = 900;
+const AUTO_FRAMES: u64 = 600;
 /// Round trip of the local asset server.
 const DELAY: Duration = Duration::from_millis(150);
 
@@ -36,7 +36,8 @@ pub struct TexRefreshDemo {
     /// Takes out what an earlier run kept, which may wait for the decodes that
     /// end: the objects wait for it.
     cleared: Option<std::thread::JoinHandle<()>>,
-    sent: bool,
+    /// The frame at which the panel was sent.
+    sent: Option<u64>,
     refreshed: bool,
 }
 
@@ -47,7 +48,7 @@ impl TexRefreshDemo {
             auto: value.trim() == "auto",
             armed: false,
             cleared: None,
-            sent: false,
+            sent: None,
             refreshed: false,
         })
     }
@@ -58,18 +59,18 @@ impl TexRefreshDemo {
             self.armed = true;
             self.arm(world, cache_dir);
         }
-        if !self.sent && frame >= ARRIVE_FRAME {
+        if self.sent.is_none() && frame >= ARRIVE_FRAME {
             let cleared = self
                 .cleared
                 .get_or_insert_with(|| std::thread::spawn(|| crate::cache::forget_texture(&TEXTURE)));
             if !cleared.is_finished() {
                 return None;
             }
-            self.sent = true;
+            self.sent = Some(frame);
             world.apply(panel(world.agent.position));
             log::info!("demo texture refresh: the panel shows the stale picture from the disk cache");
         }
-        if self.auto && self.sent && !self.refreshed && frame >= AUTO_FRAME {
+        if self.auto && !self.refreshed && self.sent.is_some_and(|sent| frame >= sent + AUTO_FRAMES) {
             self.refreshed = true;
             log::info!("demo texture refresh: refreshing the panel");
             return Some(object_id());

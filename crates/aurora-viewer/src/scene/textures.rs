@@ -653,8 +653,9 @@ struct Entry {
     /// It was made of the file as it is now. (Not after a refresh: that of the
     /// version before stays until the new one comes.)
     sculpt_made: bool,
-    /// What the first bytes of that file gave (`TextureStreamer::sculpt_part`).
-    sculpt_part: Option<Arc<SculptMap>>,
+    /// What the first bytes of that file gave (`TextureStreamer::sculpt_part`),
+    /// with its number.
+    sculpt_part: Option<(u32, Arc<SculptMap>)>,
     alpha: AlphaKind,
     unused_since: Option<Instant>,
     fetch_key: u64,
@@ -2216,6 +2217,8 @@ pub struct TextureStreamer {
     /// Bumped whenever a slot's alpha class or alpha channel, or a sculpt
     /// map, changes.
     pub generation: u64,
+    /// The number of the last map that came in part (`sculpt_part_number`).
+    sculpt_parts: u32,
     /// Slots whose alpha class or alpha channel changed since the scene
     /// last took them: it classifies the faces using them again (their
     /// pass is cached, and the GPU lists read it).
@@ -2851,6 +2854,7 @@ impl TextureStreamer {
             legacy_bump_entries: HashMap::new(),
             legacy_bump_jobs: 0,
             generation: 0,
+            sculpt_parts: 0,
             max_decodes: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(2),
             decodes: 0,
             shop: None,
@@ -3879,7 +3883,8 @@ impl TextureStreamer {
                     AlphaKind::Opaque,
                 );
             }
-            self.evicted.push((e.data, e.sculpt.or(e.sculpt_part), e.last_error));
+            let map = e.sculpt.or(e.sculpt_part.map(|(_, part)| part));
+            self.evicted.push((e.data, map, e.last_error));
         }
     }
 
@@ -4074,7 +4079,15 @@ impl TextureStreamer {
     /// Second Life viewer keeps the level that it has
     /// (LLViewerFetchedTexture::updateFetch). None: the sphere does.
     pub fn sculpt_part(&self, id: &Uuid) -> Option<Arc<SculptMap>> {
-        self.entries.get(id).and_then(|e| e.sculpt_part.clone())
+        let (_, part) = self.entries.get(id)?.sculpt_part.as_ref()?;
+        Some(part.clone())
+    }
+
+    /// Which pixels `sculpt_part` gives, 0 without any: more of the map may come
+    /// once something stands in for it, and gives another shape.
+    pub(super) fn sculpt_part_number(&self, id: &Uuid) -> u32 {
+        let part = self.entries.get(id).and_then(|e| e.sculpt_part.as_ref());
+        part.map_or(0, |(number, _)| *number)
     }
 
     /// State only, for the explicitly selected avatar's attachment diagnostic.
@@ -5884,7 +5897,10 @@ impl TextureStreamer {
                         (e.sculpt, e.sculpt_part, e.sculpt_made) = (Some(map), None, true);
                         self.generation += 1;
                     }
-                    Some((part, false)) if !e.sculpt_made => e.sculpt_part = Some(part),
+                    Some((part, false)) if !e.sculpt_made => {
+                        self.sculpt_parts += 1;
+                        e.sculpt_part = Some((self.sculpt_parts, part));
+                    }
                     _ => {}
                 }
                 let original_pixels = e.capped(e.need_px.max(e.waited_px)).max(e.fixed_px);
@@ -6164,6 +6180,22 @@ impl TextureStreamer {
             pixels: vec![128; 3],
         }));
         e.sculpt_made = true;
+    }
+
+    /// The same with some of its sculpt map only.
+    #[cfg(test)]
+    pub(crate) fn test_sculpt_part(&mut self, id: Uuid) {
+        self.on_job(JobResult::Texture {
+            id,
+            discard: 2,
+            from: 600,
+            mips: Vec::new(),
+            staged: None,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+            pick_mask: None,
+            sculpt: Some((sculpt_map(3, 1, 1, &[200, 90, 40, 255]), false)),
+        });
     }
 
     /// AURORA_DEMO_SCULPT_MISSING=late: the texture's file is in the disk

@@ -224,10 +224,12 @@ pub enum GeomKey {
     },
     /// What a sculpt shows while its map is missing or failed: the blurred
     /// shape of what came of it, or the sphere
-    /// (`aurora_prim::sculpt_placeholder`); `hash` is its sculpt's.
+    /// (`aurora_prim::sculpt_placeholder`); `hash` is its sculpt's, `part` says
+    /// what it is made of (`TextureStreamer::sculpt_part_number`).
     SculptPlaceholder {
         hash: u64,
         lod: u8,
+        part: u32,
     },
     Mesh {
         id: Uuid,
@@ -685,7 +687,7 @@ impl ObjGpu {
     /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
-            (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
+            (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l, .. })) => hash == h && lod == l,
             (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
     }
@@ -5422,7 +5424,8 @@ impl Scene {
                 && self.gpu[idx].geom != wanted
                 && self.textures.sculpt_unavailable(&st)
             {
-                let k = GeomKey::SculptPlaceholder { hash, lod };
+                let part = self.textures.sculpt_part_number(&st);
+                let k = GeomKey::SculptPlaceholder { hash, lod, part };
                 if self.gpu[idx].geom != Some(k) && world.objects.get(idx).is_some_and(|obj| self.request_geom(k, obj, need)) {
                     bind_new = Some(k);
                 }
@@ -10302,7 +10305,9 @@ mod tests {
                 });
             }
             assert!(scene.textures.sculpt_map(&sculpt.texture).is_none());
-            let key = GeomKey::SculptPlaceholder { hash: 1, lod: 3 };
+            let part = scene.textures.sculpt_part_number(&sculpt.texture);
+            assert_eq!(part > 0, came);
+            let key = GeomKey::SculptPlaceholder { hash: 1, lod: 3, part };
             assert!(!scene.request_geom(key, &object, || unreachable!("no mesh")));
             let wait = std::time::Duration::from_secs(20);
             let mut results = std::iter::from_fn(|| scene.job_rx.recv_timeout(wait).ok());

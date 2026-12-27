@@ -2269,7 +2269,11 @@ mod tests {
         scene.textures.test_used(map, 1, Some(3));
         assert!(scene.textures.demo_missing(&map));
         assert!(progress(&scene) < 1.0);
-        scene.gpu[mesh].geom = Some(GeomKey::SculptPlaceholder { hash: 123, lod: 2 });
+        scene.gpu[mesh].geom = Some(GeomKey::SculptPlaceholder {
+            hash: 123,
+            lod: 2,
+            part: 0,
+        });
         assert_eq!(progress(&scene), 1.0);
     }
 
