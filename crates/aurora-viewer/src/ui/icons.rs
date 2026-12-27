@@ -90,6 +90,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "code-off",
     "color-filter",
     "color-picker",
+    "copy",
     "cpu",
     "credit-card-off",
     "crosshair",

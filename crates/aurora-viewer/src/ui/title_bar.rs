@@ -21,6 +21,10 @@ const CONTROLS: f32 = BUTTON * 3.0;
 /// nothing of the bar to move the window by.
 const GRIP: f32 = 48.0;
 const ICON: f32 = 15.0;
+const MINIMIZE: &str = "minus";
+const MAXIMIZE: &str = "square";
+const RESTORE: &str = "copy";
+const CLOSE: &str = "x";
 /// Room above and below the islands on the strip.
 const INSET: f32 = 2.0;
 /// Height of the strip on the screens without bars.
@@ -31,6 +35,9 @@ struct State {
     active: bool,
     /// The strip the top bar drew this frame, in the screen's points.
     strip: Option<Rect>,
+    /// How much a screen drawn over the bars hides them (the teleport
+    /// screen, 0 to 1).
+    cover: f32,
     commands: Vec<Command>,
 }
 
@@ -43,7 +50,31 @@ pub fn begin(ctx: &Context, active: bool) {
     with(ctx, |s| {
         s.active = active;
         s.strip = None;
+        s.cover = 0.0;
     });
+}
+
+/// A screen covers the bars this frame, at `alpha`: the plain strip is drawn
+/// over it, or nothing would be left to move the window by.
+pub fn cover(ctx: &Context, alpha: f32) {
+    with(ctx, |s| s.cover = alpha);
+}
+
+/// What a screen that covers the bars keeps of `rect` for its content, under
+/// the plain strip drawn over it.
+pub fn under_plain(ctx: &Context, mut rect: Rect) -> Rect {
+    if active(ctx) {
+        rect.min.y = rect.min.y.max(ctx.viewport_rect().top() + PLAIN);
+    }
+    rect
+}
+
+/// What of `rect`, in the bars' points, is under the strip.
+pub fn under_strip(ctx: &Context, mut rect: Rect) -> Rect {
+    if let Some(strip) = with(ctx, |s| s.strip) {
+        rect.min.y = rect.min.y.max(bar_scale::to_local(ctx, strip).bottom());
+    }
+    rect
 }
 
 pub fn active(ctx: &Context) -> bool {
@@ -141,6 +172,11 @@ fn with_strip(ctx: &Context, strip: Rect) {
     with(ctx, |s| s.strip = Some(strip));
 }
 
+/// The face of the full-width bars.
+fn face(p: &Palette) -> egui::Frame {
+    crate::ui::bars::bar_frame(p).inner_margin(egui::Margin::ZERO)
+}
+
 /// The strip's face, the full-width bars' glass, under the windows.
 fn backdrop(ctx: &Context, p: &Palette, strip: Rect, screen: Rect) {
     egui::Area::new(Id::unique("title_bar_backdrop"))
@@ -151,12 +187,8 @@ fn backdrop(ctx: &Context, p: &Palette, strip: Rect, screen: Rect) {
         .fade_in(false)
         .show(ctx, |ui| {
             let painter = ui.painter().clone();
+            painter.add(face(p).paint(strip));
             let slot = painter.add(egui::Shape::Noop);
-            painter.rect_filled(
-                strip,
-                egui::CornerRadius::ZERO,
-                p.bar.gamma_multiply(f32::from(p.panel_alpha) / 255.0),
-            );
             handle(&ui.interact(strip, Id::unique("title_bar_drag"), Sense::click_and_drag()));
             ui.allocate_rect(strip, Sense::hover());
             crate::ui::widgets::finish_bar_glass(&painter, slot, strip, p);
@@ -164,39 +196,49 @@ fn backdrop(ctx: &Context, p: &Palette, strip: Rect, screen: Rect) {
 }
 
 /// Once a frame, after the interface: the window buttons, over everything,
-/// and the plain strip on the screens without bars (`title`: the window's).
+/// and the plain strip on the screens without bars or that cover them
+/// (`title`: the window's).
 pub fn finish(ctx: &Context, p: &Palette, world: bool, maximized: bool, title: &str) {
     if !active(ctx) {
         return;
     }
     let screen = ctx.viewport_rect();
-    let strip = with(ctx, |s| s.strip);
-    let strip = match strip {
-        Some(strip) => strip,
-        None if world => {
-            crate::title_bar::set_maximize_button(None);
-            return;
-        }
-        None => {
-            let strip = Rect::from_min_size(screen.min, Vec2::new(screen.width(), PLAIN));
-            plain(ctx, p, strip, screen, title);
-            strip
-        }
-    };
-    controls(ctx, p, strip, screen, maximized);
+    let (bar, cover) = with(ctx, |s| (s.strip, s.cover));
+    let without_bar = Rect::from_min_size(screen.min, Vec2::new(screen.width(), PLAIN));
+    let strip = bar.filter(|_| cover <= 0.5).unwrap_or(without_bar);
+    if !world {
+        plain(ctx, p, strip, screen, title, None);
+    } else if cover > 0.0 {
+        plain(ctx, p, without_bar, screen, title, Some(cover));
+    } else if bar.is_none() {
+        crate::title_bar::set_maximize_button(None);
+        return;
+    }
+    // hidden with the bars, they come and go with the screen over them
+    let alpha = if world && bar.is_none() { cover } else { 1.0 };
+    controls(ctx, p, strip, screen, maximized, alpha);
 }
 
-fn plain(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, title: &str) {
-    egui::Area::new(Id::unique("title_bar_plain"))
-        .order(egui::Order::Background)
+/// The strip without a bar, over the screen that hides it at `cover`.
+fn plain(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, title: &str, cover: Option<f32>) {
+    let (id, order) = match cover {
+        Some(_) => ("title_bar_covering", egui::Order::Foreground),
+        None => ("title_bar_plain", egui::Order::Background),
+    };
+    let alpha = cover.unwrap_or(1.0);
+    let area = egui::Area::new(Id::unique(id))
+        .order(order)
+        // (as the teleport screen, which lets the clicks through then)
+        .interactable(alpha > 0.5)
         .constrain_to(screen)
         .fixed_pos(strip.min)
         .constrain(false)
         .fade_in(false)
         .show(ctx, |ui| {
+            ui.set_opacity(alpha);
             // no world behind to blur
-            ui.painter().rect_filled(strip, egui::CornerRadius::ZERO, p.bar.to_opaque());
-            handle(&ui.interact(strip, Id::unique("title_bar_drag"), Sense::click_and_drag()));
+            ui.painter().add(face(p).fill(p.bar.to_opaque()).paint(strip));
+            handle(&ui.interact(strip, Id::unique((id, "drag")), Sense::click_and_drag()));
             ui.allocate_rect(strip, Sense::hover());
             let left = strip.left() + islands::MARGIN;
             let icon = Rect::from_center_size(Pos2::new(left + ICON / 2.0, strip.center().y), Vec2::splat(ICON));
@@ -210,15 +252,24 @@ fn plain(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, title: &str) {
                 p.muted,
             );
         });
+    if cover.is_some() {
+        // over the screen, which a click on it raises
+        ctx.move_to_top(area.response.layer_id);
+    }
 }
 
 fn paint_icon(ui: &egui::Ui, name: &str, rect: Rect, tint: egui::Color32) {
     if let Some(texture) = crate::ui::icons::global(name) {
-        egui::Image::new(&texture).tint(tint).paint_at(ui, rect);
+        // the restore button's two squares lean the way of Windows' own
+        let (left, right) = if name == RESTORE { (1.0, 0.0) } else { (0.0, 1.0) };
+        egui::Image::new(&texture)
+            .uv(Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(right, 1.0)))
+            .tint(tint)
+            .paint_at(ui, rect);
     }
 }
 
-fn controls(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, maximized: bool) {
+fn controls(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, maximized: bool, alpha: f32) {
     let left = strip.right() - CONTROLS;
     let slot = |i: f32| Rect::from_min_size(Pos2::new(left + BUTTON * i, strip.top()), Vec2::new(BUTTON, strip.height()));
     let area = egui::Area::new(Id::unique("title_bar_controls"))
@@ -228,9 +279,10 @@ fn controls(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, maximized: bo
         .constrain(false)
         .fade_in(false)
         .show(ctx, |ui| {
-            let middle = if maximized { "copy" } else { "square" };
+            ui.set_opacity(alpha);
+            let middle = if maximized { RESTORE } else { MAXIMIZE };
             let buttons = [
-                ("minus", Command::Minimize, aurora_i18n::tr!("title-bar-minimize")),
+                (MINIMIZE, Command::Minimize, aurora_i18n::tr!("title-bar-minimize")),
                 (
                     middle,
                     Command::ToggleMaximize,
@@ -240,7 +292,7 @@ fn controls(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, maximized: bo
                         aurora_i18n::tr!("title-bar-maximize")
                     },
                 ),
-                ("x", Command::Close, aurora_i18n::tr!("common-close")),
+                (CLOSE, Command::Close, aurora_i18n::tr!("common-close")),
             ];
             for (i, (icon, command, name)) in buttons.into_iter().enumerate() {
                 let rect = slot(i as f32);
@@ -252,7 +304,7 @@ fn controls(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, maximized: bo
                     let face = if close { p.danger } else { p.raised };
                     ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, face);
                 }
-                let ink = if hot && close { p.on_accent } else { p.ink };
+                let ink = if hot && close { p.navy } else { p.ink };
                 paint_icon(ui, icon, Rect::from_center_size(rect.center(), Vec2::splat(ICON)), ink);
                 if response.clicked() {
                     ask(ctx, command);
@@ -269,5 +321,63 @@ fn controls(ctx: &Context, p: &Palette, strip: Rect, screen: Rect, maximized: bo
     ));
     if crate::title_bar::take_maximize_click() {
         ask(ctx, Command::ToggleMaximize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name with no icon draws nothing: the restore button was blank.
+    #[test]
+    fn the_window_buttons_have_their_icons() {
+        for icon in [MINIMIZE, MAXIMIZE, RESTORE, CLOSE] {
+            assert!(crate::ui::icons::embedded(icon), "{icon}");
+        }
+    }
+
+    /// The teleport screen covers the bars and takes their clicks: the plain
+    /// strip over it still moves the window, and the buttons still work.
+    #[test]
+    fn the_window_moves_and_closes_under_a_screen_that_covers_the_bars() {
+        let p = crate::theme::Theme::default().palette();
+        for (cover_at, drag, close) in [(1.0, vec![Command::Drag], vec![Command::Close]), (0.0, vec![], vec![])] {
+            let ctx = Context::default();
+            let frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                    events,
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    begin(ui.ctx(), true);
+                    let screen = ui.ctx().viewport_rect();
+                    egui::Area::new(Id::unique("covering_screen"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(screen.min)
+                        .show(ui.ctx(), |ui| ui.allocate_exact_size(screen.size(), Sense::click_and_drag()));
+                    cover(ui.ctx(), cover_at);
+                    finish(ui.ctx(), &p, true, false, "Aurora Viewer");
+                }));
+            };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let (from, to) = (Pos2::new(400.0, 16.0), Pos2::new(440.0, 16.0));
+            for events in [vec![], vec![], vec![egui::Event::PointerMoved(from)], vec![button(from, true)]] {
+                frame(events);
+            }
+            frame(vec![egui::Event::PointerMoved(to)]);
+            frame(vec![button(to, false)]);
+            assert_eq!(take_commands(&ctx), drag, "covered at {cover_at}");
+            let x = Pos2::new(1000.0 - BUTTON / 2.0, 16.0);
+            for events in [vec![egui::Event::PointerMoved(x)], vec![button(x, true)], vec![button(x, false)]] {
+                frame(events);
+            }
+            assert_eq!(take_commands(&ctx), close, "covered at {cover_at}");
+        }
     }
 }

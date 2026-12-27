@@ -581,7 +581,7 @@ pub fn maturity_name(sim_access: u8) -> &'static str {
 
 /// Frame of the top and bottom bars: the `bar` color at the panels'
 /// opacity, over the windows' blur (`widgets::finish_bar_glass`).
-fn bar_frame(p: &Palette) -> egui::Frame {
+pub(super) fn bar_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(super::surface_opacity::frame_fill(
             p,
@@ -4631,7 +4631,8 @@ fn toolbar_row_dyn(
                 .filter(|lift| *lift > 0.0)
                 .and_then(|lift| {
                     let chat = buttons.iter().position(|button| button.command == "bar_chat")?;
-                    Some((rects.get(chat)?.center(), lift))
+                    // what shows of it: a bar too full for the window cuts it
+                    Some((rects.get(chat)?.intersect(outer).center(), lift))
                 });
             let mut under = None;
             let shapes = super::toolbar::structure::groups(buttons, &rects, outer, row.bar.vertical())
@@ -4642,6 +4643,10 @@ fn toolbar_row_dyn(
                     {
                         if hangs {
                             rect.max.y += lift;
+                            // no face on the title bar, only under it
+                            if on_title_bar {
+                                rect = super::title_bar::under_strip(ui.ctx(), rect);
+                            }
                             under = Some((super::widgets::island_shape(ui.ctx(), p, rect), lift));
                             return None;
                         }
@@ -4662,6 +4667,9 @@ fn toolbar_row_dyn(
                 // human's report, 2026-11-27).
                 let mut clip = painter.clip_rect();
                 clip.max.y += lift;
+                if on_title_bar {
+                    clip = super::title_bar::under_strip(ui.ctx(), clip);
+                }
                 painter.set_clip_rect(clip);
                 painter.set(hung, shape);
             }

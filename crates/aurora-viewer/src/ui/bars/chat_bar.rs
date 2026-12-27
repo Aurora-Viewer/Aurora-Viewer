@@ -878,6 +878,25 @@ mod tests {
             !island(egui::pos2(beside.center().x, out.y)),
             "under the other islands, the world keeps its clicks"
         );
+
+        // on the viewer's own title bar the blocks have no face: the hung
+        // island has one under the strip only
+        crate::ui::title_bar::begin(&ctx, true);
+        settle(&mut frame, &mut chat);
+        let strip = crate::ui::title_bar::strip_bottom(&ctx).expect("the title bar's strip");
+        let hung = egui::pos2(cell().center().x, cell().bottom() - 1.0);
+        let faces: Vec<_> = painted
+            .borrow()
+            .iter()
+            .map(|(clip, bounds)| clip.intersect(*bounds))
+            .filter(|face| face.is_positive() && face.contains(hung))
+            .collect();
+        assert!(!faces.is_empty(), "the island is painted behind the row");
+        assert!(faces.iter().all(|face| face.top() >= strip - 0.5), "above {strip}: {faces:?}");
+        crate::ui::title_bar::begin(&ctx, false);
+        settle(&mut frame, &mut chat);
+        assert_eq!((top(), field()), (bar, typed), "the option off, all as before");
+
         chat.input.clear();
         click(&mut frame, &mut chat, first.center());
         assert!(!chat.input.is_empty(), "a click on a recent emoji writes it");

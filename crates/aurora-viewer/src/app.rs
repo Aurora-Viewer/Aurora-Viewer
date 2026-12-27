@@ -16278,12 +16278,13 @@ impl App {
             ui::bar_scale::end_frame(ui.ctx());
             if own_title_bar {
                 let world = matches!(self.screen, Screen::World);
+                let inputs = self.main_title_inputs();
                 ui::title_bar::finish(
                     ui.ctx(),
                     &self.palette,
                     world,
                     gfx.window.is_maximized(),
-                    crate::cli::window_title().as_ref(),
+                    self.attention.title.text(inputs),
                 );
             }
             self.ao_preview_unseen();
@@ -25627,6 +25628,9 @@ impl App {
                     };
                     let fade_out = o.end.map_or(1.0, |e| 1.0 - e.elapsed().as_secs_f32() / ui::loading::FADE_SECONDS);
                     let alpha = fade_in.min(fade_out).clamp(0.0, 1.0);
+                    // it covers the top bar: the viewer's own title bar is
+                    // drawn over it, for the window to be moved
+                    ui::title_bar::cover(&ctx, alpha);
                     let title = if o.loading_end {
                         aurora_i18n::tr!("common-loading-world")
                     } else {

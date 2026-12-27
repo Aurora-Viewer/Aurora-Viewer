@@ -953,6 +953,6 @@ ui-options-prompts-friends-hint = Friend requests from anyone appear in the cent
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
 
-ui-options-integrated-title-bar-help = The viewer's top bar replaces the window's title bar, like the tabs of a web browser, with the minimise, maximise and close buttons at its right end. Drag it anywhere but on a button to move the window; double-click a gap to maximise. The bars are then edited only through a right click, Customise interface. Off by default.
+ui-options-integrated-title-bar-help = The viewer's top bar replaces the window's title bar, like the tabs of a web browser, with the minimise, maximise and close buttons at its right end. Drag a gap or a part that only shows something, such as the clock, to move the window; double-click it to maximise. The bars are then edited only through a right click, Customise interface. Off by default.
 title-bar-minimize = Minimise
 title-bar-maximize = Maximise
