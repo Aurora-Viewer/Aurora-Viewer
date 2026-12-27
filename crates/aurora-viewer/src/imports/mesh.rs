@@ -1071,7 +1071,9 @@ impl Imports {
             return;
         }
         self.clear_quote_message(id);
-        let planned_folder = if self.folders.active() {
+        // A pinned pick follows no plan and keeps its textures with it (`pinned`).
+        let pinned = self.pinned.contains_key(&id);
+        let planned_folder = if self.folders.active() && !pinned {
             self.entries
                 .iter()
                 .find(|entry| entry.id == id)
@@ -1081,8 +1083,7 @@ impl Imports {
         } else {
             None
         };
-        // A pinned pick keeps its textures with it (`pinned`).
-        let shared_destination = self.folders.active() || !self.load_preferences.use_default_folders || self.pinned.contains_key(&id);
+        let shared_destination = self.folders.active() || !self.load_preferences.use_default_folders || pinned;
         let textures = Self::default_folder(world, prefs, Kind::Texture);
         let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.reloading) else {
             return;

@@ -4,9 +4,10 @@ use aurora_net::inventory::InvFolder;
 const ROOT: Uuid = Uuid::from_u128(1);
 const TARGET: Uuid = Uuid::from_u128(2);
 const TRASH: Uuid = Uuid::from_u128(3);
+const BATCH: Uuid = Uuid::from_u128(4);
 const TRASH_TYPE: i32 = 14;
 
-/// A world with the root, a plain "Tattoos" folder and the trash.
+/// A world with the root, two plain folders and the trash.
 fn world() -> crate::world::World {
     let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     world.inventory.root = ROOT;
@@ -22,6 +23,7 @@ fn world() -> crate::world::World {
         folder(ROOT, Uuid::nil(), "Inventory", 8),
         folder(TARGET, ROOT, "Tattoos", -1),
         folder(TRASH, ROOT, "Trash", TRASH_TYPE),
+        folder(BATCH, ROOT, "Batch", -1),
     ]);
     world
 }
@@ -168,29 +170,58 @@ fn a_pinned_materials_textures_go_to_its_folder() {
     assert_eq!(texture.folder, TARGET);
 }
 
+/// The folders of the first entry's fee request: the mesh's, its textures'.
+fn quoted_folders(imports: &mut Imports, world: &crate::world::World) -> (Uuid, Uuid) {
+    let id = imports.entries[0].id;
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+
+    imports.quote_mesh(id, &ctx, &jobs, world, &Default::default(), Default::default());
+
+    // The fee request is prepared on a worker.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let commands = imports.poll(&ctx, &jobs, world, &Default::default());
+        if let Some(upload) = commands.into_iter().find_map(|command| match command {
+            aurora_net::NetCommand::QuoteMesh { upload, .. } => Some(upload),
+            _ => None,
+        }) {
+            return (upload.folder, upload.texture_folder);
+        }
+        assert!(std::time::Instant::now() < deadline, "no fee request");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_pinned_meshs_textures_go_to_its_folder() {
     let world = world();
     let mut imports = pinned_source(Source::Mesh(Box::new(super::super::tests::mesh_fixture())));
     imports.sync_destinations(&Preferences::default(), &world, &Default::default());
-    let id = imports.entries[0].id;
-    let ctx = egui::Context::default();
-    let (jobs, _results) = crate::scene::jobs::Jobs::new();
 
-    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Default::default());
+    assert_eq!(quoted_folders(&mut imports, &world), (TARGET, TARGET));
+}
 
-    // The fee request is prepared on a worker.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let commands = imports.poll(&ctx, &jobs, &world, &Default::default());
-        if let Some(upload) = commands.into_iter().find_map(|command| match command {
-            aurora_net::NetCommand::QuoteMesh { upload, .. } => Some(upload),
-            _ => None,
-        }) {
-            assert_eq!(upload.texture_folder, TARGET);
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "no fee request");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+#[test]
+fn a_pinned_mesh_ignores_the_folder_plan() {
+    let world = world();
+    let mut imports = pinned_source(Source::Mesh(Box::new(super::super::tests::mesh_fixture())));
+    let prefs = Preferences {
+        use_default_folders: false,
+        batch_folder: BATCH,
+        folder_layout: Some(folders::Layout::Flat),
+        ..Default::default()
+    };
+    imports.sync_destinations(&prefs, &world, &Default::default());
+
+    assert_eq!(quoted_folders(&mut imports, &world), (TARGET, TARGET));
+
+    imports.pinned.clear();
+    imports.sync_destinations(&prefs, &world, &Default::default());
+
+    assert_eq!(
+        quoted_folders(&mut imports, &world),
+        (BATCH, BATCH),
+        "an unpinned mesh follows the plan"
+    );
 }
