@@ -515,7 +515,10 @@ impl Runtime {
                 self.surface_progress = Some(distance);
             }
         }
-        if self.water_target_until.is_some_and(|until| now >= until) || (self.exit_flight && !frame.can_take_off()) {
+        // (under `@fly=n` a flight that goes on, forced by a script, keeps its
+        // way out of the water; one that landed does not start again)
+        let exit_refused = !frame.can_fly || (frame.fly_locked && !frame.flying);
+        if self.water_target_until.is_some_and(|until| now >= until) || (self.exit_flight && exit_refused) {
             self.water_target = None;
             self.exit_flight = false;
         }
