@@ -219,10 +219,10 @@ impl App {
         }
         let s = &self.settings.game_control;
         let gc = &mut self.game_control;
-        let drives =
-            !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && !capturing && mode != Mode::None && s.mode_enabled(mode);
+        let mode_on = s.mode_enabled(mode);
+        let drives = !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && !capturing && mode != Mode::None && mode_on;
         // the microphone it opened is not left on once no controller can close
-        // it, and the button or key held to talk closes it as it is let go of
+        // it (unplugged, its mode turned off), and the button or key held to talk closes it as it is let go of
         // (LLVoiceClient::inputUserControlState)
         let held = self.mic_button_held
             || self
@@ -230,7 +230,8 @@ impl App {
                 .keybinds
                 .held(crate::keybinds::Action::PushToTalk, &self.down, self.mods());
         let gc = &mut self.game_control;
-        gc.speaking &= !held && in_world && self.settings.audio.mic_hold && !self.settings.gamepad.enabled && gc.engine.enabled();
+        gc.speaking &=
+            !held && in_world && mode_on && self.settings.audio.mic_hold && !self.settings.gamepad.enabled && gc.engine.enabled();
         if !drives {
             // unplugged, or its battery gone, with a button held: the window
             // and the simulator still have to hear of the release
