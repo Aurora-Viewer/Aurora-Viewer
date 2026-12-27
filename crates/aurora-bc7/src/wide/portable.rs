@@ -1,5 +1,5 @@
-//! Plain loops, for any processor. On x86-64 only the tests have them, to hold the
-//! others against.
+//! Plain loops, for any processor. On x86-64 and on ARM only the tests have them, to
+//! hold the others against.
 
 use super::Wide;
 

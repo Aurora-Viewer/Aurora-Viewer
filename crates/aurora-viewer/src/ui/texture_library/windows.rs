@@ -360,7 +360,7 @@ impl LibraryUi {
         self.windows = windows;
         self.map_uploads.retain(|_, (item, _)| self.windows.iter().any(|w| w.id == *item));
         if let Some(id) = self.focus_preview.take() {
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(window_id(id))));
+            ctx.move_to_top(egui::LayerId::new(widgets::window_order(ctx), egui::Id::unique(window_id(id))));
         }
     }
 

@@ -56,7 +56,7 @@ use crate::gpu_cull::{
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
-use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
+use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
@@ -213,7 +213,7 @@ struct ProjectorU {
     origin: [f32; 4],
     /// Direction, depth of the frustum.
     dir: [f32; 4],
-    /// Near distance, ambiance.
+    /// Near distance, ambiance, the light's radius (0: no size).
     params: [f32; 4],
     /// Texture slot.
     tex: [u32; 4],
@@ -1358,7 +1358,7 @@ fn finish_encoder(encoder: FrameCommands<wgpu::CommandEncoder>) -> FrameCommands
     encoder.finish()
 }
 
-/// The GPU pass markers (gpu_diagnostics, `AURORA_GPU_MARKERS=1`): the
+/// The GPU pass markers (gpu_diagnostics, on after a GPU loss): the
 /// timer's marks at which a pass of the crash report's list ends. The
 /// marks between passes only, each written once a frame; with the
 /// markers' own at the start of the post encoder and the frame's end.
@@ -2281,7 +2281,9 @@ const MARK_BLEND_END: u32 = 15;
 /// After scene pass B (particles).
 const MARK_SCENE_END: u32 = 16;
 /// Before the shadow pass (after the culling), then inside it after the
-/// first and the second cascade.
+/// first and the second cascade. Without the casters no light reaches, the
+/// first part also holds what the three cascades draw first and the test of
+/// the others (shadow_occlusion.rs).
 const MARK_SHADOW_BEGIN: u32 = 17;
 const MARK_SHADOW_C0_END: u32 = 18;
 const MARK_SHADOW_C1_END: u32 = 19;
@@ -2852,6 +2854,32 @@ fn mask_depth() -> MaskDepth {
     *MODE.get_or_init(|| MaskDepth::parse(std::env::var("AURORA_MASK_DEPTH").ok().as_deref()))
 }
 
+/// Whether the opaque faces of scene pass A write the depth they are tested
+/// against (AURORA_OPAQUE_DEPTH=write, the state before, for an A/B), with
+/// `samples` per pixel.
+fn opaque_depth_write(value: Option<&str>, samples: u32) -> bool {
+    samples > 1 || value.map(str::trim) == Some("write")
+}
+
+#[cfg(test)]
+mod opaque_depth_tests {
+    use super::opaque_depth_write;
+
+    #[test]
+    fn opaque_faces_leave_the_prepass_depth_as_it_is_without_msaa() {
+        assert!(!opaque_depth_write(None, 1));
+        assert!(!opaque_depth_write(Some("anything"), 1));
+        assert!(opaque_depth_write(Some(" write "), 1));
+    }
+
+    #[test]
+    fn opaque_faces_write_their_depth_with_msaa() {
+        for samples in [2, 4, 8] {
+            assert!(opaque_depth_write(None, samples), "x{samples}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod mask_depth_tests {
     use super::MaskDepth;
@@ -3206,14 +3234,23 @@ const FG_STALL_RETRY: Duration = Duration::from_secs(5);
 enum FrameTarget {
     Surface(wgpu::SurfaceTexture),
     Offscreen(wgpu::Texture),
+    /// a live film's frame without the window (`Backend::film_image`):
+    /// read back, and shown by nobody
+    Film(wgpu::Texture),
 }
 
 impl FrameTarget {
     fn texture(&self) -> &wgpu::Texture {
         match self {
             FrameTarget::Surface(t) => &t.texture,
-            FrameTarget::Offscreen(t) => t,
+            FrameTarget::Offscreen(t) | FrameTarget::Film(t) => t,
         }
+    }
+
+    /// Whether the frame is one frame generation may show: not a live
+    /// film's own, which never went through its presenter.
+    fn may_be_shown(&self) -> bool {
+        !matches!(self, FrameTarget::Film(_))
     }
 }
 
@@ -3484,6 +3521,14 @@ pub(crate) struct Backend {
     refl_buffers: [wgpu::Buffer; 10],
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
+    /// Probe slots the video memory refused (`make_probes`): `probes` keeps
+    /// the set made before, and these are asked again after a wait of their
+    /// own (`Refusals::probes_ready`, `Refusals::late_sets_ready`).
+    probes_wanted: Option<u32>,
+    /// The video memory refused the shadow atlas the settings ask for: the
+    /// one made before is drawn in until it can be made (`make_shadows`).
+    /// The size refused.
+    shadows_refused: Option<(u32, u32)>,
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
@@ -3533,6 +3578,9 @@ pub(crate) struct Backend {
     shelter_centre: Option<Vec3>,
     /// Opaque casters shared between the cascades (shadow_merge.rs).
     shadow_merge: crate::shadow_merge::ShadowMerge,
+    /// Casters the light does not reach (shadow_occlusion.rs), where the
+    /// lists are the GPU's.
+    shadow_occlusion: Option<crate::shadow_occlusion::ShadowOcclusion>,
     post_buffer: wgpu::Buffer,
     post_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
@@ -3763,6 +3811,9 @@ pub(crate) struct Backend {
     /// in its own `Taa` (`TargetSet`). A snapshot's left unused goes after
     /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
+    /// What a live film's frames are drawn to while the window gives no
+    /// image (`Capture::needs_no_window`).
+    film_image: crate::packet::FilmImage<wgpu::Texture>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -3998,10 +4049,35 @@ struct SecondView {
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 struct XrWorld {
     backends: [Backend; 2],
+    /// Both eyes have drawn a frame: until then the window draws them all,
+    /// the eyes hold the start's probes, not those of the settings, and the
+    /// captures go to the window's (`with_eye_probes`).
+    drew: bool,
     mirror: crate::vr_mirror::Mirror,
     grading: Option<crate::vr_mirror::HeadsetGrade>,
     session: crate::xr_frame::Session,
     runtime: openxr::Instance,
+}
+
+/// `stats` with the probes of both eyes: each has a set of its own, made or
+/// refused on its own, and the viewer places and captures the same probes for
+/// the two.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn with_eye_probes(mut stats: RenderStats, eyes: &[Backend; 2]) -> RenderStats {
+    // (0: nothing was drawn, the last answer stays)
+    if stats.probe_slots != 0 {
+        let [left, right] = eyes.each_ref().map(|eye| (eye.probes.slots, eye.probes.set));
+        (stats.probe_slots, stats.probe_set) = probes_of_both(left, right);
+    }
+    stats
+}
+
+/// The slots and the set to tell of for two eyes, each `(slots, set)`: the
+/// slots both hold, and the set made last. Either eye's new set thus has a
+/// number not told before.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn probes_of_both(left: (u32, u32), right: (u32, u32)) -> (u32, u32) {
+    (left.0.min(right.0), left.1.max(right.1))
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -4717,6 +4793,12 @@ fn paths_used(u: &FrameU) -> ShaderPaths {
         .with(ShaderPaths::WEATHER, (u.fog_look[2][3] as u32) & 3 != 0)
         // debug_view, light_tiles_checked, LEGACY_NAN_CHECK
         .with(ShaderPaths::DEBUG, mode[2] & 0xff != 0 || mode[1] != 0 || mode[2] & 0x40_0000 != 0)
+        // projector_shadow: a light with a size (params.z) and a shadow map
+        // (tex.y)
+        .with(
+            ShaderPaths::SOFTBOX,
+            u.projectors.iter().any(|p| p.params[2] > 0.0 && p.tex[1] != 0),
+        )
 }
 
 /// The common shader with the optional `paths` compiled in, the others'
@@ -5951,7 +6033,9 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
 }
 
 /// How long `Targets::water_copy` is kept unused before it is let go: a
-/// shower that stops and starts again does not make it anew each time.
+/// shower that stops and starts again does not make it anew each time. Also
+/// how long the large sets that can wait do so after a required target was
+/// refused (`Refusals::required_quiet`).
 const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
@@ -7066,11 +7150,14 @@ impl Backend {
     }
 
     /// The settings a frame asks for. Until the start is over, applied in
-    /// an error scope: the shadow atlas and the probes they make again
-    /// belong to the start, and a refused one is remade with the rest.
-    fn apply_frame_settings(&mut self, settings: RenderSettings) {
+    /// an error scope: what they make again belongs to the start, and a
+    /// refused one is remade with the rest (the shadow atlas and the probes
+    /// keep the set made before instead, `make_shadows`, `make_probes`).
+    fn apply_frame_settings(&mut self, mut settings: RenderSettings) {
         if self.seed.is_none() {
+            crate::gpu_alloc::remake_test(&mut settings.shadow_resolution, &mut settings.probe_slots);
             self.apply_settings(settings);
+            crate::gpu_alloc::remake_test_done();
             return;
         }
         let device = self.device.clone();
@@ -7744,6 +7831,7 @@ impl Backend {
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
         let cull = GpuCull::new(&device);
+        let shadow_occlusion = crate::shadow_occlusion::ShadowOcclusion::supported(&device);
         let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -8242,6 +8330,7 @@ impl Backend {
             snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
+            shadow_occlusion,
             post_buffer,
             post_sampler,
             shadow_sampler,
@@ -8305,6 +8394,8 @@ impl Backend {
             capture_open: crate::dlss::CaptureOpen::default(),
             capture_ended: None,
             settings_applied: false,
+            probes_wanted: None,
+            shadows_refused: None,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
@@ -8337,6 +8428,7 @@ impl Backend {
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
+            film_image: Default::default(),
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -8403,7 +8495,7 @@ impl Backend {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SHADOW_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: crate::gpu_alloc::remake_usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
             view_formats: &[],
         });
         tex.create_view(&wgpu::TextureViewDescriptor::default())
@@ -8973,9 +9065,20 @@ impl Backend {
                 ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
             },
         );
+        // Without MSAA, scene pass A starts from the single-sample prepass,
+        // which holds the depth of every opaque face it draws (the same
+        // draws, the same position): written again, that depth stays what it
+        // is, and the write costs the early test (fs_opaque can discard, in
+        // portal_clip, so a face that writes depth is tested after its
+        // shader). Every layer of skin and clothing behind the one seen was
+        // lit for a colour the test then threw away. With MSAA they write it
+        // as before: the pass can then start from an empty depth
+        // (AURORA_MSAA_PREPASS=0).
+        let opaque_depth = opaque_depth_write(std::env::var("AURORA_OPAQUE_DEPTH").ok().as_deref(), samples);
         let opaque = fold_pipe(
             pipeline_fold::Slot::Opaque,
             PipeDesc {
+                depth_write: opaque_depth,
                 gbuf,
                 albedo,
                 ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -8988,6 +9091,7 @@ impl Backend {
         let opaque_2s = fold_pipe(
             pipeline_fold::Slot::Opaque2s,
             PipeDesc {
+                depth_write: opaque_depth,
                 cull: None,
                 gbuf,
                 albedo,
@@ -9134,9 +9238,11 @@ impl Backend {
         // Legacy Viewer's alpha pass (LLDrawPoolAlpha::renderAlpha,
         // LLGLDepthTest's GL_LEQUAL): a blended face lying exactly on an
         // opaque face of the same mesh (a dirt track over a road's grass
-        // base, a decal) shows over it (#3059). The same vertex shader
-        // (`@invariant` position) gives both the very same depth; over a
-        // face of another object, its lead settles it (`sheet_lead`).
+        // base, a decal) shows over it (#3059). The opaque face's depth comes
+        // from the prepass (`vs_depth`), this one's from `vs_main`: the same
+        // computation with an `@invariant` position gives both the very same
+        // depth; over a face of another object, its lead settles it
+        // (`sheet_lead`).
         let static_compare = wgpu::CompareFunction::GreaterEqual;
         let blend = blend_pipe("blend", blend_discard != BlendDiscard::Late, false, 1.0, static_compare);
         let blend_late =
@@ -11660,6 +11766,122 @@ impl Backend {
         });
     }
 
+    /// The reflection probes for `slots` (`Probes::new`), in an error scope.
+    /// Refused by a full card, the set made before stays (valid, of its
+    /// own slot count) and `slots` is asked again after a wait of its
+    /// own (`render_view`). Made unscoped, a refusal after the start left
+    /// an invalid probe array bound to every frame: each frame's bind groups
+    /// were refused and the world stayed black for the session, the memory
+    /// freed or not (#3016 covers the start only). True when made.
+    fn make_probes(&mut self, slots: u32) -> bool {
+        let device = self.device.clone();
+        // (any error of the scope refuses the set, as for the atlas
+        // (`make_shadows`): one that is not worded as a full memory must not
+        // reach the frames' groups either)
+        let (probes, error) = crate::gpu_alloc::scoped_error(&device, || crate::probes::Probes::new(&device, slots));
+        let refused = error.is_some();
+        let now = Instant::now();
+        if refused && !self.lost.get() {
+            if self.oom.probes(true, now) {
+                log::warn!(
+                    "reflection probes: {slots} slot(s) refused by the video memory, the {} made before kept until they can be made",
+                    self.probes.slots
+                );
+            }
+            self.probes_wanted = Some(slots);
+            return false;
+        }
+        if self.probes_wanted.take().is_some() {
+            self.oom.probes(false, now);
+            log::info!("reflection probes: {slots} slot(s) made after a refusal");
+        }
+        self.probes = probes;
+        true
+    }
+
+    /// The shadow atlas and the merge's scratch map for `s`, where they
+    /// differ from those made, in an error scope. Refused by a full card,
+    /// the set made before stays (valid, of its own size and maps) and is
+    /// asked again after a wait of its own (`render_view`). Made unscoped,
+    /// a refusal after the start left an invalid atlas in every frame group:
+    /// the world stayed black, and each remake of the render targets was
+    /// refused for it, until another change of the shadows made a new one.
+    /// True when made: the groups reading the atlas are then to be remade.
+    fn make_shadows(&mut self, s: &RenderSettings) -> bool {
+        // the atlas is two tiles wide
+        // (off, only the weather's shelter map is drawn in it)
+        let asked = if s.shadow_resolution == 0 {
+            s.shelter_resolution
+        } else {
+            s.shadow_resolution
+        };
+        let max_dimension = self.device.limits().max_texture_dimension_2d;
+        let res = asked.clamp(512, 8192).min(max_dimension / 2);
+        let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
+        if !((asked > 0 && res != self.shadow_size) || count != self.shadow_count) {
+            // (back to the atlas made: nothing left to ask for)
+            self.shadows_refused = None;
+            return false;
+        }
+        // one more map for the rain's shelter where it fits: free up to
+        // three projectors (the fourth tile), a row at 4, 8 and 12
+        let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
+        let maps = crate::projector_shadows::atlas_maps(count, shelter);
+        let (width, height) = crate::projector_shadows::atlas_size(res, maps);
+        let device = self.device.clone();
+        let merge = &self.shadow_merge;
+        // (any error of the scope refuses the set, not only the ones worded as
+        // a full memory: a scope keeps the first error, and the texture's own
+        // ("usage", "size") is not the "label is invalid" of its view, so an
+        // atlas come back invalid for another reason was installed and bound
+        // into every frame group, the world black)
+        let ((view, for_merge), error) = crate::gpu_alloc::scoped_error(&device, || {
+            let view = Self::make_shadow_atlas(&device, res, maps);
+            let for_merge = merge.for_atlas(&device, &view, res, SHADOW_FORMAT);
+            (view, for_merge)
+        });
+        let refused = error.is_some();
+        let now = Instant::now();
+        if refused && !self.lost.get() {
+            if self.oom.shadow_atlas(true, now) {
+                log::warn!(
+                    "shadow atlas: {width}x{height} refused by the video memory, the {}x{} made before kept until it can be made",
+                    self.shadow_dims.0,
+                    self.shadow_dims.1
+                );
+            }
+            self.shadows_refused = Some((width, height));
+            return false;
+        }
+        if self.shadows_refused.take().is_some() {
+            self.oom.shadow_atlas(false, now);
+            log::info!("shadow atlas: made after a refusal");
+        }
+        self.shadow_view = view;
+        self.shadow_dims = (width, height);
+        self.shadow_size = res;
+        self.shadow_count = count;
+        self.shelter_slot = shelter;
+        self.shelter_drawn = None;
+        self.shadow_merge.atlas_changed(for_merge);
+        if let Some(o) = &mut self.shadow_occlusion {
+            o.atlas_changed();
+        }
+        log::info!(
+            "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
+            s.projector_shadow_limit,
+            res / 2,
+            u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
+        );
+        // (a settings change remade the full atlas while a remake waits: the
+        // shed is undone, so the next shed_world shrinks it again before the
+        // remake runs)
+        if self.remake {
+            self.world_shed = false;
+        }
+        true
+    }
+
     /// `rebuild_bind_groups` outside the render targets' remake, checked: it
     /// remakes the TAA history, which a full video memory can refuse; then
     /// the interface alone until the next try makes every target again.
@@ -12819,52 +13041,24 @@ impl Backend {
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
-        let probes_dirty = slots != self.probes.slots;
-        if probes_dirty {
-            self.probes = crate::probes::Probes::new(&self.device, slots);
-        }
-        // the atlas is two tiles wide
-        // (off, only the weather's shelter map is drawn in it)
-        let asked = if s.shadow_resolution == 0 {
-            s.shelter_resolution
+        let probes_dirty = if slots == self.probes.slots {
+            // (back to the set made: nothing left to ask for)
+            self.probes_wanted = None;
+            false
         } else {
-            s.shadow_resolution
+            // (refused before, and only another setting changed: left to the
+            // retry, which waits for the targets and for a photo,
+            // `render_view`)
+            self.probes_wanted != Some(slots) && self.make_probes(slots)
         };
-        let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
-        let max_dimension = self.device.limits().max_texture_dimension_2d;
-        let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
-        let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
+        // (as for the probes)
+        let shadows_wait = self.shadows_refused.is_some() && s.asks_same_atlas(&self.settings);
+        let shadows_made = !shadows_wait && self.make_shadows(&s);
         // (the soft shadows' mask reads the atlas)
-        targets_dirty |= shadows_dirty && self.targets.soft.is_some();
+        targets_dirty |= shadows_made && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
         // the sun's shadows turned on or off make or free it)
         targets_dirty |= self.targets.soft.is_none() == soft_wanted(&s);
-        if shadows_dirty {
-            // one more map for the rain's shelter where it fits: free up to
-            // three projectors (the fourth tile), a row at 4, 8 and 12
-            let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
-            let maps = crate::projector_shadows::atlas_maps(count, shelter);
-            self.shadow_view = Self::make_shadow_atlas(&self.device, res, maps);
-            self.shadow_dims = crate::projector_shadows::atlas_size(res, maps);
-            self.shadow_size = res;
-            self.shadow_count = count;
-            self.shelter_slot = shelter;
-            self.shelter_drawn = None;
-            let (width, height) = crate::projector_shadows::atlas_size(res, maps);
-            log::info!(
-                "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
-                s.projector_shadow_limit,
-                res / 2,
-                u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
-            );
-            self.shadow_merge.atlas_changed(&self.device, &self.shadow_view, res, SHADOW_FORMAT);
-            // (a settings change remade the full atlas while a remake
-            // waits: the shed is undone, so the next shed_world shrinks
-            // it again before the remake runs)
-            if self.remake {
-                self.world_shed = false;
-            }
-        }
         // (the model alone makes only the DLSS feature again, below: the
         // sizes and the targets do not change with it)
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
@@ -12900,7 +13094,7 @@ impl Backend {
         }
         if targets_dirty {
             self.rebuild_targets();
-        } else if shadows_dirty || probes_dirty {
+        } else if shadows_made || probes_dirty {
             self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
         }
         // another Ray Reconstruction model asks Streamline again after a refusal
@@ -14415,7 +14609,7 @@ impl Backend {
                     matrix: p.matrix.to_cols_array_2d(),
                     origin: p.origin.extend(p.focus).to_array(),
                     dir: p.direction.extend(p.range).to_array(),
-                    params: [p.near, p.ambiance, 0.0, 0.0],
+                    params: [p.near, p.ambiance, p.light_radius, 0.0],
                     tex: [p.texture, 0, 0, 0],
                 };
                 u.light_projectors[i / 32] |= 1 << (i % 32);
@@ -14549,6 +14743,7 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        self.film_reads.let_go();
         stats.unshown = self.present_gate.holds();
         FrameResult {
             index,
@@ -14887,6 +15082,45 @@ impl Backend {
         self.result(index, stats, None, spent)
     }
 
+    /// What a frame that is not presented is drawn to: an image of the size
+    /// and format in `config`, read back afterwards.
+    fn offscreen_image(&self, label: &str) -> wgpu::Texture {
+        self.device.create_texture(&self.offscreen_desc(label))
+    }
+
+    fn offscreen_desc<'a>(&self, label: &'a str) -> wgpu::TextureDescriptor<'a> {
+        wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }
+    }
+
+    /// The image of a live film's frame without the window: the last one's,
+    /// or a new one at the first and after a change of size. `None` while the
+    /// video memory refuses it: the film gets no picture then, and its next
+    /// ones stand for the gap (recorder.rs `Pace::due`). Drawn to all the
+    /// same, each of its pictures would be black or an old one.
+    fn film_image(&mut self, now: Instant) -> Option<wgpu::Texture> {
+        let desc = self.offscreen_desc("film without a window");
+        let bytes = u64::from(desc.size.width) * u64::from(desc.size.height) * u64::from(desc.format.block_copy_size(None).unwrap_or(4));
+        let device = &self.device;
+        self.film_image.get(
+            now,
+            |image| image.size() == desc.size && image.format() == desc.format,
+            || crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false).map(|(image, _)| image),
+        )
+    }
+
     /// Render one frame from its packet.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn render_xr(&mut self, mut packet: FramePacket) -> Result<FrameResult, Box<FramePacket>> {
@@ -14934,6 +15168,7 @@ impl Backend {
                 let right = Backend::new(init)?;
                 Ok(XrWorld {
                     backends: [left, right],
+                    drew: false,
                     mirror: crate::vr_mirror::Mirror::new(&self.device, &self.config, &self.present_modes),
                     grading: ([packet.settings.vr_gamma, packet.settings.vr_vibrancy] != [1.0; 2] && !session.grades_on_submission())
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
@@ -15062,6 +15297,8 @@ impl Backend {
             drawn: Vec::new(),
             drawn_forgotten: Vec::new(),
             capture: None,
+            capture_under_way: packet.capture_under_way,
+            film_begins: false,
             memory_free: None,
             equirect: None,
             histogram: None,
@@ -15127,6 +15364,8 @@ impl Backend {
         let mirror_size = desktop_size;
         let mut first = world.backends[0].render_view(packet);
         let _second = world.backends[1].render_view(other);
+        world.drew = true;
+        first.stats = with_eye_probes(first.stats, &world.backends);
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
@@ -15278,6 +15517,16 @@ impl Backend {
         let mut packet = packet;
         let second = self.second_view_packet(&mut packet);
         let result = self.render_view(packet);
+        // (a frame the headset skipped between those it draws: its session
+        // goes on, and the probes are still placed for its eyes)
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let result = match &self.xr_world {
+            Some(world) if world.drew => FrameResult {
+                stats: with_eye_probes(result.stats, &world.backends),
+                ..result
+            },
+            _ => result,
+        };
         self.render_second_view(second);
         result
     }
@@ -15573,7 +15822,11 @@ impl Backend {
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
-            self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
+            let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
+            self.shadow_merge.atlas_changed(for_merge);
+            if let Some(o) = &mut self.shadow_occlusion {
+                o.shed();
+            }
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
         // (only a reduction that came through counts: a refused one leaves
@@ -15594,6 +15847,7 @@ impl Backend {
     }
 
     fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
+        let probe_set = self.probes.set;
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         // (the remake makes a whole renderer on this thread, pipelines
@@ -15601,6 +15855,40 @@ impl Backend {
         // camera's first one does, #6856)
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
+        }
+        // (this frame's own: `capturing` is still the last frame's here)
+        let capturing = packet.capture_under_way || self.snapshot_window.is_some();
+        let late_set = |oom: &crate::gpu_alloc::Refusals, shrinks| oom.late_sets_ready(Instant::now(), WATER_COPY_IDLE, capturing, shrinks);
+        let texels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        // a shadow atlas the memory refused, asked again (`make_shadows`), but
+        // not one this frame's settings no longer ask for: they are applied
+        // below, and making the old one first would only fill the card
+        if let Some(refused) = self.shadows_refused
+            && late_set(&self.oom, texels(refused) < texels(self.shadow_dims))
+            && !self.remake
+            && packet.settings.asks_same_atlas(&self.settings)
+            && self.oom.shadow_atlas_ready(Instant::now())
+        {
+            let settings = self.settings;
+            if self.make_shadows(&settings) {
+                if self.targets.soft.is_some() {
+                    self.rebuild_targets();
+                } else {
+                    self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
+                }
+            }
+        }
+        // probes the memory refused, asked again (`make_probes`), as long as
+        // this frame's settings still ask for them (the atlas just made may
+        // have left the targets no room: they wait for those too)
+        if let Some(slots) = self.probes_wanted
+            && late_set(&self.oom, slots < self.probes.slots)
+            && !self.remake
+            && slots == crate::probes::Probes::fitted_slots(&self.device, packet.settings.probe_slots)
+            && self.oom.probes_ready(Instant::now())
+            && self.make_probes(slots)
+        {
+            self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
         }
         self.prepare_aurora(&packet.params);
         let FramePacket {
@@ -15621,6 +15909,8 @@ impl Backend {
             drawn,
             drawn_forgotten,
             capture: wanted,
+            capture_under_way: _,
+            film_begins,
             memory_free,
             // (taken by `render` before the frame)
             equirect: _,
@@ -15715,10 +16005,7 @@ impl Backend {
         // `rr_wanted` either way)
         self.end_snapshot_rr_off();
         let was_held = self.capturing || self.snapshot_window.is_some();
-        self.capturing = cube_face
-            || params.photo_job.is_some()
-            || params.photo_context != crate::types::PhotoContext::None
-            || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
+        self.capturing = draws_capture(wanted.as_ref(), in_parts(&params));
         let held = self.capturing || self.snapshot_window.is_some();
         // a capture's first frame decides for all of it whether a refused
         // Ray Reconstruction is tried again (an external renderer has none)
@@ -15756,7 +16043,9 @@ impl Backend {
         self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
+        // (a test remake is due though no setting changed)
         if settings != self.settings
+            || crate::gpu_alloc::remake_due()
             || self.pipeline_build.is_some()
             || self.rr_compiled != self.rr_here(&settings)
             || self.paths_wanted(&settings) != self.shader_paths
@@ -15789,6 +16078,14 @@ impl Backend {
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
+        stats.probe_slots = self.probes.slots;
+        stats.probe_set = self.probes.set;
+        // (a probe set made in this frame has none of the faces captured
+        // into the one before: the face asked would finish a capture from
+        // an empty cube. The viewer captures all again, `probe_set`)
+        if self.probes.set != probe_set {
+            params.probes.capture = None;
+        }
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that
@@ -16036,20 +16333,7 @@ impl Backend {
             }
         } else if snapshot.is_some() {
             // a photo is drawn offscreen at its size, never presented
-            Some(FrameTarget::Offscreen(self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("snapshot"),
-                size: wgpu::Extent3d {
-                    width: self.config.width,
-                    height: self.config.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.config.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })))
+            Some(FrameTarget::Offscreen(self.offscreen_image("snapshot")))
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
@@ -16165,6 +16449,22 @@ impl Backend {
                 }
             }
         };
+        // (a live film goes on without the window: its frame is drawn and
+        // read back all the same, and not presented)
+        let surface_tex = match (surface_tex, &wanted) {
+            (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
+                if film_begins {
+                    self.film_image.begin();
+                }
+                self.film_image(t_acquire).map(FrameTarget::Film)
+            }
+            (image, _) => {
+                if window_frame {
+                    self.film_image.rest(t_acquire, image.is_some());
+                }
+                image
+            }
+        };
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused at the window's size (a
         // refusal at an older size is not this one's: with the prototype's
@@ -16239,6 +16539,7 @@ impl Backend {
                 stats.presented = self.fg_hand_over(false);
                 self.present_gate.untracked();
             }
+            let may_be_shown = surface_tex.may_be_shown();
             if let FrameTarget::Surface(t) = surface_tex {
                 // (a window image the present gate kept: presented by a
                 // later frame, present_gate.rs)
@@ -16272,7 +16573,7 @@ impl Backend {
             } else if let Some(fg) = self
                 .frame_gen
                 .as_mut()
-                .filter(|_| snapshot.is_none() && !external_output && !self.external)
+                .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
             {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
@@ -16652,13 +16953,16 @@ impl Backend {
         let mirror = f.mirror.filter(|_| self.targets.mirror.is_some());
 
         self.show_ao_method();
-        self.contact_now = self.contact_on(f.shadows);
+        // the sun's shadows, and what comes with them: not where the
+        // projectors' alone are asked
+        let sun_shadows = f.shadows && !f.projector_shadows_only;
+        self.contact_now = self.contact_on(sun_shadows);
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
-        self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
+        self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());
         let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
@@ -16912,9 +17216,11 @@ impl Backend {
         }
         if self.soft_now {
             main.soft[0] = 1.0;
-            if crate::soft_shadows::projectors_soft() {
-                main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
-            }
+        }
+        // (the projectors' own need no mask: soft without the sun's too)
+        let projectors_soft = self.soft_now || f.projector_shadows_only && self.soft_on(f.shadows, f.shadow_softness);
+        if projectors_soft && crate::soft_shadows::projectors_soft() {
+            main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
         }
         main.misc = [
             // 2: GTAO's occlusion, without the normal map part the Legacy
@@ -17474,7 +17780,9 @@ impl Backend {
             (!lists.water.is_empty()).then_some(&water_words),
             pipelines_settled,
         );
-        let capture = f.probes.capture;
+        // (a capture for a slot the set kept does not have would overwrite its
+        // last one: the viewer places probes in `RenderStats::probe_slots`)
+        let capture = f.probes.capture.filter(|c| c.slot < self.probes.slots);
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
         let irr_capture = capture.is_some() && !f.sky.classic && !f.sky.no_post;
@@ -17826,7 +18134,9 @@ impl Backend {
         let shadow_path = self.shadow_path;
         let gpu = lists.gpu.filter(|_| self.gpu_cull);
         let mut receivers = None;
-        let caster_planes = if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        let caster_planes = if f.projector_shadows_only {
+            [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
+        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -17870,7 +18180,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -17984,11 +18294,11 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
-        // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
+        // GPU occlusion of the main draws and of the sun's casters
+        // (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let occl = self.settings.occlusion
-            && (main_count > 0 || gpu.is_some())
-            && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
+        let occlusion_on = self.settings.occlusion && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
+        let occl = occlusion_on && (main_count > 0 || gpu.is_some());
         if occl {
             use crate::occlusion::CullDraw;
             let mut cull = std::mem::take(&mut self.cull_cpu);
@@ -18218,7 +18528,7 @@ impl Backend {
             for (k, draws) in stats.shadow.draws.iter_mut().enumerate() {
                 *draws += c.cascade_draws(k);
             }
-            stats.shadow.triangles = c.shadow_triangles;
+            stats.shadow.triangles = std::array::from_fn(|k| c.shadow_triangles[k].saturating_sub(c.shadow_left_triangles[k]));
             stats.shadow.rigged_draws = c.shadow_rigged;
             stats.shadow.rigged_triangles = c.shadow_rigged_triangles;
             // what the probe capture of the frame counted drew, once per
@@ -18310,6 +18620,25 @@ impl Backend {
             first_pass = false;
             first
         };
+        if let Some(o) = &mut self.shadow_occlusion {
+            let cascades_drawn = gpu.as_ref().is_some_and(|g| g.shadows && f.shadows) && shadow_depth_only;
+            if cascades_drawn && occlusion_on && o.wanted(&self.cull.last) {
+                o.prepare(
+                    &self.device,
+                    &self.queue,
+                    self.cull.casters(&scene.faces, &scene.objects),
+                    &cascades,
+                    merges.as_ref(),
+                    &self.shadow_view,
+                    self.shadow_size,
+                );
+            } else {
+                o.skip();
+            }
+            if o.on() {
+                self.cull.shadows_tested();
+            }
+        }
         // ---- GPU draw lists: every face against every view of the frame
         let gpu_on = gpu.is_some();
         if gpu_on {
@@ -18559,7 +18888,7 @@ impl Backend {
         // inside passes, those take the one before them
         let marks_written = std::cell::Cell::new(0b11u64);
         // the GPU pass markers at the marks that end a pass, timer or not
-        // (gpu_diagnostics, AURORA_GPU_MARKERS=1); the window's frames only,
+        // (gpu_diagnostics, on after a GPU loss); the window's frames only,
         // not photos, the second camera or the headset's eyes, which share
         // the device
         let pass_markers = if window_frame {
@@ -18643,23 +18972,24 @@ impl Backend {
             } else {
                 ONE_PASS
             };
-            for (i, steps) in passes.iter().enumerate() {
-                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("shadow"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.shadow_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: if i == 0 { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
-                            store: wgpu::StoreOp::Store,
+            let begin_pass = |encoder: &mut wgpu::CommandEncoder, label, load, ts| {
+                let mut pass = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.shadow_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
                         }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                        timestamp_writes: ts,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    })
+                    .forget_lifetime();
                 let cpu_ranges = rg.shadow.iter().chain(&rg.shadow_alpha).chain(&rg.shadow_terrain);
                 if gpu_on || cpu_ranges.chain(&rg.spot).chain(&rg.spot_terrain).any(|r| r.1 > 0) {
                     pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -18668,24 +18998,63 @@ impl Backend {
                     pass.set_vertex_buffer(1, scene.skin.slice(..));
                     pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
                 }
+                pass
+            };
+            let set_cascade = |pass: &mut wgpu::RenderPass, ci: usize| {
+                let (x, y) = ((ci as u32 % 2) * size, (ci as u32 / 2) * size);
+                pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, size, size);
+                pass.set_bind_group(3, &self.shadow_bind_groups[ci], &[]);
+            };
+            // AURORA_SHADOW_BIAS=texels: the biased pipeline for every
+            // caster (the same depth, `fs_shadow` keeping the lit sides)
+            let opaque_pipe = if shadow_texels {
+                &self.pipelines.shadow
+            } else if shadow_sides {
+                &self.pipelines.shadow_depth_sided
+            } else {
+                &self.pipelines.shadow_depth
+            };
+            let alpha_pipe = if shadow_texels {
+                &self.pipelines.shadow
+            } else {
+                &self.pipelines.shadow_exact
+            };
+            // The casters the light saw last frame, then which of the others
+            // are not behind them (shadow_occlusion.rs): the passes below add
+            // those in place of the whole bins.
+            use crate::shadow_occlusion::List;
+            let occluded = self.shadow_occlusion.as_ref().filter(|o| f.shadows && o.on());
+            if let Some(o) = occluded {
+                let casters = cull.casters(&scene.faces, &scene.objects);
+                o.encode_first(&self.device, &mut encoder, casters);
+                let mut pass = begin_pass(&mut encoder, "shadow first", wgpu::LoadOp::Clear(1.0), None);
+                pass.set_pipeline(opaque_pipe);
+                for ci in 0..CASCADES {
+                    set_cascade(&mut pass, ci);
+                    o.draw(&mut pass, List::First, ci);
+                    calls.set(calls.get() + 1);
+                }
+                drop(pass);
+                o.encode_test(&self.device, &mut encoder, casters);
+            }
+            for (i, steps) in passes.iter().enumerate() {
+                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
+                let load = if i == 0 && occluded.is_none() {
+                    wgpu::LoadOp::Clear(1.0)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                let mut pass = begin_pass(&mut encoder, "shadow", load, ts);
                 for step in steps.iter().copied() {
                     match step {
                         Opaque(ci) | Alpha(ci) => {
-                            let (x, y) = ((ci as u32 % 2) * size, (ci as u32 / 2) * size);
-                            pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
-                            pass.set_scissor_rect(x, y, size, size);
-                            pass.set_bind_group(3, &self.shadow_bind_groups[ci], &[]);
+                            set_cascade(&mut pass, ci);
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
-                            let (pipe, (off, count), bin) = match step {
-                                // AURORA_SHADOW_BIAS=texels: the biased
-                                // pipeline for every caster (the same depth,
-                                // `fs_shadow` keeping the lit sides)
-                                Opaque(_) if shadow_texels => (&self.pipelines.shadow, rg.shadow[ci], BIN_SHADOW + ci),
-                                Opaque(_) if shadow_sides => (&self.pipelines.shadow_depth_sided, rg.shadow[ci], BIN_SHADOW + ci),
-                                Opaque(_) => (&self.pipelines.shadow_depth, rg.shadow[ci], BIN_SHADOW + ci),
-                                _ if shadow_texels => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
-                                _ => (&self.pipelines.shadow_exact, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
+                            let (pipe, (off, count), bin, list) = match step {
+                                Opaque(_) => (opaque_pipe, rg.shadow[ci], BIN_SHADOW + ci, List::Next),
+                                _ => (alpha_pipe, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci, List::Alpha),
                             };
                             if count > 0 || gpu_on {
                                 pass.set_pipeline(pipe);
@@ -18693,7 +19062,13 @@ impl Backend {
                                     pass.multi_draw_indexed_indirect(&self.indirect, off, count);
                                     calls.set(calls.get() + 1);
                                 }
-                                draw_bin(&mut pass, None, bin, bin);
+                                match occluded {
+                                    Some(o) => {
+                                        o.draw(&mut pass, list, ci);
+                                        calls.set(calls.get() + 1);
+                                    }
+                                    None => draw_bin(&mut pass, None, bin, bin),
+                                }
                             }
                             if let Alpha(_) = step {
                                 let terrain = if shadow_texels {
@@ -18772,6 +19147,19 @@ impl Backend {
                 {
                     self.shadow_merge.extract(&mut encoder, i, &merges[i]);
                 }
+            }
+            // AURORA_SHADOW_OCCLUSION=check: every caster over the finished
+            // cascades, which must not change a texel
+            if let Some(check) = occluded.and_then(|o| o.check()) {
+                check.keep(&mut encoder);
+                let mut pass = begin_pass(&mut encoder, "shadow check", wgpu::LoadOp::Load, None);
+                for ci in 0..CASCADES {
+                    set_cascade(&mut pass, ci);
+                    draw_bin(&mut pass, Some(opaque_pipe), BIN_SHADOW + ci, BIN_SHADOW + ci);
+                    draw_bin(&mut pass, Some(alpha_pipe), BIN_SHADOW_ALPHA + ci, BIN_SHADOW_ALPHA + ci);
+                }
+                drop(pass);
+                check.compare(&mut encoder);
             }
         }
 
@@ -22843,7 +23231,9 @@ impl Backend {
         }
 
         // frame generation: the scene before the interface
+        let may_be_shown = surface_tex.may_be_shown();
         if let Some(fg) = &mut self.frame_gen
+            && may_be_shown
             && snapshot.is_none()
             && !external_output
             && self
@@ -23221,7 +23611,7 @@ impl Backend {
                 source.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout);
+            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout, true);
         }
         // the Director's keyframe thumbnail: the same view, read back later
         if let Some(tag) = thumbnail
@@ -23488,7 +23878,7 @@ impl Backend {
                     texture.format(),
                     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
                 );
-                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
             }
         } else if snapshot.is_some() && self.film_reads.carried() {
             // an offline render's frame, drawn at its size: read back
@@ -23498,7 +23888,7 @@ impl Backend {
                 texture.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
         } else if snapshot.is_some() {
             capture = self.encode_capture(&mut encoder, surface_tex.texture(), true);
         }
@@ -23940,7 +24330,7 @@ impl Backend {
         } else if let Some(fg) = self
             .frame_gen
             .as_mut()
-            .filter(|_| snapshot.is_none() && !external_output && !self.external)
+            .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
         {
             fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
             stats.presented = true;
@@ -23994,7 +24384,7 @@ impl Backend {
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
-        stats.target_bytes_per_pixel = self
+        stats.target_memory = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
             .map(|(bytes, pixels)| {
@@ -24002,8 +24392,20 @@ impl Backend {
                 let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
                     u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
                 });
-                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+                let (w, h) = self.taa_display();
+                crate::TargetMemory {
+                    world: bytes + water_copy,
+                    world_pixels: pixels,
+                    taa: self.taa_bytes,
+                    taa_pixels: u64::from(w) * u64::from(h),
+                    blend_lists: if exact_mode {
+                        crate::blend_exact::unbound_bytes(pixels, self.device.features())
+                    } else {
+                        0
+                    },
+                }
             });
+        stats.target_bytes_per_pixel = stats.target_memory.map(|m| (m.world + m.taa) as f32 / m.world_pixels as f32);
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
@@ -24238,6 +24640,20 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One eye's larger set refused, and made on a later try of its own.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    fn both_eyes_probes_are_told_of() {
+        let (left, right) = ((16, 2), (16, 3));
+        assert_eq!(probes_of_both(left, right), (16, 3));
+        // the left eye gets 32 slots, the right one is refused
+        let left = (32, 4);
+        assert_eq!(probes_of_both(left, right), (16, 4), "no probe goes in a slot the right eye lacks");
+        // the right eye's are made after all
+        let right = (32, 5);
+        assert_eq!(probes_of_both(left, right), (32, 5), "a new set, whichever eye's");
+    }
 
     /// #7203: a film's targets serve its next frame unless new ones would
     /// draw it otherwise.
@@ -24734,6 +25150,13 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
         // a reflection pass (misc.w) with nothing on takes none
         assert_eq!(with(&|u| u.misc = [0.0, 0.0, 0.0, 1.0]), ShaderPaths::NONE);
+        // a softbox: a projector with a size and a shadow map
+        let sized = |u: &mut FrameU| (u.projectors[3].params[2], u.projectors[3].tex[1]) = (0.5, 1);
+        assert_eq!(with(&sized), ShaderPaths::SOFTBOX);
+        // without a shadow map there is nothing to soften
+        assert_eq!(with(&|u| u.projectors[3].params[2] = 0.5), ShaderPaths::NONE);
+        // a lamp without a size casts as before
+        assert_eq!(with(&|u| u.projectors[3].tex[1] = 1), ShaderPaths::NONE);
     }
 
     /// The traced bits of the frame are read through the switch only: a

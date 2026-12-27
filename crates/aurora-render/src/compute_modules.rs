@@ -789,7 +789,7 @@ mod tests {
         (
             "shaders/common.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            3,
+            4,
             "`next_light`, as above",
         ),
         (
@@ -807,13 +807,13 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
-            2,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            2,
+            3,
             "`next_light` (common.wgsl), as there",
         ),
         (
