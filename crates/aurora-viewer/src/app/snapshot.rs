@@ -3740,7 +3740,7 @@ LUT_3D_SIZE {n}
 
             // the viewfinder's Poser button (its close may ask about edits)
             Key::PhotoPoser => {
-                if self.ik_editor.toggle_poser() {
+                if self.ik_editor.toggle_poser(&self.egui_ctx) {
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
                 }
