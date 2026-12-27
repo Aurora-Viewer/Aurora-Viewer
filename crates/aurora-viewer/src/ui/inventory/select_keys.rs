@@ -271,6 +271,9 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
             st.selection.clear();
             st.selected = None;
             st.focus = None;
+            // nothing left to unselect: the next Esc leaves the list, even
+            // in the very next frame (`clipboard::list_filter`)
+            clipboard::request_focus(ui, st);
             continue;
         }
         let here = st.focus.or(st.selected).and_then(|id| order.iter().position(|row| *row == id));

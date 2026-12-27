@@ -1649,6 +1649,27 @@ mod tests {
     }
 
     #[test]
+    fn esc_twice_in_a_row_unselects_then_leaves_the_list() {
+        let esc = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        for width in [440.0, 800.0, WIDE_SIZE] {
+            let (mut h, _) = clicked_folder(width);
+
+            // one frame after the other: no idle frame between the two
+            h.run(vec![esc(true), esc(false)]);
+            assert!(h.st.selection.is_empty(), "{width} px");
+            h.run(vec![esc(true), esc(false)]);
+            h.frames(1);
+            assert!(!h.ctx.memory(|m| m.has_focus(clipboard::focus_id(&h.st))), "{width} px");
+        }
+    }
+
+    #[test]
     fn esc_closes_a_menu_or_ends_a_drag_before_it_unselects() {
         for width in [440.0, WIDE_SIZE] {
             let (mut h, folder) = clicked_folder(width);
