@@ -182,12 +182,14 @@ const DEMO_TYPE: u64 = 703;
 const DEMO_TYPE_MORE: u64 = 705;
 const DEMO_OPEN: u64 = 706;
 
-fn hold_id() -> Id {
-    Id::unique("text_field_menu_hold")
+fn hold_id(owner: egui::ViewportId) -> Id {
+    // egui 0.37 shares Context::data across viewports: one idle window must
+    // not clear another's open menu hold.
+    Id::unique("text_field_menu_hold").with(owner)
 }
 
-fn menu_rect_id() -> Id {
-    Id::unique("text_field_menu_rect")
+fn menu_rect_id(owner: egui::ViewportId) -> Id {
+    Id::unique("text_field_menu_rect").with(owner)
 }
 
 /// True while this menu is open on `field`, or a chosen entry is waiting to
@@ -195,26 +197,30 @@ fn menu_rect_id() -> Id {
 /// `Popup::is_any_open` never sees it: callers that dismiss a field on focus
 /// loss (the SLURL editor) check this instead.
 pub(crate) fn holds_field(ctx: &Context, field: Id) -> bool {
-    ctx.data(|d| d.get_temp::<Id>(hold_id()) == Some(field))
+    let id = hold_id(ctx.viewport_id());
+    ctx.data(|d| d.get_temp::<Id>(id) == Some(field))
 }
 
 /// Last laid-out screen rect of the open menu, if any. Used to ignore
 /// "outside" presses that land on a Paste (or other) row.
 pub(crate) fn open_menu_rect(ctx: &Context) -> Option<egui::Rect> {
-    ctx.data(|d| d.get_temp::<egui::Rect>(menu_rect_id()))
+    let id = menu_rect_id(ctx.viewport_id());
+    ctx.data(|d| d.get_temp::<egui::Rect>(id))
 }
 
-fn publish(ctx: &Context, field: Option<Id>, rect: Option<egui::Rect>) {
+pub(crate) fn publish(ctx: &Context, owner: egui::ViewportId, field: Option<Id>, rect: Option<egui::Rect>) {
     ctx.data_mut(|d| {
+        let hold = hold_id(owner);
+        let menu = menu_rect_id(owner);
         if let Some(id) = field {
-            d.insert_temp(hold_id(), id);
+            d.insert_temp(hold, id);
         } else {
-            d.remove::<Id>(hold_id());
+            d.remove::<Id>(hold);
         }
         if let Some(r) = rect {
-            d.insert_temp(menu_rect_id(), r);
+            d.insert_temp(menu, r);
         } else {
-            d.remove::<egui::Rect>(menu_rect_id());
+            d.remove::<egui::Rect>(menu);
         }
     });
 }
@@ -263,13 +269,16 @@ impl TextMenu {
         ctx.memory_mut(|m| m.request_focus(field));
         self.paste = None;
         self.pending = Some((field, Pending::Entry(Entry::Paste)));
-        publish(ctx, Some(field), open_menu_rect(ctx));
+        publish(ctx, ctx.viewport_id(), Some(field), open_menu_rect(ctx));
     }
 
-    pub fn dismiss(&mut self, ctx: &Context) {
+    /// Clears the open menu. `owner` is the viewport that published the hold
+    /// and rect: pass it explicitly when dismissing before that viewport's
+    /// `run_ui` (an overlay pass still sees the parent's id).
+    pub fn dismiss(&mut self, ctx: &Context, owner: egui::ViewportId) {
         self.open = None;
         if self.pending.is_none() {
-            publish(ctx, None, None);
+            publish(ctx, owner, None, None);
         }
     }
 
@@ -338,7 +347,7 @@ impl TextMenu {
         if ui.input(|i| i.focused) {
             self.after(ui.ctx(), p);
         } else {
-            self.dismiss(ui.ctx());
+            self.dismiss(ui.ctx(), ui.ctx().viewport_id());
         }
     }
 
@@ -388,11 +397,12 @@ impl TextMenu {
             .as_ref()
             .map(|o| o.field)
             .or_else(|| self.pending.as_ref().map(|(id, _)| *id));
+        let owner = ctx.viewport_id();
         let rect = self
             .open
             .as_ref()
-            .and_then(|o| ctx.memory(|m| m.area_rect(Id::unique("text_field_menu").with((ctx.viewport_id(), o.serial)))));
-        publish(ctx, hold, rect);
+            .and_then(|o| ctx.memory(|m| m.area_rect(Id::unique("text_field_menu").with((owner, o.serial)))));
+        publish(ctx, owner, hold, rect);
     }
 
     fn show(&mut self, ctx: &Context, p: &Palette) {

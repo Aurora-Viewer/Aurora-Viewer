@@ -188,7 +188,10 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Sta
                     != Some(egui::LayerId::new(egui::Order::Foreground, field_id().with("suggestions")))
                 // text_menu::popup_at uses open_bool, so is_any_open misses it:
                 // a Paste (or other) row must not count as an outside press.
-                && !crate::ui::text_menu::open_menu_rect(&ctx).is_some_and(|r| r.contains(pos))
+                // The menu rect is published in screen points (after runs
+                // outside bar_scale::scope); pos is bar-local: convert first.
+                && !crate::ui::text_menu::open_menu_rect(&ctx)
+                    .is_some_and(|r| crate::ui::bar_scale::to_local(&ctx, r).contains(pos))
         })
         && !egui::Popup::is_any_open(&ctx);
     // Enter / a suggestion teleports through location_field_scoped: close
@@ -272,8 +275,13 @@ mod tests {
             self.menu.before(&self.ctx, &mut raw.events, None);
             let p = self.theme.palette();
             let _ = crate::ui::login::test_output(self.ctx.run_ui(raw, |ui| {
-                show(ui, &p, &mut self.panels, &self.st);
-                self.menu.after(ui.ctx(), &p);
+                // production draws the SLURL popup inside bar_scale::scope
+                let ctx = ui.ctx().clone();
+                crate::ui::bar_scale::scope(&ctx, || {
+                    show(ui, &p, &mut self.panels, &self.st);
+                });
+                crate::ui::bar_scale::end_frame(&ctx);
+                self.menu.after(&ctx, &p);
             }));
         }
 
@@ -403,6 +411,32 @@ mod tests {
         assert!(!is_open(&b.ctx), "a click outside closes the editor");
     }
 
+    /// When bar scale differs from the window scale, the TextMenu rect is in
+    /// screen points while the outside check reads a bar-local pointer:
+    /// convert before comparing, or a Paste-row press looks outside.
+    #[test]
+    fn text_menu_hit_test_matches_bar_local_coordinates() {
+        use crate::ui::bar_scale;
+        use crate::ui::text_menu::publish;
+
+        let mut b = Bench::new();
+        bar_scale::set_ratio(&b.ctx, 2.0);
+        for _ in 0..3 {
+            b.frame(Vec::new());
+        }
+        assert!(is_open(&b.ctx), "editor open at bar scale 2");
+
+        // Well below the SLURL popup in local points once halved.
+        let menu = Rect::from_min_max(Pos2::new(400.0, 400.0), Pos2::new(560.0, 560.0));
+        publish(&b.ctx, b.ctx.viewport_id(), Some(field_id()), Some(menu));
+        b.click(menu.center(), PointerButton::Primary);
+        assert!(is_open(&b.ctx), "a click inside the scaled menu rect must not dismiss the editor");
+
+        publish(&b.ctx, b.ctx.viewport_id(), None, None);
+        b.click(Pos2::new(900.0, 600.0), PointerButton::Primary);
+        assert!(!is_open(&b.ctx), "a click outside still dismisses");
+    }
+
     #[test]
     fn enter_teleports_the_typed_slurl_and_closes_the_editor() {
         let mut b = Bench::new();
@@ -426,8 +460,12 @@ mod tests {
         b.menu.before(&b.ctx, &mut raw.events, None);
         let p = b.theme.palette();
         let _ = crate::ui::login::test_output(b.ctx.run_ui(raw, |ui| {
-            action = show(ui, &p, &mut b.panels, &b.st);
-            b.menu.after(ui.ctx(), &p);
+            let ctx = ui.ctx().clone();
+            crate::ui::bar_scale::scope(&ctx, || {
+                action = show(ui, &p, &mut b.panels, &b.st);
+            });
+            crate::ui::bar_scale::end_frame(&ctx);
+            b.menu.after(&ctx, &p);
         }));
         assert!(!is_open(&b.ctx), "Enter closes the editor");
         match action {

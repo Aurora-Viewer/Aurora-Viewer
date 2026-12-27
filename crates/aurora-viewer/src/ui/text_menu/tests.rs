@@ -398,6 +398,47 @@ fn a_detached_field_applies_its_spelling_suggestion() {
     assert_eq!(text, "Hello world");
 }
 
+/// egui shares Context::data across viewports: one window's after or dismiss
+/// must not clear another's published hold and menu rect.
+#[test]
+fn published_hold_and_rect_stay_on_their_viewport() {
+    let ctx = Context::default();
+    let owner = egui::ViewportId::from_hash_of("text_menu_owner");
+    let other = egui::ViewportId::from_hash_of("text_menu_other");
+    let field = Id::unique("owned_field");
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(80.0, 120.0));
+
+    let run = |viewport: egui::ViewportId, body: &mut dyn FnMut(&Context)| {
+        let mut input = RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            ..Default::default()
+        };
+        input.viewports.entry(viewport).or_default();
+        let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| body(ui.ctx())));
+    };
+
+    run(owner, &mut |ctx| {
+        publish(ctx, owner, Some(field), Some(rect));
+        assert!(holds_field(ctx, field));
+        assert_eq!(open_menu_rect(ctx), Some(rect));
+    });
+    // Idle sibling: after with nothing open, or dismiss before its run_ui.
+    run(other, &mut |ctx| {
+        publish(ctx, other, None, None);
+        assert!(!holds_field(ctx, field));
+        assert_eq!(open_menu_rect(ctx), None);
+    });
+    let mut idle = TextMenu::default();
+    run(other, &mut |ctx| {
+        idle.dismiss(ctx, other);
+    });
+    run(owner, &mut |ctx| {
+        assert!(holds_field(ctx, field), "sibling dismiss left this viewport's hold");
+        assert_eq!(open_menu_rect(ctx), Some(rect), "sibling dismiss left this viewport's rect");
+    });
+}
+
 /// The chat bar's field has the menu too when the bars have a scale of their
 /// own, where the field is shown.
 #[test]
