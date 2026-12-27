@@ -2070,7 +2070,8 @@ when unfocused") is ignored during a screenshot.
   840. With `AURORA_DEMO_LOOKAT=own` (and `AURORA_FPS_LIMIT=60`), the
   `demo camera` lines end with our look-at target: `kind 9` (mouselook), 0
   degrees off the view while it turns (640, 740) and once the mouse rests
-  (662, 690, 782, 830).
+  (662, 690, 782, 830); then `kind 1` (idle, ahead of us) once out of
+  mouselook (860, 1000).
   `ml-floor` enters first person at 600, looks down at the floor at the
   avatar's feet from 620 to 659 and stays there, the body not drawn (the
   preference's default); the avatar walks on from 1500 to 1560. It is the

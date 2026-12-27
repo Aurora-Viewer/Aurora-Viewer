@@ -772,6 +772,14 @@ mod tests {
         }
         // the turn takes 0.96 s
         assert!((2..=4).contains(&sends), "{sends} sends");
+        // it holds against the idle target until mouselook ends
+        let now = t0 + Duration::from_secs(60);
+        own.update(now);
+        assert!(!own.set(IDLE, me, DVec3::X * 2.0, now));
+        own.set(CLEAR, None, DVec3::ZERO, now);
+        assert!(own.set(IDLE, me, DVec3::X * 2.0, now));
+        assert!(own.needs_send);
+        assert_eq!(own.target.kind, IDLE);
     }
 
     /// Outside mouselook the cursor alone tells, as before; a motion report
