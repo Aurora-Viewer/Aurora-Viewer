@@ -524,12 +524,6 @@ impl PayUi {
             }
             _ => {}
         }
-        if let Stage::Sent { amount, .. } = payee.stage
-            && taken == Some(amount)
-            && !self.unanswered.iter().any(|sent| sent.amount == amount)
-        {
-            self.awaited = false;
-        }
         self.debited(taken, None);
     }
 
@@ -542,11 +536,19 @@ impl PayUi {
         let shown = shown.filter(|(_, sent)| *sent == amount).map(|(to, _)| to);
         let mut others = self.unanswered.iter().filter(|sent| alike(sent));
         let only_shown = shown.is_some_and(|to| others.all(|sent| !sent.object && sent.to == to));
-        let Some(first) = self.unanswered.iter().position(alike) else {
-            return only_shown;
-        };
-        self.unanswered.remove(first);
-        let last = shown.is_none() && !self.unanswered.iter().any(alike);
+        // the window says "sent" of an earlier payment: its own, of this
+        // amount, is one of those on the way too
+        let own =
+            self.awaited && matches!(&self.payee, Some(payee) if matches!(payee.stage, Stage::Sent { amount: sent, .. } if sent == amount));
+        let first = self.unanswered.iter().position(alike);
+        match first {
+            Some(first) => {
+                self.unanswered.remove(first);
+            }
+            None if own => self.awaited = false,
+            None => return only_shown,
+        }
+        let last = shown.is_none() && !(own && self.awaited) && !self.unanswered.iter().any(alike);
         if let Some(receipt) = self.object_receipt.as_mut() {
             receipt.answered |= last && receipt.amount == amount;
         }
@@ -2716,6 +2718,25 @@ mod tests {
         assert!(!accepted(&pay), "the resident's");
         pay.on_balance(50);
         assert!(accepted(&pay));
+        // a resident paid twice, the window "sent" by the first debit, then
+        // an object: the second debit may be the resident's
+        let mut twice = PayUi::default();
+        twice.open(to, false);
+        twice.give(25, &world, &mut Vec::new());
+        twice.pay_again();
+        twice.give(25, &world, &mut Vec::new());
+        twice.on_balance(75);
+        assert!(sent(&twice));
+        world.apply(NetEvent::Balance(75));
+        object_paid(&mut twice, &world, 7, 25);
+        twice.on_balance(50);
+        assert!(!accepted(&twice), "not known which");
+        twice.on_balance(25);
+        assert!(accepted(&twice));
+        // another amount is the object's own
+        object_paid(&mut twice, &world, 7, 10);
+        twice.on_balance(65);
+        assert!(accepted(&twice));
     }
 
     /// After a login on a grid that names its transactions, one on a grid
