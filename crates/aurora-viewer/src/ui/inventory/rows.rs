@@ -232,9 +232,6 @@ pub struct PlainTree {
     opening: Option<Uuid>,
     /// The entry the list follows while its items land (`follow`).
     followed: Option<Uuid>,
-    /// The filter or a closed group hid entries since the list was last
-    /// drawn: the selection drops what is no longer shown (`take_hidden`).
-    hid: bool,
 }
 
 impl PlainTree {
@@ -243,7 +240,6 @@ impl PlainTree {
     pub fn set_filter(&mut self, text: &str) {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
         if words != self.filter {
-            self.hid |= !words.is_empty();
             self.filter = words;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -267,7 +263,6 @@ impl PlainTree {
     pub fn toggle_group(&mut self, name: &str) {
         if !self.closed_groups.remove(name) {
             self.closed_groups.insert(name.to_owned());
-            self.hid = true;
         }
         self.revision = self.revision.wrapping_add(1);
     }
@@ -284,11 +279,6 @@ impl PlainTree {
     /// a date they give it can move it into a closed group, which then opens.
     pub fn follow(&mut self, id: Option<Uuid>) {
         self.followed = id;
-    }
-
-    /// Whether entries were hidden since the last call.
-    pub fn take_hidden(&mut self) -> bool {
-        std::mem::take(&mut self.hid)
     }
 
     /// Whether the folder filter keeps `id`.
@@ -713,15 +703,6 @@ pub(super) fn scroll(
     let timed = std::time::Instant::now();
     st.plain.prepare(&st.view, inv, root, show_root, prefs.show_library);
     crate::frame_profile::step("inv_tree", timed);
-    // what the filter or a closed group hides leaves the selection: a
-    // Delete after Ctrl+A acts only on what is shown
-    if st.plain.take_hidden() {
-        let shown: HashSet<Uuid> = st.plain.order.iter().copied().collect();
-        st.selection.retain(|id| shown.contains(id));
-        if st.selected.is_some_and(|id| !shown.contains(&id)) {
-            st.selected = None;
-        }
-    }
     let navigated = keyboard::navigate(ui, inv, st, false);
     // the keys chose a row, or changed the selection without choosing one
     // (Esc, Invert selection): a copied folder still waiting gives up its

@@ -12,7 +12,7 @@
 //! Firestorm inventory view menu and finder options, presented with Aurora widgets.
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
-use crate::ui::widgets::{self, Floater, flat_button, switch, underlined_button};
+use crate::ui::widgets::{self, ChoiceList as _, Floater, flat_button, switch, underlined_button};
 use egui::{RichText, Vec2};
 
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
@@ -153,13 +153,15 @@ pub fn recent_period(ui: &mut egui::Ui, hours: &mut u32) -> bool {
         } else {
             aurora_i18n::tr!("ui-inventory-recent-set-period")
         })
-        .show_ui(ui, |ui| {
-            changed |= ui
-                .selectable_value(&mut since_logout, true, aurora_i18n::tr!("ui-inventory-controls-since-last-logout"))
-                .changed();
-            changed |= ui
-                .selectable_value(&mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period"))
-                .changed();
+        .show_choices(ui, |ui| {
+            changed |= widgets::choice_value(
+                ui,
+                &mut since_logout,
+                true,
+                aurora_i18n::tr!("ui-inventory-controls-since-last-logout"),
+            )
+            .changed();
+            changed |= widgets::choice_value(ui, &mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period")).changed();
         });
     if since_logout {
         *hours = 0;
@@ -326,9 +328,9 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
                 .width(100.0)
                 .truncate()
                 .selected_text(current.unwrap_or_else(|| aurora_i18n::tr!("inventory-smart-section").to_owned()))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for s in &saved {
-                        if ui.selectable_label(Some(s.id) == st.active_smart, &s.name).clicked() {
+                        if widgets::choice_label(ui, Some(s.id) == st.active_smart, &s.name).clicked() {
                             open = Some((s.id, s.query.clone()));
                         }
                     }
@@ -381,11 +383,18 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
         // selection it replaced back on a change of the view
         // (`drop_stale_pending`): that one is revealed, not the folder
         st.drop_stale_pending();
-        if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
+        // (the row last chosen may have left the results: any other selected
+        // is revealed then)
+        let main = st.selected.filter(|id| st.selection.contains(id));
+        if let Some(id) = main.or_else(|| st.selection.iter().min().copied()) {
             // the same selection: the explorer keeps the place it left
             let left = st.explorer_left.filter(|(left, _)| *left == id);
             st.reveal_item(inv, id);
             st.explorer_left = left;
+            // the others selected stay in sight too (LLOpenFoldersWithSelection)
+            for other in st.selection.clone() {
+                st.open_path(inv, other);
+            }
         }
     }
 }

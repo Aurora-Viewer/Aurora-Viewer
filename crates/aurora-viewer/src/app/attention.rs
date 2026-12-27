@@ -82,6 +82,14 @@ pub struct State {
     pub(super) title: MainTitle,
 }
 
+impl State {
+    /// A logout: a notification still in the system's list opens nothing in
+    /// the next account.
+    pub(super) fn session_ended(&mut self) {
+        self.opens.clear();
+    }
+}
+
 /// The titles told lately (GrowlManager::mTitleTimers).
 #[derive(Default)]
 struct Throttle {
@@ -463,7 +471,7 @@ impl App {
         TitleInputs {
             changes: aurora_i18n::changes(),
             unread,
-            gaming: self.gaming_mode.on,
+            gaming: self.gaming_mode_rests(),
             paused: self.busy_pause.paused(),
             video_memory_full: self.last_render.video_memory_full,
         }

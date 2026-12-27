@@ -346,6 +346,11 @@ impl MediaManager {
         // instead of asking again at once and keeping the simulator's rate
         // limit full for every other screen
         let version = entry::media_version(&o.media_url);
+        // an object of the object cache: its page waits for the region to
+        // send it (objcache/visit.rs)
+        if world.objects.is_saved(idx) {
+            return;
+        }
         let need = match (e.fetched_version, version) {
             (None, _) => true,
             (Some(have), Some(v)) => v > have,
@@ -399,7 +404,8 @@ impl MediaManager {
             match got.data {
                 Ok(d) => {
                     // only newer data (updateObjectMediaData)
-                    if e.fetched_version.is_none_or(|v| d.version >= v) {
+                    if e.fetched_version.is_none_or(|v| d.version >= v) && e.local_version.is_none_or(|v| d.version >= v) {
+                        e.local_version = None;
                         log::debug!(
                             "media: {} has media on {} face(s) (version {})",
                             got.object,
@@ -432,7 +438,7 @@ impl MediaManager {
             let Some(data) = om.data.as_ref() else {
                 continue;
             };
-            if !allowed || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
+            if !allowed || world.objects.is_saved(om.idx) || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
                 continue;
             }
             let from_self = om.changed_by == world.agent_id && !om.changed_by.is_nil();
@@ -726,7 +732,7 @@ impl MediaManager {
                     continue;
                 };
                 self.last_create = now;
-                match MediaPlugin::launch_in_world(paths, plugin_name, m.width, m.height, &browser, "") {
+                match MediaPlugin::launch(paths, plugin_name, m.width, m.height, &browser, "") {
                     Ok(mut p) => {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
@@ -1477,6 +1483,35 @@ mod tests {
         assert!(m.client.is_queued(&screen), "newer version: fetched");
     }
 
+    /// A refused change of ours gives way to what the object has, also with
+    /// an older version; one already followed by another stays.
+    #[test]
+    fn a_refused_change_is_given_up_for_the_objects_own_media() {
+        let (mut w, screen) = world();
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        m.client.clear();
+        let data = |version| ObjectMediaData {
+            version,
+            faces: Vec::new(),
+        };
+        if let Some(e) = m.objects.get_mut(&screen) {
+            e.fetched_version = Some(5);
+        }
+        m.set_object_media(screen, data(6), false);
+        m.set_object_media(screen, data(7), false);
+        m.change_refused(&screen, 6);
+        track(&mut m, &mut w);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(7));
+        assert!(!m.client.is_queued(&screen));
+        m.change_refused(&screen, 7);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(0), "out of date");
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
+        let e = &m.objects[&screen];
+        assert!(e.fetched_version.is_none() && e.local_version.is_none(), "any version is taken");
+    }
+
     #[test]
     fn visibility_expiry_demotes_an_already_queued_refresh_below_a_hud_load() {
         let (mut w, screen) = world();
@@ -1723,6 +1758,30 @@ mod tests {
         Arc::make_mut(w.parcel.as_mut().expect("demo parcel")).media.media_id = other;
         track(&mut m, &mut w);
         assert_eq!(listed(&m), users(&w, other));
+    }
+
+    /// The page of an object of the object cache waits for the region to send
+    /// the object.
+    #[test]
+    fn the_page_of_a_saved_object_waits_for_the_region() {
+        let (mut w, screen) = world();
+        let (aurora_net::NetEvent::ObjectUpdates { handle, objects }, ..) = crate::demo::media_screen() else {
+            panic!("object update");
+        };
+        w.objects.remove_idx(w.objects.index_of_uuid(&screen).expect("screen"));
+        w.apply(aurora_net::NetEvent::SavedObjects {
+            handle,
+            objects: objects.clone(),
+        });
+        let saved = |w: &World| w.objects.index_of_uuid(&screen).and_then(|i| w.objects.get(i)).map(|o| o.saved);
+        assert_eq!(saved(&w), Some(true));
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        assert!(!m.client.is_queued(&screen));
+        w.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
+        assert_eq!(saved(&w), Some(false));
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
     }
 
     #[test]
