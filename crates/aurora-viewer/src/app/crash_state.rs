@@ -550,7 +550,6 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     let hdr = s.hdr_emissive;
     word(hdr, "exposure", Some(hundredths(s.exposure)));
     word(hdr && s.exposure_steady_dark, "exposure-steady", None);
-    word(hdr && s.exposure_meter_light, "exposure-light", None);
     let local = hdr && s.local_exposure;
     word(local, "local-exposure", Some(hundredths(s.local_exposure_strength)));
     word(local, "local-shadows", Some(hundredths(s.local_exposure_shadows)));
@@ -1091,7 +1090,6 @@ mod tests {
             wet_drying: 1,
             wet_test_level: 0.0,
         };
-        s.exposure_meter_light = true;
         s.probe_cloud_ambient = true;
         s.motion_blur.enabled = true;
         s.world_look.on = true;
