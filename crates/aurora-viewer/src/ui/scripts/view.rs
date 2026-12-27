@@ -2739,7 +2739,7 @@ fn status_bar(
                             ui,
                             p,
                             "layout-bottombar-filled",
-                            aurora_i18n::tr!("script-console-title"),
+                            aurora_i18n::tr!("script-output-title"),
                             true,
                             *console_open,
                             20.0,
@@ -2953,7 +2953,7 @@ fn console_panel(
                         // title reads as the panel's heading next
                         // to the 20pt icon buttons.
                         let title_size = ui.style().text_styles.get(&egui::TextStyle::Small).map_or(11.0, |font| font.size) + 2.0;
-                        ui.label(RichText::new(aurora_i18n::tr!("script-console-title")).size(title_size).strong());
+                        ui.label(RichText::new(aurora_i18n::tr!("script-output-title")).size(title_size).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if bare_icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true, false, 20.0) {
                                 state.open = false;
