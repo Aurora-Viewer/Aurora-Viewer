@@ -6336,9 +6336,10 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // it, so there the blend takes that part from what is drawn: `rain` is
     // the rain's own light, `kept` what it leaves of the water's.
     let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
-    let rain = rain_far_colour(select(behind, vec3<f32>(0.0), over_water), fog_at);
+    let in_water = water_fogs_source(fog_at);
+    let rain = rain_far_colour_known(select(behind, vec3<f32>(0.0), over_water), fog_at, in_water);
     if (!over_water) { return vec4<f32>(rain * a, a); }
-    let kept = rain_far_colour(vec3<f32>(1.0), fog_at) - rain;
+    let kept = rain_far_colour_known(vec3<f32>(1.0), fog_at, in_water) - rain;
     return vec4<f32>(rain * a, a * (1.0 - clamp(dot(kept, vec3<f32>(1.0 / 3.0)), 0.0, 1.0)));
 }
 
@@ -6377,10 +6378,16 @@ fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
 // The distant rain's own colour: what is behind it lightened toward the sky,
 // through the fog of where it is (`fog_at`).
 fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
+    return rain_far_colour_known(behind, fog_at, water_fogs_source(fog_at));
+}
+
+// `rain_far_colour` for a caller that has already asked `water_fogs_source`
+// of `fog_at` (`in_water`), as `apply_fog_known`: the test is asked once.
+fn rain_far_colour_known(behind: vec3<f32>, fog_at: vec3<f32>, in_water: bool) -> vec3<f32> {
     let snow = snowing();
     let toward = select(0.25, 0.7, snow);
     let light = select(1.12, 1.25, snow);
-    return apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
+    return apply_fog_known(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at, in_water);
 }
 
 // The distant rain's veil over a blended face's colour `col` at `world`
