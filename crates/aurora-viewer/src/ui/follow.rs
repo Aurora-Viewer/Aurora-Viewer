@@ -67,6 +67,13 @@ impl FollowUi {
                 settings.teleport_if_stuck = on;
                 actions.changed = true;
             }
+            let mut auto_accept = settings.auto_accept_teleport_from_followed;
+            let auto_accept_toggle = widgets::switch_labeled(ui, p, &mut auto_accept, aurora_i18n::tr!("follow-auto-accept-teleport"))
+                .on_hover_text(aurora_i18n::tr!("follow-auto-accept-teleport-tip"));
+            if auto_accept_toggle.changed() {
+                settings.auto_accept_teleport_from_followed = auto_accept;
+                actions.changed = true;
+            }
             if recovering {
                 ui.label(egui::RichText::new(aurora_i18n::tr!("follow-recovering")).color(p.muted));
             }
@@ -80,7 +87,7 @@ impl FollowUi {
             );
             actions.stop |= stop.clicked();
             #[cfg(test)]
-            self.rects.extend([slider.rect, toggle.rect, stop.rect]);
+            self.rects.extend([slider.rect, toggle.rect, auto_accept_toggle.rect, stop.rect]);
         });
         // Closing the controller also stops its follow, including Ctrl+W.
         actions.stop |= !self.open;
@@ -151,7 +158,10 @@ mod tests {
         let toggle = panel.rects[1].center();
         assert!(click(&ctx, &mut panel, &mut settings, true, toggle).changed);
         assert!(settings.teleport_if_stuck);
-        let stop = panel.rects[2].center();
+        let auto_accept = panel.rects[2].center();
+        assert!(click(&ctx, &mut panel, &mut settings, true, auto_accept).changed);
+        assert!(settings.auto_accept_teleport_from_followed);
+        let stop = panel.rects[3].center();
         assert!(click(&ctx, &mut panel, &mut settings, true, stop).stop);
     }
 

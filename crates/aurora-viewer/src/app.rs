@@ -13023,6 +13023,7 @@ impl App {
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
         self.world.inventory_offers.show_accepted = self.settings.show_accepted_in_inventory;
+        self.world.teleport_invites.auto_accept_followed_lure = self.settings.follow.auto_accept_teleport_from_followed;
         self.world.payments.open_received = self.settings.payment_received_opens;
         self.world.payments.open_sent = self.settings.payment_sent_opens;
         let ((direct, toast), rows) = match self.demo_money_notices {
@@ -27350,6 +27351,7 @@ impl ApplicationHandler for App {
             self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
             self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
             self.world.inventory_offers.show_accepted = self.settings.show_accepted_in_inventory;
+            self.world.teleport_invites.auto_accept_followed_lure = self.settings.follow.auto_accept_teleport_from_followed;
             // the arrival's lines come before the first frame's events
             self.world.mark_unnamed_objects =
                 self.settings.mark_unnamed_objects || crate::demo::object_chat::scene().is_some_and(|s| s.spoof);

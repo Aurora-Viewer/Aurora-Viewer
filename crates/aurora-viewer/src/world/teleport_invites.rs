@@ -151,6 +151,8 @@ pub struct TeleportInvites {
     /// @showloc rule of LLAvatarActions::canOfferTeleport
     /// (`World::rlva_answers_teleport_request`).
     pub(crate) request_answers: Vec<Uuid>,
+    /// Auto-accept teleport offers from the avatar we are following.
+    pub auto_accept_followed_lure: bool,
 }
 
 impl TeleportInvites {
@@ -338,6 +340,13 @@ impl World {
             // @accepttp cannot be cancelled (setCanCancelTp(false))
             self.tp_cancel.lock_for_rlva();
             self.rlva_teleport_dnd(im.from_agent_id);
+            let commands = self.answer_teleport_invite(invite, true);
+            self.teleport_invites.out.extend(commands);
+        } else if rating == Rating::Allowed
+            && self.teleport_invites.auto_accept_followed_lure
+            && self.following_avatar == Some(im.from_agent_id)
+        {
+            log::info!("teleport: auto-accepted offer from followed avatar {}", im.from_agent_id);
             let commands = self.answer_teleport_invite(invite, true);
             self.teleport_invites.out.extend(commands);
         }
@@ -981,6 +990,52 @@ mod tests {
                 godlike: true
             }]
         ));
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn a_followed_avatar_lure_is_auto_accepted_when_enabled() {
+        let root = temp();
+        let mut w = world(&root);
+        login(&mut w, "A", "A");
+        w.following_avatar = Some(JANE);
+        w.teleport_invites.auto_accept_followed_lure = true;
+        w.on_im(im(im::LURE_USER, "Come here", b"256000|256256|128|64|22|0|1|0|M\0"));
+        let cmds = w.teleport_invites.take_commands();
+        assert!(matches!(
+            &cmds[..],
+            [NetCommand::AcceptLure {
+                lure_id: LURE,
+                godlike: false
+            }]
+        ));
+        assert_eq!(w.teleport_invites.list[0].answer, Answer::Accepted);
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn a_lure_is_not_auto_accepted_unless_it_is_from_the_followed_avatar() {
+        let root = temp();
+        let mut w = world(&root);
+        login(&mut w, "A", "A");
+        w.teleport_invites.auto_accept_followed_lure = true;
+        w.following_avatar = Some(Uuid::from_u128(99));
+        w.on_im(im(im::LURE_USER, "Come here", b"256000|256256|128|64|22|0|1|0|M\0"));
+        assert!(w.teleport_invites.take_commands().is_empty());
+        assert_eq!(w.teleport_invites.list[0].answer, Answer::Pending);
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn a_followed_avatar_lure_stays_pending_when_auto_accept_is_off() {
+        let root = temp();
+        let mut w = world(&root);
+        login(&mut w, "A", "A");
+        w.following_avatar = Some(JANE);
+        w.teleport_invites.auto_accept_followed_lure = false;
+        w.on_im(im(im::LURE_USER, "Come here", b"256000|256256|128|64|22|0|1|0|M\0"));
+        assert!(w.teleport_invites.take_commands().is_empty());
+        assert_eq!(w.teleport_invites.list[0].answer, Answer::Pending);
         clean(&w, &root);
     }
 

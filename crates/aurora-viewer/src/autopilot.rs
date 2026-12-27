@@ -191,6 +191,8 @@ pub const MARK_DURATION: Duration = Duration::from_secs(3);
 pub struct FollowSettings {
     pub distance: f32,
     pub teleport_if_stuck: bool,
+    /// Accept teleport offers sent by the avatar we are following.
+    pub auto_accept_teleport_from_followed: bool,
 }
 
 impl Default for FollowSettings {
@@ -198,6 +200,7 @@ impl Default for FollowSettings {
         Self {
             distance: 2.0,
             teleport_if_stuck: false,
+            auto_accept_teleport_from_followed: false,
         }
     }
 }
@@ -1147,6 +1150,7 @@ mod tests {
         let chosen = FollowSettings {
             distance: 6.4,
             teleport_if_stuck: true,
+            auto_accept_teleport_from_followed: true,
         };
         let json = serde_json::to_string(&chosen).expect("follow settings");
         assert_eq!(serde_json::from_str::<FollowSettings>(&json).expect("saved settings"), chosen);
@@ -1190,6 +1194,7 @@ mod tests {
         let settings = FollowSettings {
             distance: 6.0,
             teleport_if_stuck: true,
+            auto_accept_teleport_from_followed: false,
         };
         let p = follow_recovery_position(Vec3::new(240.0, 20.0, 1.0), &target, settings).expect("precise target");
         assert!(p.abs_diff_eq(Vec3::new(254.1, 20.0, 49.5), 0.001));

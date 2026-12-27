@@ -638,6 +638,7 @@ impl App {
             self.settings.follow = autopilot::FollowSettings {
                 distance: if mode == "controls-distance" { 6.0 } else { 2.0 },
                 teleport_if_stuck: matches!(mode.as_str(), "stuck-teleport" | "stuck-denied"),
+                auto_accept_teleport_from_followed: false,
             };
             if mode == "stuck-denied" {
                 self.rlva_demo_switch(true);
