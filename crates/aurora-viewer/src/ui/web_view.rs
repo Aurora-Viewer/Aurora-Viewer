@@ -517,6 +517,12 @@ impl WebView {
             p.set_cookie(c);
             self.cookie_set = true;
             if !self.nav_pending && !self.url.is_empty() {
+                // Re-navigate to the current page (or the requested one before
+                // a page commits) so the SSO redirect runs without losing a page
+                // the resident followed to inside the browser.
+                if !self.location.is_empty() {
+                    self.url = self.location.clone();
+                }
                 self.nav_pending = true;
             }
         }
