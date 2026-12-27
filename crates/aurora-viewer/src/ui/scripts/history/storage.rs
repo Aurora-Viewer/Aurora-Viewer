@@ -28,6 +28,10 @@ pub(crate) fn disable_writes() {
     DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+pub(crate) fn enable_writes() {
+    DISABLED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// The vault lock that also guards key creation/deletion.
 pub(crate) fn vault_lock() -> io::Result<std::fs::File> {
     let dir = crate::settings::config_dir();

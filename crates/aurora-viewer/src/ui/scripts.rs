@@ -35,7 +35,7 @@ mod history;
 mod indent;
 pub(crate) use history::{
     STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope, disable_writes as disable_history_writes,
-    flush_storage as flush_history_storage, vault_lock as history_vault_lock,
+    enable_writes as enable_history_writes, flush_storage as flush_history_storage, vault_lock as history_vault_lock,
 };
 mod preprocessor;
 pub mod recovery;

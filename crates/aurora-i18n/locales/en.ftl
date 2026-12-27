@@ -19297,3 +19297,4 @@ script-history-changed = The revisions changed in another window. The list is re
 script-history-unverified = Aurora could not verify the revisions. The list is refreshing.
 uninstall-script-history-key = Script history key, in the credential store
 uninstall-script-history-key-warning = Removing the script history key makes any remaining revisions unreadable, even if their files are kept.
+uninstall-script-history-drain-timeout = Script history was still writing, so the key was not removed.
