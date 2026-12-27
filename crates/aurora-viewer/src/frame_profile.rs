@@ -1974,7 +1974,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 e_land_map=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
