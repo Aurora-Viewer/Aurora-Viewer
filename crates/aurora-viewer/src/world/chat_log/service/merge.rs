@@ -830,6 +830,9 @@ fn reconcile_saved(legacy: &mut Messages, added: &mut BTreeMap<i64, Vec<&History
 /// after the timed matches, pair a remaining received offer with the first
 /// unmatched exact notice logged later. The archive lacks an offline flag,
 /// so identical notices from separate offers remain inherently ambiguous.
+/// An archived offer missing its own notice can consume an identical later
+/// notice belonging to an offer absent from the archive. The source
+/// transcript remains unchanged.
 /// Index by rendered text; each row and each notice can be used only once.
 fn reconcile_offline_offers(legacy: &mut Messages, added: &BTreeMap<i64, Vec<&HistoryMessage>>) {
     if !added.values().flatten().any(|row| row.received_offer) {
@@ -846,6 +849,9 @@ fn reconcile_offline_offers(legacy: &mut Messages, added: &BTreeMap<i64, Vec<&Hi
             continue;
         };
         lines.entry(line.message.as_str()).or_default().push_back((index, minute));
+    }
+    for queue in lines.values_mut() {
+        queue.make_contiguous().sort_unstable_by_key(|&(index, minute)| (minute, index));
     }
     let mut removed = vec![false; legacy.len()];
     // The minute map and its service keys are in chronological order.
@@ -865,10 +871,10 @@ fn reconcile_offline_offers(legacy: &mut Messages, added: &BTreeMap<i64, Vec<&Hi
                     while queue.front().is_some_and(|&(_, logged)| logged <= *minute) {
                         queue.pop_front();
                     }
-                    queue.front().map(|&(index, _)| (index, text.as_str()))
+                    queue.front().map(|&(index, logged)| (logged, index, text.as_str()))
                 })
-                .min_by_key(|&(index, _)| index);
-            if let Some((index, text)) = first {
+                .min_by_key(|&(logged, index, _)| (logged, index));
+            if let Some((_, index, text)) = first {
                 lines.get_mut(text).unwrap().pop_front();
                 removed[index] = true;
             }

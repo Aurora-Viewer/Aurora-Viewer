@@ -839,6 +839,53 @@ mod tests {
     }
 
     #[test]
+    fn offline_offer_notices_are_paired_by_logging_time_not_file_order() {
+        use crate::world::notifications::im;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let mut first = row_from(peer, "2026-11-24T19:10:01Z", "Club Notecard", 0);
+        first.dialog = im::INVENTORY_OFFERED.into();
+        let mut second = row_from(peer, "2026-11-26T19:20:01Z", "Club Notecard", 0);
+        second.dialog = first.dialog;
+        let notice = aurora_i18n::tr!(
+            "world-inventory-offers-received",
+            name = crate::world::teleport_invites::agent_link(peer),
+            kind = crate::world::inventory_offers::kind_label(7).to_lowercase(),
+            item = "Club Notecard"
+        );
+        // The newer notice comes from the undated file, read first.
+        let newer = legacy_message(&entry("2026/11/26 11:30", SYSTEM_FROM, &notice), agent);
+        let older = legacy_message(&entry("2026/11/24 11:15", SYSTEM_FROM, &notice), agent);
+        let all = stitch(vec![newer, older], &[first, second], &[], 0, agent, peer);
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|m| m.is_service()));
+    }
+
+    #[test]
+    fn offline_offer_archive_gap_retains_unpaired_notice() {
+        use crate::world::notifications::im;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let mut archived = row_from(peer, "2026-11-24T19:10:01Z", "Club Notecard", 0);
+        archived.dialog = im::INVENTORY_OFFERED.into();
+        let notice = aurora_i18n::tr!(
+            "world-inventory-offers-received",
+            name = crate::world::teleport_invites::agent_link(peer),
+            kind = crate::world::inventory_offers::kind_label(7).to_lowercase(),
+            item = "Club Notecard"
+        );
+        let earlier = legacy_message(&entry("2026/11/26 11:30", SYSTEM_FROM, &notice), agent);
+        let later = legacy_message(&entry("2026/11/26 11:31", SYSTEM_FROM, &notice), agent);
+        // Neither notice has an identifier linking it to the archived offer.
+        // The earliest matching notice is consumed; the other survives.
+        let all = stitch(vec![later.clone(), earlier.clone()], &[archived], &[], 0, agent, peer);
+        assert_eq!(all.len(), 2);
+        assert!(all.contains(&later));
+        assert!(!all.contains(&earlier));
+        assert_eq!(all.iter().filter(|m| m.is_service()).count(), 1);
+    }
+
+    #[test]
     fn a_late_outgoing_offer_notice_is_not_an_offline_received_copy() {
         use crate::world::notifications::im;
         let agent = Uuid::from_u128(1);
