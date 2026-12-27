@@ -34,6 +34,9 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
+/// How dark it is for what the sky shows at night only (the northern
+/// lights, the light pillars).
+pub use aurora_map::night;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]

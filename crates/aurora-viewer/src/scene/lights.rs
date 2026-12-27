@@ -111,7 +111,7 @@ fn light_dist(center: Vec3, radius: f32, eye: Vec3) -> f32 {
 /// Whether a light gives any light: calc_light_dist leaves out an intensity
 /// under 0.001, renderDeferredLighting a colour (times intensity) whose
 /// squared length is under 0.001 and a reach of 1 mm or less.
-fn gives_light(color: [f32; 4], radius: f32) -> bool {
+pub(super) fn gives_light(color: [f32; 4], radius: f32) -> bool {
     let linear = Vec3::new(color[0], color[1], color[2]) * color[3];
     color[3] >= 0.001 && linear.length_squared() >= 0.001 && radius * 1.5 > 0.001
 }
@@ -279,7 +279,7 @@ fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
 /// (the attachment's root, or the prim itself; LLViewerObject::isAttachment).
 /// A seat's linkset and animesh are not worn: their avatars are children of
 /// the prims, not parents.
-fn worn(world: &World, o: &crate::world::objects::Object) -> Option<Uuid> {
+pub(super) fn worn(world: &World, o: &crate::world::objects::Object) -> Option<Uuid> {
     let mut current = o;
     for _ in 0..4 {
         let parent = world.objects.parent_of(current).and_then(|i| world.objects.get(i))?;
