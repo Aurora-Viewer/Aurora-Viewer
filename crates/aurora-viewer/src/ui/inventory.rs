@@ -8379,6 +8379,15 @@ mod tests {
         world.inventory = tests::view_inventory(false);
         assert_ne!(world.inventory.items[&note].parent, folder, "the note is outside the folder");
         let word = world.inventory.items[&note].name.to_string();
+        // the same name in the folder: what the search has to list
+        let twin = aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(8199),
+            parent: folder,
+            ..world.inventory.items[&note].clone()
+        };
+        let found = twin.id;
+        assert!(!world.inventory.items.contains_key(&found));
+        world.inventory.add_items(vec![twin]);
         let mut left = InventoryUi {
             browse: folder,
             ..Default::default()
@@ -8427,6 +8436,11 @@ mod tests {
                 assert!(
                     !pane.view.results.contains(&note),
                     "{step}: the {side} pane searches its folder only"
+                );
+                assert_eq!(
+                    pane.view.results.contains(&found),
+                    !pane.search.is_empty(),
+                    "{step}: the {side} pane lists its folder's matches"
                 );
             }
         }
