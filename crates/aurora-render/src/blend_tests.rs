@@ -506,7 +506,8 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                 "{source}
 @group(0) @binding(0) var<storage,read> inputs:array<vec4<f32>>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<f32>;
-@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>) {{
+    if (id.x>=arrayLength(&inputs)) {{ return; }}
     outputs[id.x]=rule(inputs[id.x]);
 }}"
             )
@@ -593,7 +594,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(inputs.len() as u32, 1, 1);
+        pass.dispatch_workgroups((inputs.len() as u32).div_ceil(64), 1, 1);
     }
     encoder.copy_buffer_to_buffer(&results, 0, &readback, 0, size);
     queue.submit([encoder.finish()]);

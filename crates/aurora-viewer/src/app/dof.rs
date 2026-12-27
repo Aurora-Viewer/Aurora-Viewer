@@ -136,7 +136,7 @@ impl App {
             (self.settings.dof.clone(), None)
         };
         if !s.enabled
-            || (self.build.open && !s.in_edit)
+            || super::photo_edit::tools_turn_lens_off(self.build.open, s.in_edit, self.photo_full_frame())
             || posing_turns_dof_off(self.ik_editor.posing(), self.ik_editor.poser_dof(), self.panels.snapshot)
             || !self.in_world()
         {
@@ -215,7 +215,7 @@ impl App {
             (self.settings.dof.clone(), None)
         };
         let lens_on = s.enabled
-            && !(self.build.open && !s.in_edit)
+            && !super::photo_edit::tools_turn_lens_off(self.build.open, s.in_edit, self.photo_full_frame())
             && !posing_turns_dof_off(self.ik_editor.posing(), self.ik_editor.poser_dof(), self.panels.snapshot)
             && self.in_world();
         // the Director's lens, a 360° picture (no depth of field), and the

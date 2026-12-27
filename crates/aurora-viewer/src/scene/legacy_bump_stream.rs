@@ -164,7 +164,7 @@ impl TextureStreamer {
             {
                 continue;
             }
-            e.decoding = true;
+            (e.decoding, e.making) = (true, discard);
             self.decodes += 1;
             self.legacy_bump_jobs += 1;
             queued += 1;

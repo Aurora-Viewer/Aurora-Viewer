@@ -25,6 +25,9 @@ const FRAME_BYTES: u64 = 24 << 20;
 /// Frames whose copies are timed.
 const TIMED: u32 = 1024;
 const FRAME_TIME: Duration = Duration::from_millis(2);
+/// A run that lasts longer hangs: the frames stop there, and so do the workers
+/// that find no room, which the scope waits for.
+const LONGEST: Duration = Duration::from_secs(60);
 
 /// The sides of the textures, and how many meshes: as counted when a user
 /// came back to a busy place.
@@ -311,6 +314,7 @@ impl Run<'_> {
                         let staged = loop {
                             match StagedTexture::with_format(pool, TexelFormat::Bc7, &mips) {
                                 Some(staged) => break staged,
+                                None if began.elapsed() >= LONGEST => return false,
                                 None => refused.fetch_add(1, Relaxed),
                             };
                         };
@@ -331,6 +335,7 @@ impl Run<'_> {
                             let staged = StagedMesh::together(pool, &faces[..]).expect("in one region");
                             match staged.into_iter().collect::<Option<Vec<_>>>() {
                                 Some(staged) => break staged,
+                                None if began.elapsed() >= LONGEST => return false,
                                 None => refused.fetch_add(1, Relaxed),
                             };
                         };
@@ -352,7 +357,7 @@ impl Run<'_> {
             let mut in_flight = VecDeque::new();
             let mut due = began;
             while small.0.len() + large.0.len() < TEXTURES || meshes.0.len() < MESHES {
-                assert!(began.elapsed() < Duration::from_secs(60), "{name}: it hangs");
+                assert!(began.elapsed() < LONGEST, "{name}: it hangs");
                 let t0 = Instant::now();
                 late += u32::from(before.is_some_and(|last| t0 - last > FRAME * 5 / 4));
                 before = Some(t0);

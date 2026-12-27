@@ -389,7 +389,8 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.interface_under_cursor();
+                // (Edit on, the pointer is on what is moved: the focus stays)
+                let over_ui = self.interface_under_cursor() || self.photo_editing();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
@@ -712,6 +713,12 @@ impl App {
         // clicked: the focus stays where it is
         if self.texture_pipette() || self.color_pipette() {
             return false;
+        }
+        // Edit on: the press is the Build tools' (Ctrl + drag rotates), once
+        // it has closed what covers the picture
+        if self.photo_editing() {
+            let v = &mut self.snapshots.vf;
+            return std::mem::take(&mut v.menu) | std::mem::take(&mut v.help);
         }
         let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
@@ -1249,6 +1256,7 @@ impl App {
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
             inventory: self.photo_inventory_facts().button(),
+            edit: self.photo_edit_button(),
             reel: &reel,
             placed: self.placed_view(),
             placed_texture: self.placed_texture_shown(),
@@ -1317,6 +1325,7 @@ impl App {
                     }
                 }
                 Out::Inventory => self.photo_inventory_toggle(),
+                Out::Edit => self.photo_edit_toggle(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }
