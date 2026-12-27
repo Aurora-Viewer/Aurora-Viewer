@@ -492,8 +492,11 @@ impl Sea {
         let cap = 0.28 * d.max(0.0);
         // (a wave a few centimetres high laps; it does not break white, however
         // shallow the water: without this a lake's ripples ringed it with surf)
-        let breaking = smoothstep(0.35 + 0.25 * plunge, 1.0, grown / self.depth_cap(d).max(1e-3)) * dry * smoothstep(0.03, 0.15, grown);
-        let wall = crash * (1.0 - smoothstep(0.5, 6.0, d));
+        let breaking = smoothstep(0.35 + 0.25 * plunge, 1.0, grown / self.depth_cap(d).max(1e-3))
+            * dry
+            * smoothstep(0.03, 0.15, grown)
+            * (1.0 - at.far);
+        let wall = crash * (1.0 - smoothstep(0.5, 6.0, d)) * (1.0 - at.far);
         // shelter (piers, walls) holds the swell back; the wind still
         // ruffles a harbour, so its chop keeps more of itself. Under a deck
         // or a floor the clearance caps all of it.
@@ -894,6 +897,9 @@ pub struct SeaPoint {
     /// How much of the swash reaches here (0..1): as far up the land as it
     /// runs, never up a wall nor over a ridge (`WaterGround::runup`).
     pub runup: f32,
+    /// How far past the sea grid it is (0..1): there, on the far sea's
+    /// cells, the waves end at the shore without breaking (`WaterSeaAt`).
+    pub far: f32,
 }
 
 impl SeaPoint {
@@ -908,6 +914,7 @@ impl SeaPoint {
             ocean: None,
             bed: depth,
             runup: 1.0,
+            far: 0.0,
         }
     }
 }
@@ -2092,6 +2099,9 @@ mod tests {
         let shallow = sea.local(&at(3.0, 0.05), 1.0, 1.0);
         assert!(shallow.main <= 0.28 * 3.0 + 1e-5 && shallow.breaking > 0.0, "{shallow:?}");
         assert!(sea.local(&at(0.6, 0.1), 1.0, 1.0).breaking > 0.5, "breaking near the shore");
+        // (on a distant shore they only end there)
+        let distant = sea.local(&SeaPoint { far: 1.0, ..at(0.6, 0.1) }, 1.0, 1.0);
+        assert!(distant.breaking == 0.0 && distant.lean == 0.0 && distant.main > 0.0, "{distant:?}");
         assert!(sea.local(&at(-0.5, 0.1), 1.0, 1.0).swash > 0.5, "the swash runs up the beach");
         assert_eq!(sea.local(&at(-SWASH_REACH - 0.3, 0.1), 1.0, 1.0).swash, 0.0, "dry, past the swash");
         assert_eq!(sea.local(&at(0.01, 0.1), 1.0, 1.0).main, 0.0);

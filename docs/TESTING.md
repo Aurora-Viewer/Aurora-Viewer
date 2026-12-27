@@ -6495,7 +6495,8 @@ both open states and the selection count. Capture at frame 620.
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
   see-through trees, in place of the blocks), `cliff` those and one huge one,
-  a rock as large as a region 140 m east of the plaza, a number alone the distance in km (16). A red sign hangs 70 m over
+  a rock as large as a region 140 m east of the plaza, `bay` the coast moved
+  so that the demo's region stands in a bay, a number alone the distance in km (16). A red sign hangs 70 m over
   the plaza; `30:flat:90d:10p:256w:4` with
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
@@ -21789,8 +21790,27 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-mirror`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
+| `AURORA_WATER_FAR=0` | Open sea past the sea grid (some 250 m), whatever land there is, to compare (demo and grid) |
+| `AURORA_WATER_BURIED=0` | The water under the land drawn too, to compare (demo and grid) |
 | `AURORA_DEMO_SEA_PRESET=<preset>` | With the `:sea` modes: the Sea panel's preset (`calm`, `breeze`, `swell`, `storm`, `stylized`), set there |
 | `AURORA_DEMO_SEA_SHAPE=<wind m/s>,<swell>,<chop>,<crests>,<foam>,<spray>` | With the `:sea` modes: the Sea panel's sliders set to these (scales: 1 is 100 %), on `AURORA_DEMO_SEA_PRESET`'s shape or the default one, to reproduce a sea tuned on the grid |
+
+Distant shores and buried water: with
+`AURORA_DEMO_FAR_TERRAIN=30:flat:180d:3p:4:bay`,
+`AURORA_DEMO_WATER=high:sea` and `AURORA_DEMO_SEA_WIND=18,0`, the waves must
+end at every distant shore and be lower behind the islands, with no line some
+250 m out where the fine sea grid ends (no surf foam on the distant shores:
+their cells of 16 m are too coarse for it). `25:flat:285d:3p:4:bay:0.5o` in a
+wind of `18,100` looks at the bay's west shore: with `AURORA_WATER_FAR=0`, the
+"before", the troughs of full-size waves bare the ground in front of it. From
+above (`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
+sun glints, and no hole may show the sky where the far land has not come yet
+(slowest with `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
+`__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`). With
+`RUST_LOG=info,aurora_viewer=debug` the log says when a far sea is made
+(`water far sea:`) and how many of the water's 64 m patches lie under the land
+(`water: … under the land`). `AURORA_WATER_BURIED=0` must give the same picture
+as without it, seen from above the ground.
 
 Water exclusion: compare `off:exclusion-control` with `off:exclusion`, then
 `medium:exclusion-control` with `medium:exclusion`. The left red floor must
