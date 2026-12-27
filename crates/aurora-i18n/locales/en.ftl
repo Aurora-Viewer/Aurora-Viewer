@@ -11038,6 +11038,7 @@ script-tab-kind-inventory = Inventory
 script-tab-kind-object = Object
 script-tab-kind-name = { $name } · { $kind }
 script-single-window-mode = Single window mode
+script-tab-list = Open script tabs
 script-output-title = Output
 script-console-filter = Filter lines
 script-console-all = All objects

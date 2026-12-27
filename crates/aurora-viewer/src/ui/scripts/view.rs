@@ -1249,7 +1249,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let switch_applies = view_switch_applies(e, settings);
     let source_word = aurora_i18n::tr!("script-tab-source");
     let processed_word = aurora_i18n::tr!("script-tab-processed");
-    let word_room = |width: f32| width + 2.0 * PATH_PAD;
+    let word_room = |width: f32| width + 6.0;
     let source_word_w = measure(ui, source_word);
     let processed_word_w = measure(ui, processed_word);
     let both_w = word_room(source_word_w) + gap_x + word_room(processed_word_w);
@@ -1525,6 +1525,7 @@ pub(super) struct TabBarState {
     pub(super) bar_rect: Option<egui::Rect>,
     pub(super) scroll_left: Option<egui::Rect>,
     pub(super) scroll_right: Option<egui::Rect>,
+    tab_search: String,
     /// Reveal the selected tab at the next drawing, once: set when
     /// the selection changes, so chevron scrolling is not fought
     /// back to the selected tab every frame.
@@ -1828,8 +1829,9 @@ pub(super) fn document_tabs(
     let gaps = DOCUMENT_TAB_GAP * tabs.len().saturating_sub(1) as f32;
     let total: f32 = widths.iter().sum::<f32>() + gaps + pad * 2.0;
     let chevron_w = 22.0;
-    let chevrons = total > bar.width();
-    let view_w = (bar.width() - pad * 2.0 - if chevrons { chevron_w * 2.0 + DOCUMENT_TAB_GAP } else { 0.0 }).max(40.0);
+    let list_w = 24.0;
+    let chevrons = total > bar.width() - list_w;
+    let view_w = (bar.width() - pad * 2.0 - list_w - if chevrons { chevron_w * 2.0 + DOCUMENT_TAB_GAP } else { 0.0 }).max(1.0);
     let max_scroll = (total - pad * 2.0 - view_w).max(0.0);
     state.scroll = state.scroll.clamp(0.0, max_scroll);
     // Reveal the selected tab only when the selection just changed
@@ -1864,14 +1866,7 @@ pub(super) fn document_tabs(
     // The panel paints over the extra width (same fill, its own top
     // line across), leaving the sides meeting the line cleanly.
     let attach_bottom = bar.bottom() + ui.spacing().item_spacing.y + surface_stroke(p).width;
-    let view_rect = if chevrons {
-        egui::Rect::from_min_max(
-            bar.min,
-            egui::pos2(bar.right() - pad - chevron_w * 2.0 - DOCUMENT_TAB_GAP, bar.bottom()),
-        )
-    } else {
-        bar
-    };
+    let view_rect = egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + pad + view_w, bar.bottom()));
     // Where each tab stands in opening order, before any drag: the
     // place a carried tab would take is counted against these centres.
     let mut base_lefts = Vec::with_capacity(tabs.len());
@@ -2167,7 +2162,7 @@ pub(super) fn document_tabs(
     if chevrons {
         // Outside the tabs' viewport clipping, over the track's end.
         let painter = ui.painter();
-        let mut at = bar.right() - pad - chevron_w * 2.0 - DOCUMENT_TAB_GAP;
+        let mut at = bar.right() - pad - list_w - chevron_w * 2.0 - DOCUMENT_TAB_GAP;
         for (left_side, icon, fallback, tip) in [
             (true, "chevron-left", "‹", aurora_i18n::tr!("script-tabs-scroll-left")),
             (false, "chevron-right", "›", aurora_i18n::tr!("script-tabs-scroll-right")),
@@ -2205,6 +2200,39 @@ pub(super) fn document_tabs(
             }
             at += chevron_w + DOCUMENT_TAB_GAP;
         }
+    }
+    let list_rect = egui::Rect::from_min_size(
+        egui::pos2(bar.right() - pad - list_w, bar.top() + 3.0),
+        Vec2::new(list_w, DOCUMENT_TAB_H - 6.0),
+    );
+    let response = ui.interact(list_rect, egui::Id::unique(("script_tab_list", group)), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(list_rect, radius, p.raised);
+    }
+    tab_icon(ui.painter(), "chevron-down", "⌄", list_rect.center(), 13.0, p.ink);
+    let response = response.on_hover_text(aurora_i18n::tr!("script-tab-list"));
+    let open = menu::dropdown_placed(
+        &response,
+        p,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        Some((egui::RectAlign::BOTTOM_END, 0.0)),
+        |ui| {
+            ui.set_min_width(220.0);
+            ui.add(egui::TextEdit::singleline(&mut state.tab_search).hint_text(aurora_i18n::tr!("common-search")));
+            let query = state.tab_search.to_lowercase();
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for tab in tabs.iter().filter(|tab| tab.name.to_lowercase().contains(&query)) {
+                    let icon = if tab.object { "cube" } else { "folder-filled" };
+                    if menu::item(ui, p, icon, &tab.name) {
+                        pick = Some(TabPick::Select(tab.target));
+                        ui.close();
+                    }
+                }
+            });
+        },
+    );
+    if !open {
+        state.tab_search.clear();
     }
     pick
 }
@@ -2897,10 +2925,10 @@ fn console_panel(
     } else {
         p.muted.gamma_multiply(0.5)
     };
-    for offset in [-16.0, 0.0, 16.0] {
+    for offset in [-21.0, -14.0, -7.0, 0.0, 7.0, 14.0, 21.0] {
         let center = row.center() + egui::vec2(offset, 0.0);
         ui.painter().line_segment(
-            [center - egui::vec2(6.0, 0.0), center + egui::vec2(6.0, 0.0)],
+            [center - egui::vec2(2.0, 0.0), center + egui::vec2(2.0, 0.0)],
             egui::Stroke::new(2.0, grip_color),
         );
     }
@@ -2941,8 +2969,8 @@ fn console_panel(
         .inner_margin(egui::Margin {
             left: 8,
             right: 8,
-            top: 6,
-            bottom: 6,
+            top: 3,
+            bottom: 9,
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = spacing_y;

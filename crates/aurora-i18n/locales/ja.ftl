@@ -10912,6 +10912,7 @@ script-tab-kind-inventory = インベントリ
 script-tab-kind-object = オブジェクト
 script-tab-kind-name = { $name } · { $kind }
 script-single-window-mode = 単一ウィンドウモード
+script-tab-list = 開いているスクリプトタブ
 script-output-title = 出力
 script-console-filter = 行をフィルター
 script-console-all = すべてのオブジェクト

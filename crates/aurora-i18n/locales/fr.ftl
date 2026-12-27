@@ -11043,6 +11043,7 @@ script-tab-kind-inventory = Inventaire
 script-tab-kind-object = Objet
 script-tab-kind-name = { $name } · { $kind }
 script-single-window-mode = Mode fenêtre unique
+script-tab-list = Onglets de scripts ouverts
 script-output-title = Sortie
 script-console-filter = Filtrer les lignes
 script-console-all = Tous les objets
