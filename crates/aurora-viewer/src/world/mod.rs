@@ -1990,6 +1990,11 @@ impl World {
             log::info!("{} worn objects not sent by the region arrived in: removed", gone.len());
             for i in gone {
                 self.release_linkset_camera(i, true);
+                for part in self.objects.subtree(i) {
+                    if let Some(key) = self.objects.get(part).map(|o| o.key) {
+                        self.gltf_overrides.remove(&key);
+                    }
+                }
                 self.objects.remove_idx(i);
             }
             self.forget_gone_look_ats();
@@ -2554,9 +2559,13 @@ impl World {
                 self.get_off_linkset(i);
                 let subtree = self.objects.subtree(i);
                 for &child in &subtree {
-                    if let Some(source) = self.objects.get(child).map(|o| o.full_id) {
+                    if let Some((source, key)) = self.objects.get(child).map(|o| (o.full_id, o.key)) {
                         self.scripted_camera.clear(source);
                         self.stop_motion_from_source(source);
+                        // (LLViewerRegion::killCacheEntry, Second Life viewer,
+                        // indra/newview/llviewerregion.cpp, each child too:
+                        // its local id may be another object's next)
+                        self.gltf_overrides.remove(&key);
                     }
                 }
                 // (an avatar leaving, an object deleted or taken, a
@@ -3880,8 +3889,7 @@ impl World {
                 self.agent.set_look_at(l.look_at);
                 self.social = social::Social::from_login(&l.raw);
                 let account = crate::settings::account_dir(&l.agent_id);
-                self.region_tracker_path = Some(account.join(region_tracker::FILE));
-                self.region_tracker = region_tracker::RegionTracker::load(&account.join(region_tracker::FILE));
+                (self.region_tracker, self.region_tracker_path) = region_tracker::RegionTracker::open(account.join(region_tracker::FILE));
                 self.contact_sets = contact_sets::ContactSets::load(account.join(contact_sets::CONTACT_SETS_FILE));
                 self.groups.load_favorites(account.join(groups::FAVORITE_GROUPS_FILE));
                 self.group_data.load_read(account.join(group_data::NOTICES_READ_FILE));
@@ -8532,7 +8540,8 @@ mod motion_tests {
         assert!(!world.arrival_overdue(start, 1));
         assert!(!world.arrival_overdue(start + Duration::from_secs(18), 1));
         assert!(world.arrival_overdue(start + Duration::from_secs(19), 1));
-        world.give_up_arrival();
+        let told = world.give_up_arrival();
+        assert!(matches!(told, Some(NetEvent::TeleportFailed { .. })), "{told:?}");
         assert!(!world.teleporting && world.tp_failed && world.movement_complete);
         assert!(!world.arrival_overdue(start + Duration::from_secs(20), 1), "the wait is over");
 
@@ -8552,7 +8561,7 @@ mod motion_tests {
         world.crossing = true;
         assert!(!world.arrival_overdue(start, 0));
         assert!(world.arrival_overdue(start + Duration::from_secs(16), 0));
-        world.give_up_arrival();
+        assert!(world.give_up_arrival().is_none());
         assert!(!world.crossing && world.movement_complete);
         assert!(!world.teleporting && !world.tp_failed, "a crossing is no failed teleport");
 
@@ -8641,6 +8650,26 @@ mod motion_tests {
             object,
             properties: vec![(12, 1.0), (21, f32::from(u8::from(locked)))],
         });
+    }
+
+    /// The simulator kills the root alone: the material changes of its
+    /// children go too, or the next object with one of their local ids would
+    /// wear them.
+    #[test]
+    fn a_killed_linkset_takes_its_childrens_material_changes_along() {
+        let (mut world, _, handle, _, _) = seated_fixture();
+        let key = |local_id| ObjKey { region: handle, local_id };
+        for id in [950, 951, 999] {
+            let change = (0, aurora_assets::material::PbrOverride::default());
+            world.gltf_overrides.insert(key(id), Arc::from([change]));
+        }
+        world.apply(NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![950],
+        });
+        let kept = |id| world.gltf_overrides.contains_key(&key(id));
+        assert!(!kept(950) && !kept(951));
+        assert!(kept(999), "what the avatar wears stays, and so does its material");
     }
 
     #[test]

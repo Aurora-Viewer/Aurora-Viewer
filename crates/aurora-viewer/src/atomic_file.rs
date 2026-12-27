@@ -341,6 +341,22 @@ mod tests {
     }
 
     #[test]
+    fn a_write_that_fails_half_way_leaves_the_old_file() {
+        use std::io::Write;
+        let dir = folder("failed");
+        let path = dir.join("file");
+        std::fs::write(&path, "old").unwrap();
+        let failed = super::publish_from(&path, |file| {
+            file.write_all(b"half")?;
+            Err(ErrorKind::StorageFull.into())
+        });
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::StorageFull);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_new_sealed_file_is_written_and_an_old_one_replaced() {
         let dir = folder("sealed");
         let path = dir.join("asset");
