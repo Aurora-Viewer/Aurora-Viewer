@@ -7973,6 +7973,7 @@ follow-teleport-if-stuck-stopped = Suivi arrêté : la téléportation directe e
 follow-auto-accept-teleport = Accepter automatiquement ses offres de téléportation
 follow-auto-accept-teleport-tip = Accepter les offres de téléportation envoyées par la personne suivie.
 follow-recovering = Reprise après téléportation…
+follow-waiting-for-target = En attente que la personne soit à nouveau à proximité…
 ui-context-go-to-avatar = Rejoindre
 ui-context-stop-following = Arrêter de suivre
 ui-options-camera-follow-the-targeted-object = Suivre l'objet visé

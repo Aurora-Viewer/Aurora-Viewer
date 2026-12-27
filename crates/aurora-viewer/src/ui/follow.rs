@@ -1,10 +1,10 @@
-//! Live controls for the current follow (Aurora addition, issue #967).
 use super::widgets::{self, ActionKind, Floater};
 use crate::{autopilot::FollowSettings, theme::Palette};
 
 #[derive(Default)]
 pub struct FollowUi {
     pub open: bool,
+    pub target_missing: bool,
     save_pending: bool,
     #[cfg(test)]
     rects: Vec<egui::Rect>,
@@ -37,7 +37,7 @@ impl FollowUi {
             "follow",
             aurora_i18n::tr!("follow-title"),
             egui::pos2(40.0, 160.0),
-            egui::vec2(340.0, 190.0),
+            egui::vec2(340.0, 210.0),
         )
         .fixed()
         .show(ctx, p, &mut self.open, |ui| {
@@ -76,6 +76,8 @@ impl FollowUi {
             }
             if recovering {
                 ui.label(egui::RichText::new(aurora_i18n::tr!("follow-recovering")).color(p.muted));
+            } else if self.target_missing {
+                ui.label(egui::RichText::new(aurora_i18n::tr!("follow-waiting-for-target")).color(p.muted));
             }
             let stop = widgets::action_button(
                 ui,

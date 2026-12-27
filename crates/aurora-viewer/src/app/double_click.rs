@@ -233,6 +233,9 @@ impl App {
             return;
         }
         let Some(target) = autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0) else {
+            if follow && self.settings.follow.auto_accept_teleport_from_followed {
+                self.keep_follow_intent_for_missing_target(id);
+            }
             return;
         };
         let mut pilot = AutoPilot::avatar(agent.position, target.position, follow.then_some(id), agent.flying, Instant::now());
@@ -246,6 +249,7 @@ impl App {
         if follow {
             ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
         }
+        self.follow_ui.target_missing = false;
         self.autopilot = Some(pilot);
         self.autopilot_stop_pending = false;
         self.autopilot_flags = 0;
@@ -253,6 +257,19 @@ impl App {
         if self.autopilot.as_ref().is_some_and(|ap| ap.run) {
             self.sync_run();
         }
+    }
+
+    fn keep_follow_intent_for_missing_target(&mut self, id: uuid::Uuid) {
+        if self.world.following_avatar != Some(id) || !self.follow_ui.target_missing {
+            log::info!("autopilot: follow target missing, keeping intent for teleport auto-accept");
+        }
+        self.autopilot = None;
+        self.autopilot_flags = control::STOP;
+        self.autopilot_stop_pending = true;
+        self.follow_recovery = None;
+        self.world.following_avatar = Some(id);
+        self.follow_ui.target_missing = true;
+        ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
     }
 
     /// The demo feeds the pilot's flags into local physics as keys. Remove
@@ -278,6 +295,7 @@ impl App {
             self.world.cancel_friend_join();
         }
         self.follow_ui.open = false;
+        self.follow_ui.target_missing = false;
         self.follow_recovery = None;
         self.world.following_avatar = None;
         let Some(ap) = self.autopilot.take() else {
@@ -312,7 +330,8 @@ impl App {
         } else {
             0
         };
-        if self.autopilot.is_none() && self.follow_recovery.is_none() {
+        let waiting_follow = self.autopilot.is_none() && self.follow_recovery.is_none() && self.world.following_avatar.is_some();
+        if self.autopilot.is_none() && self.follow_recovery.is_none() && !waiting_follow {
             return;
         }
         let i = &self.input;
@@ -344,13 +363,34 @@ impl App {
             self.stop_autopilot(true);
             return;
         }
+        if waiting_follow {
+            let Some(id) = self.world.following_avatar else {
+                return;
+            };
+            if !self.settings.follow.auto_accept_teleport_from_followed {
+                self.stop_autopilot(true);
+                return;
+            }
+            if autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0).is_some() {
+                self.travel_to_avatar(id, true);
+            } else {
+                self.follow_ui.target_missing = true;
+            }
+            return;
+        }
         let (position, yaw) = (self.world.agent.position, self.world.agent.yaw);
         let was_running = self.running();
         if let Some(id) = self.autopilot.as_ref().and_then(|ap| ap.subject) {
             let Some(target) = autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0) else {
-                self.stop_autopilot(true);
+                if self.settings.follow.auto_accept_teleport_from_followed && self.autopilot.as_ref().is_some_and(|ap| ap.leader.is_some())
+                {
+                    self.keep_follow_intent_for_missing_target(id);
+                } else {
+                    self.stop_autopilot(true);
+                }
                 return;
             };
+            self.follow_ui.target_missing = false;
             if let Some(ap) = &mut self.autopilot {
                 ap.observe_avatar(target, position);
             }

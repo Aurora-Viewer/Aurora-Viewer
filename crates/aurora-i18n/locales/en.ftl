@@ -7962,6 +7962,7 @@ follow-teleport-if-stuck-stopped = Follow stopped: direct teleport is disabled i
 follow-auto-accept-teleport = Auto-accept their teleport offers
 follow-auto-accept-teleport-tip = Accept teleport offers sent by the person you are following.
 follow-recovering = Resuming after teleport…
+follow-waiting-for-target = Waiting for the person to be nearby again…
 ui-context-go-to-avatar = Go to
 ui-context-stop-following = Stop following
 ui-options-camera-follow-the-targeted-object = Follow the targeted object

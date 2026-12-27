@@ -7846,6 +7846,7 @@ follow-teleport-if-stuck-stopped = 追従を停止しました：移動先のリ
 follow-auto-accept-teleport = 相手からのテレポートオファーを自動承諾
 follow-auto-accept-teleport-tip = 追従中の相手からテレポートオファーが届いたとき、自動的に承諾します。
 follow-recovering = テレポート後に再開しています…
+follow-waiting-for-target = 相手が近くに戻るのを待っています…
 ui-context-go-to-avatar = 移動
 ui-context-stop-following = 追従を停止
 ui-options-camera-follow-the-targeted-object = 対象のオブジェクトを追う
