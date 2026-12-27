@@ -88,6 +88,58 @@ fn worn_model() -> (crate::world::World, super::StageModel) {
     (world, model)
 }
 
+/// What came of a sculpt's map shows until the whole of it does, and a model is
+/// made once of each.
+#[test]
+fn a_sculpt_is_made_again_for_another_map_only() {
+    use crate::scene::jobs::{AlphaKind, JobResult, SculptMap};
+    use aurora_prim::{params::*, te::BLANK_TEXTURE};
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut scene = crate::scene::Scene::new(Default::default(), world.avatar_lib.clone());
+    let mut look = |scene: &crate::scene::Scene, texture| {
+        let mut update = crate::demo::action_avatar(false);
+        update.pcode = LL_PCODE_VOLUME;
+        update.volume.path.curve_type = LL_PCODE_PATH_CIRCLE;
+        update.volume.profile.curve_type = LL_PCODE_PROFILE_CIRCLE;
+        update.volume.sculpt = Some(SculptParams {
+            texture,
+            sculpt_type: LL_SCULPT_TYPE_PLANE,
+        });
+        let root = update.full_id;
+        let prims = vec![world.objects.upsert(1, update)];
+        let groups = [Group { root, prims }];
+        let [input, again] = [(); 2].map(|()| Input::capture(&world, scene, &groups, Place::World));
+        assert_eq!(input.key, again.key, "{texture}");
+        (input.key, input.prepare(&world.avatar_lib, None).model.is_some())
+    };
+    // (the viewer paints this one itself)
+    assert!(look(&scene, BLANK_TEXTURE).1);
+    let texture = uuid::Uuid::from_u128(587);
+    scene.textures.test_used(texture, 1, Some(2));
+    let mut came = |whole| {
+        let map = SculptMap {
+            width: 16,
+            height: 16,
+            components: 3,
+            pixels: (0..=255u8).flat_map(|i| [i % 16 * 17, i / 16 * 17, i]).collect(),
+        };
+        scene.textures.on_job(JobResult::Texture {
+            id: texture,
+            discard: if whole { 0 } else { 2 },
+            from: if whole { usize::MAX } else { 600 },
+            mips: Vec::new(),
+            staged: None,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+            pick_mask: None,
+            sculpt: Some((Arc::new(map), whole)),
+        });
+        look(&scene, texture)
+    };
+    let [part, whole] = [came(false), came(true)];
+    assert!(part.1 && whole.1 && part.0 != whole.0);
+}
+
 /// The import window's rigged mesh, worn on the stage after the outfit
 /// (`Extra`): a group of its own that follows the wearer's joints its skin
 /// names, its guides left out.

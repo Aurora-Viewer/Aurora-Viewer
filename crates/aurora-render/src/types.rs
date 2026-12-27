@@ -1286,6 +1286,29 @@ pub struct Projector {
     /// its near plane, 1 at its reach), as LLPipeline::generateSunShadow
     /// draws the shadow of a projector.
     pub shadow_matrix: Mat4,
+    /// Radius of the light (m): its shadows soften with the distance from
+    /// what casts them, those of its map (softbox_shadow.wgsl) and those of
+    /// its traced rays, which go to a disc of this radius (rt_lights.wgsl
+    /// `light_size`). 0: a lamp without a size.
+    pub light_radius: f32,
+}
+
+/// The radius of a light whose size, in metres from edge to edge, is `value`
+/// (`AURORA_PROJECTOR_SIZE`): 0.3 to 2 m; 0, no size, for anything that is
+/// not a positive number.
+fn radius_of_size(value: Option<&str>) -> f32 {
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(size) if size.is_finite() && size > 0.0 => size.clamp(0.3, 2.0) * 0.5,
+        _ => 0.0,
+    }
+}
+
+/// The radius every projector is made with, read once: `AURORA_PROJECTOR_SIZE`,
+/// to see and measure the softbox's shadows on any projector. A studio softbox
+/// then takes its own size (the viewer's snapshot/placed_lights.rs).
+fn radius_from_env() -> f32 {
+    static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RADIUS.get_or_init(|| radius_of_size(std::env::var("AURORA_PROJECTOR_SIZE").ok().as_deref()))
 }
 
 /// A projector of the frame's light list that casts shadows: Firestorm draws
@@ -1345,6 +1368,7 @@ impl Projector {
             focus: params.y,
             ambiance: params.z,
             texture,
+            light_radius: radius_from_env(),
         }
     }
 }
@@ -3532,6 +3556,18 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_projector_size_is_read_in_metres_edge_to_edge() {
+        use super::radius_of_size;
+        assert_eq!(radius_of_size(None), 0.0);
+        assert_eq!(radius_of_size(Some("1")), 0.5);
+        assert_eq!(radius_of_size(Some(" 0.1 ")), 0.15); // 0.3 m at least
+        assert_eq!(radius_of_size(Some("9")), 1.0); // 2 m at most
+        for none in ["wide", "0", "-1", "NaN", "inf"] {
+            assert_eq!(radius_of_size(Some(none)), 0.0, "{none}");
+        }
+    }
+
     #[test]
     fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
         use super::WindFrame;

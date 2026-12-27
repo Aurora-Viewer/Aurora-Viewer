@@ -3375,11 +3375,14 @@ impl App {
                 let code = blocked.code.clone();
                 self.world.apply(NetEvent::TeleportAccessBlocked(blocked));
                 // the prompt replaces the simulator's reason and its popup
-                self.world.apply(NetEvent::TeleportFailed {
+                let failed = self.world.apply(NetEvent::TeleportFailed {
                     reason: String::new(),
                     code: Some(code),
                     region: String::new(),
                 });
+                if let Some(e) = failed {
+                    self.on_app_event(e);
+                }
                 return;
             }
         }
@@ -8957,6 +8960,8 @@ impl App {
         self.world.finish_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        // the saved interfaces the disk refused, tried once more
+        self.toolbar_ui.notecards.library.save_before_exit();
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
@@ -9050,7 +9055,7 @@ impl App {
         let done = *update == aurora_render::DlssUpdate::Done;
         let in_world = self.in_world();
         let mut answer = None;
-        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).show(ctx, |ui| {
+        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).unasked().show(ctx, |ui| {
             ui.set_max_width(430.0);
             ui.heading(if done {
                 aurora_i18n::tr!("dlss-update-title")
@@ -9486,11 +9491,14 @@ impl App {
             return false;
         };
         self.world.apply(NetEvent::TeleportStarted { flags: 0 });
-        self.world.apply(NetEvent::TeleportFailed {
+        let failed = self.world.apply(NetEvent::TeleportFailed {
             code: Some(reason.clone()),
             reason,
             region: String::new(),
         });
+        if let Some(e) = failed {
+            self.on_app_event(e);
+        }
         true
     }
 
@@ -12639,7 +12647,7 @@ impl App {
         let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
         let presenting = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
         let (focused, minimized) = effective_window_state(self.in_front(), minimized, presenting);
-        self.scene.textures.set_window_state(focused, minimized);
+        self.scene.textures.set_window_state(focused, minimized, self.director_filming());
         // (gaming mode gives the textures back too, app/gaming_mode.rs)
         self.scene.textures.set_stepped_back(self.gaming_mode_pauses());
         // (a demo or a timed run neither publishes nor reads, instances.rs)
@@ -14980,8 +14988,11 @@ impl App {
                 &self.net.stats,
             );
             self.demo_tp_start = None;
-            self.world.give_up_arrival();
+            let failed = self.world.give_up_arrival();
             self.net.send(NetCommand::ArrivalGivenUp);
+            if let Some(e) = failed {
+                self.on_app_event(e);
+            }
         }
         let tp = self.world.teleporting && self.world.tp_show_progress && matches!(self.screen, Screen::World);
         if tp && !self.was_teleporting {
@@ -16864,13 +16875,16 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
-        let cap = frame_cap(
+        // the Director's render is not held to the user's limit while the
+        // film has a frame to draw
+        let rendering = self.director.films.frame_due(Instant::now());
+        let cap = frame_limits(rendering)(
             &self.settings,
             self.in_front(),
             gfx.renderer.vr_engaged(),
             self.in_world(),
             monitor_hz,
-            timed,
+            timed || self.director_filming(),
             crate::cli::get().fps_limit,
         );
         // another viewer in front on this card: a window behind draws slowly
@@ -16929,8 +16943,15 @@ impl App {
         // frame time, waits like the limiter's
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
-        // the rate the loop is held to
-        let held_to = shown_rate(cap, vsync, monitor_hz);
+        // the rate the loop is held to; under a render, the one it goes back
+        // to: Autotune would aim higher without the user's limit, and lower
+        // the draw distance in the middle of the film
+        let usual = if rendering && !gfx.renderer.vr_engaged() {
+            under_user_cap(cap, &self.settings)
+        } else {
+            cap
+        };
+        let held_to = shown_rate(usual, vsync, monitor_hz);
         // (the drawn frames': with frame generation, a part of the shown)
         let held_to = drawn_cap(held_to, per_drawn);
         self.autotune_frame(work, held_to);
@@ -21763,6 +21784,7 @@ impl App {
             self.interface.set_ui_off(&ctx, false);
         }
         self.follow_shader_notice(&ctx);
+        self.toolbar_ui.notecards.library.retry();
         // (none of the notices while the UI is not drawn: Ctrl+Alt+F1)
         if !self.interface.ui_off {
             self.busy_pause_notice(&ctx, &p);
@@ -23382,7 +23404,7 @@ impl App {
                     &self.lod_infos,
                 );
                 if self.vr_restart_offer {
-                    ui::widgets::Modal::new(egui::Id::unique("vr-restart")).show(&ctx, |ui| {
+                    ui::widgets::Modal::new(egui::Id::unique("vr-restart")).unasked().show(&ctx, |ui| {
                         ui.set_max_width(430.0);
                         let (title, body) = vr_start::restart_offer_text(self.vr_start_crashed, self.vr_set_up);
                         ui.heading(title);
@@ -29470,6 +29492,8 @@ impl ApplicationHandler for App {
             gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
+        // (the render thread has told by now when the last frame was shown)
+        crate::scene::texture_trace::write();
         #[cfg(target_os = "linux")]
         crate::crash::renderer_dropped();
         // (their surfaces went with the renderer)
@@ -30442,7 +30466,10 @@ fn wait_until(until: Instant) {
 /// left free it runs at thousands of frames per second, which floods the
 /// desktop compositor and makes the whole machine stutter on some setups.
 /// `timed` runs (AURORA_CAPTURE, AURORA_PROFILE) count or measure frames,
-/// often in a window that never had the focus: no background cap there.
+/// often in a window that never had the focus: no background cap there. Nor
+/// while the Director films, `timed` too: a render draws its film frame by
+/// frame and would take several times as long, and a live film would repeat
+/// its pictures. The user's own limit in front still holds.
 fn effective_window_state(window_focused: bool, minimized: bool, headset_presenting: bool) -> (bool, bool) {
     (window_focused || headset_presenting, minimized && !headset_presenting)
 }
@@ -30461,10 +30488,46 @@ fn frame_cap(
     if headset_engaged {
         return fps_limit.map_or(0.0, |limit| limit as f32);
     }
-    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
-    if let Some(limit) = fps_limit {
-        cap = cap.min(limit as f32);
+    under_user_cap(render_cap(s, focused, headset_engaged, in_world, monitor_hz, timed, fps_limit), s)
+}
+
+/// The limits of this frame: [`frame_cap`], or [`render_cap`] while a film
+/// the Director renders has a frame to draw.
+fn frame_limits(rendering: bool) -> fn(&Settings, bool, bool, bool, f32, bool, Option<u32>) -> f32 {
+    if rendering { render_cap } else { frame_cap }
+}
+
+/// `cap` (0 = none) and the user's own frame rate limit, the lower of the two.
+fn under_user_cap(cap: f32, s: &Settings) -> f32 {
+    let user = s.fps_limit as f32;
+    match (s.fps_cap, cap >= 1.0) {
+        (true, true) => cap.min(user),
+        (true, false) => user,
+        (false, _) => cap,
     }
+}
+
+/// [`frame_cap`] without the user's own limit, for the Director's offline
+/// render (`RenderJob::frame_due`): with motion blur it draws each picture of the
+/// film as many frames, none of them for the eye, and the limit made it take
+/// several times as long. Once the film has caught up with the real clock,
+/// which it never passes, the limit holds the frames in between. The setting
+/// is not touched, and holds as before after the render, however that ended.
+/// The other caps stay, `--fps-limit` and power saving's
+/// (app/power_saving.rs) among them.
+fn render_cap(
+    s: &Settings,
+    focused: bool,
+    headset_engaged: bool,
+    in_world: bool,
+    monitor_hz: f32,
+    timed: bool,
+    fps_limit: Option<u32>,
+) -> f32 {
+    if headset_engaged {
+        return fps_limit.map_or(0.0, |limit| limit as f32);
+    }
+    let mut cap = fps_limit.map_or(f32::INFINITY, |limit| limit as f32);
     if !focused && s.background_fps_cap && !timed {
         cap = cap.min(s.background_fps_limit as f32);
     }
@@ -30821,8 +30884,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
-        shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, render_cap, restore_suppressed_sounds,
+        shown_per_drawn, shown_rate, under_user_cap,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -31839,6 +31902,49 @@ mod tests {
             }
         }
         assert_eq!(frame_cap(&capped, true, false, true, 144.0, false, Some(30)), 30.0);
+    }
+
+    #[test]
+    fn a_render_leaves_only_the_user_s_frame_rate_limit() {
+        let set = |fps_cap| Settings {
+            fps_cap,
+            fps_limit: 60,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // in front, in the world
+        assert_eq!(frame_cap(&set(true), true, false, true, 144.0, false, None), 60.0);
+        assert_eq!(render_cap(&set(true), true, false, true, 144.0, false, None), 0.0);
+        // `--fps-limit`, the background's limit and the screen's rate
+        // outside the world hold a render too
+        assert_eq!(render_cap(&set(true), true, false, true, 144.0, false, Some(30)), 30.0);
+        assert_eq!(render_cap(&set(true), true, false, true, 144.0, false, Some(90)), 90.0);
+        assert_eq!(render_cap(&set(true), false, false, true, 144.0, false, None), 15.0);
+        assert_eq!(render_cap(&set(true), true, false, false, 144.0, false, None), 144.0);
+        // so does the rate of Low Power Mode or of a hot computer
+        let held = crate::power_saving::Limit {
+            fps: 30,
+            reason: crate::power_saving::Reason::Heat,
+        };
+        assert_eq!(crate::power_saving::cap(0.0, Some(held)), 30.0);
+        // without a limit of the user's, the two are the same
+        for focused in [false, true] {
+            for in_world in [false, true] {
+                for (timed, headset) in [(false, false), (true, false), (false, true)] {
+                    for process in [None, Some(30), Some(500)] {
+                        assert_eq!(
+                            render_cap(&set(false), focused, headset, in_world, 144.0, timed, process),
+                            frame_cap(&set(false), focused, headset, in_world, 144.0, timed, process)
+                        );
+                    }
+                }
+            }
+        }
+        // what Autotune aims under while the film is drawn: the usual limit
+        assert_eq!(under_user_cap(0.0, &set(true)), 60.0);
+        assert_eq!(under_user_cap(30.0, &set(true)), 30.0);
+        assert_eq!(under_user_cap(0.0, &set(false)), 0.0);
     }
 
     #[test]

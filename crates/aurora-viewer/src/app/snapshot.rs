@@ -823,6 +823,8 @@ struct DemoViewfinder {
     menu: bool,
     help: bool,
     drawer: bool,
+    /// The drawer's tab.
+    tab: crate::ui::snapshot::Tab,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -4300,6 +4302,13 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    tab: if has("camera") {
+                        crate::ui::snapshot::Tab::Camera
+                    } else if has("lens") {
+                        crate::ui::snapshot::Tab::Focus
+                    } else {
+                        crate::ui::snapshot::Tab::Photo
+                    },
                     aperture: has("aperture"),
                     light: has("light") || windlight,
                     focus_mode: if has("mf") {
@@ -4466,6 +4475,7 @@ LUT_3D_SIZE {n}
                     self.camera.roll = v.tilt.to_radians();
                 }
                 self.snapshots.ui.freeze_world = v.frozen;
+                self.snapshots.ui.tab = v.tab;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
