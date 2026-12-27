@@ -16922,7 +16922,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
 | `AURORA_PROBE_REFRESH=<n>` | Reflection probe refresh rate for this launch, in captures a second (1 to 240), instead of the probe_refresh setting |
 | `AURORA_PROBE_LEVEL=<0-3>` | Reflection probe level for this launch (0 sky only, 1 manual, 2 manual + terrain, 3 full scene), instead of the setting |
-| `AURORA_PROBE_CLOUD_AMBIENT=0` or `1` | Whether the reflection probes' captures keep the cloud cover's share of the sky's ambient for this launch, instead of the setting |
+| `AURORA_PROBE_CLOUD_AMBIENT=0` or `1` | Whether the reflection probes' captures keep the cloud cover's share of the sky's ambient for this launch (they do by default; there is no setting) |
 | `AURORA_DEMO_PROBE_REFRESH=<n>` | Demo mode: every reflection probe capture drawn again `n` times (100 at most), 600 frames apart; not a number: none |
 | `AURORA_PROBE_MIN_INTERVAL=<seconds>` | Minimum interval between two captures of the same completed reflection probe for this launch (0 to 60, 2 by default; the default sky probe keeps its own 2 s) |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
@@ -16977,7 +16977,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_SKY_KEPT=<0-100>` | With the global illumination probes: how much of the sky's ambient (%) the places the probes find closed keep for this launch, instead of the setting (0 by default) |
-| `AURORA_RT_LARGER_BOUNCE=0` or `1` | With the traced indirect light: a face takes the larger of the reflection probes' light and the traced bounce (`1`) or their sum (`0`) for this launch, instead of the setting |
+| `AURORA_RT_LARGER_BOUNCE=0` or `1` | With the traced indirect light: a face takes the larger of the reflection probes' light and the traced bounce (`1`) or their sum (`0`) for this launch (`1` by default; there is no setting) |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
 | `AURORA_RT_GI_GRID=quality` | The traced indirect light keeps its quality's grid at every world size, as before the grid followed the size |
 | `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
@@ -17015,7 +17015,7 @@ What the inventory must show with these scenarios:
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_EXPOSURE_DARK=mean` or `level` | A dark scene told by its average luminance (the way before) or its log-average, for this launch, instead of the setting |
 | `AURORA_EXPOSURE_DARK_BAND=<low>,<stops>` | The log-average under which a scene is truly dark, and the stops above it over which it stops being (`0.0006,4`); invalid: ignored |
-| `AURORA_LOCAL_EXPOSURE=0` or `1`, `AURORA_LOCAL_EXPOSURE_STRENGTH=<0-100>`, `AURORA_LOCAL_EXPOSURE_SHADOWS=<0-100>` | The local exposure off or on, its strength and the shadows' (%), for this launch, instead of the settings |
+| `AURORA_LOCAL_EXPOSURE=0` or `1`, `AURORA_LOCAL_EXPOSURE_STRENGTH=<0-100>`, `AURORA_LOCAL_EXPOSURE_SHADOWS=<0-100>` | The local exposure off or on and its strength (%), for this launch, instead of the settings; how much the dark parts are given back (%, all of it by default; there is no setting) |
 | `AURORA_EXPOSURE_LOCK=<0.1-4>` | The exposure of non-classic skies held at that value for this launch, with the automatic exposure on or off; not a number or out of range: ignored |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
 | `AURORA_FAR_OBJECTS=1` or `0` | The light objects on the far terrain shown or not for this launch, whatever the setting says (the far terrain has to be on) |

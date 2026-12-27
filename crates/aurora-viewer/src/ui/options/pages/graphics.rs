@@ -393,12 +393,6 @@ fn ray_tracing(cx: &mut Cx) {
                 &field!(rt_gi_sky_kept),
                 |ui, s| percent(ui, &mut s.rt_gi_sky_kept),
             );
-            cx.greyed(!cx.s.ray_tracing.indirect);
-            cx.experimental().toggle(
-                tr!("ui-options-gi-larger-bounce"),
-                tr!("ui-options-gi-larger-bounce-help"),
-                &field!(rt_gi_larger_bounce),
-            );
             cx.greyed(false);
             let ssr = cx.s.ssr;
             cx.experimental().row(
@@ -1448,12 +1442,6 @@ fn light(cx: &mut Cx) {
                 &field!(local_exposure_strength),
                 |ui, s| percent(ui, &mut s.local_exposure_strength),
             );
-            cx.row(
-                tr!("ui-options-local-exposure-shadows"),
-                tr!("ui-options-local-exposure-shadows-help"),
-                &field!(local_exposure_shadows),
-                |ui, s| percent(ui, &mut s.local_exposure_shadows),
-            );
         });
         cx.greyed(false);
         cx.toggle(
@@ -1589,11 +1577,6 @@ fn reflections_and_water(cx: &mut Cx) {
                 )
                 .changed()
             },
-        );
-        cx.toggle(
-            tr!("ui-options-probe-cloud-ambient"),
-            tr!("ui-options-probe-cloud-ambient-help"),
-            &field!(probe_cloud_ambient),
         );
     });
     // Aurora's own water effects, experimental and off by default

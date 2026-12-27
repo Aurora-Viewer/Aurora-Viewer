@@ -1653,7 +1653,7 @@ impl RtTuning {
     }
 
     /// `AURORA_RT_LARGER_BOUNCE=0|1` (docs/TESTING.md): `larger_bounce` for
-    /// this launch, in place of Preferences'.
+    /// this launch; `0` compares the rule with the sum it replaced.
     pub fn larger_bounce_from_env() -> Option<bool> {
         switch_named(std::env::var("AURORA_RT_LARGER_BOUNCE").ok()?.as_str())
     }
@@ -1686,9 +1686,10 @@ impl Default for LocalExposureSettings {
 }
 
 impl LocalExposureSettings {
-    /// With `AURORA_LOCAL_EXPOSURE=0|1`, `AURORA_LOCAL_EXPOSURE_STRENGTH`
-    /// and `AURORA_LOCAL_EXPOSURE_SHADOWS` (0 to 100) in place of
-    /// Preferences' for this launch (docs/TESTING.md).
+    /// With `AURORA_LOCAL_EXPOSURE=0|1` and `AURORA_LOCAL_EXPOSURE_STRENGTH`
+    /// (0 to 100) in place of Preferences' for this launch, and
+    /// `AURORA_LOCAL_EXPOSURE_SHADOWS` (0 to 100), which has no setting
+    /// (docs/TESTING.md).
     pub fn for_launch(self) -> Self {
         let read = |name: &str| std::env::var(name).ok();
         let share = |name: &str, or: f32| read(name).and_then(|v| percent_named(&v)).unwrap_or(or);
@@ -2043,7 +2044,7 @@ pub struct RenderSettings {
     pub rt_tuning: RtTuning,
     /// The reflection probes' irradiance captures keep the cloud cover's
     /// share of the sky's ambient (probes.rs `cloud_ambient`), as the Second
-    /// Life viewer's do. A change shows once they are drawn again.
+    /// Life viewer's do: always, but for `AURORA_PROBE_CLOUD_AMBIENT=0`.
     pub probe_cloud_ambient: bool,
     /// Whether a scene is dark, for the automatic exposure, is told by its
     /// log-average luminance, which stays put as lamps enter and leave the

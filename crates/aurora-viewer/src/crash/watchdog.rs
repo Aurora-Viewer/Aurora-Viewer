@@ -245,7 +245,6 @@ pub const OPTION_WORDS: &[&str] = &[
     "rt-indirect",
     "rt-gi-probes",
     "rt-sky-kept",
-    "rt-larger-bounce",
     "rt-reflections",
     // Anti-aliasing, graphics card, frames per second, parcels
     "aa",
@@ -310,7 +309,6 @@ pub const OPTION_WORDS: &[&str] = &[
     "exposure",
     "exposure-steady",
     "local-exposure",
-    "local-shadows",
     "glow",
     "bloom",
     "bloom-strength",
@@ -322,7 +320,6 @@ pub const OPTION_WORDS: &[&str] = &[
     "probes",
     "probe-count",
     "probe-range",
-    "probe-clouds",
     "water-fx",
     "water-fx-quality",
     "water-waves",

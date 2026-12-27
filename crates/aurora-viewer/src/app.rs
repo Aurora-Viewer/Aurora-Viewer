@@ -15420,10 +15420,6 @@ impl App {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
             }
-            if self.probes.cloud_ambient != self.settings.probe_cloud_ambient {
-                self.probes.cloud_ambient = self.settings.probe_cloud_ambient;
-                self.probes.refresh();
-            }
             // AURORA_DEMO_PROBE_REFRESH: every capture again, a few times
             if crate::scene::probes::demo_refresh_due(self.frame_count) {
                 self.probes.refresh();

@@ -330,9 +330,6 @@ pub struct ProbeManager {
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
     pub hdr: bool,
-    /// Whether the captures keep the clouds' share of the ambient
-    /// (`Settings::probe_cloud_ambient`): the same.
-    pub cloud_ambient: bool,
     probes: HashMap<Key, Probe>,
     default_complete: bool,
     default_last: Option<Instant>,
@@ -392,7 +389,6 @@ impl Default for ProbeManager {
             slots: 32,
             set: 0,
             hdr: true,
-            cloud_ambient: true,
             probes: HashMap::new(),
             default_complete: false,
             default_last: None,
