@@ -58,10 +58,6 @@ const TRANS_PAY_OBJECT: i32 = 5008;
 /// How long the window waits for the server before it says there is no answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
-/// A payment without an answer for this long gets none: it no longer stands
-/// between a newer one alike and its answer.
-const ANSWER_LOST: Duration = Duration::from_secs(180);
-
 /// The transactions remembered, so that one told twice answers once.
 const RECENT_TRANSACTIONS: usize = 64;
 
@@ -121,7 +117,10 @@ enum Stage {
 }
 
 /// A payment sent whose answer no window waits for any more, or one to an
-/// object: a late answer must not be taken for a newer payment's.
+/// object: a late answer must not be taken for a newer payment's. It is kept
+/// until its answer comes or the session ends, for no delay tells an answer
+/// that is late from one that is lost. After a lost one, a newer payment alike
+/// is left "may have been made", never told as accepted without its answer.
 #[derive(Clone, Copy)]
 struct Unanswered {
     /// Paid to an object, not given to a resident or a group.
@@ -129,18 +128,11 @@ struct Unanswered {
     /// Who gets the L$: an object's owner, or its group.
     to: Uuid,
     amount: i32,
-    /// When it was sent, or its window stopped waiting for it.
-    since: Instant,
 }
 
 impl Unanswered {
     fn new(object: bool, to: Uuid, amount: i32) -> Self {
-        Self {
-            object,
-            to,
-            amount,
-            since: Instant::now(),
-        }
+        Self { object, to, amount }
     }
 
     fn alike(&self, object: bool, to: Uuid, amount: i32) -> bool {
@@ -440,13 +432,6 @@ impl PayUi {
         self.on_transaction(*success, *kind, *source == agent, *dest, *amount, description);
     }
 
-    /// Forgets the payments to objects whose answer is lost. A gift stays
-    /// however long: its late success must not hide the refusal of the one
-    /// made again.
-    fn forget_lost(&mut self) {
-        self.unanswered.retain(|sent| !sent.object || sent.since.elapsed() < ANSWER_LOST);
-    }
-
     /// `mine`: the agent paid, not another resident one of our vendors.
     fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, amount: i32, description: &str) {
         self.names_transactions = true;
@@ -455,7 +440,6 @@ impl PayUi {
             return;
         }
         // several alike: the answers come in the order of the payments
-        self.forget_lost();
         let earlier = self.unanswered.iter().position(|sent| sent.alike(object, dest, amount));
         if let Some(earlier) = earlier {
             self.unanswered.remove(earlier);
@@ -535,10 +519,7 @@ impl PayUi {
     /// resident's window waits for (`shown`: its payee and amount).
     fn debited(&mut self, taken: Option<i32>, shown: Option<(Uuid, i32)>) -> bool {
         let Some(amount) = taken else { return false };
-        self.forget_lost();
-        // (a gift too old is passed over, not forgotten: should the grid
-        // name its transactions after all, `on_transaction` still needs it)
-        let alike = |sent: &Unanswered| sent.amount == amount && sent.since.elapsed() < ANSWER_LOST;
+        let alike = |sent: &Unanswered| sent.amount == amount;
         let shown = shown.filter(|(_, sent)| *sent == amount).map(|(to, _)| to);
         let mut others = self.unanswered.iter().filter(|sent| alike(sent));
         let only_shown = shown.is_some_and(|to| others.all(|sent| !sent.object && sent.to == to));
@@ -2540,15 +2521,13 @@ mod tests {
         object_paid(&mut pay, &world, 7, 25);
         answer(&mut pay, false, 7, 25);
         assert!(!accepted(&pay) && pay.unanswered.is_empty());
-        // an answer lost for good does not stand before the next for ever
+        // the first one's answer, however late, is not the second one's
         object_paid(&mut pay, &world, 7, 25);
-        let Some(long_ago) = Instant::now().checked_sub(ANSWER_LOST) else {
-            return;
-        };
-        pay.unanswered[0].since = long_ago;
         object_paid(&mut pay, &world, 7, 25);
         answer(&mut pay, true, 7, 25);
-        assert!(accepted(&pay));
+        assert!(!accepted(&pay));
+        answer(&mut pay, false, 7, 25);
+        assert!(!accepted(&pay), "the second one is refused");
     }
 
     /// The same reply told twice answers one payment.
@@ -2624,18 +2603,8 @@ mod tests {
         let mut pay = twice();
         assert_eq!(answer(&mut pay, true, 75), sent(75));
         assert_eq!(answer(&mut pay, false, 75), Stage::Failed("Refused".into()));
-        // the same with the first one's answer very late
-        let mut pay = twice();
-        if let Some(long_ago) = Instant::now().checked_sub(ANSWER_LOST * 2) {
-            pay.unanswered[0].since = long_ago;
-        }
-        assert_eq!(answer(&mut pay, true, 75), sent(75));
-        assert_eq!(answer(&mut pay, false, 75), Stage::Failed("Refused".into()));
         // the same, another debit told before any transaction is named
         let mut pay = twice();
-        if let Some(long_ago) = Instant::now().checked_sub(ANSWER_LOST * 2) {
-            pay.unanswered[0].since = long_ago;
-        }
         pay.on_balance(90);
         assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
         assert_eq!(answer(&mut pay, true, 65), sent(65));
@@ -2692,6 +2661,16 @@ mod tests {
         assert!(!sent(&pay), "the first resident's");
         pay.on_balance(50);
         assert!(sent(&pay));
+        // the same, then an object paid
+        let mut pay = PayUi::default();
+        pay.open(Uuid::from_u128(2), false);
+        pay.give(25, &world, &mut Vec::new());
+        pay.open(to, false);
+        object_paid(&mut pay, &world, 7, 25);
+        pay.on_balance(75);
+        assert!(!accepted(&pay), "the resident's");
+        pay.on_balance(50);
+        assert!(accepted(&pay));
     }
 
     /// After a login on a grid that names its transactions, one on a grid
