@@ -316,6 +316,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn esc_gives_the_keyboard_back_from_the_listings() {
+        let inv = inventory();
+        let ctx = egui::Context::default();
+        let mut state = InventoryUi {
+            ui_id: PANEL,
+            selected: Some(demo::HOODIE),
+            selection: [demo::HOODIE].into(),
+            ..Default::default()
+        };
+        let focus = clipboard::focus_id(&state);
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut panel = Panel {
+                        state: &mut state,
+                        prefs: &mut InventoryPreferences::default(),
+                        facts: &Facts::default(),
+                        actions: Vec::new(),
+                    };
+                    panel.focus(ui, 200.0);
+                    panel.shortcuts(ui, &inv, inv.root);
+                },
+            );
+            output.textures_delta.clear();
+            ctx.memory(|m| m.has_focus(focus))
+        };
+        frame(Vec::new());
+        ctx.memory_mut(|m| m.request_focus(focus));
+        frame(Vec::new());
+        assert!(frame(Vec::new()), "the list has the keyboard");
+
+        // no row keys here: Esc unselects nothing, and must not be kept
+        frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        assert!(!frame(Vec::new()));
+    }
+
     fn execute(key: &str, id: Uuid, inv: &Inventory, state: &mut InventoryUi, prefs: &mut InventoryPreferences) -> Vec<InvAction> {
         let ctx = egui::Context::default();
         let mut actions = Vec::new();

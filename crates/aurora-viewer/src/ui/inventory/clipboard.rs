@@ -182,15 +182,28 @@ fn request_focus_ctx(ctx: &egui::Context, st: &mut InventoryUi) {
 }
 
 /// The keys the focused list keeps from egui's focus moves: the arrows, Tab
-/// in the split view (`split_tab`), and Esc while it unselects: egui would
-/// take the keyboard from the list before the list reads the key.
+/// in the split view (`split_tab`), and Esc, for which egui would take the
+/// keyboard away before the list reads the key (`leave_on_esc`).
 fn list_filter(st: &InventoryUi) -> egui::EventFilter {
     egui::EventFilter {
         vertical_arrows: true,
         horizontal_arrows: true,
         tab: st.other_pane.is_some(),
-        escape: select_keys::esc_clears(st),
+        escape: true,
     }
+}
+
+/// Esc that came to the list and that nothing there used (no row to unselect,
+/// or a list without the selection keys: the Marketplace listings) gives the
+/// keyboard up, as egui does by itself.
+fn leave_on_esc(ui: &egui::Ui, st: &mut InventoryUi) {
+    let came = std::mem::take(&mut st.list_escape);
+    if !came || !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return;
+    }
+
+    st.list_focus_frame = None;
+    ui.memory_mut(|m| m.surrender_focus(focus_id(st)));
 }
 
 /// The split view: Tab (or Shift+Tab) in one pane's list gives the keyboard
@@ -314,6 +327,8 @@ pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     if leaving {
         st.list_focus_frame = None;
     }
+    // not the Esc that closes a menu or a dialog, nor the one spent on a cut
+    st.list_escape = list_has_focus(ui, st) && !st.cut_cancelled && ui.input(|i| i.key_pressed(egui::Key::Escape));
     // A document opened from this list closed: take the keyboard back once
     // the window above is gone and no other widget holds it. The window can
     // outlive the close by a pass or two, so the request stays a few passes.
@@ -601,6 +616,7 @@ pub(super) fn shortcuts(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
+    leave_on_esc(ui, st);
     if !list_has_focus(ui, st) {
         return;
     }
@@ -2450,6 +2466,29 @@ mod tests {
 
         h.frame(vec![key(egui::Key::Escape)]);
         assert!(h.st.selection.is_empty() && h.st.selected.is_none());
+    }
+
+    #[test]
+    fn esc_after_a_cancelled_cut_unselects() {
+        for idle in [0, 2] {
+            let mut h = Harness::new();
+            h.select(id(8100), false);
+            h.frame(vec![Event::Cut]);
+            assert!(h.st.cut, "{idle}");
+            for _ in 0..idle {
+                h.frame(Vec::new());
+            }
+
+            h.frame(vec![key(egui::Key::Escape)]);
+            assert!(!h.st.cut, "{idle}");
+            assert!(h.st.selection.contains(&id(8100)), "{idle}: the cut alone");
+            for _ in 0..idle {
+                h.frame(Vec::new());
+            }
+
+            h.frame(vec![key(egui::Key::Escape)]);
+            assert!(h.st.selection.is_empty(), "{idle}");
+        }
     }
 
     #[test]

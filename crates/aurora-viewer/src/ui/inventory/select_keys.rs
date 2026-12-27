@@ -183,19 +183,14 @@ pub(super) fn adopt_focus(st: &mut InventoryUi) {
     }
 }
 
-/// Whether Esc unselects: not with a cut pending, which it cancels instead
-/// (clipboard.rs), the selection kept.
-pub(super) fn esc_clears(st: &InventoryUi) -> bool {
-    !st.cut && !st.cut_cancelled && (!st.selection.is_empty() || st.focus.is_some())
-}
-
 /// Handles this frame's selection keys and typed letters for the focused
 /// list; true when the selected row changed (the list then scrolls to it).
 pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explorer: bool) -> bool {
     let commands = shortcuts::take(ui, |c| {
         matches!(c, Command::SelectAll | Command::InvertSelection) || (explorer && c == Command::ToggleSelection)
     });
-    let clears = esc_clears(st);
+    let cut = st.cut || st.cut_cancelled;
+    let anything = !st.selection.is_empty() || st.focus.is_some();
     let mut moves = Vec::new();
     let mut typed = String::new();
     ui.input_mut(|input| {
@@ -223,7 +218,9 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
                     egui::Key::PageDown if plain => Some(Move::PageDown),
                     egui::Key::ArrowUp if explorer && ctrl => Some(Move::Focus(false)),
                     egui::Key::ArrowDown if explorer && ctrl => Some(Move::Focus(true)),
-                    egui::Key::Escape if modifiers.is_none() && clears => Some(Move::Clear),
+                    // a cut pending: Esc cancels the cut (clipboard.rs) and
+                    // keeps the selection
+                    egui::Key::Escape if modifiers.is_none() && !cut && anything => Some(Move::Clear),
                     _ => None,
                 };
                 match step {
@@ -271,9 +268,7 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
             st.selection.clear();
             st.selected = None;
             st.focus = None;
-            // nothing left to unselect: the next Esc leaves the list, even
-            // in the very next frame (`clipboard::list_filter`)
-            clipboard::request_focus(ui, st);
+            st.anchor = None;
             continue;
         }
         let here = st.focus.or(st.selected).and_then(|id| order.iter().position(|row| *row == id));

@@ -1670,6 +1670,46 @@ mod tests {
     }
 
     #[test]
+    fn esc_right_after_a_key_selected_a_row_unselects_it() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for width in [440.0, 800.0, WIDE_SIZE] {
+            let (mut h, _) = clicked_folder(width);
+            press(&mut h, egui::Key::Escape);
+
+            // one frame after the other: no idle frame between the two
+            h.run(vec![key(egui::Key::Home, egui::Modifiers::NONE)]);
+            assert_eq!(h.st.selection.len(), 1, "{width} px");
+            h.run(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+            assert!(h.st.selection.is_empty(), "{width} px");
+        }
+    }
+
+    #[test]
+    fn esc_forgets_where_a_shift_selection_started() {
+        for width in [440.0, 800.0, WIDE_SIZE] {
+            let (mut h, _) = clicked_folder(width);
+            press(&mut h, egui::Key::End);
+            press(&mut h, egui::Key::Escape);
+
+            h.modifiers = egui::Modifiers::SHIFT;
+            h.run(vec![egui::Event::Key {
+                key: egui::Key::Home,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }]);
+            assert_eq!(h.st.selection.len(), 1, "{width} px: not every row down to the last");
+        }
+    }
+
+    #[test]
     fn esc_closes_a_menu_or_ends_a_drag_before_it_unselects() {
         for width in [440.0, WIDE_SIZE] {
             let (mut h, folder) = clicked_folder(width);
