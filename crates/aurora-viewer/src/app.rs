@@ -4430,6 +4430,7 @@ impl App {
         self.options_ui.clear_chat_log_status();
         self.options_ui.chat_log_switch_offer = None;
         self.options_ui.chat_log_share_offer = None;
+        self.pay_ui.session_over();
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
         // A preview can already own large buffered downloads.

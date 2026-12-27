@@ -329,6 +329,19 @@ impl PayUi {
         }
     }
 
+    /// Back to the login screen: a payment, open or without an answer, is
+    /// that account's, and the next grid may answer in another way
+    /// (`names_transactions`).
+    pub fn session_over(&mut self) {
+        *self = PayUi {
+            demo_hold: self.demo_hold,
+            demo_button: self.demo_button,
+            demo_terminal: self.demo_terminal,
+            demo_classic: self.demo_classic,
+            ..PayUi::default()
+        };
+    }
+
     /// The outcome of a transaction (MoneyBalanceReply's TransactionInfo);
     /// `mine`: the agent paid, not another resident one of our vendors.
     pub fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, description: &str) {
@@ -2220,6 +2233,33 @@ mod tests {
         assert!(matches!(stage(&pay), Stage::Sending { .. }));
         pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
         assert_eq!(stage(&pay), Stage::Failed("Refused".into()));
+    }
+
+    /// After a login on a grid that names its transactions, one on a grid
+    /// that does not: its balance is an answer again.
+    #[test]
+    fn a_new_session_forgets_how_the_last_grid_answered() {
+        let to = Uuid::from_u128(1);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        let mut pay = PayUi::default();
+        pay.open(to, false);
+        pay.give(25, &world, &mut Vec::new());
+        pay.on_transaction(true, TRANS_GIFT, true, Uuid::from_u128(9), "");
+        pay.on_balance(75);
+        assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
+        pay.session_over();
+        assert!(pay.payee.is_none(), "the other account's payment");
+        pay.open(to, false);
+        pay.give(25, &world, &mut Vec::new());
+        pay.on_balance(75);
+        assert_eq!(
+            pay.payee.as_ref().unwrap().stage,
+            Stage::Sent {
+                amount: 25,
+                balance: Some(75)
+            }
+        );
     }
 
     /// A grid that names no transaction answers with the balance alone, which
