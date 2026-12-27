@@ -1338,7 +1338,7 @@ pub struct App {
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
     /// How much of its light objects this machine is given.
     far_limits: Option<crate::far_terrain::objects::Limits>,
-    /// The far land the last frame drew, for the water under it.
+    /// The far land of the last frame, for the waves and the water under it.
     far_drawn: Option<crate::scene::land_map::FarDrawn>,
     /// The Saved regions window (ui/far_regions.rs).
     far_regions_ui: ui::far_regions::FarRegionsUi,
@@ -14668,11 +14668,12 @@ impl App {
                 };
                 let t_part = Instant::now();
                 let around = self.land_around();
-                // (a headset's eyes have their far land apart, sent and drawn
-                // later than the window's: only the real land counts there)
-                let far = self.far_drawn.clone().filter(|_| !gfx.renderer.vr_engaged());
+                let views = crate::scene::land_map::Views {
+                    second: cull.second.is_some(),
+                    headset: gfx.renderer.vr_engaged(),
+                };
                 self.scene
-                    .follow_land(&self.world, self.camera.position, &around, far, cull.second.is_none());
+                    .follow_land(&self.world, self.camera.position, &around, self.far_drawn.as_ref(), views);
                 self.scene.parts.lap(Part::ExtrasLand, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a

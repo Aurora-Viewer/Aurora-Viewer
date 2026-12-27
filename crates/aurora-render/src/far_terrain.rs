@@ -104,7 +104,7 @@ impl FarPatch {
     }
 
     /// Its height (m) at the share (`x`, `y`) of its sides.
-    fn height(&self, x: f32, y: f32) -> f32 {
+    pub fn height(&self, x: f32, y: f32) -> f32 {
         let last = (SIDE - 1) as f32;
         let (fx, fy) = (x.clamp(0.0, 1.0) * last, y.clamp(0.0, 1.0) * last);
         let (i, j) = ((fx as usize).min(SIDE - 2), (fy as usize).min(SIDE - 2));

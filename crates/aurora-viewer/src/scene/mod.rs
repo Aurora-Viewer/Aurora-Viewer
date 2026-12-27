@@ -6872,19 +6872,17 @@ impl Scene {
     /// Takes in the land that came round the camera, and leaves out of the
     /// draws the water that lies under it (land_map.rs). `saved`: the
     /// heights Far Terrain kept of the regions around; `far`: the far land
-    /// of the last frame, None while a view without it draws these lists.
-    /// `alone`: the camera's is the only view of them (the second camera
-    /// window sees under the land from elsewhere).
+    /// of the last frame.
     pub fn follow_land(
         &mut self,
         world: &World,
         eye: Vec3,
         saved: &[(crate::far_terrain::Cell, Arc<crate::far_terrain::heights::RegionHeights>)],
-        far: Option<land_map::FarDrawn>,
-        alone: bool,
+        far: Option<&land_map::FarDrawn>,
+        views: land_map::Views,
     ) {
         let void = self.water.void_height.unwrap_or(world.main_water_height());
-        self.land_map.update(world, eye.truncate(), saved, void, Instant::now());
+        self.land_map.update(world, eye.truncate(), saved, far, void, Instant::now());
         // AURORA_WATER_BURIED=0: the water under the land drawn, as before
         // (to compare)
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -6900,7 +6898,7 @@ impl Scene {
         let (Some(land), Some(main), false) = (
             self.land_map.land(),
             main,
-            off || !alone || from_under || self.hidden_types.terrain || self.hidden_types.water,
+            off || views.second || from_under || self.hidden_types.terrain || self.hidden_types.water,
         ) else {
             if self.buried_for.take().is_some() {
                 self.water.bury(None);
@@ -6920,7 +6918,7 @@ impl Scene {
             tiles: self.water.key(),
             eye: (eye.truncate() / land_map::CELL).floor().as_ivec2(),
             chunks: self.land_mark() ^ holed,
-            far,
+            far: far.filter(|_| !views.headset).cloned(),
         };
         if self.buried_for.as_ref().is_some_and(|(done, _)| *done == now) {
             return;
@@ -6936,9 +6934,11 @@ impl Scene {
         });
         if !same {
             let seen_from = (now.eye.as_vec2() + Vec2::splat(0.5)) * land_map::CELL;
-            let (under, all) = self.water.bury(Some(&land_map::Cover::new(land, main, &drawn, seen_from)));
+            let cover = land_map::Cover::new(land, main, &drawn, seen_from);
+            let (under, all) = self.water.bury(Some(&cover));
+            let [ground, high] = cover.cells;
             log::debug!(
-                "water: {under} patches of {all} under the land, found in {:.2} ms",
+                "water: {under} patches of {all} under the land ({ground} cells of it over the water, {high} high enough), found in {:.2} ms",
                 started.elapsed().as_secs_f32() * 1000.0
             );
         }

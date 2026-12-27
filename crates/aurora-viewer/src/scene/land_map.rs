@@ -1,6 +1,8 @@
 //! One coarse map of the land round the camera, out to about a kilometre:
 //! the lowest and the highest ground of each 16 m cell, from the connected
-//! regions' land and, past them, from the heights Far Terrain kept.
+//! regions' land and, past them, from the heights Far Terrain kept, or, of
+//! a region never visited, from the land it draws there (flat, told from the
+//! sea by the map picture).
 //!
 //! Two things read it:
 //! - the far sea (water_far.rs): the waves calm towards distant shores and
@@ -14,6 +16,7 @@
 use crate::far_terrain::heights::{Cell, RegionHeights, SAMPLES, STEP};
 use crate::world::World;
 use crate::world::terrain::Heightmap;
+use aurora_render::far_terrain::FarPatch;
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,6 +48,11 @@ const OVER: f32 = 3.0;
 /// crests by some metres, and the far land's points are up to 64 m apart.
 const ABOUT: usize = 3;
 
+/// Of a region never visited, ground that far under the water (m) is not
+/// taken: the far land gives its sea a depth of its own (build.rs `SEA`),
+/// where the waves are the open sea's.
+const GUESSED: f32 = 5.0;
+
 /// A cell's lowest and highest ground; None: not known.
 type Ground = Option<[f32; 2]>;
 
@@ -54,6 +62,8 @@ struct Source {
     /// The connected region over it: its handle, its land's revision.
     live: Option<(u64, u64)>,
     saved: Option<Arc<RegionHeights>>,
+    /// With neither, the far land drawn over it: its side (m), its id.
+    drawn: Option<(u32, u64)>,
 }
 
 impl Source {
@@ -63,7 +73,7 @@ impl Source {
             (None, None) => true,
             _ => false,
         };
-        saved && self.live == other.live
+        saved && self.live == other.live && self.drawn == other.drawn
     }
 }
 
@@ -133,9 +143,17 @@ impl LandMap {
     }
 
     /// Takes in what came since the last frame. `saved`: the heights Far
-    /// Terrain kept of the regions around; `void`: the water's height out of
-    /// the connected regions.
-    pub fn update(&mut self, world: &World, eye: Vec2, saved: &[(Cell, Arc<RegionHeights>)], void: f32, now: Instant) {
+    /// Terrain kept of the regions around; `far`: the land it drew last;
+    /// `void`: the water's height out of the connected regions.
+    pub fn update(
+        &mut self,
+        world: &World,
+        eye: Vec2,
+        saved: &[(Cell, Arc<RegionHeights>)],
+        far: Option<&FarDrawn>,
+        void: f32,
+        now: Instant,
+    ) {
         let Some(main) = world.main_origin().filter(|_| eye.is_finite()) else {
             *self = LandMap {
                 version: self.version,
@@ -191,6 +209,33 @@ impl LandMap {
                 sources.entry(b).or_default().saved = Some(heights.clone());
             }
         }
+        // the far land of the others: the finest seen of each, whatever
+        // patches the camera's way splits and joins
+        let mut squares: HashMap<(i64, i64), &FarSquare> = HashMap::new();
+        for d in far.filter(|f| f.main == main).iter().flat_map(|f| &f.squares) {
+            let from = d.block(main);
+            let side = (d.size / 256.0).round() as i64;
+            let across = |from: i64, corner: i64| from.max(corner)..(from + side).min(corner + BLOCKS as i64);
+            for b in across(from.1, corner.1).flat_map(|y| across(from.0, corner.0).map(move |x| (x, y))) {
+                if !sources.contains_key(&b) && squares.get(&b).is_none_or(|s| s.size > d.size) {
+                    squares.insert(b, d);
+                }
+            }
+        }
+        if far.is_some() {
+            for (b, block) in &self.blocks {
+                if block.source.drawn.is_some() && !sources.contains_key(b) {
+                    sources.insert(*b, block.source.clone());
+                }
+            }
+        }
+        for (b, d) in &squares {
+            let source = sources.entry(*b).or_default();
+            let size = d.size as u32;
+            if source.drawn.is_none_or(|(was, _)| size <= was) {
+                source.drawn = Some((size, d.patch.id));
+            }
+        }
         let gone = self.blocks.len();
         self.blocks.retain(|b, _| sources.contains_key(b));
         changed |= self.blocks.len() != gone;
@@ -203,7 +248,12 @@ impl LandMap {
                 continue;
             }
             left -= 1;
-            let mut cells = source.saved.as_ref().map_or_else(|| vec![None; ACROSS * ACROSS], |h| of_saved(h));
+            let level = levels[(b.1 - corner.1) as usize * BLOCKS + (b.0 - corner.0) as usize];
+            let mut cells = match (&source.saved, squares.get(&b).filter(|_| source.drawn.is_some())) {
+                (Some(heights), _) => of_saved(heights),
+                (None, Some(d)) => of_drawn(d, d.block(main), b, level),
+                (None, None) => vec![None; ACROSS * ACROSS],
+            };
             if let Some((handle, _)) = source.live
                 && let Some(region) = world.regions.get(&handle)
             {
@@ -263,6 +313,19 @@ fn of_saved(heights: &RegionHeights) -> Vec<Ground> {
         .collect()
 }
 
+/// A block's cells from the far land drawn over it (`from`: the block of
+/// its south-west corner), its sea but by the shore left out.
+fn of_drawn(square: &FarSquare, from: (i64, i64), block: (i64, i64), level: f32) -> Vec<Ground> {
+    let corner = Vec2::new((block.0 - from.0) as f32, (block.1 - from.1) as f32) * 256.0;
+    (0..ACROSS * ACROSS)
+        .map(|k| {
+            let at = corner + Vec2::new((k % ACROSS) as f32, (k / ACROSS) as f32) * CELL;
+            let samples = (0..9).map(|s| (at + Vec2::new((s % 3) as f32, (s / 3) as f32) * CELL * 0.5) / square.size);
+            range(samples.map(|p| square.patch.height(p.x, p.y))).filter(|[_, high]| *high > level - GUESSED)
+        })
+        .collect()
+}
+
 /// A block's cells from its region's land (`from`: the block's corner in
 /// it), None where a patch has not come.
 fn of_region(map: &Heightmap, from: (u32, u32)) -> Vec<Ground> {
@@ -283,8 +346,19 @@ fn range(heights: impl Iterator<Item = f32>) -> Ground {
         .fold(None, |r: Ground, h| Some(r.map_or([h, h], |[lo, hi]| [lo.min(h), hi.max(h)])))
 }
 
-/// The far land a frame drew.
-#[derive(Debug, Clone, PartialEq)]
+/// Who else draws the lists of the main view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Views {
+    /// The second camera window: it sees under the land from elsewhere, and
+    /// has no far land.
+    pub second: bool,
+    /// A headset: its eyes have their far land apart, sent and drawn later
+    /// than the window's. Only the real land hides anything there.
+    pub headset: bool,
+}
+
+/// The far land a frame asked for.
+#[derive(Clone, PartialEq)]
 pub struct FarDrawn {
     pub squares: Vec<FarSquare>,
     /// Where our region was then (m on the grid).
@@ -296,11 +370,29 @@ pub struct FarDrawn {
 
 /// One of its patches: its south-west corner and side (m), and the chunks
 /// it leaves to the real terrain.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone)]
 pub struct FarSquare {
     pub origin: Vec2,
     pub size: f32,
     pub real: Option<[u32; 2]>,
+    pub patch: Arc<FarPatch>,
+    /// Whether it was really drawn (`FarPatch::shown`).
+    pub shown: bool,
+}
+
+impl PartialEq for FarSquare {
+    fn eq(&self, other: &FarSquare) -> bool {
+        let of = |s: &FarSquare| (s.origin, s.size, s.real, s.patch.id, s.shown);
+        of(self) == of(other)
+    }
+}
+
+impl FarSquare {
+    /// The 256 m square of the grid at its south-west corner.
+    fn block(&self, main: (u32, u32)) -> (i64, i64) {
+        let on = |v: f32, main: u32| ((f64::from(v) + f64::from(main)) / 256.0).round() as i64;
+        (on(self.origin.x, main.0), on(self.origin.y, main.1))
+    }
 }
 
 impl FarDrawn {
@@ -309,12 +401,14 @@ impl FarDrawn {
             origin: Vec2::from_array(d.origin),
             size: d.size,
             real: d.real,
+            patch: d.patch.clone(),
+            // (while its pipelines are made, or its patches sent a few a
+            // frame, the water under them is all there is to see, and
+            // without it the sky showed through)
+            shown: d.patch.shown(),
         };
         FarDrawn {
-            // (those really drawn: while its pipelines are made, or its
-            // patches sent a few a frame, the water under them is all there
-            // is to see, and without it the sky showed through)
-            squares: frame.draws.iter().filter(|d| d.patch.shown()).map(square).collect(),
+            squares: frame.draws.iter().map(square).collect(),
             main,
             eye: (eye / 32.0).round() * 32.0,
             // (it is dithered out over its last part; and the camera is up
@@ -333,12 +427,16 @@ impl FarDrawn {
 pub struct Cover {
     pub origin: Vec2,
     /// Per cell the lowest ground over `ABOUT` cells around, below any water
-    /// where some of it is not drawn or not known.
+    /// where some of it is not drawn or not known. Empty: nothing to hide
+    /// water anywhere.
     lowest: Vec<f32>,
     /// Whether no such edge is within `ABOUT` cells of each.
     unbroken: Vec<bool>,
     /// The camera, in cells of the map.
     eye: Vec2,
+    /// How many of the map's cells are land drawn, and land high enough
+    /// over the water to hide it (for the log).
+    pub cells: [usize; 2],
 }
 
 impl Land {
@@ -350,7 +448,7 @@ impl Land {
         let mut drawn = vec![false; SIDE * SIDE];
         // the far land first: it leaves their place to the real chunks
         if let Some(far) = far.filter(|f| f.main == main) {
-            for d in &far.squares {
+            for d in far.squares.iter().filter(|d| d.shown) {
                 let lo = ((d.origin - origin) / CELL).round();
                 let hi = lo + Vec2::splat((d.size / CELL).round());
                 let (lo, hi) = (
@@ -399,17 +497,31 @@ impl Cover {
             .zip(drawn)
             .map(|(ground, drawn)| ground.filter(|_| *drawn).map_or(f32::NEG_INFINITY, |[low, _]| low))
             .collect();
+        let origin = land.origin(main);
+        let eye = (eye - origin) / CELL;
+        let over = |by: f32| low.iter().enumerate().filter(|(i, low)| **low > land.level(*i) + by).count();
+        let cells = [over(0.0), over(OVER)];
+        // (out at sea: no land about to hide any of it, nothing to look for)
+        if cells[1] == 0 {
+            return Cover {
+                origin,
+                lowest: Vec::new(),
+                unbroken: Vec::new(),
+                eye,
+                cells,
+            };
+        }
         // (land not drawn that lies under the water, the sea bed far out:
         // the land by it goes down to it, no edge over the water)
         let whole: Vec<f32> = (0..SIDE * SIDE)
             .map(|i| f32::from(drawn[i] || land.cells[i].is_some_and(|[_, high]| high < land.level(i))))
             .collect();
-        let origin = land.origin(main);
         Cover {
             origin,
             lowest: lowest_about(&low),
             unbroken: lowest_about(&whole).into_iter().map(|w| w > 0.0).collect(),
-            eye: (eye - origin) / CELL,
+            eye,
+            cells,
         }
     }
 
@@ -417,6 +529,9 @@ impl Cover {
     /// rectangle from `at`, `size` m (64 at most: `ABOUT` cells about the
     /// line to its middle take in all of it).
     pub fn hides(&self, at: Vec2, size: Vec2, level: f32) -> bool {
+        if self.lowest.is_empty() {
+            return false;
+        }
         let lo = ((at - self.origin) / CELL + Vec2::splat(1e-3)).floor();
         let hi = ((at + size - self.origin) / CELL - Vec2::splat(1e-3)).floor();
         if lo.cmplt(Vec2::ZERO).any() || hi.cmpge(Vec2::splat(SIDE as f32)).any() || !(lo.is_finite() && hi.is_finite()) {
@@ -517,7 +632,7 @@ pub(super) mod tests {
         let (mut world, mut map) = (world(), LandMap::default());
         let (eye, now) = (Vec2::splat(100.0), Instant::now());
         let saved = vec![((1000, 1000), kept(31.0)), ((1002, 999), kept(25.0)), ((1200, 1000), kept(90.0))];
-        map.update(&world, eye, &saved, WATER, now);
+        map.update(&world, eye, &saved, None, WATER, now);
         let land = map.land().expect("map").clone();
         assert_eq!(at(&land, eye).map(|g| g[1].round()), Some(31.0));
         assert_eq!(
@@ -527,7 +642,7 @@ pub(super) mod tests {
         );
         assert_eq!(at(&land, Vec2::new(300.0, 100.0)), None, "never seen");
         // nothing new: the same map
-        map.update(&world, eye, &saved, WATER, now);
+        map.update(&world, eye, &saved, None, WATER, now);
         assert_eq!(map.land().expect("map").version, land.version);
         // half of its land, then all of it
         let patches = |world: &mut World, from: u32, to: u32| {
@@ -544,13 +659,13 @@ pub(super) mod tests {
             });
         };
         patches(&mut world, 0, 128);
-        map.update(&world, eye, &saved, WATER, now);
+        map.update(&world, eye, &saved, None, WATER, now);
         assert_eq!(map.land().expect("map").version, land.version, "not at each patch");
         patches(&mut world, 128, 256);
-        map.update(&world, eye, &saved, WATER, now);
+        map.update(&world, eye, &saved, None, WATER, now);
         assert_eq!(at(map.land().expect("map"), eye), Some([27.0, 27.0]));
         // the region forgotten: its land goes from the map
-        map.update(&world, eye, &[], WATER, now);
+        map.update(&world, eye, &[], None, WATER, now);
         assert_eq!(at(map.land().expect("map"), Vec2::new(600.0, -100.0)), None);
     }
 
@@ -566,6 +681,67 @@ pub(super) mod tests {
         assert_eq!(near(180.0), (997, 996));
         // nowhere near the edge from there
         const { assert!(EXTENT * 0.5 - HOLD > 850.0) };
+    }
+
+    /// A patch of the far land, its ground `at` (share of its sides).
+    fn patch(at: impl Fn(Vec2) -> f32) -> Arc<FarPatch> {
+        use aurora_render::far_terrain::{KEPT, PICTURE, SIDE as POINTS};
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        static BLANK: std::sync::OnceLock<aurora_render::bc7::Chain> = std::sync::OnceLock::new();
+        let blank = BLANK.get_or_init(|| {
+            let pixels = vec![255; (PICTURE * PICTURE * 4) as usize];
+            aurora_render::bc7::encode_opaque(&aurora_render::build_mips(PICTURE, PICTURE, pixels, u32::MAX))
+        });
+        let heights = (0..KEPT * KEPT)
+            .map(|k| at((Vec2::new((k % KEPT) as f32, (k / KEPT) as f32) - 1.0) / (POINTS - 1) as f32))
+            .collect();
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(FarPatch::new(id, heights, blank.clone(), Vec::new()).expect("patch"))
+    }
+
+    /// Of a region never visited, the land the far terrain draws stands,
+    /// not the depth it gives the sea there.
+    #[test]
+    fn the_land_drawn_stands_for_a_region_never_visited() {
+        let (world, mut map) = (world(), LandMap::default());
+        let (eye, now) = (Vec2::splat(100.0), Instant::now());
+        // its west half land, 2.5 m over the water
+        let guess = || patch(|p| if p.x < 0.5 { WATER + 2.5 } else { WATER - 8.0 });
+        let far = |origin: Vec2, size: f32, patch: Arc<FarPatch>| FarDrawn {
+            squares: vec![FarSquare {
+                origin,
+                size,
+                real: None,
+                patch,
+                shown: false,
+            }],
+            main: MAIN,
+            eye: Vec3::ZERO,
+            whole: 4000.0,
+        };
+        let saved = vec![((1002, 1000), kept(25.0))];
+        let near = far(Vec2::new(256.0, 0.0), 256.0, guess());
+        map.update(&world, eye, &saved, Some(&near), WATER, now);
+        let first = map.land().expect("map").clone();
+        assert_eq!(at(&first, Vec2::new(300.0, 100.0)), Some([WATER + 2.5; 2]));
+        assert_eq!(at(&first, Vec2::new(480.0, 100.0)), None, "its sea: the open one");
+        // joined into a larger patch: what was seen finer stays, and the
+        // others under it come, but for the land kept
+        let wide = far(Vec2::new(0.0, 0.0), 1024.0, guess());
+        // (a few blocks a frame)
+        for _ in 0..8 {
+            map.update(&world, eye, &saved, Some(&wide), WATER, now);
+        }
+        let next = map.land().expect("map").clone();
+        assert_eq!(at(&next, Vec2::new(480.0, 100.0)), None);
+        assert_eq!(at(&next, Vec2::new(300.0, 300.0)), Some([WATER + 2.5; 2]));
+        assert_eq!(at(&next, Vec2::new(600.0, 100.0)).map(|g| g[0].round()), Some(25.0));
+        // drawn over by nothing for a while: the same map
+        map.update(&world, eye, &saved, Some(&far(Vec2::splat(-90_000.0), 256.0, guess())), WATER, now);
+        assert_eq!(map.land().expect("map").version, next.version);
+        // the far terrain off: gone
+        map.update(&world, eye, &saved, None, WATER, now);
+        assert_eq!(at(map.land().expect("map"), Vec2::new(300.0, 100.0)), None);
     }
 
     /// Every chunk of the regions of `cells` there.
@@ -607,6 +783,8 @@ pub(super) mod tests {
             origin: Vec2::splat(origin),
             size,
             real,
+            patch: patch(|_| 30.0),
+            shown: true,
         };
         let drawn = |squares: Vec<FarSquare>, main, whole| FarDrawn {
             squares,
