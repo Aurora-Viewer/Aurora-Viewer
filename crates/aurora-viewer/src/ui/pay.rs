@@ -473,8 +473,11 @@ impl PayUi {
                 payee.stage = Stage::Sent { amount, balance: None };
                 self.confirmed = earlier.is_none();
             }
-            // (an earlier one's refusal says nothing of this one)
-            Stage::Sending { .. } | Stage::Unanswered { .. } | Stage::Sent { .. } if !success && !self.confirmed && earlier.is_none() => {
+            // (an earlier one's refusal, or another amount's, says nothing of
+            // this one)
+            Stage::Sending { amount: sent, .. } | Stage::Unanswered { amount: sent } | Stage::Sent { amount: sent, .. }
+                if !success && sent == amount && !self.confirmed && earlier.is_none() =>
+            {
                 payee.stage = Stage::Failed(description.to_owned());
             }
             _ => {}
@@ -2614,6 +2617,12 @@ mod tests {
         // the first refused late, then the second taken
         let mut pay = twice();
         assert!(matches!(answer(&mut pay, false, 100), Stage::Sending { .. }));
+        assert_eq!(answer(&mut pay, true, 75), sent(75));
+        // the refusal of another amount, its payment forgotten since
+        let mut pay = twice();
+        pay.unanswered.clear();
+        pay.on_transaction(false, TRANS_GIFT, true, to, 10, "Refused");
+        assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
         assert_eq!(answer(&mut pay, true, 75), sent(75));
         // a grid that names none, the first attempt lost
         let mut pay = twice();
