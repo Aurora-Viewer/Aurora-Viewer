@@ -167,7 +167,11 @@ impl Harness {
     }
 
     fn close(&mut self) {
-        self.open = false;
+        self.set_open(false);
+    }
+
+    pub(super) fn set_open(&mut self, open: bool) {
+        self.open = open;
         self.frame(vec![]);
     }
 

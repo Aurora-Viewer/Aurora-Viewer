@@ -907,6 +907,7 @@ impl LandUi {
                 }
                 self.scripts.open = false;
                 self.picker.open = false;
+                self.picker_parcel = None;
                 self.texture.open = false;
                 self.was_open = false;
             }
@@ -1243,18 +1244,20 @@ impl LandUi {
             }
         }
         if std::mem::take(&mut self.undo_now)
-            && let Some((mut undo, at)) = self.undo.take()
+            && let Some((undo, at)) = self.undo.take()
         {
             // refused (a day change for a parcel outside the agent's
             // region): kept, with the reason, until it expires
             let parcel = world.land.sel.as_ref().and_then(|s| s.parcel.clone());
-            let now = parcel.map_or_else(|| undo.clone(), |p| undo.still_current(&p));
+            let mut now = parcel.map_or_else(|| undo.clone(), |p| undo.still_current(&p));
             if world.land.save_stage(&now, world.main_region, None).is_none() {
                 self.undo = Some((undo, at));
                 self.save_refused = true;
             } else {
-                undo.keep_update_only();
-                self.undo = (!undo.is_empty()).then_some((undo, time));
+                // offered again as it was sent, without the sale another
+                // manager changed: that one would hide the rest
+                now.keep_update_only();
+                self.undo = (!now.is_empty()).then_some((now, time));
                 self.undo_sent = true;
             }
         }

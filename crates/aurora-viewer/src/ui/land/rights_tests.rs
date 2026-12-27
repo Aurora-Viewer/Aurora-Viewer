@@ -214,6 +214,56 @@ fn an_undo_needs_its_right_and_its_own_sale() {
     assert!(for_sale(&mut h) && h.land.undo.is_some());
 }
 
+/// A save of the description and the sale, the price changed by another
+/// manager since: Undo takes back the description alone, and is offered again
+/// for it when the region did not take it.
+#[test]
+fn an_undo_not_taken_is_offered_again_without_another_managers_sale() {
+    let undo = aurora_i18n::tr!("ui-land-m-undo");
+    let mut h = sale(false, ME, ME, false, 0);
+    h.parcel().desc = "Before".into();
+    let real = h.parcel().clone();
+    h.land.stage.update(&real, |u| {
+        u.desc = "After".into();
+        u.flags |= pf::FOR_SALE;
+        u.sale_price = 100;
+    });
+    h.land.save_now = true;
+    h.frame(vec![]);
+    assert!(h.parcel().desc == "After" && h.parcel().sale_price == 100);
+    h.parcel().sale_price = 250;
+    h.click(undo);
+    assert!(h.parcel().desc == "Before" && h.parcel().sale_price == 250);
+    // the region's next answer still has the description saved
+    h.parcel().desc = "After".into();
+    h.click(undo);
+    assert!(h.parcel().desc == "Before" && h.parcel().sale_price == 250, "sent again");
+}
+
+/// About Land closed with its resident picker open, and another parcel
+/// selected: "Choose" opens the picker at the first click.
+#[test]
+fn a_picker_closed_with_the_window_opens_again_for_another_parcel() {
+    for classic in [true, false] {
+        let mut h = sale(classic, ME, ESTATE, false, 0);
+        let choose = |h: &mut Harness| {
+            h.land.pick_for = Some(PickFor::Access);
+            h.land.picker.open("land_avatar_picker", false);
+            h.frame(vec![]);
+            h.land.picker.open
+        };
+        assert!(choose(&mut h));
+        let parcel = h.world.land.sel.as_ref().and_then(|s| s.parcel.clone());
+        h.set_open(false);
+        assert!(!h.land.picker.open, "classic {classic}");
+        h.world.land.select_at(10, glam::vec3(128.0, 128.0, 0.0), (256.0, 256.0));
+        h.world.land.sel.as_mut().unwrap().parcel = parcel;
+        h.parcel().local_id += 1;
+        h.set_open(true);
+        assert!(choose(&mut h), "classic {classic}");
+    }
+}
+
 fn no_longer_manager(h: &mut Harness) {
     let info = h.world.regions.get_mut(&10).and_then(|r| r.info.as_mut()).expect("region");
     Arc::make_mut(info).is_estate_manager = false;

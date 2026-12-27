@@ -890,9 +890,11 @@ fn save_material(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
 }
 
 /// The land a question asks about is no longer the one selected, or no
-/// longer theirs to abandon: the question closes. The reference viewers
-/// divide and join the land of the question whatever is selected since
-/// (startDivideLand's payload).
+/// longer theirs to abandon: the question closes. Aurora's own rule, compared
+/// with LLViewerParcelMgr::startDivideLand and startJoinLand of the Second
+/// Life viewer (indra/newview/llviewerparcelmgr.cpp), whose questions divide
+/// and join the land they were asked for whatever is selected since; nothing
+/// is ported from them here.
 pub(super) fn land_question_ended(tool: &BuildTool, world: &World, question: &Confirm) -> bool {
     match question {
         Confirm::Divide(land) | Confirm::Join(land) => tool.land.selection_local(world) != Some(*land),
