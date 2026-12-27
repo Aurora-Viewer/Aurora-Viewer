@@ -850,7 +850,7 @@ const FLOORS: [Floor; 3] = [
 
 /// The eight that go dark, whole or in part, where the map's corners are placed with
 /// each product and sum rounded, as the processor and a software adapter do. NVIDIA's
-/// cards fuse them, and light these whole; no other has been tried.
+/// cards and Apple's GPUs fuse them, and light these whole; no other has been tried.
 const FUSED: [Floor; 8] = [
     (Vec3::new(212.77753, 185.85278, 2603.525), 13.615559, 0.016131219, 17.534739),
     (Vec3::new(110.645645, 145.75269, 2763.996), 13.869761, 0.6731209, 3.169889),
@@ -952,15 +952,18 @@ fn a_softbox_shadow_is_crisp_where_things_touch_in_a_skybox_gpu() {
 
 /// What the filter pays for a clean floor in a skybox: what stands within a step
 /// of a 32-bit float of the floor, in the lamp's map, is no caster, and that is
-/// more centimetres the farther the lamp is. A plate as low as the first of each
-/// pair casts nothing; the second, a little higher, casts its shadow whole.
+/// more centimetres the farther the lamp is. A plate 3 cm up casts nothing; one as
+/// high as the second height casts its shadow whole. In between, the order in which
+/// a card rounds the clip z decides: at 8 cm in the last scene, an NVIDIA card has
+/// no shadow, and an Apple GPU a whole one (as does the NVIDIA card with the product
+/// and the sum of the clip z fused).
 #[test]
 fn a_low_contact_shadow_is_lost_far_from_the_lamp_in_a_skybox_gpu() {
     on_gpu(|gpu| {
         for (altitude, distance, lost, kept) in [
             (2500.0, 6.0, 0.03, 0.05),
-            (4000.0, 10.0, 0.05, 0.08),
-            (2040.0, 14.0, 0.08, 0.12_f32),
+            (4000.0, 10.0, 0.03, 0.08),
+            (2040.0, 14.0, 0.03, 0.12_f32),
         ] {
             let (none, whole) = (
                 gpu.under_plate(altitude, distance, lost, -0.05),

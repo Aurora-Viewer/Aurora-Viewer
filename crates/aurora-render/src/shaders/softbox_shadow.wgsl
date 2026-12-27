@@ -44,9 +44,9 @@
 // In a skybox, what the rounding of the map cannot tell from a surface is no
 // caster on it (see softbox_point): the farther the lamp, the more centimetres
 // that is, and the contact shadow of what stands so low is lost. Examples, each
-// in a test: a plate casts nothing 3 cm over a floor 2500 m up and 6 m from the
-// lamp, 5 cm over one 4000 m up and 10 m away, 8 cm over one 2040 m up and 14 m
-// away.
+// in a test: a plate 3 cm over the floor casts nothing 2500 m up and 6 m from the
+// lamp, 4000 m up and 10 m away, nor 2040 m up and 14 m away; its shadow is whole
+// from 5, 8 and 12 cm. In between, how the card rounds decides.
 // And some grain is left. A pixel whose reads miss a thin caster is lit whole,
 // a white dot in its shadow. Around one alone (an arm 8 cm wide from 0.4 to 2 m
 // up, a stand 4 cm wide 1 m up, a pole 5 cm wide 1.8 m up), fewer than 1 pixel
