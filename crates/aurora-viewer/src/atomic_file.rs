@@ -159,15 +159,23 @@ pub fn is_temporary(name: &std::ffi::OsStr) -> bool {
         .is_some_and(|name| name.starts_with(".aurora-") && name.ends_with(".tmp"))
 }
 
-/// How the names of the temporary files of this process begin.
-fn own_prefix() -> String {
-    format!(".aurora-{}-", std::process::id())
+/// How the names of the temporary files of this launch begin. Its own id,
+/// not the process's: the system gives that number again, and a sandbox
+/// often the same one at every launch.
+fn own_prefix() -> &'static str {
+    static PREFIX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(".aurora-{}-", uuid::Uuid::new_v4().simple()));
+    &PREFIX
 }
 
-/// Whether `name` is a temporary file of this process: a write of its own,
+/// The name of a new temporary file of this launch.
+pub fn own_temporary() -> String {
+    format!("{}{}.tmp", own_prefix(), uuid::Uuid::new_v4())
+}
+
+/// Whether `name` is a temporary file of this launch: a write of its own,
 /// however long ago it began (the computer slept in the middle of it).
 pub fn is_own_temporary(name: &std::ffi::OsStr) -> bool {
-    is_temporary(name) && name.to_str().is_some_and(|name| name.starts_with(&own_prefix()))
+    is_temporary(name) && name.to_str().is_some_and(|name| name.starts_with(own_prefix()))
 }
 
 fn publish_from_if(
@@ -177,7 +185,7 @@ fn publish_from_if(
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = parent.join(format!("{}{}.tmp", own_prefix(), uuid::Uuid::new_v4()));
+    let temporary = parent.join(own_temporary());
     let result = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
         write(&mut file)?;

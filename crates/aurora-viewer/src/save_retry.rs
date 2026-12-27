@@ -332,6 +332,9 @@ impl OnDemand {
 /// write of the same file that goes through drops the older bytes owed.
 pub struct OwedFiles {
     files: parking_lot::Mutex<Vec<(std::path::PathBuf, Vec<u8>)>>,
+    /// The file being written, for the exit's warning: `files` is held as
+    /// long as a write lasts.
+    writing: parking_lot::Mutex<Option<std::path::PathBuf>>,
     retry: OnDemand,
 }
 
@@ -339,6 +342,7 @@ impl OwedFiles {
     pub const fn new(name: &'static str, what: &'static str) -> Self {
         OwedFiles {
             files: parking_lot::Mutex::new(Vec::new()),
+            writing: parking_lot::Mutex::new(None),
             retry: OnDemand::new(name, what),
         }
     }
@@ -349,10 +353,10 @@ impl OwedFiles {
         let mut files = self.files.lock();
         files.retain(|(p, _)| p != path);
         files.push((path.to_owned(), bytes));
-        let written = Self::write_all(&mut files);
+        let written = self.write_all(&mut files);
         drop(files);
         if written.is_err() {
-            self.retry.ask(move || Self::write_all(&mut self.files.lock()));
+            self.retry.ask(move || self.write_all(&mut self.files.lock()));
         }
         written
     }
@@ -363,9 +367,20 @@ impl OwedFiles {
     }
 
     /// The viewer closing: what is still owed is tried once more
-    /// ([`OnDemand::finish`]).
+    /// ([`OnDemand::finish`]), and the warning names the file it stopped on.
     pub fn finish(&self) {
-        self.retry.finish();
+        if !self.finish_within(EXIT_WAIT) {
+            log::warn!(
+                "{}: the last try of a refused write still runs after {EXIT_WAIT:?}, on {:?}; the viewer closes without it",
+                self.retry.what,
+                self.writing()
+            );
+        }
+    }
+
+    /// The file being written now, if any.
+    fn writing(&self) -> Option<std::path::PathBuf> {
+        self.writing.lock().clone()
     }
 
     /// [`OwedFiles::finish`], waiting `timeout` at most
@@ -376,9 +391,10 @@ impl OwedFiles {
     }
 
     /// Each owed file written; the ones refused stay owed.
-    fn write_all(files: &mut Vec<(std::path::PathBuf, Vec<u8>)>) -> std::io::Result<()> {
+    fn write_all(&self, files: &mut Vec<(std::path::PathBuf, Vec<u8>)>) -> std::io::Result<()> {
         let mut refused = None;
         files.retain(|(path, bytes)| {
+            *self.writing.lock() = Some(path.clone());
             let written = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -391,13 +407,14 @@ impl OwedFiles {
                 }
             }
         });
+        *self.writing.lock() = None;
         refused.map_or(Ok(()), Err)
     }
 
     /// The retry's run, at once (the tests).
     #[cfg(test)]
     pub fn retry_now(&self) {
-        let _ = Self::write_all(&mut self.files.lock());
+        let _ = self.write_all(&mut self.files.lock());
     }
 }
 
@@ -586,6 +603,7 @@ mod tests {
         FILES.retry_now();
         assert_eq!(FILES.owed(&path), None);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(FILES.writing(), None, "no write under way");
         FILES.finish();
         std::fs::remove_dir_all(root).unwrap();
     }

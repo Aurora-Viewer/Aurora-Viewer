@@ -1042,8 +1042,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("aurora-sweep-{}", uuid::Uuid::new_v4()));
         let sub = root.join("a");
         std::fs::create_dir_all(&sub).unwrap();
-        let of = |pid: u32| sub.join(format!(".aurora-{pid}-{}.tmp", uuid::Uuid::new_v4()));
-        let (left, own) = (of(1), of(std::process::id()));
+        // (an earlier launch may have had this one's process id)
+        let left = sub.join(format!(".aurora-{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4()));
+        let own = sub.join(crate::atomic_file::own_temporary());
         for path in [&left, &own, &sub.join("texture"), &sub.join("other.tmp")] {
             std::fs::write(path, [1; 10]).unwrap();
         }

@@ -542,18 +542,17 @@ impl App {
         // screen: the ones it had before, as the settings keep them
         // (`record_window_geometry`)
         let minimized = old.window.is_minimized().unwrap_or(false);
-        let kept = self.settings.window_x.zip(self.settings.window_y);
+        // (AURORA_WINDOW_SIZE is this run's size, never kept)
+        let (width, height) = forced_window_size().unwrap_or((self.settings.window_width.max(800), self.settings.window_height.max(600)));
         let plan = WindowPlan {
             size: if minimized {
-                // (AURORA_WINDOW_SIZE is this run's size, never kept)
-                let (width, height) =
-                    forced_window_size().unwrap_or((self.settings.window_width.max(800), self.settings.window_height.max(600)));
                 winit::dpi::LogicalSize::new(width, height).into()
             } else {
                 old.window.inner_size().into()
             },
             position: if minimized {
-                kept.map(|(x, y)| winit::dpi::PhysicalPosition::new(x, y))
+                // (as at the start: its screen may be gone since)
+                self.kept_placement(event_loop, (width, height)).map(|(position, _)| position)
             } else {
                 old.window.outer_position().ok()
             },
