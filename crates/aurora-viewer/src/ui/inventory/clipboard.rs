@@ -2691,6 +2691,20 @@ mod tests {
         );
     }
 
+    /// Every pane and window greys "Upload assets here…" with the main one.
+    #[test]
+    fn the_importers_state_reaches_the_right_pane_and_the_folder_windows() {
+        let mut h = Harness::new();
+        h.prefs.dual_panel = true;
+        h.st.open_folder_window(id(8000));
+        for busy in [true, false] {
+            h.st.imports_busy = busy;
+            h.frame(Vec::new());
+            assert_eq!(h.dual.imports_busy, busy, "the right pane");
+            assert_eq!(h.st.windows[0].state.imports_busy, busy, "a folder's window");
+        }
+    }
+
     #[test]
     fn folder_window_delete_uses_its_own_selection_and_trash_items_request_purge() {
         let mut h = Harness::new();

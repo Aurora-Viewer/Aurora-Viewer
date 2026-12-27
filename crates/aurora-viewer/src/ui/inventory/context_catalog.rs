@@ -1052,7 +1052,7 @@ fn build_mode(
                     &organize,
                     "file-upload-filled",
                     aurora_i18n::tr!("inventory-upload-assets-here"),
-                    ready && single && can_create,
+                    ready && single && can_create && !st.imports_busy,
                     InvAction::UploadAssets(id),
                 );
             }
@@ -1817,6 +1817,28 @@ mod tests {
         inv.generation += 1;
         assert_eq!(menu(&inv, folder, &facts).0, None, "made again");
     }
+    #[test]
+    fn upload_assets_here_is_greyed_while_the_importer_is_busy() {
+        let mut inv = inventory();
+        let folder = Uuid::from_u128(9_600);
+        inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: inv.root,
+            name: "Tattoos".into(),
+            type_default: -1,
+            ..Default::default()
+        }]);
+        for busy in [false, true] {
+            let st = InventoryUi {
+                imports_busy: busy,
+                ..Default::default()
+            };
+            let c = build(&inv, folder, &st, &InventoryPreferences::default(), &facts());
+            let row = c.entries.iter().find(|e| e.id == "upload-assets-here").expect("upload row");
+            assert_eq!(row.enabled, !busy, "busy={busy}");
+        }
+    }
+
     #[test]
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {
         let mut inv = inventory();

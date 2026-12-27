@@ -665,6 +665,7 @@ impl App {
             self.inventory_ui.merchant_requested = true;
             self.send(NetCommand::RequestInventoryMerchant);
         }
+        self.inventory_ui.imports_busy = !self.imports.can_pick();
         timed!(
             "prepare_inventory_marketplace_commands",
             self.prepare_inventory_marketplace_commands()

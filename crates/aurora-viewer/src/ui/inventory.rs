@@ -1211,6 +1211,8 @@ pub struct InventoryUi {
     dropped_folders: HashSet<Uuid>,
     pub merchant_requested: bool,
     pub merchant: bool,
+    /// The importer takes no pick now (`Imports::can_pick`).
+    pub imports_busy: bool,
     pub pending: Option<Uuid>,
     progress: Option<progress::State>,
     copy_jobs: progress::CopyJobs,
@@ -4493,6 +4495,7 @@ pub fn show(
         dual.contents_notice.clone_from(&st.contents_notice);
         dual.thumbnail_notice.clone_from(&st.thumbnail_notice);
         dual.merchant = st.merchant;
+        dual.imports_busy = st.imports_busy;
         dual.marketplace_commands.clone_from(&st.marketplace_commands);
         dual.plays.clone_from(&st.plays);
         clipboard::prepare(dual);
@@ -4786,6 +4789,7 @@ pub fn show(
         w.state.contents_notice.clone_from(&st.contents_notice);
         w.state.thumbnail_notice.clone_from(&st.thumbnail_notice);
         w.state.merchant = st.merchant;
+        w.state.imports_busy = st.imports_busy;
         w.state.marketplace_commands.clone_from(&st.marketplace_commands);
         w.state.plays.clone_from(&st.plays);
         let before = (w.state.clipboard.clone(), w.state.cut);

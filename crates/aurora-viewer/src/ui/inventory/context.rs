@@ -342,7 +342,7 @@ pub(super) fn new_menu(
             p,
             "file-upload-filled",
             aurora_i18n::tr!("inventory-upload-assets-here"),
-            enabled,
+            enabled && !st.imports_busy,
             InvAction::UploadAssets(id),
             actions,
         );
@@ -583,6 +583,59 @@ mod tests {
                 );
             },
         ))
+    }
+    #[test]
+    fn the_new_menu_greys_upload_assets_here_while_the_importer_is_busy() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let target = Uuid::from_u128(1);
+        for busy in [false, true] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let mut st = InventoryUi {
+                imports_busy: busy,
+                ..Default::default()
+            };
+            let mut prefs = InventoryPreferences::default();
+            let mut actions = Vec::new();
+            let mut frame = |events| {
+                headless_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| new_menu(ui, &p, target, true, false, &mut st, &mut prefs, &mut actions),
+                ))
+            };
+            for _ in 0..4 {
+                frame(Vec::new());
+            }
+            let label = aurora_i18n::tr!("inventory-upload-assets-here");
+            let row = frame(Vec::new())
+                .shapes
+                .iter()
+                .find_map(|shape| text_position(&shape.shape, label))
+                .expect("the entry")
+                + egui::vec2(24.0, 8.0);
+
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(row),
+                    egui::Event::PointerButton {
+                        pos: row,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+
+            let asked = actions
+                .iter()
+                .any(|action| matches!(action, InvAction::UploadAssets(folder) if *folder == target));
+            assert_eq!(asked, !busy, "busy={busy}");
+        }
     }
     #[test]
     fn asset_uuid_copy_follows_legacy_types_permissions_and_available_assets() {

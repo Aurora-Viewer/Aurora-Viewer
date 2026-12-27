@@ -136,6 +136,7 @@ impl InventoryUi {
         window.state.cut = self.cut;
         window.state.pending = self.pending;
         window.state.merchant = self.merchant;
+        window.state.imports_busy = self.imports_busy;
         window
     }
 
