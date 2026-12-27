@@ -745,13 +745,22 @@ pub fn leads_to_script(url: &str) -> bool {
 /// (`/cap/<id>`). Its preview never loads by itself, whatever the trust of
 /// its domain. Read on the URL alone, when a line's previews are decided.
 pub fn waits_for_click(url: &str) -> bool {
+    leads_to_region(url, None)
+}
+
+/// [`waits_for_click`] for an address the preview of `from` leads to: the
+/// very server the user clicked, port included, is not another one (a
+/// picture site of the user's own answering on another port,
+/// `services::picture_host_ok`).
+fn leads_to_region(url: &str, from: Option<&reqwest::Url>) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
         return false;
     };
+    let same_server = from.is_some_and(|from| from.origin() == parsed.origin());
     let Some(host) = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
         return false;
     };
-    parsed.port().is_some()
+    (parsed.port().is_some() && !same_server)
         || parsed.path().to_ascii_lowercase().contains("/cap/")
         || host.split('.').any(|label| label.starts_with("simhost"))
         || REGION_DOMAINS.iter().any(|domain| in_domain(&host, domain))
@@ -896,7 +905,8 @@ fn configure(redirects: Redirects, builder: reqwest::ClientBuilder) -> reqwest::
         let off_limits = off_limits(redirects, attempt.previous().first(), attempt.url());
         // a redirect never leads a preview to a region (`waits_for_click`):
         // only a link the user clicked may name one
-        if attempt.previous().len() >= MAX_REDIRECTS || off_limits || waits_for_click(to) || crate::link_trust::leads_to_local_network(to) {
+        let region = leads_to_region(to, attempt.previous().first());
+        if attempt.previous().len() >= MAX_REDIRECTS || off_limits || region || crate::link_trust::leads_to_local_network(to) {
             attempt.stop()
         } else {
             attempt.follow()
@@ -1116,7 +1126,7 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
     match crate::link_trust::classify(&source) {
         Trust::Dangerous(_) => return Err(Failure::Unavailable),
         Trust::Unknown if trusted_only => return Err(Failure::Unavailable),
-        _ if waits_for_click(&source) => return Err(Failure::Unavailable),
+        _ if leads_to_region(&source, reqwest::Url::parse(url.trim()).ok().as_ref()) => return Err(Failure::Unavailable),
         _ => {}
     }
     let picture = fetch_picture(client, &source).await?;
@@ -1782,6 +1792,30 @@ mod tests {
         ] {
             assert!(!waits_for_click(url), "{url}");
         }
+    }
+
+    /// A page the user clicked on another port leads to its picture there,
+    /// and to no other port, server or capability.
+    #[test]
+    fn a_clicked_page_leads_to_its_own_port_only() {
+        let page = reqwest::Url::parse("https://cloud.example.org:8443/s/DemoShare7xKq2").unwrap();
+        assert!(waits_for_click(page.as_str()), "the page itself waits for a click");
+        assert!(!leads_to_region(
+            "https://cloud.example.org:8443/s/DemoShare7xKq2/preview",
+            Some(&page)
+        ));
+        assert!(!leads_to_region("https://cloud.example.org/s/DemoShare7xKq2/preview", Some(&page)));
+        for url in [
+            "https://cloud.example.org:12043/s/a.png",
+            "http://cloud.example.org:8443/s/a.png",
+            "https://pics.example.net:8443/s/a.png",
+            "https://cloud.example.org:8443/cap/demo/a.png",
+        ] {
+            assert!(leads_to_region(url, Some(&page)), "{url}");
+        }
+        // a page without a port, whose preview may load by itself
+        let plain = reqwest::Url::parse("https://cloud.example.org/s/DemoShare7xKq2").unwrap();
+        assert!(leads_to_region("https://cloud.example.org:8443/s/a.png", Some(&plain)));
     }
 
     /// A picture site's page gets a card (#1063), which waits for a click

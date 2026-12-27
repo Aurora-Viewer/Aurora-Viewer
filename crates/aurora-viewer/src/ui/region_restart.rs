@@ -25,7 +25,8 @@
 //! `world/region_restart.rs`; the app drives both (`app/region_restart.rs`).
 
 use crate::theme::Palette;
-use crate::ui::{menu, widgets};
+use crate::ui::menu;
+use crate::ui::widgets::{self, ChoiceList as _};
 use crate::world::region_restart::{Level, Phase, Restart};
 use egui::emath::easing;
 use egui::epaint::{PathShape, PathStroke};
@@ -1085,11 +1086,11 @@ pub fn legacy_box(
             egui::ComboBox::from_id_salt("region_restarting_landmarks")
                 .width(182.0)
                 .selected_text(selected)
-                .show_ui(&mut child, |ui| {
+                .show_choices(&mut child, |ui| {
                     let mut sorted: Vec<&Landmark> = landmarks.iter().collect();
                     sorted.sort_by_key(|l| crate::natural_order::key(&l.name));
                     for l in sorted {
-                        ui.selectable_value(pick, Some(l.asset), &l.name);
+                        widgets::choice_value(ui, pick, Some(l.asset), &l.name);
                     }
                 });
             if widgets::action_button(&mut child, p, "arrow-right", "", widgets::ActionKind::Flat, Vec2::new(28.0, 23.0))

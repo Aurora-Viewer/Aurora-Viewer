@@ -461,6 +461,8 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.proxy.socks_enabled = true;
+        s.proxy.socks_host = "proxy.of.this.pc.test".into();
         s.proxy.web_host = "proxy.test".into();
         s.select_chat_log_account("agni", Uuid::from_u128(1));
         s.select_chat_log_account("agni", Uuid::from_u128(2));

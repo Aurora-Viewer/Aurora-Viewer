@@ -229,7 +229,7 @@ mod tests {
         let prim = Measure::of(GeomKey::Prim { hash: 1, lod: 3 }, 5.0);
         assert_eq!(prim, Some(Measure { area: 5.0, sculpt: false }));
         assert!(Measure::of(GeomKey::Sculpt { hash: 1, lod: 3 }, 5.0).is_some_and(|m| m.sculpt));
-        assert!(Measure::of(GeomKey::SculptPlaceholder { hash: 1, lod: 3 }, 5.0).is_some_and(|m| m.sculpt));
+        assert!(Measure::of(GeomKey::SculptPlaceholder { hash: 1, lod: 3, part: 0 }, 5.0).is_some_and(|m| m.sculpt));
         let mesh = GeomKey::Mesh {
             id: uuid::Uuid::nil(),
             lod: 3,

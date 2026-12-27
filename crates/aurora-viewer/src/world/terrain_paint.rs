@@ -63,8 +63,8 @@ impl PaintMap {
 
 fn resolution(max_dimension: u32, max_upload: u64) -> u32 {
     let mut size = 2048.min(max_dimension);
-    // Include mip levels and their padded rows. Small staging pools use a
-    // 1024 px map rather than a large synchronous frame-thread copy.
+    // Include mip levels and their padded rows. A card with little memory
+    // gets a map of 1024 px (`StagingPool::max_region_bytes`).
     while size > 16 && u64::from(size).pow(2) * 6 > max_upload {
         size /= 2;
     }

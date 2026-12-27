@@ -198,6 +198,10 @@ pub fn parse_info(address: &str, bytes: &[u8]) -> Result<Grid, Error> {
     if root.name != "gridinfo" {
         return Err(Error::Metadata);
     }
+    // Firestorm keeps these pages as they come. One that is no web address
+    // ("mailto:…", no scheme) only leaves its own button unavailable: it does
+    // not refuse the grid.
+    let page = |value: String| if web_url(&value).is_some() { value } else { String::new() };
     for node in root.elements() {
         let value = node.text().trim().to_owned();
         match node.name.as_str() {
@@ -205,13 +209,13 @@ pub fn parse_info(address: &str, bytes: &[u8]) -> Result<Grid, Error> {
             "gridnick" => grid.nickname = value,
             "login" if !value.is_empty() => grid.login = value,
             "gatekeeper" => grid.gatekeeper = value,
-            "welcome" => grid.welcome = value,
-            "register" => grid.register = value,
-            "password" => grid.password = value,
-            "help" => grid.help = value,
-            "about" => grid.about = value,
-            "search" => grid.search = value,
-            "web_profile_url" | "profileuri" => grid.profile = value,
+            "welcome" => grid.welcome = page(value),
+            "register" => grid.register = page(value),
+            "password" => grid.password = page(value),
+            "help" => grid.help = page(value),
+            "about" => grid.about = page(value),
+            "search" => grid.search = page(value),
+            "web_profile_url" | "profileuri" => grid.profile = page(value),
             // gridInfoResponderCB: "sic! economy and helperuri is 2 names
             // for the same". A malformed one only leaves Buy L$ unavailable.
             "helperuri" | "economy" if web_url(&value).is_some() => grid.helper = value,
@@ -549,13 +553,21 @@ mod tests {
             b"<gridinfo>",
             b"<gridinfo><login>file:///tmp/grid</login></gridinfo>",
             b"<gridinfo><login>https://login.aditi.lindenlab.com/cgi-bin/login.cgi</login></gridinfo>",
-            b"<gridinfo><welcome>javascript:alert(1)</welcome></gridinfo>",
         ] {
             assert!(parse_info("grid.example", body).is_err());
         }
         let grid = parse_info("grid.example", b"<gridinfo><economy>javascript:alert(1)</economy></gridinfo>")
             .expect("a bad helper is dropped, not the grid");
         assert!(grid.helper_page().is_none());
+        // the other pages too
+        let grid = parse_info(
+            "grid.example",
+            b"<gridinfo><welcome>javascript:alert(1)</welcome><help>mailto:help@grid.example</help>\
+              <about>www.grid.example</about><search>https://grid.example/search</search></gridinfo>",
+        )
+        .expect("bad pages are dropped, not the grid");
+        assert!(grid.welcome.is_empty() && grid.help.is_empty() && grid.about.is_empty());
+        assert_eq!(grid.search, "https://grid.example/search");
     }
 
     #[test]

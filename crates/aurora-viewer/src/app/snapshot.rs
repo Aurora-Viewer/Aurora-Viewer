@@ -590,6 +590,8 @@ pub(super) struct Snapshots {
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
     /// The studio lights lit the world last frame (`app::placed_lights`).
     pub(super) placed_lit: bool,
+    /// The world's lights were left out last frame (`App::placed_only`).
+    pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
     /// light was when they were grabbed (its slot, global metres).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
@@ -611,6 +613,8 @@ pub(super) struct Snapshots {
     pub(super) isolate_hover: Option<Uuid>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
+    /// The Build tools over it (app/photo_edit.rs).
+    pub(super) edit: super::photo_edit::PhotoEdit,
 }
 
 impl Snapshots {
@@ -823,6 +827,8 @@ struct DemoViewfinder {
     menu: bool,
     help: bool,
     drawer: bool,
+    /// The drawer's tab.
+    tab: crate::ui::snapshot::Tab,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -851,6 +857,8 @@ struct DemoViewfinder {
     poser: bool,
     /// The inventory opened over it (the dock's Inventory, #2349).
     inventory: bool,
+    /// Edit on, with an object selected (the dock's Edit).
+    edit: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -1035,6 +1043,7 @@ impl Default for Snapshots {
             vf_tick_slot: None,
             quality_drawn: None,
             placed_lit: false,
+            world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,
             roll_kept: 0.0,
@@ -1044,6 +1053,7 @@ impl Default for Snapshots {
             isolate_point: None,
             isolate_hover: None,
             inventory_over: Default::default(),
+            edit: Default::default(),
         }
     }
 }
@@ -1342,7 +1352,8 @@ impl App {
         // window's size too (a card over its budget cannot hold the live
         // frame either), and gives the photo up once the parts are down to
         // `snapshot::MIN_REFUSED_PIXELS`
-        let overlaid = job.tiles.len() == 1 && (job.interface || job.huds);
+        let overlays = job.interface || job.huds;
+        let overlaid = job.tiles.len() == 1 && overlays;
         if snapshot::draw_again(answer.as_ref().map(|(_, _, pixels)| pixels.as_slice()), job.cutout, overlaid)
             && !renderer.device_lost()
             && if answer.is_none() {
@@ -1353,7 +1364,7 @@ impl App {
         {
             let part = (job.next + 1, job.tiles.len());
             let missing = answer.is_none();
-            let tiles = self.photo_tiles(renderer, size);
+            let tiles = self.photo_tiles(renderer, size, overlays);
             log::warn!(
                 "photo: part {} of {} ({} x {}) {}: drawn again in {} part(s)",
                 part.0,
@@ -1769,7 +1780,6 @@ impl App {
         } else {
             self.photo_size(window)
         };
-        let s = &self.settings.snapshot;
         let size = if purpose.quiet() {
             let (w, h) = full;
             let side = if purpose == Purpose::Preview {
@@ -1799,14 +1809,15 @@ impl App {
             self.world.photo_isolation.set_picking(false);
         }
         self.snapshots.gpu_cost.new_photo();
-        let tiles = self.photo_tiles(renderer, size);
+        let (interface, huds) = self.photo_overlays(full, window, outfit);
+        let tiles = self.photo_tiles(renderer, size, interface || huds);
         if !purpose.quiet() {
             log::info!(
                 "photo: {} x {} planned in {} part(s), at most {} Mpx a pass (memory and GPU time; {} bytes a pixel, {})",
                 size.0,
                 size.1,
                 tiles.len(),
-                self.photo_max_pixels(renderer) / 1_000_000,
+                self.photo_max_pixels(renderer).min(self.photo_ordered_pixels(renderer)) / 1_000_000,
                 snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer)),
                 if self.snapshots.target_bytes.is_some() {
                     "measured"
@@ -1815,14 +1826,6 @@ impl App {
                 }
             );
         }
-        // an outfit's picture shows the outfit: never the interface, the
-        // HUDs or the photo's looks, whatever the Photo window has chosen
-        let interface = super::photo_inventory::photo_interface(
-            s.interface,
-            snapshot::same_proportions(full, window),
-            outfit,
-            self.photo_full_frame(),
-        );
         // (with the ambient occlusion on: GTAO may be forced over its method)
         let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
         // (the outfit's photo mode keeps the viewfinder's looks: the
@@ -1852,7 +1855,7 @@ impl App {
             waiting: None,
             pixels: Vec::new(),
             interface,
-            huds: !outfit && s.huds,
+            huds,
             started: Instant::now(),
             supersample,
             cutout: self.world.photo_isolation.empty_background(),
@@ -2070,8 +2073,9 @@ impl App {
     /// band its effects need: the bloom and the depth of field (at the blur
     /// this photo gets, its `max_coc` grows with its height) read the image
     /// farther than the screen-space passes, and the contact shadows as far
-    /// as their rays reach at this photo's scale.
-    fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32)) -> Vec<snapshot::TilePass> {
+    /// as their rays reach at this photo's scale. `overlaid`: it shows the
+    /// interface or the HUDs (`photo_overlays`).
+    fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
         let dof = self
             .photo_dof_max_coc(size, renderer.size())
@@ -2084,7 +2088,14 @@ impl App {
             .max(aurora_render::bloom_tile_reach(bloom))
             .max(dof)
             .max(contact);
-        snapshot::plan(size, self.photo_max_side(renderer), self.photo_max_pixels(renderer), guard)
+        snapshot::plan_ordered(
+            size,
+            self.photo_max_side(renderer),
+            self.photo_max_pixels(renderer),
+            self.photo_ordered_pixels(renderer),
+            overlaid,
+            guard,
+        )
     }
 
     /// The largest side drawn in one pass: the card's, or in demo
@@ -2104,6 +2115,20 @@ impl App {
             aurora_render::AntiAliasing::Msaa(n) => renderer.msaa_supported().iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
             _ => 1,
         }
+    }
+
+    /// Whether a photo of `full` shows the interface, and the HUDs, which one
+    /// in parts leaves out. An outfit's picture shows the outfit: neither of
+    /// them, whatever the Photo window has chosen.
+    fn photo_overlays(&self, full: (u32, u32), window: (u32, u32), outfit: bool) -> (bool, bool) {
+        let s = &self.settings.snapshot;
+        let interface = super::photo_inventory::photo_interface(
+            s.interface,
+            snapshot::same_proportions(full, window),
+            outfit,
+            self.photo_full_frame(),
+        );
+        (interface, !outfit && s.huds)
     }
 
     /// The GPU time a part is planned within (ms).
@@ -2130,6 +2155,18 @@ impl App {
             .read(&renderer.device)
             .map_or(DEFAULT_TARGET_BYTES, |m| m.budget.saturating_sub(m.usage) / 2);
         snapshot::pass_pixels(free, per_pixel, renderer.size()).min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
+    }
+
+    /// The most pixels of a pass that keeps the exact order of the
+    /// transparent surfaces, while the viewfinder has it
+    /// (`snapshot::ordered_pixels`): a larger one draws them sorted, unlike
+    /// the viewfinder (54 Mpx on a card with bindings of 4 GB: an 8K photo
+    /// has its lists, one of 16K in one pass had none).
+    fn photo_ordered_pixels(&self, renderer: &Renderer) -> u64 {
+        self.snapshots
+            .target_memory
+            .filter(|m| m.blend_lists > 0)
+            .map_or(u64::MAX, |m| snapshot::ordered_pixels(renderer.blend_lists_most(), m.world_pixels))
     }
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and
@@ -2595,6 +2632,7 @@ impl App {
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
         let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
         self.snapshots.inventory_over.follow(full_frame, facts);
+        self.photo_edit_follow();
         if !full_frame {
             crate::ui::widgets::end_photo_windows(&self.egui_ctx);
         }
@@ -3370,6 +3408,8 @@ LUT_3D_SIZE {n}
         }
         let window = renderer.size();
         let photo = self.photo_size(window);
+        let (interface, huds) = self.photo_overlays(photo, window, self.outfit_photo_mode());
+        let overlays = interface || huds;
         // (not while it climbs: it is on its way up, not held back)
         let quality_reduced = self.settings.photo_held.is_some() && self.snapshots.fit.as_ref().is_some_and(|f| f.step > 0 && !f.climbing);
         // (the panel shows it in its own line, the viewfinder once at the top)
@@ -3395,7 +3435,7 @@ LUT_3D_SIZE {n}
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
-            let tiles = self.photo_tiles(renderer, photo).len();
+            let tiles = self.photo_tiles(renderer, photo, overlays).len();
             // (held with this pass's clock, before a progress or the line
             // itself is drawn)
             self.photo_refusals_hold(ctx.input(|i| i.time));
@@ -3473,7 +3513,10 @@ LUT_3D_SIZE {n}
                 crate::camera::DEFAULT_FOV,
                 photo,
             ));
-            if !self.snapshots.inventory_over.keeps_full_frame() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let editing = self.photo_editing();
+            let inventory = self.snapshots.inventory_over.keeps_full_frame();
+            let edit = self.snapshots.edit.keeps_full_frame(editing);
+            if !inventory && !edit && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {
@@ -3481,7 +3524,7 @@ LUT_3D_SIZE {n}
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
-            let tiles = self.photo_tiles(renderer, photo).len();
+            let tiles = self.photo_tiles(renderer, photo, overlays).len();
             self.photo_folder_text();
             let s = &self.snapshots;
             let busy = if let Some(line) = self.capture_360.busy_line() {
@@ -3661,9 +3704,13 @@ LUT_3D_SIZE {n}
 
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
-    /// closes, then the inventory over the picture, the free camera comes
+    /// closes, then the selection, Edit and the inventory over the picture,
+    /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        if self.photo_edit_asks() {
+            return true;
+        }
         if self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
             if v.countdown.is_some() {
@@ -3682,9 +3729,8 @@ LUT_3D_SIZE {n}
                 v.isolate = false;
                 v.presets = false;
                 v.light = false;
-            } else if !self.build.selection.is_empty() {
-                self.build.deselect_all(&self.world);
-                self.flush_build();
+            } else if self.photo_edit_escape() {
+                // Edit's own steps, or the selection's
             } else if self.snapshots.inventory_over.escape() {
                 // the inventory over the picture closes, the shot stays
             } else if self.camera.free().is_some() {
@@ -3698,9 +3744,7 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.photo_full_frame() {
-            if !self.build.selection.is_empty() {
-                self.build.deselect_all(&self.world);
-                self.flush_build();
+            if self.photo_edit_escape() {
                 return true;
             }
             if self.snapshots.inventory_over.escape() {
@@ -4300,6 +4344,13 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    tab: if has("camera") {
+                        crate::ui::snapshot::Tab::Camera
+                    } else if has("lens") {
+                        crate::ui::snapshot::Tab::Focus
+                    } else {
+                        crate::ui::snapshot::Tab::Photo
+                    },
                     aperture: has("aperture"),
                     light: has("light") || windlight,
                     focus_mode: if has("mf") {
@@ -4334,6 +4385,7 @@ LUT_3D_SIZE {n}
                     },
                     poser: has("poser"),
                     inventory: has("inventory"),
+                    edit: has("edit"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4466,6 +4518,7 @@ LUT_3D_SIZE {n}
                     self.camera.roll = v.tilt.to_radians();
                 }
                 self.snapshots.ui.freeze_world = v.frozen;
+                self.snapshots.ui.tab = v.tab;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
@@ -4488,6 +4541,13 @@ LUT_3D_SIZE {n}
                 self.snapshots.quality_ask = v.quality_warning;
             }
         }
+        // Edit pressed once the photo mode has begun, then an object clicked
+        if self.frame_count == 604 && demo.viewfinder.as_ref().is_some_and(|v| v.edit) {
+            self.photo_edit_demo();
+        }
+        let Some(demo) = self.snapshots.demo.as_ref() else {
+            return;
+        };
         // (once the settings are laid out)
         if self.frame_count == 640 && (demo.dof.is_some() || demo.viewfinder.as_ref().is_some_and(|v| v.drawer && v.aperture)) {
             self.snapshots.ui.reveal_dof = true;
