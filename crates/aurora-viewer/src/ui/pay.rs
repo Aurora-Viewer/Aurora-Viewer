@@ -37,7 +37,7 @@ use super::widgets::{self, ActionKind, DialogButton, Floater, Modal};
 use crate::interaction::{Action, Interactions};
 use crate::theme::Palette;
 use crate::world::World;
-use aurora_net::NetCommand;
+use aurora_net::{NetCommand, NetEvent};
 use egui::{Align, Layout, RichText, Sense, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -57,6 +57,13 @@ const TRANS_GIFT: i32 = 5001;
 const TRANS_PAY_OBJECT: i32 = 5008;
 /// How long the window waits for the server before it says there is no answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
+
+/// A payment without an answer for this long gets none: it no longer stands
+/// between a newer one alike and its answer.
+const ANSWER_LOST: Duration = Duration::from_secs(180);
+
+/// The transactions remembered, so that one told twice answers once.
+const RECENT_TRANSACTIONS: usize = 64;
 
 const WIDTH: f32 = 380.0;
 const BUTTON_H: f32 = 30.0;
@@ -115,13 +122,30 @@ enum Stage {
 
 /// A payment sent whose answer no window waits for any more, or one to an
 /// object: a late answer must not be taken for a newer payment's.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct Unanswered {
     /// Paid to an object, not given to a resident or a group.
     object: bool,
     /// Who gets the L$: an object's owner, or its group.
     to: Uuid,
     amount: i32,
+    /// When it was sent, or its window stopped waiting for it.
+    since: Instant,
+}
+
+impl Unanswered {
+    fn new(object: bool, to: Uuid, amount: i32) -> Self {
+        Self {
+            object,
+            to,
+            amount,
+            since: Instant::now(),
+        }
+    }
+
+    fn alike(&self, object: bool, to: Uuid, amount: i32) -> bool {
+        (self.object, self.to, self.amount) == (object, to, amount)
+    }
 }
 
 /// How long an object's window waits for the new balance after its payment
@@ -190,6 +214,8 @@ pub struct PayUi {
     /// The payments without an answer yet, oldest first, but the one the
     /// resident's window waits for (`Payee::stage`).
     unanswered: Vec<Unanswered>,
+    /// The last transactions told, by id.
+    recent: std::collections::VecDeque<Uuid>,
     /// The last balance seen: on a grid that names no transaction, the
     /// payment is what takes its amount off it.
     last_balance: Option<i32>,
@@ -353,11 +379,7 @@ impl PayUi {
         if let Some(payee) = self.payee.as_ref()
             && let Stage::Sending { amount, .. } | Stage::Unanswered { amount } = payee.stage
         {
-            self.unanswered.push(Unanswered {
-                object: false,
-                to: payee.id,
-                amount,
-            });
+            self.unanswered.push(Unanswered::new(false, payee.id, amount));
         }
     }
 
@@ -375,7 +397,8 @@ impl PayUi {
         self.payee = None;
     }
 
-    /// A payment to an object just left (`Interactions::confirm`).
+    /// A payment to an object just left (`Interactions::confirm`), RLVa
+    /// having let it through.
     pub fn object_sent(&mut self, command: &NetCommand, state: &Interactions, world: &World) {
         let props = state.paid.as_ref().and_then(|d| d.props.as_ref());
         let (NetCommand::PayObject { amount, .. }, Some(props)) = (command, props) else {
@@ -383,31 +406,54 @@ impl PayUi {
         };
         let to = if props.owner_id.is_nil() { props.group_id } else { props.owner_id };
         self.last_balance = world.balance;
-        self.unanswered.push(Unanswered {
-            object: true,
-            to,
-            amount: *amount,
-        });
+        self.unanswered.push(Unanswered::new(true, to, *amount));
         if let Some(shown) = self.object_receipt.as_mut() {
             shown.to = to;
         }
     }
 
-    /// The outcome of a transaction (MoneyBalanceReply's TransactionInfo);
+    /// The outcome of a transaction (MoneyBalanceReply's TransactionInfo),
+    /// once: a reply told again, by its id, answers no other payment.
+    pub fn on_money(&mut self, event: &NetEvent, agent: Uuid) {
+        let NetEvent::MoneyTransaction {
+            id,
+            success,
+            kind,
+            source,
+            dest,
+            amount,
+            description,
+            ..
+        } = event
+        else {
+            return;
+        };
+        if !id.is_nil() {
+            if self.recent.contains(id) {
+                return;
+            }
+            if self.recent.len() >= RECENT_TRANSACTIONS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(*id);
+        }
+        self.on_transaction(*success, *kind, *source == agent, *dest, *amount, description);
+    }
+
     /// `mine`: the agent paid, not another resident one of our vendors.
-    pub fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, amount: i32, description: &str) {
+    fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, amount: i32, description: &str) {
         self.names_transactions = true;
         let object = kind == TRANS_PAY_OBJECT;
         if !mine || !(object || kind == TRANS_GIFT) {
             return;
         }
         // several alike: the answers come in the order of the payments
-        let answered = Unanswered { object, to: dest, amount };
-        let earlier = self.unanswered.iter().position(|sent| *sent == answered);
+        self.unanswered.retain(|sent| sent.since.elapsed() < ANSWER_LOST);
+        let earlier = self.unanswered.iter().position(|sent| sent.alike(object, dest, amount));
         if let Some(earlier) = earlier {
             self.unanswered.remove(earlier);
         }
-        let last = !self.unanswered.contains(&answered);
+        let last = !self.unanswered.iter().any(|sent| sent.alike(object, dest, amount));
         if object {
             if let Some(shown) = self.object_receipt.as_mut() {
                 shown.answered |= earlier.is_some() && success && last && (shown.to, shown.amount) == (dest, amount);
@@ -479,6 +525,7 @@ impl PayUi {
     /// resident's window waits for (`shown`: its payee and amount).
     fn debited(&mut self, taken: Option<i32>, shown: Option<(Uuid, i32)>) -> bool {
         let Some(amount) = taken else { return false };
+        self.unanswered.retain(|sent| sent.since.elapsed() < ANSWER_LOST);
         let shown = shown.filter(|(_, sent)| *sent == amount).map(|(to, _)| to);
         let mut others = self.unanswered.iter().filter(|sent| sent.amount == amount);
         let only_shown = shown.is_some_and(|to| others.all(|sent| !sent.object && sent.to == to));
@@ -1614,7 +1661,6 @@ fn sent(ui: &mut egui::Ui, p: &Palette, name: &str, amount: i32, balance: Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aurora_net::NetEvent;
     use widgets::elide_tests::Frames;
 
     /// The Aurora look with its terminal or its Pay button alone, and no
@@ -2481,6 +2527,54 @@ mod tests {
         object_paid(&mut pay, &world, 7, 25);
         answer(&mut pay, false, 7, 25);
         assert!(!accepted(&pay) && pay.unanswered.is_empty());
+        // an answer lost for good does not stand before the next for ever
+        object_paid(&mut pay, &world, 7, 25);
+        let Some(long_ago) = Instant::now().checked_sub(ANSWER_LOST) else {
+            return;
+        };
+        pay.unanswered[0].since = long_ago;
+        object_paid(&mut pay, &world, 7, 25);
+        answer(&mut pay, true, 7, 25);
+        assert!(accepted(&pay));
+    }
+
+    /// The same reply told twice answers one payment.
+    #[test]
+    fn a_reply_told_again_answers_no_other_payment() {
+        let (agent, to) = (Uuid::from_u128(50), Uuid::from_u128(1));
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        let reply = |id, success, kind, dest| NetEvent::MoneyTransaction {
+            id: Uuid::from_u128(id),
+            success,
+            kind,
+            source: agent,
+            source_group: false,
+            dest,
+            dest_group: false,
+            amount: 25,
+            item: String::new(),
+            description: "Refused".into(),
+        };
+        let mut pay = PayUi::default();
+        object_paid(&mut pay, &world, 7, 25);
+        object_paid(&mut pay, &world, 7, 25);
+        let first = reply(1, true, TRANS_PAY_OBJECT, Uuid::from_u128(7));
+        pay.on_money(&first, agent);
+        pay.on_money(&first, agent);
+        assert!(!accepted(&pay));
+        pay.on_money(&reply(2, true, TRANS_PAY_OBJECT, Uuid::from_u128(7)), agent);
+        assert!(accepted(&pay));
+        // "Pay again": the first success told twice hides no refusal
+        pay.open(to, false);
+        pay.give(25, &world, &mut Vec::new());
+        pay.pay_again();
+        pay.give(25, &world, &mut Vec::new());
+        let first = reply(3, true, TRANS_GIFT, to);
+        pay.on_money(&first, agent);
+        pay.on_money(&first, agent);
+        pay.on_money(&reply(4, false, TRANS_GIFT, to), agent);
+        assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Failed("Refused".into()));
     }
 
     /// "Pay again" after no answer: the late answer of the first attempt and

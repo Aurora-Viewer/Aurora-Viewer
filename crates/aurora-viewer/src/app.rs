@@ -3206,6 +3206,8 @@ impl App {
                 return;
             }
         }
+        // (not before: a payment refused above waits for no answer)
+        self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
         // one grant of rights in flight per friend (world/friend_rights.rs):
         // a newer choice waits for the server's answer to the one sent
         if let NetCommand::GrantUserRights { friend, rights } = cmd
@@ -4798,20 +4800,10 @@ impl App {
         if self.bridge_runtime.event(&mut self.world, &ev, Instant::now()) {
             return;
         }
-        if let NetEvent::MoneyTransaction {
-            success,
-            kind,
-            source,
-            dest,
-            amount,
-            ref description,
-            ..
-        } = ev
-        {
+        if let NetEvent::MoneyTransaction { .. } = ev {
             self.record_money(&ev);
             self.world.payment(&ev);
-            self.pay_ui
-                .on_transaction(success, kind, source == self.world.agent_id, dest, amount, description);
+            self.pay_ui.on_money(&ev, self.world.agent_id);
             return;
         }
         if let NetEvent::Balance(balance) = ev {
@@ -19689,7 +19681,6 @@ impl App {
         }
         if let Some(amount) = a.object_confirm {
             if let Some(cmd) = self.interactions.confirm(&self.world, amount) {
-                self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
                 self.send(cmd);
             } else if let Some(missing) = self.interactions.take_shortfall() {
                 // give_money: LLFloaterBuyCurrency::buyCurrency for the missing L$
