@@ -6834,6 +6834,10 @@ impl Session<'_> {
                     emit(self.sh, NetEvent::InventoryCreated(item));
                 }
             }
+        } else if let Some(events) = inventory_updates::descendents(pkt, self.agent_id())? {
+            for event in events {
+                emit(self.sh, event);
+            }
         } else if let Some(events) = inventory_updates::removals_and_moves(pkt, self.agent_id())? {
             for event in events {
                 emit(self.sh, event);

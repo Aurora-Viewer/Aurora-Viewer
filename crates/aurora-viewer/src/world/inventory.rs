@@ -2084,6 +2084,54 @@ mod tests {
         );
     }
 
+    /// OpenSim's contents buy: InventoryDescendents delivers the new folder
+    /// under root (InventoryUpdated bulk), then a complete listing of that
+    /// folder stamps its version and items through InventoryContents.
+    #[test]
+    fn inventory_descendents_buy_folder_and_items_appear() {
+        let mut inv = fixture();
+        let bought = Uuid::from_u128(9810);
+        let item = Uuid::from_u128(9811);
+        let shirt = InvItem {
+            id: item,
+            parent: bought,
+            name: "Shirt".into(),
+            asset_type: 6,
+            inv_type: 6,
+            ..Default::default()
+        };
+        inv.bulk_updated(
+            vec![InvFolder {
+                id: bought,
+                parent: inv.root,
+                name: "Object Contents".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        assert!(inv.folders.contains_key(&bought));
+        assert_eq!(inv.folders[&bought].info.parent, inv.root);
+        // Same order as the session helper: InventoryUpdated then a complete
+        // InventoryContents for the bought folder (Descendents matches).
+        inv.bulk_updated(Vec::new(), vec![shirt.clone()]);
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: bought,
+                owner_id: Uuid::from_u128(1),
+                version: 1,
+                folders: Vec::new(),
+                items: vec![shirt],
+            }],
+            true,
+        );
+        assert_eq!(inv.items[&item].parent, bought);
+        assert_eq!(inv.folders[&bought].state, FetchState::Fetched);
+        assert_eq!(inv.folders[&bought].info.version, 1);
+        assert!(inv.folders[&bought].items.contains(&item));
+    }
+
     /// Only a BulkUpdateInventory reads its folders: a folder AIS just
     /// created, one announced during a copy and a folder moved elsewhere
     /// send no FetchInventoryDescendents2, as in the Legacy Viewer.
