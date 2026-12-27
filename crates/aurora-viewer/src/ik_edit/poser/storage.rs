@@ -193,6 +193,28 @@ pub(super) fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     }
     written.map_err(|e| e.to_string())
 }
+/// Moves `from` to `to`, never over a file that is there, even since a moment
+/// (`AlreadyExists`): the whole contents appear at once.
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // a volume without hard links: the name is taken with an empty file,
+        // which the library leaves out as it does a missing one, and the
+        // contents take its place at once
+        Err(_) => {
+            drop(std::fs::File::create_new(to)?);
+            std::fs::rename(from, to).inspect_err(|_| {
+                if to.metadata().is_ok_and(|there| there.len() == 0) {
+                    let _ = std::fs::remove_file(to);
+                }
+            })
+        }
+    }
+}
 /// One file of a save being published ([`publish`]).
 struct Staged<'a> {
     path: &'a Path,
@@ -202,8 +224,6 @@ struct Staged<'a> {
     /// What the file replaced, until every file is there.
     previous: PathBuf,
     published: bool,
-    /// `previous` could not be put back: it is the only copy left.
-    kept: bool,
 }
 impl Staged<'_> {
     /// Puts the file at its place. `replace`: over the one there; otherwise
@@ -215,38 +235,53 @@ impl Staged<'_> {
                 std::fs::hard_link(self.path, &self.previous).or_else(|_| std::fs::copy(self.path, &self.previous).map(drop))?;
             }
             std::fs::rename(&self.temp, self.path)?;
-        } else if let Err(e) = std::fs::hard_link(&self.temp, self.path) {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                return Err(e);
-            }
-            let mut file = std::fs::File::create_new(self.path)?;
-            self.published = true;
-            std::io::Write::write_all(&mut file, self.bytes)?;
+        } else {
+            move_new(&self.temp, self.path)?;
         }
         self.published = true;
         Ok(())
     }
-    /// Puts back what was there before.
-    fn undo(&mut self) {
+    /// Puts back what was there before. The file at its place is taken away
+    /// first and looked at: one another writer put there since is not ours to
+    /// remove, and goes back. The error names the copy that stays on the disk
+    /// when what was there could not be put back.
+    fn undo(&self) -> Result<(), String> {
         if !self.published {
-            return;
+            return Ok(());
         }
-        let undone = if self.previous.exists() {
-            std::fs::rename(&self.previous, self.path)
-        } else {
-            std::fs::remove_file(self.path)
-        };
-        if let Err(e) = undone {
-            // (what it replaced stays beside it, under its temporary name)
+        let left = |kept: &Path, e: std::io::Error| {
             log::warn!("poser: a failed save could not be undone: {e}");
-            self.kept = self.previous.exists();
+            let (path, kept) = (self.path.display().to_string(), kept.display().to_string());
+            aurora_i18n::tr!("poser-save-not-undone", path = path.as_str(), kept = kept.as_str()).to_string()
+        };
+        let aside = self.previous.with_extension("aside.tmp");
+        let ours = match std::fs::rename(self.path, &aside) {
+            Ok(()) => std::fs::read(&aside).is_ok_and(|bytes| bytes == self.bytes),
+            // (removed since)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(left(if self.previous.exists() { &self.previous } else { self.path }, e)),
+        };
+        if !ours {
+            move_new(&aside, self.path).map_err(|e| left(&aside, e))?;
+            // (its writer saw our file, not the one we replaced)
+            return if self.previous.exists() {
+                Err(left(&self.previous, std::io::ErrorKind::AlreadyExists.into()))
+            } else {
+                Ok(())
+            };
         }
+        let _ = std::fs::remove_file(&aside);
+        if self.previous.exists() {
+            move_new(&self.previous, self.path).map_err(|e| left(&self.previous, e))?;
+        }
+        Ok(())
     }
 }
 /// Writes the files of one save, a pose and its `.bvh`: all of them, or none
 /// and what was there stays. Only the `agreed` ones may be replaced (`None`:
 /// any); the answer is one that appeared since the user was asked, nothing
-/// being written then.
+/// being written then. What could not be put back is an error, never a
+/// question.
 fn publish(files: &[(&Path, &[u8])], agreed: Option<&[PathBuf]>) -> Result<Option<PathBuf>, String> {
     let mut staged: Vec<Staged> = files
         .iter()
@@ -258,7 +293,6 @@ fn publish(files: &[(&Path, &[u8])], agreed: Option<&[PathBuf]>) -> Result<Optio
                 temp: path.with_file_name(format!("{id}.tmp")),
                 previous: path.with_file_name(format!("{id}.old.tmp")),
                 published: false,
-                kept: false,
             }
         })
         .collect();
@@ -276,16 +310,17 @@ fn publish(files: &[(&Path, &[u8])], agreed: Option<&[PathBuf]>) -> Result<Optio
                 })
             })
         });
-    if written.is_err() {
-        staged.iter_mut().rev().for_each(Staged::undo);
-    }
-    for file in &staged {
+    let mut undone = Ok(());
+    for file in staged.iter().rev() {
         // (gone already, but after a failure or for a new file)
         let _ = std::fs::remove_file(&file.temp);
-        if !file.kept {
+        let undo = if written.is_err() { file.undo() } else { Ok(()) };
+        if undo.is_ok() {
             let _ = std::fs::remove_file(&file.previous);
         }
+        undone = undone.and(undo);
     }
+    undone?;
     match written {
         Err(e) if taken.is_none() => Err(e.to_string()),
         _ => Ok(taken),
@@ -605,7 +640,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{bvh_file, dialog_agreed, pose_file, publish, replaced, write_atomic};
+    use super::{Staged, bvh_file, dialog_agreed, pose_file, publish, replaced, write_atomic};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -711,6 +746,52 @@ mod save_as_tests {
         std::fs::write(&bvh, "old bvh").unwrap();
         assert_eq!(publish(&files, None), Ok(None));
         assert!(read(&bvh) == "new bvh" && count() == 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Undoing a save removes our own file only: one another writer put at its
+    /// place stays, and what ours had replaced is kept and named.
+    #[test]
+    fn undoing_a_save_leaves_another_writers_pose() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pose = dir.join("Wave.aurora-pose.json");
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let staged = || Staged {
+            path: &pose,
+            bytes: b"ours",
+            temp: dir.join("new.tmp"),
+            previous: dir.join("old.tmp"),
+            published: false,
+        };
+        let publish_ours = |replace: bool| {
+            let mut file = staged();
+            std::fs::write(&file.temp, file.bytes).unwrap();
+            file.publish(replace).unwrap();
+            assert_eq!(read(&pose), "ours");
+            file
+        };
+        // a new pose, ours still: gone
+        assert_eq!(publish_ours(false).undo(), Ok(()));
+        assert_eq!(count(), 0);
+        // a new pose another writer replaced since: theirs stays
+        let file = publish_ours(false);
+        std::fs::write(dir.join("theirs"), "theirs").unwrap();
+        std::fs::rename(dir.join("theirs"), &pose).unwrap();
+        assert_eq!(file.undo(), Ok(()));
+        assert!(read(&pose) == "theirs" && count() == 1);
+        // over an older one: it comes back
+        assert_eq!(publish_ours(true).undo(), Ok(()));
+        assert!(read(&pose) == "theirs" && count() == 1);
+        // over an older one, and replaced since: theirs stays, the older one
+        // is kept beside it and named, as an error
+        let file = publish_ours(true);
+        std::fs::write(dir.join("newer"), "newer").unwrap();
+        std::fs::rename(dir.join("newer"), &pose).unwrap();
+        let error = file.undo().unwrap_err();
+        assert!(error.contains("old.tmp"), "{error}");
+        assert!(read(&pose) == "newer" && read(&file.previous) == "theirs" && count() == 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

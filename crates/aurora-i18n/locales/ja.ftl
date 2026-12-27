@@ -14897,6 +14897,7 @@ poser-legacy-invalid = このファイルはレガシービューアまたはAlc
 poser-imported = ライブラリに追加したポーズ：{ $added }。すでにあるため残したポーズ：{ $kept }。読み込めないファイル：{ $unreadable }。
 poser-saved-to = ポーズを{ $path }に保存しました。
 poser-saved-with-bvh = ポーズを{ $path }に、.bvhを{ $bvh }に保存しました。
+poser-save-not-undone = 保存に失敗し、{ $path }を元に戻せませんでした。残してあるコピー：{ $kept }
 poser-export-shown = 変更した関節は、書き出される内容を表示するようになりました。再生中だったアニメーションは含まれず、自分で加えた変更だけです。
 poser-lock-needs-export = 「.bvhも」がオンです。関節をロックできるのは、そのロックが曲げる関節すべてが書き出される内容を表示しているときだけです。先に次の関節を回転させてください：{ $joints }
 poser-save-as = 別名で保存…

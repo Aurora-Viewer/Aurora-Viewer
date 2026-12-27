@@ -15127,6 +15127,7 @@ poser-legacy-invalid = Ce fichier n'est pas une pose du Legacy Viewer ou d'Alche
 poser-imported = Poses ajoutées à la bibliothèque : { $added }. Déjà présentes, conservées : { $kept }. Illisibles : { $unreadable }.
 poser-saved-to = Pose enregistrée dans { $path }.
 poser-saved-with-bvh = Pose enregistrée dans { $path }, et le .bvh dans { $bvh }.
+poser-save-not-undone = Un enregistrement qui a échoué n'a pas pu remettre { $path } comme avant. La copie conservée est { $kept }.
 poser-export-shown = Les articulations modifiées montrent maintenant ce que contient l'export : vos changements, sans l'animation qui jouait.
 poser-lock-needs-export = « Aussi en .bvh » est activé : une articulation ne peut être bloquée que si toutes celles que son blocage plie montrent ce que contient l'export. Tournez d'abord : { $joints }.
 poser-save-as = Enregistrer sous…
