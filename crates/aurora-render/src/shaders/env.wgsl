@@ -6305,8 +6305,9 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // and no further than the water drawn there: the scene's depth holds
     // what is under it, and the layers and the veil drew over the sea, the
     // waves' faces risen over the still water too (the human, 2026-12-01)
-    scene = min(scene, water_drawn_distance(uv, d));
-    let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
+    let water = water_drawn_distance(uv, d);
+    let over_water = water < scene;
+    scene = min(scene, water);
     let open = rain_far_open(cam, d, scene);
     if (open <= 0.01) { discard; }
 
@@ -6328,8 +6329,17 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // the camera leaves my avatar's weather)
     let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, flat_len, horizon * open);
     if (a < 0.002) { discard; }
-    let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
-    return vec4<f32>(rain * a, a);
+    let fog_at = cam + d * min(scene, 80.0);
+    // Over water the scene's copy holds what is under it, not the water: its
+    // colour painted a sunken pillar or the seabed over the surface, more the
+    // harder it rained (#3611). The rain's colour is affine in what is behind
+    // it, so there the blend takes that part from what is drawn: `rain` is
+    // the rain's own light, `kept` what it leaves of the water's.
+    let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
+    let rain = rain_far_colour(select(behind, vec3<f32>(0.0), over_water), fog_at);
+    if (!over_water) { return vec4<f32>(rain * a, a); }
+    let kept = rain_far_colour(vec3<f32>(1.0), fog_at) - rain;
+    return vec4<f32>(rain * a, a * (1.0 - clamp(dot(kept, vec3<f32>(1.0 / 3.0)), 0.0, 1.0)));
 }
 
 // How open to the sky the air is along the view `d` from `cam`, up to the
