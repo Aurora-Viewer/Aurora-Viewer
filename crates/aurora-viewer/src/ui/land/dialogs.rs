@@ -847,6 +847,39 @@ pub(crate) fn experience_row(ui: &mut egui::Ui, p: &Palette, e: &FoundExperience
     r
 }
 
+/// A button of the experience pickers.
+pub(crate) enum ExperienceButton {
+    Profile,
+    Cancel,
+    Select,
+}
+
+/// The buttons that end the experience pickers, the same here and in
+/// Region / Estate; `chosen`: a result the list shows is selected
+/// (LLPanelExperiencePicker::onList). Returns the one clicked.
+pub(crate) fn experience_buttons(ui: &mut egui::Ui, p: &Palette, chosen: bool) -> Option<ExperienceButton> {
+    use super::super::widgets::{ActionKind, DialogButton, dialog_buttons};
+    let button = |label, kind, enabled| DialogButton {
+        icon: "",
+        label,
+        kind,
+        enabled,
+    };
+    // "OK" in the reference viewers; "Select" says what it does, like the
+    // resident picker's
+    let buttons = [
+        button(aurora_i18n::tr!("common-view-profile"), ActionKind::Flat, chosen),
+        button(aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
+        button(aurora_i18n::tr!("ui-avatar-picker-select"), ActionKind::Primary, chosen),
+    ];
+    ui.add_space(14.0);
+    dialog_buttons(ui, p, &buttons, 28.0).map(|i| match i {
+        0 => ExperienceButton::Profile,
+        1 => ExperienceButton::Cancel,
+        _ => ExperienceButton::Select,
+    })
+}
+
 /// LLPanelExperiencePicker: search by name, filter, choose.
 fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut ExperiencePicker, close: &mut bool) {
     let list: Vec<Uuid> = world.land.sel.as_ref().map_or(Vec::new(), |sel| {
@@ -925,27 +958,17 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
                 }
             }
         });
-    ui.add_space(6.0);
-    right_row(ui, |ui| {
-        if super::super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
-            *close = true;
-        }
-        // "OK" in the reference viewers; "Select" says what it does, like
-        // the resident picker's
-        if super::button(ui, p, aurora_i18n::tr!("ui-avatar-picker-select"), chosen).clicked()
-            && let Some(id) = f.selected
-        {
+    match (experience_buttons(ui, p, chosen), f.selected) {
+        // LLPanelExperiencePicker::onBtnProfile: the picker stays open and
+        // nothing is added
+        (Some(ExperienceButton::Profile), Some(id)) => world.experiences.open_profile(id),
+        (Some(ExperienceButton::Select), Some(id)) => {
             world.land.add_experience(f.kind, id);
             *close = true;
         }
-        // LLPanelExperiencePicker::onList / onBtnProfile: with a result
-        // selected; the picker stays open and nothing is added
-        if super::button(ui, p, aurora_i18n::tr!("common-view-profile"), chosen).clicked()
-            && let Some(id) = f.selected
-        {
-            world.experiences.open_profile(id);
-        }
-    });
+        (Some(ExperienceButton::Cancel), _) => *close = true,
+        _ => {}
+    }
 }
 
 /// LLFloaterSettingsPicker: the settings of the inventory and the library

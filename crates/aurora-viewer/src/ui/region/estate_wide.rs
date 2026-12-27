@@ -38,8 +38,9 @@ use super::confirm::Ask;
 use super::{RegionAction, RegionUi, View};
 use crate::theme::Palette;
 use crate::ui::inventory::InvDrag;
+use crate::ui::land::ExperienceButton;
 use crate::ui::sheet::{self, RowText, editable, line, semibold, srow, srow_ext, why};
-use crate::ui::widgets::{self, ActionKind, DialogButton};
+use crate::ui::widgets::{self, ActionKind};
 use crate::world::World;
 use crate::world::env_select::{SettingsCatalog, SettingsKind};
 use crate::world::estate::Role;
@@ -933,29 +934,16 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                             }
                         }
                     });
-                ui.add_space(14.0);
-                let button = |label, kind, enabled| DialogButton {
-                    icon: "",
-                    label,
-                    kind,
-                    enabled,
-                };
-                // "OK" in the reference viewers; "Select" says what it
-                // does, like the resident picker's
-                let buttons = [
-                    button(aurora_i18n::tr!("common-view-profile"), ActionKind::Flat, ok),
-                    button(aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
-                    button(aurora_i18n::tr!("ui-avatar-picker-select"), ActionKind::Primary, ok),
-                ];
-                match widgets::dialog_buttons(ui, p, &buttons, 28.0) {
+                match crate::ui::land::experience_buttons(ui, p, ok) {
                     // LLPanelExperiencePicker::onBtnProfile: the picker stays
                     // open and nothing is added
-                    Some(0) => {
+                    Some(ExperienceButton::Profile) => {
                         if let Some(id) = *selected {
                             world.experiences.open_profile(id);
                         }
                     }
-                    Some(i) => answer = Some(i == 2),
+                    Some(ExperienceButton::Cancel) => answer = Some(false),
+                    Some(ExperienceButton::Select) => answer = Some(true),
                     None => {}
                 }
                 if double {

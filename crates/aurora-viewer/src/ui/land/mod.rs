@@ -59,7 +59,7 @@ mod sound;
 
 use aurora::Page;
 pub(crate) use aurora::band_image;
-pub(crate) use dialogs::{experience_row, pick_row, settings_flags};
+pub(crate) use dialogs::{ExperienceButton, experience_buttons, experience_row, pick_row, settings_flags};
 pub(crate) use environment::day_hours;
 pub(crate) use overview::day;
 
