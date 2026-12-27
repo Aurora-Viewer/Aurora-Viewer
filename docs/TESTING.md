@@ -2346,7 +2346,7 @@ when unfocused") is ignored during a screenshot.
   `Aurora Lagoon`, and `show on map Aurora Lagoon,run`. Use
   `AURORA_DEMO_PLACES=favorites:links` for the saved place link fixture and
   leave `AURORA_DEMO_INVENTORY` unset. `Aurora Lagoon,confirm` uses Enter and
-  opens the existing teleport confirmation even if the demo preference is off.
+  opens the existing teleport confirmation even with "Ask before teleporting" (`confirm_teleports`) off.
   For before/after profiling with `AURORA_PROFILE=1`, use `off` (disabled),
   `closed` (enabled with the palette closed), or a broad query such as `e`
   (open with results). These modes do not save the preference. Command Search

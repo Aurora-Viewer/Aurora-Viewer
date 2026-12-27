@@ -1033,6 +1033,12 @@ fn row_presented(
         }
         None => enabled && (resp.hovered() || open),
     };
+    // noted before the visibility return: Enter also runs a row scrolled out
+    // of view
+    if resp.clicked() {
+        let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(row_chosen_id(), now));
+    }
     track(ui, hot && resp.hovered());
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -1112,10 +1118,6 @@ fn row_presented(
                 super::widgets::paint_ink_centered(painter, tag, pill.center(), p.teal);
             }
         }
-    }
-    if resp.clicked() {
-        let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-        ui.ctx().data_mut(|d| d.insert_temp(row_chosen_id(), now));
     }
     resp
 }
@@ -2676,6 +2678,35 @@ mod tests {
             }));
         }
         assert_eq!(noted, [false, false, true, false]);
+    }
+
+    #[test]
+    fn a_row_run_by_enter_out_of_view_is_noted() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let key = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut noted = Vec::new();
+        let frames = [vec![], vec![egui::Event::Text("row".into())], vec![], vec![key]];
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                searchable_with_prompt(ui, &p, "", false, |ui| {
+                    ui.set_clip_rect(egui::Rect::NOTHING);
+                    let clicked = row(ui, &p, "", "row", true, End::None, false).clicked();
+                    noted.push((clicked, row_chosen(ui.ctx())));
+                });
+            }));
+        }
+        assert_eq!(noted.last(), Some(&(true, true)));
     }
 
     #[test]
