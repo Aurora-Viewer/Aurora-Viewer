@@ -1337,7 +1337,7 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let painter = ui.painter().clone();
     let mut jump_to: Option<usize> = None;
-    let mut x = row.left() + edge_pad;
+    let mut x = row.left() + 2.0;
     let cy = row.center().y;
     let crumbs_len = crumbs.len();
     for (at, (crumb, width, text, color, line)) in crumbs.into_iter().enumerate() {
@@ -1348,8 +1348,13 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
             id.with(("path_step", at, line.unwrap_or(usize::MAX))),
             if clickable { egui::Sense::click() } else { egui::Sense::hover() },
         );
+        let pill = rect.shrink2(Vec2::new(0.0, 2.0));
+        painter.rect_filled(
+            pill,
+            radius,
+            p.raised.gamma_multiply(if resp.hovered() && clickable { 0.55 } else { 0.24 }),
+        );
         if resp.hovered() && clickable {
-            painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let mut text_from = rect.left() + PATH_PAD;
@@ -4542,13 +4547,8 @@ fn minimap<R>(
     };
     let (allocated, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click_and_drag());
     e.tools.overview_rect = Some(allocated);
-    // Inset from the frame's right edge, on the source background
-    // instead of clipped at the border.
-    let inset = ui.spacing().item_spacing.x * 0.5;
-    let rect = egui::Rect::from_min_max(
-        allocated.min,
-        egui::pos2((allocated.right() - inset).max(allocated.left()), allocated.bottom()),
-    );
+    // Extend through the frame's inner margin to its right border.
+    let rect = egui::Rect::from_min_max(allocated.min, egui::pos2(allocated.right() + 3.0, allocated.bottom()));
     let painter = ui.painter().with_clip_rect(rect);
     // A faint panel instead of a separator line, square where it meets
     // the code and rounded at the frame's right edge, like the gutter.
