@@ -45,8 +45,7 @@ pub(super) fn start_listener(
     });
     let worker = shared.clone();
     let thread = std::thread::Builder::new().name("blender-live".into()).spawn(move || {
-        // the listener's own error, shown until it listens again
-        let mut failed: Option<String> = None;
+        let mut failed = None;
         while !worker.stop.load(Ordering::Acquire) {
             let accepted = listener.accept();
             if accepted.as_ref().is_ok() || accepted.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
@@ -54,8 +53,14 @@ pub(super) fn start_listener(
             }
             match accepted {
                 Ok((mut stream, _)) => {
-                    *worker.stream.lock() = stream.try_clone().ok();
-                    if let Err(error) = serve(&mut stream, &secret, &worker, &supported, &rest_axes, &ctx)
+                    // (served only once the handle that ends it is kept:
+                    // without it, `Shared::close` could not cut a reply the
+                    // add-on does not read)
+                    let served = stream.try_clone().and_then(|other| {
+                        *worker.stream.lock() = Some(other);
+                        serve(&mut stream, &secret, &worker, &supported, &rest_axes, &ctx)
+                    });
+                    if let Err(error) = served
                         && !worker.stop.load(Ordering::Acquire)
                         && !matches!(
                             error.kind(),
@@ -82,8 +87,7 @@ pub(super) fn start_listener(
                 Err(e) => {
                     // a connection reset before it was accepted, or no free
                     // socket for a moment: the next one may work
-                    failed = Some(e.to_string());
-                    worker.status.lock().error.clone_from(&failed);
+                    not_listening(&mut failed, &mut worker.status.lock().error, e.to_string());
                     ctx.request_repaint();
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -93,13 +97,30 @@ pub(super) fn start_listener(
     Ok((shared, thread))
 }
 
+/// The listener's own error, shown until it listens again, and the error of
+/// the last connection it took the place of.
+struct Failed {
+    error: String,
+    before: Option<String>,
+}
+
+/// The listener could not take a connection.
+fn not_listening(failed: &mut Option<Failed>, shown: &mut Option<String>, error: String) {
+    let before = match failed.take() {
+        Some(earlier) if shown.as_ref() == Some(&earlier.error) => earlier.before,
+        _ => shown.take(),
+    };
+    *shown = Some(error.clone());
+    *failed = Some(Failed { error, before });
+}
+
 /// The listener listens again: its error goes, unless another one took its
-/// place.
-fn recovered(failed: &mut Option<String>, shown: &mut Option<String>, ctx: &egui::Context) {
-    if let Some(error) = failed.take()
+/// place, and the last connection's is shown again.
+fn recovered(failed: &mut Option<Failed>, shown: &mut Option<String>, ctx: &egui::Context) {
+    if let Some(Failed { error, before }) = failed.take()
         && shown.as_ref() == Some(&error)
     {
-        *shown = None;
+        *shown = before;
         ctx.request_repaint();
     }
 }
@@ -500,5 +521,31 @@ mod tests {
         let hello = first_line(port, &[MAGIC.as_slice(), secret.as_bytes()].concat());
         assert!(hello.contains("\"joints\""), "the secret still works after refusals: {hello}");
         shared.stop.store(true, Ordering::Release);
+    }
+
+    /// The listener's error goes once it listens again; the last
+    /// connection's, which it had taken the place of, comes back.
+    #[test]
+    fn the_listeners_error_gives_way_to_the_connections() {
+        let ctx = egui::Context::default();
+        let (mut failed, mut shown) = (None, Some("refused key".to_owned()));
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown.as_deref(), Some("refused key"));
+        for error in ["reset", "reset", "no free socket"] {
+            not_listening(&mut failed, &mut shown, error.to_owned());
+            assert_eq!(shown.as_deref(), Some(error));
+        }
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown.as_deref(), Some("refused key"));
+        // (nothing to bring back)
+        shown = None;
+        not_listening(&mut failed, &mut shown, "reset".to_owned());
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown, None);
+        // another error took its place
+        not_listening(&mut failed, &mut shown, "reset".to_owned());
+        shown = Some("bad snapshot".to_owned());
+        recovered(&mut failed, &mut shown, &ctx);
+        assert_eq!(shown.as_deref(), Some("bad snapshot"));
     }
 }

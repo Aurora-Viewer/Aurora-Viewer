@@ -263,8 +263,10 @@ fn collada_image_path(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
     // "file:///C:/tex.png" is C:/tex.png on Windows.
     let raw = match uri.strip_prefix("file:") {
         Some(rest) => {
+            // (a host's name has no case: "file://LOCALHOST/tex.png")
             let path = rest
-                .strip_prefix("//localhost")
+                .split_at_checked("//localhost".len())
+                .and_then(|(host, path)| host.eq_ignore_ascii_case("//localhost").then_some(path))
                 .or_else(|| rest.strip_prefix("//"))
                 .filter(|path| path.starts_with('/'))
                 .unwrap_or(rest);
@@ -2826,6 +2828,7 @@ mod tests {
             absolute.clone(),
             format!("file://{absolute}"),
             format!("file://localhost{absolute}"),
+            format!("file://LocalHost{absolute}"),
             format!("file:{absolute}"),
         ] {
             assert_eq!(collada_image_path(&elsewhere, &uri).expect("absolute path"), path, "{uri}");
@@ -2838,6 +2841,7 @@ mod tests {
             "https://example.invalid/image.png",
             "file://server/share/image.png",
             "file://localhost.example/image.png",
+            "file://LOCALHOST.example/image.png",
             "file:////server/share/image.png",
             "//server/share/image.png",
             r"\\server\share\image.png",

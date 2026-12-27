@@ -1573,8 +1573,15 @@ fn stopping_ends_a_reply_the_addon_does_not_read() {
         assert!(asked.elapsed() < Duration::from_secs(5), "the reply is taken");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // the start of the points is here: they are being written, and they are
+    // far larger than what the two sockets hold, so that write cannot end
+    let mut start = [0; 4096];
+    while stream.peek(&mut start).expect("the reply starts") < start.len() {
+        assert!(asked.elapsed() < Duration::from_secs(5), "the points are on their way");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     live.stop();
-    // (the reply alone would wait 2 s for the add-on)
+    // (the reply alone would still wait for the add-on, up to 2 s)
     assert!(live.close_for_exit(Duration::from_secs(1)));
 }
 
