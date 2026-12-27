@@ -1070,6 +1070,7 @@ fn apply_settings(world: &mut World, track: Option<i32>, asset: Uuid, name: Stri
         flags: crate::ui::land::settings_flags(owner_mask),
         day_length,
         day_offset,
+        request: None,
     });
 }
 

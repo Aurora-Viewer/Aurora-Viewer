@@ -13,6 +13,10 @@
 //! Alchemy's Lightbox has a light to place. A light of brightness 1 with a
 //! white colour is the brightest prim light, and `reach` is a prim light's
 //! radius, so the values known from the Build window give the same light.
+//!
+//! "Only studio lights" ([`PlacedLights::only`]) follows an idea of
+//! kiss-spicoli, the "Only My Lights" of KStorm and K-Aurora (issue #7289),
+//! written anew here (NOTICE.md).
 
 use crate::camera::presets::from_global;
 use aurora_render::{PointLight, Projector};
@@ -412,6 +416,10 @@ pub struct PlacedLights {
     pub lights: Vec<PlacedLight>,
     /// The slot of the light the panel's rows and the handles move.
     pub selected: Option<u8>,
+    /// "Only studio lights": the world's lights, prims' and worn, are left
+    /// out while these shine or could (`App::placed_only`). Of the set, not
+    /// of a light: it stays when the last one goes.
+    pub only: bool,
 }
 
 impl PlacedLights {
@@ -664,6 +672,19 @@ mod tests {
         }
         assert_eq!((lights.lights.len(), lights.selected), (0, None));
         assert!(lights.current().is_none());
+    }
+
+    #[test]
+    fn the_switch_stays_whatever_lights_come_and_go() {
+        let mut lights = PlacedLights::default();
+        assert!(!lights.only, "the world's lights shine by default");
+        lights.only = true;
+        lights.add(EYE, SUBJECT);
+        let kept = lights.lights.clone();
+        lights.remove(0);
+        assert!(lights.only && lights.lights.is_empty());
+        lights.replace(kept);
+        assert!(lights.only);
     }
 
     /// What the frame draws, and what asks for a shadow map: not the lights

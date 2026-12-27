@@ -13,7 +13,7 @@ mod head;
 
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
-use crate::ui::snapshot::{chip, level_row, tall_level_row};
+use crate::ui::snapshot::{chip, level_row, level_switch, tall_level_row};
 use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets;
 use crate::world::World;
@@ -35,6 +35,8 @@ pub struct PlacedView {
     pub locked: bool,
     /// The photo's shadows are on: a spot or a softbox casts them.
     pub shadows: bool,
+    /// The world's lights are left out now (`App::placed_only`).
+    pub world_out: bool,
 }
 
 /// The texture that the spot shown projects now.
@@ -149,8 +151,9 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
         if lights.lights.is_empty() {
             let hint = RichText::new(tr!("photo-placed-none")).size(11.0).color(p.muted);
             ui.add(egui::Label::new(hint).wrap());
-            return;
         }
+        // (above the lights' rows: it is there without any)
+        level_switch(ui, p, tr!("photo-placed-only"), tr!("photo-placed-only-hint"), &mut lights.only);
         let mut pressed = None;
         let mut remove = None;
         for light in &mut lights.lights {
@@ -464,6 +467,7 @@ mod tests {
         subject: [256_128.0, 256_128.0, 25.0],
         locked: false,
         shadows: true,
+        world_out: false,
     };
 
     const ITEM: Uuid = Uuid::from_u128(0x11);
@@ -742,12 +746,16 @@ mod tests {
         }
 
         fn press_at(&mut self, pos: egui::Pos2) {
-            self.frame(&VIEW, vec![egui::Event::PointerMoved(pos)]);
+            self.press_in(&VIEW, pos);
+        }
+
+        fn press_in(&mut self, view: &PlacedView, pos: egui::Pos2) {
+            self.frame(view, vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 let button = egui::PointerButton::Primary;
                 let modifiers = egui::Modifiers::NONE;
                 self.frame(
-                    &VIEW,
+                    view,
                     vec![egui::Event::PointerButton {
                         pos,
                         button,
@@ -756,7 +764,7 @@ mod tests {
                     }],
                 );
             }
-            self.frame(&VIEW, Vec::new());
+            self.frame(view, Vec::new());
         }
     }
 
@@ -793,6 +801,28 @@ mod tests {
             let mut page = three();
             page.press(id);
             assert_eq!(page.ctx.memory(|m| m.focused()), None);
+        }
+    }
+
+    /// "Only studio lights" is there with no light placed too (the lamps of
+    /// the place out, the sun and the sky alone), and does nothing while
+    /// RLVa holds the scene's light.
+    #[test]
+    fn the_worlds_lights_switch_needs_no_light_and_obeys_rlva() {
+        const LOCKED: PlacedView = PlacedView { locked: true, ..VIEW };
+        let mut page = Page::new(PlacedLights::default(), 1.0);
+        for count in 0..2 {
+            page.settle();
+            let row = page.text(|t| t == tr!("photo-placed-only"));
+            let switch = egui::pos2(page.sight.right() - 24.0, row.center().y);
+            page.press_in(&LOCKED, switch);
+            assert!(!page.lights.only, "{count} lights, held by RLVa");
+            page.press_in(&VIEW, switch);
+            assert!(page.lights.only, "{count} lights");
+            assert_eq!(page.ctx.memory(|m| m.focused()), None, "the keys stay the viewfinder's");
+            page.press_in(&VIEW, switch);
+            assert!(!page.lights.only, "{count} lights, off again");
+            page.lights.add(VIEW.eye, VIEW.subject);
         }
     }
 
