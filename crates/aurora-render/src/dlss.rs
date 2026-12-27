@@ -5278,9 +5278,10 @@ mod imp {
         /// taken, the images are the presenter's until `released` reaches
         /// `value` ([`Presenter::turn`]); Ok(None): not taken
         /// (the presenter was paused, or still had a frame waiting after
-        /// `wait`, less where one waited in vain just before), the images
-        /// stay the viewer's. Err: the presenter is
-        /// gone or failed, frame generation stops presenting through it.
+        /// `wait`, less where one waited in vain just before:
+        /// `Backlog::patience`), the images stay the viewer's. Err: the
+        /// presenter is gone or failed, frame generation stops presenting
+        /// through it.
         pub(crate) fn hand_over(
             &mut self,
             queue: &wgpu::Queue,
@@ -5362,7 +5363,7 @@ mod imp {
                 Some(vk::Result::SUCCESS) => {
                     self.taken_before = self.taken;
                     self.taken = value;
-                    self.backlog.handed(std::time::Instant::now());
+                    self.backlog.handed_set(generated.len(), std::time::Instant::now());
                     Ok(Some(value))
                 }
                 Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {

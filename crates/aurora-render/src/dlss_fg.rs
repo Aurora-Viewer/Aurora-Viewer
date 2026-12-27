@@ -1310,8 +1310,10 @@ fn next_slot(slot: usize, released: u64, len: usize) -> usize {
 pub(crate) const KEEPS_UP: Duration = Duration::from_millis(100);
 
 /// The same where a wait ran out, or the window took no frames, less than
-/// [`WARY_FOR`] ago: past the two refreshes, and a window that takes
-/// frames now and then costs no hitch each time it stops.
+/// [`WARY_FOR`] ago: past the two refreshes of a frame with one generated
+/// before it, and a window that takes frames now and then costs no hitch
+/// each time it stops. More generated frames take longer to show, and are
+/// waited for longer ([`Backlog::patience`]).
 #[cfg_attr(
     not(all(feature = "dlss", target_os = "linux")),
     allow(dead_code, reason = "sl-ngx's presenter only")
@@ -1412,6 +1414,13 @@ pub(crate) struct Backlog {
     /// when a wait last ran out or the window took no frames, and whether
     /// nothing was released since
     late: Option<(Instant, bool)>,
+    /// with more than one generated frame: how long the presenter shows a
+    /// drawn frame and those before it, as the time between two frames it
+    /// took one after the other, a longer one at once and a shorter one
+    /// bit by bit. None with one or none
+    set: Option<Duration>,
+    /// when it took the last such frame, if none was refused since
+    set_taken: Option<Instant>,
 }
 
 #[cfg_attr(
@@ -1426,11 +1435,26 @@ impl Backlog {
     /// How long a frame waits for room, or to be taken: less once one
     /// waited in vain. Where the presenter does not say whether it is
     /// behind, the time of these waits does, and they stay whole.
+    ///
+    /// The presenter has room again once it has shown a drawn frame with
+    /// all those generated before it: the shorter waits last half as long
+    /// again as that, or each frame after one hitch waited in vain too, and
+    /// kept the waits short for the next. Not while the window takes no
+    /// frames: what it shows then is not worth a wait.
     pub fn patience(&self, now: Instant) -> Duration {
-        match self.late.filter(|_| self.told) {
-            Some((_, true)) => BEHIND_WAIT,
-            Some((at, false)) if now.saturating_duration_since(at) < WARY_FOR => WARY_WAIT,
-            _ => KEEPS_UP,
+        let Some(wait) = self.short_wait(now) else {
+            return KEEPS_UP;
+        };
+        let set = self.set.filter(|_| !self.is_behind()).unwrap_or_default();
+        wait.max(set * 3 / 2).min(KEEPS_UP)
+    }
+
+    /// The wait of a frame after one waited in vain, with one generated
+    /// frame; None: a whole one.
+    fn short_wait(&self, now: Instant) -> Option<Duration> {
+        match self.late.filter(|_| self.told)? {
+            (_, true) => Some(BEHIND_WAIT),
+            (at, false) => (now.saturating_duration_since(at) < WARY_FOR).then_some(WARY_WAIT),
         }
     }
 
@@ -1438,7 +1462,21 @@ impl Backlog {
     /// waited in vain a moment ago, or the presenter is behind, and the
     /// pace would only wait its bound for a frame that was skipped.
     pub fn holds_pace(&self, now: Instant) -> bool {
-        self.is_behind() || self.patience(now) < KEEPS_UP
+        self.is_behind() || self.short_wait(now).is_some()
+    }
+
+    /// A frame was taken, with `generated` ones before it.
+    pub fn handed_set(&mut self, generated: usize, now: Instant) {
+        if generated > 1 {
+            if let Some(at) = self.set_taken.replace(now) {
+                let took = now.saturating_duration_since(at).min(KEEPS_UP);
+                let set = self.set.unwrap_or_default();
+                self.set = Some(took.max((set * 7 + took) / 8));
+            }
+        } else {
+            (self.set, self.set_taken) = (None, None);
+        }
+        self.handed(now);
     }
 
     /// A frame was taken.
@@ -1485,6 +1523,7 @@ impl Backlog {
     pub fn not_taken(&mut self, released: u64, now: Instant) -> Duration {
         let held = self.held(released, now);
         self.late = Some((now, true));
+        self.set_taken = None;
         self.refused = true;
         if !self.told && held >= BEHIND_AFTER {
             self.fall_behind(now);
@@ -1547,7 +1586,7 @@ impl Backlog {
 mod tests {
     use super::{
         BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, Meter, RING,
-        STALLED_AFTER, Turn, WARY_WAIT, next_slot, runs_on_frame,
+        STALLED_AFTER, Turn, WARY_FOR, WARY_WAIT, next_slot, runs_on_frame,
     };
     use std::time::{Duration, Instant};
 
@@ -1696,6 +1735,100 @@ mod tests {
         // an sl-ngx that does not say: whole waits
         assert_eq!(b.turn(false, None, 3, at(7100)), Turn::Skip);
         assert_eq!(b.patience(at(7100)), KEEPS_UP);
+    }
+
+    /// A viewer that draws faster than the presenter shows, `generated`
+    /// frames before each drawn one, for 12 s: the presenter takes a frame
+    /// each `set`, but for a hitch of 150 ms after 2 s. The frames not
+    /// taken, and the state at the end.
+    fn after_a_hitch(generated: usize, set: Duration) -> (u32, Backlog, Instant) {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b = Backlog::default();
+        let (mut now, mut lost, mut taken, mut hitch) = (start, 0, 0, Some(start + ms(2000)));
+        // when it has room for a frame again
+        let mut room = start;
+        while now < start + ms(12_000) {
+            assert_eq!(b.turn(true, Some(false), taken, now), Turn::Draw);
+            now += ms(5);
+            if hitch.is_some_and(|at| now >= at) {
+                hitch = None;
+                room += ms(150);
+            }
+            let wait = b.patience(now);
+            if room <= now + wait {
+                now = now.max(room);
+                room = now + set;
+                taken += 1;
+                b.handed_set(generated, now);
+            } else {
+                now += wait;
+                lost += 1;
+                b.not_taken(taken, now);
+            }
+        }
+        (lost, b, now)
+    }
+
+    /// A set of frames that takes longer than the short waits is waited
+    /// for all the same: a hitch costs the frames it lasted for, and none
+    /// after it. (At 120 Hz: 3x to 6x.)
+    #[test]
+    fn a_hitch_costs_no_frames_after_it() {
+        for generated in 2..=5_u32 {
+            let set = Duration::from_micros(8333) * (generated + 1);
+            let (lost, b, end) = after_a_hitch(generated as usize, set);
+            assert!((1..=2).contains(&lost), "{generated} generated: {lost} lost");
+            assert_eq!(b.patience(end), KEEPS_UP, "{generated} generated");
+            assert!(!b.holds_pace(end), "{generated} generated");
+        }
+    }
+
+    /// The short waits follow the time a set takes, up to the whole wait,
+    /// and leave the pace out as before; with one generated frame, or
+    /// without a hitch, nothing changes.
+    #[test]
+    fn the_short_waits_follow_the_set() {
+        let ms = Duration::from_millis;
+        for (generated, set, wary, behind) in [
+            (0, 50, WARY_WAIT, BEHIND_WAIT),
+            (1, 50, WARY_WAIT, BEHIND_WAIT),
+            (2, 24, WARY_WAIT, ms(36)),
+            (5, 50, ms(75), ms(75)),
+            (5, 100, KEEPS_UP, KEEPS_UP),
+        ] {
+            let start = Instant::now();
+            let mut b = Backlog::default();
+            for i in 0..10 {
+                let now = start + ms(i * set);
+                assert_eq!(b.turn(true, Some(false), i, now), Turn::Draw);
+                b.handed_set(generated, now);
+                assert_eq!(b.patience(now), KEEPS_UP);
+                assert!(!b.holds_pace(now));
+            }
+            let hitch = start + ms(9 * set + 100);
+            b.not_taken(9, hitch);
+            assert_eq!(b.patience(hitch), behind, "{generated} generated");
+            assert!(b.holds_pace(hitch));
+            // released again: the time over the hitch is not a set's
+            let on = hitch + ms(500);
+            assert_eq!(b.turn(true, Some(false), 10, on), Turn::Draw);
+            b.handed_set(generated, on);
+            assert_eq!(b.patience(on), wary, "{generated} generated");
+            assert!(b.holds_pace(on));
+            // the window takes no frames: the shortest, whatever the set
+            assert_eq!(b.turn(false, Some(true), 10, on), Turn::Skip);
+            assert_eq!(b.patience(on), BEHIND_WAIT, "{generated} generated");
+            let shown = on + ms(20);
+            assert_eq!(b.turn(true, Some(true), 11, shown), Turn::Draw);
+            assert_eq!(b.patience(shown), WARY_WAIT, "{generated} generated");
+            // back to one generated frame
+            assert_eq!(b.turn(true, Some(false), 11, shown), Turn::Draw);
+            b.handed_set(1, shown);
+            assert_eq!(b.patience(shown), WARY_WAIT, "{generated} generated");
+            assert_eq!(b.patience(shown + WARY_FOR), KEEPS_UP);
+            assert!(!b.holds_pace(shown + WARY_FOR));
+        }
     }
 
     /// A presenter that says its window takes no frames and releases

@@ -403,7 +403,9 @@ still drawn. sl-ngx says when its window takes no frames
 (`slngxPresenterGetWindow`: a wait of 0.25 s, past the hitches of a window
 that is shown) and when it takes them again (eight in a row without a wait
 of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
-the next ones less; the presenter's pace before the input waits for
+the next ones less, but with more than one generated frame at least one and
+a half times as long as the presenter takes to show a drawn frame and those
+before it; the presenter's pace before the input waits for
 nothing then, nor does Reflex's sleep while the presenter is behind.
 With an sl-ngx that does not say, the viewer counts 0.3 s without a
 frame given back. On a Wayland compositor without the fifo-v1 protocol
