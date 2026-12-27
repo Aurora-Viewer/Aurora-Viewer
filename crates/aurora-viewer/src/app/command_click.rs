@@ -59,11 +59,23 @@ impl App {
         let WindowEvent::MouseInput { device_id, state, button } = event else {
             return event;
         };
-        let mut click = std::mem::take(&mut self.command_click);
+        // (the controller's press is its own: `SharedButtons` knows what it
+        // was read as, and hands the release of that button)
+        let controller = self.game_control.buttons.replaying();
+        if controller && state == ElementState::Released {
+            return WindowEvent::MouseInput { device_id, state, button };
+        }
+        let mut click = if controller {
+            CommandClick::default()
+        } else {
+            std::mem::take(&mut self.command_click)
+        };
         let taken = click.takes(button, state == ElementState::Pressed, || {
             command_alone(self.command, self.ctrl, self.shift, self.alt) && !self.command_is_taken()
         });
-        self.command_click = click;
+        if !controller {
+            self.command_click = click;
+        }
         if taken && state == ElementState::Pressed {
             self.game_control.buttons.left_is_right();
         }
