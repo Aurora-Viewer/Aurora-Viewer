@@ -11,6 +11,7 @@ pub(crate) enum Action {
     Preferences(Page, usize),
     Teleport { asset: Uuid, name: String },
     ShowOnMap(Uuid),
+    TeleportHome,
     Environment(super::environment::EnvAction),
 }
 
@@ -58,8 +59,34 @@ fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
     !clicked_outside
         && !matches!(
             action,
-            Some(Action::Preferences(..) | Action::Teleport { .. } | Action::ShowOnMap(_))
+            Some(Action::Preferences(..) | Action::Teleport { .. } | Action::TeleportHome | Action::ShowOnMap(_))
         )
+}
+
+/// Enter runs a row after a few letters: what leaves the grid or the place
+/// asks first here (the menus' own rows stay as they are). Log out opens the
+/// exit dialog, Teleport home asks as a landmark does.
+fn ask_first(bar: &mut BarAction, action: &mut Option<Action>) {
+    match bar {
+        BarAction::Logout => *bar = BarAction::Quit,
+        BarAction::TeleportHome => {
+            *bar = BarAction::None;
+            *action = Some(Action::TeleportHome);
+        }
+        _ => {}
+    }
+}
+
+/// The list of a sub-menu with a row per entry (places, presets): it scrolls
+/// where it is taller than most of the window. A search lists its entries in
+/// place, in the palette's own scroll area.
+fn scrolled(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    if menu::filtering() {
+        body(ui);
+    } else {
+        let room = ui.ctx().content_rect().height() * 0.6;
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, body);
+    }
 }
 
 impl CommandSearch {
@@ -143,6 +170,7 @@ impl CommandSearch {
                 }
             });
         });
+        ask_first(&mut bar, &mut action);
         if !self.open {
             // a click that chose no row closed it from outside
             // (`PopupCloseBehavior::CloseOnClickOutside`); a row in a
@@ -220,13 +248,15 @@ fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_sele
         (SettingsKind::Day, tr!("extra-day-night"), "sunset-2-filled"),
     ] {
         menu::submenu(ui, p, icon, label, true, |ui| {
-            for choice in catalog.list(kind) {
-                menu::row_identity(&choice.asset.to_string(), || {
-                    if menu::item(ui, p, icon, &choice.name) {
-                        *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
-                    }
-                });
-            }
+            scrolled(ui, |ui| {
+                for choice in catalog.list(kind) {
+                    menu::row_identity(&choice.asset.to_string(), || {
+                        if menu::item(ui, p, icon, &choice.name) {
+                            *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
+                        }
+                    });
+                }
+            });
         });
     }
 }
@@ -241,31 +271,35 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
         }
         menu::submenu(ui, p, icon, label, true, |ui| {
             let matching = || sources.places.iter().filter(|place| place.favorite == favorite);
-            for place in matching() {
-                menu::search_path(&place.folders, || {
-                    menu::row_identity(&place.asset.to_string(), || {
-                        if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
-                            *action = Some(Action::Teleport {
-                                asset: place.asset,
-                                name: place.name.clone(),
-                            });
-                        }
-                    });
-                });
-            }
-            if !sources.can_show_map {
-                return;
-            }
-            menu::submenu(ui, p, "map", tr!("common-show-on-map"), true, |ui| {
+            scrolled(ui, |ui| {
                 for place in matching() {
                     menu::search_path(&place.folders, || {
                         menu::row_identity(&place.asset.to_string(), || {
-                            if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
-                                *action = Some(Action::ShowOnMap(place.asset));
+                            if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
+                                *action = Some(Action::Teleport {
+                                    asset: place.asset,
+                                    name: place.name.clone(),
+                                });
                             }
                         });
                     });
                 }
+            });
+            if !sources.can_show_map {
+                return;
+            }
+            menu::submenu(ui, p, "map", tr!("common-show-on-map"), true, |ui| {
+                scrolled(ui, |ui| {
+                    for place in matching() {
+                        menu::search_path(&place.folders, || {
+                            menu::row_identity(&place.asset.to_string(), || {
+                                if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
+                                    *action = Some(Action::ShowOnMap(place.asset));
+                                }
+                            });
+                        });
+                    }
+                });
             });
         });
     }
@@ -292,6 +326,40 @@ mod tests {
         assert!(!restores_focus(false, Some(&teleport)));
         // a click outside: where it clicked
         assert!(!restores_focus(true, None));
+    }
+
+    #[test]
+    fn leaving_asks_first_from_the_palette() {
+        use super::{BarAction, ask_first};
+        let (mut bar, mut action) = (BarAction::Logout, None);
+        ask_first(&mut bar, &mut action);
+        assert!(matches!(bar, BarAction::Quit) && action.is_none());
+        let (mut bar, mut action) = (BarAction::TeleportHome, None);
+        ask_first(&mut bar, &mut action);
+        assert!(matches!(bar, BarAction::None));
+        assert_eq!(action, Some(Action::TeleportHome));
+        assert!(!restores_focus(false, action.as_ref()), "the question keeps it");
+    }
+
+    #[test]
+    fn a_long_list_of_a_sub_menu_stays_inside_the_window() {
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut height = 0.0;
+        for _ in 0..3 {
+            let _ = crate::ui::login::test_output(ctx.run_ui(input(), |ui| {
+                super::scrolled(ui, |ui| {
+                    for n in 0..80 {
+                        ui.label(format!("place {n}"));
+                    }
+                });
+                height = ui.min_rect().height();
+            }));
+        }
+        assert!(height > 100.0 && height < 420.0, "{height}");
     }
 
     #[test]

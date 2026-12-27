@@ -2058,6 +2058,9 @@ struct Filter {
     pointed: Option<usize>,
     prefer_exact: bool,
     exact: Option<usize>,
+    /// The row lit where no name is exact: the first that is no switch of
+    /// Rendering types.
+    first: Option<usize>,
     activate: bool,
     scroll: bool,
 }
@@ -2096,8 +2099,17 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
         let f = f.as_mut()?;
         let index = f.selectable;
         f.selectable += 1;
-        if f.prefer_exact && f.exact.is_none() && query_words(label) == f.words {
-            f.exact = Some(index);
+        // where Enter takes the best name, a switch of Rendering types is
+        // never it: "avatars" would hide every avatar
+        if f.prefer_exact {
+            let hides = aurora_i18n::tr!("render-types-menu");
+            if !f.path.iter().any(|part| part == hides) {
+                f.first.get_or_insert(index);
+                // "Appearance…" is named "appearance"
+                if f.exact.is_none() && query_words(label.trim_end_matches('…')) == f.words {
+                    f.exact = Some(index);
+                }
+            }
         }
         let mut key = RowKey {
             path: f.path.clone(),
@@ -2231,11 +2243,30 @@ fn query_words(query: &str) -> Vec<String> {
 /// the sub-menus it is in ("home" finds Go Home and Set Home to Here, "world
 /// map" the Map of World).
 fn entry_matches(words: &[String], path: &[String], label: &str) -> bool {
-    let label = fold(label);
-    let path: Vec<String> = path.iter().map(String::as_str).map(fold).collect();
+    let label = folded(label);
     words
         .iter()
-        .all(|w| label.contains(w.as_str()) || path.iter().any(|s| s.contains(w.as_str())))
+        .all(|w| label.contains(w.as_str()) || path.iter().any(|s| folded(s).contains(w.as_str())))
+}
+
+/// `fold`, kept from frame to frame: a search folds every row's name and
+/// sub-menus on each frame, with thousands of saved places.
+fn folded(text: &str) -> std::rc::Rc<str> {
+    thread_local! {
+        static KEPT: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<str>>> = Default::default();
+    }
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(found) = kept.get(text) {
+            return found.clone();
+        }
+        // labels that change (counts, times) must not pile up
+        if kept.len() >= 20_000 {
+            kept.clear();
+        }
+        let found: std::rc::Rc<str> = fold(text).into();
+        kept.insert(text.to_owned(), found.clone());
+        found
+    })
 }
 
 /// What goes above an entry found by a search.
@@ -2415,6 +2446,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         pointed: None,
         prefer_exact,
         exact: None,
+        first: None,
         activate,
         scroll,
     }));
@@ -2445,7 +2477,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
             .or(f.exact.filter(|_| query_changed))
             .or(f.found)
             .unwrap_or(if query_changed {
-                0
+                f.first.unwrap_or(0)
             } else {
                 state.selected.min(f.selectable.saturating_sub(1))
             });
@@ -2715,6 +2747,48 @@ mod tests {
             }));
         }
         assert_eq!(noted.last(), Some(&(true, true)));
+    }
+
+    #[test]
+    fn an_exact_name_never_runs_a_rendering_types_switch() {
+        let p = crate::theme::Theme::default().palette();
+        let run = |query: &str| {
+            let ctx = egui::Context::default();
+            let key = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut ran = Vec::new();
+            for events in [vec![], vec![egui::Event::Text(query.to_owned())], vec![], vec![key]] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    searchable_with_prompt(ui, &p, "", true, |ui| {
+                        search_path(aurora_i18n::tr!("render-types-menu"), || {
+                            for name in ["Avatars", "Sky"] {
+                                if row(ui, &p, "", name, true, End::None, false).clicked() {
+                                    ran.push("switch");
+                                }
+                            }
+                        });
+                        for name in ["Appearance", "Avatars", "Sky presets"] {
+                            if row(ui, &p, "", name, true, End::None, false).clicked() {
+                                ran.push(name);
+                            }
+                        }
+                    });
+                }));
+            }
+            ran
+        };
+        assert_eq!(run("avatars"), ["Avatars"]);
+        // no exact name: the first row that switches nothing off
+        assert_eq!(run("sky"), ["Sky presets"]);
     }
 
     #[test]

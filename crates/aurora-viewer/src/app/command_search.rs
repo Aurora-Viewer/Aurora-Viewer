@@ -40,6 +40,9 @@ impl App {
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_search_landmark(asset, name);
             }
+            Action::TeleportHome if self.user_teleport_allowed(&aurora_net::NetCommand::TeleportHome) => {
+                self.places_ui.confirm_search_home();
+            }
             Action::ShowOnMap(asset) if may_show_on_map(&self.world.rlva, true) => {
                 self.world
                     .landmarks

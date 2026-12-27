@@ -100,6 +100,8 @@ enum Confirm {
     },
     /// TeleportToHistoryEntry.
     History { global: DVec3, title: String },
+    /// Teleport home, asked by Command Search.
+    Home,
     /// ConfirmClearTeleportHistory.
     Clear,
 }
@@ -110,6 +112,8 @@ pub enum PlacesAction {
     Teleport(DVec3),
     /// A confirmed landmark (teleport_via_landmark).
     TeleportLandmark(Uuid),
+    /// A confirmed Teleport home (Command Search).
+    TeleportHome,
     ShowOnMap(DVec3),
     /// Show a profile (LLPanelPlaces::onOpen with its key).
     OpenProfile(Source),
@@ -469,6 +473,12 @@ impl PlacesUi {
         });
     }
 
+    /// Teleport home asked by Command Search, under the same setting as a
+    /// landmark.
+    pub fn confirm_search_home(&mut self) {
+        self.confirm = Some(Confirm::Home);
+    }
+
     /// `@showloc` that comes while the palette's question stands takes the
     /// question back: its text names the place.
     fn withdraw_search_question(&mut self, location_hidden: bool) {
@@ -645,6 +655,10 @@ impl PlacesUi {
                 name = name.to_string()
             )),
             Confirm::History { title, .. } => Some(aurora_i18n::tr!("ui-places-teleport-to", title = title.to_string())),
+            Confirm::Home => Some(aurora_i18n::tr!(
+                "ui-places-teleport-to",
+                title = aurora_i18n::tr!("common-home").to_string()
+            )),
             Confirm::Clear => None,
         };
         let answer = match teleport {
@@ -692,6 +706,7 @@ impl PlacesUi {
                 actions.push(match c {
                     Confirm::Landmark { asset, .. } => PlacesAction::TeleportLandmark(asset),
                     Confirm::History { global, .. } => PlacesAction::Teleport(global),
+                    Confirm::Home => PlacesAction::TeleportHome,
                     Confirm::Clear => PlacesAction::ClearHistory,
                 });
             }

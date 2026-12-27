@@ -2414,6 +2414,11 @@ when unfocused") is ignored during a screenshot.
   selector's presets. After its background inventory scan completes, search a
   preset name and press Enter. Check the local sky, water or cycle changes and
   that environment restrictions prevent selection.
+  Check also: `avatars` then Enter opens Preferences, Avatars and `appearance`
+  the Appearance window (no switch of Rendering types is run by its name);
+  `log` then Enter opens the exit dialog and `teleport home` then Enter asks
+  under "Ask before teleporting"; with many landmarks or presets their
+  sub-menus scroll and "Show on map" stays reachable.
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
   frames 540–541, wherever its button is (the islands or the Legacy bars),
   and `query` is typed into its search field at 560 (the field takes the

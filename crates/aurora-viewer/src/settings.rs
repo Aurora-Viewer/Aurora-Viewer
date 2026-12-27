@@ -7629,7 +7629,7 @@ mod tests {
         for key in ["command_search", "command_search_opacity", "command_search_opacity_override"] {
             assert!(fields.remove(key).is_some(), "{key}");
         }
-        let (s, newer) = Settings::read_document(file, Path::new("settings.json")).expect("readable settings");
+        let (s, newer) = Settings::read_document(file, Path::new("settings.json"), b"{}").expect("readable settings");
         assert!(newer.is_none(), "a version 58 file is older here");
         let s = s.sanitized();
         assert!(s.command_search);

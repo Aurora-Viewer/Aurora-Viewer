@@ -6780,7 +6780,10 @@ impl App {
         let input = Input::key(code);
         if self.toolbar_shortcut(&input, mods).is_some() {
             Bound::Toolbar
-        } else if self.settings.keybinds.triggered(&input, mods).is_some() {
+        } else if self.settings.keybinds.triggered(&input, mods).is_some()
+            // the palette's Alt+letter, else also typed into the chat bar
+            || (mods.alt && !mods.ctrl && self.command_search_enabled() && self.settings.keybinds.command_search_key(input, mods))
+        {
             Bound::Preferences
         } else {
             Bound::Nothing
@@ -25303,6 +25306,7 @@ impl App {
                     match pa {
                         PlacesAction::Teleport(g) => self.teleport_saved_place(g),
                         PlacesAction::TeleportLandmark(asset) => a.landmark = Some(asset),
+                        PlacesAction::TeleportHome => a.bar = BarAction::TeleportHome,
                         PlacesAction::CreateLandmark(dest) => self.open_create_landmark(dest),
                         PlacesAction::ShowOnMap(g) => {
                             self.show_on_map(g.x, g.y, g.z as f32);
