@@ -485,11 +485,17 @@ fn should_wait_for_timeout_settle(shoot_after: Option<Instant>, now: Instant) ->
 /// outfit's deformers are gone and the restored outfit's still-running ones
 /// re-apply on a clean skeleton.
 ///
-/// Skipped when nothing was restored with a wear (`restore_wear_sent` false):
-/// a refused batch wear, or a run that never left the starting outfit, would
-/// otherwise finish as `restored: true` and wipe the user's held pose.
-fn should_reset_skeleton_after_restore(restored: bool, restore_wear_sent: bool) -> bool {
-    restored && restore_wear_sent
+/// Clear stopped-deformer shape offsets once restore finishes with the
+/// starting outfit and body parts back after a restore wear was sent.
+///
+/// Runs on both success (`restored: true`) and a late finish where the look
+/// never became ready (`restored: false` past `RESTORE_LIMIT`): either way
+/// the avatar is wearing the start again and outgoing deformers must leave
+/// a clean skeleton. Skipped when restore is still running, the start is not
+/// back, body parts are incomplete, or nothing was restored with a wear
+/// (a refused batch wear, or a run that never left the starting outfit).
+fn should_reset_skeleton_after_restore(finished: bool, back: bool, parts_back: bool, restore_wear_sent: bool) -> bool {
+    finished && back && parts_back && restore_wear_sent
 }
 
 /// Whether restore may finish and clear the skeleton: the outfit write is
@@ -1223,7 +1229,8 @@ impl App {
         };
         let start = b.start;
         let parts = b.start_parts.clone();
-        let reset_skeleton = should_reset_skeleton_after_restore(matches!(phase, Phase::Finished { restored: true }), restore_wear_sent);
+        let reset_skeleton =
+            should_reset_skeleton_after_restore(matches!(phase, Phase::Finished { .. }), back, parts_back, restore_wear_sent);
         b.phase = phase;
         match phase {
             Phase::Restoring {
@@ -1232,11 +1239,11 @@ impl App {
                 if let Some(start) = start {
                     log::info!("outfit batch: putting {start} back");
                     b.last_wear = Some(now);
-                    // Skeleton reset waits until restore succeeds (see
-                    // `should_reset_skeleton_after_restore`): a refuse, or a
-                    // batch that never left the starting outfit, must not
-                    // clear the pose; outgoing deformers must finish
-                    // detaching before cleanup.
+                    // Skeleton reset waits until restore finishes with the
+                    // start back (see `should_reset_skeleton_after_restore`):
+                    // a refuse, or a batch that never left the starting
+                    // outfit, must not clear the pose; outgoing deformers
+                    // must finish detaching before cleanup.
                     self.apply_appearance_action(model::Action::Wear(start, false));
                 }
             }
@@ -1556,13 +1563,20 @@ mod tests {
 
     #[test]
     fn the_skeleton_resets_only_when_a_restore_wear_brought_the_start_back() {
-        assert!(should_reset_skeleton_after_restore(true, true));
+        // Finished with the start and body parts back after a restore wear
+        // (success or late incomplete look: both pass the same flags here).
+        assert!(should_reset_skeleton_after_restore(true, true, true, true));
         assert!(
-            !should_reset_skeleton_after_restore(true, false),
+            !should_reset_skeleton_after_restore(true, true, true, false),
             "refused wear / never left the starting outfit: no restore wear sent"
         );
-        assert!(!should_reset_skeleton_after_restore(false, true), "a failed restore");
-        assert!(!should_reset_skeleton_after_restore(false, false));
+        assert!(!should_reset_skeleton_after_restore(false, true, true, true), "still restoring");
+        assert!(
+            !should_reset_skeleton_after_restore(true, false, true, true),
+            "start outfit not back"
+        );
+        assert!(!should_reset_skeleton_after_restore(true, true, false, true), "body parts not back");
+        assert!(!should_reset_skeleton_after_restore(false, false, false, false));
     }
 
     #[test]
@@ -1581,18 +1595,30 @@ mod tests {
         // Stop/Close can leave Phase::Restoring. Must not wait forever.
         let phase = restore_phase_decision(true, true, true, false, false, true, Restore::OutfitSent, false, since);
         assert_eq!(phase, Some(Phase::Finished { restored: false }));
-        // A failed restore never clears the skeleton.
-        assert!(!should_reset_skeleton_after_restore(false, true));
-        // Before the deadline, the same incomplete look still waits.
+        // The start is back after a restore wear: clear deformer offsets even
+        // though the drawn look never became ready.
+        assert!(should_reset_skeleton_after_restore(
+            matches!(phase, Some(Phase::Finished { .. })),
+            true,
+            true,
+            true
+        ));
+        // Before the deadline, the same incomplete look still waits, and the
+        // skeleton is not cleared while restore is still running.
         assert_eq!(
             restore_phase_decision(true, true, true, false, false, false, Restore::OutfitSent, false, since),
             None
         );
-        // look_ready still wins over late.
-        assert_eq!(
-            restore_phase_decision(true, true, true, true, false, true, Restore::OutfitSent, false, since),
-            Some(Phase::Finished { restored: true })
-        );
+        assert!(!should_reset_skeleton_after_restore(false, true, true, true));
+        // look_ready still wins over late, and success cleans the skeleton.
+        let ready = restore_phase_decision(true, true, true, true, false, true, Restore::OutfitSent, false, since);
+        assert_eq!(ready, Some(Phase::Finished { restored: true }));
+        assert!(should_reset_skeleton_after_restore(
+            matches!(ready, Some(Phase::Finished { .. })),
+            true,
+            true,
+            true
+        ));
     }
 
     #[test]
