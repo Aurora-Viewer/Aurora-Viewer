@@ -33,10 +33,13 @@ impl App {
         if let Some(position) = plan.position {
             attrs = attrs.with_position(position);
         }
+        let own_title_bar = crate::title_bar::wanted(&self.settings);
+        attrs = crate::title_bar::attributes(attrs, own_title_bar);
         let window = Arc::new(event_loop.create_window(attrs)?);
         self.attention.title.applied(window.id(), title);
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
+        crate::title_bar::install(&window, own_title_bar);
         crate::slurl_handoff::window_ready(&window);
         #[cfg(target_os = "macos")]
         {

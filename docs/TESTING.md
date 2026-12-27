@@ -16769,6 +16769,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_DIRECT_PRESENT=0` or `1` | Forces the "Direct display" setting (Graphics › Smoothness) for the launch, on any card (Details) |
 | `AURORA_SURFACE_REFUSE=<from>[-<to>]` | Linux under Wayland: wgpu refuses these first configurations of the window's surface once DLSS frame generation gives it back, counted from the first (Details) |
+| `AURORA_TITLE_BAR=1\|0` | The top bar in place of the system's title bar (Preferences › Layout), on or off for this launch, never saved (Windows) |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
 | `AURORA_OBJECT_FADE=1` or `0` | Objects fade at the draw distance and when they arrive, or do not, over Preferences' switch |
@@ -20268,6 +20269,12 @@ What the inventory must show with these scenarios:
   with `AURORA_CPU_CULL=1`. An object going away is drawn a little past the
   draw distance until it is gone, in the main view alone (its shadow and its
   reflections go at once). See `AURORA_DEMO_EDGE_FADE`.
+- **`AURORA_TITLE_BAR=1`** (Windows): the viewer's own title bar. A
+  renderer capture shows it, with its buttons. By hand: an empty part of
+  the bar moves the window, snaps it at the screen's edges and maximizes on
+  a double click; the edges and corners resize; the pointer held on the
+  maximize button opens Windows 11's snap layouts. The login and loading
+  screens have a plain bar with the title; full screen and mouselook none.
 - **`AURORA_WINDOW_HOLD=0`** (Windows): by default, the viewer keeps
   drawing while Windows holds its window: a mouse button pressed on the
   title bar, a border or the close / maximize / minimize button, a move or

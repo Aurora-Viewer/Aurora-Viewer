@@ -1799,6 +1799,9 @@ pub struct Settings {
     /// The full-width top and bottom bars of Firestorm instead of the glass
     /// islands of `ui/bars/islands.rs`.
     pub classic_bars: bool,
+    /// The top bar in place of the system's title bar, as in a web browser
+    /// (`title_bar.rs`; Windows only). Aurora's own, off by default.
+    pub integrated_title_bar: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -3415,6 +3418,7 @@ impl Default for Settings {
             pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
+            integrated_title_bar: false,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,

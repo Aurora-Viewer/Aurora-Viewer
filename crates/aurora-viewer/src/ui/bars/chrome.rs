@@ -545,6 +545,12 @@ fn show_lifted_chat(
             let first = ui.painter().add(egui::Shape::Noop);
             ui.set_min_size(over.size());
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt("toolbar_chat_input").max_rect(rect));
+            // a bar too full for the window: not under the window buttons
+            if slot.bar == Bar::Top && crate::ui::title_bar::active(ctx) {
+                let mut clip = child.clip_rect();
+                clip.max.x = clip.max.x.min(slot.clip.right());
+                child.set_clip_rect(clip);
+            }
             let out = super::chat_bar::show(&mut child, p, icons, panels, chat, gestures, emoji, &row, rect, width, committed);
             // the bars' opacity, as on the dock's layer (`islands::area_surface`)
             crate::ui::surface_opacity::fade_after(ui.ctx(), ui.layer_id(), first, p, crate::ui::surface_opacity::bars());
@@ -628,6 +634,10 @@ pub fn show(
             toolbar.button(&response, slot.bar, slot.style, &slot.button, p, slot.locked);
         } else if !intercepting {
             toolbar.button_source(&response, slot.bar, slot.style, &slot.button, slot.locked);
+        }
+        // (under the block's own controls, which keep their clicks)
+        if slot.bar == Bar::Top {
+            crate::ui::title_bar::handle_over(&response);
         }
         if slot.placeholder {
             if slot.bar.vertical() && slot.button.command == "bar_conversations" {

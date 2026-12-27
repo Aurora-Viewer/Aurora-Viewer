@@ -192,6 +192,7 @@ pub mod texture_library;
 pub mod texture_picker;
 #[cfg(test)]
 mod theme_guard;
+pub mod title_bar;
 pub mod toolbar;
 pub mod uninstall;
 pub mod update;

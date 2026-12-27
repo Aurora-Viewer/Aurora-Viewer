@@ -619,7 +619,8 @@ pub fn teleport_overlay(
     if !backdrop.is_some_and(|b| b.paint(&painter, p, rect, a)) {
         super::aurora_bg::paint(&painter, p, rect, t, a, super::aurora_bg::snow::amount(ctx));
     }
-    let corner = banner(ctx, &painter, p, rect, logo, title, dest, detail, fraction, place, t, a);
+    let clear = super::title_bar::under_plain(ctx, rect);
+    let corner = banner(ctx, &painter, p, clear, logo, title, dest, detail, fraction, place, t, a);
     ctx.request_repaint();
     let mut pressed = false;
     if cancel && a > 0.5 {

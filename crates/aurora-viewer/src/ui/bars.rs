@@ -581,7 +581,7 @@ pub fn maturity_name(sim_access: u8) -> &'static str {
 
 /// Frame of the top and bottom bars: the `bar` color at the panels'
 /// opacity, over the windows' blur (`widgets::finish_bar_glass`).
-fn bar_frame(p: &Palette) -> egui::Frame {
+pub(super) fn bar_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(super::surface_opacity::frame_fill(
             p,
@@ -4225,6 +4225,9 @@ fn toolbar_row_dyn(
         }
         resolved
     };
+    // the row lies on the viewer's own title bar: its gaps are the bar, not
+    // things to pick up, and its groups have no face of their own
+    let on_title_bar = row.bar == super::toolbar::Bar::Top && !row.floating && !row.editing && super::title_bar::active(ui.ctx());
     let mut rects = Vec::with_capacity(buttons.len());
     let split = row.editing
         || row.floating
@@ -4267,7 +4270,11 @@ fn toolbar_row_dyn(
         if super::toolbar::structure::is_divider(&b.command) {
             let (rect, _) = ui.allocate_exact_size(look(b).size, egui::Sense::hover());
             let response = ui.interact(rect, tool_button_id(&b.command), egui::Sense::click_and_drag());
-            let color = if response.hovered() { p.violet_light } else { p.muted_dim };
+            let color = if response.hovered() && !on_title_bar {
+                p.violet_light
+            } else {
+                p.muted_dim
+            };
             // A user-placed divider inside a toolbar block.
             let ends = if row.bar.vertical() {
                 [rect.left_center() + Vec2::new(5.0, 0.0), rect.right_center() - Vec2::new(5.0, 0.0)]
@@ -4276,6 +4283,9 @@ fn toolbar_row_dyn(
             };
             ui.painter().line_segment(ends, egui::Stroke::new(1.0, color));
             toolbar.button_in(&response, row.bar, row.style, b, p, row.locked, row.floating);
+            if on_title_bar {
+                super::title_bar::handle_over(&response);
+            }
             if response.clicked() || response.secondary_clicked() {
                 toolbar.selected = Some(b.command.clone());
             }
@@ -4287,7 +4297,7 @@ fn toolbar_row_dyn(
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let response = ui.interact(rect, tool_button_id(&b.command), egui::Sense::click_and_drag());
             reveal(ui, &b.command, rect);
-            if row.editing || response.hovered() {
+            if row.editing || (response.hovered() && !on_title_bar) {
                 super::widgets::paint_glyph(
                     ui.painter(),
                     if row.bar.vertical() {
@@ -4301,7 +4311,9 @@ fn toolbar_row_dyn(
                 );
             }
             toolbar.button_in(&response, row.bar, row.style, b, p, row.locked, row.floating);
-            if !super::toolbar::ToolbarUi::dragging(ui.ctx()) {
+            if on_title_bar {
+                super::title_bar::handle_over(&response);
+            } else if !super::toolbar::ToolbarUi::dragging(ui.ctx()) {
                 response.on_hover_text(super::toolbar::label(b));
             }
             rects.push(rect);
@@ -4619,7 +4631,8 @@ fn toolbar_row_dyn(
                 .filter(|lift| *lift > 0.0)
                 .and_then(|lift| {
                     let chat = buttons.iter().position(|button| button.command == "bar_chat")?;
-                    Some((rects.get(chat)?.center(), lift))
+                    // what shows of it: a bar too full for the window cuts it
+                    Some((rects.get(chat)?.intersect(outer).center(), lift))
                 });
             let mut under = None;
             let shapes = super::toolbar::structure::groups(buttons, &rects, outer, row.bar.vertical())
@@ -4630,6 +4643,10 @@ fn toolbar_row_dyn(
                     {
                         if hangs {
                             rect.max.y += lift;
+                            // no face on the title bar, only under it
+                            if on_title_bar {
+                                rect = super::title_bar::under_strip(ui.ctx(), rect);
+                            }
                             under = Some((super::widgets::island_shape(ui.ctx(), p, rect), lift));
                             return None;
                         }
@@ -4638,7 +4655,7 @@ fn toolbar_row_dyn(
                         chrome::raise_chat(ui.ctx(), rect.x_range(), lift);
                         rect.min.y -= lift;
                     }
-                    Some(super::widgets::island_shape(ui.ctx(), p, rect))
+                    (!on_title_bar).then(|| super::widgets::island_shape(ui.ctx(), p, rect))
                 })
                 .collect();
             painter.set(underlay, egui::Shape::Vec(shapes));
@@ -4650,6 +4667,9 @@ fn toolbar_row_dyn(
                 // human's report, 2026-11-27).
                 let mut clip = painter.clip_rect();
                 clip.max.y += lift;
+                if on_title_bar {
+                    clip = super::title_bar::under_strip(ui.ctx(), clip);
+                }
                 painter.set_clip_rect(clip);
                 painter.set(hung, shape);
             }
