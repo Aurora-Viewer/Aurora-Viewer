@@ -368,8 +368,11 @@ impl App {
         // (LLToolMgr::leaveBuildMode); the tools may open again after, as
         // far as RlvActions::canBuild allows.
         let edit = self.world.rlva.has("edit");
-        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) && self.build.open {
-            self.build.close(&mut self.world, &mut self.settings.build);
+        if leaves_build_mode(std::mem::replace(&mut self.rlva_edit, edit), edit) {
+            self.snapshots.edit.forget();
+            if self.build.open {
+                self.build.close(&mut self.world, &mut self.settings.build);
+            }
         }
         if self
             .interactions

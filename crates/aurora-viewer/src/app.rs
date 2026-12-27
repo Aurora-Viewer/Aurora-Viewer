@@ -235,6 +235,7 @@ mod attention;
 mod audio_mute;
 mod avatar_render_settings;
 mod bridge;
+mod build_windows;
 mod busy_pause;
 mod gaming_mode;
 mod movelock;
@@ -304,6 +305,7 @@ mod gpu_stall;
 mod lod_repair_bar;
 mod moment_preview;
 mod parcel_music;
+mod photo_edit;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
 mod autotune;
@@ -3229,6 +3231,12 @@ impl App {
         if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
             self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
         }
+        if let NetCommand::Build(
+            aurora_net::build::BuildCmd::Undo { handle, ids, .. } | aurora_net::build::BuildCmd::Redo { handle, ids, .. },
+        ) = &cmd
+        {
+            self.world.objects.note_undone(*handle, ids);
+        }
         self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
         self.world.rlva_filter_lure(&mut cmd);
         let cmd = if let NetCommand::Chat {
@@ -4138,10 +4146,16 @@ impl App {
     /// decides it (`build_keyboard` there; `Shortcut::takes_press`).
     fn build_takes_press(&self, key: &winit::keyboard::Key, code: KeyCode, mods: Mods) -> bool {
         let build_keyboard = self.in_world()
-            && self.windows_drawn()
+            && self.build_reads_keys()
             && !self.egui_ctx.egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(&self.egui_ctx);
-        crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, build_keyboard)
+        crate::build::ui::Shortcut::takes_press(key, code, mods, self.build.open, self.photo_full_frame(), build_keyboard)
+    }
+
+    /// The build tools read their shortcuts this frame: with the interface's
+    /// windows, or over the photo mode (app/photo_edit.rs).
+    fn build_reads_keys(&self) -> bool {
+        self.windows_drawn() || self.photo_edit_hears()
     }
 
     /// Nearby chat in bubbles above the heads (#673); AURORA_DEMO_CHAT_BUBBLES
@@ -4439,6 +4453,8 @@ impl App {
         self.build.session_ended();
         // (as `BuildTool::close` leaves it)
         self.settings.build.edit_linked = false;
+        // nor the windows the photo mode had put away
+        self.snapshots.edit.forget();
         // the object profile has an editor of its own
         self.object_profile = Default::default();
     }
@@ -9874,6 +9890,9 @@ impl App {
     /// What the build floater asked for (build::ui::Request).
     fn on_build_request(&mut self, r: crate::build::ui::Request) {
         use crate::build::ui::Request;
+        if photo_edit::request_waits_behind(&r) {
+            self.photo_window_waits();
+        }
         match r {
             Request::ExportLayoutNotecard { name, text } => {
                 let profile = crate::build::layout::Profile::read(&text);
@@ -10181,10 +10200,12 @@ impl App {
 
     /// CTRL + wheel cycles the edit selection before HUD, media or camera zoom.
     fn on_build_scroll(&mut self, delta: f32) -> bool {
-        if self.build.replacement_active() {
+        if self.build.open && self.build.replacement_active() {
             return true;
         }
-        if !self.ctrl || self.alt || !self.build.open || self.build.tool != crate::build::Tool::Edit || self.camera.mouselook() {
+        // (Ctrl + Shift + wheel tilts the viewfinder's camera, Edit on too)
+        let tilts = self.shift && self.viewfinder_on();
+        if !self.ctrl || self.alt || tilts || !self.build.open || self.build.tool != crate::build::Tool::Edit || self.camera.mouselook() {
             self.build.reset_selection_wheel();
             return false;
         }
@@ -10451,7 +10472,9 @@ impl App {
         // (LLToolComp*::handleMouseDown), never a selection: the object
         // under the handle, the floor behind an attachment's arrow for
         // instance, must not turn us (#4102).
+        // (nor in the photo mode, where our avatar keeps its pose)
         if let Some(idx) = target
+            && !self.photo_full_frame()
             && selection_turn::press_selects(self.build.tool, self.build.manip.drag.is_some(), !self.build.selection.is_empty())
             && let Some(bounds) = self.build.bounds(&self.world, Instant::now())
         {
@@ -13661,15 +13684,15 @@ impl App {
                 aspect: self.camera_aspect(),
                 now: world_now(),
                 steering: self.mouse_mode == MouseMode::Steer,
-                build_mode: self.build.open,
-                edit_tracking: if poser_auto_moves {
+                build_mode: self.build.open && !self.photo_full_frame(),
+                edit_tracking: photo_edit::edit_tracking(
+                    poser_auto_moves,
                     self.camera
                         .focus_object_id()
-                        .filter(|id| self.build.edits_object(&self.world, id))
-                        .map(|_| self.settings.build.follow_edit_object)
-                } else {
-                    Some(false)
-                },
+                        .is_some_and(|id| self.build.edits_object(&self.world, &id)),
+                    self.photo_full_frame(),
+                    self.settings.build.follow_edit_object,
+                ),
                 eye_offset: None,
                 eye_midpoint: None,
                 follow_joint_offset: None,
@@ -14291,7 +14314,13 @@ impl App {
                 self.build.cam = crate::build::geom::Cam::for_hud(view, self.egui_ctx.pixels_per_point());
             }
             let pan =
-                if studio_view.is_none() && self.build.open && self.build.tool == crate::build::Tool::Edit && self.camera.third_person() {
+                // (nor in the photo mode: the framing never moves by itself)
+                if studio_view.is_none()
+                    && !self.photo_full_frame()
+                    && self.build.open
+                    && self.build.tool == crate::build::Tool::Edit
+                    && self.camera.third_person()
+                {
                     self.build
                         .manip
                         .camera_pan(&self.settings.build, &self.build.cam, self.cursor_pos, dt)
@@ -14331,10 +14360,11 @@ impl App {
             // What the build tools draw in the world goes with it, all of
             // it: the outlines here, the faces' halo and pattern, and below
             // the Create tool's preview, the holograms and the physics
-            // shapes. The tools may be open behind the photo view, or in a
-            // window outside. (Nor in an inventory item's picture, from its
+            // shapes. In the photo mode, only while Edit is on, and never in
+            // the photo (app/photo_edit.rs). (Nor in an inventory item's picture, from its
             // bare frame to its capture: `ImageJobs::photo_pending`, #5652.)
-            let bare = self.photo_full_frame()
+            let marks = photo_edit::marks_shown(self.photo_full_frame(), self.photo_editing(), self.snapshots.capturing.is_some());
+            let bare = !marks
                 || self.director_playing()
                 || self.director_filming()
                 || self.interface.ui_off
@@ -22092,6 +22122,7 @@ impl App {
                         self.build.release_menu_selection(&self.world);
                         self.flush_build();
                     }
+                    self.build_guides_under_photo(&ctx, &p);
                     self.photo_ui(&ctx, &p, projector, renderer);
                     // the images of this PC a studio light may project
                     self.imports_over_photo(&ctx, &p);
@@ -22122,6 +22153,8 @@ impl App {
                     }
                     // the inventory, asked for over the picture (#2349)
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
+                    // the Build tools, while Edit is on
+                    self.build_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and
@@ -23337,57 +23370,8 @@ impl App {
                         prepared.animation,
                     );
                 }
-                {
-                    let mods = crate::build::Mods {
-                        shift: self.shift,
-                        ctrl: self.ctrl,
-                        alt: self.alt,
-                    };
-                    // Focused web/media pages already received the native
-                    // keys; their history must not also change world objects.
-                    if self.media.focus.is_none() && !self.web_has_focus() {
-                        contents_actions.extend(ui::object_actions::contents_shortcuts(
-                            &ctx,
-                            &self.interactions,
-                            &self.world,
-                            &self.build,
-                        ));
-                        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
-                        crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
-                    }
-                    self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
-                    self.build
-                        .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
-                    // (read before `env` borrows the media)
-                    let pipette_press = self.left_down && (self.texture_pipette() || self.color_pipette());
-                    let mut env = crate::build::ui::Env {
-                        images: &self.ui_images,
-                        media: &mut self.media,
-                        scene: &mut self.scene,
-                        zoom_fraction: self.camera.zoom_fraction(),
-                        property_lines: &mut self.settings.world_overlays.property_lines,
-                        demo: self.demo,
-                    };
-                    self.settings.build.show_parcel_owners = self.settings.world_overlays.land_owners;
-                    // the build windows step aside while the world holds the
-                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout);
-                    // a world press only once it drags, so a click does not
-                    // flash them
-                    let ppp = ctx.pixels_per_point().max(0.1);
-                    let at = (self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp);
-                    let press_dragged = self.build.ui.press_drag.update(self.left_down, at);
-                    self.build.ui.world_hold = crate::build::ui::held::WorldHold {
-                        press: press_dragged,
-                        camera: self.mouse_mode != MouseMode::None,
-                        hud: self.hud_drag.is_some(),
-                        pipette: pipette_press,
-                    };
-                    if crate::build::ui::show(&ctx, &p, &mut self.build, &mut self.world, &mut self.settings.build, mods, &mut env) {
-                        self.settings.save();
-                    }
-                    self.settings.world_overlays.land_owners = self.settings.build.show_parcel_owners;
-                }
+                self.build_windows(&ctx, &p, &mut contents_actions);
+                let icons = &self.skin.icons;
                 ui::debug_overlay::draw(
                     &ctx,
                     &self.world,
@@ -30063,13 +30047,15 @@ impl ApplicationHandler for App {
                     // would do nothing at all, and Escape would not leave
                     // the full-frame photo view while they are open.
                     let windows_drawn = self.windows_drawn();
-                    let build_shortcut = (pressed && windows_drawn)
+                    let build_reads_keys = self.build_reads_keys();
+                    let build_shortcut = (pressed && build_reads_keys)
                         .then(|| {
                             crate::build::ui::Shortcut::take_native_key(
                                 &ke.logical_key,
                                 code,
                                 mods,
                                 self.build.open,
+                                self.photo_full_frame(),
                                 build_keyboard,
                                 &mut self.down,
                             )
