@@ -18769,3 +18769,4 @@ script-history-changed = 別のウィンドウでリビジョンが変更され�
 script-history-unverified = リビジョンを確認できませんでした。一覧を更新しています。
 uninstall-script-history-key = 資格情報ストア内のスクリプト履歴のキー
 uninstall-script-history-key-warning = スクリプト履歴のキーを削除すると、ファイルが残っていてもリビジョンを読めなくなります。
+uninstall-script-history-drain-timeout = スクリプト履歴の書き込みが終わらなかったため、キーは削除されませんでした。

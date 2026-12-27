@@ -19112,3 +19112,4 @@ script-history-changed = Les révisions ont été modifiées dans une autre fen�
 script-history-unverified = Aurora n’a pas pu vérifier les révisions. La liste est en cours d’actualisation.
 uninstall-script-history-key = Clé de l’historique des scripts, dans le gestionnaire d’identifiants
 uninstall-script-history-key-warning = La suppression de la clé de l’historique des scripts rend les révisions restantes illisibles, même si leurs fichiers sont conservés.
+uninstall-script-history-drain-timeout = L’historique des scripts était encore en cours d’écriture, la clé n’a donc pas été supprimée.

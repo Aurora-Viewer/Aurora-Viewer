@@ -94,6 +94,7 @@ impl App {
                 crate::ui::scripts::disable_history_writes();
                 let drained = crate::ui::scripts::flush_history_storage(std::time::Duration::from_secs(5));
                 if !drained {
+                    crate::ui::scripts::enable_history_writes();
                     log::warn!("removal from this computer: history writes did not drain; key not deleted");
                     let (key_parts, rest): (Vec<_>, Vec<_>) = plan
                         .parts
@@ -101,7 +102,10 @@ impl App {
                         .partition(|p| matches!(p, uninstall::Part::Secret(uninstall::Secret::ScriptHistoryKey)));
                     let (mut steps, blender) = uninstall::run(&uninstall::Plan { parts: rest }, system.as_mut());
                     for part in key_parts {
-                        steps.push((part, uninstall::Done::Failed("history writes did not drain".into())));
+                        steps.push((
+                            part,
+                            uninstall::Done::Failed(aurora_i18n::tr!("uninstall-script-history-drain-timeout").into()),
+                        ));
                     }
                     (steps, blender)
                 } else {
