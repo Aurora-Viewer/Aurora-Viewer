@@ -386,8 +386,11 @@ the pack does not include.
 
 | Component | License |
 |---|---|
-| `SLPlugin.exe`, `media_plugin_cef.dll`, `media_plugin_libvlc.dll` (Windows), `SLPlugin`, `libmedia_plugin_cef.so`, `libmedia_plugin_gstreamer.so` (Linux), built unmodified from a pinned commit of the Firestorm sources | LGPL 2.1 (the commit is named in the pack's `aurora-media-plugins.json` and in the release notes) |
-| Chromium Embedded Framework, Dullahan (Linden Lab's prebuilt package) | BSD-3-Clause and the licenses of Chromium's third-party code |
+| `SLPlugin.exe`, `media_plugin_cef.dll`, `media_plugin_libvlc.dll` (Windows), `SLPlugin`, `libmedia_plugin_cef.so`, `libmedia_plugin_gstreamer.so` (Linux), built from a pinned commit of the Firestorm sources, on Windows with the patches named below | LGPL 2.1 (the commit is named in the pack's `aurora-media-plugins.json` and in the release notes) |
+| `media_plugin_cef.exe` (Windows): CEF's `bootstrap.exe`, renamed | BSD-3-Clause and the licenses of Chromium's third-party code |
+| The patches of `packaging/media-plugins/`, by Craeton; those for Windows are in part after Alchemy Viewer's web page host (AlchemyViewer/Alchemy 35695a1b37 and AlchemyViewer/dullahan 5bfd90bbbd, Copyright (C) 2026, Alchemy Viewer Project) | LGPL 2.1 for the Firestorm sources, MIT for Dullahan |
+| Dullahan, Copyright (c) 2016, Linden Research, Inc. (built from its source with those patches on Windows and Linux; Linden Lab's prebuilt package on macOS) | MIT |
+| Chromium Embedded Framework (Linden Lab's prebuilt package) | BSD-3-Clause and the licenses of Chromium's third-party code |
 | LibVLC and its modules (Linden Lab's prebuilt package of VLC 3.0) | LGPL 2.1 or later; some modules GPL 2 or later |
 | Microsoft Visual C++ runtime (`msvcp140.dll`, `vcruntime140*.dll`) | Redistributable under the Visual Studio license terms |
 

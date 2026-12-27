@@ -10,6 +10,10 @@ scripts/aurora-dlss-updater.bat -text whitespace=cr-at-eol
 # a Windows checkout must not commit one that breaks the Linux launcher.
 *.sh text eol=lf
 
+# The patches of the media plugins are applied on Windows and on Linux as they
+# are stored: a changed line ending would make git refuse them.
+packaging/media-plugins/*.patch -text whitespace=-blank-at-eol,-blank-at-eof
+
 # Raw grayscale terrain texels must keep their exact bytes.
 *.r8 binary
 
