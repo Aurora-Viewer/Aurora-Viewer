@@ -1111,7 +1111,10 @@ impl Viewfinder {
         if panel.light.clouds_paused {
             line(&mut y, "cloud-filled", aurora_i18n::tr!("photo-vf-clouds-frozen"), p.ink);
         }
-        if !panel.light.attached_lights {
+        // (the world's lights: the worn ones among them)
+        if f.placed.as_ref().is_some_and(|v| v.world_out) {
+            line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-world-lights-off"), p.amber);
+        } else if !panel.light.attached_lights {
             line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-lights-off"), p.amber);
         }
 

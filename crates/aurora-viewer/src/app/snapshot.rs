@@ -590,6 +590,8 @@ pub(super) struct Snapshots {
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
     /// The studio lights lit the world last frame (`app::placed_lights`).
     pub(super) placed_lit: bool,
+    /// The world's lights were left out last frame (`App::placed_only`).
+    pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
     /// light was when they were grabbed (its slot, global metres).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
@@ -1037,6 +1039,7 @@ impl Default for Snapshots {
             vf_tick_slot: None,
             quality_drawn: None,
             placed_lit: false,
+            world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,
             roll_kept: 0.0,
