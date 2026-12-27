@@ -598,7 +598,7 @@ fn a_pose_loaded_while_a_number_is_typed_replaces_it() {
         b.type_in("12");
         let steps = b.session().undo.len();
         b.editor.poser.storage.ready = true;
-        b.editor.poser.storage.job = Some(storage::Job::Load(Some(path.clone()), document::LoadMode::All, me));
+        b.editor.poser.storage.job = Some(storage::Job::Load(Some(path.clone()), document::LoadMode::All.into(), me));
         let ctx = b.frames.ctx.clone();
         for _ in 0..2 {
             b.editor.tick_pose_storage(&jobs, &ctx, &b.world);

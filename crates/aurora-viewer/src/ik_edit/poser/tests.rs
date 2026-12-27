@@ -970,7 +970,11 @@ fn a_load_keeps_a_joint_moved_by_hand_and_the_shape_of_a_joint_with_a_whole_posi
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     let ctx = egui::Context::default();
     editor.poser.storage.ready = true;
-    editor.poser.storage.job = Some(storage::Job::Load(Some(file.clone()), document::LoadMode::All, world.agent_id));
+    editor.poser.storage.job = Some(storage::Job::Load(
+        Some(file.clone()),
+        document::LoadMode::All.into(),
+        world.agent_id,
+    ));
     editor.tick_pose_storage(&jobs, &ctx, &world);
     editor.tick_pose_storage(&jobs, &ctx, &world);
     std::fs::remove_file(&file).unwrap();
