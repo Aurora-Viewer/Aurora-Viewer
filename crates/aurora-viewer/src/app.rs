@@ -1024,7 +1024,10 @@ pub struct App {
     /// settings are saved like the user's).
     demo_money_notices: Option<(bool, bool)>,
     look_focus: Option<(Vec3, Option<uuid::Uuid>)>,
-    look_cursor: (f32, f32),
+    /// The mouse, for the look-at: still or moving.
+    look_mouse: crate::world::lookat::Mouse,
+    /// The view was in mouselook at the last look-at.
+    look_mouselook: bool,
     look_root_at: Vec3,
     lr_since: Option<Instant>,
     /// When the jump key started being held (auto-fly after 0.5 s).
@@ -2711,7 +2714,8 @@ impl App {
             demo_earning: None,
             demo_money_notices: None,
             look_focus: None,
-            look_cursor: (0.0, 0.0),
+            look_mouse: Default::default(),
+            look_mouselook: false,
             look_root_at: Vec3::X,
             lr_since: None,
             up_since: None,
@@ -6158,6 +6162,7 @@ impl App {
             // Alt held: the grab tool has the free cursor, the view stays
             if !self.alt_cursor.free() {
                 self.camera.look(dx, dy, s, &mut self.world.agent);
+                self.look_mouse.looked(dx, dy);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
             self.camera.orbit_drag(dx, dy, s, &mut self.world.agent);
@@ -7464,6 +7469,14 @@ impl App {
             }
         }
         self.look_at_privacy = Some(privacy);
+        // out of mouselook: its target, which never times out and outranks
+        // the cursor's, is cleared (LLAgent::endAnimationUpdateUI,
+        // indra/newview/llagent.cpp); before the focus, which can be what
+        // ended mouselook
+        let mouselook = self.camera.mouselook();
+        if std::mem::replace(&mut self.look_mouselook, mouselook) && !mouselook {
+            self.set_look_at(lookat::CLEAR, None, glam::DVec3::ZERO);
+        }
         // the camera aims at a point (Ctrl+Alt+click, zoom): FOCUS, then CLEAR
         let focus = self
             .camera
@@ -7501,8 +7514,7 @@ impl App {
         let turning = root_at.dot(self.look_root_at) <= 0.95;
         self.look_root_at = root_at;
         let (cx, cy) = self.cursor_pos;
-        let still = (cx - self.look_cursor.0).abs() < 0.5 && (cy - self.look_cursor.1).abs() < 0.5;
-        self.look_cursor = (cx, cy);
+        let still = self.look_mouse.still((cx, cy));
         let (kind, object, offset) = if still && !turning {
             let v = self.world.agent.velocity;
             let ahead = if v.length_squared() > 4.0 {
