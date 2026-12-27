@@ -10526,7 +10526,6 @@ ui-chat-snooze-prompt = Bu grup sohbetinin erteleneceği süre (dakika):
 ui-chat-snooze-invalid = Tam sayı olarak dakika girin.
 ui-chat-menu-activate-group = Grubu etkinleştir
 ui-options-snap-windows = Pencereleri yasla
-ui-options-snap-windows-help = Bir pencereyi başka bir pencereye, bir çubuğa veya ekran kenarına yaslamak için taşırken Alt tuşunu basılı tutun. Alt olmadan taşımak bağlantı oluşturmaz. Bağlı pencereler birlikte hareket eder; Alt, sürüklediğiniz pencereyi ayırır ve başka bir yere bağlamanızı sağlar. Yeniden boyutlandırma otomatik olarak yaslanır; Alt, yeniden boyutlandırma sırasında yaslamayı kapatır.
 ui-options-windows-stop-at-edges = Pencereler ekran kenarlarında durur
 ui-options-windows-stop-at-edges-help = İşaretliyse pencere o tarafta ekranda tamamen kalır. İşaretli değilse o kenarın ötesine taşınabilir; geri getirmek için başlık çubuğunun bir kısmı her zaman ekranda kalır. Bir pencere asla ekranın üst kenarının üstüne çıkmaz.
 ui-options-reset-windows = Pencere konumları ve boyutları

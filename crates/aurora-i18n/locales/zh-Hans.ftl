@@ -10485,7 +10485,6 @@ ui-chat-snooze-prompt = 忽略此群组聊天的分钟数：
 ui-chat-snooze-invalid = 请输入整数分钟数。
 ui-chat-menu-activate-group = 激活群组
 ui-options-snap-windows = 窗口吸附
-ui-options-snap-windows-help = 移动窗口时按住 Alt 可吸附到其他窗口、工具栏或屏幕边缘。不按 Alt 时，移动不会产生吸附关系。吸附的窗口会一起移动；按 Alt 可分离所拖动的窗口并吸附到别处。调整大小时会自动吸附；调整大小时按住 Alt 可禁用吸附。
 ui-options-windows-stop-at-edges = 窗口在屏幕边缘停靠
 ui-options-windows-stop-at-edges-help =  勾选后，窗口移动到该侧时会完全保留在屏幕内。取消勾选后，窗口可以移出该边缘，但其标题栏的一部分会始终保留在屏幕内以便将其拖回。窗口绝不会超出屏幕顶部。
 ui-options-reset-windows = 窗口位置与大小

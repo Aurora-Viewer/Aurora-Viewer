@@ -503,11 +503,31 @@ pub(crate) fn area_surface<R>(
     surface: bool,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    area_surface_in_order(ctx, p, name, rect, surface, egui::Order::Middle, body)
+}
+
+pub(super) fn island_layer(name: &'static str, order: egui::Order) -> egui::LayerId {
+    egui::LayerId::new(order, Id::unique(("bars_island", name)))
+}
+
+pub(super) fn area_surface_in_order<R>(
+    ctx: &egui::Context,
+    p: &Palette,
+    name: &'static str,
+    rect: Rect,
+    surface: bool,
+    order: egui::Order,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     // (the windows keep their title clear of it: `layout::clear_of_islands`)
     crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, rect));
-    egui::Area::new(Id::unique(("bars_island", name)))
+    let layer = island_layer(name, order);
+    if order != egui::Order::Middle {
+        crate::ui::bar_scale::mark_local(ctx, layer);
+    }
+    egui::Area::new(layer.id)
         .constrain_to(crate::ui::bar_scale::screen(ctx))
-        .order(egui::Order::Middle)
+        .order(order)
         .fixed_pos(rect.min)
         .constrain(false)
         .fade_in(false)

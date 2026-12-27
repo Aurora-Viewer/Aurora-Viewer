@@ -33,6 +33,8 @@ pub(super) struct Pointer {
     pub stopped: Option<Id>,
     /// How far the pointer went since it was pressed.
     pub total: Vec2,
+    /// Where the pointer is, for the edge zones.
+    pub pos: Option<Pos2>,
     /// Alt held: the window leaves its group and can snap to a new target.
     pub alt: bool,
     pub time: f64,
@@ -54,6 +56,19 @@ pub(super) struct Move {
     /// Parked members of the group (closed, `layout::park`), where they
     /// stood when the drag began: they follow it.
     parked: Vec<(u64, Rect)>,
+    /// The Windows-style edge zone under the pointer on the last dragover.
+    zone: Option<snap::Zone>,
+}
+
+/// One window sharing the dragged edge of a split resize, as it stood
+/// when the drag began: its id, the axis, whether the dragged window's
+/// far edge or its near edge is the shared one, and its rect then.
+#[derive(Clone, Debug)]
+pub(super) struct SplitPartner {
+    id: u64,
+    horizontal: bool,
+    far: bool,
+    rect: Rect,
 }
 
 /// A window resized by an edge, from one frame to the next.
@@ -63,6 +78,11 @@ pub(super) struct Resize {
     snap: Snap,
     began: f64,
     frame: u64,
+    /// The dragged window as the drag began (split deltas are taken
+    /// from it, so a partner applying last frame's target a frame late
+    /// cannot lose the shared edge).
+    start: Rect,
+    partners: Vec<SplitPartner>,
 }
 
 pub(super) struct ResizeRequest {
@@ -86,6 +106,63 @@ fn move_id(window: Id) -> Id {
 /// (Context::constrain_window_rect_to_area, then the position rounded to
 /// pixels): where the dragged window is this frame, known before it is
 /// shown.
+/// The rect of a window dragged away from a zone snap: its free size with
+/// its title bar under `pointer`, kept inside `area`.
+fn restored(area: Rect, free: Rect, pointer: Pos2) -> Rect {
+    let size = Vec2::new(free.width().min(area.width()), free.height().min(area.height()));
+    let x = (pointer.x - size.x * 0.5).clamp(area.left(), (area.right() - size.x).max(area.left()));
+    let y = (pointer.y - super::TITLE_BAR_H * 0.5).clamp(area.top(), (area.bottom() - size.y).max(area.top()));
+    Rect::from_min_size(Pos2::new(x, y), size)
+}
+
+/// The window sharing `prev`'s dragged edge, for a split resize: on
+/// `horizontal`, the one whose left edge stands flush past `prev`'s
+/// right edge (`far`), or whose right edge stands flush before `prev`'s
+/// left edge; the windows share more than half the smaller span across.
+/// Flush pairs only, spanning the whole work area on that axis — two
+/// zone halves (or a maximized window split with one): a glued pair
+/// pulled away from its shared edge frees instead of resizing both.
+fn split_other(others: &[Shown], prev: Rect, horizontal: bool, far: bool, area: Rect) -> Option<&Shown> {
+    others.iter().filter(|o| !o.minimized && o.resizable).find(|o| {
+        let (mine, theirs, cross_mine, cross_theirs) = match (horizontal, far) {
+            (true, true) => (
+                prev.right(),
+                o.rect.left(),
+                (prev.top(), prev.bottom()),
+                (o.rect.top(), o.rect.bottom()),
+            ),
+            (true, false) => (
+                prev.left(),
+                o.rect.right(),
+                (prev.top(), prev.bottom()),
+                (o.rect.top(), o.rect.bottom()),
+            ),
+            (false, true) => (
+                prev.bottom(),
+                o.rect.top(),
+                (prev.left(), prev.right()),
+                (o.rect.left(), o.rect.right()),
+            ),
+            (false, false) => (
+                prev.top(),
+                o.rect.bottom(),
+                (prev.left(), prev.right()),
+                (o.rect.left(), o.rect.right()),
+            ),
+        };
+        let dist = if far { theirs - mine } else { mine - theirs };
+        let shared = cross_mine.1.min(cross_theirs.1) - cross_mine.0.max(cross_theirs.0);
+        let span = |r: egui::Rect| if horizontal { r.height() } else { r.width() };
+        let spans_area = match (horizontal, far) {
+            (true, true) => (prev.left() - area.left()).abs() <= 1.0 && (o.rect.right() - area.right()).abs() <= 1.0,
+            (true, false) => (o.rect.left() - area.left()).abs() <= 1.0 && (prev.right() - area.right()).abs() <= 1.0,
+            (false, true) => (prev.top() - area.top()).abs() <= 1.0 && (o.rect.bottom() - area.bottom()).abs() <= 1.0,
+            (false, false) => (o.rect.top() - area.top()).abs() <= 1.0 && (prev.bottom() - area.bottom()).abs() <= 1.0,
+        };
+        dist.abs() <= 1.0 && shared > 0.5 * span(prev).min(span(o.rect)) && spans_area
+    })
+}
+
 fn constrained(window: Rect, limits: Rect, pixels_per_point: f32) -> Pos2 {
     use egui::emath::GuiRounding as _;
     let window = window.round_ui();
@@ -128,6 +205,8 @@ impl Windows {
         self.live.frame += 1;
         self.live.snap = snap_enabled;
         self.live.places.clear();
+        self.live.targets.clear();
+        self.live.split_targets = std::mem::take(&mut self.live.pending_targets);
         self.live.limits = None;
         let frame = self.live.frame;
         // closed windows leave
@@ -172,6 +251,7 @@ impl Windows {
                 began: pointer.time,
                 detached: false,
                 parked,
+                zone: None,
             });
         }
         let mut moved = self.live.moved.take()?;
@@ -193,9 +273,25 @@ impl Windows {
 
         if released {
             self.live.reanchor.extend(moved.start.iter().map(|(id, _)| *id));
+            // A Windows-style zone under the pointer takes the window on
+            // release: its free rect is kept for the next drag away.
+            if let Some(zone) = moved.zone.filter(|_| snap_enabled && !pointer.alt) {
+                self.zone_free.entry(window).or_insert(start);
+                self.live.targets.insert(window, snap::target(area, zone, shown.min_size));
+                return None;
+            }
             // egui leaves the windows where the last frame had them, and the
             // snap shown then is the one applied
             let snap = if snap_enabled && pointer.alt { moved.snap } else { Snap::default() };
+            if snap.is_none()
+                && moved.start.len() == 1
+                && moved.parked.is_empty()
+                && let Some(free) = self.zone_free.remove(&window)
+            {
+                let pointer = pointer.pos.unwrap_or_else(|| shown.rect.center());
+                self.live.targets.insert(window, restored(area, free, pointer));
+                return None;
+            }
             // the parked members land where the group did
             let travel = shown.rect.min - start.min + snap.shift();
             for (id, rect) in &moved.parked {
@@ -255,12 +351,40 @@ impl Windows {
         };
         // Deliberate difference from Firestorm's LLDragHandle::handleHover:
         // only an Alt drag can attach a window, avoiding accidental groups.
-        moved.snap = if snap_enabled && pointer.alt {
+        // A Windows-style edge zone belongs to a single resizable window
+        // dragged without Alt; it replaces the neighbor snap and the hint.
+        let zone =
+            (snap_enabled && !pointer.alt && moved.start.len() == 1 && moved.parked.is_empty() && shown.resizable && !shown.minimized)
+                .then(|| pointer.pos.and_then(|pos| snap::zone(area, pos)))
+                .flatten();
+        moved.zone = zone;
+        let zone_target = zone.map(|zone| snap::target(area, zone, shown.min_size));
+        moved.snap = if zone_target.is_some() {
+            Snap::default()
+        } else if snap_enabled && pointer.alt {
             snap::find(&scene, moved.snap)
         } else {
             Snap::default()
         };
-        let hint = if pointer.alt {
+        // Dragged away from its zone snap: the free size comes back at
+        // once, while still held, not only on release — the window
+        // resizes under the pointer as it is pulled out (the release
+        // branch below keeps this as its fallback).
+        if zone_target.is_none()
+            && moved.snap.is_none()
+            && moved.start.len() == 1
+            && moved.parked.is_empty()
+            && pointer.total.length() > 3.0
+            && let Some(free) = self.zone_free.remove(&window)
+        {
+            let pos = pointer.pos.unwrap_or_else(|| shown.rect.center());
+            // egui adds the pointer's whole travel to the dragged area's
+            // position, so pre-subtract the travel already made: the
+            // window then ends where the release restore would put it
+            let target = restored(area, free, pos).translate(-pointer.total);
+            self.live.targets.insert(window, target);
+        }
+        let hint = if pointer.alt || zone_target.is_some() {
             None
         } else if movers.len() > 1 {
             Some(overlay::Hint::Detach)
@@ -269,15 +393,16 @@ impl Windows {
         } else {
             None
         };
-        let guide = if moved.snap.is_none() {
+        let guide = if zone_target.is_some() || moved.snap.is_none() {
             snap::Guide::default()
         } else {
             snap::guide(&scene, moved.snap)
         };
         let began = moved.began;
         self.live.moved = Some(moved);
-        (hint.is_some() || !guide.lines.is_empty()).then_some(overlay::Overlay {
+        (zone_target.is_some() || hint.is_some() || !guide.lines.is_empty()).then_some(overlay::Overlay {
             guide,
+            zone: zone_target,
             window: movers[0],
             hint,
             began,
@@ -288,6 +413,7 @@ impl Windows {
     pub(super) fn resize(&mut self, request: ResizeRequest, area: Rect) -> (Rect, Option<overlay::Overlay>) {
         if request.released {
             self.live.reanchor.insert(request.window);
+            self.zone_free.remove(&request.window);
         }
         let frame = self.live.frame;
         let previous = self
@@ -305,6 +431,106 @@ impl Windows {
             .filter(|s| s.id.value() != request.window)
             .collect();
         let rects: Vec<Rect> = others.iter().map(|s| s.rect).collect();
+        // a split pair (two zone halves, or two glued windows): dragging
+        // their shared edge resizes both, like a split screen, instead
+        // of snapping this window's edge to the other's. The partners are
+        // found on the drag's first frame and kept; deltas are taken from
+        // the drag's start, so a partner applying last frame's target a
+        // frame late cannot lose the shared edge.
+        let shown_rect = self
+            .live
+            .open(frame)
+            .iter()
+            .find(|s| s.id.value() == request.window)
+            .map_or(request.rect, |s| s.rect);
+        let (start_rect, partners) = match &previous {
+            Some(p) => (p.start, p.partners.clone()),
+            None => {
+                let mut partners = Vec::new();
+                let mut add = |horizontal: bool, far: bool, dragged: bool| {
+                    if dragged && let Some(o) = split_other(&others, shown_rect, horizontal, far, area) {
+                        partners.push(SplitPartner {
+                            id: o.id.value(),
+                            horizontal,
+                            far,
+                            rect: o.rect,
+                        });
+                    }
+                };
+                add(true, true, request.edges.right);
+                add(true, false, request.edges.left);
+                add(false, true, request.edges.bottom);
+                add(false, false, request.edges.top);
+                (shown_rect, partners)
+            }
+        };
+        let mut adjusted = request.rect;
+        let mut split_targets: Vec<(u64, Rect)> = Vec::new();
+        for partner in &partners {
+            let Some(o) = others.iter().find(|o| o.id.value() == partner.id && !o.minimized && o.resizable) else {
+                continue;
+            };
+            let (cum, eff) = match (partner.horizontal, partner.far) {
+                (true, true) => {
+                    let cum = request.rect.right() - start_rect.right();
+                    (cum, cum.min((partner.rect.width() - o.min_size.x).max(0.0)))
+                }
+                (true, false) => {
+                    let cum = request.rect.left() - start_rect.left();
+                    (cum, cum.max(o.min_size.x - partner.rect.width()))
+                }
+                (false, true) => {
+                    let cum = request.rect.bottom() - start_rect.bottom();
+                    (cum, cum.min((partner.rect.height() - o.min_size.y).max(0.0)))
+                }
+                (false, false) => {
+                    let cum = request.rect.top() - start_rect.top();
+                    (cum, cum.max(o.min_size.y - partner.rect.height()))
+                }
+            };
+            let _ = cum;
+            let mut nr = partner.rect;
+            match (partner.horizontal, partner.far) {
+                (true, true) => {
+                    adjusted.max.x = start_rect.right() + eff;
+                    nr.min.x = partner.rect.min.x + eff;
+                }
+                (true, false) => {
+                    adjusted.min.x = start_rect.left() + eff;
+                    nr.max.x = partner.rect.max.x + eff;
+                }
+                (false, true) => {
+                    adjusted.max.y = start_rect.bottom() + eff;
+                    nr.min.y = partner.rect.min.y + eff;
+                }
+                (false, false) => {
+                    adjusted.min.y = start_rect.top() + eff;
+                    nr.max.y = partner.rect.max.y + eff;
+                }
+            }
+            split_targets.push((partner.id, nr));
+        }
+        if !split_targets.is_empty() {
+            for (id, rect) in &split_targets {
+                self.live.pending_targets.insert(*id, *rect);
+            }
+            if request.released {
+                for (id, _) in &split_targets {
+                    self.links.insert(snap::link(request.window, *id));
+                }
+                return (adjusted, None);
+            }
+            let began = previous.as_ref().map_or(request.time, |r| r.began);
+            self.live.resized = Some(Resize {
+                window: request.window,
+                snap: Snap::default(),
+                began,
+                frame,
+                start: start_rect,
+                partners,
+            });
+            return (adjusted, None);
+        }
         let movers = [request.rect];
         let scene = snap::Scene {
             movers: &movers,
@@ -334,6 +560,8 @@ impl Windows {
             snap,
             began,
             frame,
+            start: rect,
+            partners: Vec::new(),
         });
         if snap.is_none() {
             return (rect, None);
@@ -344,6 +572,7 @@ impl Windows {
         guide.landing.clear();
         let overlay = overlay::Overlay {
             guide,
+            zone: None,
             window: rect,
             hint: Some(overlay::Hint::NoSnap),
             began,
@@ -371,6 +600,7 @@ mod tests {
         snap: bool,
         alt: bool,
         b_open: bool,
+        fixed_a: bool,
     }
 
     impl Session {
@@ -382,6 +612,7 @@ mod tests {
                 snap: true,
                 alt: false,
                 b_open: true,
+                fixed_a: false,
             }
         }
 
@@ -410,19 +641,20 @@ mod tests {
             };
             let b_open = self.b_open;
             let snap = self.snap;
+            let fixed_a = self.fixed_a;
             let mut output = self.ctx.run_ui(input, |ui| {
                 let ctx = ui.ctx();
                 set_work_area(ctx, default_work_area(screen));
                 frame(ctx, &palette, snap);
-                let floater = |id, pos, open: bool| {
-                    crate::ui::widgets::Floater::new(id, "Window", pos, Vec2::new(300.0, 200.0))
-                        .silent()
-                        .show(ctx, &palette, &mut { open }, |ui| {
-                            ui.label("content");
-                        });
+                let floater = |id, pos, open: bool, fixed: bool| {
+                    let floater = crate::ui::widgets::Floater::new(id, "Window", pos, Vec2::new(300.0, 200.0)).silent();
+                    let floater = if fixed { floater.fixed() } else { floater };
+                    floater.show(ctx, &palette, &mut { open }, |ui| {
+                        ui.label("content");
+                    });
                 };
-                floater(A, Pos2::new(200.0, 200.0), true);
-                floater(B, Pos2::new(800.0, 400.0), b_open);
+                floater(A, Pos2::new(200.0, 200.0), true, fixed_a);
+                floater(B, Pos2::new(800.0, 400.0), b_open, false);
                 let default = Rect::from_min_size(Pos2::new(1200.0, 100.0), Vec2::splat(200.0));
                 let map_frame = egui::Frame::new().inner_margin(egui::Margin::same(2));
                 crate::ui::widgets::bare_window(
@@ -890,5 +1122,157 @@ mod tests {
         s.release(far);
         assert_eq!(s.rect(MAP).left(), a.left());
         assert!(s.rect(MAP).width() >= 64.0 && s.rect(MAP).width() < 80.0, "{:?}", s.rect(MAP));
+    }
+
+    /// The work area of a session.
+    fn work(s: &Session) -> Rect {
+        default_work_area(Rect::from_min_size(Pos2::ZERO, s.screen))
+    }
+
+    /// A window dragged by its title without Alt to an edge or corner of the
+    /// work area shows the zone only; the drop fills it and keeps the free
+    /// rect. Dragging it away puts the free size back near the pointer.
+    #[test]
+    fn a_window_dropped_in_an_edge_zone_fills_it_and_dragging_it_away_restores_its_size() {
+        let mut s = Session::new();
+        s.idle(3);
+        let area = work(&s);
+        let free = s.rect(A);
+        // left half: held at the edge, then released there
+        let edge = Pos2::new(area.left() + 2.0, area.center().y);
+        s.press_and_hold(s.title(A), edge);
+        assert_eq!(s.rect(A).size(), free.size(), "no zone while held");
+        assert!(windows(&s.ctx, |w| w.live.targets.is_empty()));
+        s.release(edge);
+        let min = Vec2::new(220.0, 120.0);
+        assert_eq!(s.rect(A), snap::target(area, snap::Zone::Left, min));
+        assert!(windows(&s.ctx, |w| w.links.is_empty()));
+        // dragged away: the free size comes back with the title bar under
+        // the pointer, inside the work area — already while still held,
+        // not only on release
+        let away = Pos2::new(600.0, 400.0);
+        s.press_and_hold(s.title(A), away);
+        assert_eq!(s.rect(A).size(), free.size(), "free size restored while held");
+        s.release(away);
+        let back = s.rect(A);
+        assert_eq!(back.size(), free.size(), "free size restored");
+        assert!(area.contains_rect(back), "{back:?} in {area:?}");
+        assert!(back.x_range().contains(away.x), "{back:?} contains {away:?}");
+        assert!((back.top()..back.top() + 38.0).contains(&away.y));
+    }
+
+    /// Two zone halves share an edge flush: dragging that middle edge
+    /// resizes both, like a split screen, while held and after release.
+    #[test]
+    fn resizing_the_shared_edge_moves_both_windows_of_a_split() {
+        let mut s = Session::new();
+        s.idle(3);
+        let area = work(&s);
+        let left_edge = Pos2::new(area.left() + 2.0, area.center().y);
+        s.press_and_hold(s.title(A), left_edge);
+        s.release(left_edge);
+        let right_edge = Pos2::new(area.right() - 2.0, area.center().y);
+        s.press_and_hold(s.title(B), right_edge);
+        s.release(right_edge);
+        let (a, b) = (s.rect(A), s.rect(B));
+        assert!((a.right() - b.left()).abs() < 1.0, "flush halves {a:?} {b:?}");
+        let grab = Pos2::new(a.right(), a.center().y);
+        let to = grab + Vec2::new(100.0, 0.0);
+        s.press_and_hold(grab, to);
+        assert_eq!(s.rect(A).width(), a.width() + 100.0, "held: A grew");
+        assert_eq!(s.rect(B).left(), b.left() + 100.0, "held: B moved");
+        assert_eq!(s.rect(B).width(), b.width() - 100.0, "held: B shrank");
+        s.release(to);
+        assert_eq!(s.rect(A).width(), a.width() + 100.0, "kept: A");
+        assert_eq!(s.rect(B).width(), b.width() - 100.0, "kept: B");
+        assert_eq!(s.rect(B).right(), b.right(), "B's far edge stays put");
+    }
+
+    /// The top fills the work area and each corner a quarter.
+    #[test]
+    fn top_and_corner_zones_fill_the_area_and_quarters() {
+        let area = work(&Session::new());
+        let min = Vec2::new(220.0, 120.0);
+        for (pointer, zone) in [
+            (Pos2::new(area.center().x, area.top() + 2.0), snap::Zone::Top),
+            (Pos2::new(area.left() + 2.0, area.top() + 2.0), snap::Zone::TopLeft),
+            (Pos2::new(area.right() - 2.0, area.bottom() - 2.0), snap::Zone::BottomRight),
+        ] {
+            let mut s = Session::new();
+            s.idle(3);
+            s.press_and_hold(s.title(A), pointer);
+            s.release(pointer);
+            assert_eq!(s.rect(A), snap::target(area, zone, min), "{zone:?}");
+        }
+    }
+
+    /// No zone for a group, an Alt drag, a fixed window or when snapping is
+    /// off.
+    #[test]
+    fn zones_only_take_alone_resizable_windows_dragged_without_alt() {
+        let area_edge = |s: &Session| Pos2::new(work(s).left() + 2.0, work(s).center().y);
+        // grouped
+        let mut s = Session::new();
+        s.glue();
+        let (a, b) = (s.rect(A), s.rect(B));
+        let edge = area_edge(&s);
+        s.press_and_hold(s.title(A), edge);
+        s.release(edge);
+        assert_eq!(s.rect(A).size(), a.size());
+        assert_eq!(s.rect(B).size(), b.size());
+        assert!(s.linked(A, B));
+        // Alt held
+        let mut s = Session::new();
+        s.idle(3);
+        let free = s.rect(A);
+        let edge = area_edge(&s);
+        s.alt = true;
+        s.press_and_hold(s.title(A), edge);
+        s.release(edge);
+        s.alt = false;
+        assert_eq!(s.rect(A).size(), free.size());
+        // fixed
+        let mut s = Session::new();
+        s.fixed_a = true;
+        s.idle(3);
+        let free = s.rect(A);
+        let edge = area_edge(&s);
+        s.press_and_hold(s.title(A), edge);
+        s.release(edge);
+        assert_eq!(s.rect(A).size(), free.size());
+        // snapping off
+        let mut s = Session::new();
+        s.idle(3);
+        s.snap = false;
+        let free = s.rect(A);
+        let edge = area_edge(&s);
+        s.press_and_hold(s.title(A), edge);
+        s.release(edge);
+        assert_eq!(s.rect(A).size(), free.size());
+    }
+
+    /// A resize after a zone snap clears the kept free rect: dragging the
+    /// window away keeps the resized size.
+    #[test]
+    fn resizing_a_zone_snapped_window_keeps_its_new_size_when_dragged_away() {
+        let mut s = Session::new();
+        s.idle(3);
+        let area = work(&s);
+        let edge = Pos2::new(area.left() + 2.0, area.center().y);
+        s.press_and_hold(s.title(A), edge);
+        s.release(edge);
+        let snapped = s.rect(A);
+        assert_eq!(snapped, snap::target(area, snap::Zone::Left, Vec2::new(220.0, 120.0)));
+        // right edge pulled 100 px to the left
+        let grab = Pos2::new(snapped.right(), snapped.center().y);
+        let to = Pos2::new(grab.x - 100.0, grab.y);
+        s.press_and_hold(grab, to);
+        s.release(to);
+        let resized = s.rect(A);
+        assert_eq!(resized.width(), snapped.width() - 100.0);
+        let away = Pos2::new(600.0, 400.0);
+        s.press_and_hold(s.title(A), away);
+        s.release(away);
+        assert_eq!(s.rect(A).size(), resized.size());
     }
 }

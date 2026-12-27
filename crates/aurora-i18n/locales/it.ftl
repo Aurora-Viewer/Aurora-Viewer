@@ -10516,7 +10516,6 @@ ui-chat-snooze-prompt = Tempo in minuti per posticipare questa chat di gruppo:
 ui-chat-snooze-invalid = Inserire un numero intero di minuti.
 ui-chat-menu-activate-group = Attiva il gruppo
 ui-options-snap-windows = Aggancia le finestre
-ui-options-snap-windows-help = Tenere premuto Alt mentre si sposta una finestra per agganciarla a un'altra finestra, a una barra o al bordo dello schermo. Senza Alt, lo spostamento non crea nessun aggancio. Le finestre agganciate si muovono insieme; Alt stacca la finestra trascinata e permette di agganciarla altrove. Il ridimensionamento aggancia automaticamente; Alt disattiva l'aggancio durante un ridimensionamento.
 ui-options-windows-stop-at-edges = Le finestre si fermano ai bordi dello schermo
 ui-options-windows-stop-at-edges-help = Se selezionato, una finestra resta intera sullo schermo da quel lato. Se deselezionato, può essere spostata oltre quel bordo; una parte della sua barra del titolo resta sempre sullo schermo per riportarla indietro. Una finestra non va mai sopra il bordo superiore dello schermo.
 ui-options-reset-windows = Posizioni e dimensioni delle finestre

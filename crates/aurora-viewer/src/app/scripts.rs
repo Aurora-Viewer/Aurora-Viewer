@@ -473,7 +473,7 @@ impl App {
             self.open_script(target);
         }
         if self.frame_count == 320
-            && mode == "tray-kinds"
+            && matches!(mode.as_str(), "tray-kinds" | "tray-overflow")
             && let Some(mut card) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
         {
             let id = Uuid::from_u128(8201);
@@ -491,7 +491,7 @@ impl App {
             self.inventory_preview(id, asset, Ok(b"Demo notecard\nSecond line of the demo notecard.\n".to_vec()));
         }
         if self.frame_count == 340
-            && mode == "tray-kinds"
+            && matches!(mode.as_str(), "tray-kinds" | "tray-overflow")
             && let Some(mut tex) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
         {
             let id = Uuid::from_u128(8202);
@@ -513,12 +513,14 @@ impl App {
         {
             crate::ui::widgets::minimize_floater(&self.egui_ctx, &id);
         }
-        // `tray-overflow`: twenty-three more editors at frame 300, so the
-        // chicklets overflow into the tray's `+N` menu
+        // Force one slot for the script, notecard and texture groups so the
+        // demo exercises the overflow menu at any viewer width.
         if self.frame_count == 300
             && mode == "tray-overflow"
             && let Some(base) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
         {
+            self.egui_ctx
+                .data_mut(|d| d.insert_temp(egui::Id::unique("demo_tray_slot_budget"), 1usize));
             for n in 1..=23u128 {
                 let mut second = base.clone();
                 second.id = Uuid::from_u128(8103_0000 + n);

@@ -37,6 +37,18 @@ zoom): the bars' code runs in scopes whose layers egui scales by the ratio of th
 their text laid out again at the size shown so it stays sharp, the popups they open
 grown from their widget; code inside a scope reads the screen and the pointer in the
 bars' own points (`bar_scale::screen`, `pointer`, `layer_at`).
+`ui/bars/dock.rs` shares the Window tray's window groups, slot layout and
+rendering between the Aurora dock and the classic bottom bar. Each supplies
+its own bar bounds. The classic bar uses a free span of the measured toolbar
+row, including partial overflow, and falls back above the bar when the row
+has no space. The tray publishes title-bar suppression only after its
+controls are reachable. `ui/bars.rs::WINDOW_COMMANDS` pairs a deferred toolbar
+action with the windows it claims, including Profile and Picks for the
+signed-in resident. Reachable toolbar controls register the window instances
+they can restore in the current pass. They share the tray's cached previews
+and suppression rule. The previous pass only informs placement, so losing
+a toolbar control immediately allows the title bar to come back until the
+tray has a usable slot.
 `ui/bars/chat_bar.rs` makes the nearby-chat input a native toolbar command. A one-time
 migration materializes the implicit field using the active skin. Every placement,
 including the first bottom block, shares chrome slots, bar geometry and the original

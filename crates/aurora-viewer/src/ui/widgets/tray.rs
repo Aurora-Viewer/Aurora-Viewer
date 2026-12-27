@@ -23,8 +23,9 @@ pub struct Entry {
     pub title: String,
     /// Reduced to its title bar.
     pub minimized: bool,
-    /// Minimized with a compact body: kept out of the tray, because the
-    /// compact body is the point of minimizing it.
+    /// Has a compact body when minimized: kept out of the tray in both
+    /// states, because the compact body is the point of minimizing it
+    /// (and a tray-only minimized window would drop out of Restore all).
     pub compact: bool,
     /// No title bar at all (the mini AO strip): kept out, as there is
     /// nothing to minimize and no bar to replace.
@@ -343,13 +344,192 @@ pub fn front_floater(ctx: &Context) -> Option<String> {
         .map(|e| e.id.clone())
 }
 
+/// Toolbar controls reported by the current interface pass. A previous
+/// frame's controls only influence tray placement, never suppression.
+#[derive(Clone, Default)]
+struct ToolbarRoutes {
+    frame: u64,
+    buttons: ToolbarButtons,
+    previews: bool,
+    current: Arc<HashSet<(Id, u64)>>,
+    previous: Arc<HashSet<(Id, u64)>>,
+    anchors: Arc<HashMap<Id, (Rect, bool)>>,
+    members: Arc<HashMap<Id, Vec<(Id, u64)>>>,
+    hovered: Option<ToolbarHover>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ToolbarHover {
+    pub button: Id,
+    pub window: Id,
+    pub instance: u64,
+}
+
+impl Default for ToolbarHover {
+    fn default() -> Self {
+        Self {
+            button: Id::NULL,
+            window: Id::NULL,
+            instance: 0,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ToolbarButtons {
+    snapshot: Arc<Vec<Entry>>,
+    by_command: Arc<HashMap<&'static str, Vec<usize>>>,
+    pub minimize: bool,
+}
+
+impl ToolbarButtons {
+    pub fn entries_for(&self, command: &str) -> Vec<&Entry> {
+        self.by_command
+            .get(bar_command(command))
+            .map_or_else(Vec::new, |indices| indices.iter().map(|&index| &self.snapshot[index]).collect())
+    }
+}
+
+fn toolbar_routes_id() -> Id {
+    Id::unique("window_toolbar_routes")
+}
+
+pub fn begin_toolbar(ctx: &Context, agent: uuid::Uuid, minimize: bool, previews: bool) {
+    let frame = frame_of(ctx);
+    let snapshot = if minimize || previews { entries(ctx) } else { Arc::default() };
+    let own_profiles = (!agent.is_nil()).then(|| crate::ui::profile::window_ids(agent));
+    let mut by_command = HashMap::<_, Vec<_>>::new();
+    // a compact-capable window registers its button too (restore and
+    // preview); only the tray chicklet excludes it, in both states
+    for (index, entry) in snapshot.iter().enumerate().filter(|(_, entry)| !entry.headless) {
+        for command in commands_for(&entry.id) {
+            by_command.entry(command).or_default().push(index);
+        }
+        if own_profiles.as_ref().is_some_and(|ids| ids.contains(&entry.id)) {
+            for (command, _, target) in crate::ui::bars::WINDOW_COMMANDS {
+                if matches!(target, crate::ui::bars::WindowCommandTarget::OwnProfile) {
+                    by_command.entry(*command).or_default().push(index);
+                }
+            }
+        }
+    }
+    let buttons = ToolbarButtons {
+        snapshot,
+        by_command: Arc::new(by_command),
+        minimize,
+    };
+    ctx.data_mut(|d| {
+        let previous = d
+            .get_temp::<ToolbarRoutes>(toolbar_routes_id())
+            .and_then(|old| {
+                if old.frame == frame {
+                    Some(old.previous)
+                } else if old.frame + 1 == frame && old.buttons.minimize {
+                    Some(old.current)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        d.insert_temp(
+            toolbar_routes_id(),
+            ToolbarRoutes {
+                frame,
+                buttons,
+                previews,
+                previous,
+                current: Arc::default(),
+                anchors: Arc::default(),
+                members: Arc::default(),
+                hovered: None,
+            },
+        );
+    });
+}
+
+fn toolbar_routes(ctx: &Context) -> Option<ToolbarRoutes> {
+    let frame = frame_of(ctx);
+    ctx.data(|d| d.get_temp::<ToolbarRoutes>(toolbar_routes_id()))
+        .filter(|routes| routes.frame == frame)
+}
+
+pub fn toolbar_buttons(ctx: &Context) -> Option<ToolbarButtons> {
+    let routes = toolbar_routes(ctx)?;
+    (!routes.buttons.by_command.is_empty()).then_some(routes.buttons)
+}
+
+fn entry_key(entry: &Entry) -> (Id, u64) {
+    (Id::unique(entry.id.as_str()), entry.instance)
+}
+
+/// Claimed windows with no visible toolbar control can use the tray.
+/// Bars drawn later in the pass contribute to the next tray layout.
+pub fn tray_candidates<'a>(ctx: &Context, snapshot: &'a [Entry], commands: &HashSet<&str>, agent: uuid::Uuid) -> Vec<&'a Entry> {
+    let Some(routes) = toolbar_routes(ctx).filter(|routes| routes.buttons.minimize) else {
+        return orphans(snapshot, commands, agent);
+    };
+    let mut eligible: Vec<_> = snapshot
+        .iter()
+        .filter(|entry| {
+            !entry.compact && !entry.headless && !routes.current.contains(&entry_key(entry)) && !routes.previous.contains(&entry_key(entry))
+        })
+        .collect();
+    eligible.sort_by_key(|entry| entry.instance);
+    eligible
+}
+
+pub fn register_toolbar(ctx: &Context, button: Id, rect: Rect, entries: &[&Entry], hovered: Option<&Entry>, vertical: bool) {
+    let frame = frame_of(ctx);
+    ctx.data_mut(|d| {
+        if let Some(mut routes) = d.remove_temp::<ToolbarRoutes>(toolbar_routes_id()) {
+            if routes.frame == frame {
+                Arc::make_mut(&mut routes.current).extend(entries.iter().map(|entry| entry_key(entry)));
+                if routes.previews {
+                    Arc::make_mut(&mut routes.anchors).insert(button, (rect, vertical));
+                    Arc::make_mut(&mut routes.members).insert(button, entries.iter().map(|entry| entry_key(entry)).collect());
+                    if let Some(entry) = hovered {
+                        let (window, instance) = entry_key(entry);
+                        routes.hovered = Some(ToolbarHover { button, window, instance });
+                    }
+                }
+            }
+            d.insert_temp(toolbar_routes_id(), routes);
+        }
+    });
+}
+
+pub fn toolbar_members(ctx: &Context, button: Id) -> Vec<(Id, u64)> {
+    toolbar_routes(ctx)
+        .and_then(|routes| routes.members.get(&button).cloned())
+        .unwrap_or_default()
+}
+
+pub fn toolbar_hover(ctx: &Context) -> Option<ToolbarHover> {
+    toolbar_routes(ctx).and_then(|routes| routes.hovered)
+}
+
+/// The button's rect and whether its bar stands vertically (its preview
+/// then opens beside it, towards the middle of the screen).
+pub fn toolbar_anchor(ctx: &Context, button: Id) -> Option<(Rect, bool)> {
+    toolbar_routes(ctx)?.anchors.get(&button).copied()
+}
+
+fn toolbar_previews(ctx: &Context) -> bool {
+    toolbar_routes(ctx).is_some_and(|routes| routes.previews)
+}
+
+fn toolbar_captures(ctx: &Context, key: (Id, u64)) -> bool {
+    toolbar_routes(ctx).is_some_and(|routes| routes.previews && routes.current.contains(&key))
+}
+
 /// Publish the orphans whose floating title bar the tray replaces: only
 /// the reachable ones, so a window with no chicklet keeps its bar. With
 /// `previews` off the thumbnail cache drops with the same frame.
 pub fn publish(ctx: &Context, ids: HashSet<Id>, previews: bool) {
     let frame = frame_of(ctx);
+    let keep_previews = previews || toolbar_previews(ctx);
     ctx.data_mut(|d| {
-        if !previews {
+        if !keep_previews {
             d.remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"));
         } else if let Some(snap) = d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot"))
             && let Some(mut arc) = d.remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"))
@@ -367,6 +547,16 @@ pub fn publish(ctx: &Context, ids: HashSet<Id>, previews: bool) {
     });
 }
 
+/// Suppress title bars only when the tray drew reachable controls.
+pub fn publish_shown(ctx: &Context, entries: &[&Entry], painted: bool, previews: bool) {
+    let ids = if painted {
+        entries.iter().map(|entry| Id::unique(entry.id.as_str())).collect()
+    } else {
+        HashSet::new()
+    };
+    publish(ctx, ids, previews);
+}
+
 /// The set the dock last published, while it is still this frame's or
 /// the frame before's.
 fn published(ctx: &Context) -> Option<Published> {
@@ -378,12 +568,19 @@ fn published(ctx: &Context) -> Option<Published> {
 /// Are hover previews on, as last published by the dock (or the classic
 /// bars, which publish off)?
 pub fn previews_enabled(ctx: &Context) -> bool {
-    published(ctx).is_some_and(|p| p.previews)
+    toolbar_previews(ctx) || published(ctx).is_some_and(|p| p.previews)
 }
 
 /// Is floater `id` in the set the dock published this frame or the last?
 pub fn suppressed(ctx: &Context, id: &str) -> bool {
-    published(ctx).is_some_and(|p| p.ids.contains(&Id::unique(id)))
+    let window = Id::unique(id);
+    if toolbar_routes(ctx).is_some_and(|routes| {
+        routes.buttons.minimize && instance_of(ctx, id).is_some_and(|instance| routes.current.contains(&(window, instance)))
+    }) {
+        return true;
+    }
+    let live_bars = toolbar_routes(ctx).is_some();
+    published(ctx).is_some_and(|p| (!live_bars || p.frame == frame_of(ctx)) && p.ids.contains(&window))
 }
 
 /// One window's last visible frame: the shapes its floater layer drew,
@@ -409,11 +606,26 @@ const MAX_PREVIEWS: usize = 32;
 const MAX_SHAPES: usize = 8000;
 const MAX_TOTAL_SHAPES: usize = 24_000;
 
+/// Bounds nested shapes and mesh geometry as well as top-level shape count.
+pub(crate) fn shape_cost(shape: &egui::epaint::Shape) -> usize {
+    match shape {
+        egui::epaint::Shape::Vec(children) => children.iter().fold(1usize, |total, child| total.saturating_add(shape_cost(child))),
+        egui::epaint::Shape::Mesh(mesh) => 1usize.saturating_add(mesh.vertices.len()).saturating_add(mesh.indices.len()),
+        _ => 1,
+    }
+}
+
+pub(crate) fn preview_cost(shapes: &[egui::epaint::ClippedShape]) -> usize {
+    shapes
+        .iter()
+        .fold(0usize, |total, shape| total.saturating_add(shape_cost(&shape.shape)))
+}
+
 /// Keep `cache` under `max_previews` entries and `max_shapes` shapes in
 /// all of them, dropping the oldest thumbnails first and never the one
 /// just stored (`keep`).
 fn trim_cache(cache: &mut Cache, keep: &(Id, u64), max_previews: usize, max_shapes: usize) {
-    let mut total: usize = cache.map.values().map(|cached| cached.shapes.len()).sum();
+    let mut total: usize = cache.map.values().map(|cached| preview_cost(&cached.shapes)).sum();
     while (cache.order.len() > max_previews || total > max_shapes) && cache.order.len() > 1 {
         let old = cache.order.pop_front().expect("over the cap");
         if old == *keep {
@@ -423,7 +635,7 @@ fn trim_cache(cache: &mut Cache, keep: &(Id, u64), max_previews: usize, max_shap
         if !cache.order.contains(&old)
             && let Some(dropped) = cache.map.remove(&old)
         {
-            total = total.saturating_sub(dropped.shapes.len());
+            total = total.saturating_sub(preview_cost(&dropped.shapes));
         }
     }
 }
@@ -439,7 +651,8 @@ fn trim_cache(cache: &mut Cache, keep: &(Id, u64), max_previews: usize, max_shap
 /// frame. Windows that closed drop out with the next capture of any
 /// floater.
 pub fn capture(ctx: &Context, id: Id, instance: u64, layer: LayerId, rect: Rect) {
-    let reachable = previews_enabled(ctx) && published(ctx).is_some_and(|published| published.ids.contains(&id));
+    let reachable =
+        toolbar_captures(ctx, (id, instance)) || published(ctx).is_some_and(|published| published.previews && published.ids.contains(&id));
     if !reachable {
         return;
     }
@@ -452,8 +665,12 @@ pub fn capture(ctx: &Context, id: Id, instance: u64, layer: LayerId, rect: Rect)
     }
     let painter = ctx.layer_painter(layer);
     let mut count = 0usize;
-    painter.for_each_shape(|_| count += 1);
-    if count == 0 || count > MAX_SHAPES {
+    let mut cost = 0usize;
+    painter.for_each_shape(|shape| {
+        count += 1;
+        cost = cost.saturating_add(shape_cost(&shape.shape));
+    });
+    if count == 0 || cost > MAX_SHAPES {
         return;
     }
     let prior = ctx
@@ -532,21 +749,25 @@ const HOVER_DELAY: f64 = 0.4;
 /// Note the hovered chicklet (`None` clears) and say whether it has
 /// rested long enough for its preview.
 pub fn hover_aged(ctx: &Context, hovered: Option<Id>) -> bool {
+    hover_aged_at(ctx, Id::unique("window_tray_hover"), hovered)
+}
+
+pub fn hover_aged_at(ctx: &Context, timer: Id, hovered: Option<Id>) -> bool {
     let now = ctx.input(|i| i.time);
     match hovered {
         None => {
             ctx.data_mut(|d| {
-                d.remove_temp::<Hover>(Id::unique("window_tray_hover"));
+                d.remove_temp::<Hover>(timer);
             });
             false
         }
         Some(id) => {
-            let state = ctx.data(|d| d.get_temp::<Hover>(Id::unique("window_tray_hover")));
+            let state = ctx.data(|d| d.get_temp::<Hover>(timer));
             match state {
                 Some(state) if state.id == id => now - state.since >= HOVER_DELAY,
                 _ => {
                     ctx.data_mut(|d| {
-                        d.insert_temp(Id::unique("window_tray_hover"), Hover { id, since: now });
+                        d.insert_temp(timer, Hover { id, since: now });
                     });
                     false
                 }
@@ -565,29 +786,122 @@ pub struct Layout {
     pub transform: TSTransform,
 }
 
+/// Which side of its anchor a preview card stands on: above it (the
+/// bottom and top bars), or beside it, towards the middle of the screen
+/// (a side bar's column: `Left` for the right bar, `Right` for the left).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewSide {
+    Above,
+    Left,
+    Right,
+}
+
+#[cfg(test)]
 pub fn preview_layout(anchor: Rect, win: Rect, screen: Rect) -> Layout {
+    preview_layout_side(anchor, win, screen, PreviewSide::Above)
+}
+
+fn preview_card_w(screen: Rect) -> f32 {
     const CARD_W: f32 = 232.0;
+    const PAD: f32 = 8.0;
+    // the card itself narrows on a narrow screen, never spilling past it
+    CARD_W.min((screen.width() - PAD * 2.0).max(8.0))
+}
+
+/// A card of `card_w` × `card_h` beside/above `anchor` on `side`, inside
+/// `screen`: above flips below when the top edge has no room, a side
+/// card aligns its top with the anchor and clamps inside the screen.
+fn preview_card_rect(anchor: Rect, card_w: f32, card_h: f32, screen: Rect, side: PreviewSide) -> Rect {
+    const PAD: f32 = 8.0;
+    let max_left = (screen.right() - card_w - PAD).max(screen.left() + PAD);
+    let max_top = (screen.bottom() - card_h - PAD).max(screen.top() + PAD);
+    let (left, top) = match side {
+        PreviewSide::Above => {
+            let left = (anchor.center().x - card_w / 2.0).clamp(screen.left() + PAD, max_left);
+            let mut top = anchor.top() - card_h - 10.0;
+            if top < screen.top() + PAD {
+                top = (anchor.bottom() + 10.0).min(max_top).max(screen.top() + PAD);
+            }
+            (left, top)
+        }
+        PreviewSide::Left => (
+            (anchor.left() - 10.0 - card_w).clamp(screen.left() + PAD, max_left),
+            anchor.top().clamp(screen.top() + PAD, max_top),
+        ),
+        PreviewSide::Right => (
+            (anchor.right() + 10.0).clamp(screen.left() + PAD, max_left),
+            anchor.top().clamp(screen.top() + PAD, max_top),
+        ),
+    };
+    Rect::from_min_size(Pos2::new(left, top), Vec2::new(card_w, card_h))
+}
+
+pub fn preview_layout_side(anchor: Rect, win: Rect, screen: Rect, side: PreviewSide) -> Layout {
     const TITLE_H: f32 = 24.0;
     const PAD: f32 = 8.0;
     const MAX_THUMB_H: f32 = 150.0;
-    // the card itself narrows on a narrow screen, never spilling past it
-    let card_w = CARD_W.min((screen.width() - PAD * 2.0).max(8.0));
+    let card_w = preview_card_w(screen);
     let avail_w = (card_w - PAD * 2.0).max(8.0);
     let scale = (avail_w / win.width().max(1.0)).min(MAX_THUMB_H / win.height().max(1.0));
     let thumb_size = Vec2::new(win.width() * scale, win.height() * scale);
     let card_h = TITLE_H + thumb_size.y + PAD * 2.0 + 4.0;
-    let left = (anchor.center().x - card_w / 2.0).clamp(screen.left() + PAD, (screen.right() - card_w - PAD).max(screen.left() + PAD));
-    let mut top = anchor.top() - card_h - 10.0;
-    if top < screen.top() + PAD {
-        top = (anchor.bottom() + 10.0).min(screen.bottom() - card_h - PAD).max(screen.top() + PAD);
-    }
-    let card = Rect::from_min_size(Pos2::new(left, top), Vec2::new(card_w, card_h));
+    let card = preview_card_rect(anchor, card_w, card_h, screen, side);
     let thumb = Rect::from_min_size(
         Pos2::new(card.left() + (card_w - thumb_size.x) / 2.0, card.top() + TITLE_H + 4.0),
         thumb_size,
     );
     let transform = TSTransform::new(thumb.min.to_vec2() - win.min.to_vec2() * scale, scale);
     Layout { card, thumb, transform }
+}
+
+/// One card holding every member's preview (`wins`): each member's
+/// `Layout.card` is its section of the shared card, stacked top-down.
+/// Thumbnails shrink together when the stack would pass the screen.
+pub fn previews_layout(anchor: Rect, wins: &[Rect], screen: Rect, side: PreviewSide) -> (Rect, Vec<Layout>) {
+    const TITLE_H: f32 = 24.0;
+    const PAD: f32 = 8.0;
+    const MAX_THUMB_H: f32 = 150.0;
+    const SECTION_GAP: f32 = 6.0;
+    let card_w = preview_card_w(screen);
+    let avail_w = (card_w - PAD * 2.0).max(8.0);
+    let mut scales: Vec<f32> = wins
+        .iter()
+        .map(|win| (avail_w / win.width().max(1.0)).min(MAX_THUMB_H / win.height().max(1.0)))
+        .collect();
+    let thumbs_h = |scales: &[f32]| -> f32 { wins.iter().zip(scales).map(|(win, s)| win.height() * s).sum() };
+    let sections_h = |scales: &[f32]| -> f32 { thumbs_h(scales) + TITLE_H * wins.len() as f32 + 4.0 * wins.len() as f32 };
+    let max_card_h = (screen.height() - PAD * 2.0).max(32.0);
+    let needed = sections_h(&scales) + PAD * 2.0 + SECTION_GAP * wins.len().saturating_sub(1) as f32;
+    if needed > max_card_h && !wins.is_empty() {
+        let avail_thumbs =
+            (max_card_h - PAD * 2.0 - SECTION_GAP * wins.len().saturating_sub(1) as f32 - (TITLE_H + 4.0) * wins.len() as f32).max(0.0);
+        let total = thumbs_h(&scales).max(1.0);
+        let factor = (avail_thumbs / total).min(1.0);
+        for scale in &mut scales {
+            *scale *= factor;
+        }
+    }
+    let card_h = sections_h(&scales) + PAD * 2.0 + SECTION_GAP * wins.len().saturating_sub(1) as f32;
+    let card = preview_card_rect(anchor, card_w, card_h, screen, side);
+    let mut layouts = Vec::with_capacity(wins.len());
+    let mut y = card.top() + PAD;
+    for (win, &scale) in wins.iter().zip(&scales) {
+        let thumb_size = Vec2::new(win.width() * scale, win.height() * scale);
+        let section_h = TITLE_H + thumb_size.y + 4.0;
+        let section = Rect::from_min_size(Pos2::new(card.left(), y), Vec2::new(card_w, section_h));
+        let thumb = Rect::from_min_size(
+            Pos2::new(card.left() + (card_w - thumb_size.x) / 2.0, y + TITLE_H + 4.0),
+            thumb_size,
+        );
+        let transform = TSTransform::new(thumb.min.to_vec2() - win.min.to_vec2() * scale, scale);
+        layouts.push(Layout {
+            card: section,
+            thumb,
+            transform,
+        });
+        y += section_h + SECTION_GAP;
+    }
+    (card, layouts)
 }
 
 /// `title` shortened with a trailing ellipsis so it fits `max_w` under
@@ -702,40 +1016,6 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("avatar_align", &["avatar_align", "avatar_align_mini"]),
 ];
 
-/// The toolbar commands whose window the app opens from the returned
-/// action, not from `run_command` itself: the same claim, through the
-/// indirect dispatch. Id prefixes name a kind with one window per
-/// instance (each profile); the character after the prefix must be a hex
-/// digit, so `profile-photo-…` windows are not profiles.
-pub const DISPATCHED: &[(&str, &[&str], &[&str])] = &[
-    ("snapshot", &["photo", "photo_classic"], &[]),
-    ("360capture", &["photo", "photo_classic"], &[]),
-    ("marketplacelistings", &["marketplace_listings"], &[]),
-    ("graphics_preferences", &["preferences"], &[]),
-    ("build", &["build_tools_inspector_c3"], &[]),
-    ("build_edit", &["build_tools_inspector_c3"], &[]),
-    ("build_create", &["build_tool_create"], &[]),
-    ("build_land", &["build_tool_land"], &[]),
-    ("build_focus", &["build_tool_camera"], &[]),
-    ("build_grab", &["build_tool_move"], &[]),
-    ("edit_particles", &["particle_editor"], &[]),
-    ("ao_mini", &["ao_mini"], &[]),
-    ("move", &["controls", "movement_controls"], &[]),
-    ("view", &["controls", "camera_controls", "camera_controls_small"], &[]),
-    ("teleport_history", &["places"], &[]),
-    ("movelock_options", &["movelock"], &[]),
-    ("reporter", &["report_abuse"], &[]),
-    ("poser", &["poser", "poser-compact"], &[]),
-    ("buy_currency", &["buy_currency"], &[]),
-    ("blender_live", &["blender_live"], &[]),
-    ("import_advanced", &["asset_imports_v8"], &[]),
-    ("import_settings", &["asset_imports_v8"], &[]),
-    ("movement_enhancer", &["ao"], &[]),
-    ("ik_edit", &["ik-edit", "animation-editor"], &[]),
-    ("profile", &[], &["profile-"]),
-    ("picks", &[], &["profile-"]),
-];
-
 /// Every command that targets floater `id`, direct or dispatched.
 pub fn commands_for(id: &str) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = COMMANDS
@@ -744,16 +1024,12 @@ pub fn commands_for(id: &str) -> Vec<&'static str> {
         .map(|(command, _)| *command)
         .collect();
     out.extend(
-        DISPATCHED
+        crate::ui::bars::WINDOW_COMMANDS
             .iter()
-            .filter(|(_, ids, prefixes)| {
-                ids.contains(&id)
-                    || prefixes.iter().any(|prefix| {
-                        id.strip_prefix(prefix)
-                            .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_hexdigit()))
-                    })
-            })
-            .map(|(command, _, _)| *command),
+            .filter_map(|(command, _, target)| match target {
+                crate::ui::bars::WindowCommandTarget::Fixed(ids) if ids.contains(&id) => Some(*command),
+                _ => None,
+            }),
     );
     out
 }
@@ -792,10 +1068,15 @@ pub fn claimed(id: &str, claimed: &HashSet<&str>) -> bool {
 /// The entries with no button of their own: a compact window keeps its
 /// body, a headless surface has no bar to replace, and a claimed window
 /// belongs to its button. Borrowed from `entries`, never cloned.
-pub fn orphans<'a>(entries: &'a [Entry], in_bars: &HashSet<&str>) -> Vec<&'a Entry> {
+pub fn orphans<'a>(entries: &'a [Entry], in_bars: &HashSet<&str>, agent: uuid::Uuid) -> Vec<&'a Entry> {
+    let own_profiles = (!agent.is_nil()
+        && crate::ui::bars::WINDOW_COMMANDS
+            .iter()
+            .any(|(command, _, target)| matches!(target, crate::ui::bars::WindowCommandTarget::OwnProfile) && in_bars.contains(command)))
+    .then(|| crate::ui::profile::window_ids(agent));
     let mut out: Vec<&Entry> = entries
         .iter()
-        .filter(|e| !e.compact && !e.headless && !claimed(&e.id, in_bars))
+        .filter(|e| !e.compact && !e.headless && !claimed(&e.id, in_bars) && !own_profiles.as_ref().is_some_and(|ids| ids.contains(&e.id)))
         .collect();
     // oldest open window first: the instance number rises with each open
     // lifetime, not with the draw order of the frame
@@ -996,7 +1277,7 @@ mod tests {
             entry("inventory"),
             entry("people"),
         ];
-        let orphans = orphans(&entries, &claimed);
+        let orphans = orphans(&entries, &claimed, uuid::Uuid::nil());
         let got: Vec<&str> = orphans.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(got, ["script_editor_00000000-0000-0000-0000-000000000000_8102", "people"]);
     }
@@ -1057,6 +1338,15 @@ mod tests {
     /// The whole preview cache stays under its shape budget: the oldest
     /// thumbnails leave first and the one just stored is never dropped.
     #[test]
+    fn preview_geometry_cost_counts_nested_shapes_and_meshes() {
+        let mut mesh = egui::epaint::Mesh::default();
+        mesh.vertices.resize(100, egui::epaint::Vertex::default());
+        mesh.indices.resize(300, 0);
+        let shape = egui::epaint::Shape::Vec(vec![egui::epaint::Shape::mesh(mesh)]);
+        assert_eq!(shape_cost(&shape), 402);
+    }
+
+    #[test]
     fn the_preview_cache_stays_under_its_shape_budget() {
         let shape = || egui::epaint::ClippedShape {
             clip_rect: Rect::NOTHING,
@@ -1098,7 +1388,10 @@ mod tests {
         let mut third = entry("im-3");
         third.instance = 3;
         let entries = vec![third, second, first];
-        let got: Vec<&str> = orphans(&entries, &HashSet::new()).iter().map(|e| e.id.as_str()).collect();
+        let got: Vec<&str> = orphans(&entries, &HashSet::new(), uuid::Uuid::nil())
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
         assert_eq!(got, ["profile-1", "notecard-2", "im-3"]);
     }
 
@@ -1108,7 +1401,7 @@ mod tests {
         compact.compact = true;
         let mut headless = entry("ao_mini");
         headless.headless = true;
-        assert!(orphans(&[compact, headless], &HashSet::new()).is_empty());
+        assert!(orphans(&[compact, headless], &HashSet::new(), uuid::Uuid::nil()).is_empty());
     }
 
     #[test]
@@ -1162,7 +1455,10 @@ mod tests {
             assert!(commands_for(id).contains(&command), "{id} should be claimed by {command}");
             let named: HashSet<&str> = [command].into_iter().collect();
             assert!(claimed(id, &named), "{id} claimed with {command} configured");
-            assert!(orphans(&[entry(id)], &named).is_empty(), "{id} stays out of the tray");
+            assert!(
+                orphans(&[entry(id)], &named, uuid::Uuid::nil()).is_empty(),
+                "{id} stays out of the tray"
+            );
         }
     }
 
@@ -1170,7 +1466,7 @@ mod tests {
     fn a_menu_row_alias_claims_the_window_its_command_toggles() {
         let commands: HashSet<&str> = [bar_command("menu:common-contents/common-inventory")].into_iter().collect();
         assert!(claimed("inventory", &commands));
-        assert!(orphans(&[entry("inventory")], &commands).is_empty());
+        assert!(orphans(&[entry("inventory")], &commands, uuid::Uuid::nil()).is_empty());
     }
 
     #[test]
@@ -1209,21 +1505,61 @@ mod tests {
         assert!(claimed.contains("inventory"), "a placed drawer's button claims its window");
         assert!(claimed.contains("people"), "a floating block's button claims its window");
         let entries = vec![entry("inventory"), entry("people"), entry("script_inventory")];
-        let orphans = orphans(&entries, &claimed);
+        let orphans = orphans(&entries, &claimed, uuid::Uuid::nil());
         let got: Vec<&str> = orphans.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(got, ["script_inventory"]);
     }
 
     #[test]
-    fn a_profile_window_is_claimed_by_the_profile_command_but_a_photo_is_not() {
-        let profile = "profile-123e4567-e89b-12d3-a456-426614174000";
-        let card = "profile-card-123e4567-e89b-12d3-a456-426614174000";
-        let photo = "profile-photo-123e4567-e89b-12d3-a456-426614174000";
-        let named: HashSet<&str> = ["profile"].into_iter().collect();
-        assert!(claimed(profile, &named));
-        assert!(claimed(card, &named));
-        assert!(!claimed(photo, &named), "the photo window is its own window");
-        assert!(orphans(&[entry(photo)], &named).len() == 1);
+    fn toolbar_routes_only_suppress_for_a_live_control_and_window_instance() {
+        let ctx = Context::default();
+        let agent = uuid::Uuid::from_u128(1);
+        let own = format!("profile-card-{agent}");
+        let other = format!("profile-card-{}", uuid::Uuid::from_u128(2));
+        record(&ctx, entry(&own));
+        record(&ctx, entry(&other));
+        run_frame(&ctx);
+        begin_toolbar(&ctx, agent, true, true);
+        let buttons = toolbar_buttons(&ctx).unwrap();
+        let targets = buttons.entries_for("picks");
+        assert_eq!(targets.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), [own.as_str()]);
+        register_toolbar(&ctx, Id::unique("picks_button"), Rect::ZERO, &targets, None, false);
+        assert!(suppressed(&ctx, &own));
+        assert!(!suppressed(&ctx, &other));
+        closed(&ctx, &own);
+        record(&ctx, entry(&own));
+        assert!(!suppressed(&ctx, &own), "the old button cannot suppress a replacement instance");
+        run_frame(&ctx);
+        begin_toolbar(&ctx, agent, false, true);
+        let buttons = toolbar_buttons(&ctx).unwrap();
+        register_toolbar(
+            &ctx,
+            Id::unique("picks_button"),
+            Rect::ZERO,
+            &buttons.entries_for("picks"),
+            None,
+            false,
+        );
+        assert!(!suppressed(&ctx, &own), "previews work independently of toolbar minimization");
+    }
+
+    #[test]
+    fn profile_and_picks_only_claim_the_signed_in_residents_profiles() {
+        let agent = uuid::Uuid::from_u128(1);
+        let other = uuid::Uuid::from_u128(2);
+        let entries = [
+            entry(&format!("profile-{agent}")),
+            entry(&format!("profile-card-{agent}")),
+            entry(&format!("profile-{other}")),
+            entry(&format!("profile-card-{other}")),
+            entry(&format!("profile-photo-{agent}")),
+        ];
+        for command in ["profile", "picks"] {
+            let commands = HashSet::from([command]);
+            assert_eq!(orphans(&entries, &commands, agent), entries[2..].iter().collect::<Vec<_>>());
+            assert_eq!(orphans(&entries, &commands, uuid::Uuid::nil()).len(), entries.len());
+        }
+        assert_eq!(orphans(&entries, &HashSet::new(), agent).len(), entries.len());
     }
 
     #[test]
@@ -1285,6 +1621,59 @@ mod tests {
         assert_eq!(elided("short", 55.0, measure), "short");
         assert_eq!(elided("abcdefghij", 55.0, measure), "abcd…");
         assert_eq!(elided("", 55.0, measure), "");
+    }
+
+    /// A side bar's preview stands beside its column, towards the middle
+    /// of the screen, not over the top of its chicklet.
+    #[test]
+    fn a_side_preview_stands_beside_its_column() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let win = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        // right bar: the card to the chicklet's left, tops aligned
+        let anchor = Rect::from_min_size(Pos2::new(758.0, 200.0), Vec2::new(34.0, 34.0));
+        let layout = preview_layout_side(anchor, win, screen, PreviewSide::Left);
+        assert_eq!(layout.card.right(), anchor.left() - 10.0);
+        assert_eq!(layout.card.top(), anchor.top());
+        // left bar: the card to the chicklet's right
+        let anchor = Rect::from_min_size(Pos2::new(8.0, 200.0), Vec2::new(34.0, 34.0));
+        let layout = preview_layout_side(anchor, win, screen, PreviewSide::Right);
+        assert_eq!(layout.card.left(), anchor.right() + 10.0);
+        assert_eq!(layout.card.top(), anchor.top());
+        // a side card near the bottom clamps inside the screen
+        let anchor = Rect::from_min_size(Pos2::new(758.0, 560.0), Vec2::new(34.0, 34.0));
+        let layout = preview_layout_side(anchor, win, screen, PreviewSide::Left);
+        assert!(layout.card.bottom() <= screen.bottom() - 8.0, "{:?}", layout.card);
+    }
+
+    /// A combined chicklet's card stacks every member's preview inside
+    /// one card on the screen, shrinking the thumbnails to fit.
+    #[test]
+    fn previews_layout_stacks_every_member_on_screen() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 900.0));
+        let wins: Vec<Rect> = (0..3)
+            .map(|i| Rect::from_min_size(Pos2::new(100.0 + 50.0 * i as f32, 100.0), Vec2::new(400.0, 300.0)))
+            .collect();
+        let anchor = Rect::from_min_size(Pos2::new(400.0, 820.0), Vec2::new(34.0, 34.0));
+        let (card, layouts) = previews_layout(anchor, &wins, screen, PreviewSide::Above);
+        assert_eq!(layouts.len(), 3);
+        assert!(screen.contains_rect(card), "{card:?}");
+        assert_eq!(card.bottom(), anchor.top() - 10.0);
+        // sections stack inside the card, no overlap
+        for pair in layouts.windows(2) {
+            assert!(pair[1].card.top() >= pair[0].card.bottom());
+        }
+        for (layout, win) in layouts.iter().zip(&wins) {
+            assert!(card.contains_rect(layout.thumb), "{:?} in {:?}", layout.thumb, card);
+            assert_eq!(layout.transform * win.min, layout.thumb.min);
+        }
+        // many members: thumbnails shrink so the card still fits
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let anchor = Rect::from_min_size(Pos2::new(400.0, 550.0), Vec2::new(34.0, 34.0));
+        let many: Vec<Rect> = (0..12).map(|_| Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))).collect();
+        let (card, layouts) = previews_layout(anchor, &many, screen, PreviewSide::Above);
+        assert!(card.height() <= screen.height() - 16.0 + 0.5, "{card:?}");
+        assert_eq!(layouts.len(), 12);
+        assert!(layouts.iter().all(|layout| card.contains_rect(layout.thumb)));
     }
 
     #[test]

@@ -357,8 +357,8 @@ fn fast_offset(frame: u64) -> egui::Vec2 {
     egui::vec2(d, 0.0)
 }
 
-/// AURORA_DEMO_SNAP=1|group|size|free|detach: Conversations dragged by its
-/// title next to the People window, on the real windows. Frame 700: the
+/// AURORA_DEMO_SNAP=1|group|size|free|detach|zone: Conversations dragged by
+/// its title next to the People window, on the real windows. Frame 700: the
 /// title is pressed; until 900 it is held 6 px short of the right side of
 /// People and 5 px under the line of its top, with Alt held (the guide
 /// shows); 900: released, the window snaps and the two are glued. `group`
@@ -367,12 +367,15 @@ fn fast_offset(frame: u64) -> egui::Vec2 {
 /// the line of the bottom of People instead: the edge snaps under the
 /// pointer. `free` omits Alt and then moves People alone. `detach` attaches
 /// first, then drags People with Alt so that Conversations stays behind.
+/// `zone` omits Alt and drags People to the right edge of the work area
+/// (the right half is shown as a zone), releases it there at 900, then
+/// drags it away from 1000 to 1100: its free size comes back.
 pub fn snap_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let Ok(mode) = std::env::var("AURORA_DEMO_SNAP") else {
         return Vec::new();
     };
     let modifiers = egui::Modifiers {
-        alt: (700..=900).contains(&frame) && mode != "free" || (1000..=1100).contains(&frame) && mode == "detach",
+        alt: (700..=900).contains(&frame) && mode != "free" && mode != "zone" || (1000..=1100).contains(&frame) && mode == "detach",
         ..Default::default()
     };
     let button = |pos, pressed| egui::Event::PointerButton {
@@ -395,13 +398,26 @@ pub fn snap_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     };
     let held = ctx.data(|d| d.get_temp::<(egui::Pos2, egui::Pos2)>(path));
     let gap = crate::ui::layout::GAP;
+    // a point on a floater's title bar, away from its title text and buttons
+    let grip = |p: egui::Rect| p.min + egui::vec2(p.width() * 0.45, 16.0);
     let mut events = match (frame, mode.as_str()) {
+        (700, "zone") => match rect(people) {
+            Some(p) => {
+                let area = crate::ui::layout::work_area(ctx);
+                begin(grip(p), egui::pos2(area.right() - 3.0, area.center().y))
+            }
+            None => Vec::new(),
+        },
         (700, _) => {
             let (Some(from), Some(c), Some(r)) = (title(chat), rect(chat), rect(people)) else {
                 return Vec::new();
             };
             begin(from, from + (egui::pos2(r.right() + gap + 6.0, r.top() + 5.0) - c.min))
         }
+        (1000, "zone") => match rect(people) {
+            Some(p) => begin(grip(p), egui::pos2(600.0, 400.0)),
+            None => Vec::new(),
+        },
         (1000, "group" | "groupe" | "free" | "detach") => match title(people) {
             Some(from) => begin(from, from + egui::vec2(70.0, 50.0)),
             None => Vec::new(),

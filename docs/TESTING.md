@@ -3530,7 +3530,15 @@ the catch-up after a long frame.
 
 **`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|both|save|object-save|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua|tray|tray-overflow|tray-gone|tray-kinds`**:
 `slua` opens an SLua script (the SLua subtype in its item flags, on a demo region with SLua enabled): Lua colors, `ll.` names and Lua help, the compile target on Lua.
-`tray` opens two inventory script editors (the second at frame 300) and minimizes the first at frame 380: the dock gains a tray island after it with one chicklet per editor, the minimized one's icon dimmed and no title bar floating. Clicking a chicklet expands a minimized window, minimizes the frontmost window, or brings a covered window forward; its right click offers the same and Close. Capture at frame 620 or later. `tray-overflow` opens twenty-four editors, so the tray collapses to a single `+N` overflow button listing them all. `tray-gone` opens one editor and closes it at frame 500: the capture after it has no tray island. The no-room fallback (the minimized window keeps its floating title bar when not one chicklet fits) has unit-test coverage only: the viewer's minimum window width still leaves room above the dock in the demo, so no setup here reaches it. `tray-kinds` adds a notecard and a texture window to `tray` (their tray glyphs follow each window's kind). Hovering a chicklet for about 400 ms shows its preview card (`AURORA_DEMO_BARS=traypreview` shows one at once); `trayfocus` focuses the first chicklet, for the keyboard focus ring.
+`tray` opens two inventory script editors (the second at frame 300) and minimizes the first at frame 380: the dock gains a tray island after it with one grouped script chicklet and no minimized title bar floating. Clicking a chicklet expands a minimized window, minimizes the frontmost window, or brings a covered window forward; its right click offers the same and Close. Capture at frame 620 or later. `tray-overflow` opens twenty-four editors, a notecard and a texture. It reserves one slot to exercise the `+N` button and its scrollable list at any viewer width. `tray-gone` opens one editor and closes it at frame 500: the capture after it has no tray island. The no-room fallback (the minimized window keeps its floating title bar when not one chicklet fits) has unit-test coverage only: the viewer's minimum window width still leaves room above the dock in the demo, so no setup here reaches it. `tray-kinds` adds a notecard and a texture window to `tray` (their tray glyphs follow each window's kind). Hovering a chicklet for about 400 ms shows its preview card (`AURORA_DEMO_BARS=traypreview` shows one at once); `trayfocus` focuses the first chicklet, for the keyboard focus ring.
+
+For the toolbar route, open People from its toolbar button, hover the button
+until the preview appears, and minimize the window. Check that the button
+can restore People and that hovering shows its last expanded view. Remove
+the button or hide its bar while People is minimized, and check that the
+title bar returns until a tray slot is available. Restore and repeat with
+“Minimize windows into toolbar buttons” off and “Show window previews” on:
+the minimized title bar should stay and the button should still preview it.
 `object-readonly` opens an object script without Modify permission: its source
 and save controls stay unavailable, but Reset remains usable without waiting
 for running-state information. The demo does not execute LSL or prove a simulator reset.
@@ -8741,7 +8749,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WINDOW_EDGES=<l\|r\|b…>` | Screen edges the windows may cross for the run |
 | `AURORA_DEMO_WINDOW_TEAR_OFF=1\|0` | A title bar dragged past the viewer's edge sends its window outside (`1`) or slides it off the screen (`0`), for the run |
 | `AURORA_DEMO_MINIMIZED=<mode>` | Minimized Conversations: short bar, unread outline, expanded by its toolbar button |
-| `AURORA_DEMO_SNAP=<mode>` | Window snapping: Alt attachment, free move, detachment, grouped move, resize |
+| `AURORA_DEMO_SNAP=<mode>` | Window snapping: Alt attachment, free move, detachment, grouped move, resize, edge zone |
 | `AURORA_DEMO_RESIZE=<mode>[,<window>]` | Resize marks of a window: corner or edge hovered, corner or edge dragged or swept in and out |
 | `AURORA_DEMO_EXIT=<mode>` | Exit modal and offline choices |
 | `AURORA_DEMO_UI_LAYERS=<n>` | The demo's layout restored with `n` stale tooltip and popup layers more, like a layout used for months; the layout is not saved in that launch, a backup restored in Preferences included |
@@ -10186,7 +10194,7 @@ Viewer's upload window.
   real Conversations toolbar button at frames 900–901: the window expands
   instead of closing (issue #269). Capture with `AURORA_FPS_LIMIT=60` at
   `560,760,1000`.
-- **`AURORA_DEMO_SNAP=1|group|size|free|detach`**: drags the real Conversations
+- **`AURORA_DEMO_SNAP=1|group|size|free|detach|zone`**: drags the real Conversations
   window by its title bar to next to People. The scenario opens both. Frame
   700: press on the title bar with Alt held; until frame 900 the window is held 6 px
   from the right edge of People and 5 px below the line of its top: the
@@ -10202,7 +10210,11 @@ Viewer's upload window.
   throughout: Conversations stays where dropped with the "Alt: snap and
   attach" hint during its drag; moving People afterwards leaves Conversations
   in place. `detach` attaches first, then moves People with Alt held:
-  Conversations stays behind and the link is removed. Take screenshots at
+  Conversations stays behind and the link is removed. `zone` omits Alt and
+  drags People to the right edge of the work area: from frame 700 the
+  violet zone shows the right half, held until 900; released, People fills
+  it. From frame 1000 it is dragged away and released at 1100: its free
+  size comes back with the title bar under the pointer. Take screenshots at
   `800,960,1060,1160` with `AURORA_FPS_LIMIT=60`.
 - **`AURORA_DEMO_RESIZE=corner|edge|drag|sweep|sweep-h|sweep-fast|sweep-right|sweep-bottom[,<window>]`**: from frame 600,
   the pointer rests 6 points inside the bottom-right corner of a real

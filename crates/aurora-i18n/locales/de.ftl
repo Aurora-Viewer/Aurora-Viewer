@@ -10617,7 +10617,6 @@ ui-chat-snooze-prompt = Zeit in Minuten, um diesen Gruppenchat zu pausieren:
 ui-chat-snooze-invalid = Geben Sie eine ganze Minutenzahl ein.
 ui-chat-menu-activate-group = Gruppe aktivieren
 ui-options-snap-windows = Fenster einrasten
-ui-options-snap-windows-help = Halten Sie die Alt-Taste gedrückt, während Sie ein Fenster verschieben, um es an einem anderen Fenster, einer Leiste oder einem Bildschirmrand auszurichten. Ohne Alt erzeugt das Bewegen keine Bindung. Angehängte Fenster bewegen sich zusammen; Alt trennt das Fenster, das Sie ziehen, und ermöglicht es Ihnen, es an einer anderen Stelle anzuhängen. Beim Ändern der Größe rastet das Fenster automatisch ein; Alt deaktiviert das Einrasten während einer Größenänderung.
 ui-options-windows-stop-at-edges = Fenster bleiben an den Bildschirmrändern stehen
 ui-options-windows-stop-at-edges-help = Wenn die Option aktiviert ist, bleibt ein Fenster auf dieser Seite vollständig auf dem Bildschirm. Ist sie deaktiviert, kann es über diese Kante hinaus verschoben werden; ein Teil der Titelleiste bleibt immer auf dem Bildschirm, damit Sie es zurückholen können. Ein Fenster reicht nie über den oberen Bildschirmrand hinaus.
 ui-options-reset-windows = Fensterpositionen und -größen

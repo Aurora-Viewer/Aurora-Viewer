@@ -10580,7 +10580,6 @@ ui-chat-snooze-prompt = Tiempo en minutos para pausar este chat de grupo:
 ui-chat-snooze-invalid = Introduzca un número entero de minutos.
 ui-chat-menu-activate-group = Activar el grupo
 ui-options-snap-windows = Acoplar ventanas
-ui-options-snap-windows-help = Mantenga pulsada Alt al mover una ventana para acoplarla a otra ventana, a una barra o a un borde de la pantalla. Sin Alt, mover una ventana no la acopla. Las ventanas acopladas se mueven juntas; Alt separa la ventana que arrastra y le permite acoplarla en otro lugar. Al cambiar el tamaño, los bordes se ajustan automáticamente; Alt desactiva el ajuste durante el cambio de tamaño.
 ui-options-windows-stop-at-edges = Las ventanas se detienen en los bordes de la pantalla
 ui-options-windows-stop-at-edges-help = Marcado, la ventana se mantiene entera dentro de la pantalla por ese lado. Desmarcado, puede moverse más allá de ese borde; una parte de su barra de título siempre queda en la pantalla para recuperarla. Ninguna ventana sube por encima del borde superior de la pantalla.
 ui-options-reset-windows = Posición y tamaño de las ventanas

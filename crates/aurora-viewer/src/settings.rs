@@ -1836,6 +1836,10 @@ pub struct Settings {
     /// floating title bar. Off, minimized windows keep their bar, as in
     /// the reference viewers.
     pub window_tray: bool,
+    /// Combine tray windows of the same kind into a single button.
+    pub group_tray_windows: bool,
+    /// Minimize windows into reachable toolbar buttons when the tray is enabled.
+    pub minimize_into_toolbar: bool,
     /// Hovering a tray chicklet shows a preview of its window above it,
     /// after a short hover: the window's last visible frame, reduced.
     /// Off, the chicklet shows its title-and-state tooltip only. Served
@@ -3434,6 +3438,8 @@ impl Default for Settings {
             show_net_stats: false,
             show_balance: true,
             window_tray: true,
+            group_tray_windows: true,
+            minimize_into_toolbar: true,
             show_window_previews: true,
             classic_people: false,
             classic_restart_alert: false,

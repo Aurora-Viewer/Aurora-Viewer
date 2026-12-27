@@ -3217,6 +3217,63 @@ pub fn top_bars(
     (action, audio_action)
 }
 
+/// Destinations for a toolbar command that the app handles after bar drawing.
+#[derive(Clone, Copy)]
+pub(crate) enum WindowCommandTarget {
+    Fixed(&'static [&'static str]),
+    OwnProfile,
+}
+
+use WindowCommandTarget::{Fixed, OwnProfile};
+
+/// Dispatch and tray ownership share this entry for each deferred window.
+pub(crate) const WINDOW_COMMANDS: &[(&str, fn() -> BarAction, WindowCommandTarget)] = &[
+    ("snapshot", || BarAction::PhotoToggle, Fixed(&["photo", "photo_classic"])),
+    ("360capture", || BarAction::Photo360, Fixed(&["photo", "photo_classic"])),
+    (
+        "marketplacelistings",
+        || BarAction::ToggleMarketplaceListings,
+        Fixed(&["marketplace_listings"]),
+    ),
+    ("graphics_preferences", || BarAction::GraphicsPreferences, Fixed(&["preferences"])),
+    ("build", || BarAction::Build(0), Fixed(&["build_tools_inspector_c3"])),
+    ("build_edit", || BarAction::BuildButton(1), Fixed(&["build_tools_inspector_c3"])),
+    ("build_create", || BarAction::BuildButton(2), Fixed(&["build_tool_create"])),
+    ("build_land", || BarAction::BuildButton(3), Fixed(&["build_tool_land"])),
+    ("build_focus", || BarAction::BuildButton(4), Fixed(&["build_tool_camera"])),
+    ("build_grab", || BarAction::BuildButton(5), Fixed(&["build_tool_move"])),
+    ("edit_particles", || BarAction::EditParticles, Fixed(&["particle_editor"])),
+    ("ao_mini", || BarAction::ToggleAoMini, Fixed(&["ao_mini"])),
+    (
+        "move",
+        || BarAction::Controls {
+            movement: true,
+            toggle: true,
+        },
+        Fixed(&["controls", "movement_controls"]),
+    ),
+    (
+        "view",
+        || BarAction::Controls {
+            movement: false,
+            toggle: true,
+        },
+        Fixed(&["controls", "camera_controls", "camera_controls_small"]),
+    ),
+    ("teleport_history", || BarAction::TeleportHistory, Fixed(&["places"])),
+    ("movelock_options", || BarAction::MoveLockOptions, Fixed(&["movelock"])),
+    ("reporter", || BarAction::ToggleReportAbuse, Fixed(&["report_abuse"])),
+    ("poser", || BarAction::TogglePoser, Fixed(&["poser", "poser-compact"])),
+    ("buy_currency", || BarAction::BuyCurrency, Fixed(&["buy_currency"])),
+    ("blender_live", || BarAction::BlenderLive, Fixed(&["blender_live"])),
+    ("import_advanced", || BarAction::ImportAdvanced, Fixed(&["asset_imports_v8"])),
+    ("import_settings", || BarAction::ImportSettings, Fixed(&["asset_imports_v8"])),
+    ("movement_enhancer", || BarAction::MovementEnhancer, Fixed(&["ao"])),
+    ("ik_edit", || BarAction::IkEdit, Fixed(&["ik-edit", "animation-editor"])),
+    ("profile", || BarAction::ToggleMyProfile, OwnProfile),
+    ("picks", || BarAction::MyPicks, OwnProfile),
+];
+
 /// Execute a toolbar command; returns an action for the app.
 pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAction {
     if let Some(choice) = super::toolbar::presets::import_choice(cmd) {
@@ -3225,6 +3282,9 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
     if cmd.starts_with(super::toolbar::commands::PREFIX) {
         super::toolbar::commands::request(ctx, cmd);
         return BarAction::None;
+    }
+    if let Some((_, action, _)) = WINDOW_COMMANDS.iter().find(|(command, _, _)| *command == cmd) {
+        return action();
     }
     // a window shown closes, a minimized one expands (LLFloaterReg::toggleInstance)
     let toggle = |id: &str, open: &mut bool| super::widgets::toggle_floater(ctx, id, open);
@@ -3251,7 +3311,6 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "appearance" => toggle("appearance", &mut panels.appearance),
         "avatar_studio" => panels.avatar_studio = !panels.avatar_studio,
         "ao" => toggle("ao", &mut panels.ao),
-        "ao_mini" => return BarAction::ToggleAoMini,
         "minimap" => panels.minimap = !panels.minimap,
         "worldmap" => toggle("worldmap", &mut panels.world_map),
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
@@ -3282,9 +3341,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         // Aurora's Performance window
         "performance" | "statistics" => toggle("perf", &mut panels.perf),
         // Floater.Toggle snapshot: the app knows the window's style
-        "snapshot" => return BarAction::PhotoToggle,
         // Floater.ToggleOrBringToFront 360capture
-        "360capture" => return BarAction::Photo360,
         // File.TakeSnapshotToDisk: a photo saved with the last settings,
         // without the window (the keyboard's Save to disk)
         "snapshot_to_disk" => return BarAction::PhotoToDisk,
@@ -3294,15 +3351,12 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "phototools" => toggle(super::phototools::WINDOW, &mut panels.phototools),
         // Floater.Toggle quickprefs
         "quickprefs" => toggle(super::quick_prefs::WINDOW, &mut panels.quick_prefs),
-        "graphics_preferences" => return BarAction::GraphicsPreferences,
         // Aurora's own: the Director's window and its timeline
         "director" => toggle(super::director::WINDOW, &mut panels.director),
         // Aurora's own: the second camera's window
         "second_camera" => toggle(super::second_camera::WINDOW, &mut panels.second_camera),
         // Floater.ToggleOrBringToFront settings_debug
         "settings_debug" => toggle(super::debug_settings::WINDOW, &mut panels.debug_settings),
-        // Avatar.TogglePicks: our profile on its Picks tab
-        "picks" => return BarAction::MyPicks,
         // MainChatbarVisible: the nearby chat bar shown or put away
         "defaultchatbar" => return BarAction::ToggleChatBar,
         // TogglePerAccountControl FSRenderFriendsOnly
@@ -3312,19 +3366,6 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "hide_interface" => return BarAction::ToggleInterface,
         "huds" => return BarAction::ToggleHuds,
         "preferences" => toggle(super::options::WINDOW, &mut panels.settings),
-        // Firestorm's Move and View buttons open the controls
-        "move" => {
-            return BarAction::Controls {
-                movement: true,
-                toggle: true,
-            };
-        }
-        "view" => {
-            return BarAction::Controls {
-                movement: false,
-                toggle: true,
-            };
-        }
         "fly" => return BarAction::ToggleFly,
         "movelock" | "move_lock" => return BarAction::ToggleMoveLock,
         "water_walk" => return BarAction::ToggleWaterWalk,
@@ -3350,32 +3391,13 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
             }
             panels.people_tab = tab;
         }
-        "build" => return BarAction::Build(0),
-        "ik_edit" => return BarAction::IkEdit,
-        "build_edit" => return BarAction::BuildButton(1),
-        "build_create" => return BarAction::BuildButton(2),
-        "build_land" => return BarAction::BuildButton(3),
-        "build_focus" => return BarAction::BuildButton(4),
-        "build_grab" => return BarAction::BuildButton(5),
-        "edit_particles" => return BarAction::EditParticles,
         "import" => return BarAction::Import,
-        "import_advanced" => return BarAction::ImportAdvanced,
-        "import_settings" => return BarAction::ImportSettings,
-        "blender_live" => return BarAction::BlenderLive,
-        "buy_currency" => return BarAction::BuyCurrency,
         "money_tracker" => super::money_tracker::toggle(ctx, &mut panels.money_tracker),
         "experiences" => toggle(super::experiences::WINDOW, &mut panels.experiences),
         "stand_up" => return BarAction::StandUp,
         "fly_override" => return BarAction::ToggleFlyOverride,
-        "movelock_options" => return BarAction::MoveLockOptions,
         "quickjump" => return BarAction::ToggleQuickjump,
-        "movement_enhancer" => return BarAction::MovementEnhancer,
-        "poser" => return BarAction::TogglePoser,
-        "profile" => return BarAction::ToggleMyProfile,
-        "reporter" => return BarAction::ToggleReportAbuse,
-        "teleport_history" => return BarAction::TeleportHistory,
         "landmark_here" => return BarAction::CreateLandmark,
-        "marketplacelistings" => return BarAction::ToggleMarketplaceListings,
         "stop_animations" => return BarAction::StopAnimations,
         "resync_animations" => return BarAction::ResyncAnimations,
         "immersive" => return BarAction::ToggleImmersive,
@@ -4258,6 +4280,7 @@ fn toolbar_row_dyn(
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
         }
     };
+    let window_targets = (!row.editing).then(|| super::widgets::tray::toolbar_buttons(ui.ctx())).flatten();
     // the app's RLVa and flight locks, read once for the row
     let (sit_locked, build_locked, fly_locked) = ui.ctx().data(|d| {
         (
@@ -4269,8 +4292,9 @@ fn toolbar_row_dyn(
     for b in buttons {
         if super::toolbar::structure::is_tray(&b.command) {
             let size = look(b).size;
-            let width = if row.editing { size.x.max(34.0) } else { 0.0 };
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, size.y), egui::Sense::hover());
+            let width = size.x;
+            let height = size.y;
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
             let response = ui.interact(
                 rect,
                 tool_button_id(&b.command),
@@ -4620,6 +4644,58 @@ fn toolbar_row_dyn(
             );
             continue;
         }
+        if let Some(targets) = &window_targets
+            && !rlva_locked
+            && ui.is_visible()
+            && response.enabled()
+            && response.interact_rect.contains_rect(response.rect)
+        {
+            let ctx = ui.ctx().clone();
+            let matching = targets.entries_for(&b.command);
+            if !matching.is_empty() {
+                let hovered = response.hovered().then(|| {
+                    let front = super::widgets::tray::front_floater(&ctx);
+                    matching
+                        .iter()
+                        .copied()
+                        .find(|entry| front.as_deref() == Some(entry.id.as_str()))
+                        .unwrap_or(matching[0])
+                });
+                super::widgets::tray::register_toolbar(
+                    &ctx,
+                    response.id,
+                    super::bar_scale::to_screen(&ctx, response.rect),
+                    &matching,
+                    hovered,
+                    row.bar.vertical(),
+                );
+                if targets.minimize && matching.len() > 1 {
+                    menu::dropdown_placed(
+                        &response,
+                        p,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                        Some((look(b).opens, 7.0)),
+                        |ui| {
+                            let room = menu::list_room(ui);
+                            super::scroll_area::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                                for entry in &matching {
+                                    if menu::item(ui, p, entry.icon(), &entry.title) {
+                                        super::widgets::bring_floater_front_of(&ctx, &entry.id, entry.instance);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        },
+                    );
+                    continue;
+                }
+                let entry = matching[0];
+                if targets.minimize && response.clicked() && super::widgets::floater_minimized(&ctx, &entry.id) {
+                    super::widgets::bring_floater_front_of(&ctx, &entry.id, entry.instance);
+                    continue;
+                }
+            }
+        }
         if b.command == "ao" {
             toolbar.ao_quick.anchor(&response, look(b).opens);
             continue;
@@ -4639,9 +4715,10 @@ fn toolbar_row_dyn(
             }
         }
     }
-    if let Some(order) = buttons
-        .iter()
-        .position(|button| super::toolbar::structure::is_tray(&button.command))
+    if !row.bar.vertical()
+        && let Some(order) = buttons
+            .iter()
+            .position(|button| super::toolbar::structure::is_tray(&button.command))
     {
         dock::record_tray_anchor(&ctx, row.bar, order, &rects);
     }
@@ -4726,6 +4803,7 @@ pub fn bottom_bar(
     favorites: &favorites::View,
     window_tray: bool,
     window_previews: bool,
+    agent: uuid::Uuid,
 ) -> (Option<super::chat::OutgoingChat>, BarAction, f32, bool) {
     let bar = super::toolbar::Bar::Bottom;
     let style = toolbar_settings.style(bar).resolve(bar, islands);
@@ -4766,6 +4844,7 @@ pub fn bottom_bar(
             mic,
             window_tray,
             window_previews,
+            agent,
         );
     }
     let mut out = None;
@@ -4793,7 +4872,14 @@ pub fn bottom_bar(
         .map(|button| chrome::height(ui.ctx(), &button.command))
         .fold(row_height, f32::max);
     let bar_height = layout.bottom_bar_height.max(editor_height + 6.0).max(row_height + 6.0);
-    let mut order_anchor = None;
+    const BUTTON_GAP: f32 = 4.0;
+    let snapshot = window_tray.then(|| super::widgets::tray::entries(ui.ctx()));
+    let candidates = dock::TrayWindows::from_snapshot(ui.ctx(), snapshot.as_deref().map(Vec::as_slice), toolbar_settings, layout, agent);
+    let tray_count = candidates.count();
+    let tray_order = buttons
+        .iter()
+        .position(|button| super::toolbar::structure::is_tray(&button.command));
+    let mut inline = None;
     let resp = egui::Panel::bottom("bottom_bar")
         .frame(
             (if editing {
@@ -4867,7 +4953,7 @@ pub fn bottom_bar(
                 // pill drawn under the pointer show where each one starts
                 // and ends. Else Firestorm's layout styles and alignments.
                 let remaining = ui.available_width();
-                let gap = 4.0;
+                let gap = BUTTON_GAP;
                 let labelled = style.mode != super::toolbar::ButtonMode::IconsOnly;
                 // Firestorm's icon buttons when they do not fill the bar
                 let square = if style.sizing == super::toolbar::Sizing::Fill {
@@ -4879,6 +4965,9 @@ pub fn bottom_bar(
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
+                if !editing && let Some(index) = tray_order {
+                    dock::reserve_inline_tray(&mut natural, index, tray_count, square, remaining - 1.0, gap);
+                }
                 // the place's name whole before stretch spaces share the rest
                 // (#5338), on this bar too
                 sizing::grow_navigation(ui.ctx(), buttons, &mut natural, remaining - 1.0, gap);
@@ -4889,6 +4978,7 @@ pub fn bottom_bar(
                     .map(|(w, button)| {
                         if super::toolbar::structure::is_separator(&button.command)
                             || super::toolbar::structure::is_divider(&button.command)
+                            || super::toolbar::structure::is_tray(&button.command)
                         {
                             w
                         } else {
@@ -4905,7 +4995,7 @@ pub fn bottom_bar(
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
                 let mut rects = Vec::new();
-                crate::ui::scroll_area::ScrollArea::horizontal()
+                let scroll = crate::ui::scroll_area::ScrollArea::horizontal()
                     .id_salt("toolbar_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -4945,12 +5035,6 @@ pub fn bottom_bar(
                                 }
                             };
                             rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
-                            if let Some(anchor) = dock::tray_anchor(ui.ctx())
-                                && anchor.bar() == bar
-                                && let Some(rect) = rects.get(anchor.order())
-                            {
-                                order_anchor = Some(*rect);
-                            }
                         });
                     });
                 let drop = editing.then(|| ui.interact(bar_rect, egui::Id::unique("bottom_bar_drop"), egui::Sense::hover()));
@@ -4961,82 +5045,78 @@ pub fn bottom_bar(
                     &display.full_rects(&rects),
                     toolbar_settings.locked,
                 );
+                if !editing
+                    && tray_count > 0
+                    && let Some(marker) = tray_order.and_then(|index| rects.get(index)).copied()
+                    && marker.is_positive()
+                    && scroll.inner_rect.contains_rect(marker)
+                {
+                    inline = Some(dock::TraySurface {
+                        rect: marker,
+                        button: square,
+                        vertical: false,
+                        inline_gap: Some(gap),
+                    });
+                }
             });
         });
     if let Some((painter, slot)) = glass.filter(|_| !editing) {
         super::widgets::finish_bar_glass(&painter, slot, resp.response.rect, p);
     }
-    // the tray above the classic bar, centred over it (the bar fills the
-    // row, so no side has room): the dock's island and rules, published
-    // only when a chicklet fits this frame and the bars are not edited
-    let mut top = resp.response.rect.top();
-    let previews = window_previews || demo::get().tray_preview;
-    let snapshot = if window_tray {
-        Some(crate::ui::widgets::tray::entries(ui.ctx()))
-    } else {
-        None
-    };
-    let entries: Vec<&crate::ui::widgets::tray::Entry> = match &snapshot {
-        Some(snapshot) => {
-            let claimed = crate::ui::widgets::tray::bar_commands(toolbar_settings, layout);
-            crate::ui::widgets::tray::ordered(ui.ctx(), crate::ui::widgets::tray::orphans(snapshot, &claimed))
-        }
-        None => Vec::new(),
-    };
-    let button = 32.0;
+    let dock_rect = resp.response.rect;
+    let mut top = dock_rect.top();
+    let previews = window_tray && (window_previews || demo::get().tray_preview);
+    let windows = dock::TrayWindows::from_snapshot(ui.ctx(), snapshot.as_deref().map(Vec::as_slice), toolbar_settings, layout, agent);
     let screen = crate::ui::bar_scale::screen(ui.ctx());
-    let width = dock::tray_width(entries.len(), button, screen.width());
-    // suppression publishes only once the island confirms it painted, as
-    // the dock does: a tray painting nothing leaves the title bars standing
-    let mut painted = false;
-    if width > 0.0 {
-        let mut tray_bottom = true;
-        let anchored = dock::tray_anchor(ui.ctx()).and_then(|anchor| {
-            let at = if anchor.bar() == bar {
-                order_anchor.unwrap_or_else(|| anchor.item_rect())
-            } else {
-                anchor.item_rect()
-            };
-            let rect = dock::anchored_tray(anchor.bar(), at, entries.len(), button, bar_height, screen, &[resp.response.rect])?;
-            tray_bottom = anchor.bar() == bar;
-            Some(rect)
-        });
-        if editing && let Some(tray) = anchored {
-            // the tray hides while editing; only its placement shows
-            dock::paint_tray_preview(ui.ctx(), p, tray);
-        } else if !editing {
-            let tray = anchored.unwrap_or_else(|| {
-                let x = (screen.center().x - width / 2.0).clamp(screen.left(), (screen.right() - width).max(screen.left()));
-                egui::Rect::from_min_size(
-                    egui::Pos2::new(x, top - dock::TRAY_GAP - bar_height),
-                    egui::Vec2::new(width, bar_height),
-                )
-            });
-            let geo = dock::Geometry {
-                chat: egui::Rect::ZERO,
-                dock: resp.response.rect,
-                thumbs: egui::Rect::ZERO,
-                tray,
-                button,
-                height: bar_height,
-                widths: Vec::new(),
-                tray_bottom,
-            };
-            painted = dock::tray_island(ui, p, icons, &geo, &entries, previews);
-            if painted && tray_bottom {
-                top = tray.top();
+    let button = 32.0;
+    let anchored = dock::tray_anchor(ui.ctx())
+        .filter(|anchor| anchor.bar() != bar && toolbar_settings.location("window_tray", layout) == Some(anchor.bar()))
+        .and_then(|anchor| {
+            if windows.count() > 0
+                && let Some(surface) = anchor.inline_surface(screen)
+            {
+                return Some((surface, anchor.bar()));
             }
-        }
+            let rect = dock::anchored_tray(
+                anchor.bar(),
+                anchor.item_rect(),
+                windows.count(),
+                button,
+                bar_height,
+                screen,
+                &[dock_rect],
+                anchor.flush(),
+            )?;
+            let surface = dock::TraySurface {
+                rect,
+                button,
+                vertical: anchor.bar().vertical(),
+                inline_gap: None,
+            };
+            Some((surface, anchor.bar()))
+        });
+    let (surface, destination) = inline.map(|surface| (surface, bar)).or(anchored).unwrap_or_else(|| {
+        let rect = dock::tray_above(
+            screen,
+            dock_rect,
+            button,
+            bar_height,
+            windows.count(),
+            super::toolbar::Align::Center,
+        );
+        (
+            dock::TraySurface {
+                rect,
+                button,
+                vertical: false,
+                inline_gap: None,
+            },
+            bar,
+        )
+    });
+    if windows.show(ui, p, icons, surface, editing, previews) && destination == bar {
+        top = top.min(surface.rect.top());
     }
-    crate::ui::widgets::tray::publish(
-        ui.ctx(),
-        if painted {
-            entries.iter().map(|entry| egui::Id::unique(entry.id.as_str())).collect()
-        } else {
-            std::collections::HashSet::new()
-        },
-        window_tray && previews,
-    );
     (out, action, top, width_committed)
 }
 
@@ -5181,6 +5261,245 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_button_previews_restores_and_releases_a_minimized_window_to_the_tray() {
+        use crate::ui::toolbar::{BarStyle, Sizing, ToolbarSettings, ToolbarUi};
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::default();
+        let mut settings = ToolbarSettings {
+            buttons: Some(vec![crate::ui::skin::ToolButton {
+                icon: "users-group".into(),
+                command: "people".into(),
+                tooltip: "People".into(),
+            }]),
+            bottom_style: BarStyle {
+                sizing: Some(Sizing::Fixed),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let mut chat = super::super::chat::ChatUi::default();
+        let mut toolbar = ToolbarUi::default();
+        let mut width = 0.0;
+        let mut open = true;
+        let mut time = 0.0;
+        let mut frame = |settings: &mut ToolbarSettings, events: Vec<egui::Event>, minimize, previews| {
+            time += 0.1;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    tray::begin_toolbar(ui.ctx(), uuid::Uuid::nil(), minimize, previews);
+                    bottom_bar(
+                        ui,
+                        &p,
+                        &icons,
+                        &Layout::default(),
+                        &mut toolbar,
+                        settings,
+                        &mut panels,
+                        &mut chat,
+                        &crate::gestures::Manager::default(),
+                        0,
+                        None,
+                        false,
+                        false,
+                        false,
+                        &mut width,
+                        &mut MicButton::default(),
+                        false,
+                        false,
+                        None,
+                        &favorites::View::default(),
+                        true,
+                        previews,
+                        uuid::Uuid::nil(),
+                    );
+                    dock::show_toolbar_preview(ui, &p, &icons);
+                    Floater::new("people", "People", egui::pos2(220.0, 120.0), egui::vec2(260.0, 170.0)).show(
+                        ui.ctx(),
+                        &p,
+                        &mut open,
+                        |ui| {
+                            ui.label("People preview content");
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        };
+        for _ in 0..10 {
+            frame(&mut settings, vec![], true, true);
+        }
+        let people = ctx.read_response(tool_button_id("people")).unwrap();
+        let instance = tray::instance_of(&ctx, "people").unwrap();
+        assert!(
+            tray::preview(&ctx, "people", instance).is_some(),
+            "the expanded window feeds the shared preview cache"
+        );
+        super::super::widgets::minimize_floater(&ctx, "people");
+        frame(&mut settings, vec![egui::Event::PointerMoved(people.rect.center())], true, true);
+        for _ in 0..7 {
+            frame(&mut settings, vec![], true, true);
+        }
+        let preview_layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toolbar_window_preview"));
+        let window_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("people"));
+        assert!(ctx.memory(|m| m.areas().is_visible(&preview_layer)));
+        assert!(!ctx.memory(|m| m.areas().is_visible(&window_layer)));
+        assert!(ctx.read_response(egui::Id::unique(("window_tray", "people"))).is_none());
+
+        let click = |pressed| egui::Event::PointerButton {
+            pos: people.rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut settings, vec![click(true)], true, false);
+        frame(&mut settings, vec![click(false)], true, false);
+        frame(&mut settings, vec![], true, false);
+        assert!(!super::super::widgets::floater_minimized(&ctx, "people"));
+
+        super::super::widgets::minimize_floater(&ctx, "people");
+        settings.buttons = Some(Vec::new());
+        frame(&mut settings, vec![], true, false);
+        assert!(
+            ctx.memory(|m| m.areas().is_visible(&window_layer)),
+            "the title bar returns as soon as the button is gone"
+        );
+        for _ in 0..3 {
+            frame(&mut settings, vec![], true, false);
+        }
+        assert!(ctx.read_response(egui::Id::unique(("window_tray", "people"))).is_some());
+        assert!(tray::suppressed(&ctx, "people"), "the tray is the new restore handle");
+    }
+
+    #[test]
+    fn tray_docks_between_controls_in_legacy_and_island_bars() {
+        use crate::ui::toolbar::{BarStyle, Sizing, ToolbarSettings, ToolbarUi};
+        use crate::ui::widgets::tray;
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut settings = ToolbarSettings {
+            buttons: Some(vec![crate::ui::skin::ToolButton {
+                icon: "users-group".into(),
+                command: "people".into(),
+                tooltip: "People".into(),
+            }]),
+            bottom_style: BarStyle {
+                sizing: Some(Sizing::Fixed),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let mut chat = super::super::chat::ChatUi::default();
+        let mut toolbar = ToolbarUi::default();
+        let mut width = 0.0;
+        let mut frame = |settings: &mut ToolbarSettings, enabled, islands| {
+            let mut top = 0.0;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        top = bottom_bar(
+                            ui,
+                            &p,
+                            &Icons::default(),
+                            &Layout::default(),
+                            &mut toolbar,
+                            settings,
+                            &mut panels,
+                            &mut chat,
+                            &crate::gestures::Manager::default(),
+                            0,
+                            None,
+                            false,
+                            false,
+                            false,
+                            &mut width,
+                            &mut MicButton::default(),
+                            false,
+                            islands,
+                            None,
+                            &favorites::View::default(),
+                            enabled,
+                            false,
+                            uuid::Uuid::nil(),
+                        )
+                        .2;
+                        tray::record(
+                            ui.ctx(),
+                            tray::Entry {
+                                id: "script_editor_demo".into(),
+                                title: "Script".into(),
+                                minimized: true,
+                                compact: false,
+                                headless: false,
+                                closable: true,
+                                attention: false,
+                                badge: false,
+                                instance: 0,
+                            },
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            top
+        };
+        let bar_top = frame(&mut settings, false, false);
+        // no tray item on any bar: the tray defaults above the bar
+        let above_top = frame(&mut settings, true, false);
+        let chicklet = ctx.read_response(egui::Id::unique(("window_tray", "script_editor_demo"))).unwrap();
+        assert!(above_top < bar_top && chicklet.rect.bottom() < bar_top, "default: above the bar");
+        assert!(tray::suppressed(&ctx, "script_editor_demo"));
+        // the user puts the tray item on the bottom bar: inline there
+        settings.buttons.as_mut().expect("buttons").push(crate::ui::skin::ToolButton {
+            icon: "layout-bottombar-filled".into(),
+            command: "window_tray".into(),
+            tooltip: "Window tray".into(),
+        });
+        settings.buttons.as_mut().unwrap().push(crate::ui::skin::ToolButton {
+            icon: "map".into(),
+            command: "worldmap".into(),
+            tooltip: "World map".into(),
+        });
+        for islands in [false, true] {
+            for sizing in [Sizing::Fixed, Sizing::Fill] {
+                settings.bottom_style.sizing = Some(sizing);
+                let top = frame(&mut settings, true, islands);
+                let chicklet = ctx.read_response(egui::Id::unique(("window_tray", "script_editor_demo"))).unwrap();
+                let people = ctx.read_response(tool_button_id("people")).unwrap();
+                let map = ctx.read_response(tool_button_id("worldmap")).unwrap();
+                let gap = if islands { super::islands::GAP } else { 4.0 };
+                assert_eq!(chicklet.rect.left() - people.rect.right(), gap, "{islands} {sizing:?}");
+                assert_eq!(map.rect.left() - chicklet.rect.right(), gap, "{islands} {sizing:?}");
+                assert_eq!(chicklet.rect.y_range(), people.rect.y_range());
+                if !islands {
+                    assert_eq!(top, bar_top);
+                }
+                assert!(tray::suppressed(&ctx, "script_editor_demo"));
+            }
+        }
+
+        frame(&mut settings, false, false);
+        assert!(!tray::suppressed(&ctx, "script_editor_demo"));
+    }
+
+    #[test]
     fn legacy_chat_bar_bounds_paragraphs_and_releases_space_when_cleared() {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
@@ -5224,6 +5543,7 @@ mod tests {
                             &favorites::View::default(),
                             true,
                             true,
+                            uuid::Uuid::nil(),
                         );
                         reserved = height;
                     },
@@ -5718,7 +6038,7 @@ mod tests {
                 super::super::widgets::unminimize_quietly(&ctx, id);
             }
         }
-        for (command, _, _) in super::super::widgets::tray::DISPATCHED {
+        for (command, _, _) in WINDOW_COMMANDS {
             let mut panels = Panels::from_settings(&crate::settings::Settings::default());
             let action = run_command(&ctx, command, &mut panels);
             let expected: fn(&BarAction) -> bool = match *command {
@@ -5755,6 +6075,7 @@ mod tests {
                 "teleport_history" => |a| matches!(a, BarAction::TeleportHistory),
                 "movelock_options" => |a| matches!(a, BarAction::MoveLockOptions),
                 "reporter" => |a| matches!(a, BarAction::ToggleReportAbuse),
+                "ik_edit" => |a| matches!(a, BarAction::IkEdit),
                 "profile" => |a| matches!(a, BarAction::ToggleMyProfile),
                 "picks" => |a| matches!(a, BarAction::MyPicks),
                 "poser" => |a| matches!(a, BarAction::TogglePoser),
@@ -5763,7 +6084,7 @@ mod tests {
                 "import_advanced" => |a| matches!(a, BarAction::ImportAdvanced),
                 "import_settings" => |a| matches!(a, BarAction::ImportSettings),
                 "movement_enhancer" => |a| matches!(a, BarAction::MovementEnhancer),
-                other => panic!("{other}: in tray::DISPATCHED but untested here"),
+                other => panic!("{other}: in bars::WINDOW_COMMANDS but untested here"),
             };
             assert!(expected(&action), "{command} dispatched the wrong action");
         }
@@ -5774,7 +6095,7 @@ mod tests {
     /// window (the `Panels` toggles, by their field names, plus every id
     /// the tables already list), must expand only windows the tables list
     /// for that command. A new `run_command` arm that toggles a floater
-    /// nobody added to `tray::COMMANDS` or `tray::DISPATCHED` fails here
+    /// nobody added to `tray::COMMANDS` or `bars::WINDOW_COMMANDS` fails here
     /// instead of silently becoming a tray duplicate beside its button.
     /// A window whose floater id differs from its `Panels` field name
     /// escapes this sweep unless a table already lists it, as the
@@ -5813,8 +6134,11 @@ mod tests {
                 }
             }
         }
-        for (_, ids, _) in super::super::widgets::tray::DISPATCHED {
-            for id in *ids {
+        for ids in WINDOW_COMMANDS.iter().filter_map(|(_, _, target)| match target {
+            Fixed(ids) => Some(*ids),
+            OwnProfile => None,
+        }) {
+            for id in ids {
                 if !candidates.iter().any(|c| c == id) {
                     candidates.push((*id).to_string());
                 }
@@ -5833,7 +6157,7 @@ mod tests {
                 commands.push(command);
             }
         }
-        for (command, _, _) in super::super::widgets::tray::DISPATCHED {
+        for (command, _, _) in WINDOW_COMMANDS {
             if !commands.contains(command) {
                 commands.push(command);
             }
@@ -5857,7 +6181,7 @@ mod tests {
                     assert!(
                         super::super::widgets::tray::commands_for(candidate).contains(&command),
                         "{command} expands {candidate}, but no tray table lists it: \
-                         add it to tray::COMMANDS or tray::DISPATCHED"
+                         add it to tray::COMMANDS or bars::WINDOW_COMMANDS"
                     );
                 }
                 clear_expand(&ctx);

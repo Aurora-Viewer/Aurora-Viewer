@@ -241,6 +241,7 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
     windows(ctx, |w| {
         w.placed.clear();
         w.links.clear();
+        w.zone_free.clear();
         w.parked_moves.clear();
         w.resets += 1;
         w.reset_done.clear();
@@ -251,6 +252,7 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
         w.live.follow.clear();
         w.live.settle.clear();
         w.live.places.clear();
+        w.live.targets.clear();
     });
 }
 
@@ -273,10 +275,14 @@ pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
         // what is left of its group is anchored again as a block of its own
         w.live.reanchor.extend(neighbours);
         w.placed.remove(&key);
+        w.zone_free.remove(&key);
         w.parked_moves.remove(&key);
         w.live.follow.remove(&key);
         w.live.settle.remove(&key);
         w.live.places.remove(&key);
+        w.live.targets.remove(&key);
+        w.live.pending_targets.remove(&key);
+        w.live.split_targets.remove(&key);
         w.live.reset_one.insert(key, frame);
     });
     ctx.request_repaint();
@@ -707,6 +713,8 @@ struct Shown {
     frame: u64,
     minimized: bool,
     partial_outside: bool,
+    resizable: bool,
+    min_size: Vec2,
 }
 
 /// What is known of the windows for the session only.
@@ -722,6 +730,14 @@ struct Live {
     /// Positions the gestures give this frame: the windows glued to the one
     /// dragged, a snap applied.
     places: BTreeMap<u64, Pos2>,
+    /// Rects a drop gives this frame (a zone snap, or the free size restored
+    /// when a zone-snapped window is dragged away).
+    targets: BTreeMap<u64, Rect>,
+    /// Rects a resize gives the partner of a split pair: inserted while
+    /// its window is shown (after that partner was), so they wait here
+    /// for the next frame instead of being cleared with `targets`.
+    pending_targets: BTreeMap<u64, Rect>,
+    split_targets: BTreeMap<u64, Rect>,
     /// Windows egui measures this frame, and where each belongs: egui keeps
     /// a window it has no size for inside the screen as if it had its
     /// default size, which pushes away from the bottom and right edges one
@@ -755,6 +771,10 @@ struct Windows {
     /// Windows snapped side by side: they move together (`snap::group`).
     #[serde(default)]
     links: BTreeSet<snap::Link>,
+    /// The free rect of each window before a Windows-style zone snap: a
+    /// drag away from the edge puts the window back at that size.
+    #[serde(default)]
+    zone_free: BTreeMap<u64, Rect>,
     /// How many times "Reset window positions and sizes" was pressed, and
     /// the windows that went back to their defaults since the last press
     /// (`take_reset`): a window closed at the press goes back the next time
@@ -875,6 +895,9 @@ pub(crate) struct Slot {
     /// is glued to, a snap is applied, or the screen changed since it was
     /// last shown and it follows its edges.
     pub pos: Option<Pos2>,
+    /// The whole rect a drop gives the window this frame (a zone snap, or
+    /// the free size restored when a zone-snapped window is dragged away).
+    pub target: Option<Rect>,
     /// Where the window can be dragged this frame instead of the whole
     /// screen: it carries a group that must stay inside with it.
     pub limits: Option<Rect>,
@@ -906,15 +929,25 @@ pub(crate) fn block_on_screen(ctx: &egui::Context, id: Id) {
 
 /// The slot of window `id` (the id given to `egui::Window::id`).
 pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
+    slot_with_resize(ctx, id, false)
+}
+
+pub(crate) fn slot_with_resize(ctx: &egui::Context, id: Id, resizable: bool) -> Slot {
     let screen = ctx.content_rect();
     let room = move_area(ctx);
     let sized = egui::AreaState::load(ctx, id).is_some_and(|s| s.size.is_some());
     let key = id.value();
-    let (pos, limits, preserve_anchor) = windows(ctx, |w| {
+    let (pos, target, limits, preserve_anchor) = windows(ctx, |w| {
         let followed = usable(screen).then(|| w.follow(key, screen, room)).flatten();
         let preserve_anchor = followed.is_some() || !sized || w.live.settle.contains_key(&key);
         let limits = w.live.limits.filter(|(window, _)| *window == key).map(|(_, limits)| limits);
-        let mut pos = w.live.places.remove(&key).or(followed).or_else(|| w.parked_moves.remove(&key));
+        let split = w.live.split_targets.remove(&key);
+        let target = w.live.targets.remove(&key).or_else(|| resizable.then_some(split).flatten());
+        let mut pos = target
+            .map(|rect| rect.min)
+            .or_else(|| w.live.places.remove(&key))
+            .or(followed)
+            .or_else(|| w.parked_moves.remove(&key));
         if sized {
             // measured last frame: back where it belongs, unless it is
             // given another place now
@@ -923,7 +956,7 @@ pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
         } else if let Some(target) = pos.or_else(|| w.placed.get(&key).map(|placed| placed.rect.min)) {
             w.live.settle.insert(key, target);
         }
-        (pos, limits, preserve_anchor)
+        (pos, target, limits, preserve_anchor)
     });
     Slot {
         id,
@@ -931,6 +964,7 @@ pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
         preserve_anchor,
         initial_anchor: None,
         pos,
+        target,
         limits,
     }
 }
@@ -957,7 +991,7 @@ impl Slot {
     }
 
     /// The window was shown at `rect`; `minimized`: reduced to its title.
-    pub(crate) fn shown(self, ctx: &egui::Context, rect: Rect, minimized: bool) {
+    pub(crate) fn shown(self, ctx: &egui::Context, rect: Rect, minimized: bool, resizable: bool, min_size: Vec2) {
         let screen = ctx.content_rect();
         let room = move_area(ctx);
         let partial_outside = partial_outside(ctx, self.id);
@@ -1014,6 +1048,8 @@ impl Slot {
                     frame,
                     minimized,
                     partial_outside,
+                    resizable,
+                    min_size,
                 },
             );
         });
@@ -1031,6 +1067,19 @@ pub(crate) fn park(ctx: &egui::Context, id: Id, parked: bool) {
         } else if w.parked.remove(&id.value()) {
             w.parked_moves.remove(&id.value());
         }
+    });
+}
+
+pub(crate) fn snap_from_preview(ctx: &egui::Context, id: Id, free: Rect, zone: snap::Zone) {
+    let area = work_area(ctx);
+    windows(ctx, |w| {
+        let key = id.value();
+        let Some(shown) = w.live.shown.get(&key).copied() else { return };
+        if !shown.resizable && !shown.minimized {
+            return;
+        }
+        w.zone_free.entry(key).or_insert(free);
+        w.live.pending_targets.insert(key, snap::target(area, zone, shown.min_size));
     });
 }
 
@@ -1055,6 +1104,7 @@ pub(crate) fn frame(ctx: &egui::Context, p: &Palette, snap_enabled: bool) {
         dragged: ctx.dragged_id(),
         stopped: ctx.drag_stopped_id(),
         total: ctx.input(|i| i.pointer.total_drag_delta()).unwrap_or_default(),
+        pos: ctx.input(|i| i.pointer.latest_pos()),
         alt: ctx.input(|i| i.modifiers.alt),
         time: ctx.input(|i| i.time),
     };
@@ -1149,7 +1199,7 @@ mod tests {
                     map = map.current_pos(pos);
                 }
                 if let Some(shown) = map.show(ctx, |ui| ui.allocate_space(ui.available_size())) {
-                    slot.shown(ctx, shown.response.rect, false);
+                    slot.shown(ctx, shown.response.rect, false, false, Vec2::ZERO);
                 }
             });
             output.textures_delta.clear();

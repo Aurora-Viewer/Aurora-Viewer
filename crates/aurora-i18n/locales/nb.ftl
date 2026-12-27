@@ -10517,7 +10517,6 @@ ui-chat-snooze-prompt = Antall minutter denne gruppechatten skal slumre:
 ui-chat-snooze-invalid = Skriv inn et helt antall minutter.
 ui-chat-menu-activate-group = Aktiver gruppen
 ui-options-snap-windows = Fest vinduer
-ui-options-snap-windows-help = Hold inne Alt mens du flytter et vindu, for å feste det til et annet vindu, en verktøylinje eller en skjermkant. Uten Alt lager flytting ingen festing. Festede vinduer flyttes sammen; Alt løsner vinduet du drar, og lar deg feste det et annet sted. Endring av størrelse festes automatisk; Alt slår av festing under endring av størrelse.
 ui-options-windows-stop-at-edges = Vinduer stopper ved skjermkantene
 ui-options-windows-stop-at-edges-help = Når dette er merket, blir et vindu værende helt på skjermen på den siden. Når det ikke er merket, kan det flyttes forbi den kanten; en del av tittellinjen blir alltid værende på skjermen, slik at du kan hente det tilbake. Et vindu går aldri over toppen av skjermen.
 ui-options-reset-windows = Vindusposisjoner og -størrelser

@@ -22676,6 +22676,25 @@ impl App {
                     toolbar_migrated |= toolbar_settings.ensure_import_bar(bar_layout);
                     toolbar_migrated |= toolbar_settings.single_gaps();
                 }
+                let tray_enabled = self.settings.window_tray && !self.toolbar_ui.open;
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("group_tray_windows"), self.settings.group_tray_windows));
+                ui::widgets::tray::begin_toolbar(
+                    &ctx,
+                    self.world.agent_id,
+                    tray_enabled && self.settings.minimize_into_toolbar,
+                    tray_enabled && self.settings.show_window_previews,
+                );
+                let tray_snapshot = ui::widgets::tray::entries(&ctx);
+                let commands = ui::widgets::tray::bar_commands(toolbar_settings, bar_layout);
+                let candidates = ui::widgets::tray::tray_candidates(&ctx, &tray_snapshot, &commands, self.world.agent_id);
+                let tray_count = if !tray_enabled {
+                    0
+                } else if self.settings.group_tray_windows {
+                    ui::widgets::tray::grouped(candidates).len()
+                } else {
+                    candidates.len()
+                };
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tray_inline_count"), tray_count));
                 // the interface edited: its lock set aside for this frame,
                 // put back below before anything is saved
                 let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings);
@@ -22801,6 +22820,7 @@ impl App {
                             &favorites,
                             self.settings.window_tray,
                             self.settings.show_window_previews,
+                            self.world.agent_id,
                         );
                         (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
                     })
@@ -22965,6 +22985,7 @@ impl App {
                 if !matches!(floating_action, BarAction::None) {
                     a.bar = floating_action;
                 }
+                ui::bar_scale::scope(&ctx, || ui::bars::dock::show_toolbar_preview(ui, &p, icons));
                 if ui::toolbar::ToolbarUi::intercepting(&ctx) {
                     self.audio_ui.media_button = None;
                     self.audio_ui.media_button_hovered = false;

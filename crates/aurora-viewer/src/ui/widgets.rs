@@ -1368,6 +1368,8 @@ impl<'a> Floater<'a> {
             ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
         }
         let min_id = egui::Id::unique((self.id, "minimized"));
+        let max_id = window_id.with("maximized");
+        let free_id = window_id.with("maximized_free_rect");
         // `place_floater` asked a position and a size: they beat the rect a
         // cascade group remembers, as its position already does
         // (`cascade::placed`), or a demo shows the size another run left. A
@@ -1391,6 +1393,7 @@ impl<'a> Floater<'a> {
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
+                d.remove::<bool>(max_id);
                 if !placed {
                     d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
                 }
@@ -1403,6 +1406,7 @@ impl<'a> Floater<'a> {
         // persisted with the UI layout (ui_layout.ron)
         // a window without a title bar has no bar to be minimized to
         let minimized = !self.headless && ctx.data_mut(|d| d.get_persisted::<bool>(min_id)).unwrap_or(false);
+        let mut maximized = !minimized && !self.headless && ctx.data_mut(|d| d.get_persisted::<bool>(max_id)).unwrap_or(false);
         // minimized with its compact body: sized by that body
         let compact = minimized && self.compact_minimized.is_some();
         // the dock's tray (`tray`): this open window, for its chicklet
@@ -1412,7 +1416,11 @@ impl<'a> Floater<'a> {
                 id: self.id.to_string(),
                 title: self.title.clone(),
                 minimized,
-                compact,
+                // by capability, not state: a compact-capable window is
+                // out of the tray expanded too, so Minimize all cannot
+                // strand it there (minimized it drops out, and Restore
+                // all could no longer reach it)
+                compact: self.compact_minimized.is_some(),
                 headless: self.headless,
                 closable: self.closable,
                 attention: self.attention,
@@ -1499,6 +1507,7 @@ impl<'a> Floater<'a> {
         // `move_to_top` orders that window's own layers (`bring_floater_front`)
         apply_floater_front(ctx, egui::LayerId::new(self.order, window_id));
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
+        let mut toggle_max = false;
         // In the dock's tray (`tray`): minimized, the window draws nothing;
         // its chicklet is its only handle. The close and expand asks above
         // are already taken, so a tray window still answers them (an expand
@@ -1541,8 +1550,8 @@ impl<'a> Floater<'a> {
         let mut title_finished: Option<bool> = None;
         let expanded_id = window_id.with("expanded_size");
         let restore_id = window_id.with("restore_size");
-        let expanded = ctx.data_mut(|d| d.get_persisted::<Vec2>(expanded_id)).unwrap_or(self.default_size);
-        let restore = ctx.data_mut(|d| d.remove_temp::<bool>(restore_id)).unwrap_or(false) || (reset && self.resizable);
+        let mut expanded = ctx.data_mut(|d| d.get_persisted::<Vec2>(expanded_id)).unwrap_or(self.default_size);
+        let mut restore = ctx.data_mut(|d| d.remove_temp::<bool>(restore_id)).unwrap_or(false) || (reset && self.resizable);
         let resizable = self.resizable && !minimized;
         // The windows live between the bars (`layout::work_area`): none
         // opens larger than that room, nor outside it.
@@ -1550,6 +1559,37 @@ impl<'a> Floater<'a> {
         self.min_size = self.min_size.min(work.size());
         self.default_size = self.default_size.min(work.size());
         self.default_pos = fit_in(work, self.default_pos, self.default_size);
+        // dragging a maximized window's title takes it back to its free
+        // size under the pointer, as a zone-snapped window's drag does
+        // (`layout::gesture`): at the same fraction of the width as grabbed.
+        // A press alone (a double-click's) must not: egui counts it a drag.
+        let dragged_out = maximized
+            && ctx.dragged_id() == Some(window_id.with("move"))
+            && ctx
+                .pointer_hover_pos()
+                .zip(ctx.input(|i| i.pointer.press_origin()))
+                .is_some_and(|(pos, origin)| pos.distance(origin) > 4.0);
+        if dragged_out {
+            maximized = false;
+            ctx.data_mut(|d| d.remove::<bool>(max_id));
+            if let Some(free) = ctx.data_mut(|d| d.get_persisted::<egui::Rect>(free_id))
+                && let Some(pointer) = ctx.pointer_hover_pos()
+            {
+                let frac = ((pointer.x - work.left()) / work.width().max(1.0)).clamp(0.0, 1.0);
+                let x = (pointer.x - frac * free.width()).clamp(work.left(), (work.right() - free.width()).max(work.left()));
+                let y = (pointer.y - super::layout::TITLE_BAR_H * 0.5).clamp(work.top(), (work.bottom() - free.height()).max(work.top()));
+                ctx.data_mut(|d| {
+                    d.insert_persisted(expanded_id, free.size());
+                    d.insert_temp(restore_id, true);
+                    d.insert_temp(window_id.with(PLACE_POS), egui::Pos2::new(x, y));
+                });
+                // this frame already read them: take the free size now,
+                // or the per-frame expanded_size store below overwrites
+                // the insert with the maximized size it just drew
+                expanded = free.size();
+                restore = true;
+            }
+        }
         if reset && self.cascade.is_none() {
             super::layout::reanchor(ctx, window_id);
             ctx.data_mut(|d| d.insert_temp(window_id.with(PLACE_POS), self.default_pos));
@@ -1679,7 +1719,12 @@ impl<'a> Floater<'a> {
         }
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
-        let slot = super::layout::slot(ctx, window_id);
+        let slot = super::layout::slot_with_resize(
+            ctx,
+            window_id,
+            self.resizable && !minimized && !self.auto_height && !self.height_only,
+        );
+        let target = slot.target.or_else(|| maximized.then_some(work));
         if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
         }
@@ -1725,7 +1770,10 @@ impl<'a> Floater<'a> {
         // quick drag of the left or top edge pushed the whole window back
         // by what that size exceeded, its opposite edge moving for a frame
         // (the human's report of 2026-10-16).
-        w = if resized.is_some() || reset_size.is_some() {
+        // a restore takes its free size this frame: egui would constrain
+        // the asked position with last frame's (larger) size and clamp
+        // it back to the room's corner, as resized/target already avoid
+        w = if resized.is_some() || target.is_some() || reset_size.is_some() || restore {
             w.constrain(false)
         } else {
             // over the islands at the bottom from where it stood last frame
@@ -1755,10 +1803,30 @@ impl<'a> Floater<'a> {
             };
             asked = Some(rect.min);
         }
+        if let Some(rect) = target {
+            w = if self.width_only {
+                w.min_width(rect.width()).max_width(rect.width())
+            } else {
+                w.fixed_size(rect.size())
+            };
+            asked = Some(rect.min);
+        }
         // Whatever places the window, its title bar stays in reach: egui
         // lets a window larger than its limits slide out of them by what it
         // has in excess, title first.
-        if let Some(pos) = title_in_reach(ctx, window_id, room, asked, resized.map(|r| r.size()).or(reset_size)) {
+        if let Some(pos) = title_in_reach(
+            ctx,
+            window_id,
+            room,
+            asked,
+            resized
+                .map(|r| r.size())
+                .or(target.map(|r| r.size()))
+                .or(reset_size)
+                // a restore (maximize off, drag out of a snap) takes its
+                // free size this frame, not the size it stands at
+                .or_else(|| restore.then_some(expanded.min(work.size()))),
+        ) {
             w = w.current_pos(pos);
         }
         // `steady_size`: once shown, the body in the window's exact rect
@@ -2032,8 +2100,8 @@ impl<'a> Floater<'a> {
                     ("title_double_click_before_rename", before),
                     ("title_double_click_after_rename", after),
                 ] {
-                    if rect.width() > 1.0 && ui.interact(rect, window_id.with(part), Sense::click()).double_clicked() {
-                        toggle_min = true;
+                    if rect.width() > 1.0 && ui.interact(rect, window_id.with(part), Sense::click()).double_clicked() && resizable {
+                        toggle_max = true;
                     }
                 }
             } else {
@@ -2074,8 +2142,12 @@ impl<'a> Floater<'a> {
                             });
                             ctx.request_repaint();
                         }
-                    } else {
+                    } else if minimized {
+                        // a minimized bar restores on double-click; an
+                        // expanded window maximizes instead of hiding
                         toggle_min = true;
+                    } else if resizable {
+                        toggle_max = true;
                     }
                 }
                 if let Some(rect) = note_rect
@@ -2140,7 +2212,13 @@ impl<'a> Floater<'a> {
                 };
                 ctx.data_mut(|d| d.insert_temp(scroll_id, too_tall));
             }
-            slot.shown(ctx, response.response.rect, minimized);
+            slot.shown(
+                ctx,
+                response.response.rect,
+                minimized,
+                self.resizable && !minimized && !self.auto_height && !self.height_only,
+                self.min_size,
+            );
             if self.headless && self.closable && headless_close(ctx, p, window_id, &response.response, fill, opacity, self.order) {
                 close = true;
             }
@@ -2241,6 +2319,23 @@ impl<'a> Floater<'a> {
             // LLFloater::setMinimized(false) plays UISndWindowClose
             if minimized && !self.silent {
                 super::sound_cues::request(ctx, crate::ui_sound::UiSound::WindowClose);
+            }
+        } else if toggle_max {
+            if maximized {
+                ctx.data_mut(|d| {
+                    d.remove::<bool>(max_id);
+                    if let Some(free) = d.get_persisted::<egui::Rect>(free_id) {
+                        d.insert_persisted(expanded_id, free.size());
+                        d.insert_temp(restore_id, true);
+                        d.insert_temp(window_id.with(PLACE_POS), free.min);
+                    }
+                });
+            } else if let Some(state) = egui::AreaState::load(ctx, window_id) {
+                let rect = egui::Rect::from_min_size(state.left_top_pos(), state.size.unwrap_or(expanded));
+                ctx.data_mut(|d| {
+                    d.insert_persisted(max_id, true);
+                    d.insert_persisted(free_id, rect);
+                });
             }
         }
     }
@@ -3085,6 +3180,7 @@ pub(crate) fn bare_window(
         .resizable(false)
         .constrain(true);
     let slot = super::layout::slot(ctx, window_id);
+    let target = slot.target;
     let reset = super::layout::take_reset(ctx, window_id);
     if reset {
         // "Reset window positions and sizes": back to its default rect, its
@@ -3112,6 +3208,8 @@ pub(crate) fn bare_window(
     if let Some(rect) = resized {
         // (no constraint from the last frame's size: see `Floater::show`)
         w = w.fixed_size(rect.size()).current_pos(rect.min).constrain(false);
+    } else if let Some(rect) = target {
+        w = w.fixed_size(rect.size()).current_pos(rect.min).constrain(false);
     }
     let Some(shown) = w.show(ctx, |ui| {
         // as a resizable egui::Window would: the body gets the whole size
@@ -3125,7 +3223,7 @@ pub(crate) fn bare_window(
     if !locked {
         window_click_tolerance(&shown.response);
     }
-    slot.shown(ctx, shown.response.rect, false);
+    slot.shown(ctx, shown.response.rect, false, !locked, min_size);
     if let (Some(drag), Some(requested)) = (drag, resized) {
         drag.finish(ctx, window_id, requested, shown.response.rect);
     }
@@ -3294,7 +3392,7 @@ pub(crate) fn toolstrip<R>(
         area = area.current_pos(pos);
     }
     let shown = area.show(ctx, body);
-    slot.shown(ctx, super::bar_scale::to_screen(ctx, shown.response.rect), false);
+    slot.shown(ctx, super::bar_scale::to_screen(ctx, shown.response.rect), false, false, Vec2::ZERO);
     shown.inner
 }
 
@@ -3513,9 +3611,10 @@ pub fn floater_is_front(ctx: &egui::Context, id: &str) -> bool {
     if crate::outside::native(ctx, want) {
         return crate::outside::in_focus(ctx, want);
     }
+    let tray_layer = super::bars::dock::tray_layer();
     ctx.memory(|m| {
         m.layer_ids()
-            .filter(|layer| layer.order != egui::Order::Background && m.areas().is_visible(layer))
+            .filter(|layer| layer.order != egui::Order::Background && *layer != tray_layer && m.areas().is_visible(layer))
             .last()
             .is_some_and(|layer| layer.id == want)
     })

@@ -796,6 +796,13 @@ struct Drag {
     members: Vec<ToolButton>,
 }
 
+impl Drag {
+    /// Whether the Window tray placement item is carried (alone or in a block).
+    fn is_tray(&self) -> bool {
+        structure::is_tray(&self.button.command) || self.members.iter().any(|button| structure::is_tray(&button.command))
+    }
+}
+
 enum Edit {
     Insert(Bar, ToolButton, usize),
     InsertGroup(Bar, ToolButton, usize),
@@ -1537,9 +1544,7 @@ impl ToolbarUi {
     /// placement item stays on a bar, so these refuse it with the
     /// not-allowed cursor instead of silently dropping it.
     pub(super) fn tray_refused(ctx: &egui::Context, zone: &Response) -> bool {
-        let tray = Self::carried(ctx).is_some_and(|drag| {
-            structure::is_tray(&drag.button.command) || drag.members.iter().any(|button| structure::is_tray(&button.command))
-        });
+        let tray = Self::carried(ctx).is_some_and(|drag| drag.is_tray());
         if !tray || !zone.contains_pointer() {
             return false;
         }

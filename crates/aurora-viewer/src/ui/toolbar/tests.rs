@@ -1347,6 +1347,7 @@ impl Bench {
                     &bars::favorites::View::default(),
                     true,
                     true,
+                    uuid::Uuid::nil(),
                 );
                 self.action = action;
                 let favorites = bars::favorites::View::default();

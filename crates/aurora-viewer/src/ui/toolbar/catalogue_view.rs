@@ -148,6 +148,7 @@ pub(super) fn category(command: &str) -> Category {
         | "hide_interface"
         | "huds"
         | "gaming_mode"
+        | "window_tray"
         | "toolbar_separator"
         | "toolbar_divider"
         | "toolbar_floating"
@@ -301,6 +302,7 @@ fn primary(command: &str) -> bool {
             | "voice"
             | "group_titles"
             | "landmark_here"
+            | "window_tray"
             | "toolbar_divider"
             | "bar_navigation"
             | "bar_status"
@@ -406,6 +408,7 @@ mod tests {
             assert_ne!(tile.in_view(false, ""), tile.in_view(true, ""));
         }
         assert!(main.iter().any(|tile| tile.button.command == "inventory"));
+        assert!(main.iter().any(|tile| tile.button.command == "window_tray"));
         let debug = tiles
             .iter()
             .find(|tile| tile.button.command == "settings_debug")
