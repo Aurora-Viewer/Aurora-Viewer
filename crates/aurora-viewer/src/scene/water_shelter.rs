@@ -487,9 +487,9 @@ fn index(depth: f32, k: f32) -> f32 {
 /// their lee. In open water it is the plane wave exactly (the first-order
 /// update keeps linear fields). Water no swell reaches but across land (a
 /// pond, a strait behind an island as long as the grid) has the crossing
-/// taken out, a whole number of waves: its waves stay the same, and the
-/// grid's edge has no leap to it (`edge_over_land`). Cells it cannot reach
-/// keep the plane.
+/// taken out, so that where the swell comes to it first it is the plane
+/// wave: the grid's edge has no leap to it (`edge_over_land`). Cells it
+/// cannot reach keep the plane.
 /// With it, the ray label: which of the open sea's rays reaches each cell,
 /// as its distance across the open sea's way from `origin`, carried along
 /// the rays from the upwind cells the travel comes from (weighted as the
@@ -549,13 +549,14 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
     for &i in &starts {
         joined(i);
     }
-    let wave = std::f32::consts::TAU / k;
     let mut taken = false;
     for i in (0..n * n).filter(|&i| water(i)) {
         let cells = joined(i);
         let late = cells.iter().map(|&j| travel[j] - plane(j)).fold(f32::INFINITY, f32::min);
-        let late = (late / wave).round() * wave;
-        if late.is_finite() && late != 0.0 {
+        // (all of it: a whole number of waves would be another number as the
+        // wind lengthens them, and the water went flat as one grid faded
+        // into the next)
+        if late.is_finite() {
             taken = true;
             for j in cells {
                 travel[j] -= late;
@@ -569,6 +570,7 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
         for i in (0..n * n).filter(|&i| !water(i)) {
             travel[i] = f32::INFINITY;
         }
+        // (its label stays the first marching's)
         march(depth, n, cell, k, &shores, true, &mut travel, &mut label.clone());
     }
     let travel = (0..n * n)
@@ -1217,8 +1219,18 @@ mod tests {
             let (a, b) = (step(&open), step(&behind));
             assert!((a - b).abs() < 1.0, "cell {x} of {shore}: {b} m, {a} without the island");
         }
-        let late = behind[row + 40][3];
-        assert!(late.abs() < std::f32::consts::TAU / swell.k, "{late}");
+        // (what is left is the depth's own delay, from the island on: less
+        // than over the whole way from the grid's side)
+        let (late, whole) = (behind[row + 40][3], open[row + 40][3]);
+        assert!(late > 0.0 && late < whole, "{late} m, {whole} without the island");
+        // the wind lengthens the waves a little: the next grid's are still
+        // in step with this one's, for the fade from one to the other
+        let k = swell.k * 0.96;
+        let longer = sea_grid(Vec2::ZERO, 512.0, |p| [island(p), 20.0], &[], Vec2::ZERO, Swell { k, ..swell });
+        for x in 20..shore {
+            let apart = (longer[row + x][3] - behind[row + x][3]) * k;
+            assert!(apart.abs() < 0.8, "cell {x} of {shore}: {apart} rad");
+        }
     }
 
     /// A coast crossing the grid's edge: the swell's offsets there go on
