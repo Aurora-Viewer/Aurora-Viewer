@@ -1201,7 +1201,7 @@ fn quality(cx: &mut Cx) {
         cx.toggle(tr!("photo-quality"), tr!("photo-quality-hint"), &field!(snapshot.quality));
         cx.toggle(
             tr!("photo-quality-off-after-crash"),
-            tr!("photo-quality-off-after-crash-help"),
+            tr!("photo-quality-off-after-trouble-help"),
             &field!(snapshot.quality_off_after_crash),
         );
     });

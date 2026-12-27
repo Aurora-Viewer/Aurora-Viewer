@@ -29,7 +29,7 @@
 use super::CameraShot;
 use crate::dof::PhotoDof;
 use crate::snapshot::looks::Layer;
-use crate::snapshot::placed_lights::{LightTexture, PlacedLight};
+use crate::snapshot::placed_lights::{LightTexture, PlacedLight, Space};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -158,30 +158,23 @@ pub fn out_of_frame(position: Vec3, rotation: Quat, local: [f32; 3]) -> Vec3 {
 const HELD_REACH: f64 = 2048.0;
 
 /// What a preset's studio lights (`CameraShot::placed`) are placed in: what
-/// holds its camera, so that they stay around the subject with it.
+/// holds its camera, so that they stay around the subject with it. Those of
+/// the Avatar Studio are kept as the world's are, from where they shine: a
+/// preset is given back in either.
 #[derive(Debug, Clone, Copy)]
 pub enum LightFrame {
-    /// A fixed place: global metres, as the lights themselves.
+    /// A fixed place: global metres, as the world's lights themselves.
     World,
-    /// The avatar or an object, in render space, the main region's corner
-    /// at `origin`.
-    Held {
-        origin: (u32, u32),
-        position: Vec3,
-        rotation: Quat,
-    },
+    /// The avatar or an object, in render space.
+    Held { position: Vec3, rotation: Quat },
 }
 
 impl LightFrame {
-    /// A light of the world, as the preset keeps it.
-    pub fn keep(&self, light: &PlacedLight) -> PlacedLight {
-        let kept = |g: [f64; 3]| match *self {
-            LightFrame::World => g,
-            LightFrame::Held {
-                origin,
-                position,
-                rotation,
-            } => into_frame(position, rotation, from_global(origin, g)).map(f64::from),
+    /// A light of `space`, as the preset keeps it.
+    pub fn keep(&self, space: &Space, light: &PlacedLight) -> PlacedLight {
+        let kept = |p: [f64; 3]| match *self {
+            LightFrame::World => space.world(p),
+            LightFrame::Held { position, rotation } => into_frame(position, rotation, space.render(p)).map(f64::from),
         };
         PlacedLight {
             position: kept(light.position),
@@ -193,15 +186,11 @@ impl LightFrame {
         }
     }
 
-    /// A light the preset kept, back in the world.
-    pub fn give(&self, light: &PlacedLight) -> PlacedLight {
+    /// A light the preset kept, back in `space`.
+    pub fn give(&self, space: &Space, light: &PlacedLight) -> PlacedLight {
         let given = |p: [f64; 3]| match *self {
-            LightFrame::World => p,
-            LightFrame::Held {
-                origin,
-                position,
-                rotation,
-            } => to_global(origin, out_of_frame(position, rotation, p.map(|v| v as f32))),
+            LightFrame::World => space.store_world(p),
+            LightFrame::Held { position, rotation } => space.store(out_of_frame(position, rotation, p.map(|v| v as f32))),
         };
         PlacedLight {
             position: given(light.position),
@@ -409,8 +398,8 @@ mod tests {
     #[test]
     fn studio_lights_follow_what_holds_the_camera() {
         let origin = (256_000, 256_000);
+        let world = Space::World { origin };
         let held = |position: Vec3, yaw: f32| LightFrame::Held {
-            origin,
             position,
             rotation: Quat::from_rotation_z(yaw),
         };
@@ -418,15 +407,44 @@ mod tests {
         let placed = lights(to_global(origin, here));
         let quarter = std::f32::consts::FRAC_PI_2;
         for l in &placed {
-            let back = held(here, 0.4).give(&held(here, 0.4).keep(l));
-            let moved = held(there, quarter).give(&held(here, 0.0).keep(l));
+            let back = held(here, 0.4).give(&world, &held(here, 0.4).keep(&world, l));
+            let moved = held(there, quarter).give(&world, &held(here, 0.0).keep(&world, l));
             for (from, back, moved) in [(l.position, back.position, moved.position), (l.target, back.target, moved.target)] {
                 let [from, back, moved] = [from, back, moved].map(|g| from_global(origin, g));
                 assert!(from.distance(back) < 1e-3, "{from} {back}");
                 let turned = there + Quat::from_rotation_z(quarter) * (from - here);
                 assert!(turned.distance(moved) < 1e-3, "{turned} {moved}");
             }
-            assert_eq!(LightFrame::World.give(&LightFrame::World.keep(l)), *l);
+            assert_eq!(LightFrame::World.give(&world, &LightFrame::World.keep(&world, l)), *l);
+        }
+    }
+
+    /// A preset saved in the Avatar Studio's photo mode is given back in the
+    /// world, and one of the world in the Studio: around the avatar, or where
+    /// it was for a place.
+    #[test]
+    fn studio_lights_of_the_avatar_studio_are_kept_as_the_worlds() {
+        let origin = (256_000, 256_000);
+        let world = Space::World { origin };
+        let podium = Space::Podium {
+            origin,
+            floor: Vec3::new(20.0, 200.0, 60.0),
+            facing: 1.1,
+        };
+        let at = |yaw: f32| LightFrame::Held {
+            position: Vec3::new(20.0, 200.0, 61.0),
+            rotation: Quat::from_rotation_z(yaw),
+        };
+        for l in &lights(podium.store(Vec3::new(20.2, 200.0, 61.6))) {
+            for frame in [LightFrame::World, at(0.3)] {
+                let kept = frame.keep(&podium, l);
+                let (there, back) = (frame.give(&world, &kept), frame.give(&podium, &kept));
+                for (from, there, back) in [(l.position, there.position, back.position), (l.target, there.target, back.target)] {
+                    let from = podium.render(from);
+                    assert!(from.distance(world.render(there)) < 1e-2, "{frame:?}: {from}");
+                    assert!(from.distance(podium.render(back)) < 1e-2, "{frame:?}: {from}");
+                }
+            }
         }
     }
 
@@ -442,7 +460,8 @@ mod tests {
         ] {
             light.texture = texture;
             (light.roll, light.blur) = (30.0, 0.5);
-            let back = LightFrame::World.give(&LightFrame::World.keep(&light));
+            let world = Space::World { origin: (0, 0) };
+            let back = LightFrame::World.give(&world, &LightFrame::World.keep(&world, &light));
             assert_eq!((back.texture, back.roll, back.blur), (kept, 30.0, 0.5));
         }
     }

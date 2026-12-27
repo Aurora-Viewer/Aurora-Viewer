@@ -7336,9 +7336,9 @@ impl SunMorePass {
 
 /// Whether the clock's seconds, divided by `AURORA_ALT_SECONDS` (five
 /// unless a whole number from 1 to 3600), are even: the half of
-/// `AURORA_RT_SUN_MORE_PASS=alt` and of `AURORA_RT_GLASS=alt` that draws as
-/// before.
-fn alt_even() -> bool {
+/// `AURORA_RT_SUN_MORE_PASS=alt`, of `AURORA_RT_GLASS=alt` and of
+/// `AURORA_SHADOW_OCCLUSION=alt` that draws as before.
+pub(crate) fn alt_even() -> bool {
     static SECONDS: OnceLock<u64> = OnceLock::new();
     let seconds = *SECONDS.get_or_init(|| {
         std::env::var("AURORA_ALT_SECONDS")

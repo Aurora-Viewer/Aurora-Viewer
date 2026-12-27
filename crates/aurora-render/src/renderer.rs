@@ -2281,7 +2281,9 @@ const MARK_BLEND_END: u32 = 15;
 /// After scene pass B (particles).
 const MARK_SCENE_END: u32 = 16;
 /// Before the shadow pass (after the culling), then inside it after the
-/// first and the second cascade.
+/// first and the second cascade. Without the casters no light reaches, the
+/// first part also holds what the three cascades draw first and the test of
+/// the others (shadow_occlusion.rs).
 const MARK_SHADOW_BEGIN: u32 = 17;
 const MARK_SHADOW_C0_END: u32 = 18;
 const MARK_SHADOW_C1_END: u32 = 19;
@@ -3576,6 +3578,9 @@ pub(crate) struct Backend {
     shelter_centre: Option<Vec3>,
     /// Opaque casters shared between the cascades (shadow_merge.rs).
     shadow_merge: crate::shadow_merge::ShadowMerge,
+    /// Casters the light does not reach (shadow_occlusion.rs), where the
+    /// lists are the GPU's.
+    shadow_occlusion: Option<crate::shadow_occlusion::ShadowOcclusion>,
     post_buffer: wgpu::Buffer,
     post_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
@@ -7826,6 +7831,7 @@ impl Backend {
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
         let cull = GpuCull::new(&device);
+        let shadow_occlusion = crate::shadow_occlusion::ShadowOcclusion::supported(&device);
         let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -8324,6 +8330,7 @@ impl Backend {
             snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
+            shadow_occlusion,
             post_buffer,
             post_sampler,
             shadow_sampler,
@@ -11857,6 +11864,9 @@ impl Backend {
         self.shelter_slot = shelter;
         self.shelter_drawn = None;
         self.shadow_merge.atlas_changed(for_merge);
+        if let Some(o) = &mut self.shadow_occlusion {
+            o.atlas_changed();
+        }
         log::info!(
             "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
             s.projector_shadow_limit,
@@ -15814,6 +15824,9 @@ impl Backend {
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
             let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             self.shadow_merge.atlas_changed(for_merge);
+            if let Some(o) = &mut self.shadow_occlusion {
+                o.shed();
+            }
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
         // (only a reduction that came through counts: a refused one leaves
@@ -16940,13 +16953,16 @@ impl Backend {
         let mirror = f.mirror.filter(|_| self.targets.mirror.is_some());
 
         self.show_ao_method();
-        self.contact_now = self.contact_on(f.shadows);
+        // the sun's shadows, and what comes with them: not where the
+        // projectors' alone are asked
+        let sun_shadows = f.shadows && !f.projector_shadows_only;
+        self.contact_now = self.contact_on(sun_shadows);
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
-        self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
+        self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());
         let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
@@ -17200,9 +17216,11 @@ impl Backend {
         }
         if self.soft_now {
             main.soft[0] = 1.0;
-            if crate::soft_shadows::projectors_soft() {
-                main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
-            }
+        }
+        // (the projectors' own need no mask: soft without the sun's too)
+        let projectors_soft = self.soft_now || f.projector_shadows_only && self.soft_on(f.shadows, f.shadow_softness);
+        if projectors_soft && crate::soft_shadows::projectors_soft() {
+            main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
         }
         main.misc = [
             // 2: GTAO's occlusion, without the normal map part the Legacy
@@ -18116,7 +18134,9 @@ impl Backend {
         let shadow_path = self.shadow_path;
         let gpu = lists.gpu.filter(|_| self.gpu_cull);
         let mut receivers = None;
-        let caster_planes = if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        let caster_planes = if f.projector_shadows_only {
+            [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
+        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -18160,7 +18180,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -18274,11 +18294,11 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
-        // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
+        // GPU occlusion of the main draws and of the sun's casters
+        // (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let occl = self.settings.occlusion
-            && (main_count > 0 || gpu.is_some())
-            && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
+        let occlusion_on = self.settings.occlusion && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
+        let occl = occlusion_on && (main_count > 0 || gpu.is_some());
         if occl {
             use crate::occlusion::CullDraw;
             let mut cull = std::mem::take(&mut self.cull_cpu);
@@ -18508,7 +18528,7 @@ impl Backend {
             for (k, draws) in stats.shadow.draws.iter_mut().enumerate() {
                 *draws += c.cascade_draws(k);
             }
-            stats.shadow.triangles = c.shadow_triangles;
+            stats.shadow.triangles = std::array::from_fn(|k| c.shadow_triangles[k].saturating_sub(c.shadow_left_triangles[k]));
             stats.shadow.rigged_draws = c.shadow_rigged;
             stats.shadow.rigged_triangles = c.shadow_rigged_triangles;
             // what the probe capture of the frame counted drew, once per
@@ -18600,6 +18620,25 @@ impl Backend {
             first_pass = false;
             first
         };
+        if let Some(o) = &mut self.shadow_occlusion {
+            let cascades_drawn = gpu.as_ref().is_some_and(|g| g.shadows && f.shadows) && shadow_depth_only;
+            if cascades_drawn && occlusion_on && o.wanted(&self.cull.last) {
+                o.prepare(
+                    &self.device,
+                    &self.queue,
+                    self.cull.casters(&scene.faces, &scene.objects),
+                    &cascades,
+                    merges.as_ref(),
+                    &self.shadow_view,
+                    self.shadow_size,
+                );
+            } else {
+                o.skip();
+            }
+            if o.on() {
+                self.cull.shadows_tested();
+            }
+        }
         // ---- GPU draw lists: every face against every view of the frame
         let gpu_on = gpu.is_some();
         if gpu_on {
@@ -18933,23 +18972,24 @@ impl Backend {
             } else {
                 ONE_PASS
             };
-            for (i, steps) in passes.iter().enumerate() {
-                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("shadow"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.shadow_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: if i == 0 { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
-                            store: wgpu::StoreOp::Store,
+            let begin_pass = |encoder: &mut wgpu::CommandEncoder, label, load, ts| {
+                let mut pass = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.shadow_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
                         }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                        timestamp_writes: ts,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    })
+                    .forget_lifetime();
                 let cpu_ranges = rg.shadow.iter().chain(&rg.shadow_alpha).chain(&rg.shadow_terrain);
                 if gpu_on || cpu_ranges.chain(&rg.spot).chain(&rg.spot_terrain).any(|r| r.1 > 0) {
                     pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -18958,24 +18998,63 @@ impl Backend {
                     pass.set_vertex_buffer(1, scene.skin.slice(..));
                     pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
                 }
+                pass
+            };
+            let set_cascade = |pass: &mut wgpu::RenderPass, ci: usize| {
+                let (x, y) = ((ci as u32 % 2) * size, (ci as u32 / 2) * size);
+                pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, size, size);
+                pass.set_bind_group(3, &self.shadow_bind_groups[ci], &[]);
+            };
+            // AURORA_SHADOW_BIAS=texels: the biased pipeline for every
+            // caster (the same depth, `fs_shadow` keeping the lit sides)
+            let opaque_pipe = if shadow_texels {
+                &self.pipelines.shadow
+            } else if shadow_sides {
+                &self.pipelines.shadow_depth_sided
+            } else {
+                &self.pipelines.shadow_depth
+            };
+            let alpha_pipe = if shadow_texels {
+                &self.pipelines.shadow
+            } else {
+                &self.pipelines.shadow_exact
+            };
+            // The casters the light saw last frame, then which of the others
+            // are not behind them (shadow_occlusion.rs): the passes below add
+            // those in place of the whole bins.
+            use crate::shadow_occlusion::List;
+            let occluded = self.shadow_occlusion.as_ref().filter(|o| f.shadows && o.on());
+            if let Some(o) = occluded {
+                let casters = cull.casters(&scene.faces, &scene.objects);
+                o.encode_first(&self.device, &mut encoder, casters);
+                let mut pass = begin_pass(&mut encoder, "shadow first", wgpu::LoadOp::Clear(1.0), None);
+                pass.set_pipeline(opaque_pipe);
+                for ci in 0..CASCADES {
+                    set_cascade(&mut pass, ci);
+                    o.draw(&mut pass, List::First, ci);
+                    calls.set(calls.get() + 1);
+                }
+                drop(pass);
+                o.encode_test(&self.device, &mut encoder, casters);
+            }
+            for (i, steps) in passes.iter().enumerate() {
+                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
+                let load = if i == 0 && occluded.is_none() {
+                    wgpu::LoadOp::Clear(1.0)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                let mut pass = begin_pass(&mut encoder, "shadow", load, ts);
                 for step in steps.iter().copied() {
                     match step {
                         Opaque(ci) | Alpha(ci) => {
-                            let (x, y) = ((ci as u32 % 2) * size, (ci as u32 / 2) * size);
-                            pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
-                            pass.set_scissor_rect(x, y, size, size);
-                            pass.set_bind_group(3, &self.shadow_bind_groups[ci], &[]);
+                            set_cascade(&mut pass, ci);
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
-                            let (pipe, (off, count), bin) = match step {
-                                // AURORA_SHADOW_BIAS=texels: the biased
-                                // pipeline for every caster (the same depth,
-                                // `fs_shadow` keeping the lit sides)
-                                Opaque(_) if shadow_texels => (&self.pipelines.shadow, rg.shadow[ci], BIN_SHADOW + ci),
-                                Opaque(_) if shadow_sides => (&self.pipelines.shadow_depth_sided, rg.shadow[ci], BIN_SHADOW + ci),
-                                Opaque(_) => (&self.pipelines.shadow_depth, rg.shadow[ci], BIN_SHADOW + ci),
-                                _ if shadow_texels => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
-                                _ => (&self.pipelines.shadow_exact, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
+                            let (pipe, (off, count), bin, list) = match step {
+                                Opaque(_) => (opaque_pipe, rg.shadow[ci], BIN_SHADOW + ci, List::Next),
+                                _ => (alpha_pipe, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci, List::Alpha),
                             };
                             if count > 0 || gpu_on {
                                 pass.set_pipeline(pipe);
@@ -18983,7 +19062,13 @@ impl Backend {
                                     pass.multi_draw_indexed_indirect(&self.indirect, off, count);
                                     calls.set(calls.get() + 1);
                                 }
-                                draw_bin(&mut pass, None, bin, bin);
+                                match occluded {
+                                    Some(o) => {
+                                        o.draw(&mut pass, list, ci);
+                                        calls.set(calls.get() + 1);
+                                    }
+                                    None => draw_bin(&mut pass, None, bin, bin),
+                                }
                             }
                             if let Alpha(_) = step {
                                 let terrain = if shadow_texels {
@@ -19062,6 +19147,19 @@ impl Backend {
                 {
                     self.shadow_merge.extract(&mut encoder, i, &merges[i]);
                 }
+            }
+            // AURORA_SHADOW_OCCLUSION=check: every caster over the finished
+            // cascades, which must not change a texel
+            if let Some(check) = occluded.and_then(|o| o.check()) {
+                check.keep(&mut encoder);
+                let mut pass = begin_pass(&mut encoder, "shadow check", wgpu::LoadOp::Load, None);
+                for ci in 0..CASCADES {
+                    set_cascade(&mut pass, ci);
+                    draw_bin(&mut pass, Some(opaque_pipe), BIN_SHADOW + ci, BIN_SHADOW + ci);
+                    draw_bin(&mut pass, Some(alpha_pipe), BIN_SHADOW_ALPHA + ci, BIN_SHADOW_ALPHA + ci);
+                }
+                drop(pass);
+                check.compare(&mut encoder);
             }
         }
 
