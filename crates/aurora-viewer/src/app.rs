@@ -1343,6 +1343,8 @@ pub struct App {
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
     /// How much of its light objects this machine is given.
     far_limits: Option<crate::far_terrain::objects::Limits>,
+    /// The far land of the last frame, for the waves and the water under it.
+    far_drawn: Option<crate::scene::land_map::FarDrawn>,
     /// The Saved regions window (ui/far_regions.rs).
     far_regions_ui: ui::far_regions::FarRegionsUi,
     options_ui: ui::options::OptionsUi,
@@ -2900,6 +2902,7 @@ impl App {
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
+            far_drawn: None,
             far_regions_ui: Default::default(),
             options_ui: Default::default(),
             options_close_save: Default::default(),
@@ -3206,6 +3209,8 @@ impl App {
                 return;
             }
         }
+        // (not before: a payment refused above waits for no answer)
+        self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
         // one grant of rights in flight per friend (world/friend_rights.rs):
         // a newer choice waits for the server's answer to the one sent
         if let NetCommand::GrantUserRights { friend, rights } = cmd
@@ -4554,6 +4559,7 @@ impl App {
         self.options_ui.clear_chat_log_status();
         self.options_ui.chat_log_switch_offer = None;
         self.options_ui.chat_log_share_offer = None;
+        self.pay_ui.session_over();
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
         // A preview can already own large buffered downloads.
@@ -4797,17 +4803,10 @@ impl App {
         if self.bridge_runtime.event(&mut self.world, &ev, Instant::now()) {
             return;
         }
-        if let NetEvent::MoneyTransaction {
-            success,
-            kind,
-            dest,
-            ref description,
-            ..
-        } = ev
-        {
+        if let NetEvent::MoneyTransaction { .. } = ev {
             self.record_money(&ev);
             self.world.payment(&ev);
-            self.pay_ui.on_transaction(success, kind, dest, description);
+            self.pay_ui.on_money(&ev, self.world.agent_id);
             return;
         }
         if let NetEvent::Balance(balance) = ev {
@@ -13193,6 +13192,7 @@ impl App {
                 ap.shift(shift);
             }
             self.scene.tumbleweeds.shift(shift);
+            self.scene.light_pillars.shift(shift);
             self.worn_complete.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
@@ -14775,6 +14775,16 @@ impl App {
                 } else {
                     world_clock()
                 };
+                let t_part = Instant::now();
+                let around = self.land_around();
+                let views = crate::scene::land_map::Views {
+                    second: cull.second.is_some(),
+                    headset: gfx.renderer.vr_engaged(),
+                };
+                // (turned off since: it hides no water)
+                let far = self.far_drawn.as_ref().filter(|_| self.far_terrain_shown(studio_view.is_some()));
+                self.scene.follow_land(&self.world, self.camera.position, &around, far, views);
+                self.scene.parts.lap(Part::ExtrasLand, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
@@ -15375,6 +15385,33 @@ impl App {
                     &mut self.scene.lists.particles,
                 );
             }
+            // Aurora Weather's light pillars, over the lamps at night (none
+            // with the local lights off: no lamp is lit then)
+            let look = self
+                .weather_now
+                .pillar_look()
+                .filter(|_| !scene_paused && studio_view.is_none() && self.settings.local_light_count > 0);
+            let mut out = std::mem::take(&mut self.scene.lists.particles);
+            self.scene.draw_light_pillars(
+                &self.world,
+                look,
+                &crate::scene::light_pillars::PillarView {
+                    eye: self.camera.position,
+                    range: self.settings.draw_distance,
+                    night: aurora_render::night(env.sky.sun_dir),
+                    now: effects_now(),
+                    // (the faces of a 360° snapshot must match at their edges)
+                    // from the frame that freezes the world for them on
+                    dt: if frozen && self.capture_360.capturing() { 0.0 } else { dt },
+                    world_dt,
+                },
+                &|record| {
+                    let record = gfx.renderer.records.get(record);
+                    record.map_or_else(Default::default, crate::scene::light_pillars::Shine::of)
+                },
+                &mut out,
+            );
+            self.scene.lists.particles = out;
             t_part = Instant::now();
         }
         let (lights, spot_shadows) = if in_world && !scene_paused {
@@ -15507,6 +15544,10 @@ impl App {
             }
         }
         let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
+        self.far_drawn = far_terrain
+            .as_ref()
+            .zip(self.world.main_origin())
+            .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position));
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
@@ -17674,6 +17715,9 @@ impl App {
                 self.world.apply(event);
             }
             for event in crate::demo::fog::events(self.frame_count) {
+                self.world.apply(event);
+            }
+            for event in crate::demo::light_pillars::events(self.frame_count) {
                 self.world.apply(event);
             }
             for event in crate::demo::clouds::events(self.frame_count) {
@@ -26479,8 +26523,12 @@ impl ApplicationHandler for App {
                 self.settings.sync_night_sky();
             }
             // AURORA_DEMO_CLOUDS: the region's fixed sky, not a time of day
-            // (the clouds' and the fog's scenarios show the region's sky)
-            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() {
+            // (the clouds', the fog's and the light pillars' scenarios show the
+            // region's sky)
+            if crate::demo::clouds::scenario().is_some()
+                || crate::demo::fog::scenario().is_some()
+                || crate::demo::light_pillars::scenario().is_some()
+            {
                 self.panels.time_of_day = 0;
             }
             // AURORA_DEMO_NIGHT_SKY_CLOCK: the real time at this longitude
