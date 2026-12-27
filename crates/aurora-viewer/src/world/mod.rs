@@ -11162,7 +11162,7 @@ mod motion_tests {
         assert_cleared(&open(&mut world, worn.full_id, true), worn.full_id, true);
 
         // Sat-on vehicle: root and child prim both clear sender.
-        let (mut world, _avatar, handle, root, linked) = seated_fixture();
+        let (mut world, _avatar, _handle, root, linked) = seated_fixture();
         assert_cleared(&open(&mut world, root, false), root, false);
         assert_cleared(&open(&mut world, linked, false), linked, false);
         assert_cleared(&open(&mut world, root, true), root, true);
