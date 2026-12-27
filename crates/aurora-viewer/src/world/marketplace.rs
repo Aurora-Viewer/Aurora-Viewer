@@ -620,8 +620,28 @@ impl MarketplaceData {
             }
             SlmReply::Failed(error) => {
                 log::warn!("SLM {} failed", request.name());
-                if let SlmRequest::Listings = request {
-                    self.fetch = Fetch::Failed;
+                match request {
+                    SlmRequest::Listings => self.fetch = Fetch::Failed,
+                    // the answer may be lost and the change done: the listing
+                    // is read back, on sale meanwhile only if it was and was
+                    // asked to be. The reference viewers keep what it had
+                    // before, and the next stock would put it back on sale.
+                    // (A new stock alone puts nothing back: not read again.)
+                    SlmRequest::Update {
+                        folder,
+                        id,
+                        version,
+                        is_listed,
+                        ..
+                    } => {
+                        if let Some(r) = self.records.get_mut(folder)
+                            && (r.listed, r.version) != (*is_listed, *version)
+                        {
+                            r.listed &= *is_listed;
+                            self.read_back(*folder, *id, now);
+                        }
+                    }
+                    _ => {}
                 }
                 self.alerts.push(Alert::Failed(error));
                 return;
@@ -671,8 +691,7 @@ impl MarketplaceData {
                         count: *count,
                     });
                     if self.is_listed(*folder) {
-                        self.set_updating(*folder, true);
-                        self.delayed.push((now + FORCE_UPDATE, *id));
+                        self.read_back(*folder, *id, now);
                     }
                     return;
                 }
@@ -702,6 +721,12 @@ impl MarketplaceData {
                 }
             }
         }
+    }
+
+    /// The listing `id` is read a little later, still updating until then.
+    fn read_back(&mut self, folder: Uuid, id: i32, now: Instant) {
+        self.set_updating(folder, true);
+        self.delayed.push((now + FORCE_UPDATE, id));
     }
 
     /// addListing.

@@ -483,22 +483,23 @@ fn reconcile_waits_for_the_stock_folders() {
     assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
 }
 
-/// A seller takes a listing off sale, the Marketplace answers nothing, and an
-/// item is sold before the listing is read back: the new stock waits for it,
-/// and never puts the listing back on sale, even if it cannot be read.
+/// A seller takes a listing off sale, the Marketplace answers nothing or its
+/// answer is lost, and an item is sold before the listing is read back: the
+/// new stock waits for it, and never puts the listing back on sale, even if it
+/// cannot be read.
 #[test]
 fn a_stock_correction_never_puts_an_unlisted_listing_back_on_sale() {
     let root = id(LISTINGS_ROOT);
-    for reply in [
-        SlmReply::Listings(vec![listing(7, 10, 11, false, 3)]),
-        SlmReply::Failed(SlmError::Unprocessable),
-    ] {
+    let failed = || SlmReply::Failed(SlmError::Unprocessable);
+    let read = || SlmReply::Listings(vec![listing(7, 10, 11, false, 3)]);
+    let nothing = || SlmReply::Listings(Vec::new());
+    for (answer, reply) in [(nothing(), read()), (nothing(), failed()), (failed(), read()), (failed(), failed())] {
         let mut inv = inventory();
         let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
         assert!(data.activate_listing(&inv, root, id(10), false));
         let now = Instant::now();
         let request = data.take_requests(now).remove(0);
-        data.apply(&inv, root, &request, SlmReply::Listings(Vec::new()), now);
+        data.apply(&inv, root, &request, answer, now);
         inv.remove(&[id(103)]);
         assert!(data.waiting() && data.is_updating(&inv, root, id(10)));
         assert!(!data.reconcile(&inv, root), "to be done again");
@@ -517,6 +518,35 @@ fn a_stock_correction_never_puts_an_unlisted_listing_back_on_sale() {
             }]
         ));
     }
+}
+
+/// A listing the Marketplace refused to put on sale, or to take off it, is
+/// what the Marketplace says once it is read back.
+#[test]
+fn a_refused_change_is_read_back() {
+    let inv = inventory();
+    let root = id(LISTINGS_ROOT);
+    for listed in [false, true] {
+        let mut data = merchant_with(&inv, vec![listing(7, 10, 11, listed, 3)]);
+        assert!(data.activate_listing(&inv, root, id(10), !listed));
+        let now = Instant::now();
+        let request = data.take_requests(now).remove(0);
+        data.apply(&inv, root, &request, SlmReply::Failed(SlmError::Unprocessable), now);
+        assert!(!data.activation_state(id(10)), "not on sale until it is known");
+        let read = data.take_requests(now + FORCE_UPDATE).remove(0);
+        data.apply(&inv, root, &read, SlmReply::Listings(vec![listing(7, 10, 11, listed, 3)]), now);
+        assert!(data.activation_state(id(10)) == listed && !data.waiting());
+    }
+    // a new stock refused leaves the listing on sale, and is not read back
+    let mut inv = inventory();
+    let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
+    inv.remove(&[id(103)]);
+    data.reconcile(&inv, root);
+    let now = Instant::now();
+    let request = data.take_requests(now).remove(0);
+    data.apply(&inv, root, &request, SlmReply::Failed(SlmError::Unprocessable), now);
+    assert!(!data.waiting() && data.activation_state(id(10)));
+    assert!(data.take_requests(now + FORCE_UPDATE).is_empty());
 }
 
 #[test]
