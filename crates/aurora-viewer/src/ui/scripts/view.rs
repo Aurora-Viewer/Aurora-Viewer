@@ -1209,6 +1209,8 @@ fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &S
     let ctx = ui.ctx().clone();
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PATH_ROW_H), egui::Sense::hover());
     e.tools.path_rect = Some(row);
+    // A faint rule separating the scrolled code above from this row.
+    ui.painter().hline(row.x_range(), row.top() + 0.5, surface_stroke(p));
     if row.width() < 48.0 {
         return;
     }
