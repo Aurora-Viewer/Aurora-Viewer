@@ -22852,8 +22852,8 @@ impl Backend {
             POST_AUTO_EXPOSURE_OFFSET,
         );
         mark(&mut encoder, MARK_EXPOSURE_END);
-        // ---- local exposure, from the image the tone mapping reads (sharp:
-        // its depth of field and motion blur left out)
+        // ---- local exposure, from the image the tone mapping reads, before
+        // its motion blur (the depth of field is in it)
         self.local_exposure.encode(
             &self.device,
             &self.queue,
