@@ -393,7 +393,7 @@ fn ray_tracing(cx: &mut Cx) {
                 &field!(rt_gi_sky_kept),
                 |ui, s| percent(ui, &mut s.rt_gi_sky_kept),
             );
-            cx.note(tr!("ui-options-gi-sky-kept-note"));
+            cx.row_note(tr!("ui-options-gi-sky-kept-note"));
             cx.greyed(false);
             let ssr = cx.s.ssr;
             cx.experimental().row(
