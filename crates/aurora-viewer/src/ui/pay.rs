@@ -214,6 +214,9 @@ pub struct PayUi {
     /// The server named the last payment and took it: no later refusal is
     /// its own.
     confirmed: bool,
+    /// The answer of the window's own payment is still to come: "sent" may be
+    /// told of the one before it ("Pay again").
+    awaited: bool,
     /// This grid names its transactions: a balance without one, asked for
     /// something else, answers no payment.
     names_transactions: bool,
@@ -319,6 +322,7 @@ impl PayUi {
                 self.last_amount = amount;
                 self.last_balance = Some(b);
                 self.confirmed = false;
+                self.awaited = true;
                 actions.push(PayAction::Send(Box::new(NetCommand::PayResident {
                     to: payee.id,
                     group: payee.group,
@@ -368,10 +372,14 @@ impl PayUi {
     /// The resident's window goes, or pays again: an answer its payment still
     /// waits for is kept apart from the next one's.
     fn set_aside(&mut self) {
-        if let Some(payee) = self.payee.as_ref()
-            && let Stage::Sending { amount, .. } | Stage::Unanswered { amount } = payee.stage
-        {
-            self.unanswered.push(Unanswered::new(false, payee.id, amount));
+        let awaited = std::mem::take(&mut self.awaited);
+        let Some(payee) = self.payee.as_ref() else { return };
+        match payee.stage {
+            Stage::Sending { amount, .. } | Stage::Unanswered { amount } => {
+                self.unanswered.push(Unanswered::new(false, payee.id, amount));
+            }
+            Stage::Sent { amount, .. } if awaited => self.unanswered.push(Unanswered::new(false, payee.id, amount)),
+            _ => {}
         }
     }
 
@@ -463,6 +471,7 @@ impl PayUi {
             {
                 payee.stage = Stage::Sent { amount, balance: None };
                 self.confirmed = earlier.is_none();
+                self.awaited &= earlier.is_some();
             }
             // (an earlier one's refusal, or another amount's, says nothing of
             // this one)
@@ -470,6 +479,7 @@ impl PayUi {
                 if !success && sent == amount && !self.confirmed && earlier.is_none() =>
             {
                 payee.stage = Stage::Failed(description.to_owned());
+                self.awaited = false;
             }
             _ => {}
         }
@@ -493,9 +503,12 @@ impl PayUi {
         match payee.stage {
             Stage::Sending { amount, .. } | Stage::Unanswered { amount } => {
                 let to = payee.id;
+                let others = self.unanswered.len();
                 if self.debited(taken, Some((to, amount)))
                     && let Some(payee) = self.payee.as_mut()
                 {
+                    // (one before it answered: its own is still to come)
+                    self.awaited = self.unanswered.len() < others;
                     payee.stage = Stage::Sent {
                         amount,
                         balance: Some(balance),
@@ -510,6 +523,12 @@ impl PayUi {
                 }
             }
             _ => {}
+        }
+        if let Stage::Sent { amount, .. } = payee.stage
+            && taken == Some(amount)
+            && !self.unanswered.iter().any(|sent| sent.amount == amount)
+        {
+            self.awaited = false;
         }
         self.debited(taken, None);
     }
@@ -2609,6 +2628,32 @@ mod tests {
         assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
         assert_eq!(answer(&mut pay, true, 65), sent(65));
         assert_eq!(answer(&mut pay, false, 65), Stage::Failed("Refused".into()));
+        // paid a third time once the first was taken: the second one's
+        // answer is still awaited, and is not the third one's
+        let mut pay = twice();
+        assert_eq!(answer(&mut pay, true, 75), sent(75));
+        pay.pay_again();
+        assert_eq!(pay.unanswered.len(), 1);
+        pay.give(25, &world, &mut Vec::new());
+        assert_eq!(answer(&mut pay, true, 50), sent(50));
+        assert_eq!(answer(&mut pay, false, 50), Stage::Failed("Refused".into()));
+        // nothing left to wait for after the only payment's own answer
+        pay.pay_again();
+        pay.give(25, &world, &mut Vec::new());
+        assert_eq!(answer(&mut pay, true, 25), sent(25));
+        pay.pay_again();
+        assert!(pay.unanswered.is_empty());
+        // the same by the balance alone
+        let mut pay = twice();
+        pay.on_balance(75);
+        assert_eq!(pay.payee.as_ref().unwrap().stage, sent(75));
+        pay.pay_again();
+        assert_eq!(pay.unanswered.len(), 1);
+        let mut pay = twice();
+        pay.on_balance(75);
+        pay.on_balance(50);
+        pay.pay_again();
+        assert!(pay.unanswered.is_empty());
         // the first refused late, then the second taken
         let mut pay = twice();
         assert!(matches!(answer(&mut pay, false, 100), Stage::Sending { .. }));
