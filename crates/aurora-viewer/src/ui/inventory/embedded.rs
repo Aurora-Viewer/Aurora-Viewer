@@ -54,7 +54,7 @@ struct Clipboard {
     card: Notecard,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) enum Appearance<'a> {
     #[default]
     Classic,
@@ -386,7 +386,7 @@ pub(super) fn editor(
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("{}\n{}", attachment.item.name, attachment.item.desc));
-            super::super::menu::context_menu(&response, p, |ui| {
+            let menu_open = super::super::menu::context_menu(&response, p, |ui| {
                 let open = ui.scope(|ui| super::super::menu::item(ui, p, "folder-open-filled", aurora_i18n::tr!("common-open")));
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(id.with(("demo_attachment_open", marker)), open.response.rect));
@@ -400,6 +400,12 @@ pub(super) fn editor(
                     result.copy = Some(marker);
                 }
             });
+            // Attachment menus use a different response id than the TextEdit,
+            // so the global text menu would otherwise open on top. Claim the
+            // right click for this editor for the rest of the frame.
+            if response.secondary_clicked() || menu_open || response.contains_pointer() {
+                crate::ui::text_menu::claim_embedded_attachment(ui.ctx(), id);
+            }
         }
         if editable
             && output
@@ -1195,5 +1201,232 @@ mod tests {
         assert!(!other.attachment('\u{100000}').expect("new item").saved);
         frame(&ctx, &mut other, &mut draft, true, vec![egui::Event::Paste("\u{100001}".into())]);
         assert_eq!(draft, "\u{100000}");
+    }
+
+    /// Run one frame of a notecard editor with the global text menu hooked,
+    /// as the viewer does around the interface pass.
+    fn frame_with_text_menu(
+        ctx: &egui::Context,
+        menu: &mut crate::ui::text_menu::TextMenu,
+        source: &mut Notecard,
+        text: &mut String,
+        editable: bool,
+        appearance: Appearance<'_>,
+        events: Vec<egui::Event>,
+    ) -> EditorResult {
+        let mut result = EditorResult::default();
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 400.0))),
+            time: Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) as f64 * 0.1),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        menu.before(ctx, &mut raw.events, None);
+        let p = crate::theme::Theme::default().palette();
+        let output = ctx.run_ui(raw, |ui| {
+            let id = egui::Id::unique("note");
+            clipboard(ctx, id, source, text, editable);
+            result = editor(
+                ui,
+                &p,
+                &Icons::default(),
+                id,
+                text,
+                Some(source),
+                editable,
+                egui::vec2(600.0, 300.0),
+                appearance,
+            );
+            menu.after(ui.ctx(), &p);
+        });
+        let _ = headless_output(output);
+        result
+    }
+
+    fn attachment_menu_entries_laid_out(ctx: &egui::Context, marker: char) -> bool {
+        let id = egui::Id::unique("note");
+        ctx.data_mut(|data| {
+            data.get_temp::<egui::Rect>(id.with(("demo_attachment_open", marker))).is_some()
+                && data.get_temp::<egui::Rect>(id.with(("demo_attachment_copy", marker))).is_some()
+        })
+    }
+
+    #[test]
+    fn editable_classic_attachment_right_click_keeps_text_menu_closed() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut menu = crate::ui::text_menu::TextMenu::default();
+        let (mut source, mut text) = fixture();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        let marker = '\u{100000}';
+        let attachment = ctx
+            .data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+            .expect("attachment");
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            Appearance::Classic,
+            click(attachment.center(), egui::PointerButton::Secondary, true),
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            Appearance::Classic,
+            click(attachment.center(), egui::PointerButton::Secondary, false),
+        );
+        assert!(egui::Popup::is_any_open(&ctx), "attachment menu opens");
+        assert!(!menu.is_open(), "global text menu must stay closed");
+        for _ in 0..2 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        assert!(attachment_menu_entries_laid_out(&ctx, marker));
+        assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn editable_code_source_attachment_right_click_keeps_text_menu_closed() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut menu = crate::ui::text_menu::TextMenu::default();
+        let (mut source, mut text) = fixture();
+        let settings = crate::ui::scripts::settings::ScriptSettings::default();
+        let appearance = Appearance::CodeSource(None, &settings);
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, appearance, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, appearance, vec![]);
+        let marker = '\u{100000}';
+        let attachment = ctx
+            .data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+            .expect("attachment");
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            appearance,
+            click(attachment.center(), egui::PointerButton::Secondary, true),
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            appearance,
+            click(attachment.center(), egui::PointerButton::Secondary, false),
+        );
+        assert!(egui::Popup::is_any_open(&ctx), "attachment menu opens");
+        assert!(!menu.is_open(), "global text menu must stay closed");
+        for _ in 0..2 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, appearance, vec![]);
+        }
+        assert!(attachment_menu_entries_laid_out(&ctx, marker));
+        assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn editable_classic_text_right_click_still_opens_text_menu() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut menu = crate::ui::text_menu::TextMenu::default();
+        let (mut source, mut text) = fixture();
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, true, Appearance::Classic, vec![]);
+        let editor = ctx
+            .data_mut(|data| data.get_temp::<egui::Rect>(id.with("demo_rect")))
+            .or_else(|| ctx.read_response(id).map(|r| r.rect))
+            .expect("editor");
+        // A point on the editor away from the first attachment.
+        let attachments: Vec<_> = ['\u{100000}', '\u{100001}', '\u{100002}']
+            .into_iter()
+            .filter_map(|marker| ctx.data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker)))))
+            .collect();
+        let pos = egui::pos2(editor.left() + 8.0, editor.top() + 8.0);
+        assert!(
+            attachments.iter().all(|rect| !rect.contains(pos)),
+            "pick a text point clear of attachments"
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            Appearance::Classic,
+            click(pos, egui::PointerButton::Secondary, true),
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            true,
+            Appearance::Classic,
+            click(pos, egui::PointerButton::Secondary, false),
+        );
+        assert!(menu.is_open(), "right-click on text opens the text menu");
+    }
+
+    #[test]
+    fn read_only_markdown_preview_still_shows_attachment_menu() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut menu = crate::ui::text_menu::TextMenu::default();
+        let (mut source, mut text) = fixture();
+        let rendered = super::super::markdown::Rendered::parse(&text);
+        let settings = crate::ui::scripts::settings::ScriptSettings::default();
+        let appearance = Appearance::Markdown(&rendered, &settings);
+        let id = egui::Id::unique("note");
+        for _ in 0..5 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, false, appearance, vec![]);
+        }
+        let marker = '\u{100000}';
+        let attachment = ctx
+            .data_mut(|data| data.get_temp::<egui::Rect>(id.with(("demo_attachment", marker))))
+            .expect("attachment");
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            false,
+            appearance,
+            click(attachment.center(), egui::PointerButton::Secondary, true),
+        );
+        frame_with_text_menu(
+            &ctx,
+            &mut menu,
+            &mut source,
+            &mut text,
+            false,
+            appearance,
+            click(attachment.center(), egui::PointerButton::Secondary, false),
+        );
+        assert!(egui::Popup::is_any_open(&ctx), "attachment menu opens");
+        assert!(!menu.is_open(), "global text menu stays closed");
+        for _ in 0..2 {
+            frame_with_text_menu(&ctx, &mut menu, &mut source, &mut text, false, appearance, vec![]);
+        }
+        assert!(attachment_menu_entries_laid_out(&ctx, marker));
     }
 }

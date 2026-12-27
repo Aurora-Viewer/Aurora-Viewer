@@ -439,6 +439,26 @@ fn replace(ctx: &Context, input: &mut Vec<Event>, field: Id, word: &Misspelled, 
     input.push(Event::Paste(with));
 }
 
+/// Frame number in which an embedded notecard attachment of `field` owned
+/// the right click (Open / Copy to Inventory), so this menu must not open
+/// Cut / Copy / Paste on top. egui keeps temp data until shutdown, so the
+/// stored frame number limits the claim to the frame that made it.
+fn embedded_attachment_claim_id(field: Id) -> Id {
+    field.with("text_menu_embedded_attachment")
+}
+
+/// Record that an attachment inside `field` claimed the right-click menu
+/// this frame (secondary click, open attachment menu, or pointer over it).
+pub(crate) fn claim_embedded_attachment(ctx: &Context, field: Id) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(embedded_attachment_claim_id(field), frame));
+}
+
+fn embedded_attachment_claimed(ctx: &Context, field: Id) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|data| data.get_temp::<u64>(embedded_attachment_claim_id(field)) == Some(frame))
+}
+
 /// The text field `field` under `pos`, if the menu may open there.
 fn field_at(ctx: &Context, field: Id, pos: Pos2) -> Option<Field> {
     let state = TextEditState::load(ctx, field)?;
@@ -450,6 +470,10 @@ fn field_at(ctx: &Context, field: Id, pos: Pos2) -> Option<Field> {
     }
     // the field's own right-click menu (`menu::context_menu`)
     if egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(&response)) {
+        return None;
+    }
+    // an attachment's menu uses a different response id than the TextEdit
+    if embedded_attachment_claimed(ctx, field) {
         return None;
     }
     // egui asks for the IME (with its purpose) only for a focused, editable field
