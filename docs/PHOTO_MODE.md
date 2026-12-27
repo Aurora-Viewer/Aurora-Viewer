@@ -26,7 +26,7 @@ Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
 
 While the photo mode is open, in every photo window style:
 **Alt+Shift+L** switches Look at camera, **Alt+Shift+P** opens or closes
-the Poser, **Alt+Shift+K** switches Freeze frame, and **Alt+Shift+C**
+the Poser, **Alt+Shift+K** switches Freeze frame, and **Alt+Shift+G**
 switches every filter off and back on as they were (each filter's own
 switch, as its eye in the looks editor). Change them in Preferences ›
 Shortcuts › Other › Photo.

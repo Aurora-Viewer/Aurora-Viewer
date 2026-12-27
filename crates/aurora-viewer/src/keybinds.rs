@@ -1645,7 +1645,7 @@ impl KeyBindings {
             (Action::PhotoLookAtCamera, [kalt(K::KeyL, false, true), None]),
             (Action::PhotoPoser, [kalt(K::KeyP, false, true), None]),
             (Action::PhotoFreeze, [kalt(K::KeyK, false, true), None]),
-            (Action::PhotoFilters, [kalt(K::KeyC, false, true), None]),
+            (Action::PhotoFilters, [kalt(K::KeyG, false, true), None]),
             // menu_viewer.xml: World › Environment
             (Action::EnvSunrise, [kmod(K::KeyU, true, true), None]),
             (Action::EnvMidday, [kmod(K::KeyY, true, true), None]),
@@ -2353,7 +2353,7 @@ impl KeyBindings {
     }
 
     /// `triggered`, with the photo mode's toggles while it is open: closed,
-    /// their keys stay the world's (Alt+Shift+C still goes down).
+    /// their keys stay the world's (a toggle on Alt+Shift+W still walks).
     pub fn triggered_in(&self, photo: PhotoMode, input: &Input, m: Mods) -> Option<Action> {
         let asleep = |a: Action| photo == PhotoMode::Closed && is_photo_toggle(a);
         let exact = self.map.iter().find(|(a, bs)| {
@@ -3729,7 +3729,7 @@ mod tests {
             (Action::PhotoLookAtCamera, (false, true, true), [K::KeyL; 4]),
             (Action::PhotoPoser, (false, true, true), [K::KeyP; 4]),
             (Action::PhotoFreeze, (false, true, true), [K::KeyK; 4]),
-            (Action::PhotoFilters, (false, true, true), [K::KeyC; 4]),
+            (Action::PhotoFilters, (false, true, true), [K::KeyG; 4]),
             (Action::SitGround, (false, true, true), [K::KeyS; 4]),
             (Action::EnvSunrise, (true, true, false), [K::KeyU; 4]),
             (Action::EnvMidday, (true, true, false), [K::KeyY, K::KeyY, K::KeyY, K::KeyZ]),
@@ -4015,12 +4015,13 @@ mod tests {
         );
     }
 
-    /// Alt+Shift+C is the filters' key in the photo mode only: elsewhere C
-    /// still goes down with Alt and Shift held.
+    /// A toggle put on Alt+Shift+W is the photo mode's only: elsewhere W
+    /// still walks with Alt and Shift held.
     #[test]
     fn photo_toggles_leave_their_keys_alone_outside_photo_mode() {
-        let kb = KeyBindings::default();
-        let c = Input::key(letter(KeyCode::KeyC));
+        let mut kb = KeyBindings::default();
+        kb.set(Action::PhotoFilters, 0, kalt(KeyCode::KeyW, false, true));
+        let w = Input::key(KeyCode::KeyW);
         let mods = Mods {
             alt: true,
             shift: true,
@@ -4028,12 +4029,12 @@ mod tests {
         };
         let mut down = HashSet::new();
 
-        assert_eq!(kb.triggered(&c, mods), None);
-        assert_eq!(kb.update_held_input(&mut down, &c, true, mods), None);
-        assert!(kb.held(Action::Down, &down, mods));
+        assert_eq!(kb.triggered(&w, mods), None);
+        assert_eq!(kb.update_held_input(&mut down, &w, true, mods), None);
+        assert!(kb.held(Action::Forward, &down, mods));
 
-        // in the photo mode the press is the toggle's, and goes down no more
-        let toggled = kb.update_held_in(PhotoMode::Open, &mut down, &c, true, mods);
+        // in the photo mode the press is the toggle's, and walks no more
+        let toggled = kb.update_held_in(PhotoMode::Open, &mut down, &w, true, mods);
         assert_eq!(toggled, Some(Action::PhotoFilters));
         assert!(down.is_empty());
     }
