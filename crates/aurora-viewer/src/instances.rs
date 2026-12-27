@@ -24,8 +24,10 @@
 //!   drawing a busy scene at full rate kept the GPU so busy that frames took
 //!   73 ms before the driver gave up on it. Nor while the Director records or
 //!   renders a film in the window behind (`app.rs` `shared_card_cap`): on
-//!   purpose, though the card then has two viewers at full rate. The Legacy
-//!   Viewer has neither: it does not know that another viewer is running.
+//!   purpose, though the card then has two viewers at full rate. Firestorm
+//!   and the Second Life viewer have neither: they look for another viewer
+//!   once, at the start (`mSecondInstance`, llappviewer.cpp), and do not
+//!   share the card with it.
 //!
 //! Whatever card each of them draws on, the viewers write in the same disk
 //! cache: what it holds is not known from memory alone while there is another
