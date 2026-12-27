@@ -193,6 +193,104 @@ pub(super) fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     }
     written.map_err(|e| e.to_string())
 }
+/// One file of a save being published ([`publish`]).
+struct Staged<'a> {
+    path: &'a Path,
+    bytes: &'a [u8],
+    /// The new contents, whole on the disk before anything is replaced.
+    temp: PathBuf,
+    /// What the file replaced, until every file is there.
+    previous: PathBuf,
+    published: bool,
+    /// `previous` could not be put back: it is the only copy left.
+    kept: bool,
+}
+impl Staged<'_> {
+    /// Puts the file at its place. `replace`: over the one there; otherwise
+    /// one that is there, even since a moment, is left alone (`AlreadyExists`).
+    fn publish(&mut self, replace: bool) -> std::io::Result<()> {
+        if replace {
+            if self.path.symlink_metadata().is_ok() {
+                // (a copy on a volume without hard links)
+                std::fs::hard_link(self.path, &self.previous).or_else(|_| std::fs::copy(self.path, &self.previous).map(drop))?;
+            }
+            std::fs::rename(&self.temp, self.path)?;
+        } else if let Err(e) = std::fs::hard_link(&self.temp, self.path) {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+            let mut file = std::fs::File::create_new(self.path)?;
+            self.published = true;
+            std::io::Write::write_all(&mut file, self.bytes)?;
+        }
+        self.published = true;
+        Ok(())
+    }
+    /// Puts back what was there before.
+    fn undo(&mut self) {
+        if !self.published {
+            return;
+        }
+        let undone = if self.previous.exists() {
+            std::fs::rename(&self.previous, self.path)
+        } else {
+            std::fs::remove_file(self.path)
+        };
+        if let Err(e) = undone {
+            // (what it replaced stays beside it, under its temporary name)
+            log::warn!("poser: a failed save could not be undone: {e}");
+            self.kept = self.previous.exists();
+        }
+    }
+}
+/// Writes the files of one save, a pose and its `.bvh`: all of them, or none
+/// and what was there stays. Only the `agreed` ones may be replaced (`None`:
+/// any); the answer is one that appeared since the user was asked, nothing
+/// being written then.
+fn publish(files: &[(&Path, &[u8])], agreed: Option<&[PathBuf]>) -> Result<Option<PathBuf>, String> {
+    let mut staged: Vec<Staged> = files
+        .iter()
+        .map(|&(path, bytes)| {
+            let id = Uuid::new_v4();
+            Staged {
+                path,
+                bytes,
+                temp: path.with_file_name(format!("{id}.tmp")),
+                previous: path.with_file_name(format!("{id}.old.tmp")),
+                published: false,
+                kept: false,
+            }
+        })
+        .collect();
+    let mut taken = None;
+    let written = staged
+        .iter()
+        .try_for_each(|file| std::fs::write(&file.temp, file.bytes))
+        .and_then(|()| {
+            staged.iter_mut().try_for_each(|file| {
+                let replace = agreed.is_none_or(|agreed| agreed.iter().any(|a| a == file.path));
+                file.publish(replace).inspect_err(|e| {
+                    if !replace && e.kind() == std::io::ErrorKind::AlreadyExists {
+                        taken = Some(file.path.to_owned());
+                    }
+                })
+            })
+        });
+    if written.is_err() {
+        staged.iter_mut().rev().for_each(Staged::undo);
+    }
+    for file in &staged {
+        // (gone already, but after a failure or for a new file)
+        let _ = std::fs::remove_file(&file.temp);
+        if !file.kept {
+            let _ = std::fs::remove_file(&file.previous);
+        }
+    }
+    match written {
+        Err(e) if taken.is_none() => Err(e.to_string()),
+        _ => Ok(taken),
+    }
+}
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -445,36 +543,39 @@ impl Service {
                             root.join(format!("{name}.aurora-pose.json"))
                         };
                         let bvh_path = bvh_file(&path);
-                        if asked || pick || confirm {
-                            let files = replaced(&path, bvh.then_some(bvh_path.as_path()), &agreed);
-                            if !files.is_empty() {
-                                agreed.extend(files.iter().cloned());
-                                let save = Save {
-                                    document,
-                                    pose,
-                                    bvh,
-                                    unlock,
-                                    confirm,
-                                    pick,
-                                    to: Some(path),
-                                    agreed,
-                                };
-                                return Ok(Output::Overwrite(save, files));
-                            }
-                        }
-                        let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
-                        let bvh = if bvh { Some(bvh::encode(&rig, &pose, unlock)?) } else { None };
-                        let dir = path.parent().unwrap_or(&root);
-                        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                        write_atomic(dir, &path, &bytes)?;
-                        let with_bvh = bvh.is_some();
-                        if let Some(bvh) = bvh {
-                            write_atomic(dir, &bvh_path, bvh.as_bytes())?;
-                        }
-                        if dir != root {
-                            Output::SavedTo(path, with_bvh)
+                        let asks = asked || pick || confirm;
+                        let mut files = if asks {
+                            replaced(&path, bvh.then_some(bvh_path.as_path()), &agreed)
                         } else {
-                            Output::Saved(path, with_bvh)
+                            Vec::new()
+                        };
+                        if files.is_empty() {
+                            let bytes = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
+                            let motion = if bvh { Some(bvh::encode(&rig, &pose, unlock)?) } else { None };
+                            std::fs::create_dir_all(path.parent().unwrap_or(&root)).map_err(|e| e.to_string())?;
+                            let mut outputs = vec![(path.as_path(), bytes.as_slice())];
+                            outputs.extend(motion.as_ref().map(|motion| (bvh_path.as_path(), motion.as_bytes())));
+                            // (one that appeared since `replaced` looked)
+                            files.extend(publish(&outputs, asks.then_some(agreed.as_slice()))?);
+                        }
+                        if !files.is_empty() {
+                            agreed.extend(files.iter().cloned());
+                            let save = Save {
+                                document,
+                                pose,
+                                bvh,
+                                unlock,
+                                confirm,
+                                pick,
+                                to: Some(path),
+                                agreed,
+                            };
+                            return Ok(Output::Overwrite(save, files));
+                        }
+                        if path.parent().unwrap_or(&root) != root {
+                            Output::SavedTo(path, bvh)
+                        } else {
+                            Output::Saved(path, bvh)
                         }
                     }
                     Job::Import(pose, name, priority) => Output::Prepared(native(&rig, &pose, name, priority)?),
@@ -504,7 +605,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{bvh_file, dialog_agreed, pose_file, replaced, write_atomic};
+    use super::{bvh_file, dialog_agreed, pose_file, publish, replaced, write_atomic};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -580,8 +681,41 @@ mod save_as_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A pose and its .bvh are written both or not at all, and a file that
+    /// appears after the last look is not replaced without a question.
     #[test]
-    fn a_failed_write_leaves_no_temporary_file() {
+    fn a_pose_and_its_bvh_are_published_together() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pose, bvh) = (dir.join("Wave.aurora-pose.json"), dir.join("Wave.bvh"));
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        let files: [(&Path, &[u8]); 2] = [(&pose, b"new pose"), (&bvh, b"new bvh")];
+        // the .bvh appeared: the new pose does not stay without it
+        std::fs::write(&bvh, "another program's").unwrap();
+        assert_eq!(publish(&files, Some(&[])), Ok(Some(bvh.clone())));
+        assert!(!pose.exists() && read(&bvh) == "another program's" && count() == 1);
+        // nor over the one it replaces
+        std::fs::write(&pose, "old pose").unwrap();
+        assert_eq!(publish(&files, Some(std::slice::from_ref(&pose))), Ok(Some(bvh.clone())));
+        assert!(read(&pose) == "old pose" && count() == 2);
+        // the .bvh cannot be written (a folder at its place)
+        std::fs::remove_file(&bvh).unwrap();
+        std::fs::create_dir_all(bvh.join("inside")).unwrap();
+        assert!(publish(&files, None).is_err());
+        assert!(read(&pose) == "old pose" && count() == 2);
+        // agreed to, or nothing to ask: both
+        std::fs::remove_dir_all(&bvh).unwrap();
+        assert_eq!(publish(&files, Some(std::slice::from_ref(&pose))), Ok(None));
+        assert!(read(&pose) == "new pose" && read(&bvh) == "new bvh" && count() == 2);
+        std::fs::write(&bvh, "old bvh").unwrap();
+        assert_eq!(publish(&files, None), Ok(None));
+        assert!(read(&bvh) == "new bvh" && count() == 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
         let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
         // (a folder at the target's place: nothing can be renamed over it)
         let target = dir.join("Wave.bvh");
