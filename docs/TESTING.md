@@ -571,16 +571,23 @@ loading and full-resolution photos use ordinary geometry settings.
 - Start twice with an empty cache on the same route. Turn back and forth
   across a detail boundary, then focus a distant outfit. Once the memory
   was short, distant outfits have their detail back after three stable
-  seconds, if the card has room for what they gave back. Without that room
-  the detail is tried all the same after a hundred times that wait. Each
-  return that does not hold doubles it, up to five minutes; a teleport
-  begins anew. The log tells it (`geometry policy: pressure=`, then
+  seconds, if the card has room for what they gave back and a quarter more.
+  Each return that does not hold doubles that wait, up to five minutes.
+  Without the room, the detail is tried all the same after five minutes.
+  A teleport to another region begins anew: distant outfits that are light
+  then, or that a short card lightens in the half minute that follows, have
+  their detail back at the end of it, whatever the room: the meshes of the
+  place left are gone by then.
+  The log tells it (`geometry policy: pressure=`, then
   `distant outfits stay light` with both sizes). To see it, use
-  `AURORA_DEMO_ARRIVAL` with a large crowd and heavy outfits, and lower
-  `AURORA_VRAM_BUDGET_MB` until the pressure goes to 2 (the last tenth of
-  the budget is guarded, more with many textures). The second line follows
-  within seconds, and the pressure stays at 2 but for a try after five
-  minutes. Keep the window in front: one behind gives its textures back.
+  `AURORA_DEMO_ARRIVAL` with a large crowd and heavy outfits, set
+  `AURORA_MAX_TEXTURE_RES=1024` (without it the rule is off on a larger PC)
+  and lower `AURORA_VRAM_BUDGET_MB`, 100 MB at a time, until the pressure
+  goes to 2 (the last tenth of the budget is guarded, more with many
+  textures). The second line follows within seconds, and the pressure stays
+  at 2 but for a try every five minutes. With much less the card is short all
+  the time and that line never comes: raise it then. Keep the window in
+  front: one behind gives its textures back.
   Focus still requests high detail immediately. In `mesh builds`, compare `first` and
   `repeated` for the same asset, level and variant. The latter includes
   `repeated_after_refusal`. Check `cancelled_before_build` for withdrawn

@@ -37,14 +37,18 @@ fn pressure(enabled: bool, modest: bool, guarding: bool) -> u8 {
 /// between two batches: distant outfits have their detail back after a
 /// stable recovery, that each failure makes longer, up to `CALM_MOST`.
 const CALM: Duration = Duration::from_secs(3);
+/// The count below can be wrong: whatever else came or left meanwhile is in
+/// it. After so long the detail is tried all the same.
 const CALM_MOST: Duration = Duration::from_secs(300);
 /// What the outfits give back is counted for so long.
 const COUNTED: Duration = Duration::from_secs(10);
+/// Most meshes of a place left by teleport go within this time (on a card
+/// of 2 GB the last ones took some 25 s). Until then they hold the room of
+/// the detail, and their going would be counted for it. Those that go later
+/// can make that count wrong, like anything else.
+const CLEARED: Duration = Duration::from_secs(30);
 /// Detail that stays for so long, or twice the calm, has its room.
 const HELD: Duration = Duration::from_secs(60);
-/// The count can be wrong: whatever else came or left meanwhile is in it.
-/// After so many times the calm the detail is tried all the same.
-const ANYWAY: u32 = 100;
 
 /// When distant outfits may have back the detail that a full card took.
 ///
@@ -61,13 +65,15 @@ pub(super) struct DetailReturn {
     /// When the detail last came back.
     returned: Option<Instant>,
     calm: Duration,
+    /// When the meshes of the last place left are gone.
+    cleared: Option<Instant>,
 }
 
 /// Distant outfits do without their detail.
 #[derive(Debug)]
 struct Light {
-    /// The end of the count.
-    counted: Instant,
+    /// The end of the count; none beside the meshes of a place left.
+    counted: Option<Instant>,
     /// The last reading of a card that was short.
     short: Instant,
     /// Bytes of the meshes with the detail, then without it.
@@ -83,6 +89,7 @@ impl DetailReturn {
     /// The textures of a window `behind` went: what they leave is not for
     /// the meshes, since they come back once it is in front.
     fn level(&mut self, wanted: u8, behind: bool, meshes: u64, room: Option<u64>, now: Instant) -> u8 {
+        let clearing = self.cleared.is_some_and(|at| now < at);
         let Some(light) = &mut self.light else {
             if wanted >= 2 {
                 let held = self
@@ -90,7 +97,7 @@ impl DetailReturn {
                     .is_none_or(|at| now.saturating_duration_since(at) >= HELD.max(self.calm * 2));
                 self.calm = if held { CALM } else { (self.calm * 2).min(CALM_MOST) };
                 self.light = Some(Light {
-                    counted: now + COUNTED,
+                    counted: (!clearing).then(|| now + COUNTED),
                     short: now,
                     full: meshes,
                     left: meshes,
@@ -99,7 +106,7 @@ impl DetailReturn {
             }
             return wanted;
         };
-        if now < light.counted {
+        if light.counted.is_some_and(|end| now < end) {
             light.full = light.full.max(meshes);
             light.left = meshes;
         }
@@ -107,12 +114,15 @@ impl DetailReturn {
             light.short = now;
             return 2;
         }
+        if clearing {
+            return 2;
+        }
         let calm = now.saturating_duration_since(light.short);
         // (those who left since took their part of it with them)
         let part = meshes.min(light.left) as f64 / light.left.max(1) as f64;
         let detail = (light.full.saturating_sub(light.left) as f64 * part) as u64;
         let fits = room.is_none_or(|room| room >= detail + detail / 4);
-        let wait = if fits { self.calm } else { self.calm * ANYWAY };
+        let wait = if fits { self.calm } else { CALM_MOST };
         if calm < wait {
             if calm >= self.calm && !std::mem::replace(&mut light.told, true) {
                 log::info!(
@@ -123,16 +133,18 @@ impl DetailReturn {
             }
             return 2;
         }
-        (self.light, self.returned) = (None, Some(now));
+        // (with nothing counted it was a try, not a return that fails)
+        (self.returned, self.light) = (light.counted.map(|_| now), None);
         wanted
     }
 
     /// A teleport: the calm and the count are those of the place left, whose
-    /// objects go from now on.
+    /// objects go from now on. Once they are gone the detail comes back,
+    /// whatever the room: nothing tells what it takes here before that.
     pub(super) fn leaves(&mut self, now: Instant) {
-        (self.returned, self.calm) = (None, CALM);
+        (self.returned, self.calm, self.cleared) = (None, CALM, Some(now + CLEARED));
         if let Some(light) = &mut self.light {
-            (light.full, light.counted, light.short) = (0, now, now);
+            (light.full, light.counted) = (0, None);
         }
     }
 }
@@ -389,15 +401,25 @@ mod tests {
                 rule.level(wanted, false, meshes, room, now)
             },
         );
-        // (three seconds, for the objects of the crowd to go)
-        assert!(back.len() == 1 && (103.0..105.0).contains(&back[0]), "{back:?}");
+        // (half a minute, for the objects of the crowd to go)
+        assert!(back.len() == 1 && (130.0..131.0).contains(&back[0]), "{back:?}");
         // even while they are counted
         let mut rule = DetailReturn::default();
         assert_eq!(rule.level(2, false, 900 * MB, None, start), 2);
         let at = |seconds| start + Duration::from_secs(seconds);
         rule.leaves(at(4));
         let mut step = |seconds, meshes| rule.level(1, false, meshes * MB, Some(100 * MB), at(seconds));
-        assert_eq!([step(5, 700), step(6, 300), step(7, 300)], [2, 2, 1]);
+        assert_eq!([step(5, 700), step(6, 300), step(33, 300), step(34, 300)], [2, 2, 2, 1]);
+        // and when the card is short only then, however little is left of it
+        for (short, back) in [(5, 30), (29, 32)] {
+            let mut rule = DetailReturn::default();
+            rule.leaves(start);
+            let mut step = |seconds, wanted, meshes| rule.level(wanted, false, meshes * MB, Some(100 * MB), at(seconds));
+            assert_eq!([step(short, 2, 900), step(back - 1, 1, 300), step(back, 1, 300)], [2, 2, 1]);
+            // after that, what goes is the detail
+            assert_eq!([step(33, 2, 900), step(34, 1, 300)], [2, 2]);
+            assert_eq!([step(332, 1, 300), step(333, 1, 300)], [2, 1]);
+        }
         // the scene tells it; on foot nothing changes
         let (_, mut scene, _, _) = crate::scene::picking::tests::scene_with_two_objects();
         assert_eq!(scene.detail_return.level(2, false, 900 * MB, None, start), 2);
@@ -430,9 +452,16 @@ mod tests {
             assert_eq!([step(at - 1, 1), step(at, 1)], [2, 1], "{wait}");
         }
         // somewhere else, three seconds
-        rule.leaves(start + Duration::from_secs(at));
-        let mut step = |more, wanted| rule.level(wanted, false, 0, None, start + Duration::from_secs(at + more));
-        assert_eq!([step(1, 2), step(3, 1), step(4, 1)], [2, 2, 1]);
+        let at = |more| start + Duration::from_secs(at + more);
+        assert_eq!(rule.level(2, false, 0, None, at(1)), 2);
+        rule.leaves(at(1));
+        let mut step = |more, wanted| rule.level(wanted, false, 0, None, at(more));
+        assert_eq!([step(30, 1), step(31, 1)], [2, 1]);
+        assert_eq!([step(40, 2), step(42, 1), step(43, 1)], [2, 2, 1]);
+        // (that return was in the place left)
+        rule.leaves(at(44));
+        let mut step = |more, wanted| rule.level(wanted, false, 0, None, at(more));
+        assert_eq!([step(75, 2), step(77, 1), step(78, 1)], [2, 2, 1]);
     }
 
     #[test]
@@ -471,6 +500,9 @@ mod tests {
             ],
             [2, 2, 2, 1]
         );
+        // two returns did not hold: without room, five minutes all the same
+        assert_eq!([step(313, 2, 850, 0), step(318, 2, 750, 0)], [2, 2]);
+        assert_eq!([step(617, 1, 750, 0), step(618, 1, 750, 0)], [2, 1]);
     }
 
     #[test]
