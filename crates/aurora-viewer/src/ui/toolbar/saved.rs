@@ -175,6 +175,8 @@ fn save_unsaved(path: &Path, unsaved: &Mutex<Unsaved>) {
             unsaved.changes.drain(..changes.len());
             unsaved.retry_at = None;
             unsaved.told = false;
+            // (a refusal not told yet is over)
+            unsaved.tell = false;
         }
         Err(e) => {
             log::warn!("saved interfaces: not saved, tried again: {e}");
@@ -749,8 +751,10 @@ mod tests {
         // the file can be read again, before the mark's own turn
         std::fs::remove_file(&path).expect("free");
         library.unsaved.lock().retry_at = Some(Instant::now());
+        library.refuse_for_test();
         library.retry();
         flush();
+        assert!(!library.take_refused(), "saved since: nothing to tell");
         let saved = Library::open(path.clone());
         assert_eq!(names(&saved), ["Studio"]);
         assert!(saved.migrated(account));
