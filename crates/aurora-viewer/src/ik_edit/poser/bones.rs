@@ -483,7 +483,8 @@ impl Editor {
         let mut tiles: Vec<_> = self.poser.expressions.slots().iter().map(|s| (s.label(), s.icon())).collect();
         let add = tiles.len();
         let full = add >= expression_store::MAX_SLOTS;
-        if !full {
+        let loading = self.poser.expressions.loading();
+        if !full && !loading {
             tiles.push((aurora_i18n::text("poser-expression-add").to_string(), "plus"));
         }
         let mut action = None;
@@ -498,6 +499,9 @@ impl Editor {
                     } else {
                         expressions::Action::Add
                     });
+                }
+                if loading {
+                    continue;
                 }
                 menu::context_menu(&response, p, |ui| {
                     action = expression_menu(ui, p, slot.then_some(index), full).or(action);

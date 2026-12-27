@@ -9,8 +9,10 @@
 //!
 //! Aurora's own: Firestorm has no expression presets.
 use super::expressions::{Joint, Slot, defaults};
-use crossbeam_channel::{self as mpsc, Receiver, Sender};
+use crate::atomic_file::{Published, read_published};
+use crossbeam_channel::{self as mpsc, Receiver, Sender, TryRecvError};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use uuid::Uuid;
 
@@ -34,10 +36,67 @@ fn parse(bytes: &[u8]) -> Option<Vec<Slot>> {
     Some(saved.slots)
 }
 
+/// The slots of the file at `path`; `None` without one. A file that is not
+/// ours is set aside, or the first edit would replace it (as
+/// `credentials::read_journal`). An error: the file is there, not to be written.
+fn load(path: &Path) -> std::io::Result<Option<Vec<Slot>>> {
+    let bytes = match read_published(path) {
+        Published::Bytes(bytes) => bytes,
+        Published::Absent => return Ok(None),
+        Published::Refused(error) => return Err(error),
+    };
+    if let Some(slots) = parse(&bytes) {
+        return Ok(Some(slots));
+    }
+
+    let aside = path.with_extension("unreadable.json");
+    std::fs::rename(path, &aside)?;
+    log::warn!("poser expressions unreadable: set aside as {}", aside.display());
+    Ok(None)
+}
+
 struct Storage {
-    loaded: Receiver<Vec<Slot>>,
+    /// Where the file's slots come from; `None` once it is read.
+    loaded: Option<Receiver<Vec<Slot>>>,
     writer: Option<Sender<Vec<Slot>>>,
     worker: Option<JoinHandle<()>>,
+}
+
+impl Storage {
+    /// The thread that reads the file at `path`, then writes each list sent.
+    fn start(path: PathBuf) -> std::io::Result<Self> {
+        let (loaded_tx, loaded) = mpsc::unbounded();
+        let (writer, writes) = mpsc::unbounded::<Vec<Slot>>();
+        let worker = std::thread::Builder::new().name("aurora-poser-expressions".into()).spawn(move || {
+            match load(&path) {
+                Ok(Some(slots)) => {
+                    let _ = loaded_tx.send(slots);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!("Cannot read the poser's expressions, this session's changes are not saved: {error}");
+                    return;
+                }
+            }
+            drop(loaded_tx);
+            crate::save_retry::write_latest("poser expressions", &writes, |slots| {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let saved = Saved {
+                    version: VERSION,
+                    slots: slots.clone(),
+                };
+                let json = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
+                crate::atomic_file::write(&path, &json)
+            });
+        })?;
+        Ok(Self {
+            loaded: Some(loaded),
+            writer: Some(writer),
+            worker: Some(worker),
+        })
+    }
 }
 
 impl Drop for Storage {
@@ -56,8 +115,6 @@ pub(super) struct Library {
     slots: Vec<Slot>,
     owner: Option<Uuid>,
     storage: Option<Storage>,
-    /// Changed before the file was read: the file does not replace it.
-    edited: bool,
 }
 
 impl Default for Library {
@@ -66,7 +123,6 @@ impl Default for Library {
             slots: defaults(),
             owner: None,
             storage: None,
-            edited: false,
         }
     }
 }
@@ -88,58 +144,32 @@ impl Library {
             return;
         }
         let path = crate::settings::account_dir(&owner).join(FILE);
-        let (loaded_tx, loaded) = mpsc::unbounded();
-        let (writer, writes) = mpsc::unbounded::<Vec<Slot>>();
-        let worker = std::thread::Builder::new().name("aurora-poser-expressions".into()).spawn(move || {
-            match std::fs::read(&path) {
-                Ok(bytes) => match parse(&bytes) {
-                    Some(slots) => {
-                        let _ = loaded_tx.send(slots);
-                    }
-                    None => log::warn!("Cannot read the poser's expressions: {}", path.display()),
-                },
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    log::warn!("Cannot read the poser's expressions: {error}");
-                }
-                Err(_) => {}
-            }
-            drop(loaded_tx);
-            crate::save_retry::write_latest("poser expressions", &writes, |slots| {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let saved = Saved {
-                    version: VERSION,
-                    slots: slots.clone(),
-                };
-                let json = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
-                crate::atomic_file::write(&path, &json)
-            });
-        });
-        match worker {
-            Ok(worker) => {
-                self.storage = Some(Storage {
-                    loaded,
-                    writer: Some(writer),
-                    worker: Some(worker),
-                })
-            }
+        match Storage::start(path) {
+            Ok(storage) => self.storage = Some(storage),
             Err(error) => log::warn!("Cannot start the poser's expression storage: {error}"),
         }
     }
 
-    /// Take the file's slots once read, unless the user changed them first.
-    /// True when they replaced the list: an index into it is another slot's.
+    /// The file is still being read: nothing is edited until then, or the
+    /// built-ins would be written over its slots.
+    pub fn loading(&self) -> bool {
+        self.storage.as_ref().is_some_and(|s| s.loaded.is_some())
+    }
+
+    /// Take the file's slots once read. True when they replaced the list: an
+    /// index into it is another slot's.
     pub fn poll(&mut self) -> bool {
-        let Some(storage) = &self.storage else {
+        let Some(storage) = &mut self.storage else {
             return false;
         };
-        let Ok(slots) = storage.loaded.try_recv() else {
+        let read = match storage.loaded.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return false,
+            Some(read) => read,
+        };
+        storage.loaded = None;
+        let Ok(slots) = read else {
             return false;
         };
-        if self.edited {
-            return false;
-        }
         self.slots = slots;
         true
     }
@@ -153,9 +183,9 @@ impl Library {
         &self.slots
     }
 
-    /// A new slot at the end; its index, or `None` when full.
+    /// A new slot at the end; its index, or `None` when full or loading.
     pub fn add(&mut self, slot: Slot) -> Option<usize> {
-        if self.full() {
+        if self.full() || self.loading() {
             return None;
         }
         self.slots.push(slot);
@@ -165,6 +195,9 @@ impl Library {
 
     /// The slot's joints replaced by `joints` (a face captured).
     pub fn replace(&mut self, index: usize, joints: Vec<Joint>) {
+        if self.loading() {
+            return;
+        }
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
@@ -176,6 +209,9 @@ impl Library {
 
     /// The slot named `name`; empty: a built-in's own name back.
     pub fn rename(&mut self, index: usize, name: &str) {
+        if self.loading() {
+            return;
+        }
         let Some(slot) = self.slots.get_mut(index) else {
             return;
         };
@@ -188,7 +224,7 @@ impl Library {
     }
 
     pub fn remove(&mut self, index: usize) {
-        if index >= self.slots.len() {
+        if index >= self.slots.len() || self.loading() {
             return;
         }
         self.slots.remove(index);
@@ -198,6 +234,9 @@ impl Library {
     /// The built-ins that were deleted, back at the end, as many as there
     /// is room for; the others and the user's slots stay as they are.
     pub fn restore(&mut self) {
+        if self.loading() {
+            return;
+        }
         let room = MAX_SLOTS.saturating_sub(self.slots.len());
         let missing: Vec<_> = defaults()
             .into_iter()
@@ -211,8 +250,7 @@ impl Library {
         self.save();
     }
 
-    fn save(&mut self) {
-        self.edited = true;
+    fn save(&self) {
         if let Some(writer) = self.storage.as_ref().and_then(|s| s.writer.as_ref()) {
             let _ = writer.send(self.slots.clone());
         }
@@ -304,33 +342,71 @@ mod tests {
         assert_eq!(library.slots().last().unwrap().name, "last");
     }
 
-    #[test]
-    fn edits_made_before_the_file_is_read_win() {
+    /// A library whose file is still being read, and where its slots come from.
+    fn being_read() -> (Sender<Vec<Slot>>, Library) {
         let (tx, loaded) = mpsc::unbounded();
-        let mut library = Library {
+        let library = Library {
             storage: Some(Storage {
-                loaded,
+                loaded: Some(loaded),
                 writer: None,
                 worker: None,
             }),
             ..Library::default()
         };
-        library.add(user("mine"));
-        tx.send(vec![user("from disk")]).unwrap();
-        assert!(!library.poll(), "the list stays");
-        assert_eq!(library.slots().last().unwrap().name, "mine");
+        (tx, library)
+    }
 
-        let (tx, loaded) = mpsc::unbounded();
-        let mut library = Library {
-            storage: Some(Storage {
-                loaded,
-                writer: None,
-                worker: None,
-            }),
-            ..Library::default()
-        };
+    /// An edit of the built-ins would be written over the file's slots.
+    #[test]
+    fn nothing_is_edited_before_the_file_is_read() {
+        let (tx, mut library) = being_read();
+        assert_eq!(library.add(user("mine")), None);
+        library.rename(0, "Grin");
+        library.replace(0, Vec::new());
+        library.remove(0);
+        assert_eq!(library.slots(), defaults());
+
         tx.send(vec![user("from disk")]).unwrap();
         assert!(library.poll(), "a replaced list says so");
         assert_eq!(library.slots(), &[user("from disk")]);
+        assert_eq!(library.add(user("mine")), Some(1));
+    }
+
+    #[test]
+    fn without_a_file_the_built_ins_are_edited() {
+        let (tx, mut library) = being_read();
+        drop(tx);
+        assert!(!library.poll(), "the list stays");
+        assert_eq!(library.add(user("mine")), Some(defaults().len()));
+    }
+
+    /// The first edit would replace a file that could not be read.
+    #[test]
+    fn an_unreadable_file_is_set_aside_before_a_write() {
+        const BROKEN: &[u8] = b"{ half a file";
+        let root = std::env::temp_dir().join(format!("aurora-poser-expressions-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(FILE);
+        std::fs::write(&path, BROKEN).unwrap();
+
+        let mut library = Library {
+            storage: Some(Storage::start(path.clone()).unwrap()),
+            ..Library::default()
+        };
+        let builtins = library.slots().len();
+        let mut added = None;
+        while added.is_none() {
+            library.poll();
+            added = library.add(user("mine"));
+            std::thread::yield_now();
+        }
+        // waits for the write
+        drop(library);
+
+        let written = parse(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written.len(), builtins + 1);
+        let aside = std::fs::read(path.with_extension("unreadable.json"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(aside.ok().as_deref(), Some(BROKEN));
     }
 }
