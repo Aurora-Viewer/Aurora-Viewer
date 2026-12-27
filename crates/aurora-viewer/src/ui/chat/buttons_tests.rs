@@ -3819,11 +3819,11 @@ fn home_after_an_edit_follows_what_the_edit_left() {
         for conversation in [None, Some(JANE)] {
             let mut h = paging(style, conversation);
             h.type_text("d");
-            let end = paging_end(&h);
+            assert!(!h.painted("paging line 1"));
             h.frame(vec![key_press(Key::Backspace), key_press(Key::Home)]);
             h.settle();
             assert_eq!(draft(&h, conversation), "");
-            assert!(paging_end(&h) > end + 50.0, "{style:?}, {conversation:?}: the oldest line");
+            assert!(h.painted("paging line 1"), "{style:?}, {conversation:?}: the oldest line");
 
             let mut h = paging(style, conversation);
             h.type_text("ab");
@@ -3865,5 +3865,35 @@ fn home_after_a_bound_new_line_stays_with_the_field() {
             h.type_text("y");
             assert_eq!(draft(&h, conversation), "\ny");
         }
+    }
+}
+
+/// Enter that sends and hands the keyboard back to the world, then Home and
+/// text in the same frame: nothing is held for a field that has let go.
+#[test]
+fn input_behind_a_sending_enter_is_not_held() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        let mut h = paging(style, None);
+        h.type_text("ab");
+        h.take();
+        h.frame(vec![
+            key_press(egui::Key::Enter),
+            key_press(egui::Key::Home),
+            egui::Event::Text("z".into()),
+        ]);
+        let held = egui::Id::unique(("conv_input", None::<Uuid>)).with("held_keys");
+        let held = h.frames.ctx.data(|d| d.get_temp::<(u64, Vec<egui::Event>)>(held));
+        assert!(held.is_none(), "{style:?}: held behind a send");
+        let sent: String = h
+            .take()
+            .iter()
+            .filter_map(|action| match action {
+                ConvAction::Local(out) => Some(out.message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(sent.contains("ab"), "{style:?}: sent {sent:?}");
+        let typed = sent + draft(&h, None);
+        assert!(typed.contains('z'), "{style:?}: the text behind Home is lost: {typed:?}");
     }
 }

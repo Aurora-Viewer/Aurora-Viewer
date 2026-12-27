@@ -4080,6 +4080,7 @@ fn replay_held_keys(ui: &egui::Ui, composer: egui::Id, held_id: egui::Id) {
 /// keyboard from the lines) waits for the next frame with the keys behind
 /// it: only then is the draft known.
 fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation: Option<uuid::Uuid>, drafting: bool, viewport: egui::Rect) {
+    use crate::keybinds::Action;
     use egui::{Event, Key, Modifiers, PointerButton};
 
     let composer = egui::Id::unique(("conv_input", conversation));
@@ -4159,6 +4160,9 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
     let mut offset = start;
     // the field has an earlier event of this pass still to process
     let mut pending = false;
+    // that event may send and hand the keyboard back: nothing waits then,
+    // or the input would be dropped with the focus
+    let mut leaving = false;
     let mut held = Vec::new();
     ui.input_mut(|i| {
         i.events.retain(|event| {
@@ -4197,12 +4201,24 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
                 } if focused == Some(true) && (pending || drafting) => {
                     // a click still to come may take the keyboard away: the
                     // key stays the field's then, without waiting
-                    if !(pending && *pressed && presses.len() == 0) {
+                    if !(pending && !leaving && *pressed && presses.len() == 0) {
                         return true;
                     }
                     held.push(event.clone());
                 }
-                _ if focused == Some(true) && keys.any_pressed(event) => {
+                // Enter or a send shortcut; the line break keeps the field
+                _ if focused == Some(true)
+                    && (keys.any_pressed(event)
+                        || matches!(
+                            event,
+                            Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        )) =>
+                {
+                    leaving |= !keys.pressed(Action::ChatNewLine, event);
                     pending = true;
                     return true;
                 }
