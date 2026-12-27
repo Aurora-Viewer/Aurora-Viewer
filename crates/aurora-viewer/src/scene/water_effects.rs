@@ -806,7 +806,8 @@ impl Effects {
             // (taken out while its land is read: put back below)
             let mut land = std::mem::take(&mut self.land);
             let mut looked = false;
-            let known = land.known(world, time);
+            let mut known = land.known(world, time);
+            known.coarse = scene.land_map.land().zip(world.main_origin());
             let heights = ground_grid(origin, extent, |xy| known.at(xy));
             self.bed.sampled(origin, extent, heights, time);
             // the sea grid (water_shelter.rs): 512 m around the camera,

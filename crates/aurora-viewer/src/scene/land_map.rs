@@ -53,6 +53,10 @@ const ABOUT: usize = 3;
 /// where the waves are the open sea's.
 const GUESSED: f32 = 5.0;
 
+/// A step (m) between two cells side by side that is no slope: they share
+/// their border's points, unless two sheets of land meet there.
+const SEAM: f32 = 1.0;
+
 /// A cell's lowest and highest ground; None: not known.
 type Ground = Option<[f32; 2]>;
 
@@ -62,8 +66,9 @@ struct Source {
     /// The connected region over it: its handle, its land's revision.
     live: Option<(u64, u64)>,
     saved: Option<Arc<RegionHeights>>,
-    /// With neither, the far land drawn over it: its side (m), its id.
-    drawn: Option<(u32, u64)>,
+    /// With neither, the far land drawn over it: its side (m), its id, and
+    /// the water's height it was read by (its bits).
+    drawn: Option<(u32, u64, u32)>,
 }
 
 impl Source {
@@ -134,6 +139,8 @@ pub struct LandMap {
     /// The regions whose land has not all come, and since when.
     coming: HashMap<u64, Instant>,
     land: Option<Land>,
+    /// Something changed, and the rest of it is still to be read.
+    stale: bool,
     version: u64,
 }
 
@@ -222,9 +229,11 @@ impl LandMap {
                 }
             }
         }
+        let level = |b: &(i64, i64)| levels[(b.1 - corner.1) as usize * BLOCKS + (b.0 - corner.0) as usize];
         if far.is_some() {
             for (b, block) in &self.blocks {
-                if block.source.drawn.is_some() && !sources.contains_key(b) {
+                let still = block.source.drawn.is_some_and(|(.., by)| inside(*b) && by == level(b).to_bits());
+                if still && !sources.contains_key(b) {
                     sources.insert(*b, block.source.clone());
                 }
             }
@@ -232,26 +241,29 @@ impl LandMap {
         for (b, d) in &squares {
             let source = sources.entry(*b).or_default();
             let size = d.size as u32;
-            if source.drawn.is_none_or(|(was, _)| size <= was) {
-                source.drawn = Some((size, d.patch.id));
+            // (all sea: perhaps made without its picture)
+            let sea = || self.blocks.get(b).is_some_and(|k| k.cells.iter().all(Option::is_none));
+            if source.drawn.is_none_or(|(was, ..)| size <= was) || sea() {
+                source.drawn = Some((size, d.patch.id, level(b).to_bits()));
             }
         }
         let gone = self.blocks.len();
         self.blocks.retain(|b, _| sources.contains_key(b));
         changed |= self.blocks.len() != gone;
         let mut left = PER_FRAME;
+        let mut more = false;
         for (b, source) in sources {
-            if left == 0 {
-                break;
-            }
             if self.blocks.get(&b).is_some_and(|k| k.source.same(&source)) {
                 continue;
             }
+            if left == 0 {
+                more = true;
+                break;
+            }
             left -= 1;
-            let level = levels[(b.1 - corner.1) as usize * BLOCKS + (b.0 - corner.0) as usize];
             let mut cells = match (&source.saved, squares.get(&b).filter(|_| source.drawn.is_some())) {
                 (Some(heights), _) => of_saved(heights),
-                (None, Some(d)) => of_drawn(d, d.block(main), b, level),
+                (None, Some(d)) => of_drawn(d, d.block(main), b, level(&b)),
                 (None, None) => vec![None; ACROSS * ACROSS],
             };
             if let Some((handle, _)) = source.live
@@ -266,8 +278,10 @@ impl LandMap {
             changed |= self.blocks.get(&b).is_none_or(|k| k.cells != cells);
             self.blocks.insert(b, Block { source, cells });
         }
-        changed |= self.land.as_ref().is_none_or(|l| l.levels != levels);
-        if !changed {
+        changed |= self.stale || self.land.as_ref().is_none_or(|l| l.levels != levels);
+        // (all of it at once: the far sea fades from one to the next)
+        self.stale = changed && more;
+        if !changed || more {
             return;
         }
         let mut cells = vec![None; SIDE * SIDE];
@@ -430,7 +444,8 @@ pub struct Cover {
     /// where some of it is not drawn or not known. Empty: nothing to hide
     /// water anywhere.
     lowest: Vec<f32>,
-    /// Whether no such edge is within `ABOUT` cells of each.
+    /// Whether no such edge, nor a step between two sheets of it, is within
+    /// `ABOUT` cells of each.
     unbroken: Vec<bool>,
     /// The camera, in cells of the map.
     eye: Vec2,
@@ -513,8 +528,24 @@ impl Cover {
         }
         // (land not drawn that lies under the water, the sea bed far out:
         // the land by it goes down to it, no edge over the water)
+        // (and land over the water that ends in a step beside lower land: two
+        // sheets that do not meet, a region's real land and the far sea bed)
+        let steps = |i: usize| {
+            let Some([low, _]) = land.cells[i].filter(|[low, _]| drawn[i] && *low > land.level(i)) else {
+                return false;
+            };
+            let (x, y) = (i % SIDE, i / SIDE);
+            let beside = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < SIDE).then_some(i + 1),
+                (y > 0).then(|| i - SIDE),
+                (y + 1 < SIDE).then_some(i + SIDE),
+            ];
+            let mut beside = beside.into_iter().flatten();
+            beside.any(|n| land.cells[n].is_none_or(|[_, high]| high < low - SEAM))
+        };
         let whole: Vec<f32> = (0..SIDE * SIDE)
-            .map(|i| f32::from(drawn[i] || land.cells[i].is_some_and(|[_, high]| high < land.level(i))))
+            .map(|i| f32::from((drawn[i] || land.cells[i].is_some_and(|[_, high]| high < land.level(i))) && !steps(i)))
             .collect();
         Cover {
             origin,
@@ -736,12 +767,49 @@ pub(super) mod tests {
         assert_eq!(at(&next, Vec2::new(480.0, 100.0)), None);
         assert_eq!(at(&next, Vec2::new(300.0, 300.0)), Some([WATER + 2.5; 2]));
         assert_eq!(at(&next, Vec2::new(600.0, 100.0)).map(|g| g[0].round()), Some(25.0));
+        // the sea's level moved: what is not drawn now goes, read by the old
+        let nowhere = far(Vec2::splat(-90_000.0), 256.0, guess());
+        let mut moved = LandMap::default();
+        moved.update(&world, eye, &[], Some(&near), WATER, now);
+        moved.update(&world, eye, &[], Some(&nowhere), WATER, now);
+        assert!(at(moved.land().expect("map"), Vec2::new(300.0, 100.0)).is_some());
+        moved.update(&world, eye, &[], Some(&nowhere), WATER + 1.0, now);
+        assert_eq!(at(moved.land().expect("map"), Vec2::new(300.0, 100.0)), None);
+        // a patch made without its picture (all sea), then a larger one with
+        // it: the land comes
+        let mut late = LandMap::default();
+        let blank = far(Vec2::new(256.0, 0.0), 256.0, patch(|_| WATER - 8.0));
+        late.update(&world, eye, &[], Some(&blank), WATER, now);
+        assert_eq!(at(late.land().expect("map"), Vec2::new(300.0, 100.0)), None);
+        for _ in 0..8 {
+            late.update(&world, eye, &[], Some(&wide), WATER, now);
+        }
+        assert!(at(late.land().expect("map"), Vec2::new(300.0, 100.0)).is_some());
         // drawn over by nothing for a while: the same map
-        map.update(&world, eye, &saved, Some(&far(Vec2::splat(-90_000.0), 256.0, guess())), WATER, now);
+        map.update(&world, eye, &saved, Some(&nowhere), WATER, now);
         assert_eq!(map.land().expect("map").version, next.version);
         // the far terrain off: gone
         map.update(&world, eye, &saved, None, WATER, now);
         assert_eq!(at(map.land().expect("map"), Vec2::new(300.0, 100.0)), None);
+    }
+
+    /// `land`, one sheet: each cell shares its border's points with those
+    /// beside it.
+    fn sloped(mut land: Land) -> Land {
+        let was = land.cells.clone();
+        let wide = |i: usize| {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let beside = [
+                (x.max(1) - 1, y),
+                (x, y),
+                ((x + 1).min(SIDE - 1), y),
+                (x, y.max(1) - 1),
+                (x, (y + 1).min(SIDE - 1)),
+            ];
+            range(beside.into_iter().filter_map(|(x, y)| was[y * SIDE + x]).flatten())
+        };
+        land.cells = (0..SIDE * SIDE).map(wide).collect();
+        land
     }
 
     /// Every chunk of the regions of `cells` there.
@@ -756,7 +824,7 @@ pub(super) mod tests {
     #[test]
     fn water_is_hidden_only_well_under_land_that_is_drawn() {
         // a plateau 10 m over the water, the sea east of x = 128
-        let land = land(|p| if p.x < 128.0 { 30.0 } else { 5.0 });
+        let land = sloped(land(|p| if p.x < 128.0 { 30.0 } else { 5.0 }));
         let around: Vec<Cell> = (998..=1002).flat_map(|y| (998..=1002).map(move |x| (x, y))).collect();
         let inland = cover(&land, &whole(&around), None);
         let patch = Vec2::splat(64.0);
@@ -826,8 +894,11 @@ pub(super) mod tests {
         assert!(hides(&cut, Vec2::new(300.0, 200.0)), "from over the land");
         assert!(!hides(&cut, Vec2::new(-150.0, 200.0)), "from past its edge");
         // the sea bed out there, not drawn: the land goes down to it
-        let shore = land(|p| if (0.0..512.0).contains(&p.x) { 30.0 } else { 5.0 });
+        let cliff = land(|p| if (0.0..512.0).contains(&p.x) { 30.0 } else { 5.0 });
+        let shore = sloped(cliff.clone());
         assert!(hides(&shore, Vec2::new(-150.0, 200.0)));
+        assert!(!hides(&cliff, Vec2::new(-150.0, 200.0)), "a step down to another sheet: open");
+        assert!(hides(&cliff, Vec2::new(300.0, 200.0)));
         assert!(!hides(&shore, Vec2::NAN));
         assert_eq!(shore.ground(MAIN, Vec2::splat(200.0)), Some([30.0; 2]));
         assert_eq!(shore.ground(MAIN, Vec2::splat(-5000.0)), None);

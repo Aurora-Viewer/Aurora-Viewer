@@ -9,6 +9,8 @@
 //! - the heights Far Terrain kept of the region, if it was seen before;
 //! - else, where we have just arrived, land at the water's level, on which
 //!   no wave runs: the sea is calm until our region's land has come;
+//! - else the land Far Terrain draws of a region never visited, told from
+//!   its sea by the map picture (land_map.rs);
 //! - else open sea, a region's patches being taken all together once the
 //!   last has come: one change, faded in, instead of 256.
 
@@ -116,6 +118,7 @@ impl Land {
             origin: world.main_origin(),
             water: world.main_water_height(),
             calm: self.calm(),
+            coarse: None,
         }
     }
 }
@@ -139,6 +142,8 @@ pub(super) struct Known<'a> {
     origin: Option<(u32, u32)>,
     water: f32,
     calm: bool,
+    /// The coarse land map, our region being there on the grid.
+    pub coarse: Option<(&'a super::land_map::Land, (u32, u32))>,
 }
 
 impl Known<'_> {
@@ -150,14 +155,23 @@ impl Known<'_> {
         });
         let water = region.and_then(|r| r.water).unwrap_or(self.water);
         let real = region.filter(|r| r.taken).and_then(|r| came(r.map, xy - r.corner));
-        let land = real
-            .or_else(|| self.kept(xy))
-            .unwrap_or(if self.calm || region.is_some_and(|r| r.calm) {
-                water
-            } else {
-                water - OPEN_DEPTH
-            });
+        let land =
+            real.or_else(|| self.kept(xy))
+                .or_else(|| self.drawn(xy, water))
+                .unwrap_or(if self.calm || region.is_some_and(|r| r.calm) {
+                    water
+                } else {
+                    water - OPEN_DEPTH
+                });
         [land, water]
+    }
+
+    /// The land of the coarse map at `xy`, not its sea: a cell's highest, as
+    /// the far sea takes it (water_far.rs), the waves ending at the same
+    /// shore from afar and from near.
+    fn drawn(&self, xy: Vec2, water: f32) -> Option<f32> {
+        let (land, main) = self.coarse?;
+        land.ground(main, xy).map(|[_, high]| high).filter(|high| *high > water)
     }
 
     /// What Far Terrain kept of the land at `xy`.
@@ -208,6 +222,7 @@ mod tests {
             origin: Some((256_000, 256_000)),
             water: WATER,
             calm,
+            coarse: None,
         }
     }
 
@@ -269,6 +284,27 @@ mod tests {
         };
         assert!((away.at(Vec2::new(250.0, 3.0))[0] - 31.0).abs() < 0.01);
         assert_eq!(away.at(Vec2::new(260.0, 3.0)), [WATER - OPEN_DEPTH, WATER], "a region never seen");
+    }
+
+    /// A region never visited: the land the coarse map has of it, its sea the
+    /// open one; and never over what is really known.
+    #[test]
+    fn the_land_drawn_of_a_region_never_visited_stops_the_waves() {
+        let (map, saved) = (Heightmap::new(256, 256), hill());
+        let coarse = crate::scene::land_map::tests::land(|p| if p.x < 384.0 { 22.5 } else { 16.0 });
+        let coarse = Some((&coarse, (256_000, 256_000)));
+        let open = Known {
+            coarse,
+            ..known(&map, false, &[], false)
+        };
+        assert_eq!(open.at(Vec2::new(40.0, 40.0)), [22.5, WATER], "its real land still coming");
+        assert_eq!(open.at(Vec2::new(300.0, 40.0)), [22.5, WATER]);
+        assert_eq!(open.at(Vec2::new(450.0, 40.0)), [WATER - OPEN_DEPTH, WATER]);
+        let seen = Known {
+            coarse,
+            ..known(&map, false, &saved, false)
+        };
+        assert!((seen.at(Vec2::new(40.0, 40.0))[0] - 31.0).abs() < 0.01);
     }
 
     /// The calm ends with our region's land, patches in; and a region's land

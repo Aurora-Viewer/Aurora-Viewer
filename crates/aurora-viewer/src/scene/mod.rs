@@ -1010,8 +1010,7 @@ impl TerrainChunk {
 }
 
 /// What `Scene::follow_land` last worked from: the map, our region, the
-/// water's tiles, the camera's 16 m cell, the chunks of terrain there are,
-/// the far land drawn.
+/// water's tiles, the camera's 16 m cell, the chunks of terrain there are.
 #[derive(PartialEq)]
 struct BuriedFor {
     land: u64,
@@ -1019,7 +1018,6 @@ struct BuriedFor {
     tiles: u64,
     eye: IVec2,
     chunks: u64,
-    far: Option<land_map::FarDrawn>,
 }
 
 struct RegionGpu {
@@ -1174,7 +1172,8 @@ pub struct Scene {
     /// under it, and what the water was last left out for, with the
     /// cells whose land was drawn.
     land_map: land_map::LandMap,
-    buried_for: Option<(BuriedFor, Vec<bool>)>,
+    /// (with the far land drawn, and the cells of the map that were)
+    buried_for: Option<(BuriedFor, Option<land_map::FarDrawn>, Vec<bool>)>,
     /// Ban lines of the parcel we may not enter.
     pub banlines: banlines::BanLines,
     /// The easter egg's cat and its circle (`crate::oiia`).
@@ -6918,18 +6917,22 @@ impl Scene {
             tiles: self.water.key(),
             eye: (eye.truncate() / land_map::CELL).floor().as_ivec2(),
             chunks: self.land_mark() ^ holed,
-            far: far.filter(|_| !views.headset).cloned(),
         };
-        if self.buried_for.as_ref().is_some_and(|(done, _)| *done == now) {
+        let far = far.filter(|_| !views.headset);
+        if self
+            .buried_for
+            .as_ref()
+            .is_some_and(|(done, was, _)| *done == now && was.as_ref() == far)
+        {
             return;
         }
         let started = Instant::now();
         // (a ground of materials cut out by their alpha has holes)
         let whole = self.chunks_of(world, |r| !r.surface.masked);
-        let drawn = land.drawn(main, &whole, now.far.as_ref());
+        let drawn = land.drawn(main, &whole, far);
         // (the far land's patches are split and joined all the time as the
         // camera flies: the same land is drawn)
-        let same = self.buried_for.as_ref().is_some_and(|(done, was)| {
+        let same = self.buried_for.as_ref().is_some_and(|(done, _, was)| {
             (done.land, done.main, done.tiles, done.eye) == (now.land, now.main, now.tiles, now.eye) && *was == drawn
         });
         if !same {
@@ -6942,7 +6945,7 @@ impl Scene {
                 started.elapsed().as_secs_f32() * 1000.0
             );
         }
-        self.buried_for = Some((now, drawn));
+        self.buried_for = Some((now, far.cloned(), drawn));
     }
 
     // ------------------------------------------------------------ culling
