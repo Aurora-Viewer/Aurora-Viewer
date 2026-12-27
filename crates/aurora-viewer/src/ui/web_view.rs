@@ -518,15 +518,12 @@ impl WebView {
             p.set_cookie(c);
             self.cookie_set = true;
             if !self.nav_pending && !self.url.is_empty() {
-                // Re-navigate to the current page (or the requested one before
-                // a page commits) so the SSO redirect runs without losing a page
-                // the resident followed to. Keep self.url unchanged: navigate()
-                // compares against it to decide whether to load the requested page.
-                let target = if self.location.is_empty() {
-                    self.url.clone()
-                } else {
-                    self.location.clone()
-                };
+                // Re-navigate so the SSO redirect runs. Keep self.url unchanged:
+                // navigate() compares against it to decide whether to load the
+                // requested page. Use the in-flight destination while a
+                // navigation is loading (location stays on the previously
+                // committed page until the new one commits).
+                let target = late_cookie_target(&self.url, &self.location, self.nav_started.is_some());
                 p.load_uri(&target);
                 self.nav_started = Some(Instant::now());
                 self.load_secs = None;
@@ -1276,6 +1273,17 @@ fn begin_document(
 fn asked_location(committed: bool, location: &mut String, url: &str) {
     if !committed {
         *location = url.to_owned();
+    }
+}
+
+/// Where a late OpenID cookie recovery navigates: the in-flight destination
+/// while a navigation is loading (location still names the previously
+/// committed page), otherwise the current committed page.
+fn late_cookie_target(url: &str, location: &str, nav_in_flight: bool) -> String {
+    if location.is_empty() || nav_in_flight {
+        url.to_owned()
+    } else {
+        location.to_owned()
     }
 }
 
@@ -2908,5 +2916,25 @@ mod tests {
             &menu,
         );
         assert_eq!(chosen, Some(PageAction::CopyLink(link.to_owned())));
+    }
+
+    #[test]
+    fn late_cookie_recovery_keeps_the_in_flight_destination() {
+        // A committed page (location) while a new navigation is loading (url).
+        let url = "https://marketplace.secondlife.com/p/item/42";
+        let location = "https://marketplace.secondlife.com/";
+        assert_eq!(
+            late_cookie_target(url, location, true),
+            url,
+            "in-flight navigation: reload the destination, not the stale committed page"
+        );
+        // A settled page: keep the page the resident is on.
+        assert_eq!(
+            late_cookie_target(url, location, false),
+            location,
+            "settled page: reload the current committed page"
+        );
+        // Before any page commits, fall back to the requested URL.
+        assert_eq!(late_cookie_target(url, "", false), url);
     }
 }
