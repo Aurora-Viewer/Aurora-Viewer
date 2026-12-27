@@ -3,13 +3,14 @@
 //   [Second Life viewer] newview/llfloaterwebcontent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
-//   newview/llmediactrl.h, newview/llurldispatcher.cpp,
-//   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
-//   newview/llviewermedia.cpp, newview/llviewermedia.h,
-//   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h,
-//   media_plugins/cef/media_plugin_cef.cpp
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h,
+//   llplugin/llpluginclassmedia.cpp, llplugin/llpluginclassmedia.h,
+//   newview/llmediactrl.cpp, newview/llmediactrl.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   llui/llview.cpp, llui/llview.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermediaobserver.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llweb.cpp, newview/llweb.h, media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
