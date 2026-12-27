@@ -764,26 +764,12 @@ pub(super) fn body(
     // height reserves no trailing spacing either.
     let spacing_y = ui.spacing().item_spacing.y;
     let tail_spacing = if console.open { 0.0 } else { spacing_y };
-    // The caret-path row under the source takes its height (and the
-    // layout spacing above it) out of the source the same way, so
-    // showing it, opening the console or switching the view never
-    // grows or shrinks the window. It shows only when the source
-    // keeps its 48pt minimum after the reservation; below that the
-    // row is dropped and the source takes the full height.
+    // Keep the processed view cleared when the switch does not apply
+    // (for example on SLua scripts, or when the preprocessor is off
+    // with no processed text at hand).
     if !view_switch_applies(e, settings) {
         e.tools.processed = false;
     }
-    let breadcrumb_reserve = PATH_ROW_H + spacing_y;
-    let max_console_row =
-        (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0 - breadcrumb_reserve).max(36.0);
-    let console_reserved_row = if console.open {
-        settings.console_height_px().min(max_console_row) + 2.0
-    } else {
-        0.0
-    };
-    let source_with_row =
-        ui.available_height() - footer_height - row_reserved - console_reserved_row - tail_spacing - 8.0 - breadcrumb_reserve;
-    let show_path = source_with_row >= 48.0;
     // The source keeps at least 48pt under the open console: the
     // same floor in the console's maximum and in the source's own,
     // so the two reservations always add up to the space there is.
@@ -791,20 +777,17 @@ pub(super) fn body(
     // the panel draws to, so it is reserved with the panel as well.
     // Down to 36pt in a tiny window: below the dragged minimum,
     // but the panel giving way beats the window growing to fit it.
-    let (max_console, height) =
-        if show_path {
-            (max_console_row, source_with_row.max(48.0))
-        } else {
-            let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0).max(36.0);
-            let console_reserved = if console.open {
-                settings.console_height_px().min(max_console) + 2.0
-            } else {
-                0.0
-            };
-            let height = (ui.available_height() - footer_height - row_reserved - console_reserved - tail_spacing - 8.0)
-                .max(if console.open { 48.0 } else { 120.0 });
-            (max_console, height)
-        };
+    let max_console = (ui.available_height() - footer_height - row_reserved - tail_spacing - 8.0 - 48.0 - 2.0).max(36.0);
+    let console_reserved = if console.open {
+        settings.console_height_px().min(max_console) + 2.0
+    } else {
+        0.0
+    };
+    let height = (ui.available_height() - footer_height - row_reserved - console_reserved - tail_spacing - 8.0).max(if console.open {
+        48.0
+    } else {
+        120.0
+    });
     // egui advances past a widget by the spacing in force when it
     // was laid out: with the console open that advance after the
     // source frame must be nil too, or every frame's content is a
@@ -818,11 +801,6 @@ pub(super) fn body(
     // Over the source's top, below the toolbar: painting it last over the
     // source frame leaves its layout, scroll and caret where they were.
     top_strip(ui, p, e, id, actions);
-    if show_path {
-        path_row(ui, p, e, id, settings);
-    } else {
-        e.tools.path_rect = None;
-    }
     let mut console_pick = None;
     if console.open {
         console_pick = console_panel(ui, p, e, id, settings, actions, console, console_lines, max_console);
@@ -1209,22 +1187,24 @@ fn view_switch_applies(e: &Editor, settings: &ScriptSettings) -> bool {
     !e.lua() && (settings.preprocessor || e.tools.has_processed || e.tools.processed)
 }
 
-/// Height of the caret-path row under the source.
+/// Height of the caret-path row inside the bottom of the source frame.
 const PATH_ROW_H: f32 = 22.0;
 /// Room inside one path step on each side of its text.
 const PATH_PAD: f32 = 6.0;
 /// Room one separating chevron takes between steps (the glyph is 9pt).
 const PATH_SEP_W: f32 = 15.0;
 
-/// The caret-path row under the source: the script's name, then the
-/// header of each block enclosing the caret (the top-level function
-/// enclosing it for SLua), outermost first — plus, at the right end,
-/// the Source/Preprocessed switch and the read-only lock. The right
+/// The caret-path row inside the bottom of the text editor frame (left
+/// of the minimap when it shows): the script's name, then the header
+/// of each block enclosing the caret (the top-level function enclosing
+/// it for SLua), outermost first — plus, at the right end, the
+/// Source/Preprocessed switch and the read-only lock. The right
 /// controls are measured first; the path is then planned against the
 /// width they leave, keeping the name (truncated last, with the
 /// innermost blocks) and folding dropped outer blocks into a "…"
-/// dropdown. The row has no face of its own: its height is reserved
-/// by `body`, so it never moves the window.
+/// dropdown. The row has no face of its own: it sits on the editor's
+/// background and reserves its height out of the scroll viewport above
+/// it, so it never overlaps code or moves the window.
 fn path_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings) {
     let ctx = ui.ctx().clone();
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PATH_ROW_H), egui::Sense::hover());
@@ -3276,12 +3256,19 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                         };
                         scroll = scroll.scroll_offset(kept);
                     }
+                    // Keep the caret-path row inside the bottom of the
+                    // editor column (left of the minimap), reserving
+                    // its height out of the scrolled source only when
+                    // the text keeps at least 48pt.
+                    let show_path = height >= 48.0 + PATH_ROW_H;
+                    let editor_height = if show_path { height - PATH_ROW_H } else { height };
                     let scroll_output = ui
                         .allocate_ui_with_layout(Vec2::new(editor_width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            scroll
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let out = scroll
                                 .id_salt((id, "source"))
                                 .auto_shrink([false, false])
-                                .max_height(height)
+                                .max_height(editor_height)
                                 .show_viewport(ui, |ui, viewport| {
                                     ui.horizontal_top(|ui| {
                                         let (gutter, _) = ui.allocate_exact_size(Vec2::new(56.0, 1.0), egui::Sense::hover());
@@ -3981,14 +3968,20 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             }
                                         }
                                     });
-                                })
+                                });
+                            if show_path {
+                                path_row(ui, p, e, base_id, settings);
+                            } else {
+                                e.tools.path_rect = None;
+                            }
+                            out
                         })
                         .inner;
                     if map_width > 0.0
                         && let Some(galley) = galley
                     {
                         let minimap_t0 = editor_timing_on().then(std::time::Instant::now);
-                        minimap(ui, p, e, id, settings, &galley, &scroll_output, map_width);
+                        minimap(ui, p, e, id, settings, &galley, &scroll_output, map_width, height);
                         if let Some(t0) = minimap_t0 {
                             e.tools.timing.paint += t0.elapsed();
                         }
@@ -4523,6 +4516,7 @@ fn minimap<R>(
     galley: &egui::Galley,
     scroll: &egui::scroll_area::ScrollAreaOutput<R>,
     width: f32,
+    height: f32,
 ) {
     let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
     let lua = e.lua();
@@ -4542,7 +4536,7 @@ fn minimap<R>(
     let Some((_, _, _, _, lines)) = &e.tools.minimap_cache else {
         return;
     };
-    let (allocated, response) = ui.allocate_exact_size(Vec2::new(width, scroll.inner_rect.height()), egui::Sense::click_and_drag());
+    let (allocated, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click_and_drag());
     e.tools.overview_rect = Some(allocated);
     // Inset from the frame's right edge, on the source background
     // instead of clipped at the border.
@@ -5855,7 +5849,18 @@ mod tests {
                 "console={open} processed={processed}: {bounds:?} / {bottom}"
             );
             let row = e.tools.path_rect.expect("the path row shows");
+            let source_rect = e.tools.source_rect.expect("the source frame");
             assert_eq!(row.height(), PATH_ROW_H);
+            assert!(
+                source_rect.contains(row.center()),
+                "the path row sits inside the bottom of the source frame: {row:?} in {source_rect:?}"
+            );
+            if let Some(map) = e.tools.overview_rect {
+                assert!(
+                    row.right() <= map.left() + 0.5,
+                    "the path row stops left of the minimap: {row:?} vs {map:?}"
+                );
+            }
             assert!(
                 path_text(&output.shapes, aurora_i18n::tr!("script-tab-source"), row).is_some(),
                 "the Source word shows at the right end"
@@ -5865,11 +5870,12 @@ mod tests {
                 "the Preprocessed word shows at the right end"
             );
         }
-        // Too short for the row over the source minimum: the row is
-        // absent, and what is drawn stops creeping frame over frame.
-        console.open = false;
+        // Too short for the row over the source minimum (with the
+        // console open, source height can drop below 48 + 22): the row
+        // is absent, and what is drawn stops creeping frame over frame.
+        console.open = true;
         e.tools.processed = false;
-        let tiny = Vec2::new(800.0, 160.0);
+        let tiny = Vec2::new(800.0, 140.0);
         let mut bottoms = Vec::new();
         let mut output = None;
         for _ in 0..4 {
@@ -5885,14 +5891,14 @@ mod tests {
             "the drawn bottom stops growing: {bottoms:?}"
         );
         let output = output.expect("frames");
-        let under_source = e.tools.source_rect.expect("the source frame");
-        let band = egui::Rect::from_min_size(
-            egui::pos2(under_source.left(), under_source.bottom()),
-            Vec2::new(under_source.width(), PATH_ROW_H + 4.0),
+        let source_rect = e.tools.source_rect.expect("the source frame");
+        let band = egui::Rect::from_min_max(
+            egui::pos2(source_rect.left(), source_rect.bottom() - PATH_ROW_H - 4.0),
+            source_rect.max,
         );
         assert!(
             path_text(&output.shapes, "if (n > 0)", band).is_none(),
-            "no path step is drawn under the source"
+            "no path step is drawn at the bottom of the source"
         );
     }
 
@@ -6138,9 +6144,10 @@ mod tests {
                         input.rect
                     );
                     assert!(editor.height() > if size.y > 800.0 { 600.0 } else { 120.0 }, "{editor:?}");
+                    let path_h = e.tools.path_rect.map_or(0.0, |r| r.height());
                     assert!(
-                        (4.0..25.0).contains(&(editor.bottom() - gutter.bottom())),
-                        "{editor:?} / {gutter:?}"
+                        (4.0..25.0).contains(&(editor.bottom() - path_h - gutter.bottom())),
+                        "{editor:?} / {gutter:?} (path_h={path_h})"
                     );
                     assert!(
                         (bounds.bottom() - bottom).abs() < 1.0,
