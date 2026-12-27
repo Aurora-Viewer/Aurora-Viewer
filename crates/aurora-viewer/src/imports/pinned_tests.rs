@@ -225,3 +225,44 @@ fn a_pinned_mesh_ignores_the_folder_plan() {
         "an unpinned mesh follows the plan"
     );
 }
+
+#[test]
+fn a_pinned_pick_takes_every_type_after_an_images_only_import() {
+    let mut imports = Imports::default();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    imports.open_type_window(&ctx, Choice::Texture);
+    assert_ne!(imports.type_filters, [true; 5], "images only");
+
+    imports.upload_assets_to(&jobs, &ctx, Preferences::default().texture(), TARGET);
+
+    assert_eq!(imports.type_filters, [true; 5]);
+    assert_eq!(imports.pin_request, imports.pending_files.map(|request| (request, TARGET)));
+    assert!(imports.pin_request.is_some());
+}
+
+#[test]
+fn a_busy_importer_takes_no_pinned_pick() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let reading = Imports {
+        pending_files: Some(Uuid::new_v4()),
+        ..Default::default()
+    };
+    let confirming = Imports {
+        confirm: true,
+        ..Default::default()
+    };
+    assert!(Imports::default().can_pick());
+
+    for mut imports in [reading, confirming] {
+        assert!(!imports.can_pick());
+        imports.open_type_window(&ctx, Choice::Texture);
+        let filters = imports.type_filters;
+
+        imports.upload_assets_to(&jobs, &ctx, Preferences::default().texture(), TARGET);
+
+        assert!(imports.pin_request.is_none());
+        assert_eq!(imports.type_filters, filters, "the list keeps the types it shows");
+    }
+}

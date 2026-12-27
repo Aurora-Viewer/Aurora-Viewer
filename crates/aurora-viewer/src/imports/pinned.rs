@@ -21,17 +21,16 @@ impl Imports {
         options: import_texture::Options,
         folder: Uuid,
     ) {
-        let before = self.pending_files;
-        self.import_type(jobs, ctx, options, Choice::Bulk);
-
-        // Another pick still under way keeps its own request: nothing to pin.
-        let Some(request) = self.pending_files else {
-            return;
-        };
-        if before == Some(request) {
+        // The menus grey the entry meanwhile (`InventoryUi::imports_busy`).
+        if !self.can_pick() {
             return;
         }
-        self.pin_request = Some((request, folder));
+
+        // Every type, whatever an earlier images-only import left: a type
+        // filtered out here is dropped as its file loads (`load_selected`).
+        self.type_filters = [true; 5];
+        self.import_type(jobs, ctx, options, Choice::Bulk);
+        self.pin_request = self.pending_files.map(|request| (request, folder));
     }
 
     /// The entries `request` loaded take its pinned folder, if it has one.
