@@ -26,19 +26,36 @@
 //! Windows start the handler, a packaged one included.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 /// Starts `command` without waiting for it.
 pub fn spawn(command: &mut Command) -> std::io::Result<()> {
-    spawn_waited(command).map(|_| ())
+    // (the exit status says nothing here: Explorer ends with 1 when it works)
+    spawn_waited(command, |_| ()).map(|_| ())
 }
 
-/// The child's process id.
-fn spawn_waited(command: &mut Command) -> std::io::Result<u32> {
+/// Starts a link's launcher without waiting for it. One that starts, then
+/// fails (no default browser set) is only known by its exit status: the log
+/// says so, without the link.
+#[cfg(unix)]
+fn spawn_launcher(command: &mut Command) -> std::io::Result<()> {
+    spawn_waited(command, |status| {
+        if !status.success() {
+            log::warn!("open: the link's launcher ended with an error ({status})");
+        }
+    })
+    .map(|_| ())
+}
+
+/// The child's process id; `ended` gets its exit status, on the thread that
+/// waits for it.
+fn spawn_waited(command: &mut Command, ended: impl FnOnce(ExitStatus) + Send + 'static) -> std::io::Result<u32> {
     let mut child = command.spawn()?;
     let id = child.id();
     let reaper = std::thread::Builder::new().name("aurora-open-wait".into()).spawn(move || {
-        let _ = child.wait();
+        if let Ok(status) = child.wait() {
+            ended(status);
+        }
     });
     if let Err(e) = reaper {
         // the child already runs; only its exit status stays unread
@@ -137,7 +154,7 @@ fn launch_url(url: &str) -> std::io::Result<()> {
 /// LSOpenCFURLRef), through `open`.
 #[cfg(target_os = "macos")]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    spawn(Command::new("open").arg(url))
+    spawn_launcher(Command::new("open").arg(url))
 }
 
 /// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser), then what
@@ -147,7 +164,7 @@ fn launch_url(url: &str) -> std::io::Result<()> {
 fn launch_url(url: &str) -> std::io::Result<()> {
     let browser = std::env::var("BROWSER").unwrap_or_default();
     launch_first(&unix_url_commands(url, &browser), |program, args| {
-        spawn(Command::new(program).args(args))
+        spawn_launcher(Command::new(program).args(args))
     })
 }
 
@@ -236,6 +253,23 @@ mod url_tests {
             "a link queued after the take"
         );
         assert!(!app[take..handle].contains("ctx.open_url("), "a link queued after the take");
+    }
+
+    /// A launcher that starts, then fails gives its exit status to who
+    /// started it, which logs it for a link.
+    #[test]
+    fn a_launcher_reports_how_it_ended() {
+        let shell = if cfg!(windows) { ["cmd", "/c"] } else { ["sh", "-c"] };
+        for code in [0, 3] {
+            let (ended, status) = std::sync::mpsc::channel();
+            let mut command = std::process::Command::new(shell[0]);
+            command.arg(shell[1]).arg(format!("exit {code}"));
+            super::spawn_waited(&mut command, move |status| {
+                let _ = ended.send((status.success(), status.code()));
+            })
+            .expect("the shell runs");
+            assert_eq!(status.recv_timeout(std::time::Duration::from_secs(60)), Ok((code == 0, Some(code))));
+        }
     }
 
     /// Linux and the BSDs: `xdg-open`, then `gio open`, then `$BROWSER`, each
@@ -341,7 +375,7 @@ mod tests {
     /// (a zombie keeps one, in state Z, until the viewer exits).
     #[test]
     fn launcher_is_waited_for() {
-        let id = super::spawn_waited(&mut std::process::Command::new("true")).expect("true runs");
+        let id = super::spawn_waited(&mut std::process::Command::new("true"), |_| ()).expect("true runs");
         let stat = format!("/proc/{id}/stat");
         let start = std::time::Instant::now();
         while let Ok(text) = std::fs::read_to_string(&stat) {
