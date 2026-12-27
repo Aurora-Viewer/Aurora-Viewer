@@ -630,7 +630,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                 e.folding.layout(&mut job);
                                 ui.fonts_mut(|f| f.layout_job(job))
                             };
-                            let mut show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
+                            let show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
                                 egui::TextEdit::multiline(buffer)
                                     .id(id)
                                     .code_editor()
@@ -645,12 +645,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                             let output = if editable {
                                 indent::edit(ui, id, &mut e.source, show)
                             } else {
-                                let mut text = if e.tools.processed {
+                                let text = if e.tools.processed {
                                     e.tools.processed_source.as_str()
                                 } else {
                                     e.source.as_str()
                                 };
-                                show(ui, &mut text)
+                                indent::read_only(ui, id, text, show)
                             };
                             let mut chosen = None;
                             menu::context_menu(&output.response, p, |ui| edit_menu(ui, p, e, base_id, &mut chosen));

@@ -1,14 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, newview/llappearancemgr.cpp,
-//   newview/llappearancemgr.h, newview/llinventorybridge.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llinventorybridge.cpp,
 //   newview/llinventorybridge.h, newview/llinventoryfunctions.cpp,
 //   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
 //   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
 //   newview/llviewerinventory.cpp, newview/llviewerinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvui.cpp
+//   [Firestorm] newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -642,6 +644,106 @@ impl App {
                 self.inventory_ui.demo_detach_waiting(),
                 self.inventory_ui.message,
             );
+        }
+    }
+
+    /// The inventory's windows: the main one (`open`), the right pane, the
+    /// additional ones, their documents, dialogs and questions, and what they
+    /// ask. Called by the frame that draws the windows and by the photo
+    /// mode's (app/photo_inventory.rs). `landmark`: a landmark to teleport to.
+    pub(super) fn inventory_windows(
+        &mut self,
+        ctx: &egui::Context,
+        p: &crate::theme::Palette,
+        open: &mut bool,
+        landmark: &mut Option<Uuid>,
+    ) {
+        if !self.panels.inventory_dual {
+            self.inventory_ui.windows.append(&mut self.dual_inventory_ui.windows);
+        }
+        if !self.inventory_ui.merchant_requested {
+            self.inventory_ui.merchant_requested = true;
+            self.send(NetCommand::RequestInventoryMerchant);
+        }
+        timed!(
+            "prepare_inventory_marketplace_commands",
+            self.prepare_inventory_marketplace_commands()
+        );
+        let inventory_actions = timed!(
+            "inventory::show",
+            ui::inventory::show(
+                ctx,
+                p,
+                &self.skin.icons,
+                &mut self.world,
+                &mut self.inventory_ui,
+                self.panels.inventory_dual.then_some(&mut self.dual_inventory_ui),
+                &mut self.settings.inventory,
+                open,
+                self.appearance_ui.pending.is_some(),
+                &self.ui_images,
+                &self.inventory_hover_images.ready,
+                &self.avatar_pics,
+                &self.settings.script_editor,
+                // the inventory scenarios were written for the Legacy window,
+                // but for Aurora's own
+                if self.demo && ui::inventory::aurora_demo_active() {
+                    false
+                } else {
+                    self.settings.classic_inventory || (self.demo && ui::inventory::legacy_demo())
+                },
+            )
+        );
+        let marketplace_asked = self.listings_ui.asking();
+        for ia in inventory_actions {
+            self.photo_inventory_says(&ia);
+            match ia {
+                ui::inventory::InvAction::TeleportLandmark(asset) => *landmark = Some(asset),
+                ui::inventory::InvAction::Panel { editor, action } => match *action {
+                    ui::inventory::InvAction::TeleportLandmark(asset) => *landmark = Some(asset),
+                    other => self.apply_inventory_action_from(editor, other),
+                },
+                other => timed!("apply_inventory_action", self.apply_inventory_action(other)),
+            }
+        }
+        self.photo_marketplace_asks(marketplace_asked);
+        ui::inventory::default_permissions::show(
+            ctx,
+            p,
+            &mut self.inventory_ui.default_permissions_open,
+            &mut self.settings.inventory.creation_permissions,
+            &mut self.settings.imports,
+        );
+        ui::inventory::view::set_picker_sort(ctx, self.settings.inventory.sort);
+    }
+
+    /// After the inventory's windows and those that share its settings: the
+    /// ones changed since `inventory` and `imports` are applied and saved,
+    /// once the button is let go.
+    pub(super) fn inventory_settings_follow(
+        &mut self,
+        ctx: &egui::Context,
+        inventory: &ui::inventory::InventoryPreferences,
+        imports: &crate::imports::Preferences,
+    ) {
+        // the dual-panel layout, from the toolbar or the window's button
+        self.settings.inventory.dual_panel = self.panels.inventory_dual;
+        // LLFloaterPermsDefault::ok: changed defaults are posted again
+        let objects = self.settings.inventory.creation_permissions;
+        if objects.objects != inventory.creation_permissions.objects && self.in_world() {
+            if self.build.default_object_perms.is_some() {
+                self.build.default_object_perms = Some(objects.objects);
+            }
+            self.send(NetCommand::SetDefaultObjectPerms {
+                masks: objects.object_masks(),
+                initial: false,
+            });
+        }
+        self.inventory_ui.preferences_dirty |= self.settings.inventory != *inventory;
+        self.inventory_ui.preferences_dirty |= self.settings.imports != *imports;
+        if self.inventory_ui.preferences_dirty && !ctx.input(|input| input.pointer.any_down()) {
+            self.inventory_ui.preferences_dirty = false;
+            timed!("settings.save", self.settings.save());
         }
     }
 
@@ -1434,10 +1536,32 @@ impl App {
         }
         if let crate::world::appearance::Action::Category(id, update) = action {
             self.appearance_ui.saved_new = false;
-            match crate::world::appearance::category_plan(&self.world.inventory, id, update) {
+            // An old-style outfit holds originals, not links: like
+            // LLAppearanceMgr::getCanRemoveOutfit (Second Life viewer,
+            // indra/newview/llappearancemgr.cpp) it stays while one of them
+            // is worn or is an active gesture, or while RLVa locks it. The
+            // menu follows the same rule; asked again as the request is sent.
+            let blocked = matches!(update, aurora_net::outfits::categories::Update::Trash(_))
+                && crate::ui::appearance::items::outfit_delete_refused(&self.world, id);
+            // rename_category (Firestorm, indra/newview/llinventoryfunctions.cpp)
+            // asks again as the name is sent: a lock may have come with the
+            // dialog open.
+            let name_kept = matches!(update, aurora_net::outfits::categories::Update::Rename(_))
+                && !self.world.rlva_folder_renameable(id, uuid::Uuid::nil());
+            let plan = if name_kept {
+                Err(aurora_i18n::tr!("rlva-blocked").into())
+            } else if blocked {
+                Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into())
+            } else {
+                crate::world::appearance::category_plan(&self.world.inventory, id, update)
+            };
+            match plan {
                 Ok(change) => {
                     let request = uuid::Uuid::new_v4();
                     self.appearance_ui.pending = Some((request, false));
+                    // (the outfit's folder alone, its trash included: one that
+                    // holds worn originals is refused above)
+                    self.appearance_ui.pending_keeps_worn = true;
                     self.appearance_ui.message.clear();
                     self.send(NetCommand::UpdateOutfitCategory { request, change });
                 }
@@ -1474,6 +1598,9 @@ impl App {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));
+                // (links deleted from a saved outfit; a wear has no `cof` part,
+                // its folder is the Current Outfit)
+                self.appearance_ui.pending_keeps_worn = !crate::world::appearance::changes_current_outfit(&self.world.inventory, &change);
                 self.appearance_ui.pending_actor = actor;
                 self.appearance_ui.attachments = attachments;
                 self.appearance_ui.worn_before = self.world.outfit_attachment_items();
@@ -1485,6 +1612,7 @@ impl App {
                 self.appearance_ui.attachments.retain(|a| !dropped.contains(&a.item_id));
                 if !self.world.rlva_allows_command(&command, actor) {
                     self.appearance_ui.pending = None;
+                    self.appearance_ui.rlva_refused = true;
                     self.appearance_ui.attachments.clear();
                 } else if let NetCommand::UpdateOutfit { change, .. } = &mut command {
                     crate::world::appearance::defer_attachment_links(

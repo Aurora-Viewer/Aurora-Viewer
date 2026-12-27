@@ -38,9 +38,12 @@ impl super::snapshot::Snapshots {
         let Some(origin) = origin else {
             return;
         };
+        // where the camera goes, not a view on the way: the photo mode may
+        // close while it still glides to the shot taken back
+        let (eye, at) = camera.framing();
         self.view_kept = (!camera.mouselook()).then(|| vf::KeptView {
-            eye: crate::camera::presets::to_global(origin, camera.position),
-            at: crate::camera::presets::to_global(origin, camera.target),
+            eye: crate::camera::presets::to_global(origin, eye),
+            at: crate::camera::presets::to_global(origin, at),
             avatar: crate::camera::presets::to_global(origin, avatar),
             fov: camera.fov_y,
             free: camera.free().is_some(),
@@ -334,6 +337,9 @@ impl App {
             && let Some(answer) = renderer.take_pick(ticket)
         {
             self.snapshots.vf.pick = None;
+            // (asked in another region: a border crossed meanwhile)
+            let asked = self.snapshots.vf.pick_origin.zip(self.world.main_origin());
+            let answer = answer.map(|p| p + asked.map_or(glam::Vec3::ZERO, |(from, to)| vf::origin_shift(from, to)));
             let avatar = answer
                 .filter(|_| self.settings.snapshot.viewfinder.area == AfArea::Avatar)
                 .and_then(|hit| self.vf_avatar_at(hit));
@@ -443,7 +449,7 @@ impl App {
 
     /// Where the lens takes a subject: an avatar's face (`vf_head`; None
     /// once it is gone), or the point.
-    fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
+    pub(super) fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
         match s {
             Subject::Avatar(id) => self.vf_head(id, now),
             Subject::Point(p) => Some(*p),
@@ -593,6 +599,7 @@ impl App {
             renderer.forget_pick(old);
         }
         self.snapshots.vf.pick = Some(renderer.request_pick(x, y));
+        self.snapshots.vf.pick_origin = self.world.main_origin();
         self.snapshots.vf.recheck = false;
         self.snapshots.vf.adding = false;
         self.snapshots.vf.hinted = true;
@@ -701,6 +708,11 @@ impl App {
         if !self.viewfinder_on() || self.camera.mouselook() || self.alt || self.object_view {
             return false;
         }
+        // an eyedropper (a studio light's texture or colour) samples what is
+        // clicked: the focus stays where it is
+        if self.texture_pipette() || self.color_pipette() {
+            return false;
+        }
         let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
         // passed to the world as a plain click, the press would act on the
@@ -792,18 +804,9 @@ impl App {
                 let next = vf::step_focal(mm, dir, crate::ui::snapshot::FOCAL_RANGE);
                 self.settings.camera.fov = crate::snapshot::fov_of_focal(next);
             }
-            // past f/22, all sharp (the photo's depth of field off), and back
+            // past the last stop, all sharp (the photo's depth of field off), and back
             Dial::Aperture => {
-                if !s.dof.enabled {
-                    if dir < 0 {
-                        s.dof.enabled = true;
-                        s.dof.f_number = vf::STOPS[vf::STOPS.len() - 1];
-                    }
-                } else if dir > 0 && s.dof.f_number >= vf::STOPS[vf::STOPS.len() - 1] {
-                    s.dof.enabled = false;
-                } else {
-                    s.dof.f_number = vf::step_aperture(s.dof.f_number, dir);
-                }
+                (s.dof.enabled, s.dof.f_number) = vf::turn_aperture(s.dof.enabled, s.dof.f_number, dir);
             }
             Dial::Exposure => {
                 let base = self.settings.exposure;
@@ -1076,6 +1079,22 @@ impl App {
         ("N".to_owned(), menu, first)
     }
 
+    /// The room of the windows drawn over the picture (the poser's,
+    /// Phototools', Personal Lighting's, the inventory's), one for all: no
+    /// bars here, so the whole window as large as it is now (the bars' room of
+    /// the last frame with them would keep an older window size), but the
+    /// viewfinder's dock (`windows_room`).
+    pub(super) fn photo_windows_room(&self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let room = if self.viewfinder_on() {
+            crate::ui::viewfinder::windows_room(screen, self.photo_inventory_facts().button())
+        } else {
+            screen
+        };
+        crate::ui::layout::set_work_area(ctx, room);
+        crate::ui::layout::set_move_area(ctx, room);
+    }
+
     /// The viewfinder over the world (the interface hidden): the overlay,
     /// the AF point on the face it holds, and what it asks.
     pub(super) fn viewfinder_ui(
@@ -1229,7 +1248,11 @@ impl App {
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
+            inventory: self.photo_inventory_facts().button(),
             reel: &reel,
+            placed: self.placed_view(),
+            placed_texture: self.placed_texture_shown(),
+            images: &self.ui_images,
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1293,10 +1316,13 @@ impl App {
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
                 }
+                Out::Inventory => self.photo_inventory_toggle(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        self.placed_handles(ctx, p, projector);
+        self.placed_texture_window(ctx, p);
     }
 }
 
@@ -1845,6 +1871,84 @@ mod tests {
         // A later ordinary lens edit must persist normally.
         settings.camera.fov = ordinary * 0.9;
         assert_eq!(settings.to_saved_holding(None).camera.fov, settings.camera.fov);
+    }
+
+    /// AV-5096: the photo mode closed while the camera still travels to the
+    /// kept shot: the shot stays the one composed, not the view on the way.
+    #[test]
+    fn closing_during_the_glide_keeps_the_shot_the_camera_goes_to() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        world.agent.position = avatar;
+        let settings = crate::camera::CameraSettings::default();
+        assert!(settings.smoothing > 0.0, "the glide is on by default");
+        let origin = (256_000, 512_000);
+        let mut camera = Camera::default();
+        let run = |camera: &mut Camera, world: &mut crate::world::World, frames: u32| {
+            for _ in 0..frames {
+                let frame = crate::camera::FrameInput {
+                    dt: 1.0 / 60.0,
+                    now: std::time::Instant::now(),
+                    steering: false,
+                    build_mode: false,
+                    edit_tracking: None,
+                    eye_offset: None,
+                    eye_midpoint: None,
+                    follow_joint_offset: None,
+                    head_offset: None,
+                    draw_distance: 128.0,
+                    region_width: 256.0,
+                    aspect: 1.0,
+                };
+                camera.update(world, &settings, &frame);
+            }
+        };
+        let kept_at = |snapshots: &super::super::snapshot::Snapshots| {
+            let kept = snapshots.vf_saved_framing(false).expect("a kept shot");
+            kept.back(origin, avatar, 64.0).expect("the avatar stayed")
+        };
+        run(&mut camera, &mut world, 300);
+
+        // composed, the camera at rest: what is shown is what is kept
+        let (eye, at) = (avatar + Vec3::new(5.0, 4.0, 3.0), avatar + Vec3::Z);
+        camera.set_view(eye, at, &mut world.agent, &settings);
+        run(&mut camera, &mut world, 300);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let (kept_eye, kept_target) = kept_at(&snapshots);
+        assert!(kept_eye.distance(camera.position) < 1e-3 && kept_target.distance(camera.target) < 1e-3);
+        assert!(kept_eye.distance(eye) < 0.01 && kept_target.distance(at) < 0.01);
+
+        // the normal camera back behind the avatar, then the shot taken back
+        // and the photo mode closed a few frames later
+        camera.handle_reset_view(&mut world.agent, &settings);
+        run(&mut camera, &mut world, 300);
+        camera.set_view(kept_eye, kept_target, &mut world.agent, &settings);
+        for _ in 0..4 {
+            run(&mut camera, &mut world, 1);
+            snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        }
+        assert!(camera.position.distance(eye) > 0.5, "the camera is there already");
+        let (kept_eye, kept_target) = kept_at(&snapshots);
+        assert!(
+            kept_eye.distance(eye) < 0.01 && kept_target.distance(at) < 0.01,
+            "kept {kept_eye:?} looking at {kept_target:?}, not {eye:?} looking at {at:?}"
+        );
+
+        // another view chosen on the way is the one kept
+        let other = avatar + Vec3::new(-4.0, 6.0, 2.0);
+        camera.set_view(other, at, &mut world.agent, &settings);
+        run(&mut camera, &mut world, 4);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        assert!(kept_at(&snapshots).0.distance(other) < 0.01);
+
+        // the free camera has no glide: where it is
+        camera.start_free(&mut world.agent, &settings);
+        let flown = avatar + Vec3::new(1.0, -7.0, 4.0);
+        *camera.free_mut().expect("the free camera") = crate::camera::FreeCamera::from_view(flown, at);
+        run(&mut camera, &mut world, 1);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        assert!(kept_at(&snapshots).0.distance(flown) < 0.01);
     }
 
     #[test]

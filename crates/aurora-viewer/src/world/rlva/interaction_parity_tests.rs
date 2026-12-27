@@ -228,7 +228,11 @@ fn rlva_can_touch_leaves_interact_and_showself_to_the_pick() {
     command(&mut world.rlva, A, "@interact=n");
     assert!(world.rlva_can_touch(region, ground_local), "canTouch alone");
     assert!(world.rlva_drops_picks() && !world.rlva_can_interact_at(index(&world, ground), None));
-    assert!(world.rlva_allows_command(&NetCommand::Touch { local_id: ground_local }, Uuid::nil()));
+    let touch = NetCommand::Touch {
+        handle: region,
+        local_id: ground_local,
+    };
+    assert!(world.rlva_allows_command(&touch, Uuid::nil()));
     command(&mut world.rlva, A, "@touchworld=n");
     assert!(!world.rlva_can_touch(region, ground_local), "@touchworld still refuses");
 }
