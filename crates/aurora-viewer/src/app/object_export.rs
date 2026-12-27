@@ -44,7 +44,6 @@ use aurora_assets::material::{PbrMaterial, PbrOverride};
 use aurora_net::fetch::MAX_EXPORT_ORIGINAL_BYTES;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock};
@@ -80,8 +79,8 @@ pub(super) struct Job {
     /// The allowed PBR materials that cannot be read, or did not come in
     /// time: their faces keep their texture and colour.
     unread_materials: HashSet<Uuid>,
-    /// Texture and sculpt map uploaders read from their J2C comments
-    /// (None: no comment, or not read in time).
+    /// Texture and sculpt map uploaders read from their J2C comments, or as
+    /// their records name them (None: not us, or not read in time).
     comments: HashMap<Uuid, Option<Upload>>,
     reading: HashMap<Uuid, CommentRead>,
     /// Superseded receivers can still hold entire originals. Retire them
@@ -140,8 +139,9 @@ enum Verification {
     Final,
 }
 
-/// The window only needs an uploader. Save reads the source afresh after the
-/// dialog and keeps exactly what the worker checked, including cache hits.
+/// The window only needs an uploader, and takes the one that a texture's record
+/// names. Save reads the file itself, afresh after the dialog, and keeps
+/// exactly what the worker checked, including cache hits.
 struct Upload {
     uploader: Uuid,
     original: Option<Arc<Stored>>,
@@ -186,15 +186,24 @@ impl Upload {
         agent: Uuid,
     ) -> CommentResult {
         let bytes = if let Some(dir) = cache_dir {
-            let path = source.with_files(&dir, &id).jpeg;
-            // Check and read the same open file, even if the cache replaces it.
-            let mut reader = crate::cache::reader(path).map_err(|_| ())?;
-            if reader.len() > MAX_EXPORT_ORIGINAL_BYTES as u64 {
-                return Err(());
+            // The disk may keep no more of a texture than its record, which
+            // names the uploader that its file did. That refuses it at once,
+            // and is enough for the window. Nothing is written on its word:
+            // Save goes on to the file, fetched when it is not there.
+            if let Some(by) = source.recorded(&id) {
+                if by.uploader != Some(agent) {
+                    return Ok(None);
+                }
+                if storage.is_none() {
+                    return Ok(Some(Self {
+                        uploader: agent,
+                        original: None,
+                        sculpt: SculptPixels::NotRequested,
+                    }));
+                }
             }
-            let mut bytes = vec![0; reader.len() as usize];
-            reader.read_exact(&mut bytes).map_err(|_| ())?;
-            Arc::new(bytes)
+            let original = source.with_files(&dir, &id).original(&id, MAX_EXPORT_ORIGINAL_BYTES);
+            Arc::new(original.ok_or(())?)
         } else {
             source.bytes
         };
@@ -486,6 +495,10 @@ impl Job {
                     return None;
                 }
             }
+        } else if partial && source.has_record(&id) {
+            // It was made from the whole header, which this prefix may cut.
+            source.bytes = Arc::default();
+            partial = false;
         } else if save && partial {
             self.reading.insert(
                 id,
@@ -1442,6 +1455,7 @@ fn with_textures(mut material: PbrMaterial, written: &HashSet<Uuid>) -> PbrMater
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::texture_pack::Bench;
 
     #[test]
     fn a_mesh_header_keeps_verification_open_but_cannot_extend_the_deadline() {
@@ -1968,7 +1982,6 @@ mod tests {
             id,
             data: Some(vec![0xff, 0x4f]),
             complete: false,
-            keep_rgba: false,
         });
         let mut job = Job::default();
         let start = Instant::now();
@@ -2057,7 +2070,6 @@ mod tests {
             id,
             data: Some(original[..start].to_vec()),
             complete: false,
-            keep_rgba: false,
         });
         let now = Instant::now();
         let mut wanted = HashSet::new();
@@ -2082,7 +2094,6 @@ mod tests {
             id,
             data: Some(vec![0xff, 0x4f]),
             complete: false,
-            keep_rgba: false,
         });
         let epoch = textures.readable_epoch(&id).unwrap();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -2113,7 +2124,6 @@ mod tests {
             id,
             data: Some(prefix),
             complete: false,
-            keep_rgba: false,
         });
         let now = Instant::now();
         let mut wanted = HashSet::new();
@@ -2170,7 +2180,159 @@ mod tests {
         };
         assert_eq!((map.width, map.height, map.components), (16, 16, 3));
         assert_eq!(*map.pixels.read().unwrap(), [32; 16 * 16 * 3]);
+        // the pack may have it, and only the whole of it says who may
+        let pack = crate::scene::texture_pack::Bench::new();
+        let read = || {
+            let mut source = textures.preview_source_unnamed(&id);
+            source.pack = Some(pack.pack());
+            Upload::from_source(source, Some(dir.clone()), id, None, false, me)
+        };
+        crate::cache::remove(&path).unwrap();
+        pack.keep_file(id, &original, false);
+        assert!(read().is_err());
+        pack.keep_file(id, &original, true);
+        assert!(read().unwrap().is_some());
+        pack.keep_file(id, &replacement, true);
+        assert!(read().unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A streamer in a folder of its own, whose records are in `pack`.
+    fn with_records(pack: &Bench) -> TextureStreamer {
+        let dir = std::env::temp_dir().join(format!("aurora-export-records-{}", Uuid::new_v4()));
+        let mut textures = TextureStreamer::new(dir);
+        textures.test_pack(pack.pack());
+        textures
+    }
+
+    /// Textures that the disk has the record of and no more, made from `file`:
+    /// of its full size, of a smaller one, and one whose bytes are damaged.
+    fn recorded(pack: &Bench, file: &[u8]) -> [Uuid; 3] {
+        let ids: [Uuid; 3] = std::array::from_fn(|_| Uuid::new_v4());
+        pack.keep(ids[0], file, 0, false);
+        pack.keep(ids[1], file, 1, false);
+        pack.damage(ids[2], file, 0);
+        ids
+    }
+
+    /// The answer for a texture that the memory has nothing of: to the window,
+    /// or to Save when there is a `storage`.
+    fn answer(textures: &TextureStreamer, id: Uuid, storage: Option<&Storage>, sculpt: bool, agent: Uuid) -> CommentResult {
+        let source = textures.preview_source_unnamed(&id);
+        Upload::from_source(source, Some(textures.cache_dir().to_owned()), id, storage, sculpt, agent)
+    }
+
+    #[test]
+    fn a_record_of_somebody_else_or_of_nobody_refuses_a_texture_without_its_file() {
+        let (me, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let pack = Bench::new();
+        let textures = with_records(&pack);
+        let bare = aurora_assets::j2k::encode_texture_j2k(16, 16, 3, &[5; 16 * 16 * 3], true).unwrap();
+        let [theirs, of_nobody] = [texture(other, 34), bare].map(|file| recorded(&pack, &file));
+        let storage = Storage::default();
+        for (storage, sculpt) in [(None, false), (None, true), (Some(&storage), false), (Some(&storage), true)] {
+            for id in theirs.iter().chain(&of_nobody) {
+                assert!(matches!(answer(&textures, *id, storage, sculpt, me), Ok(None)));
+            }
+            let unknown = answer(&textures, Uuid::new_v4(), storage, sculpt, me);
+            assert!(unknown.is_err(), "without a record its file is fetched");
+        }
+        std::fs::remove_dir_all(textures.cache_dir()).unwrap();
+    }
+
+    #[test]
+    fn a_record_of_ours_lists_a_texture_and_its_file_alone_lets_it_be_saved() {
+        let (me, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let pack = Bench::new();
+        let textures = with_records(&pack);
+        let storage = Storage::default();
+        let (mine, theirs) = (texture(me, 12), texture(other, 34));
+        for sculpt in [false, true] {
+            for id in recorded(&pack, &mine) {
+                let save = || answer(&textures, id, Some(&storage), sculpt, me);
+                let is_listed = || {
+                    let upload = answer(&textures, id, None, sculpt, me).unwrap();
+                    upload.is_some_and(|u| u.uploader == me && u.original.is_none() && matches!(u.sculpt, SculptPixels::NotRequested))
+                };
+                assert!(is_listed());
+                assert!(save().is_err(), "its file is fetched");
+                // the file decides, whatever the record says
+                pack.keep_file(id, &theirs, true);
+                assert!(is_listed() && matches!(save(), Ok(None)));
+                pack.keep_file(id, &mine, true);
+                let saved = save().unwrap().unwrap();
+                assert_eq!(*saved.original.as_ref().unwrap().read().unwrap(), mine);
+                assert_eq!(matches!(saved.sculpt, SculptPixels::Ready(_)), sculpt);
+            }
+        }
+        std::fs::remove_dir_all(textures.cache_dir()).unwrap();
+    }
+
+    /// A read as `poll_export_reads` files it, and its answer.
+    fn read_once(job: &mut Job, id: Uuid, textures: &TextureStreamer, agent: Uuid) {
+        let (now, save) = (Instant::now(), job.storage.is_some());
+        let (source, tx) = job.start_comment_read(id, now, textures, &mut HashSet::new(), save).unwrap();
+        let cache_dir = source.bytes.is_empty().then(|| textures.cache_dir().to_owned());
+        let answer = Upload::from_source(source, cache_dir, id, job.storage.as_deref(), false, agent);
+        tx.send(answer).unwrap();
+        job.collect_comments(now, textures);
+    }
+
+    #[test]
+    fn save_fetches_the_file_of_a_texture_that_its_record_has_listed() {
+        let (id, me, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let pack = Bench::new();
+        let mut textures = with_records(&pack);
+        textures.test_used(id, 1, Some(0));
+        pack.keep(id, &texture(me, 12), 0, false);
+        for (fetched, is_saved) in [(texture(other, 89), false), (texture(me, 12), true)] {
+            let mut job = Job::default();
+            read_once(&mut job, id, &textures, me);
+            assert!(job.comments[&id].as_ref().is_some_and(|u| u.uploader == me && u.original.is_none()));
+            assert!(job.reading.is_empty(), "the window asks for no file");
+
+            job.stage = job.begin_save(PathBuf::new(), Instant::now(), &Jobs::new().0);
+            read_once(&mut job, id, &textures, me);
+            assert!(!job.comments.contains_key(&id));
+            let Some(CommentRead::Original { reply, .. }) = job.reading.get_mut(&id) else {
+                panic!("Save needs the file");
+            };
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            *reply = Some((1, rx));
+            tx.send(fetched.clone()).unwrap();
+            read_once(&mut job, id, &textures, me);
+            let saved = job.comments[&id].as_ref().map(|u| u.original.as_ref().unwrap().read().unwrap());
+            assert_eq!(saved.map(|bytes| bytes.to_vec()), is_saved.then_some(fetched));
+        }
+        std::fs::remove_dir_all(textures.cache_dir()).unwrap();
+    }
+
+    #[test]
+    fn the_record_of_a_texture_held_in_part_answers_before_its_file_is_fetched() {
+        let (me, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let pack = Bench::new();
+        let mut textures = with_records(&pack);
+        for (uploader, save) in [(other, false), (other, true), (me, false), (me, true)] {
+            let (id, file) = (Uuid::new_v4(), texture(uploader, 12));
+            textures.test_used(id, 1, Some(1));
+            textures.on_job(crate::scene::jobs::JobResult::TextureCache {
+                id,
+                data: Some(file[..file.len() - 8].to_vec()),
+                complete: false,
+            });
+            pack.keep(id, &file, 1, false);
+            let mut job = Job {
+                storage: save.then(Arc::default),
+                ..Default::default()
+            };
+            read_once(&mut job, id, &textures, me);
+            let is_ours = uploader == me;
+            let is_fetched = matches!(job.reading.get(&id), Some(CommentRead::Original { .. }));
+            assert_eq!(is_fetched, is_ours && save);
+            let answer = job.comments.get(&id).map(|upload| upload.as_ref().map(|u| u.uploader));
+            assert_eq!(answer, (!is_fetched).then_some(is_ours.then_some(me)));
+        }
+        std::fs::remove_dir_all(textures.cache_dir()).unwrap();
     }
 
     #[test]

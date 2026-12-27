@@ -36,6 +36,7 @@ fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Bulb => "bulb-filled",
         Kind::Spot => "cone-2-filled",
+        Kind::Softbox => "rectangle-filled",
     }
 }
 
@@ -43,6 +44,7 @@ fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Bulb => tr!("photo-placed-bulb"),
         Kind::Spot => tr!("photo-placed-spot"),
+        Kind::Softbox => tr!("photo-placed-softbox"),
     }
 }
 
@@ -162,7 +164,10 @@ mod tests {
             brightness: 0.8,
             ..Default::default()
         };
-        assert_eq!(summary(&l, 2.04), "80% · 2.0 m");
+        // the decimal separator is that of the run's language
+        let distance = aurora_i18n::number_text("2.0");
+        let expected = tr!("photo-placed-summary", brightness = "80", distance = distance);
+        assert_eq!(summary(&l, 2.04), expected);
         l.on = false;
         assert_eq!(summary(&l, 2.04), tr!("photo-vf-off"));
     }
@@ -192,8 +197,9 @@ mod tests {
 
     #[test]
     fn every_type_has_its_icon() {
-        assert_eq!((kind_icon(Kind::Bulb), kind_icon(Kind::Spot)), ("bulb-filled", "cone-2-filled"));
-        for kind in [Kind::Bulb, Kind::Spot] {
+        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox];
+        assert_eq!(kinds.map(kind_icon), ["bulb-filled", "cone-2-filled", "rectangle-filled"]);
+        for kind in kinds {
             assert!(crate::ui::icons::embedded(kind_icon(kind)), "{kind:?}");
         }
     }

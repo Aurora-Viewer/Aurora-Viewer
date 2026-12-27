@@ -886,6 +886,14 @@ fn floater_id(id: Uuid) -> String {
     format!("inventory_{id}")
 }
 
+/// One of the additional windows of `st` is in a window of its own outside
+/// the viewer's: the photo mode leaves it live (app/photo_inventory.rs).
+pub(crate) fn window_outside(ctx: &egui::Context, st: &InventoryUi) -> bool {
+    st.windows
+        .iter()
+        .any(|w| w.open && !w.hosted() && crate::outside::native(ctx, egui::Id::unique(floater_id(w.id).as_str())))
+}
+
 /// Closes the windows whose last tab the user dragged to another one
 /// (`aurora::tabs::settle`): the additional one opens inside the next time.
 fn close_emptied(ctx: &egui::Context, windows: &mut [InventoryWindow]) {

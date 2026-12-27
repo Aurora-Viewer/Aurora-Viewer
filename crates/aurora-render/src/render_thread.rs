@@ -583,6 +583,11 @@ fn demo_stall(demo: bool, var: Option<&str>) -> Option<(u64, Duration)> {
     Some((frame.trim().parse().ok()?, Duration::from_secs(seconds)))
 }
 
+/// Trial (AURORA_TEXTURE_TRACE of the viewer): told each frame handed to this
+/// thread, then to the screen.
+pub static ON_HANDED: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+pub static ON_PRESENTED: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
 /// The render thread's loop; returns the backend when the owner closes.
 fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
     let demo = std::env::var_os("AURORA_DEMO").is_some();
@@ -611,7 +616,11 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
                     std::thread::sleep(hold);
                 }
                 let t = Instant::now();
+                let index = packet.index;
                 let mut result = backend.render(*packet);
+                if let Some(told) = ON_PRESENTED.get() {
+                    told(index);
+                }
                 result.stats.thread_ms = t.elapsed().as_secs_f32() * 1000.0;
                 result.stats.thread_idle_ms = idle.as_secs_f32() * 1000.0;
                 Done::Frame(Box::new(result))
