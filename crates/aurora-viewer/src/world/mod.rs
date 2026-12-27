@@ -5648,7 +5648,8 @@ impl World {
                 // the app compares with UISndMoneyChangeThreshold
                 self.balance_changes.push((self.balance, b));
                 self.balance = Some(b);
-                None
+                // (the Pay window: a grid may answer a payment with it alone)
+                Some(NetEvent::Balance(b))
             }
             NetEvent::LandHoldings { credit, committed } => {
                 self.land_committed = committed;
