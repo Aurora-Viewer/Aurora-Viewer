@@ -914,12 +914,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                                     dim(ui, aurora_i18n::tr!("common-no-results"));
                                 }
                                 for e in shown {
-                                    let label = if e.name.is_empty() {
-                                        aurora_i18n::tr!("ui-land-picker-experience-untitled").to_owned()
-                                    } else {
-                                        e.name.clone()
-                                    };
-                                    let r = crate::ui::land::pick_row(ui, p, "flask-filled", &label, *selected == Some(e.id));
+                                    let r = crate::ui::land::experience_row(ui, p, e, *selected == Some(e.id));
                                     if r.clicked() {
                                         *selected = Some(e.id);
                                     }
@@ -942,7 +937,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 let buttons = [
                     button(aurora_i18n::tr!("common-view-profile"), ActionKind::Flat, ok),
                     button(aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
-                    button(aurora_i18n::tr!("common-choose"), ActionKind::Primary, ok),
+                    button(aurora_i18n::tr!("ui-avatar-picker-select"), ActionKind::Primary, ok),
                 ];
                 match widgets::dialog_buttons(ui, p, &buttons, 28.0) {
                     // LLPanelExperiencePicker::onBtnProfile: the picker stays
@@ -1342,6 +1337,7 @@ mod tests {
             w.world.estate.take_commands();
             w.world.experiences.take_commands();
 
+            assert!(w.at("G").is_some(), "the result's rating (classic: {classic})");
             w.click(view);
             assert_eq!(w.world.experiences.profile, None, "no result selected (classic: {classic})");
 

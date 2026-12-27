@@ -5988,6 +5988,16 @@ pub fn maturity_badge_of(ui: &mut egui::Ui, p: &Palette, sim_access: u8, size: f
     maturity_badge(ui, p, super::bars::maturity_name(sim_access), size)
 }
 
+/// The same badge in a given square of a row already laid out, with its tip.
+pub fn maturity_badge_at(ui: &egui::Ui, p: &Palette, sim_access: u8, rect: egui::Rect, id: egui::Id) {
+    let maturity = super::bars::maturity_name(sim_access);
+    if paint_maturity_badge(ui.painter(), p, maturity, rect, inner_radius(ui.visuals()))
+        && let Some((letter, ..)) = maturity_style(p, maturity)
+    {
+        ui.interact(rect, id, Sense::hover()).on_hover_text(maturity_tip(letter));
+    }
+}
+
 /// The badge of a region named by a place link in a line of text
 /// (`maturity_badge_in_text`: the chat, the notifications, the script
 /// dialogs), once its rating is known. An unknown region is handed to

@@ -821,6 +821,31 @@ pub(crate) fn pick_row(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, 
     r
 }
 
+/// The rating a found experience is listed under
+/// (LLPanelExperiencePicker::getMaturityString's bounds).
+fn experience_rating(maturity: u8) -> u8 {
+    match maturity {
+        0..=13 => 13,
+        14..=21 => 21,
+        _ => 42,
+    }
+}
+
+/// A result of the experience pickers, here and in Region / Estate: its
+/// rating's badge where the reference's first column has the icon
+/// (LLPanelExperiencePicker::filterContent), then its name.
+pub(crate) fn experience_row(ui: &mut egui::Ui, p: &Palette, e: &FoundExperience, selected: bool) -> egui::Response {
+    let name = if e.name.is_empty() {
+        aurora_i18n::tr!("ui-land-picker-experience-untitled")
+    } else {
+        &e.name
+    };
+    let r = pick_row(ui, p, "", name, selected);
+    let badge = egui::Rect::from_center_size(r.rect.left_center() + Vec2::new(14.0, 0.0), Vec2::splat(14.0));
+    super::super::widgets::maturity_badge_at(ui, p, experience_rating(e.maturity), badge, r.id.with("rating"));
+    r
+}
+
 /// LLPanelExperiencePicker: search by name, filter, choose.
 fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut ExperiencePicker, close: &mut bool) {
     let list: Vec<Uuid> = world.land.sel.as_ref().map_or(Vec::new(), |sel| {
@@ -884,12 +909,7 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
                     dim(ui, p, aurora_i18n::tr!("common-no-results"));
                 }
                 for e in shown {
-                    let label = if e.name.is_empty() {
-                        aurora_i18n::tr!("ui-land-picker-experience-untitled").to_owned()
-                    } else {
-                        e.name.clone()
-                    };
-                    let r = pick_row(ui, p, "flask-filled", &label, f.selected == Some(e.id));
+                    let r = experience_row(ui, p, e, f.selected == Some(e.id));
                     if r.clicked() {
                         f.selected = Some(e.id);
                     }
@@ -906,7 +926,7 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
             *close = true;
         }
         let chosen = f.selected.is_some();
-        if super::button(ui, p, aurora_i18n::tr!("common-choose"), chosen).clicked()
+        if super::button(ui, p, aurora_i18n::tr!("ui-avatar-picker-select"), chosen).clicked()
             && let Some(id) = f.selected
         {
             world.land.add_experience(f.kind, id);

@@ -929,9 +929,35 @@ fn the_experience_picker_shows_a_result_s_profile() {
         assert!(sel.allowed_experiences.is_empty(), "nothing is added");
         assert!(harness.lists_sent().is_empty(), "nothing is sent");
 
-        harness.click(aurora_i18n::tr!("common-choose"));
+        harness.click(aurora_i18n::tr!("ui-avatar-picker-select"));
         assert!(harness.land.dialog.is_none());
         let sel = harness.world.land.sel.as_ref().expect("selection");
         assert_eq!(sel.allowed_experiences, [id]);
+    }
+}
+
+/// LLPanelExperiencePicker::filterContent: each result carries its rating,
+/// in the Aurora and the Legacy window.
+#[test]
+fn the_experience_picker_shows_the_ratings() {
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        experiences::open_picker(&mut harness.land, &mut harness.world, aurora_net::land::AL_ALLOW_EXPERIENCE);
+        for _ in 0..3 {
+            harness.frame(vec![]);
+        }
+        let before = ["G", "M", "A"].map(|letter| harness.drawn(letter));
+        let found = [(1, 13), (2, 21), (3, 42), (4, 42)].map(|(id, maturity)| aurora_net::land::FoundExperience {
+            id: Uuid::from_u128(id),
+            name: format!("Experience {id}"),
+            owner: Uuid::nil(),
+            maturity,
+            properties: 0,
+        });
+        harness.world.land.experience_search = Some(("experience".into(), Some(Some(found.to_vec()))));
+        harness.frame(vec![]);
+        let after = ["G", "M", "A"].map(|letter| harness.drawn(letter));
+        let badges: Vec<usize> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        assert_eq!(badges, [1, 1, 2], "classic: {classic}");
     }
 }

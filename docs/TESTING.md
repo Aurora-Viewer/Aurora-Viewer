@@ -13676,8 +13676,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   also scrolls down to them; `environment-picker` and `experience-picker`
   open the settings picker (the demo library's skies, waters and days, also
   listed without `AURORA_DEMO_ENV_SELECT`) and the experience picker with
-  its results (a grid-wide one hidden, those already listed hidden) and
-  "Beach games" selected: "View profile" opens it beside the picker. The
+  its results, each with its rating's badge (a grid-wide one hidden, those
+  already listed hidden), and "Beach games" selected: "View profile" opens
+  it beside the picker. The
   demo simulator applies an environment, a reset, a deed, a release, a
   reclaim and the returns, and answers with the parcel changed;
   `show-objects` asks the simulator to highlight the owner's objects (the
@@ -13800,8 +13801,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   cycle…" opens the day editor on the region's day. `experiences` scrolls
   to Experiences (1 trusted, 2 allowed, 0 blocked, "n / 8" each),
   `pick-trusted` opens the experience picker on the trusted list with its
-  results (the region's experiences and a grid-wide one) and "Treasure
-  hunt" selected: "View profile" opens it beside the picker, and `ask-xp` asks where to remove "Treasure hunt"
+  results, each with its rating's badge (the region's experiences and a
+  grid-wide one), and "Treasure hunt" selected: "View profile" opens it
+  beside the picker, and `ask-xp` asks where to remove "Treasure hunt"
   (this estate / all the estates you own); the demo simulator applies each
   `estateexperiencedelta`, answers `setexperience` and sends the lists
   again. `covenant` scrolls to Covenant, `pick-notecard` opens the
