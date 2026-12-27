@@ -4242,7 +4242,10 @@ mod tests {
             assert_eq!(s.upsert(1, renumbered), idx, "the same object");
         }
         s.apply_terse(chair, &terse(110, Vec3::X * 2.0, Vec3::ZERO));
-        near(drawn(&s, chair), Vec3::X * 2.0);
+        // (held no more: it glides to its place, frame after frame)
+        let moved = s.get(chair).expect("chair");
+        assert_eq!(moved.position, Vec3::X * 2.0);
+        assert!(s.held_pose(moved).is_none(), "still ours");
         s.apply_terse(door, &terse(120, Vec3::Z * 2.0, Vec3::ZERO));
         near(drawn(&s, door), Vec3::ZERO);
         // two others take the old numbers
