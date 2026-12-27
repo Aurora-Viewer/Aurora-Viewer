@@ -190,7 +190,7 @@ impl App {
             // an action the key runs as it is pressed, also through the
             // fallback to a binding without modifiers (Shift+F8 when Search
             // is on F8), and the movement keys' derived shortcuts
-            || keys.triggered(&input, mods).is_some()
+            || self.shortcut_on(&input, mods).is_some()
             || pass_wall
             // the focused inventory list keeps its chords (Cmd+Shift+P
             // previews on a Mac, `inventory_list_keeps`)

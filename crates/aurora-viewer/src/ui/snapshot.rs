@@ -87,7 +87,7 @@ pub struct SnapshotUi {
     pub looks: super::looks_editor::LooksUi,
     /// The layers the filters shortcut switched off, to switch back on
     /// (`snapshot::looks::toggle_all`; never saved).
-    pub looks_kept: Option<Vec<bool>>,
+    pub looks_kept: Option<crate::snapshot::looks::KeptLooks>,
     /// The user's 3D tables, by file name (`snapshot::luts`).
     pub lut_names: Vec<String>,
     /// The slot of each look's catalogue picture (`snapshot::look_thumbs`).

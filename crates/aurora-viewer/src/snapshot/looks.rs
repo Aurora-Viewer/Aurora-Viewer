@@ -490,23 +490,28 @@ pub fn resolve_stack(stack: &[Layer], settings: &Settings, luts: &mut LutLibrary
         .collect()
 }
 
+/// A stack as the filters shortcut found it: each look's id, and whether it
+/// was drawn.
+pub type KeptLooks = Vec<(String, bool)>;
+
 /// The photo mode's filters shortcut, on each layer's own switch: every
 /// layer off, `kept` remembering which were drawn; pressed again with all
 /// off, those back (every layer when nothing was kept or the stack changed).
 ///
 ///   [on, off, on] → [off, off, off] → [on, off, on]
-pub fn toggle_all(stack: &mut [Layer], kept: &mut Option<Vec<bool>>) {
+pub fn toggle_all(stack: &mut [Layer], kept: &mut Option<KeptLooks>) {
     if stack.iter().any(|l| l.on) {
-        *kept = Some(stack.iter().map(|l| l.on).collect());
+        *kept = Some(stack.iter().map(|l| (l.id.clone(), l.on)).collect());
         for layer in stack.iter_mut() {
             layer.on = false;
         }
         return;
     }
 
-    let restored = kept.take().filter(|k| k.len() == stack.len());
+    let same_stack = |k: &KeptLooks| k.iter().map(|(id, _)| id).eq(stack.iter().map(|l| &l.id));
+    let restored = kept.take().filter(same_stack);
     for (i, layer) in stack.iter_mut().enumerate() {
-        layer.on = restored.as_ref().is_none_or(|k| k[i]);
+        layer.on = restored.as_ref().is_none_or(|k| k[i].1);
     }
 }
 
@@ -603,6 +608,21 @@ mod tests {
         });
         toggle_all(&mut layers, &mut kept);
         assert_eq!(drawn(&layers), [true, true, true], "a layer added meanwhile");
+    }
+
+    #[test]
+    fn the_filters_shortcut_forgets_what_it_kept_of_another_stack() {
+        let named = |looks: &[(&str, bool)]| -> Vec<Layer> { looks.iter().map(|&(id, on)| Layer { on, ..Layer::new(id) }).collect() };
+
+        for changed in [["cool", "warm"], ["warm", "noir"]] {
+            let mut kept = None;
+            let mut layers = named(&[("warm", true), ("cool", false)]);
+            toggle_all(&mut layers, &mut kept);
+
+            let mut layers = named(&changed.map(|id| (id, false)));
+            toggle_all(&mut layers, &mut kept);
+            assert_eq!(drawn(&layers), [true, true], "{changed:?}");
+        }
     }
 
     /// The photo window's 360° format keeps the colour looks and greys the

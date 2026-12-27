@@ -18,7 +18,7 @@
 
 use super::App;
 use crate::dof::{self, PhotoFocus};
-use crate::keybinds::{Action as Bind, Input, Mods};
+use crate::keybinds::{Action as Bind, Input, KeyBindings, Mods, PhotoMode, is_photo_toggle};
 use crate::settings::PhotoWindowStyle;
 use crate::snapshot::viewfinder::{self as vf, AfArea, Event, Phase, Subject};
 use crate::ui::snapshot::Action;
@@ -1012,6 +1012,10 @@ impl App {
         if !self.viewfinder_on() || mods.ctrl || mods.alt {
             return false;
         }
+        // the presses only: a shutter half pressed is still let go
+        if pressed && photo_toggle_takes(&self.settings.keybinds, code, mods) {
+            return false;
+        }
         if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
             if pressed && !repeat {
                 if let Some(mut gfx) = self.gfx.take() {
@@ -1094,7 +1098,7 @@ impl App {
     fn vf_key_bound(&self, code: KeyCode) -> bool {
         let input = Input::key(code);
         let kb = &self.settings.keybinds;
-        kb.triggered(&input, Mods::default()).is_some() || !kb.held_actions_of(&input).is_empty()
+        kb.triggered_in(PhotoMode::Open, &input, Mods::default()).is_some() || !kb.held_actions_of(&input).is_empty()
     }
 
     /// The keys the help names: the AF mode's, the menu's (Q too when no
@@ -1551,6 +1555,13 @@ impl App {
     }
 }
 
+/// A photo mode toggle the user put on this press goes before the
+/// viewfinder's own keys, e.g. Freeze frame on 1, else a focal length.
+fn photo_toggle_takes(kb: &KeyBindings, code: KeyCode, mods: Mods) -> bool {
+    kb.triggered_in(PhotoMode::Open, &Input::key(code), mods)
+        .is_some_and(is_photo_toggle)
+}
+
 #[cfg(test)]
 mod behind_dialog_tests {
     use super::{BehindDialog, behind_dialog};
@@ -1581,6 +1592,34 @@ mod tests {
     use super::*;
     use crate::camera::Camera;
     use glam::Vec3;
+
+    #[test]
+    fn a_photo_toggle_on_a_viewfinder_key_goes_first() {
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        let bind = |code, mods: Mods| {
+            Some(crate::keybinds::Binding {
+                input: Input::key(code),
+                ctrl: mods.ctrl,
+                shift: mods.shift,
+                alt: mods.alt,
+            })
+        };
+        let mut kb = KeyBindings::default();
+        assert!(!photo_toggle_takes(&kb, KeyCode::Digit1, Mods::default()), "a focal length");
+        assert!(!photo_toggle_takes(&kb, KeyCode::KeyL, shift), "the exposure lock");
+
+        kb.set(Bind::PhotoFreeze, 0, bind(KeyCode::Digit1, Mods::default()));
+        kb.set(Bind::PhotoFilters, 0, bind(KeyCode::KeyL, shift));
+        assert!(photo_toggle_takes(&kb, KeyCode::Digit1, Mods::default()));
+        assert!(photo_toggle_takes(&kb, KeyCode::KeyL, shift));
+        assert!(
+            !photo_toggle_takes(&kb, KeyCode::KeyL, Mods::default()),
+            "L alone stays the exposure lock"
+        );
+    }
 
     #[test]
     fn outfit_square_viewfinder_preserves_the_ordinary_shot_and_tilt() {

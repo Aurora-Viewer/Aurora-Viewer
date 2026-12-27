@@ -606,7 +606,7 @@ pub enum Action {
     /// Photo mode only (Aurora's): "Freeze frame" on or off.
     PhotoFreeze,
     /// Photo mode only (Aurora's): every filter of the look stack off for
-    /// a moment, or back as it was (`SnapshotUi::looks_off`).
+    /// a moment, or back as it was (`SnapshotUi::looks_kept`).
     PhotoFilters,
     /// World › Environment's fixed times of day and Use Shared Environment
     /// (menu_viewer.xml: `World.EnvSettings` sunrise / noon / sunset /
@@ -796,6 +796,21 @@ fn inventory_accepts_on(action: Action, b: &Binding, mac: bool, windows: bool) -
             !fixed && !clipboard && !(bare && typed)
         }
     }
+}
+
+/// The photo mode's toggles (Aurora's): they match only while it is open.
+pub fn is_photo_toggle(a: Action) -> bool {
+    matches!(
+        a,
+        Action::PhotoLookAtCamera | Action::PhotoPoser | Action::PhotoFreeze | Action::PhotoFilters
+    )
+}
+
+/// Whether the photo mode is open, for its toggles (`is_photo_toggle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotoMode {
+    Open,
+    Closed,
 }
 
 /// The chat fields' shortcuts: matched on the fields' key events
@@ -2331,13 +2346,22 @@ impl KeyBindings {
     }
 
     /// Action triggered by a press: an exact modifier match wins, then a
-    /// binding without modifiers when neither Ctrl nor Alt is held.
+    /// binding without modifiers when neither Ctrl nor Alt is held. The
+    /// photo mode's toggles are left out (`triggered_in`).
     pub fn triggered(&self, input: &Input, m: Mods) -> Option<Action> {
+        self.triggered_in(PhotoMode::Closed, input, m)
+    }
+
+    /// `triggered`, with the photo mode's toggles while it is open: closed,
+    /// their keys stay the world's (Alt+Shift+C still goes down).
+    pub fn triggered_in(&self, photo: PhotoMode, input: &Input, m: Mods) -> Option<Action> {
+        let asleep = |a: Action| photo == PhotoMode::Closed && is_photo_toggle(a);
         let exact = self.map.iter().find(|(a, bs)| {
             *a != Action::CommandSearch
                 && !is_held(*a)
                 && !is_chat(*a)
                 && !is_inventory(*a)
+                && !asleep(*a)
                 && bs
                     .iter()
                     .flatten()
@@ -2356,6 +2380,7 @@ impl KeyBindings {
                     && !is_held(*a)
                     && !is_chat(*a)
                     && !is_inventory(*a)
+                    && !asleep(*a)
                     && bs.iter().flatten().any(|b| &b.input == input && !b.ctrl && !b.alt && !b.shift)
             })
             .map(|(a, _)| *a)
@@ -2367,11 +2392,17 @@ impl KeyBindings {
         self.get(Action::CommandSearch).contains(&Some(binding.clone())) && self.rivals(Action::CommandSearch, &binding).is_empty()
     }
 
+    /// `update_held_in` outside the photo mode.
+    #[cfg(test)]
+    pub fn update_held_input(&self, down: &mut HashSet<Input>, input: &Input, pressed: bool, mods: Mods) -> Option<Action> {
+        self.update_held_in(PhotoMode::Closed, down, input, pressed, mods)
+    }
+
     /// A menu/window action owns the press, including a key held before
     /// its modifiers arrived. Never start a walk tap or resume movement
     /// when those modifiers are released before the letter.
-    pub fn update_held_input(&self, down: &mut HashSet<Input>, input: &Input, pressed: bool, mods: Mods) -> Option<Action> {
-        let command = pressed.then(|| self.triggered(input, mods)).flatten();
+    pub fn update_held_in(&self, photo: PhotoMode, down: &mut HashSet<Input>, input: &Input, pressed: bool, mods: Mods) -> Option<Action> {
+        let command = pressed.then(|| self.triggered_in(photo, input, mods)).flatten();
         if pressed && command.is_none() {
             down.insert(input.clone());
         } else {
@@ -3982,6 +4013,29 @@ mod tests {
             ),
             Some(Action::Preferences)
         );
+    }
+
+    /// Alt+Shift+C is the filters' key in the photo mode only: elsewhere C
+    /// still goes down with Alt and Shift held.
+    #[test]
+    fn photo_toggles_leave_their_keys_alone_outside_photo_mode() {
+        let kb = KeyBindings::default();
+        let c = Input::key(letter(KeyCode::KeyC));
+        let mods = Mods {
+            alt: true,
+            shift: true,
+            ctrl: false,
+        };
+        let mut down = HashSet::new();
+
+        assert_eq!(kb.triggered(&c, mods), None);
+        assert_eq!(kb.update_held_input(&mut down, &c, true, mods), None);
+        assert!(kb.held(Action::Down, &down, mods));
+
+        // in the photo mode the press is the toggle's, and goes down no more
+        let toggled = kb.update_held_in(PhotoMode::Open, &mut down, &c, true, mods);
+        assert_eq!(toggled, Some(Action::PhotoFilters));
+        assert!(down.is_empty());
     }
 
     #[test]
