@@ -284,6 +284,22 @@ impl App {
         log::info!("demo photo: Edit on, {} selected", self.build.selection.len());
     }
 
+    /// The guide lines through what is edited, hidden by what is in front of
+    /// them: painted for the world, before anything else of the photo mode
+    /// (`ui::hud::world_painter`).
+    pub(super) fn build_guides_under_photo(&self, ctx: &egui::Context, p: &Palette) {
+        if !self.photo_editing() {
+            return;
+        }
+        let mods = crate::build::Mods {
+            shift: self.shift,
+            ctrl: self.ctrl,
+            alt: self.alt,
+        };
+        self.build.draw_world_guides(ctx, p, &self.world, &self.settings.build, mods);
+        aurora_render::end_world_labels(ctx);
+    }
+
     /// The photo mode's frame: the Build windows and their marks over the
     /// picture while Edit is on; their shortcuts always, which turn it on.
     pub(super) fn build_over_photo(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -300,17 +316,6 @@ impl App {
         self.snapshots.vf.hinted = true;
         self.photo_windows_room(ctx);
         ui::widgets::set_photo_windows(ctx, PhotoWindows::Raised);
-        self.build.draw_world_guides(
-            ctx,
-            p,
-            &self.world,
-            &self.settings.build,
-            crate::build::Mods {
-                shift: self.shift,
-                ctrl: self.ctrl,
-                alt: self.alt,
-            },
-        );
         self.build_windows(ctx, p, &mut contents_actions);
         self.build_questions_over_photo(ctx, p);
         ui::widgets::set_photo_windows(ctx, PhotoWindows::Ordinary);

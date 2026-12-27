@@ -22100,6 +22100,7 @@ impl App {
                         self.build.release_menu_selection(&self.world);
                         self.flush_build();
                     }
+                    self.build_guides_under_photo(&ctx, &p);
                     self.photo_ui(&ctx, &p, projector, renderer);
                     // the images of this PC a studio light may project
                     self.imports_over_photo(&ctx, &p);
