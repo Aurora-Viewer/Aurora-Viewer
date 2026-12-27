@@ -292,6 +292,9 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
             }
             crate::snapshot::placed_lights::sanitize(placed);
         }
+        if shot.placed.as_ref().is_none_or(Vec::is_empty) {
+            shot.placed_only = None;
+        }
         if !shot.has_any() {
             shot.anchor = Some(Anchor::Avatar);
         }
@@ -365,6 +368,40 @@ mod tests {
         let old = r#"{"name":"Old","camera_offset":[-1.0,0.0,0.5],"focus_offset":[0.5,0.0,0.8],
             "light":{"environment":null,"time_of_day":3}}"#;
         assert_eq!(serde_json::from_str::<CameraShot>(old).unwrap().placed, None);
+    }
+
+    /// "Only studio lights" is part of the light of the picture: without it,
+    /// the lamps of the place would be back in it.
+    #[test]
+    fn the_switch_is_kept_with_the_studio_lights() {
+        for only in [true, false] {
+            let mut s = shot("Backlit");
+            s.placed = Some(lights([0.2, 0.0, 0.8]));
+            s.placed_only = Some(only);
+            let text = serde_json::to_string(&s).unwrap();
+            let mut list = vec![serde_json::from_str::<CameraShot>(&text).unwrap()];
+            sanitize(&mut list);
+            assert_eq!(list[0].placed_only, Some(only));
+        }
+        // saved before the switch: it is left alone
+        let mut before = shot("Before");
+        before.placed = Some(lights([0.2, 0.0, 0.8]));
+        let text = serde_json::to_string(&before).unwrap();
+        assert!(!text.contains("placed_only"));
+        assert_eq!(serde_json::from_str::<CameraShot>(&text).unwrap().placed_only, None);
+        // and it does not outlive the lights it came with: none, or all of
+        // them broken
+        let nowhere = PlacedLight {
+            position: [f64::NAN; 3],
+            ..Default::default()
+        };
+        for placed in [None, Some(Vec::new()), Some(vec![nowhere])] {
+            let mut s = shot("Broken");
+            (s.placed, s.placed_only) = (placed, Some(true));
+            let mut list = vec![s];
+            sanitize(&mut list);
+            assert_eq!(list[0].placed_only, None);
+        }
     }
 
     /// Saved on the avatar, the lights are found again around it wherever it

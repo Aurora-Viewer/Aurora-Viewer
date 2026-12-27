@@ -319,6 +319,7 @@ thanked here.
 | The idea and its author | In Aurora (`crates/`) |
 |---|---|
 | Second camera, a small window that keeps one's own avatar in view (face or whole body) while the main camera looks elsewhere: SnowPastel's [multi-view-viewer](https://github.com/snowpastel/multi-view-viewer) | `aurora-viewer/src/camera/second.rs`, `ui/second_camera.rs`, `app/second_camera.rs`; `aurora-render/src/second_view.rs` |
+| "Only My Lights", a switch that leaves out every light of the world, prims' and worn, so that one's own lights alone light a picture with the sun, the moon and the sky ("Only studio lights" in Aurora): kiss-spicoli's [KStorm](https://github.com/kiss-spicoli/KStorm) and [K-Aurora](https://github.com/kiss-spicoli/K-Aurora) | `aurora-viewer/src/snapshot/placed_lights.rs`, `app/placed_lights.rs`, `scene/lights.rs`, `ui/viewfinder/placed_lights.rs` |
 | Sea spray kept on the water, hopping off it, widening and flattening, and breaking up into drops as it fades: Ethan Truong's [GodotOceanWaves](https://github.com/2Retr0/GodotOceanWaves) (MIT) | `aurora-render/src/shaders/env.wgsl` (`water_spindrift_particle`, `vs_water_crest_mist`, kind 13 of `water_crash_color`) |
 | Spray thrown the way a crest folds over, the eigenvector of the surface's Jacobian's smaller eigenvalue: the spray map of [Blender](https://www.blender.org)'s ocean modifier (`blenkernel/intern/ocean.cc`, from the Houdini Ocean Toolkit; GPL-2.0-or-later) | `aurora-viewer/src/scene/water_spindrift.rs` (`squeeze`) |
 
