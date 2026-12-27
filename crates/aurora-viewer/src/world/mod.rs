@@ -5753,8 +5753,13 @@ impl World {
                 folders,
                 items,
             } => {
-                self.reveal_added(&folders, &items);
-                self.inventory.descendents_updated(folder_id, version, folders, items);
+                // Reject stale listings before reveal_added: a stale partial
+                // that names an already-deleted item must not turn a pending
+                // Reveal::Added into Reveal::Known and block the real delivery.
+                if !self.inventory.stale_descendents_listing(folder_id, version) {
+                    self.reveal_added(&folders, &items);
+                    self.inventory.descendents_updated(folder_id, version, folders, items);
+                }
                 None
             }
             NetEvent::InventoryDelivery { transaction, folders } => {

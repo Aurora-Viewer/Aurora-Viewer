@@ -450,11 +450,14 @@ impl Inventory {
             // A complete InventoryDescendents listing can arrive before the
             // packet that creates the listed folder. Seed a stub so item
             // parents resolve here instead of being repaired into Lost and Found.
+            // type_default: -1 so folder_of / system_folder type lookups skip
+            // the stub instead of matching the Default 0 (Texture).
             if !c.folder_id.is_nil() && !self.folders.contains_key(&c.folder_id) {
                 self.upsert_folder(
                     InvFolder {
                         id: c.folder_id,
                         version: -1,
+                        type_default: -1,
                         ..Default::default()
                     },
                     false,
@@ -545,6 +548,7 @@ impl Inventory {
                 }
             }
             self.add_items_inner(c.items);
+            self.adopt_descendents_items(c.folder_id);
             self.sort_children(c.folder_id);
         }
         if !refreshed.is_empty() {
@@ -720,7 +724,23 @@ impl Inventory {
             return;
         }
         let delivered: Vec<Uuid> = folders.iter().map(|folder| folder.id).collect();
+        // Listing version is shared by every partial of the same reply.
+        // Per-record accounting in apply_server_records must not advance the
+        // listed folder between those partials, or a later partial of the
+        // same version would look stale and drop its items.
+        let prior_version = self.folders.get(&folder_id).map(|f| f.info.version);
         self.apply_server_records(folders, items, parents::ItemSource::Descendents);
+        // Restore the listed folder's pre-apply version, then adopt this
+        // listing's version only when the folder was already known (not a
+        // parent stub seeded for out-of-order items).
+        if let Some(prior) = prior_version
+            && let Some(folder) = self.folders.get_mut(&folder_id)
+        {
+            folder.info.version = prior;
+            if version >= 0 && prior >= 0 {
+                folder.info.version = prior.max(version);
+            }
+        }
         for id in delivered {
             if self.folders.get(&id).is_some_and(|f| !matches!(f.state, FetchState::Fetched)) {
                 self.request(id);
@@ -730,13 +750,14 @@ impl Inventory {
 
     /// A delayed older InventoryDescendents listing must not overwrite names
     /// or parents already confirmed for a newer version of the same folder.
-    fn stale_descendents_listing(&self, folder_id: Uuid, version: i32) -> bool {
+    /// Kept active while a refetch is Fetching when the folder already has a
+    /// known version, so a stale partial cannot win mid-refetch.
+    pub(crate) fn stale_descendents_listing(&self, folder_id: Uuid, version: i32) -> bool {
         version >= 0
             && !folder_id.is_nil()
-            && self
-                .folders
-                .get(&folder_id)
-                .is_some_and(|f| f.state == FetchState::Fetched && f.info.version >= 0 && version < f.info.version)
+            && self.folders.get(&folder_id).is_some_and(|f| {
+                f.info.version >= 0 && version < f.info.version && matches!(f.state, FetchState::Fetched | FetchState::Fetching)
+            })
     }
 
     /// LLInventoryModel::accountForUpdate / updateItem / updateCategory:
@@ -767,11 +788,13 @@ impl Inventory {
         // Folders whose subfolders changed, sorted again below; moved items
         // take their sorted place in `add_items`.
         let mut resort = HashSet::new();
-        let mut new_folders = Vec::new();
+        let mut adopt = Vec::new();
         for folder in folders {
             let id = folder.id;
             let parent = folder.parent;
-            let is_new = !self.folders.contains_key(&id);
+            // New folders, and Descendents stubs that now receive a real
+            // record, both pick up items that arrived before the folder.
+            let adopt_after = !self.folders.contains_key(&id) || self.descendents_parent_stub(id);
             if self.repaired_folder_parents.get(&id).is_some_and(|known| *known != parent) {
                 self.repaired_folder_parents.remove(&id);
                 self.pending_folder_repairs.remove(&id);
@@ -793,8 +816,8 @@ impl Inventory {
                 resort.insert(parent);
             }
             self.upsert_folder(folder, false);
-            if is_new {
-                new_folders.push(id);
+            if adopt_after {
+                adopt.push(id);
             }
             if let Some(parent) = self.folders.get_mut(&parent)
                 && !parent.children.contains(&id)
@@ -820,7 +843,7 @@ impl Inventory {
             }
         }
         self.add_items_inner(items);
-        for id in new_folders {
+        for id in adopt {
             self.adopt_descendents_items(id);
         }
         for id in resort {
@@ -828,6 +851,12 @@ impl Inventory {
         }
         self.generation += 1;
         self.settle_moves();
+    }
+
+    /// A folder seeded only so an InventoryDescendents item could keep its
+    /// intended parent until the real folder record (or a fetch) arrives.
+    pub(crate) fn descendents_parent_stub(&self, id: Uuid) -> bool {
+        self.folders.get(&id).is_some_and(|f| f.info.version < 0 && f.info.name.is_empty())
     }
 
     /// Items delivered by InventoryDescendents before their parent folder
@@ -2219,6 +2248,157 @@ mod tests {
         assert_eq!(inv.folders[&bought].state, FetchState::Fetched);
         assert_eq!(inv.folders[&bought].info.version, 1);
         assert!(inv.folders[&bought].items.contains(&item));
+    }
+
+    /// A stub seeded for an InventoryDescendents listing must not match
+    /// type_default 0 (Texture) in system-folder lookups.
+    #[test]
+    fn inventory_descendents_stub_skips_type_default_lookups() {
+        let mut inv = fixture();
+        let folder = Uuid::from_u128(9815);
+        assert!(!inv.folders.contains_key(&folder));
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: Uuid::from_u128(1),
+                version: 1,
+                folders: Vec::new(),
+                items: Vec::new(),
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.type_default, -1);
+        assert_ne!(inv.system_folder(0), Some(folder), "stub must not win Texture (type 0) lookups");
+    }
+
+    /// Several partial InventoryDescendents packets of the same newer version
+    /// must all apply; only an older listing version is rejected.
+    #[test]
+    fn inventory_descendents_partial_packets_of_same_version_all_apply() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let owner = inv.owner;
+        let folder = Uuid::from_u128(9825);
+        let mk = |n: u128, name: &str| InvItem {
+            id: Uuid::from_u128(n),
+            parent: folder,
+            name: name.into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9826, "First")],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9827, "Second")]);
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9828, "Third")]);
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9829, "Fourth")]);
+        assert!(inv.items.contains_key(&Uuid::from_u128(9827)));
+        assert!(inv.items.contains_key(&Uuid::from_u128(9828)));
+        assert!(inv.items.contains_key(&Uuid::from_u128(9829)));
+        assert_eq!(inv.folders[&folder].info.version, 6);
+
+        let mut stale = mk(9827, "Stale");
+        inv.descendents_updated(folder, 5, Vec::new(), vec![stale.clone()]);
+        assert_eq!(inv.items[&Uuid::from_u128(9827)].name, "Second");
+        stale.name = "Still stale".into();
+        inv.descendents_updated(folder, 5, Vec::new(), vec![stale]);
+        assert_eq!(inv.items[&Uuid::from_u128(9827)].name, "Second");
+        assert_eq!(inv.folders[&folder].info.version, 6);
+    }
+
+    /// A stale complete listing starts a refetch; a stale partial that arrives
+    /// while Fetching must not overwrite newer records.
+    #[test]
+    fn inventory_descendents_rejects_stale_partial_during_refetch() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let folder = Uuid::from_u128(9835);
+        let item = Uuid::from_u128(9836);
+        let current = InvItem {
+            id: item,
+            parent: folder,
+            name: "Current name".into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: inv.owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![current.clone()],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        // Stale complete listing: mark unread and refetch.
+        let stale_ids = inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 4,
+                folders: Vec::new(),
+                items: vec![InvItem {
+                    name: "Stale snapshot".into(),
+                    ..current.clone()
+                }],
+            }],
+            true,
+        );
+        assert_eq!(stale_ids, vec![folder]);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.items[&item].name, "Current name");
+
+        let mut stale_partial = current.clone();
+        stale_partial.name = "Stale partial".into();
+        inv.descendents_updated(folder, 4, Vec::new(), vec![stale_partial]);
+        assert_eq!(inv.items[&item].name, "Current name");
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
     }
 
     /// A delayed older InventoryDescendents listing must not apply folder or

@@ -16,7 +16,7 @@
 use super::{FetchState, Inventory};
 use aurora_llsd::llsd_map;
 use aurora_net::inventory::{
-    InvItem,
+    InvFolder, InvItem,
     operations::{Mutation, Operation},
 };
 use std::collections::{HashMap, HashSet};
@@ -43,7 +43,11 @@ impl Inventory {
             || !items.iter().any(|it| {
                 !it.id.is_nil()
                     && it.owner == self.owner
-                    && (it.parent.is_nil() || it.parent == LOST_MARKER || !self.folders.contains_key(&it.parent))
+                    && (it.parent.is_nil()
+                        || it.parent == LOST_MARKER
+                        || !self.folders.contains_key(&it.parent)
+                        // A Descendents stub is not a real parent yet.
+                        || self.descendents_parent_stub(it.parent))
             })
         {
             return;
@@ -66,16 +70,33 @@ impl Inventory {
                 continue;
             }
             let marker = item.parent == LOST_MARKER;
-            let unknown = !item.parent.is_nil() && !self.folders.contains_key(&item.parent);
+            // A Descendents stub counts as unknown so packet reordering can
+            // still keep the intended parent until the real folder arrives.
+            let unknown = !item.parent.is_nil() && (!self.folders.contains_key(&item.parent) || self.descendents_parent_stub(item.parent));
             if !marker && !item.parent.is_nil() && (!unknown || source == ItemSource::Simulator && self.items.contains_key(&item.id)) {
                 continue;
             }
             // A Descendents item whose parent folder is still missing keeps
-            // that parent. Repairing it into Lost and Found would leave it
-            // there after the folder packet arrives, and would send a move.
+            // that parent while a stub is fetched. Repairing it into Lost and
+            // Found immediately would leave it there after the folder packet
+            // arrives. If the stub's fetch fails, recover into Lost and Found.
             if unknown && source == ItemSource::Descendents {
-                self.deferred_parents.insert(item.id, source);
-                continue;
+                if !self.folders.contains_key(&item.parent) {
+                    self.upsert_folder(
+                        InvFolder {
+                            id: item.parent,
+                            version: -1,
+                            type_default: -1,
+                            ..Default::default()
+                        },
+                        false,
+                    );
+                    self.request(item.parent);
+                }
+                if !self.folders.get(&item.parent).is_some_and(|f| f.state == FetchState::Failed) {
+                    self.deferred_parents.insert(item.id, source);
+                    continue;
+                }
             }
             self.deferred_parents.remove(&item.id);
             let previous = self
@@ -516,5 +537,55 @@ mod tests {
         inv.add_items(vec![object(100, Uuid::nil())]);
         inv.remove(&[id(100)]);
         assert!(inv.take_parent_repairs().is_none());
+    }
+
+    #[test]
+    fn descendents_out_of_order_keeps_intended_parent_then_adopts() {
+        let mut inv = fixture(FetchState::Fetched);
+        let bought = id(40);
+        let item = object(20, bought);
+        inv.descendents_updated(bought, 1, Vec::new(), vec![item]);
+        assert_eq!(inv.items[&id(20)].parent, bought);
+        assert!(inv.descendents_parent_stub(bought));
+        assert_eq!(inv.folders[&bought].info.type_default, -1);
+        assert!(inv.take_parent_repairs().is_none(), "still waiting for the folder");
+
+        inv.descendents_updated(
+            inv.root,
+            6,
+            vec![InvFolder {
+                id: bought,
+                parent: inv.root,
+                name: "Object Contents".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        assert_eq!(inv.items[&id(20)].parent, bought);
+        assert!(inv.folders[&bought].items.contains(&id(20)));
+        assert!(!inv.descendents_parent_stub(bought));
+        assert!(inv.take_parent_repairs().is_none(), "no Lost and Found repair");
+    }
+
+    #[test]
+    fn descendents_missing_parent_recovers_to_lost_and_found_when_fetch_fails() {
+        let mut inv = fixture(FetchState::Fetched);
+        let missing = id(40);
+        inv.descendents_updated(missing, 1, Vec::new(), vec![object(20, missing)]);
+        assert_eq!(inv.items[&id(20)].parent, missing);
+        assert!(inv.descendents_parent_stub(missing));
+        assert_eq!(inv.folders[&missing].state, FetchState::Fetching);
+        assert!(inv.take_parent_repairs().is_none());
+
+        inv.failed(&[missing]);
+        assert_eq!(inv.folders[&missing].state, FetchState::Failed);
+        let change = inv.take_parent_repairs().expect("recover into Lost and Found");
+        assert_eq!(inv.items[&id(20)].parent, id(2));
+        assert!(
+            matches!(&change.operations[..], [Operation::Patch { id: item, folder: false, body }] if *item == id(20) && body["parent_id"].as_uuid() == id(2))
+        );
+        assert!(inv.folders[&id(2)].items.contains(&id(20)));
     }
 }
