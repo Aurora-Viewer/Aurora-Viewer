@@ -1609,6 +1609,21 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
     }
 
+    /// The four number tables of the Avatar Studio's sky stay vectors: as
+    /// arrays read by the loop's index they made AMD's Windows driver reset
+    /// the card once splashes were drawn, whose shader holds that sky too
+    /// (#6763).
+    #[test]
+    fn the_studio_sky_reads_its_numbers_from_vectors() {
+        let sky = fn_lines(crate::common_wgsl(), "studio_sky_color");
+        for table in ["bases", "heights", "speeds", "phases"] {
+            let vector = format!("let {table} = vec4<f32>(");
+            assert!(sky.iter().any(|line| line.starts_with(&vector)), "{table} is not a vec4<f32>");
+        }
+        let array = sky.iter().find(|line| !line.starts_with("//") && line.contains("array<f32"));
+        assert_eq!(array, None, "an array of numbers in the studio's sky");
+    }
+
     /// Without MSAA the masked faces of scene pass A pass only the surface
     /// the depth prepass kept (`Equal`, renderer.rs `MaskDepth`): a texel
     /// the prepass drops is not drawn at all. So the prepass must keep
