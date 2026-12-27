@@ -30,7 +30,8 @@
 //!
 //! The photo mode's studio lights (`snapshot::placed_lights`, Aurora's own)
 //! come before them all and outside the user's maximum: the photographer
-//! put them there. Their spots take the first shadow maps.
+//! put them there. Those with a beam take the first shadow maps. With "Only
+//! studio lights" on, they are the only ones (`LightView::world_lights`).
 
 use super::{CullView, Scene};
 use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
@@ -48,14 +49,15 @@ pub(crate) const MAX_LIGHTS: usize = 64;
 /// light is drawn; the beam of a light spreads it over whole walls.
 const PROJECTED_PIXELS: f32 = 512.0;
 /// The same for a studio spot's: the photo is looked at closely, and there
-/// are four at most.
+/// are few of them (`placed_lights::MAX`).
 const PLACED_PIXELS: f32 = 1024.0;
 /// Retain a shadow map until a challenger covers 20% more screen area.
 const SHADOW_AREA_RETENTION: f32 = 1.2;
 /// A fast camera still leaves at least a quarter-second for each fade.
 const MAX_SHADOW_FADE_SPEED: f32 = 4.0;
-/// What a studio spot weighs for the shadow maps: more than any projector of
-/// the world (`spot_priority` is an angle, under a quarter turn).
+/// What a studio light with a beam (a spot or a softbox) weighs for the
+/// shadow maps: more than any projector of the world (`spot_priority` is an
+/// angle, under a quarter turn).
 const PLACED_PRIORITY: f32 = 100.0;
 
 /// The camera of a frame, for its lights.
@@ -73,9 +75,12 @@ pub struct LightView {
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
     pub projector_shadow_limit: u8,
-    /// The studio spots cast shadows (the photo's shadows on, whatever the
-    /// projectors' setting).
+    /// The studio's spots and softboxes cast shadows (the photo's shadows on,
+    /// whatever the projectors' setting).
     pub placed_shadows: bool,
+    /// The world's lights, prims' and worn, light the scene. False: the
+    /// studio lights alone do ("Only studio lights", `App::placed_only`).
+    pub world_lights: bool,
     /// Keep lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
@@ -223,10 +228,10 @@ impl SpotShadowSlots {
         *self = SpotShadowSlots::default();
     }
 
-    /// The projectors' shadows are off, with a studio spot lit: the world's
-    /// give their maps back at once, as `clear` does without one. Kept to
-    /// fade out, they would shadow for a second more, and could hold the map
-    /// the spot waits for.
+    /// The projectors' shadows are off, with a studio spot or softbox lit:
+    /// the world's give their maps back at once, as `clear` does without one.
+    /// Kept to fade out, they would shadow for a second more, and could hold
+    /// the map the studio light waits for.
     fn clear_world(&mut self) {
         for (light, fade) in self.lights.iter_mut().zip(&mut self.fade) {
             if light.is_some_and(|idx| !placed_idx(idx)) {
@@ -251,8 +256,8 @@ fn spot_priority(position: Vec3, direction: Vec3, radius: f32, view: &LightView)
 
 /// What a light of the list weighs for a shadow map; None for one that casts
 /// none: a light all round, a projector of the world with their shadows off
-/// or behind the half-space in front of the camera. A studio spot always
-/// weighs, wherever it is: a front light stands behind the camera.
+/// or behind the half-space in front of the camera. A studio spot or softbox
+/// weighs wherever it is: a front light stands behind the camera.
 fn shadow_weight(light: &PointLight, view: &LightView) -> Option<f32> {
     let projector = light.projector?;
     if is_placed(light) {
@@ -346,7 +351,9 @@ impl Scene {
                 .filter_map(|c| Some((shadow_weight(&c.light, view)?, c.idx)))
                 .collect();
             let limit = usize::from(view.projector_shadow_limit).min(MAX_PROJECTOR_SHADOWS);
-            if !view.projector_shadows {
+            // (without the world's lights, their maps go to the studio's at
+            // once, not after a fade no one sees)
+            if !view.projector_shadows || !view.world_lights {
                 self.spot_shadows.clear_world();
             }
             let targets = self.spot_shadows.targets(&mut ranked, limit);
@@ -392,8 +399,13 @@ impl Scene {
     /// away, and with it the centre the light would be placed at. Nor does
     /// one loaded again until the sync that draws it lists it
     /// (`ObjGpu::is_light`) and places it, which can come frames after the
-    /// option is turned back on.
+    /// option is turned back on. None at all without the world's lights
+    /// (`LightView::world_lights`).
     fn light_candidates(&self, world: &World, view: &LightView, now: Instant, objects: &mut Vec<usize>, lights: &mut Vec<Candidate>) {
+        if !view.world_lights {
+            objects.clear();
+            return;
+        }
         let eye = view.eye;
         for idx in objects.drain(..) {
             if !world.parcel_object_visible(idx) {
@@ -659,6 +671,7 @@ mod tests {
             projector_shadows: true,
             projector_shadow_limit: 2,
             placed_shadows: true,
+            world_lights: true,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
         }
@@ -713,8 +726,8 @@ mod tests {
         );
     }
 
-    /// The projectors' shadows turned off while a studio spot has its own:
-    /// the world's go at once, the spot's stays as it is.
+    /// The projectors' shadows turned off while a studio light has its own:
+    /// the world's go at once, the studio light's stays as it is.
     #[test]
     fn the_worlds_projectors_give_their_maps_back_at_once() {
         let view = camera(Vec3::ZERO, Vec3::X);
@@ -730,7 +743,8 @@ mod tests {
         assert_eq!(slots.fade, [0.0, 0.6, 0.0, 0.0]);
     }
 
-    /// As many studio spots as there can be: each has a shadow map of its own.
+    /// As many studio lights with a beam as there can be (spots here): each
+    /// has a shadow map of its own.
     #[test]
     fn every_studio_spot_has_a_shadow_map() {
         use std::collections::HashSet;
@@ -749,8 +763,9 @@ mod tests {
         assert_eq!(held, lights.iter().map(|c| c.idx).collect::<HashSet<_>>());
     }
 
-    /// A studio spot takes a shadow map before the world's projectors, from
-    /// behind the camera too, and with their shadows off it is alone.
+    /// A studio light with a beam (a spot here) takes a shadow map before the
+    /// world's projectors, from behind the camera too, and with their shadows
+    /// off it is alone.
     #[test]
     fn a_studio_spot_takes_a_shadow_map_first() {
         let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
@@ -954,6 +969,35 @@ mod tests {
         assert!(waiting.is_empty(), "not drawn again yet, yet lit at {waiting:?}");
         draw(&mut scene, center);
         assert_eq!(lit(&scene), [(prim, center)], "loaded again");
+    }
+
+    /// "Only studio lights": no lamp of the world is in the frame, and it is
+    /// back once the switch is off.
+    #[test]
+    fn the_worlds_lights_can_be_left_out() {
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        world.objects.get_mut_untracked(prim).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        let center = world.objects.get(prim).unwrap().position;
+        scene.light_objects.insert(prim);
+        (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        let lit = |world_lights: bool| {
+            let view = LightView {
+                world_lights,
+                ..camera(center - Vec3::X * 3.0, Vec3::X)
+            };
+            let (mut objects, mut lights) = (vec![prim], Vec::new());
+            scene.light_candidates(&world, &view, Instant::now(), &mut objects, &mut lights);
+            assert!(objects.is_empty(), "the list is used again at the next frame");
+            lights.iter().map(|c| c.idx).collect::<Vec<_>>()
+        };
+        assert_eq!(lit(true), [prim]);
+        assert!(lit(false).is_empty());
+        assert_eq!(lit(true), [prim], "back");
     }
 
     /// A linked light that comes before its root has no place yet: listed,

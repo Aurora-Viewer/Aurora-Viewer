@@ -29,7 +29,7 @@
 //! the same controls, ranges and scales, on the local sky. Both originally
 //! LGPL 2.1.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
@@ -723,9 +723,9 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
         egui::ComboBox::from_id_salt("personal_lighting_sky_place")
             .width(160.0)
             .selected_text(night.place.label())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for place in SkyPlace::ALL {
-                    night.changed |= ui.selectable_value(&mut night.place, place, place.label()).changed();
+                    night.changed |= widgets::choice_value(ui, &mut night.place, place, place.label()).changed();
                 }
             });
     })

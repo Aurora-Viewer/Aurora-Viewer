@@ -76,7 +76,7 @@ pub enum Action {
         cut: bool,
         editor: Uuid,
     },
-    /// A Marketplace page, in the Marketplace window.
+    /// A Marketplace page, where the browser choice opens it.
     OpenMarketplace(String),
     /// A page outside the Marketplace, in the system browser.
     OpenExternal(String),
@@ -310,6 +310,11 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 }
 
 impl ListingsUi {
+    /// A question of theirs waits for its answer.
+    pub fn asking(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
     pub fn open(&mut self, ctx: &egui::Context) -> bool {

@@ -1,7 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
+//   [Firestorm] newview/llfloatereditextdaycycle.cpp,
+//   newview/llfloatereditextdaycycle.h
 //     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelenvironment.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -21,7 +29,7 @@
 //! the sky and water editors); Save (or "Apply To Parcel / Region" in those
 //! contexts) with its menu and Cancel. Originally LGPL 2.1.
 
-use super::env_editor::{EditorAccess, EnvEditorUi};
+use super::env_editor::{Away, EditorAccess, EnvEditorUi, Sent};
 use super::widgets::{self, ActionKind, Floater};
 use crate::theme::Palette;
 use crate::world::World;
@@ -104,7 +112,11 @@ pub struct DayEditorUi {
     pub rights: Rights,
     pub dirty: bool,
     pub loading: Option<Uuid>,
+    /// Save request in flight (`save_sent`).
     pub saving: Option<Uuid>,
+    /// The day as that request took it.
+    sent: Option<Sent<DayDoc>>,
+    away: Away<DayDoc>,
     pub message: Option<(String, bool)>,
     /// LLSettingsDay::TRACK_*: 0 water, 1 ground, 2..=4 skies.
     pub track: usize,
@@ -127,9 +139,12 @@ pub struct DayEditorUi {
     pub day_length: Option<f64>,
     /// Where the day comes from and goes back to.
     pub context: DayContext,
-    /// The region of the parcel of a parcel context, kept with it: the
-    /// commit goes to the agent's region with only the local id.
-    pub parcel_region: Option<aurora_net::RegionHandle>,
+    /// The region of a parcel or region context, kept with it: the commit is
+    /// for that one.
+    pub region: Option<aurora_net::RegionHandle>,
+    /// The edited parcel as it was last selected: what the right to change it
+    /// is known from once another one is (`follow_rights`).
+    pub parcel: Option<std::sync::Arc<aurora_net::ParcelInfo>>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
     pub committed: Option<aurora_llsd::Llsd>,
@@ -141,6 +156,9 @@ pub struct DayEditorUi {
     /// The parcel can no longer take the edited day: the commit is off
     /// (mCommitSignal disconnected), the changes kept.
     pub commit_lost: bool,
+    /// A refused commit opened the editor again (`refused`): the parcel
+    /// selected since does not take its place.
+    pub given_back: bool,
     /// Loaded settings waiting for "make the day no-transfer?".
     pub no_trans_ask: Option<NoTransLoad>,
     /// Its "Do not show again" box, and the request to stop asking (the
@@ -185,6 +203,66 @@ pub fn track_label(t: usize, altitudes: Option<&[f32; 4]>) -> String {
 }
 
 impl DayEditorUi {
+    fn renamed_since(&self, sent: &DayDoc) -> bool {
+        self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name())
+    }
+
+    /// The day is on its way to the inventory as it is now.
+    pub fn save_sent(&mut self, request: Uuid, over: Option<Uuid>, name: &str) {
+        self.saving = Some(request);
+        self.sent = self
+            .doc
+            .clone()
+            .map(|doc| Sent::new(request, doc, name.to_owned(), over, self.rights));
+    }
+
+    /// `item`'s save is still to be answered: as `EnvEditorUi::resume`.
+    pub fn resume(&mut self, item: Uuid) -> bool {
+        let sent = match self.sent.take_if(|sent| sent.is_over(item)) {
+            Some(sent) => sent,
+            None => match self.away.back(item) {
+                Some(sent) => sent,
+                None => return false,
+            },
+        };
+        self.start(sent.doc.clone(), Some(item), sent.rights());
+        self.message = None;
+        self.dirty = true;
+        self.saving = Some(sent.request());
+        self.sent = Some(sent);
+        true
+    }
+
+    /// As `EnvEditorUi::save_refused`.
+    pub fn save_refused(&mut self, error: String) {
+        self.sent = None;
+        self.dirty = true;
+        // (while another item loads, a notice tells it)
+        self.message = self.loading.is_none().then_some((error, true));
+    }
+
+    /// As `EnvEditorUi::away_answered`.
+    pub fn away_answered(&mut self, request: Uuid) -> Option<(String, Option<Uuid>)> {
+        self.away.answered(request)
+    }
+
+    /// As `EnvEditorUi::forget_saves`.
+    pub fn forget_saves(&mut self) {
+        *self = DayEditorUi::default();
+    }
+
+    /// The name of the day on its way.
+    pub fn sent_name(&self) -> Option<&str> {
+        self.sent.as_ref().map(|sent| sent.name.as_str())
+    }
+
+    /// Another day takes the window: the answer of a save under way is no
+    /// longer its own (`EnvEditorUi::leave_save`).
+    fn leave_save(&mut self) {
+        self.saving = None;
+        self.away.left(self.sent.take());
+    }
+
     pub fn start(&mut self, mut doc: DayDoc, item: Option<Uuid>, rights: Rights) {
         doc.ensure_defaults();
         self.open = true;
@@ -194,6 +272,7 @@ impl DayEditorUi {
         self.rights = rights;
         self.dirty = false;
         self.loading = None;
+        self.leave_save();
         self.track = TRACK_GROUND;
         self.sky_track = TRACK_GROUND;
         self.pos = 0.0;
@@ -259,14 +338,73 @@ impl DayEditorUi {
     }
 
     pub fn close(&mut self) {
-        *self = DayEditorUi::default();
+        self.leave_save();
+        *self = DayEditorUi {
+            away: std::mem::take(&mut self.away),
+            ..DayEditorUi::default()
+        };
     }
 
-    /// A parcel context whose parcel is not in the agent's region (left by
-    /// a crossing, About Land closed or not): its commit would change the
-    /// parcel of that local id in the region entered.
-    pub fn parcel_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
-        matches!(self.context, DayContext::Parcel(_)) && self.parcel_region != agent_region
+    /// The editor closes: it is handed back as it was, for `refused`, with
+    /// its day when that one was changed since it was opened. The saves still
+    /// to be answered stay here, for `away_answered`.
+    pub fn commit(&mut self) -> (DayEditorUi, Option<aurora_llsd::Llsd>) {
+        self.leave_save();
+        let away = std::mem::take(&mut self.away);
+        let sent = std::mem::replace(
+            self,
+            DayEditorUi {
+                away,
+                ..DayEditorUi::default()
+            },
+        );
+        let day = sent
+            .doc
+            .as_ref()
+            .map(DayDoc::to_llsd)
+            .filter(|day| sent.committed.as_ref() != Some(day));
+        (sent, day)
+    }
+
+    /// The day of the commit that closed the editor was refused: the editor
+    /// is there again as it was `sent`, with why. False, the edit let go,
+    /// when another day is open now.
+    pub fn refused(&mut self, sent: DayEditorUi, message: (String, bool)) -> bool {
+        if self.open {
+            return false;
+        }
+        // (`commit` left the saves under way here)
+        let away = std::mem::take(&mut self.away);
+        *self = DayEditorUi { away, ..sent };
+        self.given_back = true;
+        self.message = Some(message);
+        true
+    }
+
+    /// The edited parcel, when it is the one `selected`, as it is now.
+    pub fn keep_parcel(&mut self, selected: Option<(aurora_net::RegionHandle, &std::sync::Arc<aurora_net::ParcelInfo>)>) {
+        if let Some((region, parcel)) = selected
+            && self.region == Some(region)
+            && self.context == DayContext::Parcel(parcel.local_id)
+        {
+            self.parcel = Some(parcel.clone());
+        }
+    }
+
+    /// An editor a refusal opened again: its commit is off while the agent
+    /// may not change its parcel (a role, the god level or the parcel's owner
+    /// changed), whichever one is selected.
+    pub fn follow_rights(&mut self, agent: &crate::world::land::AgentRights, extended: bool) {
+        if let Some(parcel) = &self.parcel {
+            self.commit_lost = !crate::world::env_apply::can_update_parcel(parcel, agent, extended);
+        }
+    }
+
+    /// A parcel or region context that is not in the agent's region (left by
+    /// a crossing, About Land closed or not): its day cannot be changed from
+    /// here.
+    pub fn elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
+        self.context != DayContext::Inventory && self.region != agent_region
     }
 
     /// The day as rendered (cached).
@@ -285,16 +423,30 @@ impl DayEditorUi {
         Some(doc.frames_at(day, pos, sky_track))
     }
 
-    /// The editor follows a save (onInventoryCreated / Updated).
+    /// The editor follows a save (onInventoryCreated / Updated), clean unless
+    /// the day changed since it was sent.
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
-        if let Some(doc) = &mut self.doc {
-            doc.set_name(name);
+        // what was changed since is still to be saved, the name included
+        let sent = self.sent.take().map(|sent| sent.doc);
+        let renamed = sent.as_ref().is_some_and(|sent| self.renamed_since(sent));
+        self.dirty = renamed || sent.is_some() && sent != self.doc;
+        if !renamed {
+            if let Some(doc) = &mut self.doc {
+                doc.set_name(name);
+            }
+            self.name = name.to_owned();
         }
-        self.name = name.to_owned();
         self.item = Some(item);
-        self.rights = rights;
-        self.dirty = false;
-        self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
+        // settings that may not be transferred never become so by a save (a
+        // no-transfer frame or track taken since;
+        // LLFloaterEditEnvironmentBase::loadInventoryItem takes it as can_trans)
+        let transfer = rights.transfer && self.rights.transfer;
+        self.rights = Rights { transfer, ..rights };
+        // (under the item that loads, it would be said of that one)
+        self.message = self
+            .loading
+            .is_none()
+            .then(|| (aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
     fn changed(&mut self, out: &mut Vec<DayAction>) {
@@ -1169,21 +1321,229 @@ mod window_tests {
 }
 
 #[cfg(test)]
-mod parcel_region_tests {
+mod region_tests {
     use super::*;
 
-    /// The day editor keeps its parcel's region: after About Land closes
-    /// (no selection) and a crossing, the commit is refused.
+    /// The day editor keeps the region of its parcel, or the one whose day it
+    /// is: after About Land closes (no selection) and a crossing, the commit
+    /// is refused.
     #[test]
-    fn a_parcel_day_is_committed_only_in_its_region() {
+    fn a_day_is_committed_only_in_its_region() {
         let mut editor = DayEditorUi {
             context: DayContext::Parcel(4),
-            parcel_region: Some(7),
+            region: Some(7),
             ..Default::default()
         };
-        assert!(!editor.parcel_elsewhere(Some(7)));
-        assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
-        editor.context = DayContext::Region;
-        assert!(!editor.parcel_elsewhere(Some(8)));
+        for context in [DayContext::Parcel(4), DayContext::Region] {
+            editor.context = context;
+            assert!(!editor.elsewhere(Some(7)));
+            assert!(editor.elsewhere(Some(8)), "crossed into another region");
+        }
+        editor.context = DayContext::Inventory;
+        assert!(!editor.elsewhere(Some(8)));
+    }
+
+    /// A refused commit opens the editor again with its day, unless another
+    /// one was opened meanwhile.
+    #[test]
+    fn a_refused_day_comes_back_with_its_edit() {
+        let why = || ("Not applied".to_owned(), true);
+        let sent = || DayEditorUi {
+            open: true,
+            dirty: true,
+            context: DayContext::Parcel(4),
+            region: Some(7),
+            ..Default::default()
+        };
+        let mut editor = DayEditorUi::default();
+        assert!(editor.refused(sent(), why()));
+        assert!(editor.open && editor.dirty && editor.context == DayContext::Parcel(4));
+        assert!(editor.given_back, "kept when another parcel is selected");
+        assert_eq!(editor.region, Some(7));
+        assert_eq!(editor.message, Some(why()));
+
+        let mut editor = DayEditorUi {
+            open: true,
+            context: DayContext::Region,
+            ..Default::default()
+        };
+        assert!(!editor.refused(sent(), why()));
+        assert!(editor.context == DayContext::Region && !editor.dirty);
+    }
+
+    /// An editor opened again by a refusal follows the right to change its
+    /// own parcel, another one selected or none.
+    #[test]
+    fn a_day_given_back_follows_the_right_to_its_own_parcel() {
+        use crate::world::land::{AgentRights, powers};
+        let (me, group) = (Uuid::from_u128(1), Uuid::from_u128(3));
+        let parcel = |local_id, owner_id| {
+            std::sync::Arc::new(aurora_net::ParcelInfo {
+                local_id,
+                owner_id,
+                group_id: group,
+                is_group_owned: owner_id == group,
+                region_allow_env_override: true,
+                ..Default::default()
+            })
+        };
+        let member = |powers| {
+            vec![aurora_net::GroupMembership {
+                id: group,
+                name: "Land group".into(),
+                insignia: Uuid::nil(),
+                powers,
+                accept_notices: true,
+                list_in_profile: true,
+                contribution: 0,
+            }]
+        };
+        let (with, without) = (member(powers::LAND_ALLOW_ENVIRONMENT), member(0));
+        let agent = |groups, god| AgentRights { id: me, groups, god };
+        let mut editor = DayEditorUi {
+            open: true,
+            given_back: true,
+            context: DayContext::Parcel(4),
+            region: Some(7),
+            ..Default::default()
+        };
+        editor.keep_parcel(Some((7, &parcel(4, group))));
+        editor.follow_rights(&agent(&with, false), true);
+        assert!(!editor.commit_lost);
+        // another parcel, the same number in another region, none: its own
+        // stays the one looked at
+        for selected in [Some((7, parcel(5, group))), Some((8, parcel(4, group))), None] {
+            editor.keep_parcel(selected.as_ref().map(|(region, p)| (*region, p)));
+            assert_eq!(editor.parcel, Some(parcel(4, group)));
+            editor.follow_rights(&agent(&without, false), true);
+            assert!(editor.commit_lost, "the role is lost");
+            editor.follow_rights(&agent(&without, true), true);
+            assert!(!editor.commit_lost, "a god may");
+            editor.follow_rights(&agent(&with, false), false);
+            assert!(editor.commit_lost, "no extended environment");
+            editor.follow_rights(&agent(&with, false), true);
+            assert!(!editor.commit_lost, "the role is back");
+        }
+        // selected again, sold meanwhile
+        editor.keep_parcel(Some((7, &parcel(4, Uuid::from_u128(2)))));
+        editor.follow_rights(&agent(&with, false), true);
+        assert!(editor.commit_lost);
+    }
+
+    /// From the commit of a changed day to its refusal: the day edited is
+    /// there again, and is still a change to commit.
+    #[test]
+    fn a_changed_day_goes_through_a_refusal_unharmed() {
+        let mut doc = DayDoc::from_llsd(aurora_llsd::llsd_map! {"type" => "daycycle"}).expect("day");
+        doc.ensure_defaults();
+        let mut editor = DayEditorUi {
+            open: true,
+            committed: Some(doc.to_llsd()),
+            doc: Some(doc),
+            context: DayContext::Parcel(4),
+            region: Some(7),
+            ..Default::default()
+        };
+        // opened and committed as it was: nothing to send
+        let (same, day) = editor.commit();
+        assert!(day.is_none() && !editor.open);
+        editor = same;
+        let edited = editor.doc.as_mut().expect("the day");
+        edited.set_name("Edited");
+        let edited = edited.clone();
+        let (sent, day) = editor.commit();
+        assert_eq!(day, Some(edited.to_llsd()));
+        assert!(!editor.open && editor.doc.is_none());
+        // the region was left before the answer
+        assert!(editor.refused(sent, ("Not applied".to_owned(), true)));
+        assert!(editor.open && editor.doc.as_ref() == Some(&edited));
+        assert!(editor.elsewhere(Some(8)) && !editor.elsewhere(Some(7)));
+        assert_eq!(editor.commit().1, Some(edited.to_llsd()));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    fn day(name: &str) -> DayDoc {
+        let mut doc = DayDoc::from_llsd(DayCycle::fixed(Default::default(), Default::default()).settings_llsd()).expect("a day");
+        doc.set_name(name);
+        doc
+    }
+
+    /// As the sky and water editor (`env_editor`): a save's answer belongs to
+    /// the day it was sent for, and what changed since stays to be saved.
+    #[test]
+    fn a_saves_answer_belongs_to_the_day_it_was_sent_for() {
+        let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
+        let mut ui = DayEditorUi::default();
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a), "Dawn");
+        ui.start(day("Dusk"), Some(b), Rights::FREE);
+        assert!(ui.saving.is_none());
+        // the first one opened again takes its save up, closed or not
+        ui.close();
+        assert!(ui.resume(a) && ui.dirty && ui.saving == Some(request));
+        assert_eq!(ui.doc.as_ref().map(DayDoc::name), Some("Dawn"));
+        // another one loads over it: its save is still the window's, for the
+        // day shown again if that fails
+        ui.start_loading(b);
+        assert_eq!((ui.saving.take(), ui.sent_name()), (Some(request), Some("Dawn")));
+        ui.saved(a, "Dawn", Rights::FREE);
+        assert!(ui.item == Some(a) && !ui.dirty && ui.message.is_none());
+        // opened in its place: the inventory's, a new item's too
+        for over in [Some(a), None] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(request, over, "Dawn");
+            ui.start(day("Dusk"), Some(b), Rights::FREE);
+            assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), over)));
+            assert!(!ui.resume(a));
+        }
+        // applied to a parcel right after a save: that save is still told,
+        // the editor closed or given back by a refusal
+        for refused in [false, true] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(request, None, "Dawn");
+            let (sent, _) = ui.commit();
+            assert!(!ui.open && sent.saving.is_none() && sent.sent_name().is_none());
+            if refused {
+                assert!(ui.refused(sent, ("no".into(), true)));
+                assert!(ui.open && ui.saving.is_none());
+            }
+            assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), None)));
+        }
+        // refused: opened again, it is the inventory's
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a), "Dawn");
+        ui.saving = None;
+        ui.save_refused("no".into());
+        ui.close();
+        assert!(!ui.resume(a));
+        for changed in [false, true] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.dirty = true;
+            ui.save_sent(request, Some(a), "Dawn");
+            if changed && let Some(doc) = &mut ui.doc {
+                let key = doc.tracks[TRACK_GROUND][0].1.clone();
+                doc.tracks[TRACK_GROUND].push((0.5, key));
+            }
+            ui.saving = None;
+            ui.saved(a, "Dawn", Rights::FREE);
+            assert_eq!(ui.dirty, changed);
+            assert_eq!(ui.rights, Rights::FREE);
+        }
+        // renamed since, and a no-transfer track accepted since
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a), "Dawn");
+        if let Some(doc) = &mut ui.doc {
+            doc.set_name("Noon");
+        }
+        ui.name = "Noon".into();
+        ui.accept_no_trans(NoTransLoad::Track(day("Dusk")), &mut Vec::new());
+        ui.saving = None;
+        ui.saved(a, "Dawn", Rights::FREE);
+        assert!(ui.dirty && !ui.rights.transfer);
+        assert_eq!((ui.name.as_str(), ui.doc.as_ref().map(DayDoc::name)), ("Noon", Some("Noon")));
     }
 }

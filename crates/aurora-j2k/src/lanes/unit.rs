@@ -4,7 +4,7 @@ use super::coder::Coder;
 use super::in_flight::InFlight;
 use super::look::Look;
 use super::registers::{Kind, MOST, Register, get, set};
-use super::tables::{CLASSES, COLUMN, CONTEXTS};
+use super::tables::{COLUMN, CONTEXTS};
 use super::visit::Paths;
 use super::way::Way;
 
@@ -58,7 +58,7 @@ pub struct Unit<K: Kind> {
     pub sign_due_bytes: K::Lanes,
     /// Clean-up: what the next decision is about (`step::SAMPLE` and those after it).
     pub phase: K::Lanes,
-    /// The band of each lane, as the tables of the contexts ask for it.
+    /// The band of each lane, as the tables of the contexts ask for it (`Way::CLASSES`).
     pub class: [K::Lanes; 2],
     /// The lanes that have a block.
     pub live: u32,
@@ -168,7 +168,7 @@ impl<K: Kind> Unit<K> {
         for (register, state) in self.states.iter_mut().zip(block.states) {
             set_byte::<K>(register, lane, state);
         }
-        for (register, class) in self.class.iter_mut().zip(&CLASSES) {
+        for (register, class) in self.class.iter_mut().zip(<K::Way>::CLASSES) {
             set_byte::<K>(register, lane, class[usize::from(block.band)]);
         }
         self.stream[lane] = block.source.stream.bits.as_ptr();
@@ -301,7 +301,7 @@ impl<K: Kind> Unit<K> {
         let g = self.turn % 4;
         self.turn += 1;
         let own = look.group[g];
-        let place = self.place[g].add_32(self.taken.look_up(look.of_group[0][g])).min_32(self.end[g]);
+        let place = self.place[g].add_32(self.taken.pick(look.of_group[0][g])).min_32(self.end[g]);
         self.place[g] = place;
         self.taken = self.taken.without(own);
         // (where the bytes of all four groups are)
@@ -419,13 +419,13 @@ pub fn lanes_of(mut mask: u32) -> impl Iterator<Item = usize> {
 #[inline(always)]
 pub fn words_of<K: Kind>(look: &Look<K>, bytes: K::Lanes) -> [K::Lanes; 4] {
     let [a, b, c, d] = look.of_group[0];
-    [bytes.look_up(a), bytes.look_up(b), bytes.look_up(c), bytes.look_up(d)]
+    [bytes.pick(a), bytes.pick(b), bytes.pick(c), bytes.pick(d)]
 }
 /// The same for bytes that are masks: the words are masks too.
 #[inline(always)]
 pub fn masks_of<K: Kind>(look: &Look<K>, bytes: K::Lanes) -> [K::Lanes; 4] {
     let [a, b, c, d] = look.of_group[1];
-    [bytes.look_up(a), bytes.look_up(b), bytes.look_up(c), bytes.look_up(d)]
+    [bytes.pick(a), bytes.pick(b), bytes.pick(c), bytes.pick(d)]
 }
 /// And back; signed words, of which those too large for a byte become the largest one.
 #[inline(always)]

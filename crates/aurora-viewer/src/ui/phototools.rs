@@ -303,7 +303,7 @@ impl PhototoolsUi {
                             loading: state.loading,
                         };
                         let before = env.light.env;
-                        ui.add_enabled_ui(!view.locked, |ui| snapshot::env_rows(ui, p, env.light, &view))
+                        ui.add_enabled_ui(!view.locked, |ui| snapshot::env_rows(ui, p, env.light, &view, false))
                             .response
                             .on_disabled_hover_text(tr!("rlva-blocked"));
                         out.photo_changed |= env.light.env != before;

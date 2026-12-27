@@ -33,6 +33,9 @@ pub struct Stats {
     pub replaced: usize,
     /// ... and the bytes of those that this viewer has removed.
     pub freed: u64,
+    /// Files that the last [`crate::Pack::clear`] could not remove: some other
+    /// program holds them.
+    pub left: usize,
     /// Read, and found damaged.
     pub damaged: u64,
     /// Not read: the disk did not answer.
@@ -63,6 +66,7 @@ pub struct Counts {
     pub lost: AtomicU64,
     pub replaced: AtomicUsize,
     pub freed: AtomicU64,
+    pub left: AtomicUsize,
     pub damaged: AtomicU64,
     pub late: AtomicU64,
 }
@@ -90,6 +94,7 @@ impl Counts {
             lost: self.lost.load(Relaxed),
             replaced: self.replaced.load(Relaxed),
             freed: self.freed.load(Relaxed),
+            left: self.left.load(Relaxed),
             damaged: self.damaged.load(Relaxed),
             late: self.late.load(Relaxed),
         }

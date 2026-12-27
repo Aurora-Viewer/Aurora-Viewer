@@ -10,9 +10,12 @@ use super::snapshot::PhotoFrame;
 use crate::director::{self, Mode};
 use crate::director_render::{self, Finishing, PngWriter, RENDER_TAG, RenderJob, Schedule, Step, Stopped, Writer};
 use crate::director_titles::{self, Place, Tint};
+use crate::film_memory::{self, Fit, Need, Room, Watch};
 use crate::film_sound::{self, SoundWriter};
 use crate::recorder::{self, Pace, Recording, Sink, Tool};
-use aurora_render::{FilmRequest, OverlayEffect, Renderer, SnapshotSpec};
+use crate::snapshot::PausedPart;
+use aurora_render::{FilmRequest, LIVE_FILM_FRAMES, OverlayEffect, Renderer, SnapshotSpec};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
@@ -123,13 +126,23 @@ pub(super) struct Films {
     /// size known).
     render_request: bool,
     job: Option<RenderJob>,
+    /// The video memory watched during it.
+    memory: Option<Watch>,
+    /// It waits for the window to be in front: behind past the driver's
+    /// memory budget, or in gaming mode, every texture is at its last level.
+    behind: crate::snapshot::PausedWait,
+    /// The window's size, and whether a render of the size chosen fits in
+    /// the video memory, as of the last frame: the renderer is not there
+    /// while the interface is drawn.
+    window: Option<(u32, u32)>,
+    fit: Fit,
     /// The renders started so far: the number of the one under way
     /// (`FrameParams::film_job`).
     jobs: u64,
     /// The render whose files are being finished.
     finishing: Option<Finishing>,
-    /// The live film's frame asked of the renderer, and when.
-    live_asked: Option<(u64, Instant)>,
+    /// The live film's frames asked of the renderer.
+    pub(super) live_asked: LiveAsked,
     next_tag: u64,
     /// The live film's sound being written, its encoder, ffmpeg, rate.
     sound: Option<(SoundWriter, &'static str, PathBuf, u32)>,
@@ -137,12 +150,54 @@ pub(super) struct Films {
     to_mux: Option<SoundToMux>,
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
+    /// The threads deleting the sound of films that could not be written,
+    /// once its writer has ended.
+    discarding: Vec<std::thread::JoinHandle<()>>,
     cards: Vec<Card>,
+    /// A live film has begun and has asked for no frame yet.
+    pub(super) live_begins: bool,
     /// The titles' fonts were asked for (`Films::fonts_due`).
     fonts_asked: bool,
 }
 
+/// The live film's frames on their way back from the renderer, the oldest
+/// first: each frame's tag, and when it was asked.
+#[derive(Default)]
+pub(super) struct LiveAsked(VecDeque<(u64, Instant)>);
+
+impl LiveAsked {
+    /// Another frame can be asked.
+    pub(super) fn room(&self) -> bool {
+        self.0.len() < LIVE_FILM_FRAMES
+    }
+
+    /// When the last of them was asked.
+    pub(super) fn last(&self) -> Option<Instant> {
+        self.0.back().map(|(_, asked)| *asked)
+    }
+
+    fn ask(&mut self, tag: u64, now: Instant) {
+        self.0.push_back((tag, now));
+    }
+
+    /// The frame of `tag` came back, or could not be drawn: when it was
+    /// asked. `None` for one that is no longer waited for (an ended film's).
+    fn answered(&mut self, tag: u64) -> Option<Instant> {
+        let at = self.0.iter().position(|(asked, _)| *asked == tag)?;
+        self.0.remove(at).map(|(_, asked)| asked)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 impl Films {
+    /// A render is under way and has a frame of its film to draw at `now`.
+    pub(super) fn frame_due(&self, now: Instant) -> bool {
+        self.job.as_ref().is_some_and(|job| job.frame_due(now))
+    }
+
     /// Whether the titles' fonts are to be loaded now: once, when the
     /// Director first opens. Thousands of system fonts take a second or
     /// more to read, and a render started with the first title would wait
@@ -177,10 +232,17 @@ fn picture_in(frame: (f32, f32), aspect: Option<f32>) -> [f32; 4] {
     }
 }
 
+impl Films {
+    /// A render is under way.
+    pub(super) fn rendering(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 impl App {
     /// A render is under way.
     pub(super) fn director_rendering(&self) -> bool {
-        self.director.films.job.is_some()
+        self.director.films.rendering()
     }
 
     /// The number of the render under way (`FrameParams::film_job`).
@@ -191,6 +253,11 @@ impl App {
     /// A film's files are being finished (the render's, the sound added).
     pub(super) fn director_films_finishing(&self) -> bool {
         self.director.films.finishing.is_some() || self.director.films.muxing.is_some() || self.director.films.to_mux.is_some()
+    }
+
+    /// The sound of a film that could not be written is still being deleted.
+    pub(super) fn director_sound_discarding(&self) -> bool {
+        self.director.films.discarding.iter().any(|thread| !thread.is_finished())
     }
 
     /// At the start of a frame, during a render: the world's instant for it
@@ -255,6 +322,7 @@ impl App {
             tag,
             size: Some(job.size),
             huds: job.huds,
+            first: false,
             shutter,
         });
         self.snapshots.capturing = Some(SnapshotSpec {
@@ -286,8 +354,10 @@ impl App {
 
     /// Start the render asked: the track from its start, at the size and
     /// in the format chosen, into a new file (or folder of images) of the
-    /// films' folder.
-    fn director_render_start(&mut self, window: (u32, u32)) {
+    /// films' folder. Not when the video memory has no room for it: the
+    /// message says so, and the size stays the user's.
+    fn director_render_start(&mut self, renderer: &Renderer) {
+        let window = renderer.size();
         let d = &self.director.d;
         if !d.can_play() || self.director_restricted() || self.director.recording.is_some() || self.director_films_finishing() {
             return;
@@ -296,6 +366,21 @@ impl App {
         let fps = options.rate();
         let size = director_render::render_size(options.resolution, window, d.format.aspect(), options.format);
         let schedule = Schedule::new(d.track.duration(), fps);
+        let need = self.director_render_need(renderer, size);
+        let free = self.director_memory_free(renderer);
+        let fits = need.fits(free);
+        log::info!(
+            "director: a render of {}x{} takes {} MB of video memory, {} free: {}",
+            size.0,
+            size.1,
+            need.bytes() >> 20,
+            free.map_or("an unknown amount".to_owned(), |free| format!("{} MB", free >> 20)),
+            if fits { "it fits" } else { "not started" }
+        );
+        if !fits {
+            // (the Output section says why, `Films::fit`)
+            return;
+        }
         let folder = recorder::default_folder();
         if let Err(e) = std::fs::create_dir_all(&folder) {
             self.director.film = Some(Err(format!("{}: {e}", folder.display())));
@@ -350,6 +435,7 @@ impl App {
         self.director.d.stop();
         self.director.d.scrub(0.0);
         self.director.film = None;
+        self.director.out_of_memory = false;
         let mut job = RenderJob::new(writer, size, schedule, base, out, huds);
         // the titles are drawn for the window's height so far
         if self.director.d.finish.titles.iter().any(|t| !t.text.trim().is_empty()) {
@@ -360,6 +446,82 @@ impl App {
             Some((open, count)) => job.with_shutter(open, count),
             None => job,
         });
+        self.director.films.memory = Some(Watch::default());
+        self.director.films.behind = Default::default();
+    }
+
+    /// The video memory a render of `size` takes beside what the viewer
+    /// holds.
+    fn director_render_need(&self, renderer: &Renderer, size: (u32, u32)) -> Need {
+        let shutter = self.director.d.motion_blur.is_some();
+        let lists_fit = renderer.blend_lists_fit(u64::from(size.0) * u64::from(size.1));
+        let targets = film_memory::film_targets(self.photo_target_memory(), lists_fit);
+        let per_pixel = film_memory::film_pixel(targets, self.photo_pixel_cost(renderer).0);
+        Need::new(size, per_pixel, shutter)
+    }
+
+    /// The video memory free, as last read: no driver call.
+    fn director_memory_free(&self, renderer: &Renderer) -> Option<u64> {
+        let budget = renderer.video_memory.free_lasting();
+        film_memory::free(self.scene.textures.card_memory(), budget)
+    }
+
+    /// Whether a render of `size` fits in the memory `free`, and which of
+    /// the sizes offered does.
+    fn director_render_fit(&self, renderer: &Renderer, size: (u32, u32), free: Option<u64>) -> Fit {
+        let options = &self.settings.director_record;
+        let aspect = self.director.d.format.aspect();
+        let others = director_render::Resolution::ALL.map(|resolution| {
+            let size = director_render::render_size(resolution, renderer.size(), aspect, options.format);
+            ((resolution, size), self.director_render_need(renderer, size))
+        });
+        let need = self.director_render_need(renderer, size);
+        Fit::of(free, need, &others)
+    }
+
+    /// Each frame of a render: it waits while the video memory is short,
+    /// then stops. Behind past the driver's budget it waits without end, as
+    /// a photo does (`snapshot::PausedWait`), until the window is in front
+    /// and its textures in view have loaded again.
+    fn director_render_room(&mut self, renderer: &Renderer) {
+        // (what is free now: the lowest budget of the last minute would keep
+        // it waiting long after the room is back)
+        let free = film_memory::free(self.scene.textures.card_memory(), renderer.video_memory.free_now());
+        let textures = &self.scene.textures;
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
+        let films = &mut self.director.films;
+        let (Some(job), Some(memory)) = (films.job.as_mut(), films.memory.as_mut()) else {
+            return;
+        };
+        let now = Instant::now();
+        let behind = films.behind.next(now, paused, pending, passes);
+        let room = if behind == PausedPart::Draw {
+            memory.update(free, now)
+        } else {
+            // (the time behind does not count towards the stop)
+            *memory = Watch::default();
+            Room::Enough
+        };
+        if behind == PausedPart::StartOver {
+            job.draw_again();
+        }
+        let free_mb = free.unwrap_or(0) >> 20;
+        let waits = room != Room::Enough || behind != PausedPart::Draw;
+        if waits != job.waits {
+            if !waits {
+                log::info!("director: {free_mb} MB of video memory free, the render goes on");
+            } else if behind != PausedPart::Draw {
+                log::warn!("director: the 3D view is paused (behind with the video memory short, or gaming mode), the render waits for it");
+            } else {
+                log::warn!("director: {free_mb} MB of video memory free, the render waits for room");
+            }
+            job.waits = waits;
+        }
+        if room == Room::Stop {
+            log::warn!("director: {free_mb} MB of video memory free, the room did not come back");
+            self.director_render_stop(Some(aurora_i18n::tr!("director-render-ran-short").to_owned()));
+        }
     }
 
     /// End the render: its writer finishes what it has (the frames written
@@ -368,6 +530,7 @@ impl App {
         let Some(job) = self.director.films.job.take() else {
             return;
         };
+        self.director.films.memory = None;
         let (done, count) = job.progress();
         match &why {
             None => log::info!("director: render of {count} frames drawn, finishing its files"),
@@ -384,6 +547,15 @@ impl App {
         self.director.d.stop();
     }
 
+    /// The renderer is replaced (a lost graphics card): the frames asked of
+    /// it never come. A render still under way stops, where the loss came
+    /// after this frame's own look at it (`director_films_after`); a live
+    /// film asks the new renderer.
+    pub(super) fn director_films_lost(&mut self) {
+        self.director.films.live_asked.clear();
+        self.director_render_stop(Some(aurora_i18n::tr!("director-render-draw-failed").to_owned()));
+    }
+
     /// Escape, or Cancel: the render stops; true when there was one.
     pub(super) fn director_render_cancel(&mut self) -> bool {
         if !self.director_rendering() {
@@ -396,13 +568,26 @@ impl App {
     /// Before the frame is sent: Render pressed starts one.
     pub(super) fn director_render_frame(&mut self, renderer: &Renderer) {
         if std::mem::take(&mut self.director.films.render_request) && !self.director_rendering() {
-            self.director_render_start(renderer.size());
+            self.director_render_start(renderer);
         }
+        self.director.films.window = Some(renderer.size());
+        self.director.films.fit = self.director_render_fit_now(renderer);
     }
 
-    /// A frame of the live film is due: this frame's 3D view is asked of the
-    /// renderer, read back later (`director_films_after`).
-    pub(super) fn director_film_ask(&mut self, renderer: &mut Renderer, huds: bool) {
+    /// Whether a render of the size chosen fits, while the Director's
+    /// window can say so.
+    fn director_render_fit_now(&self, renderer: &Renderer) -> Fit {
+        let options = &self.settings.director_record;
+        if !self.panels.director || !options.render || self.director_rendering() {
+            return Fit::Whole;
+        }
+        let size = director_render::render_size(options.resolution, renderer.size(), self.director.d.format.aspect(), options.format);
+        self.director_render_fit(renderer, size, self.director_memory_free(renderer))
+    }
+
+    /// A frame of the live film is due `now`: this frame's 3D view is asked of
+    /// the renderer, read back later (`director_films_after`).
+    pub(super) fn director_film_ask(&mut self, renderer: &mut Renderer, huds: bool, now: Instant) {
         let films = &mut self.director.films;
         let tag = films.next_tag & !RENDER_TAG;
         films.next_tag = films.next_tag.wrapping_add(1);
@@ -410,10 +595,10 @@ impl App {
             tag,
             size: None,
             huds,
+            first: std::mem::take(&mut films.live_begins),
             shutter: None,
         });
-        films.live_asked = Some((tag, Instant::now()));
-        self.director.record_pending = true;
+        films.live_asked.ask(tag, now);
     }
 
     /// The live film's sound starts with its picture: the engine's mix of
@@ -465,11 +650,13 @@ impl App {
             }
             Err(why) => {
                 // (the sound of a film that could not be written goes too)
-                std::thread::spawn(move || {
+                let discarding = &mut self.director.films.discarding;
+                discarding.retain(|thread| !thread.is_finished());
+                discarding.push(std::thread::spawn(move || {
                     if let Ok((path, _)) = sound.sound.join() {
                         let _ = std::fs::remove_file(path);
                     }
-                });
+                }));
                 self.director.film = Some(Err(why));
             }
         }
@@ -492,14 +679,9 @@ impl App {
                 }
                 continue;
             }
-            let Some((tag, asked)) = self.director.films.live_asked else {
+            let Some(asked) = self.director.films.live_asked.answered(film.tag) else {
                 continue;
             };
-            if tag != film.tag {
-                continue;
-            }
-            self.director.films.live_asked = None;
-            self.director.record_pending = false;
             let Some((width, height, pixels)) = film.pixels else {
                 continue;
             };
@@ -514,8 +696,7 @@ impl App {
             }
         }
         if self.director.recording.is_none() {
-            self.director.films.live_asked = None;
-            self.director.record_pending = false;
+            self.director.films.live_asked.clear();
         }
         if let Some(job) = self.director.films.job.as_mut() {
             let fed = job.feed();
@@ -532,6 +713,14 @@ impl App {
                 self.director_render_stop(None);
             }
         }
+        self.director_render_room(renderer);
+        self.director_files_poll();
+        self.director_cards(renderer);
+    }
+
+    /// The files being finished on threads: a render's, and the live film
+    /// given its sound.
+    pub(super) fn director_files_poll(&mut self) {
         if let Some(done) = self.director.films.finishing.as_mut().and_then(Finishing::done) {
             self.director.films.finishing = None;
             match &done {
@@ -557,7 +746,6 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        self.director_cards(renderer);
     }
 
     /// The height a title card is drawn for: the render's picture, or the
@@ -760,21 +948,30 @@ impl App {
     /// What the Output section shows of a render.
     pub(super) fn director_render_state(&self) -> crate::ui::director_output::RenderState {
         let options = &self.settings.director_record;
-        let window = self.gfx.as_ref().map_or((1920, 1080), |g| g.renderer.size());
+        let window = self.director.films.window.unwrap_or((1920, 1080));
         let job = self.director.films.job.as_ref();
         let sound = match &self.director.ffmpeg {
             super::director::Ffmpeg::Ready(tool) => tool.audio_encoder(options.format),
             _ => None,
+        };
+        let size = job.map_or_else(
+            || director_render::render_size(options.resolution, window, self.director.d.format.aspect(), options.format),
+            |job| job.size,
+        );
+        // (during a render: what it does, not what a new one could)
+        let memory = match &self.director.films.memory {
+            Some(memory) if job.is_some() && memory.waits() => Fit::Waits,
+            _ if job.is_some() && self.director.films.behind.waiting() => Fit::WaitsFront,
+            _ if job.is_some() => Fit::Whole,
+            _ => self.director.films.fit,
         };
         crate::ui::director_output::RenderState {
             progress: job.map(|job| {
                 let (done, count) = job.progress();
                 (done, count, job.time_left(Instant::now()))
             }),
-            size: job.map_or_else(
-                || director_render::render_size(options.resolution, window, self.director.d.format.aspect(), options.format),
-                |job| job.size,
-            ),
+            size,
+            memory,
             can_render: self.director.d.can_play() && !self.director_restricted(),
             sound,
         }
@@ -829,6 +1026,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_user_s_frame_rate_limit_is_back_once_the_render_is_over() {
+        let settings = crate::settings::Settings {
+            fps_cap: true,
+            fps_limit: 60,
+            ..Default::default()
+        };
+        // in front, in the world
+        let start = Instant::now();
+        let rate_at =
+            |films: &Films, now| super::super::frame_limits(films.frame_due(now))(&settings, true, false, true, 144.0, false, None);
+        let rate = |films: &Films| rate_at(films, start + std::time::Duration::from_secs(1));
+        let mut films = Films::default();
+        assert_eq!(rate(&films), 60.0, "no render: a live recording either");
+        let root = std::env::temp_dir().join(format!("aurora-render-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let schedule = Schedule::new(1.0, 24);
+        let writer = Writer::Png(PngWriter::start(root.clone(), "f".to_owned(), schedule.count(), (2, 2)));
+        films.job = Some(RenderJob::new(
+            writer,
+            (2, 2),
+            schedule,
+            (start + std::time::Duration::from_millis(500), 0.0),
+            root.clone(),
+            false,
+        ));
+        assert_eq!(rate(&films), 0.0, "no limit");
+        assert_eq!(rate_at(&films, start), 60.0, "nothing to draw yet");
+        // finished, stopped or failed: `director_render_stop` takes the job
+        let job = films.job.take().expect("the render");
+        assert_eq!(rate(&films), 60.0);
+        // (while its files are finished too)
+        let mut finishing = job.finish();
+        while finishing.done().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_picture_stands_between_the_format_s_bars() {
         assert_eq!(picture_in((1920.0, 1080.0), None), [0.0, 0.0, 1920.0, 1080.0]);
         let [x, y, w, h] = picture_in((1920.0, 1080.0), Some(2.0));
@@ -837,6 +1073,35 @@ mod tests {
         let [x, y, w, h] = picture_in((1920.0, 1080.0), Some(1.0));
         assert_eq!((x, y, w, h), (420.0, 0.0, 1080.0, 1080.0));
         assert_eq!(picture_in((0.0, 0.0), Some(f32::NAN)), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_live_films_frames_come_back_each_with_its_own_time() {
+        let start = Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut asked = LiveAsked::default();
+        assert!(asked.room());
+        assert_eq!(asked.last(), None);
+        asked.ask(7, at(0));
+        assert!(asked.room(), "a second one goes while the first is on its way");
+        asked.ask(8, at(42));
+        assert!(asked.room(), "and a third one");
+        assert_eq!(asked.last(), Some(at(42)));
+        // one that could not be drawn is answered before the older one
+        assert_eq!(asked.answered(8), Some(at(42)));
+        assert_eq!(asked.last(), Some(at(0)));
+        asked.ask(9, at(84));
+        asked.ask(11, at(125));
+        assert!(!asked.room());
+        assert_eq!(asked.answered(7), Some(at(0)));
+        assert_eq!(asked.answered(7), None, "once");
+        // the film ends, or the graphics card is lost: the one on its way is
+        // no longer waited for, and the next film has its whole room
+        asked.clear();
+        assert!(asked.room());
+        assert_eq!(asked.answered(9), None);
+        asked.ask(10, at(126));
+        assert!(asked.room());
     }
 
     #[test]
