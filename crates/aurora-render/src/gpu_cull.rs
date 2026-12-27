@@ -237,10 +237,6 @@ pub mod frame_flags {
     /// reach (shadow_occlusion.rs): for the readback alone, set after the
     /// frame's uniform was written, never read by the shader.
     pub const SHADOWS_TESTED: u32 = 32768;
-    /// The main view draws my avatar as first-person arms, placed from the
-    /// camera: what can show in them is in view wherever the body is.
-    /// (The top bit: those from 16 on are the projector maps', `SPOT`.)
-    pub const VIEW_ARMS: u32 = 1 << 31;
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -506,7 +502,10 @@ pub struct CullFrame {
     /// the rain's shelter (`frame_flags::SPOT_SHELTER`).
     pub groups: [u32; 4],
     /// The fade at the draw distance: how far inside it an object starts to
-    /// go (m; 0: none fades), how much of one a frame adds or takes.
+    /// go (m; 0: none fades), how much of one a frame adds or takes. Then,
+    /// not 0: the main view draws my avatar as first-person arms, placed from
+    /// the camera, and what can show in them is in view wherever the body is
+    /// (here because `frame_flags` has no bit left).
     pub edge: [f32; 4],
     /// Side planes of the widened camera frustum. The receiver check
     /// works relative to the eye, so only their inward normals are used.
@@ -542,9 +541,6 @@ impl CullFrame {
             if show {
                 flags |= frame_flags::SHOW_SELF;
             }
-            if view.view_arms {
-                flags |= frame_flags::VIEW_ARMS;
-            }
         }
         for (k, s) in spots.iter().enumerate() {
             if s.is_some() {
@@ -568,7 +564,12 @@ impl CullFrame {
             dist: [view.shadow_distance, view.reflection_distance, view.pixel_scale, merge_size],
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
-            edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            edge: [
+                view.edge[0],
+                view.edge[1],
+                f32::from(u8::from(view.first_person.is_some() && view.view_arms)),
+                0.0,
+            ],
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
         }
@@ -797,7 +798,7 @@ pub fn face_bins_from(
         return (0, false);
     }
     let fl = frame.sizes[3];
-    let framed = if own_first_person && fl & frame_flags::VIEW_ARMS != 0 {
+    let framed = if own_first_person && frame.edge[2] != 0.0 {
         o.flags & object_flags::VIEW_ARM != 0
     } else {
         sphere_in(&frame.planes, c, r)
@@ -2163,7 +2164,8 @@ mod tests {
         let bins = |frame: &CullFrame, i| face_bins(frame, &faces, &objects, &spheres, i).0;
         let before: Vec<u32> = (0..3).map(|i| bins(&frame, i)).collect();
         assert!(before.iter().all(|m| m & 1 != 0));
-        frame.sizes[3] |= frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF | frame_flags::VIEW_ARMS;
+        frame.sizes[3] |= frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF;
+        frame.edge[2] = 1.0;
         // a frustum nothing is in
         frame.planes = [[0.0, 0.0, 0.0, -1.0e6]; 6];
         assert_eq!([0, 1, 2].map(|i| bins(&frame, i) & 15), [1, 1, 0]);
@@ -2190,8 +2192,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 56] = [
-            ("F_VIEW_ARMS", frame_flags::VIEW_ARMS),
+        let pairs: [(&str, u32); 55] = [
             ("OBJ_VIEW_ARM", object_flags::VIEW_ARM),
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
@@ -3319,13 +3320,14 @@ mod tests {
         let params = buffer(80, wgpu::BufferUsages::UNIFORM);
         queue.write_buffer(&params, 0, bytemuck::cast_slice(&view_proj.to_cols_array()));
         queue.write_buffer(&params, 64, bytemuck::cast_slice(&[2.0f32.to_bits(), 2.0f32.to_bits(), 1, 0]));
-        let visible = |arms: u32| {
+        let visible = |arms: f32| {
             let mut cull = GpuCull::new(&device);
             let visibility = buffer(8, storage | wgpu::BufferUsages::COPY_SRC);
             queue.write_buffer(&visibility, 0, bytemuck::cast_slice(&[1u32, 1]));
             let mut frame = frame_for_tests();
             frame.groups[1] = 1;
-            frame.sizes[3] = frame_flags::OCCLUSION | frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF | arms;
+            frame.sizes[3] = frame_flags::OCCLUSION | frame_flags::FIRST_PERSON | frame_flags::SHOW_SELF;
+            frame.edge[2] = arms;
             cull.prepare(&device, &queue, 2, tables.objects.len(), 100, frame);
             let mut encoder = device.create_command_encoder(&Default::default());
             cull.encode(
@@ -3358,8 +3360,8 @@ mod tests {
             let range = read.get_mapped_range(..).expect("mapped");
             crate::readback::u32s(&range[..8]).to_vec()
         };
-        assert_eq!(visible(0), [0, 0], "the wall hides both");
-        assert_eq!(visible(frame_flags::VIEW_ARMS), [1, 0], "but not the weapon drawn from the camera");
+        assert_eq!(visible(0.0), [0, 0], "the wall hides both");
+        assert_eq!(visible(1.0), [1, 0], "but not the weapon drawn from the camera");
     }
 
     /// The compute passes give the reference bins, in record order, for a
@@ -3550,11 +3552,11 @@ mod tests {
         queue.write_buffer(&visibility, 0, bytemuck::cast_slice(&was));
         let mut frame = frame_for_tests();
         // (some of the objects are at the edge of the draw distance)
-        frame.edge = [frame.eye[3] * 0.2, 9000.0, 0.0, 0.0];
+        // and my avatar is drawn as first-person arms
+        frame.edge = [frame.eye[3] * 0.2, 9000.0, 1.0, 0.0];
         frame.groups[1] = 1;
         frame.sizes[3] = frame_flags::FIRST_PERSON
             | frame_flags::SHOW_SELF
-            | frame_flags::VIEW_ARMS
             | frame_flags::SHADOWS
             | frame_flags::REFLECTIONS
             | frame_flags::WATER
