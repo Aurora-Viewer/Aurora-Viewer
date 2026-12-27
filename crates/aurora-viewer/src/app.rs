@@ -1593,8 +1593,8 @@ pub struct App {
     day_fetch: Option<(uuid::Uuid, env_day_editor::DayFetch)>,
     /// A Windlight day being read for the day editor's "Import".
     day_import: Option<std::sync::mpsc::Receiver<env_apply::DayImport>>,
-    /// The ExtEnvironment update an editor sent and waits for.
-    env_applying: Option<env_apply::Applying>,
+    /// The ExtEnvironment updates the editors sent and wait for, in order.
+    env_applying: Vec<env_apply::Applying>,
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
@@ -3039,7 +3039,7 @@ impl App {
             day_editor: Default::default(),
             day_fetch: None,
             day_import: None,
-            env_applying: None,
+            env_applying: Vec::new(),
             env_beacons_saved: None,
             demo: false,
             demo_shirts: None,
@@ -4643,7 +4643,7 @@ impl App {
         self.day_editor.forget_saves();
         self.day_fetch = None;
         self.day_import = None;
-        self.env_applying = None;
+        self.env_applying.clear();
         self.env_beacons_frame();
         self.world.eep.clear_edit();
         // the favourites as they are at the end of the session, for the
@@ -8946,6 +8946,8 @@ impl App {
         if !self.net.wait_viewer_stats(Duration::from_secs(2)) {
             log::debug!("the last viewer statistics report was still being posted at exit");
         }
+        // (after the logout. What it starts is waited for last, below)
+        self.director_end_films();
         if self.capture.is_none() {
             ui::layout::save(&self.egui_ctx);
         }
@@ -9008,6 +9010,10 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
+        // once everything is saved: an encoder may need a while, and a quit
+        // over a stalled graphics card ends the process after 10 s
+        // (`close_while_gpu_stalled`)
+        self.director_finish_before_exit(Duration::from_secs(20));
         event_loop.exit();
     }
 
@@ -21514,6 +21520,9 @@ impl App {
         self.options_ui.joystick = self.joystick.snapshot.clone();
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
+        // (the view angle there is the user's own, under the Director's lens
+        // or the photo mode's too)
+        let lens = self.settings.lend_own_fov();
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
@@ -21524,6 +21533,7 @@ impl App {
         }
         self.sync_appearance_camera();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before_camera);
+        self.settings.take_back_lens(lens);
         if res.toggle_flycam {
             self.toggle_flycam_from_input(false);
         }
