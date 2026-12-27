@@ -365,7 +365,8 @@ struct FrameU {
     /// x: how far the snow lying is drawn (m), whatever falls
     /// (`RainLook::snow_distance`); yzw unused.
     snow_far: [f32; 4],
-    /// Planet curvature (`Curvature::uniform`): xy the main camera, z 1 / 2R.
+    /// Planet curvature (`Curvature::uniform`): xy the main camera, z 1 / 2R;
+    /// w 1 while the far terrain is drawn.
     curvature: [f32; 4],
     /// Aurora Weather's fog (fog.rs `frame_terms`; zero: none).
     fog_look: [[f32; 4]; 7],
@@ -14427,6 +14428,7 @@ impl Backend {
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();
+        u.curvature[3] = f32::from(u8::from(f.far_terrain.is_some() && !f.cutout));
         // the height fog in every view; the main view may read the volume
         // instead (render_frame)
         if let Some((look, ground)) = &self.fog_terms {

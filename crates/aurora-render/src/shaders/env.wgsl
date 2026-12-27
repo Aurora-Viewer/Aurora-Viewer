@@ -1717,18 +1717,21 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
-// How much of the sea is left at `dist` m from a camera `height` m over it,
-// with nothing but sky behind (1: all of it). The flat void water runs out to
-// 16 km, and from a skybox its far edges and corners showed as a grey box
-// under the sky. The Second Life viewer draws nothing past 1,024 m, so from high up
-// the sea fades into the sky by that distance, gradually enough to leave no
-// outline. Near the surface (under 32 m) it reaches as far as before. A curved
-// planet's sea ends at its horizon and is left as it is.
-fn water_far_keep(dist: f32, height: f32) -> f32 {
-    if (frame.curvature.z > 0.0) {
+// How much of the sea is left `along` m away along the ground from a camera
+// `height` m over it, with nothing but sky behind (1: all of it). The flat
+// void water runs out to 16 km, and from a skybox its far edges and corners
+// showed as a grey box under the sky. The Second Life viewer draws nothing
+// past 1,024 m, so from high up the sea fades into the sky by that distance,
+// gradually enough to leave no outline. Along the ground, not from the
+// camera: height alone would fade the sea right below, beside the water kept
+// over a region's seabed. Near the surface (under 32 m) it reaches as far as
+// before. Left as it is: a curved planet's sea, which ends at its horizon,
+// and the sea between the coasts of the far terrain.
+fn water_far_keep(along: f32, height: f32) -> f32 {
+    if (frame.curvature.z > 0.0 || frame.curvature.w > 0.0) {
         return 1.0;
     }
-    return 1.0 - smoothstep(32.0, 256.0, height) * smoothstep(256.0, 1024.0, dist);
+    return 1.0 - smoothstep(32.0, 256.0, height) * smoothstep(256.0, 1024.0, along);
 }
 
 fn water_pixel(in: WaterOut) -> vec4<f32> {
@@ -2596,7 +2599,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // water stays: it would otherwise show dry.
     var keep = 1.0;
     if (d0 <= 0.0) {
-        keep = water_far_keep(dist, frame.camera_pos.z - in.level);
+        keep = water_far_keep(length(rel.xy), frame.camera_pos.z - in.level);
     }
     return vec4<f32>(color * keep, keep);
 }
