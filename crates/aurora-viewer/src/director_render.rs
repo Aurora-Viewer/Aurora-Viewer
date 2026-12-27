@@ -469,6 +469,20 @@ impl RenderJob {
         step
     }
 
+    /// The film has a frame to draw at `now`: titles drawn, not at its end,
+    /// not waiting for video memory or the 3D view (`waits`), the writer
+    /// keeping up, and not ahead of the real clock. Only then the user's frame
+    /// rate limit leaves the render alone (app.rs `render_cap`): the frames in
+    /// between are the window's. With enough frames in flight it still does:
+    /// the window's frames are what brings those back.
+    pub fn frame_due(&self, now: Instant) -> bool {
+        self.titles_until.is_none()
+            && self.next < self.schedule.count()
+            && (!self.waits || self.sub > 0)
+            && self.backlog.is_empty()
+            && self.base.0 + Duration::from_secs_f32(self.film_time(self.next, self.sub)) <= now
+    }
+
     /// The world's instant and clock, and whether it holds still, for this
     /// frame (`snapshot::Hold`). The network's events wait between two film
     /// frames, but not while the render itself waits (`waits`), which may be
@@ -726,6 +740,60 @@ mod tests {
     }
 
     #[test]
+    fn a_render_s_frame_is_due_only_until_it_has_caught_up() {
+        let root = std::env::temp_dir().join(format!("aurora-render-due-{}", std::process::id()));
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        // 11 pictures, one each 0.1 s, of two sub-frames: 0.0125 s and
+        // 0.0375 s after its instant
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 2);
+        assert!(!job.frame_due(at(10)));
+        assert!(job.frame_due(at(15)));
+        // (whatever this frame is: the window's turn, too)
+        job.last_window = base;
+        assert!(matches!(job.plan(at(300)), Step::Window { .. }));
+        assert!(job.frame_due(at(300)));
+        // it caught up: the next sub-frame, then the next picture, not due yet
+        job.asked(0);
+        assert!(!job.frame_due(at(30)));
+        assert!(job.frame_due(at(40)));
+        job.asked(0);
+        assert!(!job.frame_due(at(100)));
+        assert!(job.frame_due(at(120)));
+        // waiting for its titles, and once its last picture is asked
+        job.wait_for_titles(Duration::from_secs(5));
+        assert!(!job.frame_due(at(120)));
+        job.titles_drawn();
+        assert!(job.frame_due(at(120)));
+        job.next = job.schedule.count();
+        assert!(!job.frame_due(at(60_000)));
+        drop(job);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_whose_writer_is_behind_keeps_the_user_s_limit() {
+        let root = std::env::temp_dir().join(format!("aurora-render-behind-{}", std::process::id()));
+        let base = Instant::now();
+        let late = base + Duration::from_millis(500);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        // its frames in flight come back with the window's: no limit
+        job.asked(0);
+        job.asked(1);
+        assert!(job.frame_due(late));
+        // one came back that the writer has no room for: nothing to draw
+        job.asked.pop_front();
+        job.backlog.push_back((0, vec![0; 16]));
+        assert!(!job.frame_due(late));
+        assert!(matches!(job.plan(late), Step::Window { .. }));
+        // the writer took it
+        job.backlog.clear();
+        assert!(job.frame_due(late));
+        drop(job);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_frame_refused_while_an_older_one_is_on_its_way_stops_the_render() {
         let root = std::env::temp_dir().join(format!("aurora-render-refused-{}", std::process::id()));
         let base = Instant::now() - Duration::from_secs(60);
@@ -846,6 +914,25 @@ mod tests {
             job.asked(0);
         }
         assert!(matches!(job.plan(late), Step::Window { .. }), "no other frame is begun");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_that_waits_has_no_frame_due() {
+        let root = std::env::temp_dir().join(format!("aurora-render-wait-due-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 2);
+        let late = job.started;
+        assert!(job.frame_due(late));
+        job.asked(0);
+        // the frame begun is drawn whole, then the user's limit holds the
+        // window's frames until the wait is over
+        job.waits = true;
+        assert!(job.frame_due(late));
+        job.asked(0);
+        assert!(!job.frame_due(late));
+        job.waits = false;
+        assert!(job.frame_due(late));
         let _ = std::fs::remove_dir_all(&root);
     }
 

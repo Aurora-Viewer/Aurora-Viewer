@@ -155,6 +155,11 @@ pub(super) struct Films {
 }
 
 impl Films {
+    /// A render is under way and has a frame of its film to draw at `now`.
+    pub(super) fn frame_due(&self, now: Instant) -> bool {
+        self.job.as_ref().is_some_and(|job| job.frame_due(now))
+    }
+
     /// Whether the titles' fonts are to be loaded now: once, when the
     /// Director first opens. Thousands of system fonts take a second or
     /// more to read, and a render started with the first title would wait
@@ -956,6 +961,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_user_s_frame_rate_limit_is_back_once_the_render_is_over() {
+        let settings = crate::settings::Settings {
+            fps_cap: true,
+            fps_limit: 60,
+            ..Default::default()
+        };
+        // in front, in the world
+        let start = Instant::now();
+        let rate_at =
+            |films: &Films, now| super::super::frame_limits(films.frame_due(now))(&settings, true, false, true, 144.0, false, None);
+        let rate = |films: &Films| rate_at(films, start + std::time::Duration::from_secs(1));
+        let mut films = Films::default();
+        assert_eq!(rate(&films), 60.0, "no render: a live recording either");
+        let root = std::env::temp_dir().join(format!("aurora-render-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let schedule = Schedule::new(1.0, 24);
+        let writer = Writer::Png(PngWriter::start(root.clone(), "f".to_owned(), schedule.count(), (2, 2)));
+        films.job = Some(RenderJob::new(
+            writer,
+            (2, 2),
+            schedule,
+            (start + std::time::Duration::from_millis(500), 0.0),
+            root.clone(),
+            false,
+        ));
+        assert_eq!(rate(&films), 0.0, "no limit");
+        assert_eq!(rate_at(&films, start), 60.0, "nothing to draw yet");
+        // finished, stopped or failed: `director_render_stop` takes the job
+        let job = films.job.take().expect("the render");
+        assert_eq!(rate(&films), 60.0);
+        // (while its files are finished too)
+        let mut finishing = job.finish();
+        while finishing.done().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_picture_stands_between_the_format_s_bars() {

@@ -353,7 +353,7 @@ fn render_part(
             BUTTON,
             ready,
         )
-        .on_hover_text(aurora_i18n::tr!("director-render-tip"))
+        .on_hover_text(aurora_i18n::tr!("director-render-unlimited-tip"))
         .on_disabled_hover_text(why)
         .clicked()
         {
