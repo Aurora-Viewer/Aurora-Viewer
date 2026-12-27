@@ -3,6 +3,8 @@
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
+//     with changes by PanteraPolnocy (FIRE-13757, dice rolls and their
+//     modifiers)
 //   newview/skins/default/xui/en/strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

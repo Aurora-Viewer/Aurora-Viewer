@@ -79,18 +79,23 @@ impl Editor {
         self.poser.marker_hover = false;
         self.poser.part_overlay = None;
         self.poser.pick_wanted = false;
-        if !ctx.input(|i| i.pointer.primary_down()) {
+        let (down, pressed, released) =
+            ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.primary_released()));
+        if !down {
             self.drag = None;
-            if !ctx.input(|i| i.pointer.primary_released()) {
-                self.poser.drag_checkpoint = false;
-            }
         }
-        let Some(frame) = self.editor_frame(world) else {
+        if drag_state_ends(down, pressed, released) {
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
+        }
+        let Some(mut frame) = self.editor_frame(world) else {
             self.poser.ctrl_hint = false;
             return;
         };
         let rig = &world.avatar_lib.rig;
         self.refresh_other_bones(rig);
+        self.settle_typed(ctx, rig, &mut frame);
         self.poser.camera = gizmo::camera(proj);
         if (self.selected.is_none() && !self.poser.unselected) || self.refresh {
             if let Some(bone) = self.selected.or((!self.poser.unselected).then_some(rig.pelvis)) {
@@ -110,14 +115,14 @@ impl Editor {
         }
         // Process tabs first: hidden groups must lose their handles this frame.
         self.poser_ui(ctx, p, world, &frame);
-        if self.poser.active && self.poser.markers {
+        if self.poser.active && self.poser.armature_shown() {
             let shown = self.markers_reveal(ctx, world, proj, &frame);
             let fade = ctx.animate_bool_with_time(egui::Id::unique("poser-markers-fade"), shown, 0.15);
             self.pose_overlay(ctx, p, world, proj, &frame, fade);
             // markers on, shown or not: in "On hover", pointing at another
             // avatar hides the subject's own markers, and its preview must
             // stay for the click that poses it
-            let hint = self.world_hint(ctx, p, world, proj, &frame, self.poser.markers);
+            let hint = self.world_hint(ctx, p, world, proj, &frame, self.poser.armature_shown());
             // the handles give way to it next frame (`poser_ctrl_picks`); the
             // decision taken where a press lands lasts until its release (no
             // hint shows while a button is held), so the click reaches the
@@ -127,7 +132,7 @@ impl Editor {
             }
             // markers on, even hidden "On hover" away from the avatar: a
             // click on the ground still unselects
-            self.click_beside(ctx, world, hint, self.poser.markers);
+            self.click_beside(ctx, world, hint, self.poser.armature_shown());
             // a hint's part or avatar takes the next press, not a HUD's
             self.poser.pointer_owned |= hint != world_hints::Hint::None;
         } else {
@@ -358,6 +363,15 @@ impl Editor {
         }
         response.on_hover_text(&rig.canonical_names[bone]);
     }
+}
+
+/// Whether what a drag keeps between its steps (its undo step, its start
+/// pose, the shift of its move) ends this frame. It lasts through the frame
+/// of the release, whose last step still reads it, and never into the next
+/// press: a press right after a release, with no idle frame between them,
+/// begins a drag of its own.
+pub(super) fn drag_state_ends(down: bool, pressed: bool, released: bool) -> bool {
+    pressed || (!down && !released)
 }
 
 /// How far inside the silhouette of `body`'s joints of `frame` `at` is

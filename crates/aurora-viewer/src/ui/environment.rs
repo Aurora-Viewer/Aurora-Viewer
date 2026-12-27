@@ -29,7 +29,7 @@
 //! the same controls, ranges and scales, on the local sky. Both originally
 //! LGPL 2.1.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
@@ -41,12 +41,14 @@ use uuid::Uuid;
 
 use crate::weather::WeatherSettings;
 
+mod sea;
+
 /// What the window asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvAction {
     /// Apply a settings item from a list.
     Pick(SettingsKind, Uuid),
-    /// "Shared environment" (the reset button).
+    /// "Shared environment" (the reset button, or that entry of a list).
     Shared,
     /// A time of day preset (1..=4).
     Preset(u8),
@@ -157,6 +159,11 @@ pub struct EnvironmentUi {
     pub night: Option<NightSkyPick>,
     /// The Aurora Weather window is open (from the Environment window).
     pub weather_open: bool,
+    /// The name typed for a sea preset (its Sea section).
+    sea_name: String,
+    /// The Aurora Weather window's page: 0 the weather, 1 the sea (one at a
+    /// time: both at once made the window taller than many screens).
+    weather_tab: usize,
     /// The parcel button (kept by the app).
     pub parcel_choice: ParcelChoice,
     /// Open this list's drop-down on the next frame (demo captures).
@@ -204,6 +211,9 @@ impl EnvironmentUi {
         open: &mut bool,
         lighting: &mut bool,
         weather: &mut WeatherSettings,
+        sea: &mut crate::weather::sea::SeaSettings,
+        water: &mut crate::settings::WaterEffectsSettings,
+        sea_now: &aurora_render::water_sea::Sea,
     ) -> Vec<EnvAction> {
         let mut out = Vec::new();
         let screen = ctx.content_rect();
@@ -245,14 +255,28 @@ impl EnvironmentUi {
             }
         }
         let mut weather_open = self.weather_open;
-        self.show_weather(ctx, p, weather, &mut weather_open);
+        self.show_weather(ctx, p, weather, sea, water, sea_now, &mut weather_open);
         self.weather_open = weather_open;
         out
     }
 
+    /// Show the Aurora Weather window's Sea page (the water demo's panel).
+    pub fn open_sea_page(&mut self) {
+        self.weather_tab = 1;
+    }
+
     /// "Aurora Weather": the weather drawn for this viewer, beside the
     /// Environment window (Aurora's own: the Legacy Viewer has none).
-    fn show_weather(&mut self, ctx: &egui::Context, p: &Palette, weather: &mut WeatherSettings, open: &mut bool) {
+    fn show_weather(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        weather: &mut WeatherSettings,
+        sea: &mut crate::weather::sea::SeaSettings,
+        water: &mut crate::settings::WaterEffectsSettings,
+        sea_now: &aurora_render::water_sea::Sea,
+        open: &mut bool,
+    ) {
         if !*open {
             return;
         }
@@ -260,8 +284,38 @@ impl EnvironmentUi {
         // left of the Environment window, which it opens beside
         let left = screen.right() - 750.0 - super::weather_window::WINDOW_SIZE.x;
         let pos = egui::pos2(left.max(screen.left() + 10.0), screen.top() + 90.0);
-        let actions = super::weather_window::floater(pos).show(ctx, p, open, |ui| super::weather_window::body(ui, p, weather));
-        if let Some(actions) = actions {
+        let actions = super::weather_window::floater(pos).show(ctx, p, open, |ui| {
+            // its two pages: the weather (weather_window.rs), and the sea of
+            // enhanced water (one at a time: both made it taller than many
+            // screens)
+            let mut tab = self.weather_tab.min(1);
+            widgets::segmented(
+                ui,
+                p,
+                &mut tab,
+                &[(aurora_i18n::tr!("ui-sea-tab-weather"), true), (aurora_i18n::tr!("ui-sea"), true)],
+            );
+            self.weather_tab = tab;
+            ui.add_space(6.0);
+            if tab == 1 {
+                // the sea: the user's whoever sets the weather (scrolling in
+                // the window's steady size), as the weather's cards, with the
+                // sea drawn now, and enhanced water's quality in a foot as
+                // the weather's (its own scope: the foot's height is kept
+                // apart from the Weather page's)
+                ui.push_id("aurora_weather_sea_page", |ui| {
+                    let (mut list, footer) = widgets::above_footer(ui);
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt("aurora_weather_sea")
+                        .auto_shrink([false, false])
+                        .show(&mut list, |ui| sea::body(ui, p, sea, water, &mut self.sea_name, sea_now));
+                    footer.show(ui, |ui| sea::foot(ui, p, water));
+                });
+                return None;
+            }
+            Some(super::weather_window::body(ui, p, weather))
+        });
+        if let Some(actions) = actions.flatten() {
             self.weather_clean |= actions.clean;
             self.weather_fill |= actions.fill;
         }
@@ -444,7 +498,15 @@ impl EnvironmentUi {
             self.search_list = None;
             ui.data_mut(|d| d.insert_temp(demo_open_id(&salt), text.to_owned()));
         }
-        settings_list(ui, p, &self.catalog, kind, shown, salt, COMBO_W).map(|id| EnvAction::Pick(kind, id))
+        settings_list(ui, p, &self.catalog, kind, shown, salt, COMBO_W, true).map(|pick| match pick {
+            ListPick::Item(id) => EnvAction::Pick(kind, id),
+            ListPick::Shared => EnvAction::Shared,
+        })
+    }
+
+    /// Drops "Reset"'s open question: the window that asked it is closed.
+    pub fn forget_reset_question(&mut self) {
+        self.confirm_reset = false;
     }
 
     /// "Personal lighting": edits the local sky at once. Returns
@@ -453,7 +515,6 @@ impl EnvironmentUi {
         let mut out = None;
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
-        let was_open = *open;
         Floater::new(
             "personal_lighting",
             aurora_i18n::tr!("ui-environment-personal-lighting"),
@@ -625,8 +686,8 @@ impl EnvironmentUi {
         if out.is_some() {
             *open = false;
         }
-        if was_open && !*open {
-            self.confirm_reset = false;
+        if !*open {
+            self.forget_reset_question();
         }
         out
     }
@@ -662,9 +723,9 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
         egui::ComboBox::from_id_salt("personal_lighting_sky_place")
             .width(160.0)
             .selected_text(night.place.label())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for place in SkyPlace::ALL {
-                    night.changed |= ui.selectable_value(&mut night.place, place, place.label()).changed();
+                    night.changed |= widgets::choice_value(ui, &mut night.place, place, place.label()).changed();
                 }
             });
     })
@@ -790,9 +851,23 @@ fn same_sky(a: &SkyFrame, b: &SkyFrame) -> bool {
         && a.moon_rotation == b.moon_rotation
 }
 
+/// What was picked in a [`settings_list`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListPick {
+    /// A settings item.
+    Item(Uuid),
+    /// The "Shared environment" entry: sky, water and day cycle back to the
+    /// region's or parcel's (FloaterQuickPrefs::onClickResetToRegionDefault).
+    Shared,
+}
+
 /// One sky, water or day cycle list with its < > arrows (FloaterQuickPrefs'
-/// combos and their Prev / Next buttons), `width` wide: the item picked.
-/// Also the photo's Light section.
+/// combos and their Prev / Next buttons), `width` wide: what was picked.
+/// Also the photo's Light section. `shared_pickable`: the "Shared
+/// environment" entry can be picked; the photo's lists keep it a state label,
+/// since their reset returns to the user's own environment, which need not
+/// be the shared one.
+#[allow(clippy::too_many_arguments)]
 pub fn settings_list(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -801,7 +876,8 @@ pub fn settings_list(
     shown: Shown,
     salt: impl std::hash::Hash + std::fmt::Debug,
     width: f32,
-) -> Option<Uuid> {
+    shared_pickable: bool,
+) -> Option<ListPick> {
     let list = catalog.list(kind);
     let second = if kind == SettingsKind::Day {
         aurora_i18n::tr!("common-nothing")
@@ -909,23 +985,42 @@ pub fn settings_list(
                 let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if enter && let Some(c) = matches.first() {
                     if shown != Shown::Item(c.asset) {
-                        picked = Some(c.asset);
+                        picked = Some(ListPick::Item(c.asset));
                     }
                     ui.close();
                 }
                 // the search stays put above its own scrolling list
                 let searching = !query.trim().is_empty();
-                let scroll = egui::ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
+                let scroll = crate::ui::scroll_area::ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
                     if !searching {
-                        // the two fixed entries show the state; they cannot be
-                        // picked (setDefaultPresetsEnabled(false))
-                        for (i, label) in [aurora_i18n::tr!("ui-environment-shared-environment"), second]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let on = env_select::shown_index(list, shown) == i && !matches!(shown, Shown::Preset(_) | Shown::Personal);
-                            ui.add_enabled(false, egui::Button::selectable(on, RichText::new(label).size(12.0)));
+                        // Aurora difference: Firestorm adds "Region default"
+                        // disabled (setDefaultPresetsEnabled(false)) and goes
+                        // back to it only through its ResetToRegionDefault
+                        // button, so the greyed entry reads as unavailable.
+                        // Here it does what that button does (the ↺ beside
+                        // "Personal lighting"): sky, water and day cycle back
+                        // to the shared environment. The second entry ("Based
+                        // on day cycle", "Nothing") stays a state label: it
+                        // would clear one layer only.
+                        let shared = aurora_i18n::tr!("ui-environment-shared-environment");
+                        let on = shown == Shown::Shared;
+                        if shared_pickable {
+                            if widgets::search_list_item(ui, on, RichText::new(shared).size(12.0))
+                                .on_hover_text(aurora_i18n::tr!("ui-environment-shared-environment-pick-tip"))
+                                .clicked()
+                            {
+                                // also when this row is the selected one:
+                                // another layer may still be the user's own
+                                picked = Some(ListPick::Shared);
+                                ui.close();
+                            }
+                        } else {
+                            ui.add_enabled(false, egui::Button::selectable(on, RichText::new(shared).size(12.0)));
                         }
+                        ui.add_enabled(
+                            false,
+                            egui::Button::selectable(shown == Shown::DayBased, RichText::new(second).size(12.0)),
+                        );
                         widgets::divider(ui, p);
                     } else if matches.is_empty() {
                         // cut to the list's width: the drop-down does not wrap,
@@ -946,7 +1041,7 @@ pub fn settings_list(
                             .clicked()
                         {
                             if !on {
-                                picked = Some(c.asset);
+                                picked = Some(ListPick::Item(c.asset));
                             }
                             ui.close();
                         }
@@ -963,10 +1058,10 @@ pub fn settings_list(
         ui.data_mut(|d| d.insert_temp(query_id, query));
     });
     if widgets::icon_button(ui, p, "caret-left-filled", aurora_i18n::tr!("common-previous"), !list.is_empty()) {
-        picked = env_select::step(list, env_select::shown_index(list, shown), false);
+        picked = env_select::step(list, env_select::shown_index(list, shown), false).map(ListPick::Item);
     }
     if widgets::icon_button(ui, p, "caret-right-filled", aurora_i18n::tr!("common-next"), !list.is_empty()) {
-        picked = env_select::step(list, env_select::shown_index(list, shown), true);
+        picked = env_select::step(list, env_select::shown_index(list, shown), true).map(ListPick::Item);
     }
     picked
 }
@@ -1152,7 +1247,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        settings_list(ui, &p, &catalog, SettingsKind::Sky, Shown::Shared, salt, 240.0);
+                        settings_list(ui, &p, &catalog, SettingsKind::Sky, Shown::Shared, salt, 240.0, true);
                     },
                 );
                 output.textures_delta.clear();
@@ -1170,6 +1265,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Clicks the `label` row of an open sky list showing `shown`: what the
+    /// list returns.
+    fn click_in_open_list(shown: Shown, shared_pickable: bool, label: &str) -> Option<ListPick> {
+        fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
+                _ => None,
+            }
+        }
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let catalog = SettingsCatalog {
+            sky: (0..3)
+                .map(|n| env_select::SettingsChoice {
+                    item: Uuid::from_u128(n + 1),
+                    asset: Uuid::from_u128(n + 101),
+                    name: format!("Sky {n}"),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        theme.apply(&ctx, 1.0);
+        let salt = "pick_shared_environment";
+        ctx.data_mut(|d| d.insert_temp(demo_open_id(&salt), String::new()));
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            let mut picked = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 800.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    picked = settings_list(ui, &p, &catalog, SettingsKind::Sky, shown, salt, COMBO_W, shared_pickable);
+                },
+            );
+            (crate::ui::login::test_output(output), picked)
+        };
+        for _ in 0..4 {
+            frame(Vec::new());
+        }
+        let (out, _) = frame(Vec::new());
+        // the last one drawn: the open list's row, over the list's own button
+        let pos = out
+            .shapes
+            .iter()
+            .filter_map(|s| text_rect(&s.shape, label))
+            .next_back()
+            .unwrap_or_else(|| panic!("no row {label}"))
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        let (_, down) = frame(vec![button(true)]);
+        let (_, up) = frame(vec![button(false)]);
+        down.or(up)
+    }
+
+    #[test]
+    fn shared_environment_can_be_picked_from_a_list() {
+        let shared = aurora_i18n::tr!("ui-environment-shared-environment");
+        let picked_sky = Shown::Item(Uuid::from_u128(102));
+        assert_eq!(click_in_open_list(picked_sky, true, shared), Some(ListPick::Shared));
+        assert_eq!(click_in_open_list(Shown::Preset(2), true, shared), Some(ListPick::Shared));
+        assert_eq!(click_in_open_list(Shown::Personal, true, shared), Some(ListPick::Shared));
+        // this list already shared: another one may not be
+        assert_eq!(click_in_open_list(Shown::Shared, true, shared), Some(ListPick::Shared));
+        // the photo's lists keep it a state label
+        assert_eq!(click_in_open_list(picked_sky, false, shared), None);
+        // the second entry stays a state label everywhere
+        let day_based = aurora_i18n::tr!("ui-environment-based-on-day-cycle");
+        assert_eq!(click_in_open_list(picked_sky, true, day_based), None);
+        // an item is still picked as before
+        assert_eq!(
+            click_in_open_list(picked_sky, true, "Sky 0"),
+            Some(ListPick::Item(Uuid::from_u128(101)))
+        );
     }
 
     #[test]
@@ -1243,7 +1426,7 @@ mod tests {
                     };
                     let mut output = ctx.run_ui(input, |ui| {
                         ui.add_space(if below { 20.0 } else { 740.0 });
-                        settings_list(ui, &palette, catalog, SettingsKind::Sky, Shown::Shared, salt, COMBO_W);
+                        settings_list(ui, &palette, catalog, SettingsKind::Sky, Shown::Shared, salt, COMBO_W, true);
                     });
                     output.textures_delta.clear();
                 }

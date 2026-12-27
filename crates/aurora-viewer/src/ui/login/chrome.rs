@@ -77,6 +77,7 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
     let mut action = LoginAction::None;
     if form.safe_graphics.is_some()
         || form.photo_quality_off
+        || form.vr_start_off
         || form.camera_limits_restored
         || form.driver_notice.is_some()
         || form.software_notice.is_some()
@@ -98,6 +99,11 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
                 && let Some(back_on) = super::photo_quality_notice::card(ui, p, icons, width)
             {
                 action = LoginAction::PhotoQualityOff(back_on);
+            }
+            if form.vr_start_off
+                && let Some(back_on) = super::vr_start_notice::card(ui, p, icons, width)
+            {
+                action = LoginAction::VrStartOff(back_on);
             }
             if form.camera_limits_restored
                 && let Some(open) = super::camera_limits_notice::card(ui, p, icons, width)

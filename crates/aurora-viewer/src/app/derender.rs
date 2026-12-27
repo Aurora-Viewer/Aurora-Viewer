@@ -4,6 +4,8 @@
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, Show Friends Only) and Beq
+//     Janus (FS:Beq, Show Friends Only button, teleport)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -59,7 +61,7 @@ impl App {
 
     /// derenderObject on one linkset or worn object (from its root), or on
     /// one prim alone (`part`), or LLAvatarActions::derender on an avatar.
-    fn derender_one(&mut self, id: Uuid, permanent: bool, part: bool) {
+    pub(super) fn derender_one(&mut self, id: Uuid, permanent: bool, part: bool) {
         let w = &self.world;
         if id == w.agent_id || id.is_nil() {
             return;

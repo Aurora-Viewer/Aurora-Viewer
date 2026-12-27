@@ -2,8 +2,8 @@
 // Firestorm sources (indra/):
 //   [Firestorm] newview/skins/default/xui/en/floater_pathfinding_linksets.xml,
 //   newview/skins/default/xui/en/floater_pathfinding_characters.xml
-//     no copyright line in its header: the sources' authors
-//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -18,7 +18,7 @@ use super::edit::{self, EditPanel};
 use super::list::{Column, List, use_label};
 use super::{Action, CHARACTERS_WINDOW, Confirm, Facts, LINKSETS_WINDOW, PathfindingUi};
 use crate::theme::Palette;
-use crate::ui::widgets::{self, ActionKind, Floater};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use aurora_net::pathfinding::Kind;
 use aurora_net::pathfinding::linkset::{Possible, Use};
 use egui::{RichText, Sense, Vec2};
@@ -426,12 +426,10 @@ fn filters(ui: &mut egui::Ui, p: &Palette, list: &mut List) {
         egui::ComboBox::from_id_salt("pathfinding_filter_use")
             .selected_text(shown)
             .width(FILTER_COMBO)
-            .show_ui(ui, |ui| {
-                apply |= ui
-                    .selectable_value(&mut list.filter.use_, None, aurora_i18n::tr!("pathfinding-filter-use"))
-                    .clicked();
+            .show_choices(ui, |ui| {
+                apply |= widgets::choice_value(ui, &mut list.filter.use_, None, aurora_i18n::tr!("pathfinding-filter-use")).clicked();
                 for use_ in Use::ALL {
-                    apply |= ui.selectable_value(&mut list.filter.use_, Some(use_), use_label(use_)).clicked();
+                    apply |= widgets::choice_value(ui, &mut list.filter.use_, Some(use_), use_label(use_)).clicked();
                 }
             });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -460,10 +458,10 @@ fn use_choice(ui: &mut egui::Ui, edit: &mut EditPanel, possible: &Possible) {
     egui::ComboBox::from_id_salt("pathfinding_edit_use")
         .selected_text(shown)
         .width(180.0)
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for use_ in Use::ALL {
                 ui.add_enabled_ui(possible.allows(use_), |ui| {
-                    ui.selectable_value(&mut edit.use_, Some(use_), use_label(use_));
+                    widgets::choice_value(ui, &mut edit.use_, Some(use_), use_label(use_));
                 });
             }
         });
@@ -506,7 +504,7 @@ fn table(ui: &mut egui::Ui, p: &Palette, list: &mut List, id: &str) {
     let minimum: f32 = columns.iter().map(|c| c.min_width()).sum();
     let weights: f32 = columns.iter().map(|c| c.weight()).sum();
     let table_width = ui.available_width().max(minimum + 16.0);
-    egui::ScrollArea::horizontal()
+    crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt((id, "horizontal"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -534,7 +532,7 @@ fn table(ui: &mut egui::Ui, p: &Palette, list: &mut List, id: &str) {
                 }
             });
             let mut clicked = None;
-            let scroll = egui::ScrollArea::vertical()
+            let scroll = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt((id, "rows"))
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])

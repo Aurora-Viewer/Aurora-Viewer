@@ -247,6 +247,10 @@ impl App {
         if self.pathfinding_feed.synced[i] == *ids {
             return;
         }
+        // (the build tools' Replace holds the selection: once it is done)
+        if self.build.replacement_active() {
+            return;
+        }
         self.pathfinding_feed.synced[i].clone_from(ids);
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
         self.build.deselect_all(&self.world);
@@ -259,8 +263,10 @@ impl App {
     /// handle_take / handle_take_copy on the selection; Take also asks the
     /// open lists again (onTakeClicked: the taken linksets leave them).
     fn take_pathfinding(&mut self, ids: &[Uuid], copy: bool) {
-        let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        // (none of them selected: never the selection there was before)
+        if !self.select_objects(ids) {
+            return;
+        }
         self.build.take(&mut self.world, copy);
         self.flush_build();
         if !copy {
@@ -278,7 +284,7 @@ impl App {
             Action::Take(ids) => self.take_pathfinding(&ids, false),
             Action::TakeCopy(ids) => self.take_pathfinding(&ids, true),
             Action::Return(ids) => self.ask_return_objects(&ids),
-            Action::Delete(ids) => self.ask_delete_objects(ids),
+            Action::Delete(ids) => self.ask_delete_objects(&ids),
             Action::Teleport { id, listed } => {
                 let live = self
                     .world

@@ -5,6 +5,7 @@
 //   newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, region corner beacons)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -79,7 +80,9 @@ pub fn color(p: &Palette, kind: Kind) -> egui::Color32 {
         Kind::Script => p.danger,
         Kind::Physical => p.success,
         Kind::Sound => p.amber,
-        Kind::Particle => p.indigo_light,
+        // the skin's (`Palette::marks`): the accent's would take Scripts'
+        // red with a red accent (#6124)
+        Kind::Particle => p.marks.indigo_light,
         Kind::Media => p.on_accent,
     }
 }

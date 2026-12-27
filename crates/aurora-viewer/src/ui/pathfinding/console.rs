@@ -7,8 +7,8 @@
 //     Copyright (C) 2012, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/skins/default/xui/en/floater_pathfinding_console.xml
-//     no copyright line in its header: the sources' authors
-//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -27,7 +27,7 @@
 //! the Navmesh and walkability controls stay disabled. The View tab's other
 //! overlays are drawn by Aurora from the linksets' own settings.
 use crate::theme::Palette;
-use crate::ui::widgets::{self, ActionKind, Floater};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use aurora_net::bridge::query::{PATH_RADIUS, Query};
 use egui::{RichText, Vec2};
 use glam::Vec3;
@@ -363,12 +363,9 @@ impl Console {
             egui::ComboBox::from_id_salt("pathfinding_character_type")
                 .selected_text(self.test.character.label())
                 .width(180.0)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for character in CharacterType::ALL {
-                        if ui
-                            .selectable_value(&mut self.test.character, character, character.label())
-                            .changed()
-                        {
+                        if widgets::choice_value(ui, &mut self.test.character, character, character.label()).changed() {
                             action = Some(ConsoleAction::Recompute);
                         }
                     }
@@ -428,7 +425,7 @@ fn view_tab(ui: &mut egui::Ui, p: &Palette, view: &mut ViewOptions, enabled: boo
                 egui::ComboBox::from_id_salt("pathfinding_walkability")
                     .selected_text(aurora_i18n::tr!("pathfinding-walkability-none"))
                     .width(180.0)
-                    .show_ui(ui, |_| {});
+                    .show_choices(ui, |_| {});
             });
         })
         .response

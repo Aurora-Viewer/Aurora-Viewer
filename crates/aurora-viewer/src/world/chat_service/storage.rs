@@ -29,6 +29,7 @@
 //! compare before they touch a file, are kept here, per resident, from the
 //! last scan or write.
 
+use super::masks::MASKS_NAME;
 use super::{IndexEntry, PreparedArchive, StateLoad};
 use crate::world::chat_log::service::csv::{self, ArchiveScan, ArchiveState};
 use aurora_llsd::{Llsd, Map};
@@ -273,9 +274,11 @@ pub fn canonical_archive_name(name: &str) -> Option<Uuid> {
     parse_canonical_uuid(id)
 }
 
-/// ownedArtifactName: the names this feature writes, and nothing else.
+/// ownedArtifactName: the names this feature writes, and nothing else;
+/// Aurora's `@recvim` masks too (masks.rs), so that Delete Transcripts
+/// erases them with the archives.
 pub fn owned_artifact_name(name: &str) -> bool {
-    if is_index_or_state(name) {
+    if is_index_or_state(name) || name == MASKS_NAME || name.strip_suffix(".tmp") == Some(MASKS_NAME) {
         return true;
     }
     let Some(rest) = name.strip_prefix(PREFIX) else {
@@ -406,6 +409,23 @@ impl Storage {
             };
         }
         StateLoad::Unsafe
+    }
+
+    /// The `@recvim` masks' file (masks.rs): its contents, empty when it
+    /// is missing, `None` when it cannot be read (it is then never written
+    /// over during this login).
+    pub fn load_masks(&self) -> Option<String> {
+        let path = self.dir.join(MASKS_NAME);
+        if !inspect_regular(&path)? {
+            return Some(String::new());
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Replace the `@recvim` masks' file.
+    pub fn write_masks(&self, contents: &str) -> bool {
+        self.ensure_dir() && write_replace(&self.dir.join(MASKS_NAME), contents.as_bytes(), false)
     }
 
     /// enumerateArchives: the residents with a canonical archive, and
