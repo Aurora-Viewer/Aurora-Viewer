@@ -499,6 +499,51 @@ fn restore_look_ready(pending: bool, linking: bool, look_complete: bool) -> bool
     !pending && !linking && look_complete
 }
 
+/// Next restore phase from the settled flags.
+///
+/// When the starting outfit and body parts are back but the drawn look is
+/// not ready yet, `late` must win over waiting: otherwise restore past
+/// `RESTORE_LIMIT` never leaves `Phase::Restoring` and Stop/Close cannot
+/// cancel. Success (`look_ready`) still wins over the deadline.
+fn restore_phase_decision(
+    has_start: bool,
+    back: bool,
+    parts_back: bool,
+    look_ready: bool,
+    pending: bool,
+    late: bool,
+    step: Restore,
+    due: bool,
+    since: Instant,
+) -> Option<Phase> {
+    match step {
+        _ if !has_start => Some(Phase::Finished { restored: false }),
+        _ if back && parts_back && look_ready => Some(Phase::Finished { restored: true }),
+        // Past RESTORE_LIMIT: finish without the look so Stop/Close can leave
+        // Phase::Restoring. Must run before the wait arm below.
+        _ if late => Some(Phase::Finished { restored: false }),
+        // Still on the starting outfit (or restore wear answered) but
+        // attachments / the drawn look are not settled yet: wait.
+        _ if back && parts_back && !pending => None,
+        // Already wearing the start outfit with nothing to send: do not
+        // wear it again while waiting on look_ready above.
+        Restore::Outfit if back && parts_back => None,
+        Restore::Outfit => due.then_some(Phase::Restoring {
+            since,
+            step: Restore::OutfitSent,
+        }),
+        Restore::OutfitSent if pending => None,
+        Restore::OutfitSent if !back => Some(Phase::Finished { restored: false }),
+        Restore::OutfitSent => due.then_some(Phase::Restoring {
+            since,
+            step: Restore::PartsSent,
+        }),
+        Restore::PartsSent if pending => None,
+        // (a body part RLVa holds, or gone since)
+        Restore::PartsSent => Some(Phase::Finished { restored: false }),
+    }
+}
+
 /// An outfit change may be sent.
 fn wear_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= MIN_GAP)
@@ -1156,39 +1201,23 @@ impl App {
             return;
         };
         let pending = self.appearance_ui.pending.is_some();
-        let linking = self.world.attachment_inventory.linking();
-        let look_complete = self.scene.own_look_complete(&self.world);
-        let look_ready = restore_look_ready(pending, linking, look_complete);
         let back = b.start.is_some_and(|start| model::base(inv) == Some(start));
         let parts_back = b.start_parts.is_empty() || body_parts(inv) == b.start_parts;
         let due = !pending && wear_due(b.last_wear, now);
         let late = now.saturating_duration_since(since) >= RESTORE_LIMIT;
+        // Look-complete walks our avatar: only when the starting outfit and
+        // body parts are back with no pending write, where restore can finish
+        // or wait on the drawn look.
+        let look_ready = if back && parts_back && !pending {
+            let linking = self.world.attachment_inventory.linking();
+            let look_complete = self.scene.own_look_complete(&self.world);
+            restore_look_ready(pending, linking, look_complete)
+        } else {
+            false
+        };
         // A restore wear was sent only once we left Restore::Outfit.
         let restore_wear_sent = matches!(step, Restore::OutfitSent | Restore::PartsSent);
-        let phase = match step {
-            _ if b.start.is_none() => Some(Phase::Finished { restored: false }),
-            _ if back && parts_back && look_ready => Some(Phase::Finished { restored: true }),
-            // Still on the starting outfit (or restore wear answered) but
-            // attachments / the drawn look are not settled yet: wait.
-            _ if back && parts_back && !pending => None,
-            _ if late => Some(Phase::Finished { restored: false }),
-            // Already wearing the start outfit with nothing to send: do not
-            // wear it again while waiting on look_ready above.
-            Restore::Outfit if back && parts_back => None,
-            Restore::Outfit => due.then_some(Phase::Restoring {
-                since,
-                step: Restore::OutfitSent,
-            }),
-            Restore::OutfitSent if pending => None,
-            Restore::OutfitSent if !back => Some(Phase::Finished { restored: false }),
-            Restore::OutfitSent => due.then_some(Phase::Restoring {
-                since,
-                step: Restore::PartsSent,
-            }),
-            Restore::PartsSent if pending => None,
-            // (a body part RLVa holds, or gone since)
-            Restore::PartsSent => Some(Phase::Finished { restored: false }),
-        };
+        let phase = restore_phase_decision(b.start.is_some(), back, parts_back, look_ready, pending, late, step, due, since);
         let Some(phase) = phase else {
             return;
         };
@@ -1542,6 +1571,28 @@ mod tests {
         assert!(!restore_look_ready(true, false, true), "outfit write still pending");
         assert!(!restore_look_ready(false, true, true), "attachments still linking");
         assert!(!restore_look_ready(false, false, false), "look not drawn yet");
+    }
+
+    #[test]
+    fn restore_past_the_deadline_finishes_when_the_look_stays_incomplete() {
+        let since = Instant::now();
+        // Starting outfit and body parts back, no pending write, look not
+        // ready, past RESTORE_LIMIT: finish without restoring success so
+        // Stop/Close can leave Phase::Restoring. Must not wait forever.
+        let phase = restore_phase_decision(true, true, true, false, false, true, Restore::OutfitSent, false, since);
+        assert_eq!(phase, Some(Phase::Finished { restored: false }));
+        // A failed restore never clears the skeleton.
+        assert!(!should_reset_skeleton_after_restore(false, true));
+        // Before the deadline, the same incomplete look still waits.
+        assert_eq!(
+            restore_phase_decision(true, true, true, false, false, false, Restore::OutfitSent, false, since),
+            None
+        );
+        // look_ready still wins over late.
+        assert_eq!(
+            restore_phase_decision(true, true, true, true, false, true, Restore::OutfitSent, false, since),
+            Some(Phase::Finished { restored: true })
+        );
     }
 
     #[test]
