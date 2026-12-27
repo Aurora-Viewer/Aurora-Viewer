@@ -52,6 +52,16 @@ fn load_input_motion_vector(p_in: vec2<i32>) -> vec2<f32> {
     return camera_motion(fsr.motion_reproj, uv, depth, fsr.jitter / render_size());
 }
 
+// One texel of the bilinear footprint the depth is pushed to, of weight
+// `w`. The four are written out in `reconstruct_prev_depth`, and the eight
+// neighbours in `fs_prepare_inputs`: a loop over a local array or the lanes
+// of a vector costs an Apple GPU far more than its terms (#3218).
+fn push_depth(q: vec2<i32>, w: f32, depth: f32) {
+    if (w > RECONSTRUCTED_DEPTH_BILINEAR_WEIGHT_THRESHOLD && is_on_screen(q, fsr.render_size)) {
+        atomicMax(&reconstructed[q.y * fsr.render_size.x + q.x], bitcast<u32>(depth));
+    }
+}
+
 fn reconstruct_prev_depth(p: vec2<i32>, depth: f32, mv_in: vec2<f32>) {
     let nearest_m = min(view_space_depth_in_meters(depth), FP16_MAX);
     let threshold = reconstructed_depth_mv_px_threshold(nearest_m);
@@ -59,40 +69,49 @@ fn reconstruct_prev_depth(p: vec2<i32>, depth: f32, mv_in: vec2<f32>) {
     let mv = mv_in * f32(get_4k_velocity(mv_in) > threshold);
     let uv = (vec2<f32>(p) + 0.5) / render_size();
     let b = bilinear_data(uv + mv, fsr.render_size);
-    var offsets = BILINEAR_OFFSETS;
-    for (var i = 0; i < 4; i++) {
-        if (b.weights[i] > RECONSTRUCTED_DEPTH_BILINEAR_WEIGHT_THRESHOLD) {
-            let q = b.base + offsets[i];
-            if (is_on_screen(q, fsr.render_size)) {
-                atomicMax(&reconstructed[q.y * fsr.render_size.x + q.x], bitcast<u32>(depth));
-            }
+    push_depth(b.base, b.weights.x, depth);
+    push_depth(b.base + vec2<i32>(1, 0), b.weights.y, depth);
+    push_depth(b.base + vec2<i32>(0, 1), b.weights.z, depth);
+    push_depth(b.base + vec2<i32>(1, 1), b.weights.w, depth);
+}
+
+struct Dilated {
+    nearest: f32,
+    nearest_at: vec2<i32>,
+    farthest: f32,
+};
+
+// The neighbour `q` of the 3x3, where it is on screen.
+fn dilate_depth(n: Dilated, q: vec2<i32>) -> Dilated {
+    var o = n;
+    if (is_on_screen(q, fsr.render_size)) {
+        let d = load_depth(q);
+        if (d > n.nearest) {
+            o.farthest = min(n.farthest, d);
+            o.nearest_at = q;
+            o.nearest = d;
         }
     }
+    return o;
 }
 
 @fragment
 fn fs_prepare_inputs(in: VsOut) -> PrepareOut {
     let p = px_of(in);
     // the 3x3's nearest (largest, reverse-Z) and farthest depths
-    var offsets = array<vec2<i32>, 9>(
-        vec2<i32>(0, 0), vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1), vec2<i32>(-1, 0),
-        vec2<i32>(-1, 1), vec2<i32>(1, 1), vec2<i32>(-1, -1), vec2<i32>(1, -1),
-    );
-    var nearest = load_depth(p);
-    var nearest_at = p;
-    var farthest = nearest;
-    for (var i = 1; i < 9; i++) {
-        let q = p + offsets[i];
-        if (is_on_screen(q, fsr.render_size)) {
-            let d = load_depth(q);
-            if (d > nearest) {
-                farthest = min(farthest, d);
-                nearest_at = q;
-                nearest = d;
-            }
-        }
-    }
-    let mv = load_input_motion_vector(nearest_at);
+    let centre = load_depth(p);
+    var n = Dilated(centre, p, centre);
+    n = dilate_depth(n, p + vec2<i32>(1, 0));
+    n = dilate_depth(n, p + vec2<i32>(0, 1));
+    n = dilate_depth(n, p + vec2<i32>(0, -1));
+    n = dilate_depth(n, p + vec2<i32>(-1, 0));
+    n = dilate_depth(n, p + vec2<i32>(-1, 1));
+    n = dilate_depth(n, p + vec2<i32>(1, 1));
+    n = dilate_depth(n, p + vec2<i32>(-1, -1));
+    n = dilate_depth(n, p + vec2<i32>(1, -1));
+    let nearest = n.nearest;
+    let farthest = n.farthest;
+    let mv = load_input_motion_vector(n.nearest_at);
     reconstruct_prev_depth(p, nearest, mv);
     let rgb = max(vec3<f32>(0.0), safe_color(textureLoad(color_tex, clamp_load(p, vec2<i32>(0), fsr.render_size), 0).rgb));
     var o: PrepareOut;

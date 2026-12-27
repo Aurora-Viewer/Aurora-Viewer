@@ -123,7 +123,7 @@ impl ExperiencesUi {
             }
             let kind = TABS[(self.tab - 1).min(TABS.len() - 1)];
             let mut open_profile = None;
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("experiences_list")
                 .auto_shrink([false, false])
                 .show(ui, |ui| match world.experiences.lists.get(&kind).cloned() {
@@ -179,7 +179,7 @@ impl ExperiencesUi {
             _ => None,
         };
         let mut open_profile = None;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("experiences_search")
             .auto_shrink([false, false])
             .show(ui, |ui| match found {
@@ -226,7 +226,7 @@ impl ExperiencesUi {
             .collect();
         let mut open_profile = None;
         let (mut list, footer) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("experiences_log")
             .auto_shrink([false, false])
             .show(&mut list, |ui| {

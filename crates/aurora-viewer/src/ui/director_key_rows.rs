@@ -2,7 +2,7 @@
 //! (`director_keys`), as rows of the Director's keyframe section (its tab,
 //! once the window has tabs: Track). An animation is picked from the list of
 //! the inventory's or dropped from the inventory; a value that is not set
-//! reads "Track's value" (or "Live") with a button to give the keyframe its
+//! reads "Track’s value" (or "Live") with a button to give the keyframe its
 //! own.
 //!
 //! Aurora's own: the Legacy Viewer has no camera path tool. Which
@@ -12,7 +12,7 @@
 
 use super::director::{SLIDER_W, row};
 use super::inventory::{drag, tree};
-use super::widgets::{self, ActionKind};
+use super::widgets::{self, ActionKind, ChoiceList as _};
 use crate::director::{self, Director};
 use crate::director_anim;
 use crate::director_keys::{AnimRef, DEFAULT_HOUR, KeyExtra};
@@ -94,16 +94,13 @@ fn animation_rows(ui: &mut egui::Ui, p: &Palette, d: &mut Director, index: usize
         let combo = egui::ComboBox::from_id_salt("director_key_anim")
             .width(LIST_W)
             .selected_text(RichText::new(text).color(if missing { p.warn } else { p.ink }))
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(extra.start.is_none(), aurora_i18n::tr!("director-key-anim-none"))
-                    .clicked()
-                {
+            .show_choices(ui, |ui| {
+                if widgets::choice_label(ui, extra.start.is_none(), aurora_i18n::tr!("director-key-anim-none")).clicked() {
                     chosen = Some(None);
                 }
                 for choice in rows.anims {
                     let on = extra.start.is_some_and(|anim| anim.item == choice.item);
-                    if ui.selectable_label(on, &choice.name).clicked() {
+                    if widgets::choice_label(ui, on, &choice.name).clicked() {
                         chosen = Some(Some(AnimRef::new(choice.item, &choice.name)));
                     }
                 }
@@ -176,9 +173,9 @@ fn until_row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, index: usize) {
         egui::ComboBox::from_id_salt("director_key_anim_until")
             .width(LIST_W)
             .selected_text(label(until))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for at in std::iter::once(None).chain((index + 1..d.track.len()).map(Some)) {
-                    if ui.selectable_label(at == until, label(at)).clicked() {
+                    if widgets::choice_label(ui, at == until, label(at)).clicked() {
                         chosen = Some(at);
                     }
                 }
@@ -193,7 +190,7 @@ fn until_row(ui: &mut egui::Ui, p: &Palette, d: &mut Director, index: usize) {
     }
 }
 
-/// "Track's value" (or "Live") and a button that gives the keyframe its own
+/// "Track’s value" (or "Live") and a button that gives the keyframe its own
 /// value; true when it is pressed.
 fn unset(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
     ui.label(RichText::new(text).size(12.5).color(p.muted));

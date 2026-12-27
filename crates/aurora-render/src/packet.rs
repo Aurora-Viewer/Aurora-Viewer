@@ -33,7 +33,7 @@ use crate::ui_frame::EguiFrame;
 use crate::upload::FrameUploads;
 use crate::writes::GpuWrites;
 use glam::Vec3;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Capture of the presented image asked with a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,26 @@ pub(crate) enum Capture {
     Film(u64, Option<crate::SnapshotSpec>, Option<crate::Shutter>),
 }
 
+impl Capture {
+    /// Drawn offscreen when the window gives no image (minimised, or hidden
+    /// by the compositor), instead of skipped: a live film's frame, or the
+    /// film would repeat one picture until the window is back.
+    pub fn needs_no_window(&self) -> bool {
+        matches!(self, Capture::Film(_, None, _))
+    }
+}
+
+/// How long the image of a live film without the window is kept unused. The
+/// film asks for one 24 times a second or more, with frames between that
+/// draw nothing, so this long without one means the film is over.
+const FILM_IMAGE_KEPT: Duration = Duration::from_secs(2);
+
+/// Whether a live film's own image goes, at a frame that does not draw to
+/// it: the window gives images again, or no film frame came for a while.
+pub(crate) fn film_image_goes(window_is_back: bool, unused: Duration) -> bool {
+    window_is_back || unused > FILM_IMAGE_KEPT
+}
+
 /// Which capture a frame carries: the scene alone wins over the whole
 /// frame (one answer resets both requests), none when the surface cannot be
 /// read back.
@@ -61,16 +81,31 @@ pub(crate) fn capture_for(scene: bool, full: bool, can_capture: bool) -> Option<
     }
 }
 
+/// The frame belongs to a photo drawn in parts (`FrameParams::photo_job`).
+pub(crate) fn in_parts(params: &FrameParams) -> bool {
+    params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
+}
+
+/// A frame drawn offscreen at a photo's or a film's own size, or one of a
+/// photo drawn in parts (`in_parts`), the frames between its parts included.
+pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
+    in_parts || matches!(wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0)
+}
+
 /// Window surface as the main thread wants it for a frame; the render
 /// thread reconfigures the swapchain when it differs from what it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
-    pub vsync: bool,
+    pub presentation: crate::present::Presentation,
     /// DLSS frame generation may run: the window is in front, or a timed
     /// run (`MainThread::set_frame_generation_allowed`).
     pub fg_allowed: bool,
+    /// The window is minimised (0 x 0): no image is asked of the swapchain,
+    /// which cannot be created at that size (Vulkan: `imageExtent` must be
+    /// the window's current extent, (0, 0) once minimised).
+    pub minimised: bool,
 }
 
 /// The scene's data on the GPU for one frame: handles (reference counted)
@@ -80,22 +115,25 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
+    /// No skeleton in these palettes has a wet or snowy surface.
+    pub dry_avatars: bool,
     pub skin_binds: wgpu::Buffer,
+    pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
     pub prev_palettes: wgpu::Buffer,
-    /// Changes when one of the five buffers above was reallocated.
+    /// Changes when any of the buffers above was reallocated.
     pub records_key: (u64, u64),
-    /// Face table (one entry per draw record) and object table of the GPU
-    /// culling, with their sizes.
+    /// Face table (indexed by record id) and object table of the GPU
+    /// culling, with their uploaded lengths.
     pub faces: wgpu::Buffer,
     pub face_count: usize,
     pub objects: wgpu::Buffer,
     pub object_count: usize,
     /// Joint boxes of the rigged geometries the culling poses.
     pub joint_boxes: wgpu::Buffer,
-    /// Record ids handed out so far (sizes the occlusion's visibility flags).
+    /// Record slots that fit this frame, including those without a culling entry.
     pub record_slots: usize,
     /// Texture pages, sampler and locations.
     pub textures: wgpu::BindGroup,
@@ -140,6 +178,17 @@ pub(crate) struct FramePacket {
     /// drawn for if they still wait.
     pub drawn_forgotten: Vec<u64>,
     pub capture: Option<Capture>,
+    /// A photo or a film is under way, the frames between its parts
+    /// included. The second camera's and the headset's packets keep it:
+    /// their own `capture`, `photo_job` and `film_job` are cleared, but they
+    /// share the card with it.
+    pub capture_under_way: bool,
+    /// The video memory free, in bytes, negative past the budget, and when
+    /// it was read, with a capture or a photo under way (none without a
+    /// reading): what a Ray
+    /// Reconstruction refused for one is tried again by (dlss.rs
+    /// `snapshot_begins`).
+    pub memory_free: Option<(i64, std::time::Instant)>,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,
@@ -151,6 +200,8 @@ pub(crate) struct FramePacket {
     pub thumbnail: Option<u64>,
     /// The second camera's view, drawn after this frame (second_view.rs).
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, sent once (present_gate.rs).
+    pub present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Start the motion history again (`Renderer::cut_motion_history`).
     pub motion_cut: bool,
     /// How far every position moved since the last frame (m, x and y): a
@@ -193,6 +244,9 @@ pub(crate) struct FrameResult {
     pub histogram: Option<Box<[u32; crate::HISTOGRAM_BINS]>>,
     /// The small pictures made since the last result (`FramePacket::thumbnail`).
     pub thumbnails: Vec<crate::Thumbnail>,
+    /// The sea grid's shore maps made since the last result
+    /// (`DrawLists::water_shore`).
+    pub shore_maps: Vec<crate::water_shore::ShoreMap>,
     /// What became of the windows outside since the last result.
     pub outside: Vec<crate::OutsideEvent>,
     /// The film frames read back since the last result, in their order.
@@ -210,6 +264,46 @@ pub(crate) struct FrameResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_or_film_frame_of_its_own_size_is_a_capture() {
+        let spec = |width, height| crate::SnapshotSpec {
+            width,
+            height,
+            interface: false,
+            huds: false,
+            photo: (width, height),
+            cube: None,
+            id: 0,
+        };
+        assert!(draws_capture(Some(&Capture::Snapshot(spec(64, 32))), false));
+        assert!(draws_capture(Some(&Capture::Film(1, Some(spec(64, 32)), None)), false));
+        // the window's own frame, read back or not
+        assert!(!draws_capture(None, false));
+        assert!(!draws_capture(Some(&Capture::Full), false));
+        assert!(!draws_capture(Some(&Capture::Film(1, None, None)), false));
+        assert!(!draws_capture(Some(&Capture::Snapshot(spec(0, 32))), false));
+        // the frames between a photo's parts
+        assert!(draws_capture(None, true));
+    }
+
+    #[test]
+    fn a_live_film_goes_on_without_the_window() {
+        assert!(Capture::Film(1, None, None).needs_no_window());
+        // (the others wait for a frame of the window)
+        assert!(!Capture::Scene.needs_no_window() && !Capture::Full.needs_no_window());
+    }
+
+    #[test]
+    fn a_live_films_own_image_is_kept_until_it_is_over() {
+        // between two film frames, at 24 a second and in a slow scene
+        assert!(!film_image_goes(false, Duration::from_millis(42)));
+        assert!(!film_image_goes(false, Duration::from_secs(1)));
+        // the recording has ended, the window still minimised
+        assert!(film_image_goes(false, Duration::from_millis(2001)));
+        // the window is back
+        assert!(film_image_goes(true, Duration::ZERO));
+    }
 
     #[test]
     fn scene_capture_wins_and_needs_a_readable_surface() {

@@ -19,15 +19,23 @@
 //! HTTP cache, history, local storage and cookies, and it writes its log to
 //! the `cef_log_file` it is given. So such a browser gets a directory of its
 //! own under Aurora's cache, holding both, and the directory is **deleted
-//! after use**: when the browser is dropped (window closed, logout), again
-//! at exit while the plugin lets go of its files, and at the next start for
-//! whatever a crash left. While the browser runs its files are on disk.
+//! after use**: when the browser is dropped (window closed, logout), at exit
+//! too, and at the next start for whatever a crash left. While the browser
+//! runs its files are on disk.
+//!
+//! The directory goes only once the plugin's process has ended. As it exits,
+//! Chromium writes some files once more (preferences, network state, the
+//! index of its cache) and makes their folders again: where a directory can be
+//! removed under a running plugin (Linux, macOS), it would come back (seen on
+//! Linux, half a second later). `aurora_media::browser_profile_in_use` tells:
+//! the folder it gives the plugin inside this directory stays locked until
+//! then.
 //!
 //! A directory in use holds a lock file locked by its viewer: the sweep at
 //! start removes every directory whose lock it can take, and leaves those of
-//! another running viewer alone.
+//! another running viewer alone, one that is quitting included.
 
-use aurora_media::BrowserSettings;
+use aurora_media::{BrowserSettings, Locked};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -40,6 +48,7 @@ const LOCK_FILE: &str = "in-use.lock";
 /// How long the plugin may take to let go of its files once dropped (it has
 /// 14 s to exit before it is killed).
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(25);
+const RETRY: Duration = Duration::from_millis(50);
 
 /// Directories waiting to be removed (their browser is shutting down).
 static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -48,7 +57,7 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 pub struct PrivateProfile {
     dir: PathBuf,
     /// Locked while the profile is in use; released before the removal.
-    lock: Option<File>,
+    lock: Option<Locked>,
 }
 
 impl PrivateProfile {
@@ -62,7 +71,10 @@ impl PrivateProfile {
         std::fs::create_dir_all(&dir)?;
         let lock = File::create(dir.join(LOCK_FILE))?;
         lock.try_lock().map_err(std::io::Error::other)?;
-        Ok(PrivateProfile { dir, lock: Some(lock) })
+        Ok(PrivateProfile {
+            dir,
+            lock: Some(Locked(lock)),
+        })
     }
 
     #[cfg(test)]
@@ -87,7 +99,7 @@ impl Drop for PrivateProfile {
         if let Ok(mut pending) = PENDING.lock() {
             pending.push(self.dir.clone());
         }
-        // the plugin still holds its files for a moment: off the frame
+        // the plugin still runs for a moment: off the frame
         let _ = std::thread::Builder::new()
             .name("aurora-web-profile".into())
             .spawn(|| finish(RELEASE_TIMEOUT));
@@ -101,19 +113,25 @@ fn removed(dir: &Path) -> bool {
     }
 }
 
-/// Remove the profiles whose browser was dropped, trying again until
-/// `timeout` while the plugin exits. Called at exit too, once the browsers
-/// are gone; what is still held then is removed at the next start. A
-/// directory stays listed until it is really gone, so that a caller waiting
-/// here does not return while another thread is still removing it.
+/// Remove the profiles whose browser was dropped, each once its plugin has
+/// ended, waiting for that until `timeout`. Called at exit too, once the
+/// browsers are gone. A plugin that still runs at the deadline has its files
+/// removed all the same: what it writes after that, or still holds, goes at
+/// the next start. A directory stays listed until it is really gone, so that
+/// a caller waiting here does not return while another thread is still
+/// removing it.
 pub fn finish(timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
+        let last = Instant::now() >= deadline;
         let waiting: Vec<PathBuf> = match PENDING.lock() {
             Ok(pending) => pending.clone(),
             Err(_) => return,
         };
-        let gone: Vec<PathBuf> = waiting.into_iter().filter(|dir| removed(dir)).collect();
+        let gone: Vec<PathBuf> = waiting
+            .into_iter()
+            .filter(|dir| (last || !aurora_media::browser_profile_in_use(dir)) && removed(dir))
+            .collect();
         match PENDING.lock() {
             Ok(mut pending) => {
                 pending.retain(|dir| !gone.contains(dir));
@@ -123,11 +141,11 @@ pub fn finish(timeout: Duration) {
             }
             Err(_) => return,
         }
-        if Instant::now() >= deadline {
+        if last {
             log::warn!("web profile: a private browser profile is still in use, it will be removed at the next start");
             return;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(RETRY);
     }
 }
 
@@ -148,7 +166,9 @@ pub fn sweep(root: &Path) {
             .read(true)
             .write(true)
             .open(dir.join(LOCK_FILE))
-            .is_ok_and(|lock| lock.try_lock().is_err());
+            .is_ok_and(|lock| lock.try_lock().is_err())
+            // or by one that quits and still waits for its plugin
+            || aurora_media::browser_profile_in_use(&dir);
         if !in_use && !removed(&dir) {
             log::warn!("web profile: could not remove a leftover private browser profile");
         }
@@ -194,6 +214,72 @@ mod tests {
         drop(profile);
         finish(Duration::from_secs(10));
         assert!(!dir.exists(), "deleted after use");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A program another thread is starting holds a copy of this viewer's
+    /// open files until it runs. A second handle on the lock file stands for
+    /// that copy, a separate opening for another viewer's sweep.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_let_go_is_free_while_a_copy_of_its_lock_is_open() {
+        let root = root("copy");
+        let profile = PrivateProfile::create(&root).expect("profile");
+        let sweeper = File::open(profile.dir().join(LOCK_FILE)).expect("lock file");
+        let copy = profile.lock.as_ref().expect("lock").0.try_clone().expect("copy");
+        assert!(sweeper.try_lock().is_err(), "held while in use");
+        drop(profile);
+        assert!(sweeper.try_lock().is_ok(), "let go: free at once, though a copy is open");
+        drop(copy);
+        finish(Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_profile_goes_once_its_plugin_has_written_its_last_files() {
+        let root = root("last-files");
+        let profile = PrivateProfile::create(&root).expect("profile");
+        let dir = profile.dir().to_owned();
+        // the plugin's own folder and the lock held until it has ended, as
+        // aurora-media makes them in the cache path it is given
+        let lock_path = dir.join("4242-0.lock");
+        let lock = File::create(&lock_path).expect("lock");
+        lock.try_lock().expect("held");
+        let cache = dir.join("4242-0").join("cef_cache").join("1234").join("Default");
+        std::fs::create_dir_all(&cache).expect("cache");
+        let plugin = std::thread::spawn(move || {
+            // Chromium writes its preferences as it exits, and makes their
+            // folders again when they are gone
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::create_dir_all(&cache).expect("cache");
+            std::fs::write(cache.join("Preferences"), b"https://search.example").expect("preferences");
+            let _ = std::fs::remove_file(&lock_path);
+            let _ = lock.unlock();
+        });
+        drop(profile);
+        finish(Duration::from_secs(10));
+        plugin.join().expect("plugin");
+        assert!(!dir.exists(), "nothing comes back once the plugin has ended");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_sweep_leaves_a_profile_whose_plugin_is_still_ending() {
+        let root = root("sweep-ending");
+        // a viewer that quits has let its own lock go, and waits for its
+        // plugin, whose folder's lock it still holds
+        let dir = root.join("999999-0");
+        std::fs::create_dir_all(dir.join("4242-0").join("cef_cache")).expect("profile");
+        std::fs::write(dir.join(LOCK_FILE), b"").expect("lock");
+        let lock = File::create(dir.join("4242-0.lock")).expect("lock");
+        lock.try_lock().expect("held");
+        sweep(&root);
+        assert!(dir.join("4242-0").is_dir(), "its viewer removes it once the plugin has ended");
+        // that viewer is gone
+        let _ = lock.unlock();
+        drop(lock);
+        sweep(&root);
+        assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -387,6 +387,20 @@ fn only_a_tiled_photo_with_occlusion_draws_its_context_first() {
     assert_eq!(ContextPass::plan((40, 20), 2, true), ContextPass::Pending((16, 16)));
 }
 
+/// A photo of many small tiles has a context larger than any of them: the
+/// video memory it needs counts it, until it is drawn.
+#[test]
+fn a_context_to_draw_counts_among_the_photos_parts() {
+    let size = (5120, 3840);
+    let tiles = plan(size, 1024, u64::MAX, 64);
+    let largest = tiles.iter().map(|t| u64::from(t.draw.width) * u64::from(t.draw.height)).max();
+    let context = ContextPass::plan(size, tiles.len(), true);
+    assert_eq!(context.pixels(), 1280 * 960);
+    assert!(largest.is_some_and(|tile| tile < context.pixels()));
+    assert_eq!(ContextPass::Drawn.pixels(), 0);
+    assert_eq!(ContextPass::plan(size, tiles.len(), false).pixels(), 0);
+}
+
 #[test]
 fn the_context_is_the_first_part_and_its_tiles_keep_its_instant() {
     let t0 = std::time::Instant::now();
@@ -717,6 +731,7 @@ fn a_photo_is_posted_to_the_web_profile() {
     let web = profile::Web {
         profile: server.url.clone(),
         openid: profile::demo::OPENID.into(),
+        openid_host: profile::demo::SIGN_IN_HOST.into(),
         user_agent: "test".into(),
     };
     let rgba: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 256) as u8, 40, 90, 255]).collect();
@@ -732,6 +747,13 @@ fn a_photo_is_posted_to_the_web_profile() {
             ..web.clone()
         };
         assert_eq!(profile::auth_cookie(&stranger).await, Err(profile::Error::NoCookie));
+        // the OpenID cookie kept from the sign-in's host: no session either
+        // (what failed on the grid, #5142)
+        let profile_only = profile::Web {
+            openid_host: "sign-in.invalid".into(),
+            ..web.clone()
+        };
+        assert_eq!(profile::auth_cookie(&profile_only).await, Err(profile::Error::NoCookie));
     });
     let posts = server.posts.lock();
     let post = posts.last().expect("a post");
@@ -744,6 +766,49 @@ fn a_photo_is_posted_to_the_web_profile() {
     assert!(post.cookies.iter().any(|c| c.contains("_my_session=demo-auth")));
 }
 
+/// The OpenID cookie and the Referer go to the profile's host and the
+/// sign-in's (the Second Life viewer's libcurl keeps them across hosts),
+/// never to a third host, and never over plain HTTP but on this computer.
+#[test]
+fn the_openid_cookie_stays_on_the_grids_sites() {
+    let web = profile::Web {
+        profile: "https://my.secondlife.com/".into(),
+        openid: "session=1".into(),
+        openid_host: "id.secondlife.com".into(),
+        user_agent: "test".into(),
+    };
+    let trusted = |web: &profile::Web, url: &str| web.trusted_step(&reqwest::Url::parse(url).expect("url"));
+    assert!(trusted(&web, "https://my.secondlife.com/"));
+    assert!(trusted(&web, "https://ID.secondlife.com/openid/checklogin"));
+    assert!(!trusted(&web, "https://example.com/"));
+    assert!(!trusted(&web, "https://secondlife.com.example.com/"));
+    assert!(!trusted(&web, "http://id.secondlife.com/openid/checklogin"));
+    assert!(!trusted(&web, "http://my.secondlife.com/"));
+    // a custom grid over plain HTTP: the cookie stays home
+    let custom = profile::Web {
+        profile: "http://profile.grid.example/".into(),
+        openid_host: "id.grid.example".into(),
+        ..web.clone()
+    };
+    assert!(!trusted(&custom, "http://profile.grid.example/"));
+    assert!(!trusted(&custom, "http://id.grid.example/openid"));
+    assert!(trusted(&custom, "https://id.grid.example/openid"));
+    // the demo's web profile, on this computer, is plain HTTP
+    let demo = profile::Web {
+        profile: "http://127.0.0.1:1/".into(),
+        openid_host: "localhost".into(),
+        ..web.clone()
+    };
+    assert!(trusted(&demo, "http://localhost:1/openid/check"));
+    assert!(trusted(&demo, "http://127.0.0.1:1/"));
+    assert!(!trusted(&demo, "http://example.com/"));
+    let ipv6 = profile::Web {
+        profile: "http://[::1]:1/".into(),
+        ..demo.clone()
+    };
+    assert!(trusted(&ipv6, "http://[::1]:1/"));
+}
+
 #[test]
 fn a_refused_configuration_stops_the_post() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
@@ -751,6 +816,7 @@ fn a_refused_configuration_stops_the_post() {
     let web = profile::Web {
         profile: server.url.clone(),
         openid: profile::demo::OPENID.into(),
+        openid_host: profile::demo::SIGN_IN_HOST.into(),
         user_agent: "test".into(),
     };
     let result = rt.block_on(profile::post(&web, "_my_session=demo-auth", vec![1, 2, 3], "", false));
@@ -885,4 +951,44 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
         PausedPart::Wait
     );
     assert_eq!(w.next(at(700) + quality::DETAIL_WAIT, false, 5, 9), PausedPart::Draw);
+}
+
+#[test]
+fn a_refused_pass_splits_below_the_window() {
+    // a 4K window
+    let window = (3840, 2126);
+    let mut cost = GpuCost::default();
+    let before = cost.pass_pixels(window, PASS_GPU_MS);
+    assert!(before >= 3840 * 2126);
+    // a 2688 x 2304 part refused: a quarter of it, under the window's frame
+    assert!(cost.refused(2688 * 2304));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 2688 * 2304 / 4);
+    // down to the floor, then given up
+    assert!(cost.refused(2688 * 2304 / 4));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), MIN_REFUSED_PIXELS);
+    assert!(!cost.refused(MIN_REFUSED_PIXELS));
+    // a new photo is planned without it
+    cost.new_photo();
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), before);
+}
+
+#[test]
+fn a_blank_pass_still_stops_at_the_window() {
+    let window = (1920, 1080);
+    let mut cost = GpuCost::default();
+    assert!(!cost.failed(1920 * 1080, window));
+    assert!(cost.failed(3840 * 2160, window));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 1920 * 1080);
+}
+
+#[test]
+fn a_pass_without_a_frame_is_drawn_again_unless_it_holds_overlays() {
+    let black = [0, 0, 0, 255, 0, 0, 0, 255];
+    let drawn = [0, 0, 0, 255, 9, 0, 0, 255];
+    assert!(draw_again(None, false, false));
+    assert!(draw_again(None, true, false));
+    assert!(!draw_again(None, false, true));
+    assert!(draw_again(Some(&black), false, false));
+    assert!(!draw_again(Some(&black), true, false));
+    assert!(!draw_again(Some(&drawn), false, false));
 }

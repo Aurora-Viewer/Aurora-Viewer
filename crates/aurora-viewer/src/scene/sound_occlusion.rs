@@ -501,8 +501,11 @@ impl SoundOcclusion {
             let prev = sent.unwrap_or(0.0);
             let reached_end = (a.amount == 0.0 || a.amount == 1.0) && a.amount != prev;
             if (a.amount - prev).abs() >= SEND_STEP || reached_end {
-                engine.world_occlusion(a.voice, a.amount);
-                self.sent.insert(a.voice, a.amount);
+                // recorded as sent only once the mixer has it: a dropped
+                // command is resent at the next measure
+                if engine.world_occlusion(a.voice, a.amount) {
+                    self.sent.insert(a.voice, a.amount);
+                }
             } else if sent.is_none() {
                 self.sent.insert(a.voice, prev);
             }
@@ -620,10 +623,9 @@ impl Scene {
             }
             match occ.by_emitter.get(&a.emitter) {
                 Some(&(amount, _)) => {
-                    if amount > 0.0 {
-                        engine.world_occlusion(a.voice, amount);
+                    if amount <= 0.0 || engine.world_occlusion(a.voice, amount) {
+                        occ.sent.insert(a.voice, amount);
                     }
-                    occ.sent.insert(a.voice, amount);
                 }
                 None => occ.next = None,
             }

@@ -3,6 +3,7 @@
 //   newview/llfloaterregioninfo.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, ban and access lists to CSV)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -212,9 +213,12 @@ pub(crate) fn export_csv(rows: &[(Uuid, String, [String; 3])], banned: bool) -> 
     }
     out.push('\n');
     for (id, name, extra) in rows {
-        out.push_str(&format!("{name},{id}"));
+        out.push_str(&format!("{},{id}", crate::ui::land::csv_field(name)));
         if banned {
-            out.push_str(&format!(",{},{},{}", extra[0], extra[1], extra[2]));
+            for text in extra {
+                out.push(',');
+                out.push_str(&crate::ui::land::csv_field(text));
+            }
         }
         out.push('\n');
     }
@@ -581,7 +585,7 @@ fn list_card(
     let filter = s.people.filter[i].clone();
     let shown: Vec<&Row> = all.iter().filter(|r| matches(&filter, &r.name, r.user.as_deref())).collect();
     s.people.selected[i].retain(|id| all.iter().any(|r| r.id == *id));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("region_people", i))
         .max_height(ROW_H * 5.5)
         .auto_shrink([false, true])
@@ -845,7 +849,7 @@ fn group_picker(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wo
             ui.label(semibold(ui, aurora_i18n::tr!("region-people-pick-group"), 13.5, p.ink));
         });
         ui.add_space(8.0);
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             if groups.is_empty() {
                 ui.label(RichText::new(aurora_i18n::tr!("region-people-no-groups")).size(12.0).color(p.muted));
             }

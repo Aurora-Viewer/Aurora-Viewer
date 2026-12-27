@@ -117,7 +117,7 @@ fn rlva_vendor_payments_follow_buy_while_resident_payments_follow_pay() {
 }
 
 #[test]
-fn rlva_only_an_actual_remove_locked_hud_prevents_hiding_huds_and_using_wireframe() {
+fn rlva_only_an_actual_remove_locked_hud_stays_on_screen_and_prevents_wireframe() {
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     for event in crate::demo::events() {
         world.apply(event);
@@ -3315,6 +3315,7 @@ fn rlva_delete_take_return_and_duplicate_follow_the_delete_or_return_rule() {
     world.god_level = 1;
     assert!(!tool.contents_editable(&world, seat) && tool.contents_editable(&world, other));
     assert!(tool.contents_items_editable(&world, seat) && tool.contents_modifiable(&world, seat));
+    assert!(!tool.contents_removable(&world, seat) && tool.contents_removable(&world, other));
     world.god_level = 0;
     let update = |world: &World, item_id: Uuid| {
         let key = world.objects.get(seat).unwrap().key;
@@ -4128,11 +4129,12 @@ fn locked_attachment_prevents_script_rename() {
 
     // Object permissions must not obscure the RLVa restriction.
     world.god_level = 1;
-    assert!(tool.contents_items_editable(&world, worn));
+    assert!(tool.contents_items_editable(&world, worn) && tool.contents_removable(&world, worn));
 
     command(&mut world.rlva, A, "@remattach:chest=n");
     assert!(world.rlva_locked_attachment(worn));
     assert!(!tool.contents_items_editable(&world, worn));
+    assert!(!tool.contents_removable(&world, worn));
 
     tool.rename_item(&world, worn, item_id, "Blocked");
 
@@ -4155,6 +4157,82 @@ fn locked_attachment_prevents_script_rename() {
         NetCommand::Build(BuildCmd::UpdateTaskInventory { item, .. })
             if item.item_id == item_id && item.name == "Allowed"
     )));
+}
+
+/// LLTaskInvFVBridge::isItemRemovable refuses the contents of a locked
+/// attachment (gRlvAttachmentLocks.isLockedAttachment, before permModify):
+/// a delete confirmed after the lock came, from Build › Contents
+/// (`contents_delete::delete_now`) or the Open window (`delete_open_now`),
+/// sends nothing and keeps the item listed, whatever the object's rights.
+#[test]
+fn rlva_locked_attachment_refuses_a_confirmed_contents_delete() {
+    use crate::build::BuildTool;
+    use crate::build::ui::contents_delete::{CantModify, delete_now, delete_open_now};
+    use crate::interaction::{Action, Contents, Target};
+    use aurora_net::build::{BuildCmd, TaskItem};
+
+    let (mut world, _, _) = build_escape_world();
+    let chest = worn_attachment(&mut world, 9101, 1);
+    let worn = world
+        .objects
+        .iter()
+        .find(|(_, o)| o.attachment_item_id() == Some(chest))
+        .map(|(i, _)| i)
+        .expect("worn attachment");
+    let (object, key) = {
+        let o = world.objects.get(worn).unwrap();
+        (o.full_id, o.key)
+    };
+    let item_id = Uuid::from_u128(9103);
+    let mut tool = BuildTool::default();
+    tool.contents.objects.entry(object).or_default().items.push(TaskItem {
+        item_id,
+        name: "Inside".into(),
+        ..Default::default()
+    });
+    let mut open = Contents {
+        target: Target {
+            action: Action::Open,
+            clicked: key,
+            clicked_id: object,
+            key,
+            object,
+            root: object,
+            menu: false,
+        },
+        result: Some(Ok(vec![aurora_net::inventory::InvItem {
+            id: item_id,
+            parent: object,
+            name: "Inside".into(),
+            ..Default::default()
+        }])),
+        opened: std::time::Instant::now(),
+    };
+    // Object permissions must not obscure the RLVa restriction.
+    world.god_level = 1;
+    assert!(tool.contents_removable(&world, worn));
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert!(world.rlva_locked_attachment(worn));
+
+    assert_eq!(delete_now(&mut tool, &world, object, &[item_id]), Err(CantModify));
+    assert_eq!(
+        delete_open_now(&mut tool, &world, Some(&mut open), object, &[item_id]),
+        Err(CantModify)
+    );
+    let removes = |tool: &BuildTool| {
+        tool.out
+            .iter()
+            .filter(|command| matches!(command, NetCommand::Build(BuildCmd::RemoveTaskInventory { .. })))
+            .count()
+    };
+    assert_eq!(removes(&tool), 0, "a locked attachment keeps its contents");
+    assert_eq!(tool.contents.objects[&object].items.len(), 1);
+    assert_eq!(open.result.as_ref().unwrap().as_ref().unwrap().len(), 1);
+
+    command(&mut world.rlva, A, "@remattach:chest=y");
+    assert_eq!(delete_open_now(&mut tool, &world, Some(&mut open), object, &[item_id]), Ok(true));
+    assert_eq!(removes(&tool), 1);
+    assert!(open.result.as_ref().unwrap().as_ref().unwrap().is_empty());
 }
 
 /// LLTaskInvFVBridge::isItemRemovable / isItemMovable, LLPanelContents::getState
@@ -4513,6 +4591,45 @@ fn rlva_fartouch_keeps_far_objects_out_of_the_build_selection() {
     );
     command(&mut world.rlva, B, "@fartouch:0.01=y");
     assert!(world.rlva_within_fartouch(other) && crate::build::selectable(&world, other));
+}
+
+/// The HUDs that stay when the HUDs are hidden: those the user cannot take
+/// off, and no other attachment, however it is locked.
+#[test]
+fn rlva_locked_huds_are_the_only_ones_to_stay() {
+    let (mut world, _, _) = build_escape_world();
+    let (top, bottom) = (worn_attachment(&mut world, 9107, 33), worn_attachment(&mut world, 9108, 37));
+    let chest = worn_attachment(&mut world, 9109, 1);
+    let index = |world: &crate::world::World, item: Uuid| {
+        let worn = |o: &crate::world::objects::Object| o.attachment_item_id() == Some(item);
+        world.objects.iter().find(|(_, o)| worn(o)).expect("worn").0
+    };
+    let locked = |world: &crate::world::World| {
+        let huds = world.rlva_locked_huds();
+        assert_eq!(world.rlva_has_locked_hud(), !huds.is_empty());
+        [top, bottom, chest].map(|item| world.hud_among(index(world, item), &huds))
+    };
+    assert_eq!(locked(&world), [false; 3], "nothing is locked");
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert_eq!(locked(&world), [false; 3], "a body attachment is no HUD");
+    command(&mut world.rlva, A, &format!("@remattach:{}=n", inventory::POINTS[33]));
+    assert_eq!(locked(&world), [true, false, false]);
+    // the HUD's own @detach=n
+    let id = world.objects.get(index(&world, bottom)).unwrap().full_id;
+    command(&mut world.rlva, id, "@detach=n");
+    assert_eq!(locked(&world), [true, true, false]);
+    command(&mut world.rlva, A, "@clear");
+    assert_eq!(locked(&world), [false, true, false]);
+    // every point
+    command(&mut world.rlva, A, "@remattach=n");
+    assert_eq!(locked(&world), [true, true, false]);
+    world.kept_huds = Some(world.rlva_locked_huds());
+    assert!(!world.hud_put_away(index(&world, top)));
+    world.kept_huds = Some(Vec::new());
+    assert!(world.hud_put_away(index(&world, top)));
+    assert!(!world.hud_put_away(index(&world, chest)), "only a HUD can be put away");
+    world.rlva_configure(false);
+    assert_eq!(locked(&world), [false; 3], "RLVa off locks nothing");
 }
 
 /// render_hud_attachments (llviewerdisplay.cpp): while a HUD is locked the

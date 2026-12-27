@@ -148,7 +148,7 @@ pub fn window(ctx: &egui::Context, p: &Palette, offer: &mut Offer) -> Option<Ans
 fn body(ui: &mut egui::Ui, p: &Palette, offer: &mut Offer) {
     ui.spacing_mut().item_spacing.y = 10.0;
     ui.add(egui::Label::new(egui::RichText::new(aurora_i18n::tr!("script-recovery-intro")).color(p.ink)).wrap());
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("script_recovery_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

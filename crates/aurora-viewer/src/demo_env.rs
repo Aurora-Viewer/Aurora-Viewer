@@ -20,7 +20,12 @@
 //!   "Shared environment" (3800, 5 s crossfade back to the region).
 //! - `lighting`: the selector and "Personal lighting" open on the region
 //!   sky; a sky is picked (2600), then edited (2900: brightness, haze, sun).
+//! - `lighting-shared`: as `lighting`, then "Shared environment" is chosen
+//!   (3300): Personal lighting closes, with its notice, and the sky is the
+//!   region's again instead of a frozen copy of it.
 //! - `list`: the selector with its sky list open (2500).
+//! - `list-picked`: a sky picked (2400), then its list open (2500): the
+//!   "Shared environment" entry can be picked, the sky is the selected row.
 //! - `search`: the sky list open (2500), "sunset" typed in its search
 //!   field (2510): the two sunsets only. `search-none`: a long text no name
 //!   contains: the no-match line, cut to the list's width.
@@ -81,6 +86,63 @@ pub fn weather_window() -> Option<&'static str> {
     static S: OnceLock<String> = OnceLock::new();
     let s = S.get_or_init(|| std::env::var("AURORA_DEMO_WEATHER_WINDOW").unwrap_or_default().trim().to_owned());
     (!s.is_empty() && s != "0").then_some(s.as_str())
+}
+
+/// `AURORA_DEMO_ENV_KEYS=<letter>[:hdr][:<frame>]` (`parse_env_keys`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvKeys {
+    /// World › Environment's shortcut pressed (Ctrl+Shift + the letter):
+    /// u, y, n, x or j.
+    pub letter: char,
+    /// The time of day presets' stand-in skies have a reflection probe
+    /// ambiance (`preset_stand_in`): their ambient light comes from the
+    /// probes.
+    pub hdr: bool,
+    /// The frame it is pressed at.
+    pub frame: u64,
+}
+
+pub fn env_keys() -> Option<EnvKeys> {
+    static KEYS: OnceLock<Option<EnvKeys>> = OnceLock::new();
+    *KEYS.get_or_init(|| std::env::var("AURORA_DEMO_ENV_KEYS").ok().map(|v| parse_env_keys(&v)))
+}
+
+/// The letter (y when there is none), then `hdr` and a frame (300 by
+/// default) in any order.
+fn parse_env_keys(v: &str) -> EnvKeys {
+    let mut parts = v.split(':').map(str::trim);
+    let letter = parts.next().and_then(|s| s.chars().next()).map_or('y', |c| c.to_ascii_lowercase());
+    let mut keys = EnvKeys {
+        letter,
+        hdr: false,
+        frame: 300,
+    };
+    for part in parts {
+        if part.eq_ignore_ascii_case("hdr") {
+            keys.hdr = true;
+        } else if let Ok(frame) = part.parse() {
+            keys.frame = frame;
+        }
+    }
+    keys
+}
+
+/// The stand-in of a time of day preset's library sky (nothing to fetch it
+/// from offline): the built-in sky with the preset's sun, classic, or with
+/// `AURORA_DEMO_ENV_KEYS=…:hdr` a reflection probe ambiance as the
+/// library Midday's (`AURORA_DEMO_SKY=midday`), so that a switch shows how
+/// the probes follow a new sky.
+pub fn preset_stand_in(sun: Vec3) -> SkyFrame {
+    let sky = SkyFrame::with_sun(sun);
+    if env_keys().is_some_and(|k| k.hdr) {
+        SkyFrame {
+            probe_ambiance: 1.0,
+            can_auto_adjust: false,
+            ..sky
+        }
+    } else {
+        sky
+    }
 }
 
 /// The weather `AURORA_DEMO_WEATHER_WINDOW` opens its window on, set as
@@ -326,6 +388,7 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             // "Annan Adored Pink Sky" cannot be transferred: loaded into a
             // day, it asks to make the day no-transfer (SettingsMakeNoTrans)
@@ -578,23 +641,35 @@ pub fn step(frame: u64) -> Option<Step> {
     if !select_enabled() {
         return None;
     }
-    let lighting = scenario() == "lighting";
+    let lighting = matches!(scenario(), "lighting" | "lighting-shared");
     if scenario() == "photo-list" {
         return (frame == 900).then_some(Step::PhotoList);
     }
     let s = match frame {
         30 => Step::Open { lighting },
         2490 if scenario() == "order-az" => Step::ListsByName,
-        2500 if matches!(scenario(), "list" | "search" | "search-none" | "search-back" | "order" | "order-az") => {
+        2400 if scenario() == "list-picked" => Step::Pick(SettingsKind::Sky, u(0x204)),
+        2500 if matches!(
+            scenario(),
+            "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
+        ) =>
+        {
             Step::OpenList(SettingsKind::Sky)
         }
         2510 if scenario() == "search" => Step::Search(SettingsKind::Sky, "sunset"),
         2510 if scenario() == "search-none" => Step::Search(SettingsKind::Sky, "zzz no sky has a name as long as this one"),
         2510 if scenario() == "search-back" => Step::Search(SettingsKind::Sky, "zzz"),
         2520 if scenario() == "search-back" => Step::Search(SettingsKind::Sky, ""),
-        _ if matches!(scenario(), "list" | "search" | "search-none" | "search-back" | "order" | "order-az") => return None,
+        _ if matches!(
+            scenario(),
+            "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
+        ) =>
+        {
+            return None;
+        }
         2600 => Step::Pick(SettingsKind::Sky, u(0x204)),
         2900 if lighting => Step::EditLighting,
+        3300 if scenario() == "lighting-shared" => Step::Shared,
         2900 => Step::Pick(SettingsKind::Water, u(0x302)),
         3200 if !lighting => Step::Next(SettingsKind::Sky),
         3500 if !lighting => Step::Pick(SettingsKind::Day, u(0x402)),
@@ -630,5 +705,16 @@ mod tests {
             };
             assert!(ok, "{a:x}");
         }
+    }
+
+    #[test]
+    fn env_keys_take_a_letter_then_hdr_and_a_frame_in_any_order() {
+        let keys = |letter, hdr, frame| EnvKeys { letter, hdr, frame };
+        assert_eq!(parse_env_keys("x"), keys('x', false, 300));
+        assert_eq!(parse_env_keys("X:hdr"), keys('x', true, 300));
+        assert_eq!(parse_env_keys("y:hdr:900"), keys('y', true, 900));
+        assert_eq!(parse_env_keys("y: 900 : HDR"), keys('y', true, 900));
+        assert_eq!(parse_env_keys("u:soon"), keys('u', false, 300));
+        assert_eq!(parse_env_keys(""), keys('y', false, 300));
     }
 }

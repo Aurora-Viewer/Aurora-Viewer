@@ -1,13 +1,11 @@
-//! The splash process: a small borderless window drawn on the CPU (egui
-//! through the crash window's software painter, `crash/software.rs`, into a
-//! `softbuffer` surface), so that it needs nothing of the GPU the viewer is
-//! still preparing. It reads the viewer's lines on its standard input
-//! (`progress::Message`) and closes on `done` or when the viewer is gone.
+//! The splash process: a small borderless window drawn on the CPU
+//! (`card.rs`, into a `softbuffer` surface), so that it needs nothing of
+//! the GPU the viewer is still preparing. It reads the viewer's lines on
+//! its standard input (`progress::Message`) and closes on `done` or when
+//! the viewer is gone.
 
-use super::progress::{Bar, Message, Step};
-use crate::theme::Palette;
-use crate::ui::widgets;
-use egui::{RichText, Vec2};
+use super::card::{self, Card, SIZE};
+use super::progress::Message;
 use std::io::{BufRead, Write};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -18,11 +16,6 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle},
     window::{Window, WindowId},
 };
-
-/// The window's size, in points.
-const SIZE: Vec2 = Vec2::new(420.0, 236.0);
-const LOGO: f32 = 56.0;
-const BAR: f32 = 300.0;
 
 /// What the reader thread hands the window.
 #[derive(Debug)]
@@ -35,43 +28,14 @@ enum Input {
 pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<Input>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
-    let demo = std::env::var_os("AURORA_DEMO").is_some();
-    // `AURORA_DEMO_SPLASH=<step>`: that step shown whatever the viewer says
-    let forced = demo
-        .then(|| std::env::var("AURORA_DEMO_SPLASH").ok())
-        .flatten()
-        .and_then(|s| Step::parse(&s));
-    // `AURORA_DEMO_SPLASH_HOLD=<seconds>`: open at least that long
-    let hold = demo
-        .then(|| std::env::var("AURORA_DEMO_SPLASH_HOLD").ok())
-        .flatten()
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .map(|s| Duration::from_secs_f32(s.min(600.0)));
     spawn_reader(proxy)?;
-    let context = egui::Context::default();
-    let theme = crate::theme::Theme::default();
-    theme.apply(&context, 1.0);
-    // the system's fonts for the scripts the embedded ones lack (Japanese):
-    // a few milliseconds
-    crate::ui::fonts::fallback::wait();
-    crate::ui::fonts::apply(&context, "");
     let mut app = Splash {
-        context,
-        palette: theme.palette(),
-        painter: Default::default(),
+        card: Card::new(),
         surface: None,
         window: None,
         input: None,
-        background: None,
-        last_pixels: Vec::new(),
-        logo: None,
-        step: forced.unwrap_or(Step::Starting),
-        forced: forced.is_some(),
-        version: aurora_version::version().to_owned(),
-        bar: Bar::default(),
         opened: Instant::now(),
-        hold,
+        hold: card::hold(),
         closing: false,
         shown: false,
         next_repaint: Some(Instant::now()),
@@ -102,22 +66,10 @@ fn spawn_reader(proxy: EventLoopProxy<Input>) -> std::io::Result<()> {
 }
 
 struct Splash {
-    context: egui::Context,
-    palette: Palette,
-    painter: crate::crash::software::Painter,
+    card: Card,
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
     window: Option<Arc<Window>>,
     input: Option<egui_winit::State>,
-    /// The card under the content, painted once for a size.
-    background: Option<([usize; 2], Vec<u32>)>,
-    /// The last frame, for `AURORA_SPLASH_CAPTURE`.
-    last_pixels: Vec<u32>,
-    logo: Option<egui::TextureHandle>,
-    step: Step,
-    forced: bool,
-    /// Under the title: this executable's, or the one an update installs.
-    version: String,
-    bar: Bar,
     opened: Instant,
     hold: Option<Duration>,
     closing: bool,
@@ -132,64 +84,9 @@ impl Splash {
     fn close(&mut self, event_loop: &ActiveEventLoop) {
         self.closing = true;
         if self.hold.is_none() {
-            self.capture();
+            self.card.capture();
             event_loop.exit();
         }
-    }
-
-    fn capture(&self) {
-        let Some(path) = std::env::var_os("AURORA_SPLASH_CAPTURE") else {
-            return;
-        };
-        let (Some(window), false) = (&self.window, self.last_pixels.is_empty()) else {
-            return;
-        };
-        let size = window.inner_size();
-        let rgba: Vec<u8> = self
-            .last_pixels
-            .iter()
-            .flat_map(|p| [(*p >> 16) as u8, (*p >> 8) as u8, *p as u8, 255])
-            .collect();
-        if let Err(e) = image::save_buffer(path, &rgba, size.width, size.height, image::ColorType::Rgba8) {
-            eprintln!("startup splash: capture not written: {e}");
-        }
-    }
-
-    fn logo(&mut self) -> Option<egui::TextureHandle> {
-        if self.logo.is_none() {
-            let pixels = (LOGO * self.context.pixels_per_point() * 2.0).round() as u32;
-            match image::load_from_memory(crate::app::LOGO_PNG) {
-                Ok(img) => {
-                    let img = img.resize(pixels, pixels, image::imageops::FilterType::Triangle).to_rgba8();
-                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-                    self.logo = Some(self.context.load_texture("splash-logo", ci, egui::TextureOptions::LINEAR));
-                }
-                Err(e) => eprintln!("startup splash: logo not decoded: {e}"),
-            }
-        }
-        self.logo.clone()
-    }
-
-    fn content(&mut self, ui: &mut egui::Ui) {
-        let p = self.palette;
-        let fraction = self.bar.advance(self.step);
-        let logo = self.logo();
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-            ui.add_space(26.0);
-            ui.vertical_centered(|ui| {
-                if let Some(logo) = &logo {
-                    ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(LOGO)));
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new("Aurora Viewer").size(19.0).strong().color(p.ink));
-                ui.label(RichText::new(&self.version).size(11.0).color(p.muted_dim));
-                ui.add_space(18.0);
-                ui.allocate_ui(Vec2::new(BAR, 30.0), |ui| {
-                    let text = format!("{{}} · {}", self.step.status());
-                    widgets::progress(ui, &p, "splash", fraction, BAR, &text, None);
-                });
-            });
-        });
     }
 
     fn render(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
@@ -203,32 +100,12 @@ impl Splash {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no splash input"))?
             .take_egui_input(&window);
-        let context = self.context.clone();
-        let output = context.run_ui(raw, |ui| self.content(ui));
-        let ppp = output.pixels_per_point;
-        let primitives = context.tessellate(output.shapes, ppp);
-        let dims = [size.width as usize, size.height as usize];
-        self.painter.update_textures(&output.textures_delta);
-        if self.background.as_ref().is_none_or(|(d, _)| *d != dims) {
-            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(dims[0] as f32, dims[1] as f32) / ppp);
-            let clipped = context.tessellate(background(&self.palette, &context, rect), ppp);
-            let mut pixels = vec![0; dims[0] * dims[1]];
-            self.painter.fill_and_draw(&mut pixels, dims, &clipped, ppp, self.palette.navy);
-            self.background = Some((dims, pixels));
-        }
+        let delay = self.card.draw(raw, [size.width as usize, size.height as usize]);
         let surface = self.surface.as_mut().ok_or_else(|| anyhow::anyhow!("no splash surface"))?;
         surface.resize(width, height).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut buffer = surface.buffer_mut().map_err(|e| anyhow::anyhow!("{e}"))?;
-        if let Some((_, background)) = &self.background
-            && background.len() == buffer.len()
-        {
-            buffer.copy_from_slice(background);
-        }
-        self.painter.draw(&mut buffer, dims, &primitives, ppp);
-        self.painter.free_textures(&output.textures_delta);
-        if std::env::var_os("AURORA_SPLASH_CAPTURE").is_some() {
-            self.last_pixels.clear();
-            self.last_pixels.extend_from_slice(&buffer);
+        if buffer.len() == self.card.pixels().len() {
+            buffer.copy_from_slice(self.card.pixels());
         }
         buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
         if !self.shown {
@@ -248,56 +125,12 @@ impl Splash {
             let mut out = std::io::stdout();
             let _ = writeln!(out, "shown").and_then(|()| out.flush());
         }
-        let delay = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map(|o| o.repaint_delay)
-            .unwrap_or(Duration::MAX);
         if delay < Duration::from_secs(1) {
             self.next_repaint = Some(Instant::now() + delay.max(Duration::from_millis(16)));
         }
         let _ = event_loop;
         Ok(())
     }
-}
-
-/// The login screen's accent card over the whole window
-/// (`ui/login.rs`, `glass_card`): the aurora's sky out of focus with two of
-/// its lights under the panel tint, the brand line along the top, the
-/// border of the overlays. Painted once: the sky stands still here.
-fn background(p: &Palette, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::epaint::ClippedShape> {
-    use crate::ui::aurora_bg;
-    let lights = vec![
-        aurora_bg::radial_glow_shape(
-            rect.left_top() + Vec2::new(rect.width() * 0.18, rect.height() * 0.12),
-            rect.width() * 0.95,
-            p.violet,
-            0.24,
-        ),
-        aurora_bg::radial_glow_shape(
-            rect.right_bottom() - Vec2::new(rect.width() * 0.12, rect.height() * 0.14),
-            rect.width() * 0.8,
-            p.teal,
-            0.13,
-        ),
-    ];
-    // the moment of the sky the login screen opens on
-    let mut shapes = aurora_bg::frosted_pane(p, rect, 12.0, rect, lights, 0.0);
-    shapes.push(crate::ui::login::strip(
-        egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0)),
-        &[(0.0, p.violet), (1.0, p.teal)],
-    ));
-    let stroke = widgets::overlay_frame(ctx, p).stroke;
-    let corners = ctx.global_style().visuals.window_corner_radius;
-    shapes.push(egui::Shape::rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside));
-    shapes
-        .into_iter()
-        .map(|shape| egui::epaint::ClippedShape {
-            clip_rect: rect,
-            shape,
-            transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
-        })
-        .collect()
 }
 
 /// Centred on the screen the viewer will most likely open on.
@@ -338,7 +171,7 @@ impl ApplicationHandler<Input> for Splash {
             let display = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let surface = softbuffer::Surface::new(&display, window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let input = egui_winit::State::new(
-                self.context.clone(),
+                self.card.context().clone(),
                 egui::ViewportId::ROOT,
                 &window,
                 Some(window.scale_factor() as f32),
@@ -364,14 +197,12 @@ impl ApplicationHandler<Input> for Splash {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, input: Input) {
         match input {
             Input::Message(Message::Step(step)) => {
-                if !self.forced && step != self.step {
-                    self.step = step;
+                if self.card.set_step(step) {
                     self.next_repaint = Some(Instant::now());
                 }
             }
             Input::Message(Message::Version(version)) => {
-                if version != self.version {
-                    self.version = version;
+                if self.card.set_version(version) {
                     self.next_repaint = Some(Instant::now());
                 }
             }
@@ -413,7 +244,7 @@ impl ApplicationHandler<Input> for Splash {
         // asked to close and held long enough (`AURORA_DEMO_SPLASH_HOLD`)
         let leave = self.closing.then(|| self.opened + self.hold.unwrap_or_default());
         if leave.is_some_and(|t| Instant::now() >= t) && self.shown {
-            self.capture();
+            self.card.capture();
             event_loop.exit();
             return;
         }
