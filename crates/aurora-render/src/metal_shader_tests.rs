@@ -175,13 +175,6 @@ fn modules() -> Vec<Module> {
         module("scene, no path", scene_files, move |f| {
             crate::renderer::scene_shader_source(f, none)
         }),
-        module("shade-once check", &["once_check.wgsl"], move |f| {
-            format!(
-                "{}\n{}",
-                crate::renderer::scene_shader_source(f, all),
-                include_str!("shaders/once_check.wgsl")
-            )
-        }),
         module("impostors, every path", st_files, move |f| impostor_source(f, all)),
         module("impostors, no path", st_files, move |f| impostor_source(f, none)),
         module("stochastic scene, every path", st_files, move |f| stochastic_source(f, all)),

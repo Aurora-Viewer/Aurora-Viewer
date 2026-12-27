@@ -6418,23 +6418,16 @@ fn once_oct_decode(e: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
-// A smooth normal on 2 x 16 bits (octahedral, signed), and 2 x 8 more for
-// what they round off: beside the plane (`ThinNormalOut::c`), in a target that
-// keeps them (renderer.rs `thin_fine`), nothing otherwise. Signed, so that the
+// A smooth normal on 2 x 16 bits (octahedral, signed). Signed, so that the
 // normal of a face along the axes is exact: a flat wall one step off would
 // change side of a grazing light or of its own shadow.
-fn once_normal_bits(n: vec3<f32>) -> vec2<u32> {
-    let e = (oct_encode(n) * 2.0 - vec2<f32>(1.0)) * 32767.0;
-    let high = round(e);
-    let low = vec2<u32>(vec2<i32>(round((e - high) * 254.0)) + vec2<i32>(128));
-    return vec2<u32>(pack2x16snorm(high / 32767.0), low.x | (low.y << 8u));
+fn once_normal_bits(n: vec3<f32>) -> u32 {
+    return pack2x16snorm(oct_encode(n) * 2.0 - vec2<f32>(1.0));
 }
 
-// `low` 0: a target that kept none.
-fn once_normal(high: u32, low: u32) -> vec3<f32> {
-    let e = round(unpack2x16snorm(high) * 32767.0);
-    let rest = (vec2<f32>(f32(low & 0xffu), f32((low >> 8u) & 0xffu)) - vec2<f32>(128.0)) / 254.0;
-    return once_oct_decode((e + select(rest, vec2<f32>(0.0), low == 0u)) / 65534.0 + vec2<f32>(0.5));
+fn once_normal(bits: u32) -> vec3<f32> {
+    let e = round(unpack2x16snorm(bits) * 32767.0);
+    return once_oct_decode(e / 65534.0 + vec2<f32>(0.5));
 }
 
 // A direction on 2 x 12 bits (octahedral), exact along the axes too.
@@ -6514,7 +6507,7 @@ fn thin_out(clip: vec4<f32>, normal: vec3<f32>, tangent: vec3<f32>, st: vec2<f32
     if (hand != 0u) {
         packed_t = once_axis_bits(t) | (u32(clamp(length(t), 0.0, 1.0) * 255.0 + 0.5) << 24u);
     }
-    o.b = vec4<u32>(word, once_normal_bits(n).x, packed_t, bitcast<u32>(clip.w));
+    o.b = vec4<u32>(word, once_normal_bits(n), packed_t, bitcast<u32>(clip.w));
     return o;
 }
 
@@ -6545,9 +6538,8 @@ struct ThinNormalOut {
     @location(1) b: vec4<u32>,
     @location(2) normal: vec4<f32>,
     // the face's plane for its shadow (`set_shadow_surface`): its normal (two
-    // 12-bit octahedral), how flat it is (1 to 255; 0: no plane) | the rest
-    // of the smooth normal, dropped by a target of one channel
-    @location(3) c: vec2<u32>,
+    // 12-bit octahedral), how flat it is (1 to 255; 0: no plane)
+    @location(3) c: u32,
 };
 
 fn thin_normal_out(v: ThinNormalVs, front: bool) -> ThinNormalOut {
@@ -6557,11 +6549,10 @@ fn thin_normal_out(v: ThinNormalVs, front: bool) -> ThinNormalOut {
     if (dot(shadow_face, shadow_face) > 0.5) {
         plane = once_axis_bits(shadow_face) | (u32(shadow_flat * 254.0 + 1.5) << 24u);
     }
-    let rest = once_normal_bits(normalize(v.normal)).y;
     let w = 1.0 / v.clip.w;
     let composition = select(0.0, NORMAL_COMPOSITION, (v.word & ONCE_COMPOSITION) != 0u);
     let motion_prev = vec4<f32>(v.motion_prev.xy, 0.0, v.motion_prev.z);
-    return ThinNormalOut(t.a, t.b, depth_normal(v.normal, front, vec4<f32>(v.motion_cur, 0.0, w), motion_prev, composition), vec2<u32>(plane, rest));
+    return ThinNormalOut(t.a, t.b, depth_normal(v.normal, front, vec4<f32>(v.motion_cur, 0.0, w), motion_prev, composition), plane);
 }
 
 @fragment
@@ -6579,7 +6570,7 @@ fn fs_thin_mask_n(in: ThinNormalVs, @builtin(front_facing) front: bool) -> ThinN
 @fragment
 fn fs_thin_none_n(in: DepthNormalOut, @builtin(front_facing) front: bool) -> ThinNormalOut {
     let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, in.composition);
-    return ThinNormalOut(vec4<u32>(0u), vec4<u32>(0xffffffffu, 0u, 0u, 0u), n, vec2<u32>(0u));
+    return ThinNormalOut(vec4<u32>(0u), vec4<u32>(0xffffffffu, 0u, 0u, 0u), n, 0u);
 }
 
 // What the forward pass still lights (the terrain): no record.
@@ -6803,12 +6794,11 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
     vo.clip = vec4<f32>(in.clip.xy, 0.0, bitcast<f32>(b.w));
     vo.world_pos = ep + frame.eye.xyz;
     vo.view_depth = distance(ep, frame.camera_pos.xyz - frame.eye.xyz);
-    // (the rest of the normal's bits, where the third target has them)
-    var plane = vec2<u32>(0u);
+    var plane = 0u;
     if (ONCE_PLANES) {
-        plane = textureLoad(thin_c, px, 0).xy;
+        plane = textureLoad(thin_c, px, 0).x;
     }
-    let n = once_normal(b.y, plane.y);
+    let n = once_normal(b.y);
     vo.normal = select(-n, n, front);
     let ray = vec3<f32>(dot(in.x, vec3<f32>(ndc, 1.0)), dot(in.y, vec3<f32>(ndc, 1.0)), dot(in.z, vec3<f32>(ndc, 1.0)));
     once_across = once_offset(vec3<f32>(in.x.x, in.y.x, in.z.x) * (2.0 * w * frame.screen.z), ray, n);
@@ -6831,9 +6821,9 @@ fn fs_once(in: OnceVs) -> @location(0) vec4<f32> {
         vo.uv_s = pbr_uv(st, rec.spec_uv, rec.legacy.y);
         vo.uv_e = pbr_uv(st, rec.spec_color, rec.legacy.z);
     }
-    if (plane.x != 0u) {
-        shadow_face = once_axis(plane.x);
-        shadow_flat = f32((plane.x >> 24u) - 1u) / 254.0;
+    if (plane != 0u) {
+        shadow_face = once_axis(plane);
+        shadow_flat = f32((plane >> 24u) - 1u) / 254.0;
         shadow_smooth = n;
     }
     rez_fw = fwidth(vo.world_pos);

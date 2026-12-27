@@ -39,7 +39,7 @@ pub(crate) enum Mode {
     Scene,
     /// `0`: the forward pass.
     Off,
-    /// `1` (and `check`, once_check.rs): wherever it can.
+    /// `1`: wherever it can.
     On,
     /// `alt`: every other so many seconds (`AURORA_ALT_SECONDS`, 5).
     Alternate(u64),
@@ -49,7 +49,7 @@ impl Mode {
     fn parse(value: Option<&str>, seconds: Option<&str>) -> Self {
         match value.map(str::trim) {
             Some("0") => Self::Off,
-            Some("1" | "check") => Self::On,
+            Some("1") => Self::On,
             Some("alt") => Self::Alternate(seconds.and_then(|v| v.trim().parse().ok()).unwrap_or(5).max(1)),
             _ => Self::Scene,
         }
@@ -195,7 +195,6 @@ mod tests {
         assert_eq!(mode(Some("auto")), Mode::Scene);
         assert_eq!(mode(Some(" 0 ")), Mode::Off);
         assert_eq!(mode(Some("1")), Mode::On);
-        assert_eq!(mode(Some("check")), Mode::On);
         assert_eq!(mode(Some("alt")), Mode::Alternate(5));
         assert_eq!(Mode::parse(Some("alt"), Some("30")), Mode::Alternate(30));
         // (never a division by zero)
