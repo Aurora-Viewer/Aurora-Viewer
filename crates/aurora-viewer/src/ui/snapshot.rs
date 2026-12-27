@@ -3331,8 +3331,11 @@ mod tests {
         rows.extend(["100", " %", tr!("photo-turn-to-camera"), tr!("photo-sound")].map(label));
         rows.extend([tr!("photo-section-dof"), tr!("photo-dof-enable")].map(label));
         rows.push(hint(tr!("photo-dof-enable-hint")));
-        rows.extend([tr!("photo-dof-aperture"), "f/", "2.8"].map(label));
-        rows.extend([tr!("ui-options-dof-max-blur"), "10.0", " px", tr!("ui-options-dof-quality"), "0.70"].map(label));
+        // (the decimal separator is that of the run's language)
+        let [aperture, blur, quality] = ["2.8", "10.0", "0.70"].map(aurora_i18n::number_text);
+        rows.extend([tr!("photo-dof-aperture"), "f/", &aperture].map(label));
+        rows.extend([tr!("ui-options-dof-max-blur"), &blur, " px"].map(label));
+        rows.extend([tr!("ui-options-dof-quality"), &quality].map(label));
         rows.extend([tr!("photo-dof-focus"), tr!("photo-dof-focus-click"), tr!("photo-dof-focus-pointer")].map(label));
         rows.extend([tr!("photo-dof-focus-manual"), tr!("photo-looks")].map(label));
         rows
