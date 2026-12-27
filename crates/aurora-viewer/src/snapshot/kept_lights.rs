@@ -12,7 +12,7 @@
 //! id: the right to copy it is looked up again at every frame. An image of
 //! this PC is not kept, as in a camera preset.
 
-use super::placed_lights::{LightTexture, PlacedLight, PlacedLights, mend_kept};
+use super::placed_lights::{LightTexture, PlacedLight, PlacedLights, Stays, mend_kept};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -61,6 +61,32 @@ pub struct KeptFile {
     unread: Option<Instant>,
 }
 
+/// The lights in a file's bytes, and whether all of it was understood. One
+/// that stays with something this build does not know (a later version's, a
+/// damaged value) is left out: its place is measured from there, and read as
+/// the world's it would be lost at the corner of the map.
+fn read(bytes: &[u8]) -> (Vec<PlacedLight>, bool) {
+    let Ok(mut file) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return (Vec::new(), false);
+    };
+    let known = |light: &serde_json::Value| light.get("stays").is_none_or(|stays| Stays::deserialize(stays).is_ok());
+    let mut whole = true;
+    if let Some(lights) = file.get_mut("lights").and_then(serde_json::Value::as_array_mut) {
+        let count = lights.len();
+        lights.retain(known);
+        whole = lights.len() == count;
+    }
+    let Some(file) = crate::tolerant::from_value::<File>(file, "studio lights") else {
+        return (Vec::new(), false);
+    };
+    whole &= !file.repaired();
+    let mut lights = file.value.lights;
+    let count = lights.len();
+    mend_kept(&mut lights);
+    whole &= lights.len() == count;
+    (lights, whole)
+}
+
 /// A light as the file holds it.
 fn stored(light: &PlacedLight) -> PlacedLight {
     PlacedLight {
@@ -94,12 +120,8 @@ impl KeptFile {
     /// The file's lights, beside those there are.
     fn take(&mut self, bytes: Vec<u8>, lights: &mut PlacedLights) {
         let Some(path) = &self.path else { return };
-        let read = crate::tolerant::from_slice::<File>(&bytes, "studio lights");
-        let whole = read.as_ref().is_some_and(|r| !r.repaired());
-        let mut kept = read.map(|r| r.value.lights).unwrap_or_default();
-        let count = kept.len();
-        mend_kept(&mut kept);
-        if !whole || kept.len() != count {
+        let (kept, whole) = read(&bytes);
+        if !whole {
             crate::tolerant::backup_bytes(path, bytes);
         }
         log::info!("studio lights: {} kept on", kept.len());
@@ -167,7 +189,7 @@ impl KeptFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::placed_lights::{Kind, MAX_KEPT, Stays};
+    use crate::snapshot::placed_lights::{Kind, MAX_KEPT};
     use uuid::Uuid;
 
     /// A folder of the test's own, taken away with it.
@@ -362,6 +384,19 @@ mod tests {
         OWED.retry_now();
         assert_eq!(login(&path).1.lights, now.lights);
         assert!(path.is_file());
+    }
+
+    /// A small grid may have a region at the corner of its map: a light kept
+    /// there is a place of the world like another.
+    #[test]
+    fn a_light_at_the_corner_of_the_map_is_kept() {
+        let corner = PlacedLight {
+            position: [140.0, 130.0, 25.0],
+            target: [140.0, 128.0, 25.0],
+            ..light(0, true)
+        };
+        let bytes = serde_json::to_vec(&File { lights: vec![corner] }).unwrap();
+        assert_eq!(read(&bytes), (vec![corner], true));
     }
 
     #[test]

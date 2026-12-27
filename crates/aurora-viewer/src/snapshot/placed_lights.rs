@@ -858,14 +858,13 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
 }
 
 /// Lights kept in an earlier session, as read from their file: [`mend`],
-/// [`MAX_KEPT`] at most. One measured from the avatar or the podium is near
-/// it, and one of the world is not at the grid's corner, where there is no
-/// region: else what it stays with was not understood (a damaged file, or a
-/// later version's), and it would never be seen, nor found to be removed.
+/// [`MAX_KEPT`] at most. One measured from the avatar or the podium and
+/// nowhere near it is damaged: it would never be seen, nor found to be
+/// removed.
 pub fn mend_kept(lights: &mut Vec<PlacedLight>) {
     mend(lights);
     let near = |p: &[f64; 3]| p.iter().all(|v| v.abs() < HELD_REACH);
-    lights.retain(|l| (near(&l.position) && near(&l.target)) == (l.stays != Stays::Place));
+    lights.retain(|l| l.stays == Stays::Place || near(&l.position) && near(&l.target));
     lights.truncate(MAX_KEPT);
     for l in lights {
         l.keep = true;
@@ -1452,18 +1451,12 @@ mod tests {
             slot: 3,
             ..light
         };
-        // (what it stays with was lost: the world's metres of an avatar, and an
-        // avatar's in the world)
+        // (a place of the world is not one beside an avatar)
         let lost = PlacedLight {
             stays: Stays::Avatar,
             ..one()
         };
-        let offset = PlacedLight {
-            position: [2.0, 0.5, 1.0],
-            target: [0.0, 0.0, 0.7],
-            ..one()
-        };
-        let mut lights = vec![lost, offset, bad(one())];
+        let mut lights = vec![lost, bad(one())];
         lights.extend(std::iter::repeat_n(bad(PlacedLight { id: Uuid::nil(), ..one() }), 80));
         mend_kept(&mut lights);
         assert_eq!(lights.len(), MAX_KEPT);
