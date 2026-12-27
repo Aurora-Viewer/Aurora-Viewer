@@ -465,7 +465,9 @@ impl WebView {
             match launched {
                 Some(launched) => match launched {
                     Ok(mut p) => {
-                        // LLViewerMedia::getOpenIDCookie before the first page
+                        // LLViewerMedia::getOpenIDCookie before the first page, like
+                        // Firestorm's postBuild: set the OpenID cookie before navigation
+                        // so the SSO redirect can complete.
                         if let Some(c) = cookie {
                             p.set_cookie(c);
                             self.cookie_set = true;
@@ -504,14 +506,18 @@ impl WebView {
             p.set_size(px.0, px.1);
             self.size = px;
         }
-        // a cookie that arrived after the browser started (the sign-in takes a
-        // moment): install it, and reload the page that went out without it
+        // A cookie that arrived after the browser started (the OpenID
+        // sign-in takes a moment): install it and navigate again so the SSO
+        // redirect runs. A plain reload leaves a logged-out Marketplace page
+        // because the page never re-enters the SSO flow; Firestorm avoids this
+        // by injecting the cookie into every new media instance and by pushing
+        // it to named browsers when it arrives (getOpenIDCookieCoro).
         let late_cookie = !self.cookie_set && cookie.is_some();
         if let Some(c) = cookie.filter(|_| late_cookie) {
             p.set_cookie(c);
             self.cookie_set = true;
             if !self.nav_pending && !self.url.is_empty() {
-                p.browse_reload(false);
+                self.nav_pending = true;
             }
         }
         if std::mem::take(&mut self.nav_pending) {
