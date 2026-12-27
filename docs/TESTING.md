@@ -21804,11 +21804,11 @@ end at every distant shore and be lower behind the islands, with no line some
 250 m out where the fine sea grid ends (no surf foam on the distant shores:
 their cells of 16 m are too coarse for it). `25:flat:285d:3p:4:bay:0.5o` in a
 wind of `18,100` looks at the bay's west shore: with `AURORA_WATER_FAR=0`, the
-"before", the troughs of full-size waves bare the ground in front of it. The same with
-`25:flat:330d:3p:4:bay:0.85o` and a wind of `18,150`, the shore of regions
-never visited (their land is the one the map picture shows), and from nearer,
-where the fine sea grid reaches it (`1.15o`). From above
-(`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
+"before", the troughs of full-size waves bare the ground in front of it.
+`25:flat:292d:6p:4:bay:2.43o` in a wind of `18,112` looks at the shore of regions
+never visited, their land the one the map picture shows, within the fine sea
+grid: the surf follows the beach, with no pale patch with straight edges.
+From above (`900:flat:0d:75p:4:bay`) no bright band may follow the shores where the
 sun glints, and no hole may show the sky where the far land has not come yet
 (slowest with `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
 `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`). With

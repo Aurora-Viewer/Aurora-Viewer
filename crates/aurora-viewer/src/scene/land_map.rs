@@ -85,6 +85,7 @@ impl Source {
 struct Block {
     source: Source,
     cells: Vec<Ground>,
+    guessed: Option<Arc<RegionHeights>>,
 }
 
 /// The map as it is now (`LandMap::land`).
@@ -97,6 +98,9 @@ pub struct Land {
     pub cells: Arc<[Ground]>,
     /// Each block's water height.
     pub levels: [f32; BLOCKS * BLOCKS],
+    /// The land Far Terrain draws of the blocks never visited (every 8 m,
+    /// for the sea near us: water_land.rs).
+    pub guessed: Arc<[Option<Arc<RegionHeights>>]>,
     /// Another number each time anything in it changes.
     pub version: u64,
 }
@@ -116,6 +120,17 @@ impl Land {
         let cell = ((at - self.origin(main)) / CELL).floor();
         let inside = cell.cmpge(Vec2::ZERO).all() && cell.cmplt(Vec2::splat(SIDE as f32)).all();
         inside.then(|| self.cells[cell.y as usize * SIDE + cell.x as usize]).flatten()
+    }
+
+    /// The height of the land Far Terrain draws at `at` (the world's
+    /// coordinates), of a region never visited.
+    pub fn guessed(&self, main: (u32, u32), at: Vec2) -> Option<f32> {
+        let from = at - self.origin(main);
+        let block = (from / 256.0).floor();
+        let inside = block.cmpge(Vec2::ZERO).all() && block.cmplt(Vec2::splat(BLOCKS as f32)).all();
+        let heights = inside.then(|| self.guessed[block.y as usize * BLOCKS + block.x as usize].as_ref())??;
+        let p = from - block * 256.0;
+        Some(heights.between(p.x, p.y))
     }
 
     /// The water's height over cell `i`.
@@ -261,10 +276,13 @@ impl LandMap {
                 break;
             }
             left -= 1;
-            let mut cells = match (&source.saved, squares.get(&b).filter(|_| source.drawn.is_some())) {
-                (Some(heights), _) => of_saved(heights),
-                (None, Some(d)) => of_drawn(d, d.block(main), b, level(&b)),
-                (None, None) => vec![None; ACROSS * ACROSS],
+            let (mut cells, guessed) = match (&source.saved, squares.get(&b).filter(|_| source.drawn.is_some())) {
+                (Some(heights), _) => (of_saved(heights), None),
+                (None, Some(d)) => (
+                    of_drawn(d, d.block(main), b, level(&b)),
+                    drawn_heights(d, d.block(main), b, level(&b)).map(Arc::new),
+                ),
+                (None, None) => (vec![None; ACROSS * ACROSS], None),
             };
             if let Some((handle, _)) = source.live
                 && let Some(region) = world.regions.get(&handle)
@@ -275,8 +293,8 @@ impl LandMap {
                     *cell = real.or(*cell);
                 }
             }
-            changed |= self.blocks.get(&b).is_none_or(|k| k.cells != cells);
-            self.blocks.insert(b, Block { source, cells });
+            changed |= self.blocks.get(&b).is_none_or(|k| k.cells != cells || k.guessed != guessed);
+            self.blocks.insert(b, Block { source, cells, guessed });
         }
         changed |= self.stale || self.land.as_ref().is_none_or(|l| l.levels != levels);
         // (all of it at once: the far sea fades from one to the next)
@@ -285,7 +303,9 @@ impl LandMap {
             return;
         }
         let mut cells = vec![None; SIDE * SIDE];
+        let mut guessed = vec![None; BLOCKS * BLOCKS];
         for (b, block) in &self.blocks {
+            guessed[(b.1 - corner.1) as usize * BLOCKS + (b.0 - corner.0) as usize].clone_from(&block.guessed);
             let (x, y) = ((b.0 - corner.0) as usize * ACROSS, (b.1 - corner.1) as usize * ACROSS);
             for (j, row) in block.cells.as_chunks::<ACROSS>().0.iter().enumerate() {
                 let to = (y + j) * SIDE + x;
@@ -296,6 +316,7 @@ impl LandMap {
         self.land = Some(Land {
             corner,
             cells: cells.into(),
+            guessed: guessed.into(),
             levels,
             version: self.version,
         });
@@ -338,6 +359,17 @@ fn of_drawn(square: &FarSquare, from: (i64, i64), block: (i64, i64), level: f32)
             range(samples.map(|p| square.patch.height(p.x, p.y))).filter(|[_, high]| *high > level - GUESSED)
         })
         .collect()
+}
+
+/// The land drawn over a block, sea and all, as it is kept of a region
+/// visited.
+fn drawn_heights(square: &FarSquare, from: (i64, i64), block: (i64, i64), level: f32) -> Option<RegionHeights> {
+    let corner = Vec2::new((block.0 - from.0) as f32, (block.1 - from.1) as f32) * 256.0;
+    let heights: Vec<f32> = (0..SAMPLES * SAMPLES)
+        .map(|k| (corner + Vec2::new((k % SAMPLES) as f32, (k / SAMPLES) as f32) * STEP as f32) / square.size)
+        .map(|p| square.patch.height(p.x, p.y))
+        .collect();
+    RegionHeights::new(&heights, level, 0)
 }
 
 /// A block's cells from its region's land (`from`: the block's corner in
@@ -636,8 +668,23 @@ pub(super) mod tests {
             corner,
             cells: cells.into(),
             levels: [WATER; BLOCKS * BLOCKS],
+            guessed: vec![None; BLOCKS * BLOCKS].into(),
             version: 1,
         }
+    }
+
+    /// `land`, none of its regions ever visited.
+    pub fn never_visited(at: impl Fn(Vec2) -> f32) -> Land {
+        let mut land = land(&at);
+        let heights = |b: usize| {
+            let corner = Vec2::splat(-768.0) + Vec2::new((b % BLOCKS) as f32, (b / BLOCKS) as f32) * 256.0;
+            let heights: Vec<f32> = (0..SAMPLES * SAMPLES)
+                .map(|k| at(corner + Vec2::new((k % SAMPLES) as f32, (k / SAMPLES) as f32) * STEP as f32))
+                .collect();
+            RegionHeights::new(&heights, WATER, 0).map(Arc::new)
+        };
+        land.guessed = (0..BLOCKS * BLOCKS).map(heights).collect();
+        land
     }
 
     fn world() -> World {
@@ -767,6 +814,9 @@ pub(super) mod tests {
         assert_eq!(at(&next, Vec2::new(480.0, 100.0)), None);
         assert_eq!(at(&next, Vec2::new(300.0, 300.0)), Some([WATER + 2.5; 2]));
         assert_eq!(at(&next, Vec2::new(600.0, 100.0)).map(|g| g[0].round()), Some(25.0));
+        // and finer, for the sea near us; none of a region visited
+        let fine = map.land().expect("map").guessed(MAIN, Vec2::new(300.0, 100.0));
+        assert_eq!(fine.is_some(), at(map.land().expect("map"), Vec2::new(300.0, 100.0)).is_some());
         // the sea's level moved: what is not drawn now goes, read by the old
         let nowhere = far(Vec2::splat(-90_000.0), 256.0, guess());
         let mut moved = LandMap::default();
