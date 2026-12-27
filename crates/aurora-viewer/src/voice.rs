@@ -500,13 +500,13 @@ impl Voice {
 
         // session for the current channel
         let current = self.session.as_ref().map(|(key, _)| key.clone());
-        let wanted = Self::wanted(&v, current.as_ref());
+        let outdated = self.session.as_ref().is_some_and(|(_, link)| link.outdated(v.stun_servers));
+        // (a call to join afresh is asked for as one not joined yet)
+        let kept = current.as_ref().filter(|key| !rejoin_call(key, outdated, &v));
+        let wanted = Self::wanted(&v, kept);
         match self.through_crossing(wanted, current.as_ref(), v.parcel.is_some()) {
             Ok(Some((key, channel, provision, signaling))) => {
-                let joined = self
-                    .session
-                    .as_ref()
-                    .is_some_and(|(k, link)| *k == key && !link.outdated(v.stun_servers));
+                let joined = current.as_ref() == Some(&key) && !outdated;
                 if !joined && !self.promote(&key) {
                     // changing channel: leave the old one first (the drop
                     // detaches the microphone at once, then logs out)
@@ -772,6 +772,20 @@ fn wanted_neighbours(current: Option<&ChannelKey>, v: &VoiceInputs) -> Option<Ha
 /// is joined once they are, as the Legacy Viewer looks again at each update.
 fn joinable(region: &VoiceRegion) -> bool {
     aurora_voice::is_webrtc_voice_server(region.voice_server) && region.caps.contains_key("ProvisionVoiceAccountRequest")
+}
+
+/// Whether the channel `current` is a call to join afresh: it is not
+/// connected and tries STUN servers the region no longer names
+/// ([`Link::outdated`]). Only through a region the agent is in and whose
+/// data is there: between two regions the list is empty and says nothing,
+/// and the call goes on as it is.
+fn rejoin_call(current: &ChannelKey, outdated: bool, v: &VoiceInputs) -> bool {
+    matches!(current, ChannelKey::Call(_))
+        && outdated
+        && v.placed
+        && v.region.is_some()
+        && v.caps.is_some_and(|caps| caps.contains_key("ProvisionVoiceAccountRequest"))
+        && aurora_voice::is_webrtc_voice_server(v.voice_server)
 }
 
 /// What joins the region-wide channel of the neighbour `r` (no parcel id);
@@ -1541,6 +1555,53 @@ mod tests {
             Some("why".to_owned())
         );
         let _ = voice.close_for_exit().wait(Duration::from_secs(5));
+    }
+
+    /// A call that is not connected, in a region that names other STUN
+    /// servers: joined afresh with them, but never through a region whose
+    /// data is missing, nor when it works.
+    #[test]
+    fn a_call_that_tries_old_stun_servers_is_joined_afresh() {
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let call = CallChannel {
+            id: "c".into(),
+            credentials: String::new(),
+        };
+        let current = ChannelKey::Call("c".into());
+        let (old, new) = (["stun:old.invalid".to_owned()], ["stun:new.invalid".to_owned()]);
+        let link = Link::new(vivox_session(), Some(&old));
+        assert!(!link.outdated(Some(&old)) && link.outdated(Some(&new)));
+        let ready = VoiceInputs {
+            caps: Some(&caps),
+            call: Some(&call),
+            stun_servers: Some(&new),
+            ..inputs(&http)
+        };
+        assert!(rejoin_call(&current, link.outdated(ready.stun_servers), &ready));
+        let (key, ..) = Voice::connection(&ready, None).expect("allowed").expect("joined");
+        assert_eq!(key, current, "the same call");
+        assert!(!rejoin_call(&current, false, &ready), "connected, or the same servers");
+        assert!(!rejoin_call(&ChannelKey::Local { region: 7, parcel: None }, true, &ready));
+        // the gaps of a teleport
+        let none = HashMap::new();
+        for gap in [
+            |v: &mut VoiceInputs| v.placed = false,
+            |v: &mut VoiceInputs| v.region = None,
+            |v: &mut VoiceInputs| v.caps = None,
+            |v: &mut VoiceInputs| v.voice_server = "",
+        ] {
+            let mut v = VoiceInputs {
+                caps: Some(&caps),
+                call: Some(&call),
+                ..inputs(&http)
+            };
+            gap(&mut v);
+            assert!(!rejoin_call(&current, true, &v));
+        }
+        let mut v = ready;
+        v.caps = Some(&none);
+        assert!(!rejoin_call(&current, true, &v), "capabilities not there yet");
     }
 
     #[test]
