@@ -593,6 +593,9 @@ pub(super) struct Snapshots {
     /// The studio lights that lit the world last frame, by their
     /// `source_id` (`app::placed_lights`).
     pub(super) placed_lit: Vec<u32>,
+    /// Their window was open in the world when the Avatar Studio opened: it is
+    /// back as the Studio closes.
+    pub(super) placed_window: bool,
     /// The file of those kept on.
     pub(super) placed_kept: crate::snapshot::kept_lights::KeptFile,
     /// The world's lights were left out last frame (`App::placed_only`).
@@ -1094,6 +1097,7 @@ impl Default for Snapshots {
             vf_tick_slot: None,
             quality_drawn: None,
             placed_lit: Vec::new(),
+            placed_window: false,
             placed_kept: Default::default(),
             world_out: false,
             placed_gizmo: Default::default(),

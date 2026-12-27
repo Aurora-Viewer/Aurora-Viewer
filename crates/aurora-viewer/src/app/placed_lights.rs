@@ -98,8 +98,6 @@ impl App {
     fn placed_page(&self) -> bool {
         if self.viewfinder_on() {
             self.snapshots.vf.light && self.snapshots.vf.studio
-        } else if self.avatar_studio.active {
-            self.avatar_studio.lights
         } else {
             self.panels.studio_lights
         }
@@ -136,16 +134,20 @@ impl App {
     }
 
     /// The Avatar Studio opened or closed: the lights shown are its own, or
-    /// the world's again.
+    /// the world's again, and so is their window, closed as the Studio opens.
     pub(super) fn placed_stage(&mut self) {
-        if self.snapshots.ui.placed.show(self.avatar_studio.active) {
+        let studio = self.avatar_studio.active;
+        if self.snapshots.ui.placed.show(studio) {
             self.placed_let_go();
+            let world = std::mem::take(&mut self.snapshots.placed_window);
+            let open = std::mem::replace(&mut self.panels.studio_lights, !studio && world);
+            self.snapshots.placed_window = studio && open;
             // what was in focus stayed on the other stage: a light aimed at it
             // would miss this one
             self.snapshots.vf.subjects.clear();
             self.snapshots.vf.last_point = None;
         }
-        self.scene.light_stage(self.avatar_studio.active);
+        self.scene.light_stage(studio);
     }
 
     /// The choice of a texture and the handles let go of their light.
@@ -214,6 +216,7 @@ impl App {
             subject: self.placed_subject(),
             locked: self.placed_locked(),
             shadows: self.placed_shadows(),
+            sun_shadows: self.photo_shadow_quality() > 0,
             soft: self.placed_soft(),
             world_out: stage.podium.is_none() && self.placed_only(),
             photo: self.viewfinder_on(),
@@ -257,7 +260,9 @@ impl App {
         if self.snapshots.placed_gizmo.dragging() {
             self.avatar_studio.rotating = false;
         }
-        if let Some(view) = self.placed_view().filter(|_| self.placed_page()) {
+        if self.placed_page()
+            && let Some(view) = self.placed_view()
+        {
             let shown = self.placed_texture_shown();
             let ui = &mut self.snapshots.ui;
             let mut textures = Textures {
@@ -265,12 +270,7 @@ impl App {
                 images: &self.ui_images,
                 pick: &mut ui.placed_texture,
             };
-            let open = if self.avatar_studio.active {
-                &mut self.avatar_studio.lights
-            } else {
-                &mut self.panels.studio_lights
-            };
-            window(ctx, &p, open, &mut ui.placed, &view, &mut textures);
+            window(ctx, &p, &mut self.panels.studio_lights, &mut ui.placed, &view, &mut textures);
         }
         self.placed_texture_window(ctx, &p);
     }
@@ -589,8 +589,6 @@ impl App {
         if self.viewfinder_on() {
             self.snapshots.vf.light |= panel;
             self.snapshots.vf.studio |= panel;
-        } else if self.avatar_studio.active {
-            self.avatar_studio.lights |= panel;
         } else {
             self.panels.studio_lights |= panel;
         }

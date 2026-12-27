@@ -40,6 +40,8 @@ pub struct PlacedView {
     /// The shadows are on, the photo's or Preferences': a spot or a softbox
     /// casts them.
     pub shadows: bool,
+    /// The sun casts some: without `shadows`, the projectors' alone are off.
+    pub sun_shadows: bool,
     /// Those of a softbox are soft here (`App::placed_soft`).
     pub soft: bool,
     /// The world's lights are left out now (`App::placed_only`).
@@ -545,7 +547,9 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
         }
     });
     if light.kind.beams() && !view.shadows {
-        let off = if view.photo {
+        let off = if view.sun_shadows {
+            tr!("studio-lights-no-projector-shadows")
+        } else if view.photo {
             tr!("photo-placed-no-shadows")
         } else {
             tr!("avatar-studio-lights-no-shadows")
@@ -607,7 +611,7 @@ fn texture_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, texture
     tall_level_row(ui, p, tr!("photo-placed-texture"), Some(name), SWATCH, |ui| {
         let wanted = &mut textures.pick.wanted;
         let swatch = crate::build::ui::texture_swatch(ui, p, textures.images, wanted, asset, "", SWATCH, false, true);
-        if swatch.on_hover_text(tr!("photo-placed-texture-tip")).clicked() {
+        if swatch.on_hover_text(tr!("studio-lights-texture-tip")).clicked() {
             textures.pick.open(light, asset);
         }
     });
@@ -682,6 +686,7 @@ mod tests {
         subject: Vec3::new(128.0, 128.0, 25.0),
         locked: false,
         shadows: true,
+        sun_shadows: true,
         soft: true,
         world_out: false,
         photo: true,
@@ -1265,12 +1270,14 @@ mod tests {
         page.lights.show(true);
         add(&mut page.lights, &STAGE);
         page.lights.lights[0].kind = Kind::Spot;
-        for (photo, hint) in [
-            (true, tr!("photo-placed-no-shadows")),
-            (false, tr!("avatar-studio-lights-no-shadows")),
+        for (photo, sun_shadows, hint) in [
+            (true, false, tr!("photo-placed-no-shadows")),
+            (false, false, tr!("avatar-studio-lights-no-shadows")),
+            (false, true, tr!("studio-lights-no-projector-shadows")),
         ] {
             let view = PlacedView {
                 photo,
+                sun_shadows,
                 shadows: false,
                 ..STAGE
             };
@@ -1499,7 +1506,11 @@ mod tests {
         for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
             page.lights.lights[0].kind = kind;
             for shadows in [true, false] {
-                let view = PlacedView { shadows, ..VIEW };
+                let view = PlacedView {
+                    shadows,
+                    sun_shadows: shadows,
+                    ..VIEW
+                };
                 page.frame(&view, Vec::new());
                 page.frame(&view, Vec::new());
                 let types = [tr!("photo-placed-bulb"), tr!("photo-placed-spot"), tr!("photo-placed-softbox")];

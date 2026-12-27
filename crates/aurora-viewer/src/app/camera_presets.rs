@@ -97,7 +97,7 @@ impl App {
             // saved without leaves those placed since alone
             if let Some((frame, stage)) = self.preset_light_frame(shot.anchor.as_ref()) {
                 let placed = &self.snapshots.ui.placed;
-                let around: Vec<_> = placed.here(&stage).filter_map(|l| frame.keep(&stage, l)).collect();
+                let around: Vec<_> = placed.picture(&stage).iter().filter_map(|l| frame.keep(&stage, l)).collect();
                 if !around.is_empty() {
                     shot.placed = Some(around);
                     shot.placed_only = Some(placed.only);

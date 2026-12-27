@@ -271,14 +271,13 @@ impl Stage {
         }
     }
 
-    /// How far `light` starts to shine from here (m, less than 0 within it);
-    /// None when it is not around: on the other stage, or in another place of
-    /// the world, further than `range`. One that stays with the avatar or the
-    /// podium always is.
+    /// How far `light` is (m); None when it is not around: on the other stage,
+    /// or in another place of the world, its light starting further than
+    /// `range`. One that stays with the avatar or the podium always is.
     fn away(&self, light: &PlacedLight) -> Option<f32> {
         let at = self.space(light.stays)?.render(light.position);
-        let away = at.distance(self.near) - light.radius();
-        (light.stays != Stays::Place || away < self.range).then_some(away)
+        let away = at.distance(self.near);
+        (light.stays != Stays::Place || away - light.radius() < self.range).then_some(away)
     }
 
     /// Whether `light` is around.
@@ -300,7 +299,8 @@ pub struct PlacedLight {
     /// that can be on the same stage has it.
     pub slot: u8,
     /// Which light it is, for a camera preset not to give a second time one
-    /// that was kept since; nil in a preset saved before.
+    /// that was kept since. The same in every place where a preset gave it;
+    /// nil in a file from before, until it is read ([`PlacedLight::name`]).
     #[serde(skip_serializing_if = "Uuid::is_nil")]
     pub id: Uuid,
     pub stays: Stays,
@@ -414,6 +414,18 @@ impl PlacedLight {
         SOURCE_ID + u32::from(self.slot)
     }
 
+    /// An id for a light saved before they had one: the same each time it is
+    /// read, for a preset to know it again (FNV-1a over what the file says).
+    fn name(&mut self) {
+        if self.id.is_nil() {
+            let text = serde_json::to_vec(self).unwrap_or_default();
+            let hash = text.iter().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |hash, byte| {
+                (hash ^ u128::from(*byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+            });
+            self.id = Uuid::from_u128(hash);
+        }
+    }
+
     /// Whether it gives light: it is on, and neither dark nor black.
     pub fn shines(&self) -> bool {
         self.on && (tint_linear(self.tint) * self.brightness).max_element() >= 0.001
@@ -513,6 +525,25 @@ impl PlacedLight {
         let right = level_right(ahead).unwrap_or(side);
         let upright = Quat::from_mat3(&Mat3::from_cols(right, right.cross(ahead), -ahead));
         Quat::from_axis_angle(ahead, self.roll.to_radians()) * upright
+    }
+
+    /// The angles that give it `rotation` ([`PlacedLight::rotation`]) from
+    /// where it is now, for a beam and a texture that stay as they are when
+    /// what the light is measured from leans another way: `tilt` and `turn`
+    /// count from the level of that space, and its texture stands upright in
+    /// it.
+    fn point(&mut self, rotation: Quat) {
+        if self.rotation().angle_between(rotation) < 1e-3 {
+            return;
+        }
+        (self.tilt, self.turn, self.roll) = (0.0, 0.0, 0.0);
+        let (ahead, right) = self.aim();
+        let beam = rotation * Vec3::NEG_Z;
+        self.tilt = beam.dot(right.cross(ahead)).clamp(-1.0, 1.0).asin().to_degrees();
+        self.turn = beam.dot(right).atan2(beam.dot(ahead)).to_degrees();
+        let rolled = rotation * self.rotation().inverse();
+        let half = rolled.xyz().dot(beam).atan2(rolled.w);
+        self.roll = wrapped(f64::from(2.0 * half.to_degrees())) as f32;
     }
 
     /// The frame's light, its positions in `space`, a spot through
@@ -695,7 +726,9 @@ impl PlacedLights {
         };
         let mut light = self.lights.remove(i);
         let moved = |p: [f64; 3]| to.store(from.render(p));
+        let rotation = to.turn().inverse() * from.turn() * light.rotation();
         (light.position, light.target) = (moved(light.position), moved(light.target));
+        light.point(rotation);
         light.stays = stays;
         // (the other stage may have a light of this number, which it meets now)
         light.slot = self.number(stays, slot).unwrap_or(slot);
@@ -765,13 +798,23 @@ impl PlacedLights {
         self.lights.iter().filter(|l| l.keep)
     }
 
+    /// The lights around for a camera preset to keep: when there are more than
+    /// it can, those that shine, the nearest first.
+    pub fn picture(&self, stage: &Stage) -> Vec<PlacedLight> {
+        let mut lights: Vec<_> = self.lights.iter().filter_map(|l| Some((stage.away(l)?, *l))).collect();
+        if lights.len() > MAX {
+            lights.sort_by(|a, b| b.1.shines().cmp(&a.1.shines()).then(a.0.total_cmp(&b.0)));
+            lights.truncate(MAX);
+            lights.sort_by_key(|(_, l)| l.slot);
+        }
+        lights.into_iter().map(|(_, l)| l).collect()
+    }
+
     /// The lights kept in an earlier session ([`mend_kept`]), beside those
-    /// placed since.
+    /// placed since. None of these is one of those, even with the same id: a
+    /// preset gives the same light in several places.
     pub fn restore(&mut self, lights: Vec<PlacedLight>) {
         for light in lights {
-            if self.lights.iter().any(|l| l.keep && l.id == light.id) {
-                continue;
-            }
             if let Some(slot) = self.number(light.stays, light.slot) {
                 self.put(PlacedLight { slot, ..light });
             }
@@ -810,24 +853,23 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
     lights.truncate(MAX);
     for (slot, l) in lights.iter_mut().enumerate() {
         l.slot = slot as u8;
+        l.name();
     }
 }
 
 /// Lights kept in an earlier session, as read from their file: [`mend`],
-/// [`MAX_KEPT`] at most, each known by an id of its own. One measured from the
-/// avatar or the podium and nowhere near it is damaged: it would never be
-/// seen, nor found to be removed.
+/// [`MAX_KEPT`] at most. One measured from the avatar or the podium is near
+/// it, and one of the world is not at the grid's corner, where there is no
+/// region: else what it stays with was not understood (a damaged file, or a
+/// later version's), and it would never be seen, nor found to be removed.
 pub fn mend_kept(lights: &mut Vec<PlacedLight>) {
     mend(lights);
     let near = |p: &[f64; 3]| p.iter().all(|v| v.abs() < HELD_REACH);
-    lights.retain(|l| l.stays == Stays::Place || near(&l.position) && near(&l.target));
+    lights.retain(|l| (near(&l.position) && near(&l.target)) == (l.stays != Stays::Place));
     lights.truncate(MAX_KEPT);
-    let mut known = std::collections::HashSet::new();
     for l in lights {
         l.keep = true;
-        if l.id.is_nil() || !known.insert(l.id) {
-            l.id = Uuid::new_v4();
-        }
+        l.name();
     }
 }
 
@@ -1189,6 +1231,15 @@ mod tests {
             ..STAGE
         };
         assert_eq!(shown(&lights, &far, true), [11, 10, 9, 8, 7, 6, 5, 4]);
+        // near is near, however far each one shines
+        lights.lights.iter_mut().for_each(|l| (l.on, l.reach) = (true, 20.0));
+        lights.lights[0].reach = 1.0;
+        assert_eq!(shown(&lights, &STAGE, true), [0, 1, 2, 3, 4, 5, 6, 7]);
+        // a preset keeps the eight that shine
+        lights.lights[1].on = false;
+        let kept: Vec<_> = lights.picture(&STAGE).iter().map(|l| l.slot).collect();
+        assert_eq!(kept, [0, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(lights.picture(&far).len(), MAX);
         // in reach of twelve, no more can be added; away from them, eight more
         assert_eq!(add(&mut lights, EYE, SUBJECT), None);
         let elsewhere = Stage {
@@ -1231,9 +1282,29 @@ mod tests {
                 let l = lights.frame_lights(stage, 7, false, &|_| None)[0].light;
                 (l.position, l.projector.unwrap().direction)
             };
+            // (what falls on a point of the wall: the beam, and its texture)
+            let same = |a: &PlacedLights, b: &PlacedLights, stage: &Stage| {
+                let [a, b] = [a, b].map(|l| l.frame_lights(stage, 7, false, &|_| Some(ASSET))[0].light.projector.unwrap());
+                [Vec3::ZERO, Vec3::new(0.3, -0.2, 0.4)].iter().all(|offset| {
+                    let at = a.origin + a.direction * 3.0 + *offset;
+                    let [a, b] = [&a, &b].map(|p| p.matrix * at.extend(1.0));
+                    (a / a.w).distance(b / b.w) < 2e-3
+                })
+            };
+            for (tilt, turn, roll) in [(0.0, 0.0, 0.0), (-20.0, 35.0, 50.0), (60.0, -80.0, -170.0)] {
+                let light = lights.current().unwrap();
+                (light.tilt, light.turn, light.roll) = (tilt, turn, roll);
+                let before = lights.clone();
+                lights.stay(&stage, slot, Stays::Avatar);
+                assert_eq!(lights.current().unwrap().stays, Stays::Avatar);
+                assert!(same(&before, &lights, &stage), "{tilt} {turn} {roll}: {:?}", lights.lights);
+                lights.stay(&stage, slot, own);
+                assert!(same(&before, &lights, &stage), "{tilt} {turn} {roll}, back: {:?}", lights.lights);
+            }
+            let light = lights.current().unwrap();
+            (light.tilt, light.turn, light.roll) = (0.0, 0.0, 0.0);
             let before = place(&lights, &stage);
             lights.stay(&stage, slot, Stays::Avatar);
-            assert_eq!(lights.current().unwrap().stays, Stays::Avatar);
             let with = place(&lights, &stage);
             assert!(
                 before.0.distance(with.0) < 1e-3 && before.1.distance(with.1) < 1e-3,
@@ -1340,12 +1411,21 @@ mod tests {
             let given: Vec<_> = lights.here(&far).map(|l| l.slot).collect();
             lights.light_mut(given[0]).unwrap().keep = true;
         }
-        // presets saved before the ids: a new one each time
+        // a preset saved before the ids: its lights are known again each time
+        // it is read, each on its own
         let old = PlacedLight { id: Uuid::nil(), ..one() };
+        let read = || {
+            let mut list = vec![old, old];
+            sanitize(&mut list);
+            list
+        };
+        assert_eq!(read(), read());
         let mut lights = PlacedLights::default();
-        lights.give(&STAGE, vec![old, old]);
-        assert_eq!(lights.lights.len(), 2);
-        assert!(lights.lights.iter().all(|l| !l.id.is_nil()));
+        lights.give(&STAGE, read());
+        lights.light_mut(1).unwrap().keep = true;
+        lights.give(&STAGE, read());
+        assert_eq!(lights.lights.iter().map(|l| l.keep).collect::<Vec<_>>(), [false, true]);
+        assert_ne!(lights.lights[0].id, lights.lights[1].id);
     }
 
     #[test]
@@ -1372,12 +1452,18 @@ mod tests {
             slot: 3,
             ..light
         };
+        // (what it stays with was lost: the world's metres of an avatar, and an
+        // avatar's in the world)
         let lost = PlacedLight {
             stays: Stays::Avatar,
             ..one()
         };
-        // (a place of the world is far from the grid's corner, not from an avatar)
-        let mut lights = vec![lost, bad(one())];
+        let offset = PlacedLight {
+            position: [2.0, 0.5, 1.0],
+            target: [0.0, 0.0, 0.7],
+            ..one()
+        };
+        let mut lights = vec![lost, offset, bad(one())];
         lights.extend(std::iter::repeat_n(bad(PlacedLight { id: Uuid::nil(), ..one() }), 80));
         mend_kept(&mut lights);
         assert_eq!(lights.len(), MAX_KEPT);
@@ -1387,12 +1473,10 @@ mod tests {
                 .all(|l| l.keep && l.brightness == 4.0 && !l.id.is_nil() && l.stays == Stays::Place)
         );
         assert_eq!(lights[0].id, one().id, "a sound id stays");
-        let ids: std::collections::HashSet<_> = lights.iter().map(|l| l.id).collect();
-        assert_eq!(ids.len(), MAX_KEPT, "one each");
-        // beside the lights placed meanwhile, each has a number, and only once
+        // beside the lights placed meanwhile, each has a number, those that
+        // share an id too: a preset gave them in several places
         let mut placed = PlacedLights::default();
         add(&mut placed, EYE, SUBJECT);
-        placed.restore(lights.clone());
         placed.restore(lights);
         assert_eq!(placed.lights.len(), MAX_KEPT + 1);
         let slots: std::collections::HashSet<_> = placed.lights.iter().map(|l| l.slot).collect();

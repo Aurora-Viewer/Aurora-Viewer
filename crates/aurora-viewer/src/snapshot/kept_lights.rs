@@ -289,9 +289,12 @@ mod tests {
     fn a_damaged_file_costs_what_is_damaged() {
         let folder = Folder::new();
         let path = folder.file();
-        let place = r#""position":[1.0,2.0,3.0],"target":[1.0,2.0,2.0]"#;
+        let place = r#""position":[256100.0,256128.0,25.0],"target":[256100.0,256130.0,25.0]"#;
+        // (the last one stays with something of a later version: its place is
+        // counted from there)
         let text = format!(
-            r#"{{"lights":[{{"kind":"Laser","brightness":0.7,{place}}},{{"brightness":"bright",{place}}},{{"kind":"Spot"}}],"later":1}}"#
+            r#"{{"lights":[{{"kind":"Laser","brightness":0.7,{place}}},{{"brightness":"bright",{place}}},{{"kind":"Spot"}},
+            {{"stays":"Hand","position":[0.5,0.0,1.0],"target":[0.0,0.0,1.0]}}],"later":1}}"#
         );
         std::fs::write(&path, &text).unwrap();
         let (mut file, mut found) = login(&path);
@@ -299,7 +302,7 @@ mod tests {
         assert_eq!(
             read,
             [(Kind::Bulb, 0.7, true), (Kind::Bulb, 0.5, true)],
-            "but the one without a place"
+            "but those without a place, or nowhere"
         );
         let aside = crate::tolerant::backup_path(&path);
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
@@ -316,7 +319,8 @@ mod tests {
     }
 
     /// A file held by another program at the login: nothing is written over
-    /// it, and its lights come beside those kept meanwhile once it is free.
+    /// it, and its lights come beside those kept meanwhile once it is free,
+    /// one that a preset gave here too (the same id) included.
     #[test]
     fn a_file_that_cannot_be_read_is_never_written_over() {
         let folder = Folder::new();
@@ -337,11 +341,9 @@ mod tests {
         file.save(&mut now);
         assert_eq!(now.lights.len(), 1, "not tried again at every frame");
         file.close(&mut now);
-        assert_eq!(now.lights, [light(0, true), light(7, true)], "each once");
-        now.lights.push(light(9, true));
-        file.save(&mut now);
         assert!(written(&path));
-        assert_eq!(login(&path).1.lights.len(), 3);
+        let ids: Vec<_> = login(&path).1.lights.iter().map(|l| (l.slot, l.id.as_u128())).collect();
+        assert_eq!(ids, [(0, 1), (1, 8), (7, 8)]);
     }
 
     /// The write is refused (a folder stands there): the lights are owed, and
