@@ -75,7 +75,7 @@ pub fn show(
     .show(ctx, p, open, |ui| {
         let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let input_height = line_height + ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .max_height((ui.available_height() - input_height).max(line_height))

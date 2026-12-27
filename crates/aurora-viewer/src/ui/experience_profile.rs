@@ -22,7 +22,7 @@
 //! UpdateExperience; closing or going back with changes asks first.
 
 use super::texture_picker::TexturePicker;
-use super::widgets::{self, ActionKind, Floater, action_button_if, flat_button};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater, action_button_if, flat_button};
 use crate::theme::Palette;
 use crate::world::World;
 use aurora_net::experience::{
@@ -270,7 +270,7 @@ impl ExperienceProfileUi {
                 .group_name(&d.group, &world.groups.groups)
                 .unwrap_or_else(|| d.group.to_string())
         });
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("experience_profile_view")
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -469,7 +469,7 @@ impl ExperienceProfileUi {
         let mut back = false;
         let mut cancel = false;
         let (mut body, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("experience_profile_edit")
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
@@ -581,10 +581,10 @@ impl ExperienceProfileUi {
                         egui::ComboBox::from_id_salt("experience_profile_group")
                             .selected_text(current)
                             .width(220.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut e.group, Uuid::nil(), aurora_i18n::tr!("status-none"));
+                            .show_choices(ui, |ui| {
+                                widgets::choice_value(ui, &mut e.group, Uuid::nil(), aurora_i18n::tr!("status-none"));
                                 for (g, name) in &groups {
-                                    ui.selectable_value(&mut e.group, *g, name.as_str());
+                                    widgets::choice_value(ui, &mut e.group, *g, name.as_str());
                                 }
                             })
                     });

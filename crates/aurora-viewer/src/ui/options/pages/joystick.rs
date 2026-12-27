@@ -12,7 +12,7 @@
 //! LLFloaterJoystick settings, with native axis and button monitoring.
 
 use super::super::cx::{Custom, Cx, F, Many, Nothing, field};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use std::time::Instant;
 
 pub(in crate::ui::options) enum JoystickCapture {
@@ -482,42 +482,43 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("joystick-title"), |cx| {
         cx.toggle(tr!("joystick-enabled"), tr!("joystick-enable-hint"), &field!(joystick.enabled));
         device_dropdown(cx, false);
-        cx.row_with(tr!("joystick-monitor"), tr!("joystick-center-hint"), &Nothing, |ui, s, st, _| {
-            ui.vertical(|ui| {
-                ui.set_width(210.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                if let Some(d) = st.joystick.selected_joystick(&s.joystick) {
-                    for (row, pair) in d.axes[..d.axis_count].chunks(2).enumerate() {
-                        let values = pair
-                            .iter()
-                            .enumerate()
-                            .map(|(n, v)| format!("{}: {v:+.2}", row * 2 + n))
-                            .collect::<Vec<_>>()
-                            .join("   ");
-                        ui.label(values);
-                    }
-                    let buttons = (0..32)
-                        .filter(|n| d.buttons & (1 << n) != 0)
-                        .map(|n| n.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    ui.label(tr!(
-                        "joystick-buttons-live",
-                        buttons = if buttons.is_empty() {
-                            tr!("common-none").to_owned()
-                        } else {
-                            buttons
+        cx.link_as("joystick.live_input")
+            .row_with(tr!("joystick-monitor"), tr!("joystick-center-hint"), &Nothing, |ui, s, st, _| {
+                ui.vertical(|ui| {
+                    ui.set_width(210.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    if let Some(d) = st.joystick.selected_joystick(&s.joystick) {
+                        for (row, pair) in d.axes[..d.axis_count].chunks(2).enumerate() {
+                            let values = pair
+                                .iter()
+                                .enumerate()
+                                .map(|(n, v)| format!("{}: {v:+.2}", row * 2 + n))
+                                .collect::<Vec<_>>()
+                                .join("   ");
+                            ui.label(values);
                         }
-                    ));
-                } else {
-                    ui.label(tr!("joystick-disconnected"));
-                }
-                if !st.joystick.error.is_empty() {
-                    ui.label(tr!("joystick-backend-error")).on_hover_text(&st.joystick.error);
-                }
+                        let buttons = (0..32)
+                            .filter(|n| d.buttons & (1 << n) != 0)
+                            .map(|n| n.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.label(tr!(
+                            "joystick-buttons-live",
+                            buttons = if buttons.is_empty() {
+                                tr!("common-none").to_owned()
+                            } else {
+                                buttons
+                            }
+                        ));
+                    } else {
+                        ui.label(tr!("joystick-disconnected"));
+                    }
+                    if !st.joystick.error.is_empty() {
+                        ui.label(tr!("joystick-backend-error")).on_hover_text(&st.joystick.error);
+                    }
+                });
+                false
             });
-            false
-        });
         cx.row(
             tr!("joystick-preset"),
             tr!("joystick-preset-hint"),
@@ -540,23 +541,24 @@ pub fn page(cx: &mut Cx) {
         );
         cx.toggle(tr!("joystick-avatar-enabled"), "", &field!(joystick.avatar_enabled));
         cx.toggle(tr!("joystick-flycam-enabled"), "", &field!(joystick.flycam_enabled));
-        cx.row_with(tr!("joystick-flycam"), tr!("joystick-flycam-hint"), &Nothing, |ui, s, st, r| {
-            let available = s.joystick.enabled && s.joystick.flycam_enabled && st.joystick.selected_joystick(&s.joystick).is_some();
-            if ui
-                .add_enabled(
-                    available,
-                    egui::Button::new(if st.flycam_active {
-                        tr!("joystick-flycam-stop")
-                    } else {
-                        tr!("joystick-flycam-start")
-                    }),
-                )
-                .clicked()
-            {
-                r.toggle_flycam = true;
-            }
-            false
-        });
+        cx.link_as("joystick.flycam_mode")
+            .row_with(tr!("joystick-flycam"), tr!("joystick-flycam-hint"), &Nothing, |ui, s, st, r| {
+                let available = s.joystick.enabled && s.joystick.flycam_enabled && st.joystick.selected_joystick(&s.joystick).is_some();
+                if ui
+                    .add_enabled(
+                        available,
+                        egui::Button::new(if st.flycam_active {
+                            tr!("joystick-flycam-stop")
+                        } else {
+                            tr!("joystick-flycam-start")
+                        }),
+                    )
+                    .clicked()
+                {
+                    r.toggle_flycam = true;
+                }
+                false
+            });
         button(cx, tr!("joystick-flycam-button"), field!(joystick.flycam_button));
         button(cx, tr!("joystick-jump-button"), field!(joystick.jump_button));
         cx.slider(tr!("joystick-run-threshold"), "", &field!(joystick.run_threshold), 0.1..=1.0, "");
@@ -623,12 +625,10 @@ fn device_dropdown(cx: &mut Cx, gamepad: bool) {
         let mut changed = false;
         egui::ComboBox::from_id_salt("joystick-device")
             .selected_text(name)
-            .show_ui(ui, |ui| {
-                changed |= ui
-                    .selectable_value(&mut profile.device, String::new(), tr!("joystick-first-device"))
-                    .changed();
+            .show_choices(ui, |ui| {
+                changed |= widgets::choice_value(ui, &mut profile.device, String::new(), tr!("joystick-first-device")).changed();
                 for d in st.joystick.devices.iter().filter(|device| device.is_gamepad == gamepad) {
-                    changed |= ui.selectable_value(&mut profile.device, d.id.clone(), &d.name).changed();
+                    changed |= widgets::choice_value(ui, &mut profile.device, d.id.clone(), &d.name).changed();
                 }
             });
         changed
@@ -800,12 +800,14 @@ fn gamepad_button_binding_with_fallback(cx: &mut Cx, label: &str, field: F<i8>, 
             .or_else(|| device.is_none().then(|| automatic_binding_label(effective, style)).flatten())
             .unwrap_or_else(|| tr!("common-none").to_owned());
         let mut changed = false;
-        egui::ComboBox::from_id_salt(field.path).selected_text(selected).show_ui(ui, |ui| {
-            changed |= ui.selectable_value(&mut value, -1, tr!("common-none")).changed();
-            for (binding, label) in &choices {
-                changed |= ui.selectable_value(&mut value, *binding, label).changed();
-            }
-        });
+        egui::ComboBox::from_id_salt(field.path)
+            .selected_text(selected)
+            .show_choices(ui, |ui| {
+                changed |= widgets::choice_value(ui, &mut value, -1, tr!("common-none")).changed();
+                for (binding, label) in &choices {
+                    changed |= widgets::choice_value(ui, &mut value, *binding, label).changed();
+                }
+            });
         if changed {
             let stored = if device.is_none() {
                 usize::try_from(value)
@@ -866,13 +868,13 @@ fn gamepad_stick_binding(cx: &mut Cx, label: &str, field: F<crate::joystick::Gam
                 S::None => tr!("common-none"),
                 S::Custom => tr!("joystick-custom-mapping"),
             })
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (choice, label) in [
                     (S::None, tr!("common-none")),
                     (S::Left, tr!("joystick-left-stick")),
                     (S::Right, tr!("joystick-right-stick")),
                 ] {
-                    changed |= ui.selectable_value(&mut value, choice, label).changed();
+                    changed |= widgets::choice_value(ui, &mut value, choice, label).changed();
                 }
             });
         if changed {
@@ -1049,13 +1051,13 @@ fn gamepad_style_selector(cx: &mut Cx) {
                     GamepadLayout::Positional => tr!("joystick-layout-positional"),
                     GamepadLayout::Xinput => tr!("joystick-layout-xinput"),
                 })
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (value, label) in [
                         (GamepadLayout::Auto, tr!("joystick-layout-auto")),
                         (GamepadLayout::Positional, tr!("joystick-layout-positional")),
                         (GamepadLayout::Xinput, tr!("joystick-layout-xinput")),
                     ] {
-                        changed |= ui.selectable_value(&mut s.gamepad.gamepad_layout, value, label).changed();
+                        changed |= widgets::choice_value(ui, &mut s.gamepad.gamepad_layout, value, label).changed();
                     }
                 });
             changed

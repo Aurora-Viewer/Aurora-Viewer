@@ -219,14 +219,17 @@ impl SignupUi {
         self.is_open() && [&self.web, &self.legal_web].iter().any(|w| w.focused && w.running())
     }
 
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    /// The pages of the window and of the Terms, for their volume
+    /// (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        [&mut self.web, &mut self.legal_web].into_iter()
+    }
+
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
         if !self.is_open() {
             return None;
         }
-        [&mut self.legal_web, &mut self.web]
-            .into_iter()
-            .find(|w| w.focused && w.running())
-            .and_then(WebView::plugin_mut)
+        [&mut self.legal_web, &mut self.web].into_iter().find(|w| w.focused && w.running())
     }
 
     /// The system ids of the window's browser processes.

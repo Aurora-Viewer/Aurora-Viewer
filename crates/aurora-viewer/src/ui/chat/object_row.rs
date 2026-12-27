@@ -187,7 +187,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
             if times {
                 let galley = time_galley(ui.painter(), p, line);
                 let at = r.right() - galley.size().x;
+                let behind = super::select::head_begin(ui);
+                let width = galley.size().x;
                 crate::ui::widgets::paint_on_baseline(ui.painter(), galley, at, baseline, p.muted_dim);
+                super::select::head_end(
+                    ui,
+                    behind,
+                    egui::Rect::from_min_size(egui::pos2(at, r.top()), egui::vec2(width, r.height())),
+                );
             }
             x = 4.0 + w;
         }
@@ -219,7 +226,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
             if galley.elided {
                 resp = resp.on_hover_text(&name);
             }
+            let behind = super::select::head_begin(ui);
             crate::ui::widgets::paint_on_baseline(ui.painter(), galley, r.left(), baseline, color);
+            super::select::head_end(ui, behind, r);
             if matches!(line.kind, ChatKind::Object(_) | ChatKind::ObjectIm) && !line.source.is_nil() {
                 for r in [cube, resp] {
                     object_sender(&r.on_hover_cursor(egui::CursorIcon::PointingHand), p, world, line);
@@ -230,7 +239,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
         if times && place.time_column.is_none() {
             let galley = time_galley(ui.painter(), p, line);
             let (r, _) = ui.allocate_exact_size(egui::vec2(galley.size().x, row_h), egui::Sense::hover());
+            let behind = super::select::head_begin(ui);
             crate::ui::widgets::paint_on_baseline(ui.painter(), galley, r.left(), baseline, p.muted_dim);
+            super::select::head_end(ui, behind, r);
             ui.add_space(GAP);
         }
         let brackets = notice && super::system_brackets(world, line);

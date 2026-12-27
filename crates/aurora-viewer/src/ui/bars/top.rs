@@ -190,17 +190,20 @@ pub fn show(
         crate::ui::toolbar::edit_mode::region(ui, p, Bar::Top, zone, buttons.is_empty());
         let target = ui.interact(zone, Id::unique("top_toolbar_background"), egui::Sense::click());
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
-        let rects = egui::ScrollArea::horizontal()
+        let rects = crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("top_toolbar_scroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let mut natural: Vec<_> = buttons
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    // the place's name whole before stretch spaces share the
+                    // rest (#5338); a bar without one is left as it was
+                    sizing::grow_navigation(ui.ctx(), buttons, &mut natural, zone.width(), islands::GAP);
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,
@@ -340,17 +343,20 @@ fn composed(
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(islands::PAD, 0.0))));
         child.set_clip_rect(rect);
-        let rects = egui::ScrollArea::horizontal()
+        let rects = crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("composed_top_toolbar_scroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let mut natural: Vec<_> = buttons
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    // the place's name whole before stretch spaces share the
+                    // rest (#5338); a bar without one is left as it was
+                    sizing::grow_navigation(ui.ctx(), buttons, &mut natural, rect.width() - islands::PAD * 2.0, islands::GAP);
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,

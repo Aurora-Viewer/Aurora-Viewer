@@ -198,7 +198,7 @@ mod tests {
     use uuid::Uuid;
 
     fn rig() -> Rig {
-        let skeleton = Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let skeleton = Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
         Rig::new(&skeleton)
     }
 

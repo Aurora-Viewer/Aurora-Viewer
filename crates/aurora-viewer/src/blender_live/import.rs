@@ -33,15 +33,18 @@ pub struct Bundle {
     pub high: protocol::PreparedSource,
     pub images: Vec<protocol::PreparedImage>,
     pub lods: [Arc<Scene>; 3],
+    /// `import-revision`: the snapshot revision of the scene the levels
+    /// were read from (the add-on captures it in the same tick); `None`
+    /// from older add-ons.
+    pub revision: Option<u64>,
+    /// The connection the levels came over (`Shared::session`).
+    pub session: u64,
 }
 
 #[derive(Default)]
 pub struct State {
     active: Option<(Request, Instant)>,
     pub ready: Option<Bundle>,
-    /// The triangles of the last levels Blender prepared (high, medium,
-    /// low, lowest), with their source: the Import tab shows them.
-    pub levels: Option<(Uuid, [usize; 4])>,
     pub message: String,
     pub error: bool,
     pub demo_requested: bool,
@@ -69,6 +72,8 @@ struct Reply {
     #[serde(default)]
     images: Vec<protocol::Image>,
     error: Option<String>,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 fn aligned_scene(low: &Scene, high: &Scene, slots: &[usize]) -> Result<Arc<Scene>, String> {
@@ -154,6 +159,7 @@ pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> R
     if high.slots != (0..high.mesh.faces.len()).collect::<Vec<_>>() {
         return Err("Invalid High material mapping".into());
     }
+    let revision = reply.revision;
     let mut prepared = Vec::new();
     let mappings: Vec<_> = reply.levels.iter().map(|level| level.slots.clone()).collect();
     for level in reply.levels {
@@ -179,6 +185,8 @@ pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> R
         high: source,
         images: high.images,
         lods: lods.try_into().map_err(|_| "Missing lower LODs")?,
+        revision,
+        session: 0,
     })
 }
 
@@ -220,12 +228,6 @@ impl Live {
             self.import.error = result.is_err();
             match result {
                 Ok(bundle) => {
-                    let triangles = |scene: &Scene| scene.models.iter().map(|model| model.triangles()).sum::<usize>();
-                    let [medium, low, lowest] = &bundle.lods;
-                    self.import.levels = Some((
-                        request.source,
-                        [triangles(&bundle.high.scene), triangles(medium), triangles(low), triangles(lowest)],
-                    ));
                     self.import.ready = Some(bundle);
                     self.import.message = aurora_i18n::tr!("livemesh-import-ready").into();
                 }
@@ -296,6 +298,18 @@ mod tests {
         )
     }
 
+    /// `import-revision`: the reply's revision reaches the bundle; an older
+    /// add-on's reply has none.
+    #[test]
+    fn blender_lods_carry_the_revision_they_were_read_from() {
+        let (mut value, request, supported) = fixture();
+        let plain = decode(&serde_json::to_vec(&value).expect("JSON"), request, &supported).expect("LODs");
+        assert_eq!(plain.revision, None);
+        value["revision"] = 41.into();
+        let named = decode(&serde_json::to_vec(&value).expect("JSON"), request, &supported).expect("LODs");
+        assert_eq!(named.revision, Some(41));
+    }
+
     #[test]
     fn blender_lods_static_sources_keep_all_levels_unskinned() {
         let (mut value, request, supported) = fixture();
@@ -350,7 +364,7 @@ mod tests {
     fn blender_lods_native_fixture_decodes_every_level_with_common_bind_palette() {
         let bytes = std::fs::read(std::env::var_os("AURORA_TEST_LODS_OUTPUT").expect("fixture path")).expect("fixture");
         let request = serde_json::from_slice::<Request>(&bytes).expect("request identity");
-        let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
         let names = skeleton.joints.iter().map(|joint| joint.name.clone()).collect();
         let bundle = decode(&bytes, request, &names).expect("native LODs");
         let counts: Vec<_> = bundle

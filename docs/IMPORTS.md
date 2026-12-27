@@ -7,7 +7,7 @@ displayed is not enough to consider its import finished.
 
 Scope confirmed on 2026-10-12: textures, materials, meshes, sounds,
 animations, bulk uploads and local previews. The imports of linksets, EEP
-and Windlight are listed for later tasks in `TASKS.md`.
+and Windlight are listed for later tasks in the AV plan.
 
 Reference consulted: the Legacy Viewer `d942e1118d01c3383ef7d6b64f248af77452b0dc`
 (2026-10-12). The visible choices follow this revision of the sources.
@@ -148,7 +148,7 @@ Sources: `llmaterialeditor.cpp`, `panel_gltf_material.xml`,
 - Four LODs: file, generation, reuse; counters and validation of the
   faces/instances, suffixes and search for the associated files.
   The window shows the preview to the right of the name, description and
-  destination fields; three sections, LOD, Collisions and Upload, sit below.
+  destination fields; three sections, LOD, Physics and Upload, sit below.
   The High LOD is shown by default, without a second level selector.
   Help texts, counters and statistics use the normal text size.
   In Upload, the options of the model and those of the upload take two

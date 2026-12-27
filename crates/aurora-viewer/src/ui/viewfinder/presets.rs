@@ -6,7 +6,7 @@
 //! side `app::camera_presets`; the Controls window lists the same presets.
 
 use super::controls::segmented;
-use super::{Frame, Out, Viewfinder, bold, icon, keep_keys, shadow_text, widgets};
+use super::{Frame, Out, Viewfinder, bold, dock_left, icon, keep_keys, shadow_text, side_panel, widgets};
 use crate::camera::CameraShot;
 use crate::camera::presets::{Anchor, AnchorKind, Include};
 use crate::theme::Palette;
@@ -39,7 +39,6 @@ pub struct PresetForm {
     pub picking: bool,
 }
 
-const WIDTH: f32 = 312.0;
 const ROW_H: f32 = 28.0;
 
 /// The icon of what holds a preset's camera (here and in the Controls
@@ -77,35 +76,20 @@ fn preset_tip(shot: &CameraShot) -> String {
 impl Viewfinder {
     /// The panel, left of the dock.
     pub(super) fn presets_panel(&mut self, ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, out: &mut Vec<Out>) {
-        egui::Area::new(Id::unique("vf_presets"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_CENTER)
-            .fixed_pos(Pos2::new(screen.right() - 84.0, screen.center().y))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(WIDTH);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("camera-presets"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.presets = false;
-                                self.preset_form.picking = false;
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                    self.presets_list(ui, p, f, out);
-                    ui.add_space(8.0);
-                    widgets::divider(ui, p);
-                    ui.add_space(6.0);
-                    self.preset_save(ui, p, f, out);
-                });
+        side_panel::shell(ctx, p, "vf_presets", screen, dock_left(screen, self.columns), &mut |ui| {
+            if side_panel::title(ui, p, aurora_i18n::tr!("camera-presets")) {
+                self.presets = false;
+                self.preset_form.picking = false;
+            }
+            ui.add_space(6.0);
+            side_panel::page(ui, screen, "vf_presets", 0.0, &mut |ui| {
+                self.presets_list(ui, p, f, out);
+                ui.add_space(8.0);
+                widgets::divider(ui, p);
+                ui.add_space(6.0);
+                self.preset_save(ui, p, f, out);
             });
+        });
     }
 
     /// The presets, a row each: applied with a click, deleted with the bin.
@@ -118,7 +102,7 @@ impl Viewfinder {
             );
             return;
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("vf_presets_list")
             .max_height(6.0 * (ROW_H + 2.0))
             .auto_shrink([false, true])
@@ -245,7 +229,7 @@ impl Viewfinder {
         widgets::checkbox(ui, p, &mut form.include.looks, aurora_i18n::tr!("camera-preset-looks"))
             .on_hover_text(aurora_i18n::tr!("camera-preset-looks-tip"));
         widgets::checkbox(ui, p, &mut form.include.light, aurora_i18n::tr!("camera-preset-light"))
-            .on_hover_text(aurora_i18n::tr!("camera-preset-light-tip"));
+            .on_hover_text(aurora_i18n::tr!("camera-preset-light-kept-tip"));
         ui.add_space(8.0);
 
         let name = form.name.trim().to_owned();

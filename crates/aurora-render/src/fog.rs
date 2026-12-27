@@ -1523,7 +1523,7 @@ mod tests {
             assert!((0.0..=1.0).contains(&got), "{za} {zb}: {got}");
             assert!((got - numeric(za, zb, 20.0, 6.0)).abs() < 2e-3, "{za} {zb}: {got}");
         }
-        assert!(include_str!("shaders/common.wgsl").contains("let b = max(hi, base);"));
+        assert!(crate::common_wgsl().contains("let b = max(hi, base);"));
     }
 
     #[test]
@@ -1632,7 +1632,7 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_with_common_and_matches_its_constants() {
-        let src = format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/fog.wgsl"));
+        let src = format!("{}\n{}", crate::common_shader(), include_str!("shaders/fog.wgsl"));
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

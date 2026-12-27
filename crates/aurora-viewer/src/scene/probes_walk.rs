@@ -40,6 +40,7 @@ fn face() -> crate::scene::FaceDraw {
         bump_height_source: uuid::Uuid::nil(),
         te_alpha: 1.0,
         pbr_alpha: None,
+        waiting_pbr: false,
         legacy_alpha: None,
         legacy_glare: false,
         two_sided: false,
@@ -183,7 +184,7 @@ fn walk(scene: &Scene, world: &World, samples: &[Vec3], slots: u32, fps: f32, pa
     let eye = path.eye(0.0);
     let (mut warm_up, mut settled) = (0.0, 0.0);
     while warm_up < 300.0 && settled < 3.0 {
-        m.update(scene, world, eye, 0.0, now);
+        m.update(scene, world, eye, 0.0, now, now);
         now += step;
         warm_up += 1.0 / fps;
         let ready = m.default_complete && !m.probes.is_empty() && waiting(&m) == 0;
@@ -196,7 +197,7 @@ fn walk(scene: &Scene, world: &World, samples: &[Vec3], slots: u32, fps: f32, pa
     let (mut waiting_max, mut waiting_sum, mut frames, mut redrawn) = (0, 0usize, 0usize, 0usize);
     while t < WALK_SECONDS {
         let eye = path.eye(t);
-        let frame = m.update(scene, world, eye, 0.0, now);
+        let frame = m.update(scene, world, eye, 0.0, now, now);
         now += step;
         t += 1.0 / fps;
         let w = waiting(&m);
@@ -308,7 +309,7 @@ fn walk_why() {
         };
         let mut now = Instant::now();
         for _ in 0..(fps * 60.0) as u32 {
-            m.update(&scene, &world, path.eye(0.0), 0.0, now);
+            m.update(&scene, &world, path.eye(0.0), 0.0, now, now);
             now += step;
         }
         let snapshot = |m: &ProbeManager| -> HashMap<Key, Probe> {
@@ -353,7 +354,7 @@ fn walk_why() {
         let (mut held_edge, mut flashes) = (Vec::new(), 0u32);
         while t < WALK_SECONDS {
             let eye = path.eye(t);
-            let frame = m.update(&scene, &world, eye, 0.0, now);
+            let frame = m.update(&scene, &world, eye, 0.0, now, now);
             now += step;
             t += 1.0 / fps;
             if t < next_tick {

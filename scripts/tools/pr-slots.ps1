@@ -23,8 +23,14 @@ $PrSlotMarker = '<!-- aurora-review-slot -->'
 #   Protected ones never wait.
 # - Free slots: the oldest waiting ones come back.
 # - Nothing is swapped while the count stays at the limit.
+# - $Team: the author is one of the team (Test-PrSlotTeam,
+#   Test-PrSlotTeamPermission): nothing waits, and a label left from before
+#   the script knew it (a private membership) only goes.
 # Returns @{ Wait; Back; Unlabel } (PR numbers).
-function Get-PrSlotPlan($Items, [int]$Limit = $PrSlotLimit, $Preferred = $null) {
+function Get-PrSlotPlan($Items, [int]$Limit = $PrSlotLimit, $Preferred = $null, [switch]$Team) {
+    if ($Team) {
+        return @{ Wait = @(); Back = @(); Unlabel = @($Items | Where-Object { $_.Waiting } | ForEach-Object { $_.Number }) }
+    }
     $active = @($Items | Where-Object { -not $_.OnHold -and -not $_.Draft })
     $ready = @($active | Where-Object { -not $_.Waiting } | Sort-Object `
         @{ Expression = { -not $_.Protected } }, `
@@ -47,6 +53,17 @@ function Get-PrSlotPlan($Items, [int]$Limit = $PrSlotLimit, $Preferred = $null) 
 # The authors whose PRs never wait: the team.
 function Test-PrSlotTeam([string]$Association) {
     $Association -in @('OWNER', 'MEMBER', 'COLLABORATOR')
+}
+
+# The team when the association does not say so. The workflow's token cannot
+# see a private organisation membership: GitHub then reports a maintainer as
+# CONTRIBUTOR, while their access to the repository still shows
+# (`collaborators/<login>/permission`, its `permission` field). Write access
+# and above is the team; read and triage are not, since anyone may read a
+# public repository: a member with only those and a private membership counts
+# as outside until they make their membership public.
+function Test-PrSlotTeamPermission([string]$Permission) {
+    $Permission -in @('admin', 'maintain', 'write')
 }
 
 # The comment on a PR that starts waiting. $Open: how many PRs the author

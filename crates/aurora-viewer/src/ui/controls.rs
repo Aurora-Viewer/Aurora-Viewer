@@ -10,6 +10,8 @@
 //   newview/llmoveview.cpp, llui/llslider.cpp, llui/llslider.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Chanayane (FS:Chanayane, camera roll from Alchemy) and
+//     Ansariel Hiller (FS:Ansariel, view reset button and small camera window)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -253,7 +255,8 @@ pub enum ControlAction {
     Preset(CameraPreset),
     /// The orbit joystick's centre (LLJoystickCameraRotate::resetJoystickCamera).
     ResetOrbit,
-    /// Every camera setting back, like Preferences › Camera.
+    /// The view back (LLFloaterCamera's "reset_view"): the camera behind
+    /// the avatar in the Rear view, its other settings kept.
     ResetCamera,
     Zoom(f32),
     RollBy(f32),
@@ -279,6 +282,8 @@ pub enum ControlAction {
 pub struct Output {
     /// Actions held by the buttons and the joysticks this frame.
     pub held: Vec<Action>,
+    /// Movement pad yaw in radians per second (positive turns left).
+    pub pad_yaw: f32,
     pub actions: Vec<ControlAction>,
     /// The free camera's joysticks: move (x right, y forward) and look
     /// (x right, y up), each from -1 to 1.
@@ -626,7 +631,9 @@ impl ControlsUi {
             if mouselook.clicked() {
                 out.actions.push(ControlAction::Mouselook);
             }
-            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera")) {
+            // the same icon as the classic windows' reset_view button and
+            // the previews' "Reset view"
+            if square_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-rear-view")) {
                 out.actions.push(ControlAction::ResetCamera);
             }
         });
@@ -916,6 +923,10 @@ pub fn request(
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(WINDOW)));
         } else if toggle {
             *open = false;
+            // the other tab's button still on, the window stays
+            if !other {
+                widgets::closed_by_user(ctx, WINDOW);
+            }
         }
     } else if other {
         // (`ControlsUi::show` turns to the tab just asked for, in its form)
@@ -1358,6 +1369,7 @@ fn pad(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     ];
     let width = 4.0 * PAD_BUTTON + 3.0 * 4.0 + 12.0;
     let drag_id = ui.scope_id().with("movement-pad-press");
+    let mut buttons = Vec::new();
     for row in rows {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1371,12 +1383,50 @@ fn pad(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
                     Some(b) => format!("{} ({})", tr_key(tip), b.label()),
                     None => tr_key(tip).to_owned(),
                 };
-                if pad_button(ui, p, icon, &tip, binding.as_ref(), drag_id) {
-                    out.held.push(action);
-                }
+                let (_, response) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                buttons.push((response, icon, tip, binding, action));
             }
         });
     }
+    let responses: Vec<_> = buttons
+        .iter()
+        .map(|(response, _, _, _, action)| (response.clone(), *action))
+        .collect();
+    let (held, yaw) = pad_gesture(ui, drag_id, &responses);
+    for (response, icon, tip, binding, action) in buttons {
+        pad_button(ui, p, icon, &tip, binding.as_ref(), response, held.contains(&action));
+    }
+    out.held.extend(
+        held.into_iter()
+            .filter(|action| yaw == 0.0 || !matches!(action, Action::Left | Action::Right)),
+    );
+    out.pad_yaw += yaw;
+}
+
+/// Drop the button the press started on when the pointer is on its opposite.
+fn pad_without_opposites(mut held: Vec<Action>, origin: Option<Action>, under: Option<Action>) -> Vec<Action> {
+    if let (Some(origin), Some(under)) = (origin, under)
+        && pad_opposes(origin, under)
+    {
+        held.retain(|action| *action != origin);
+    }
+    held
+}
+
+/// Opposite directions on the movement pad. Turning while walking is not
+/// one of these: Forward and Turn Left are held together.
+fn pad_opposes(a: Action, b: Action) -> bool {
+    matches!(
+        (a, b),
+        (Action::Forward, Action::Back)
+            | (Action::Back, Action::Forward)
+            | (Action::Left, Action::Right)
+            | (Action::Right, Action::Left)
+            | (Action::StrafeLeft, Action::StrafeRight)
+            | (Action::StrafeRight, Action::StrafeLeft)
+            | (Action::Up, Action::Down)
+            | (Action::Down, Action::Up)
+    )
 }
 
 /// Walk, run, fly (floater_moveview.xml's mode buttons).
@@ -1435,8 +1485,9 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         if widgets::icon_toggle(ui, p, "eye-filled", aurora_i18n::tr!("common-mouselook"), view.mouselook) {
             out.actions.push(ControlAction::Mouselook);
         }
-        if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-view"), true) {
-            out.actions.push(ControlAction::ResetOrbit);
+        // reset_view of floater_camera.xml (LLFloaterCamera::onClickCameraItem)
+        if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-rear-view"), true) {
+            out.actions.push(ControlAction::ResetCamera);
         }
     });
     sticks(ui, p, view, out, ui.available_width());
@@ -1451,8 +1502,9 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
             return;
         }
         egui::ComboBox::from_id_salt("camera_shots_classic")
-            // room for the Position, save and reset buttons after it
-            .width(ui.available_width() - 76.0 - ICON_BUTTON_W - 4.0)
+            // room for the Position and save buttons after it (the reset
+            // is reset_view on top, as in floater_camera.xml)
+            .width(ui.available_width() - 76.0)
             .selected_text(aurora_i18n::tr!("controls-use-preset"))
             .show_ui(ui, |ui| {
                 for (i, shot) in view.shots.iter().enumerate() {
@@ -1468,9 +1520,6 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         // save_preset_btn of floater_camera.xml ("Save as Preset")
         if widgets::icon_button(ui, p, "device-floppy-filled", aurora_i18n::tr!("controls-shot-save-tip"), true) {
             naming.start();
-        }
-        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera"), true) {
-            out.actions.push(ControlAction::ResetCamera);
         }
     });
 }
@@ -1508,8 +1557,9 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     if small_button(ui, p, mouselook, "eye-filled", &look, view.mouselook).clicked() {
         out.actions.push(ControlAction::Mouselook);
     }
-    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-view"), false).clicked() {
-        out.actions.push(ControlAction::ResetOrbit);
+    // reset_view of floater_fs_camera_small.xml
+    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-rear-view"), false).clicked() {
+        out.actions.push(ControlAction::ResetCamera);
     }
     let orbit = joystick(ui, p, at.sticks.orbit, "rotate-360", aurora_i18n::tr!("controls-orbit-tip"));
     if orbit.center {
@@ -1976,25 +2026,138 @@ fn square_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str) -> bool 
         .clicked()
 }
 
-/// One of the movement buttons: its icon, its key in the corner, lit while
-/// held.
-fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Option<&Binding>, drag_id: egui::Id) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
-    // Continue only a primary press observed on this pad in consecutive frames.
-    // A hidden pad may miss a release; a fresh press must start on a visible button.
+/// A captured movement-pad press. Forward and Back use its starting point
+/// as a joystick origin; other buttons retain their held direction.
+#[derive(Clone, Copy)]
+struct PadPress {
+    frame: u64,
+    origin: Action,
+    position: Pos2,
+    /// The horizontal span of the button the press started on: the turn's
+    /// dead zone is this column.
+    column: (f32, f32),
+    time: f64,
+}
+
+/// Resolve the entire pad before painting any button, so opposite fills and
+/// movement always agree. Keep the existing layer coverage check.
+fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Action)]) -> (Vec<Action>, f32) {
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    let (down, pressed) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed()));
-    let pad_pressed = down
-        && ui.data_mut(|d| {
-            let last = d.get_temp::<u64>(drag_id);
-            let continuing = last == Some(frame) || (!pressed && last.is_some_and(|last| last + 1 == frame));
-            let active = continuing || (pressed && resp.is_pointer_button_down_on() && resp.contains_pointer());
-            if active && last != Some(frame) {
-                d.insert_temp(drag_id, frame);
-            }
-            active
-        });
-    let held = pad_pressed && resp.contains_pointer();
+    let (down, pressed, pos, time) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.primary_pressed(),
+            i.pointer.interact_pos(),
+            i.time,
+        )
+    });
+    let started = buttons
+        .iter()
+        .find(|(resp, _)| pressed && resp.is_pointer_button_down_on() && resp.contains_pointer());
+    let gesture = ui.data_mut(|d| {
+        let last = d.get_temp::<PadPress>(drag_id);
+        let continuing = down && last.is_some_and(|last| last.frame == frame || (!pressed && last.frame + 1 == frame));
+        let gesture = if let Some((resp, action)) = started {
+            pos.map(|position| PadPress {
+                frame,
+                origin: *action,
+                position,
+                column: (resp.rect.left(), resp.rect.right()),
+                time,
+            })
+        } else if continuing {
+            last.map(|last| PadPress { frame, ..last })
+        } else {
+            None
+        };
+        if let Some(gesture) = gesture {
+            d.insert_temp(drag_id, gesture);
+        } else {
+            d.remove::<PadPress>(drag_id);
+        }
+        gesture
+    });
+    let covered = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pos| {
+        ui.ctx().layer_id_at(pos).is_some_and(|layer| {
+            // egui registers the root background as an area over the
+            // whole screen, so the world behind the pad is the
+            // Background layer: only a window above it covers the pad.
+            layer != ui.layer_id() && layer.order > egui::Order::Background
+        })
+    });
+    if covered {
+        return (Vec::new(), 0.0);
+    }
+    let Some(gesture) = gesture else { return (Vec::new(), 0.0) };
+    let under = buttons.iter().find(|(resp, _)| resp.contains_pointer()).map(|(_, action)| *action);
+    if matches!(gesture.origin, Action::Forward | Action::Back) {
+        let pointer = pos.unwrap_or(gesture.position);
+        let (held, amount) = pad_joystick(gesture.origin, pointer - gesture.position, pointer.x, gesture.column);
+        // The button under the pointer still wins for Forward and Back, so
+        // dragging from Forward onto Back walks backward even though Back
+        // sits above the joystick's lower threshold.
+        if let Some(under) = under
+            && under != gesture.origin
+            && pad_opposes(gesture.origin, under)
+        {
+            return (vec![under], 0.0);
+        }
+        let full = crate::agent::MoveInput {
+            turn_left: true,
+            turn_held: (time - gesture.time).max(0.0) as f32,
+            ..Default::default()
+        }
+        .keyboard_yaw();
+        return (held, amount * full);
+    }
+    let mut held = vec![gesture.origin];
+    if let Some(under) = under
+        && under != gesture.origin
+    {
+        held.push(under);
+    }
+    (pad_without_opposites(held, Some(gesture.origin), under), 0.0)
+}
+
+/// LLJoystickAgentTurn::onHeldDown / LLJoystick::updateSlop
+/// (indra/newview/lljoystickbutton.cpp): egui's downward y reverses dy.
+fn pad_joystick(origin: Action, delta: Vec2, pointer_x: f32, column: (f32, f32)) -> (Vec<Action>, f32) {
+    let dy = if origin == Action::Forward {
+        1.5 * PAD_BUTTON
+    } else {
+        -1.5 * PAD_BUTTON
+    } - delta.y;
+    // No turn while the pointer stays inside the origin button's own
+    // column, so a small drift keeps walking or backing straight. Past
+    // its left or right edge the turn grows from zero and still reaches
+    // full speed, so a pointer on a Turn button always turns, even when
+    // the press started near Forward's edge.
+    let (left, right) = column;
+    let amount = if pointer_x < left {
+        ((left - pointer_x) / dy.abs()).clamp(0.0, 1.0)
+    } else if pointer_x > right {
+        -((pointer_x - right) / dy.abs()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut held = Vec::new();
+    if dy > PAD_BUTTON {
+        held.push(Action::Forward);
+    }
+    if dy < -PAD_BUTTON {
+        held.push(Action::Back);
+    }
+    if amount > 0.0 {
+        held.push(Action::Left);
+    }
+    if amount < 0.0 {
+        held.push(Action::Right);
+    }
+    (held, amount)
+}
+
+fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Option<&Binding>, resp: egui::Response, held: bool) {
+    let rect = resp.rect;
     let resp = resp.on_hover_text(tip);
     let fill = if held {
         p.violet
@@ -2024,7 +2187,6 @@ fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Op
             }
         }
     }
-    held
 }
 
 fn paint_icon(ui: &egui::Ui, icon: &str, center: Pos2, size: f32, tint: egui::Color32) {
@@ -2386,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn held_movement_pad_switches_to_the_button_under_the_pointer() {
+    fn held_movement_pad_keeps_the_button_the_press_started_on() {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
@@ -2408,16 +2570,25 @@ mod tests {
                         return;
                     }
                     let drag_id = ui.scope_id().with("movement-pad-test");
+                    let mut buttons = Vec::new();
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 40.0;
                         ui.horizontal(|ui| {
-                            rects[0] = Rect::from_min_size(ui.cursor().min, Vec2::splat(PAD_BUTTON));
-                            held[0] = pad_button(ui, &p, "arrow-up", "", None, drag_id);
+                            let (_, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                            buttons.push((resp, Action::Up));
+                            rects[0] = ui.min_rect();
                         });
                         ui.horizontal(|ui| {
-                            rects[1] = Rect::from_min_size(ui.cursor().min, Vec2::splat(PAD_BUTTON));
-                            held[1] = pad_button(ui, &p, "rotate-2", "", None, drag_id);
+                            let (_, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                            buttons.push((resp, Action::Left));
+                            rects[1] = ui.min_rect();
                         });
                     });
+                    let (effective, _) = pad_gesture(ui, drag_id, &buttons);
+                    held = [effective.contains(&Action::Up), effective.contains(&Action::Left)];
+                    for (resp, action) in buttons {
+                        pad_button(ui, &p, "arrow-up", "", None, resp, effective.contains(&action));
+                    }
                     if let Some(rect) = cover {
                         egui::Area::new(egui::Id::unique("cover-pad-button"))
                             .order(egui::Order::Foreground)
@@ -2445,14 +2616,26 @@ mod tests {
         frame(moved(start));
         frame(primary(start, true));
         let (_, held) = frame(moved(end));
-        assert_eq!(held, [false, true], "dragging between pad buttons switches the held direction");
+        assert_eq!(held, [true, true], "dragging from forward onto turn keeps both");
+        // Farther apart than egui's interact radius, so the gap is not "on" either button.
+        let gap = egui::pos2(rects[0].center().x, (rects[0].bottom() + rects[1].top()) * 0.5);
+        assert!(
+            gap.y - rects[0].bottom() > 12.0 && rects[1].top() - gap.y > 12.0,
+            "the buttons have a gap between them: {:?} {:?}",
+            rects[0],
+            rects[1]
+        );
+        let (_, held) = frame(moved(gap));
+        assert_eq!(held, [true, false], "the gap keeps the button the press started on");
+        let outside = Pos2::new(350.0, 180.0);
+        let (_, held) = frame(moved(outside));
+        assert_eq!(held, [true, false], "leaving the pad keeps the button the press started on");
         let (_, held) = frame(moved(start));
-        assert_eq!(held, [true, false], "dragging back switches to the original direction");
+        assert_eq!(held, [true, false], "back on the first button, only that button is held");
         frame(primary(start, false));
         let (_, held) = frame(vec![]);
         assert_eq!(held, [false, false], "releasing the mouse stops the movement buttons");
 
-        let outside = Pos2::new(350.0, 180.0);
         frame(moved(outside));
         frame(primary(outside, true));
         let (_, held) = frame(moved(end));
@@ -2475,6 +2658,182 @@ mod tests {
             [false, false],
             "a new press started while the pad was closed"
         );
+    }
+
+    #[test]
+    fn movement_joystick_turns_gradually_and_crosses_thresholds() {
+        let forward = |x, y| pad_joystick(Action::Forward, Vec2::new(x, y), x, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0));
+        assert_eq!(forward(0.0, 0.0), (vec![Action::Forward], 0.0));
+        assert_eq!(forward(-15.0, 0.0), (vec![Action::Forward], 0.0), "inside the dead zone");
+        assert_eq!(forward(-30.0, 0.0), (vec![Action::Forward, Action::Left], 1.0 / 6.0));
+        assert!((forward(-60.0, 0.0).1 - 2.0 / 3.0).abs() < 1e-6);
+        assert_eq!(forward(-80.0, 0.0).1, 1.0);
+        assert_eq!(forward(-600.0, 0.0).1, 1.0);
+        assert!((forward(30.0, 0.0).1 + 1.0 / 6.0).abs() < 1e-6);
+        assert!(forward(0.0, 20.0).0.is_empty());
+        assert!(!forward(0.0, 44.0).0.contains(&Action::Forward), "Forward is unlit over Back");
+        assert_eq!(forward(0.0, 101.0).0, vec![Action::Back]);
+        assert_eq!(forward(0.0, 60.0).1, 0.0);
+        assert_eq!(
+            pad_joystick(Action::Back, Vec2::ZERO, 0.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)).0,
+            vec![Action::Back]
+        );
+        assert!(
+            pad_joystick(Action::Back, Vec2::new(0.0, -20.0), 0.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0))
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            pad_joystick(Action::Back, Vec2::new(0.0, -101.0), 0.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)).0,
+            vec![Action::Forward]
+        );
+    }
+
+    #[test]
+    fn a_small_sideways_drift_does_not_turn() {
+        for x in [-20.0, -8.0, -1.0, 1.0, 8.0, 20.0] {
+            assert_eq!(
+                pad_joystick(Action::Forward, Vec2::new(x, 0.0), x, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)),
+                (vec![Action::Forward], 0.0),
+                "drift of {x} from Forward"
+            );
+            assert_eq!(
+                pad_joystick(Action::Back, Vec2::new(x, 0.0), x, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)),
+                (vec![Action::Back], 0.0),
+                "drift of {x} from Back"
+            );
+        }
+        let (_, yaw) = pad_joystick(Action::Forward, Vec2::new(-21.0, 0.0), -21.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0));
+        assert!(yaw > 0.0 && yaw < 0.05, "just past the dead zone the turn starts slowly, was {yaw}");
+    }
+
+    #[test]
+    fn a_pointer_on_a_turn_button_turns_from_a_press_near_forwards_edge() {
+        // Forward spans -20..20. A press near its left edge, at -18.
+        let column = (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0);
+        let press = -18.0;
+        // Still inside Forward's column: no turn.
+        assert_eq!(pad_joystick(Action::Forward, Vec2::new(-1.0, 0.0), -19.0, column).1, 0.0);
+        assert_eq!(pad_joystick(Action::Forward, Vec2::new(37.0, 0.0), 19.0, column).1, 0.0);
+        // Turn Left sits left of Forward with a 4 point gap, so its centre
+        // is at -44. The pointer is only 26 from the press, which the old
+        // dead zone around the press would have kept from turning.
+        let on_turn_left = -44.0;
+        let (held, yaw) = pad_joystick(Action::Forward, Vec2::new(on_turn_left - press, 0.0), on_turn_left, column);
+        assert!(held.contains(&Action::Left), "a pointer on Turn Left turns left");
+        assert!(
+            (yaw - 24.0 / 60.0).abs() < 1e-6,
+            "the turn grows from Forward's left edge, was {yaw}"
+        );
+        // And on Turn Right, centre at 44, from a press near Forward's right edge.
+        let (held, yaw) = pad_joystick(Action::Forward, Vec2::new(44.0 - 18.0, 0.0), 44.0, column);
+        assert!(held.contains(&Action::Right), "a pointer on Turn Right turns right");
+        assert!((yaw + 24.0 / 60.0).abs() < 1e-6, "was {yaw}");
+        // Just past the edge the turn starts from zero.
+        let (_, yaw) = pad_joystick(Action::Back, Vec2::new(-3.0, 0.0), -21.0, column);
+        assert!(yaw > 0.0 && yaw < 0.05, "was {yaw}");
+    }
+
+    #[test]
+    fn a_held_movement_drag_lasts_over_the_world_outside_its_window() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 1.0 / 60.0;
+            let mut rect = Rect::NOTHING;
+            let mut held = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // The world behind the windows, as the central panel draws it.
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, p.raised);
+                    widgets::Floater::new(
+                        "movement-pad-world-test",
+                        "Movement",
+                        Pos2::new(40.0, 40.0),
+                        Vec2::new(160.0, 120.0),
+                    )
+                    .show(ui.ctx(), &p, &mut true, |ui| {
+                        let drag_id = ui.scope_id().with("movement-pad-world-test");
+                        let (_, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                        rect = resp.rect;
+                        held = pad_gesture(ui, drag_id, &[(resp, Action::Forward)]).0;
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            (rect, held)
+        };
+        let moved = |pos| vec![egui::Event::PointerMoved(pos)];
+        let primary = |pos, pressed| {
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        frame(vec![]);
+        let (rect, _) = frame(vec![]);
+        let start = rect.center();
+        frame(moved(start));
+        frame(primary(start, true));
+        let (_, held) = frame(moved(start + Vec2::new(0.0, -5.0)));
+        assert_eq!(held, vec![Action::Forward], "held inside the window");
+        // Straight above the press, so the joystick neither turns nor
+        // leaves Forward, and above the window's top edge.
+        let outside = [10.0, 2.0].map(|y| Pos2::new(start.x, y));
+        for outside in outside {
+            let (_, held) = frame(moved(outside));
+            assert!(outside.y < rect.top() - 20.0, "{outside:?} is above the window around {rect:?}");
+            assert_eq!(held, vec![Action::Forward], "dragging onto the world at {outside:?} keeps Forward");
+        }
+        frame(primary(Pos2::new(start.x, 2.0), false));
+        let (_, held) = frame(vec![]);
+        assert!(held.is_empty(), "releasing over the world stops Forward");
+    }
+
+    #[test]
+    fn all_opposite_pairs_light_only_the_effective_direction() {
+        for (a, b) in [
+            (Action::Forward, Action::Back),
+            (Action::Left, Action::Right),
+            (Action::StrafeLeft, Action::StrafeRight),
+            (Action::Up, Action::Down),
+        ] {
+            for (origin, under) in [(a, b), (b, a)] {
+                let effective = pad_without_opposites(vec![origin, under], Some(origin), Some(under));
+                assert_eq!(effective, vec![under]);
+                assert!(!effective.contains(&origin));
+            }
+        }
+    }
+
+    #[test]
+    fn movement_pad_keeps_forward_with_a_turn_and_drops_it_on_the_opposite() {
+        assert_eq!(
+            pad_without_opposites(vec![Action::Forward, Action::Left], Some(Action::Forward), Some(Action::Left)),
+            vec![Action::Forward, Action::Left]
+        );
+        assert_eq!(
+            pad_without_opposites(vec![Action::Forward, Action::Back], Some(Action::Forward), Some(Action::Back)),
+            vec![Action::Back]
+        );
+        assert_eq!(
+            pad_without_opposites(vec![Action::Forward], Some(Action::Forward), None),
+            vec![Action::Forward]
+        );
+        assert!(!pad_opposes(Action::Forward, Action::Left));
+        assert!(pad_opposes(Action::StrafeLeft, Action::StrafeRight));
+        assert!(pad_opposes(Action::Up, Action::Down));
     }
 
     #[test]
@@ -3282,7 +3641,7 @@ mod tests {
         assert_eq!(click(&mut time, at.views[3]), vec![ControlAction::Preset(CameraPreset::Shoulder)]);
         assert_eq!(click(&mut time, at.tools[0]), vec![ControlAction::ObjectView]);
         assert_eq!(click(&mut time, at.tools[1]), vec![ControlAction::Mouselook]);
-        assert_eq!(click(&mut time, at.tools[2]), vec![ControlAction::ResetOrbit]);
+        assert_eq!(click(&mut time, at.tools[2]), vec![ControlAction::ResetCamera]);
     }
 
     #[test]
@@ -3781,5 +4140,23 @@ mod tests {
             !mode_locked(&view(true, false, true), &ControlAction::Fly),
             "the Fly mode still lands"
         );
+    }
+
+    /// The toolbar button closing the window forgets that it was outside;
+    /// not the one that only leaves it to the other tab.
+    #[test]
+    fn closed_by_its_toolbar_button_it_opens_inside_the_next_time() {
+        let ctx = egui::Context::default();
+        let window = egui::Id::unique(WINDOW);
+        for last_is_movement in [false, true] {
+            let (mut camera, mut movement) = (true, true);
+            crate::outside::want(&ctx, window, true);
+            request(&ctx, &mut camera, &mut movement, false, false, !last_is_movement, true);
+            assert_eq!((camera, movement), (!last_is_movement, last_is_movement));
+            assert!(crate::outside::wanted(&ctx, window), "still shown, on its other tab");
+            request(&ctx, &mut camera, &mut movement, false, false, last_is_movement, true);
+            assert!(!camera && !movement);
+            assert!(!crate::outside::wanted(&ctx, window));
+        }
     }
 }
