@@ -16562,6 +16562,7 @@ area-search-several-tip = クリックで選択に追加します（Ctrl/Shift+�
 area-search-actions = 操作
 area-search-nothing = まだオブジェクトを受信していません。
 area-search-nothing-for-sale = 販売中のものはありません。
+area-search-only-free-for-sale = 販売中のものはL$0だけのため、非表示です。
 area-search-not-for-sale = 非売品
 area-search-from-price = { $price }から
 area-search-nearest = 近い順

@@ -38,9 +38,10 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Most objects whose details one region is asked for at a time, three full
-/// packets: all of them at once, then again as it answers
-/// (FSAreaSearch::processRequestQueue).
+/// packets, all of them at once. The next ones go once no more than `REFILL`
+/// are left without an answer (FSAreaSearch::processRequestQueue).
 const IN_FLIGHT: usize = 254 * 3;
+const REFILL: usize = 255 + 128;
 /// Between two readings of the object list (Firestorm's REFRESH_INTERVAL is
 /// 1 s), and while the region answers, to show what came and ask for the next
 /// ones (its MIN_REFRESH_INTERVAL).
@@ -122,6 +123,8 @@ pub(super) struct Feed {
     answered: bool,
     /// When the window opened, until everything around has its name.
     opened: Option<Instant>,
+    /// When the first vendor was asked, until none has its price to come.
+    pricing: Option<Instant>,
     region: Option<aurora_net::RegionHandle>,
     seeded: bool,
     scope: (bool, bool, bool, bool, bool, bool, bool),
@@ -143,6 +146,7 @@ impl Feed {
         self.seeded = false;
         self.next = None;
         self.opened = None;
+        self.pricing = None;
     }
 
     /// Whether to read the object list again now.
@@ -197,10 +201,9 @@ impl Feed {
         };
     }
 
-    /// PayPriceReply. Whether Area Search had asked for it.
-    pub(super) fn on_pay_price(&mut self, object: Uuid, default: i32, buttons: &[i32]) -> bool {
-        // the rows take it at the next reading of the list
-        self.prices.on_reply(object, default, buttons)
+    /// PayPriceReply: the rows take it at the next reading of the list.
+    pub(super) fn on_pay_price(&mut self, object: Uuid, default: i32, buttons: &[i32]) {
+        self.prices.on_reply(object, default, buttons);
     }
 
     pub(super) fn on_closed_properties(&mut self, props: &[ObjectProps]) {
@@ -283,9 +286,11 @@ impl Feed {
         for (key, _) in self.requests.values() {
             *counts.entry(key.region).or_default() += 1;
         }
+        // still busy with the last ones: nothing more at this reading
+        let busy: HashSet<_> = counts.iter().filter(|(_, n)| **n > REFILL).map(|(region, _)| *region).collect();
         let mut packets = HashMap::<_, Vec<u32>>::new();
         for &(id, key) in candidates {
-            if known(&id) || self.requests.contains_key(&id) {
+            if busy.contains(&key.region) || known(&id) || self.requests.contains_key(&id) {
                 continue;
             }
             let count = counts.entry(key.region).or_default();
@@ -417,11 +422,13 @@ impl App {
         self.area_search_touches(Instant::now());
         if !self.panels.area_search {
             self.area_search_ui.closed();
+            // (before `reset`, which clears it)
+            let open = self.area_search_feed.seeded;
             // what is kept is this region's
             if self.area_search_feed.region.is_some() && self.area_search_feed.region != self.world.main_region {
                 self.area_search_feed.reset();
             }
-            if self.area_search_feed.seeded {
+            if open {
                 self.area_search_feed.close();
                 self.area_search_ui.table.replace(Vec::new());
                 self.area_search_ui.selection.reset();
@@ -869,9 +876,16 @@ impl App {
             })
             .collect();
         let (rows, payable): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        let price_questions = self.area_search_price_questions(&rows, &payable, now);
+        // the vendors by their place in the table
+        let vendors: Vec<_> = rows
+            .iter()
+            .zip(payable)
+            .enumerate()
+            .filter(|(_, (_, prims))| !prims.is_empty())
+            .map(|(i, ((_, key), prims))| (i, key.region, prims))
+            .collect();
         let feed = &self.area_search_feed;
-        let sellers = self.area_search_ui.wants_prices();
+        let sellers = self.area_search_ui.goes_by_prices();
         let candidates = nearest_first(&rows, sellers, |id| feed.is_old(id));
         let packets = self.area_search_feed.requests(&candidates, now);
         let pending = rows.iter().filter(|(r, _)| !r.loaded).count();
@@ -939,6 +953,7 @@ impl App {
         self.area_search_ui.table.replace(rows);
         // the land impact is always shown (the badges, the totals)
         self.area_search_ui.table.prepare();
+        let price_questions = self.area_search_price_questions(&vendors, now);
         let table = &self.area_search_ui.table;
         let visible: HashSet<_> = table.visible.iter().map(|i| table.rows[*i].id).collect();
         let candidates: Vec<_> = candidates.into_iter().filter(|(id, _)| visible.contains(id)).collect();
@@ -966,21 +981,42 @@ impl App {
         }
     }
 
-    /// The vendors to ask their price now, by `turn`: all of them
-    /// while the window shows or goes by prices, else the one selected, for its
+    /// The vendors to ask their price now, by `turn`: all those the other filters
+    /// keep, for the tile of what is for sale, and the one selected, for its
     /// card.
-    fn area_search_price_questions(&mut self, rows: &[(Row, ObjKey)], payable: &[Vec<Uuid>], now: Instant) -> Vec<NetCommand> {
+    fn area_search_price_questions(&mut self, vendors: &[(usize, aurora_net::RegionHandle, Vec<Uuid>)], now: Instant) -> Vec<NetCommand> {
         let ui = &self.area_search_ui;
-        let all = ui.wants_prices();
+        let kept = ui.table.kept_but_for_price();
         let selected = ui.selection.single();
         let prices = &self.area_search_feed.prices;
-        let mut waiting: Vec<_> = rows
-            .iter()
-            .zip(payable)
-            .filter(|((r, _), _)| all || selected == Some(r.id))
-            .flat_map(|((r, key), prims)| prims.iter().map(|id| (prices.is_old(id), turn(r, true), *id, key.region)))
-            .filter(|(old, _, id, _)| *old || !prices.knows(id))
-            .collect();
+        let mut waiting = Vec::new();
+        // the vendors with their price, and the farthest of them
+        let (mut read, mut farthest) = (0, 0.0_f32);
+        for (i, region, prims) in vendors {
+            let row = &ui.table.rows[*i];
+            if self.area_search_feed.pricing.is_some() && prims.iter().all(|id| prices.knows(id)) {
+                read += 1;
+                farthest = farthest.max(row.distance);
+            }
+            let mut missing = prims.iter().filter(|id| prices.is_old(id) || !prices.knows(id)).peekable();
+            // (the filters last: they can be regular expressions)
+            if missing.peek().is_some() && (selected == Some(row.id) || kept(row)) {
+                waiting.extend(missing.map(|id| (prices.is_old(id), turn(row, true), *id, *region)));
+            }
+        }
+        let silent = waiting.iter().filter(|(_, _, id, _)| prices.left_alone(id, now)).count();
+        let last = prices.last_answer;
+        let pricing = &mut self.area_search_feed.pricing;
+        if silent < waiting.len() {
+            pricing.get_or_insert(now);
+        } else if ui.table.pending == 0
+            && let Some(since) = pricing.take()
+        {
+            let seconds = last.map_or(0.0, |t| t.saturating_duration_since(since).as_secs_f32());
+            log::info!(
+                "area search: the prices of {read} vendors read in {seconds:.1} s, the farthest at {farthest:.0} m, {silent} left silent"
+            );
+        }
         waiting.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| by_turn(a.1, b.1)).then_with(|| a.2.cmp(&b.2)));
         let regions: HashMap<_, _> = waiting.iter().map(|(_, _, id, region)| (*id, *region)).collect();
         self.area_search_feed
@@ -1006,9 +1042,8 @@ fn by_turn(a: (bool, bool, f32), b: (bool, bool, f32)) -> std::cmp::Ordering {
     (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| a.2.total_cmp(&b.2))
 }
 
-/// What still waits for its name or its land impact, by `turn`. The
-/// Legacy Viewer asks in the order of its object list (FSAreaSearch::
-/// findObjects); with everything around on its way, what is close is read
+/// What still waits for its name or its land impact, by `turn`. Firestorm
+/// asks in the order of its object list (FSAreaSearch::findObjects); with everything around on its way, what is close is read
 /// before the far end of the region. What shows an `old` value comes after.
 fn nearest_first(rows: &[(Row, ObjKey)], sellers: bool, old: impl Fn(&Uuid) -> bool) -> Vec<(Uuid, ObjKey)> {
     let mut waiting: Vec<_> = rows
@@ -1319,12 +1354,16 @@ mod tests {
             feed.requests(&candidates[1500..], now).is_empty(),
             "changing scope cannot bypass outstanding limits"
         );
-        feed.on_properties(&[ObjectProps {
-            object_id: candidates[0].0,
+        let answer = |n: usize| ObjectProps {
+            object_id: candidates[n].0,
             full: true,
             ..Default::default()
-        }]);
-        assert_eq!(feed.requests(&candidates, now)[&1].len(), 1);
+        };
+        let first: Vec<_> = (0..IN_FLIGHT - REFILL - 1).map(answer).collect();
+        feed.on_properties(&first);
+        assert!(feed.requests(&candidates, now).is_empty(), "still busy with the last ones");
+        feed.on_properties(&[answer(IN_FLIGHT - REFILL - 1)]);
+        assert_eq!(feed.requests(&candidates, now)[&1].len(), IN_FLIGHT - REFILL, "full again");
         let packets = feed.requests(&candidates, now + TIMEOUT);
         assert_eq!(packets[&1].len(), IN_FLIGHT, "lost replies can retry");
         assert!(!packets[&1].contains(&1), "completed metadata is retained");

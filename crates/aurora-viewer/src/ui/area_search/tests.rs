@@ -912,28 +912,28 @@ fn area_search_cleared_selection_stays_so_until_another_search() {
 }
 
 #[test]
-fn area_search_asks_the_vendors_only_while_prices_show() {
+fn area_search_goes_by_prices_only_where_they_show() {
     let mut ui = AreaSearchUi::default();
-    assert!(!ui.wants_prices());
+    assert!(!ui.goes_by_prices());
     for f in [|f: &mut Filters| f.sale = true, |f: &mut Filters| f.exclude_sale = true] {
         f(&mut ui.table.filters);
-        assert!(ui.wants_prices());
+        assert!(ui.goes_by_prices());
         ui.table.filters = Filters::default();
     }
     ui.table.sort = Column::Price;
-    assert!(ui.wants_prices());
+    assert!(ui.goes_by_prices());
     ui.table.sort = Column::default();
     ui.grown = Some(wide::Tile::Sale);
-    assert!(ui.wants_prices(), "the list of what is for sale");
+    assert!(ui.goes_by_prices(), "the list of what is for sale");
     let mut columns = [false; 10];
     ui.visible_columns = Some(columns);
     ui.grown = Some(wide::Tile::Objects);
-    assert!(!ui.wants_prices(), "the table without its prices");
+    assert!(!ui.goes_by_prices(), "the table without its prices");
     columns[Column::Price.index()] = true;
     ui.visible_columns = Some(columns);
-    assert!(ui.wants_prices());
+    assert!(ui.goes_by_prices());
     ui.grown = None;
-    assert!(!ui.wants_prices(), "the column does not show");
+    assert!(!ui.goes_by_prices(), "the column does not show");
 }
 
 #[test]

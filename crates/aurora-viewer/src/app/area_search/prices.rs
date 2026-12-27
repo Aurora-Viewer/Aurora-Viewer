@@ -3,6 +3,9 @@
 //   [Second Life viewer] newview/llfloaterpay.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llprimitive/lllslconstants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Translated to Rust and modified by the Aurora Viewer contributors from
 // October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
 // here under GPL-3.0-or-later.
@@ -15,8 +18,8 @@
 //!
 //! Deliberate difference: Firestorm's Area Search knows the sale price only.
 //! No reference viewer asks for many pay prices, so they are asked for a few
-//! at a time, those of the agent's own level first, and only while something
-//! needs them.
+//! at a time, those of the agent's own level first, and only while the window
+//! is open (its tile of what is for sale always shows).
 
 use crate::ui::area_search::PayPrice;
 use crate::ui::context::flags::TAKES_MONEY;
@@ -32,7 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// An object that stays silent is left alone after this many questions,
 /// until Refresh.
 const TRIES: u8 = 2;
-/// PAY_PRICE_HIDE: the script takes no free amount.
+/// PAY_PRICE_HIDE (indra/llprimitive/lllslconstants.h): the script takes no free amount.
 const HIDE: i32 = -1;
 
 struct Asked {
@@ -58,6 +61,8 @@ pub(super) struct Prices {
     /// Known, and to ask again: the old price shows meanwhile.
     old: HashSet<Uuid>,
     asked: HashMap<Uuid, Asked>,
+    /// When a question of this window was last answered.
+    pub last_answer: Option<Instant>,
 }
 
 impl Prices {
@@ -85,6 +90,11 @@ impl Prices {
         self.old.contains(id)
     }
 
+    /// Silent after all its questions: nothing more is asked or awaited.
+    pub fn left_alone(&self, id: &Uuid, now: Instant) -> bool {
+        self.asked.get(id).is_some_and(|a| !a.may_answer(now))
+    }
+
     pub fn retain(&mut self, exists: impl Fn(&Uuid) -> bool) {
         self.known.retain(|id, _| exists(id));
         self.old.retain(&exists);
@@ -92,15 +102,17 @@ impl Prices {
         self.asked.retain(|id, a| a.at.elapsed() < TIMEOUT || exists(id));
     }
 
-    /// An answer of the region. Whether this window had asked for it.
-    pub fn on_reply(&mut self, object: Uuid, default: i32, buttons: &[i32]) -> bool {
+    /// An answer of the region, to this window or to the Pay window.
+    pub fn on_reply(&mut self, object: Uuid, default: i32, buttons: &[i32]) {
         let ours = self.asked.remove(&object).is_some();
+        if ours {
+            self.last_answer = Some(Instant::now());
+        }
         // the Pay window's own question brings a known price up to date
         if ours || self.known.contains_key(&object) {
             self.known.insert(object, set_price(default, buttons));
             self.old.remove(&object);
         }
-        ours
     }
 
     /// The price of an object paid at these prims, the lowest of them, and
@@ -216,7 +228,7 @@ mod tests {
             prices.next_to_ask(all.iter().copied(), now).is_empty(),
             "Refresh does not go around it"
         );
-        assert!(prices.on_reply(all[0], -1, &[10]));
+        prices.on_reply(all[0], -1, &[10]);
         assert_eq!(prices.next_to_ask(all.iter().copied(), now), [all[IN_FLIGHT]], "the next in order");
 
         let one = [all[1]];
@@ -224,8 +236,10 @@ mod tests {
         assert_eq!(prices.next_to_ask(one, second), one);
         let third = second + TIMEOUT;
         assert_eq!(prices.of(&one, second), (None, true), "it may still answer");
+        assert!(!prices.left_alone(&one[0], second));
         assert!(prices.next_to_ask(one, third).is_empty(), "left alone");
         assert_eq!(prices.of(&one, third), (None, false), "no longer waited for");
+        assert!(prices.left_alone(&one[0], third));
         prices.renew(third);
         assert_eq!(prices.of(&one, third), (None, true));
         assert_eq!(prices.next_to_ask(one, third), one, "until Refresh");
@@ -242,7 +256,7 @@ mod tests {
         prices.renew(now);
         assert_eq!(prices.of(&one, now), (price(10, false), false), "the old price");
         assert_eq!(prices.next_to_ask(one, now), one);
-        assert!(prices.on_reply(one[0], -1, &[20]));
+        prices.on_reply(one[0], -1, &[20]);
         assert_eq!(prices.of(&one, now), (price(20, false), false));
         assert!(prices.next_to_ask(one, now).is_empty(), "up to date");
         prices.clear(now);
@@ -254,16 +268,16 @@ mod tests {
         let now = Instant::now();
         let mut prices = Prices::default();
         let [a, b] = [1, 2].map(Uuid::from_u128);
-        assert!(!prices.on_reply(a, -1, &[10]), "the Pay window's");
-        assert_eq!(prices.of(&[a], now), (None, true));
+        prices.on_reply(a, -1, &[10]);
+        assert_eq!(prices.of(&[a], now), (None, true), "the Pay window's");
         prices.next_to_ask([a, b], now);
-        assert!(prices.on_reply(a, -1, &[10]));
+        prices.on_reply(a, -1, &[10]);
         assert_eq!(prices.of(&[a], now), (price(10, false), false));
-        assert!(!prices.on_reply(a, -1, &[20]), "changed, seen by the Pay window");
-        assert_eq!(prices.of(&[a, b], now), (price(20, false), true));
-        assert!(prices.on_reply(b, -1, &[15]));
+        prices.on_reply(a, -1, &[20]);
+        assert_eq!(prices.of(&[a, b], now), (price(20, false), true), "changed, seen by the Pay window");
+        prices.on_reply(b, -1, &[15]);
         assert_eq!(prices.of(&[a, b], now), (price(15, true), false), "several parts: from the lowest");
-        assert!(!prices.on_reply(b, -2, &[1, 5]));
+        prices.on_reply(b, -2, &[1, 5]);
         assert_eq!(prices.of(&[b], now), (None, false), "became a tip jar");
         assert_eq!(prices.of(&[], now), (None, false));
         prices.retain(|id| *id == b);

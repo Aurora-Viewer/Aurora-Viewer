@@ -1717,15 +1717,17 @@ live-object cache, independent of the build tool's small cache. Land impact has
 its own live-object cache, supplied by GetObjectCost batches of at most 64 ids,
 at most 192 outstanding, with timeout-bounded retries. Unknown costs remain unknown.
 `app/area_search/prices.rs` asks vendors paid through a script for their price
-(RequestPayPrice): 16 at a time, 32 outstanding, only while the list is filtered or
-sorted by price or shows it (`AreaSearchUi::wants_prices`), or for the one
-selected object. Tip jars have no set price and are not for sale. Meanwhile a
+(RequestPayPrice): 16 at a time, 32 outstanding, only while the window is open (its
+"For sale" tile always shows), and only the vendors every other filter keeps, or the
+one selected object. Tip jars have no set price and are not for sale. Meanwhile a
 vendor stays listed as for sale with "…" as its price, until it answers or is
 left alone after two silent questions. Metadata,
 land impact and prices are all asked for at the agent's own height first (50 m),
-then on the other levels, the nearest first; while the list goes by prices, what
+then on the other levels, the nearest first; while the list is filtered or sorted by
+price or shows it (`AreaSearchUi::goes_by_prices`), what
 takes payment or is bought by a click comes first on its level. Metadata goes out
-762 objects at once per region, as Firestorm does, and the list is read again
+762 objects at once per region, then again once 383 or fewer are left without an
+answer, as Firestorm does, and the list is read again
 after 250 ms instead of 500 while the region answers. Names never wait for prices.
 Attachments are opt-in; ancestry distinguishes attachment roots from child prims,
 and distances use their bone-anchored scene transforms. Exclusions run before requests. Recent query

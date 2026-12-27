@@ -75,9 +75,8 @@ pub struct AreaSearchUi {
     prim: Option<Uuid>,
     /// Profile pictures the window shows, for the app to fetch.
     pub(crate) wanted_pics: std::cell::RefCell<HashSet<Uuid>>,
-    /// What the results come to, the list it was made from, and whether the
-    /// vendors were being asked their prices.
-    digest: Option<((u64, bool), Arc<Digest>)>,
+    /// What the results come to, and the list it was made from.
+    digest: Option<(u64, Arc<Digest>)>,
     /// Where the right-click menu opened.
     menu_at: Option<egui::Pos2>,
     /// What RLVa hides of that menu, asked once as it opens: the selection
@@ -277,13 +276,13 @@ impl AreaSearchUi {
                 .click(self.table.rows[self.table.visible[2]].id, false, false, Vec::new);
         }
         self.check_selection();
-        let from = (self.table.generation, self.wants_prices());
+        let from = self.table.generation;
         if let Some((made, digest)) = &self.digest
             && *made == from
         {
             return digest.clone();
         }
-        let digest = Arc::new(Digest::of(&self.table, from.1));
+        let digest = Arc::new(Digest::of(&self.table));
         self.digest = Some((from, digest.clone()));
         digest
     }
@@ -428,9 +427,11 @@ impl AreaSearchUi {
         self.visible_columns.unwrap_or(DEFAULT_COLUMNS)
     }
 
-    /// What shows needs the price of every vendor: the filters and the order
-    /// that go by it, the list of what is for sale, the table's Price column.
-    pub(crate) fn wants_prices(&self) -> bool {
+    /// What shows goes by the price of the vendors: the filters and the order
+    /// that use it, the list of what is for sale, the table's Price column.
+    /// The names of what sells are then read first. (The prices themselves are
+    /// asked for as soon as the window is open, for the tile of what is for sale.)
+    pub(crate) fn goes_by_prices(&self) -> bool {
         let f = &self.table.filters;
         f.sale
             || f.exclude_sale
@@ -554,8 +555,8 @@ impl AreaSearchUi {
 
     /// menu_fs_area_search.xml with its enable rules (onContextMenuItemEnable):
     /// "one" for Sit, Teleport to and Buy, "in_dd" for Zoom. Buy also needs
-    /// the object to be for sale (`price`: a vendor is paid, not bought); the
-    /// Legacy Viewer only says it is not after the click. The third field of an
+    /// the object to be for sale (`price`: a vendor is paid, not bought);
+    /// Firestorm only says it is not after the click. The third field of an
     /// entry: RLVa hides it (`MenuLocks`, the `on_visible` parameter of each).
     fn menu(&mut self, ui: &mut egui::Ui, p: &Palette, draw_distance: f32) -> Option<Action> {
         let l = self.menu_locks;

@@ -16815,6 +16815,7 @@ area-search-several-tip = Add objects to the selection by clicking them. You can
 area-search-actions = Actions
 area-search-nothing = No objects received yet.
 area-search-nothing-for-sale = No objects for sale here.
+area-search-only-free-for-sale = Only L$0 objects for sale here, hidden.
 area-search-not-for-sale = Not for sale
 area-search-from-price = from { $price }
 area-search-nearest = Nearest first

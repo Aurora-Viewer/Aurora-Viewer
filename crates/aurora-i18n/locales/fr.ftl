@@ -16832,6 +16832,7 @@ area-search-several-tip = Les clics ajoutent à la sélection (aussi Ctrl ou Maj
 area-search-actions = Actions
 area-search-nothing = Aucun objet reçu pour l’instant.
 area-search-nothing-for-sale = Rien à vendre ici.
+area-search-only-free-for-sale = Seuls des objets à L$ 0 sont à vendre ici, masqués.
 area-search-not-for-sale = Pas à vendre
 area-search-from-price = dès { $price }
 area-search-nearest = Les plus proches

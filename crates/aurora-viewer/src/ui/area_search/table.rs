@@ -603,6 +603,43 @@ mod tests {
     }
 
     #[test]
+    fn area_search_asks_the_price_of_what_every_other_filter_keeps() {
+        let mut t = Table::default();
+        assert!(!t.kept_but_for_price()(&row(1, "Hat", 1.0)), "nothing prepared yet");
+        let mut rows: Vec<_> = (1..=6).map(|i| row(i, "Hat", i as f32)).collect();
+        rows[1].name = "Chair".into();
+        rows[2].pay = Some(PayPrice {
+            amount: 900,
+            several: false,
+        });
+        rows[4].owner_id = Uuid::from_u128(77);
+        t.replace(rows);
+        t.filters = Filters {
+            sale: true,
+            max_price: 100,
+            name: "HAT".into(),
+            distance_on: true,
+            max_distance: 5.0,
+            ..Default::default()
+        };
+        let kept = |t: &mut Table| -> Vec<u128> {
+            t.prepare();
+            let kept = t.kept_but_for_price();
+            t.rows.iter().filter(|r| kept(r)).map(|r| r.id.as_u128()).collect()
+        };
+        assert_eq!(kept(&mut t), [1, 3, 4, 5], "a tip jar and an old price outside the limits too");
+        t.filters.sale = false;
+        t.filters.exclude_sale = true;
+        assert_eq!(kept(&mut t), [1, 3, 4, 5]);
+        t.owner = Some(Uuid::from_u128(77));
+        assert_eq!(kept(&mut t), [5], "the owner picked");
+        t.owner = None;
+        t.filters.regex = true;
+        t.filters.name = "(".into();
+        assert!(kept(&mut t).is_empty(), "no result with an expression that fails");
+    }
+
+    #[test]
     fn area_search_orders_numbers_numerically_and_keeps_filters_during_refresh() {
         let mut t = Table::default();
         let mut a = row(1, "Alpha", 20.0);
@@ -708,6 +745,28 @@ impl Table {
         self.descending = self.sort == column && !self.descending;
         self.sort = column;
         self.dirty = true;
+    }
+
+    /// What is kept by everything but the price: every other filter, the
+    /// distance and the owner picked. The results of the last `prepare`
+    /// leave out what costs too much or is a tip jar, which may have changed.
+    pub fn kept_but_for_price(&self) -> impl Fn(&Row) -> bool + '_ {
+        let limit = AtomicBool::new(false);
+        let compiled = self.compiled.as_ref().filter(|_| self.regex_error.is_none());
+        let compiled = compiled.map(|c| {
+            let filters = Filters {
+                sale: false,
+                exclude_sale: false,
+                ..c.normalized.clone()
+            };
+            (filters, &c.patterns)
+        });
+        move |r| {
+            let Some((filters, patterns)) = &compiled else {
+                return false;
+            };
+            self.owner.is_none_or(|o| r.owner_id == o) && r.in_range(filters) && r.matches(filters, patterns, &limit)
+        }
     }
 
     pub fn prepare(&mut self) {

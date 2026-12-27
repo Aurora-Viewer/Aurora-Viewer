@@ -500,7 +500,11 @@ fn sale(
         }
         Form::Usual => {
             if d.sale.is_empty() {
-                let text = aurora_i18n::tr!("area-search-nothing-for-sale");
+                let text = if d.only_free {
+                    aurora_i18n::tr!("area-search-only-free-for-sale")
+                } else {
+                    aurora_i18n::tr!("area-search-nothing-for-sale")
+                };
                 ui.label(RichText::new(text).size(11.5).color(p.muted));
                 return None;
             }
