@@ -453,9 +453,11 @@ mod tests {
     #[test]
     fn a_kept_studio_light_has_the_item_of_its_texture() {
         let item = LightTexture::Item(uuid::Uuid::from_u128(7));
+        let gobo = LightTexture::Gobo(crate::snapshot::gobos::Gobo::Window);
         let mut light = lights([256_128.0, 256_128.0, 25.0])[0];
         for (texture, kept) in [
             (Some(item), Some(item)),
+            (Some(gobo), Some(gobo)),
             (Some(LightTexture::Local(uuid::Uuid::from_u128(8))), None),
         ] {
             light.texture = texture;

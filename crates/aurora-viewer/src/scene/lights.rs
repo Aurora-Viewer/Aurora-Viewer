@@ -418,6 +418,8 @@ impl Scene {
             }
             kept
         });
+        let used = &self.light_textures;
+        textures.free_idle_gobos(renderer, |id| used.values().any(|(held, _)| held == id));
         // the projectors of the list that weigh most on screen, among
         // those that reach into the half-space in front of the camera
         // (`shadow_weight`)
