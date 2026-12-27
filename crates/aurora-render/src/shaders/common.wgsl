@@ -4338,7 +4338,8 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
 }
 
 // Local lights on a classic surface (multiPointLightF): light color x n.l x
-// attenuation x albedo, with its final_scale.
+// attenuation x albedo, with its final_scale. A legacy face takes the same
+// with its highlights, in one walk (object.wgsl `legacy_local`).
 fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     var local = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
