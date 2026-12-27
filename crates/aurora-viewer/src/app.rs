@@ -10568,8 +10568,6 @@ impl App {
         })
     }
 
-    /// Focus tool press (LLToolCamera): focus on the clicked point, then
-    /// the drag zooms, orbits or pans as the tool's radio or Ctrl / Shift say.
     /// The camera focus (LLToolCamera) while every pick takes invisible
     /// faces (`Scene::transparent_picks`: Build open with Select invisible
     /// objects on, as LLViewerWindow::pickAsync forces `pick_transparent`):
@@ -10596,6 +10594,8 @@ impl App {
         Some((point, idx))
     }
 
+    /// Focus tool press (LLToolCamera): focus on the clicked point, then
+    /// the drag zooms, orbits or pans as the tool's radio or Ctrl / Shift say.
     fn focus_tool_down(&mut self) -> bool {
         let Some(picked) = self.click_pick() else {
             return false;
