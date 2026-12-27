@@ -2427,7 +2427,7 @@ mod tests {
             menu: false,
         };
         let mut state = Interactions::default();
-        state.open(target);
+        state.open_unchecked(target);
         state.dialog.as_mut().unwrap().props = Some(aurora_net::build::ObjectProps {
             owner_id: Uuid::from_u128(owner),
             ..Default::default()
