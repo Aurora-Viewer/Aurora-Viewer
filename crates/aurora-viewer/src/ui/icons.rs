@@ -1043,8 +1043,14 @@ pub(super) fn read_skin_icons(dir: &std::path::Path) -> (Vec<IconFile>, Option<S
         Err(e) => return (Vec::new(), dir.is_dir().then(|| format!("{}: {e}", dir.display()))),
     };
     let (mut icons, mut error) = (Vec::new(), None);
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                error = Some(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
         if !is_skin_icon(&path) {
             continue;
         }

@@ -221,10 +221,16 @@ fn look(dirs: &[PathBuf]) -> Seen {
 
 /// The files of the skin in `dir`, in the order of their names.
 fn stamps(dir: &Path) -> Vec<FileStamp> {
-    let icons = std::fs::read_dir(dir.join("icons")).into_iter().flatten().flatten();
+    // (an entry that cannot be listed stands in as the folder itself: the look
+    // differs, so the skin is read and the read reports the error)
+    let folder = dir.join("icons");
+    let icons = std::fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.map_or_else(|_| folder.clone(), |e| e.path()));
     let mut files: Vec<FileStamp> = [dir.join("theme.json"), dir.join("layout.json")]
         .into_iter()
-        .chain(icons.map(|icon| icon.path()))
+        .chain(icons)
         .filter_map(|path| {
             let meta = std::fs::metadata(&path).ok()?;
             Some((path, meta.modified().ok(), meta.len()))
