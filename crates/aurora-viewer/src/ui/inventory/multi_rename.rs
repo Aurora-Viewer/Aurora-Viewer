@@ -328,13 +328,12 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, id: Uuid) ->
 /// Sends the edited names as one change once the edit ends (the app takes
 /// one change at a time), or drops them on Escape. Run after the rows.
 pub(super) fn finish(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<InvAction>) {
-    let Some(end) = st.multi_rename.as_ref().and_then(|m| m.end) else {
+    // no row drawn, the window is closed or minimized: this ends it too
+    let hidden = st.visible.is_empty();
+    let Some(multi) = st.multi_rename.take_if(|m| m.end.is_some() || hidden) else {
         return;
     };
-    let Some(multi) = st.multi_rename.take() else {
-        return;
-    };
-    if end == End::Cancel {
+    if multi.end == Some(End::Cancel) {
         return;
     }
 
@@ -344,7 +343,9 @@ pub(super) fn finish(inv: &Inventory, st: &mut InventoryUi, actions: &mut Vec<In
         // kept open on its names, as a single rename is
         Err(reason) => {
             st.message = reason;
-            st.multi_rename = Some(MultiRename { end: None, ..multi });
+            if !hidden {
+                st.multi_rename = Some(MultiRename { end: None, ..multi });
+            }
         }
     }
 }

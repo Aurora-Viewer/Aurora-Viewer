@@ -1753,6 +1753,33 @@ mod tests {
         }
     }
 
+    /// A window closed (Ctrl+W) while its names are edited sends them, as a
+    /// single rename does.
+    #[test]
+    fn a_window_closed_during_a_multi_rename_sends_the_names() {
+        let mut h = Harness::new();
+        h.st.open_folder_window(id(8000));
+        h.frame(Vec::new());
+        let items = [id(8100), id(8102)].map(|item| (item, rules::name(&h.world.inventory, item)));
+        let mut names = super::super::multi_rename::MultiRename::new(items, 63);
+        names.apply(&super::super::multi_rename::Edit::Insert(" v2".into()));
+        h.st.windows[0].state.multi_rename = Some(names);
+
+        h.st.windows[0].open = false;
+        let actions = h.frame(Vec::new());
+
+        let sent = actions.iter().find_map(|action| match action {
+            InvAction::Panel { action, .. } => match action.as_ref() {
+                InvAction::Edit(change) => Some(change.operations.len()),
+                _ => None,
+            },
+            InvAction::Edit(change) => Some(change.operations.len()),
+            _ => None,
+        });
+        assert_eq!(sent, Some(2));
+        assert!(h.st.windows.is_empty(), "the window is gone");
+    }
+
     #[test]
     fn inventory_rename_returns_navigation_to_the_list_in_every_layout() {
         for (classic, width) in [(true, 680.0), (false, 440.0), (false, 800.0), (false, 1180.0)] {
