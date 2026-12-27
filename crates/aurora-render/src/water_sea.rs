@@ -411,7 +411,7 @@ impl Sea {
             Main {
                 amp: a0 * shadow * ocean * at.swell.map_or(1.0, |s| s.fade),
                 height: 2.0 * a0,
-                length: TAU / self.trains[0][2].max(1e-4),
+                length: self.deep_length(),
                 take: 0.0,
                 phase: self.phase[0],
                 omega: self.omega[0],
@@ -663,7 +663,13 @@ impl Sea {
     /// slides up the sand); up to ~3 they plunge; past that they crash on
     /// what stands steep (rocks, a wall). Same as `water_sea_surf`.
     pub fn surf(&self, slope: f32) -> f32 {
-        surf_similarity(slope, 2.0 * self.trains[0][3], TAU / self.trains[0][2].max(1e-4))
+        surf_similarity(slope, 2.0 * self.trains[0][3], self.deep_length())
+    }
+
+    /// The main swell's length in deep water (m), by its period: its train's
+    /// own is the one it has over the region's bottom (`over_the_bottom`).
+    pub(crate) fn deep_length(&self) -> f32 {
+        TAU * G / (self.omega[0] * self.omega[0]).max(1e-3)
     }
 
     /// Height of the displayed macro surface over a still `level`, at

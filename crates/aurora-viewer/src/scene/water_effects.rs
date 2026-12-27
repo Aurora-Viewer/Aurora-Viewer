@@ -591,6 +591,7 @@ impl Effects {
             self.sea_grid = None;
             self.sea_waiting = None;
             self.sea_baking = None;
+            self.curls.clear();
             self.bed = Default::default();
             // (what was sampled there goes at once, not at the next look)
             self.ground_at = f32::NEG_INFINITY;

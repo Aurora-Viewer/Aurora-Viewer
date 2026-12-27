@@ -43,13 +43,15 @@ const MAX_WATER_IMPULSES: usize = 192;
 pub(crate) const WATER_PARTICLE_VERTICES: u32 = 18;
 
 /// The curling waves' spray (env.wgsl `vs_water_curl_spray`): the instances
-/// shared out among the crests' places, by the quality; none while no crest
-/// curls.
-pub(crate) fn curl_spray(sea: &Sea, quality: u8, on: bool) -> u32 {
+/// shared out among the crests' places, by the quality and the Sea panel's
+/// Spray (`spray`, 1 by default, 0 none); none while no crest curls.
+pub(crate) fn curl_spray(sea: &Sea, spray: f32, quality: u8, on: bool) -> u32 {
+    let spray = if spray.is_finite() { spray.clamp(0.0, 2.0) } else { 0.0 };
     if !on || sea.curls.count() == 0 {
         return 0;
     }
-    [90, 180, 315, 480][quality.min(3) as usize] * crate::water_barrel::CRESTS as u32
+    let each = [90.0, 180.0, 315.0, 480.0][quality.min(3) as usize] * spray;
+    each.round() as u32 * crate::water_barrel::CRESTS as u32
 }
 
 /// The crests' fuzz (env.wgsl `vs_water_crest_mist`): puffs scattered on
@@ -1839,7 +1841,7 @@ impl WaterGpu {
             0
         };
         self.crest_mist = crest_mist(sea, spray, settings.quality, valid_ground && flags & 0xc0 != 0);
-        self.curl_spray = curl_spray(sea, settings.quality, valid_ground && flags & 0xc0 != 0);
+        self.curl_spray = curl_spray(sea, spray, settings.quality, valid_ground && flags & 0xc0 != 0);
         self.flags = if valid_ground { flags } else { 0 };
         self.quality = settings.quality.min(3);
         self.region = ground.region;
@@ -1977,11 +1979,13 @@ mod tests {
         assert_eq!(crest_mist(&sea, 0.0, 3, true), 0);
         assert_eq!(crest_mist(&sea, f32::NAN, 3, true), 0);
         assert_eq!(crest_mist(&sea, 1.0, 3, false), 0);
-        assert_eq!(curl_spray(&sea, 3, true), 0);
+        assert_eq!(curl_spray(&sea, 1.0, 3, true), 0);
         let mut curling = sea;
         curling.curls.crests[0] = [[1.0, 0.0, 0.0, 0.0], [2.6, 3.0, 0.0, 0.0]];
-        assert_eq!(curl_spray(&curling, 3, true), 480 * crate::water_barrel::CRESTS as u32);
-        assert_eq!(curl_spray(&curling, 3, false), 0);
+        assert_eq!(curl_spray(&curling, 1.0, 3, true), 480 * crate::water_barrel::CRESTS as u32);
+        assert_eq!(curl_spray(&curling, 1.0, 3, false), 0);
+        assert_eq!(curl_spray(&curling, 0.0, 3, true), 0, "no spray asked for");
+        assert_eq!(curl_spray(&curling, f32::NAN, 3, true), 0);
         sea.wind[2] = 6.0;
         assert_eq!(crest_mist(&sea, 1.0, 3, true), 0);
     }

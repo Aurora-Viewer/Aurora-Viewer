@@ -21152,7 +21152,11 @@ impl Backend {
         } else {
             self.water_effects.crest_mist
         };
-        let curl_spray = if f.cutout { 0 } else { self.water_effects.curl_spray };
+        let curl_spray = if f.cutout || f.scene_paused {
+            0
+        } else {
+            self.water_effects.curl_spray
+        };
         // (none once the camera is too far from my avatar to see them,
         // `RainLook::fall_seen`: the drops' box goes with the camera, and
         // kilometres up it drew a snowfall in the sky, its far layers and

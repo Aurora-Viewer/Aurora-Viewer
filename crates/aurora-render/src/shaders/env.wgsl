@@ -3508,7 +3508,8 @@ fn vs_water_curl_spray(@builtin(vertex_index) vertex: u32, @builtin(instance_ind
     let left=select(stage,min(stage,max(stage-1.15*sqrt(3.0/max(node.y,0.5))*t,1.7)),ahead);
     let edge=(own+(water_barrel_section(left,u).xy-own)*node.w)*node.y;
     let foot=way*(base.z+node.x+own.x*node.y)+side*(base.w+along);
-    let level=frame.cam_up.w;
+    // (the still water there: the camera's own level has the waves at it)
+    let level=water_fx_bed(foot).y;
     let at=water_fx_sea_at(foot);
     var swell=water_sea(foot,time,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(foot,0.0,false,at),0.0);
     swell.offset=mix(swell.offset,water_curl_swell(foot,0.0).offset,0.9*water_curl_calm(vec4<f32>(stage,u,along,node.w)));

@@ -314,6 +314,9 @@ struct Ride {
     /// how high the curling wave holds it (m, `Rides::lift`): it passes
     /// faster than a hull's own heave answers, which left the hull in it
     lift: f32,
+    /// How much of that it has taken up (0 to 1): eased as it begins to ride
+    /// and as it stops, or it jumped up or dropped.
+    held: f32,
 }
 
 impl Ride {
@@ -331,6 +334,8 @@ impl Ride {
                 rate: 0.0,
             };
         }
+        let held = if settle { 0.0 } else { 1.0 };
+        self.held += (held - self.held) * (1.0 - (-dt / HELD_EASE).exp());
         let tilt = self.pitch.at.hypot(self.roll.at);
         if tilt > MAX_TILT {
             let k = MAX_TILT / tilt;
@@ -372,6 +377,8 @@ struct Standing {
 
 /// A ride this close to flat and still has stopped (m, rad, and per s).
 const SETTLED: f32 = 0.003;
+/// How fast a ride takes up the curling wave under it, or leaves it (s).
+const HELD_EASE: f32 = 0.35;
 /// How fast an avatar takes up the motion of a deck it steps on, or loses
 /// it stepping off (s).
 const STAND_EASE: f32 = 0.12;
@@ -381,7 +388,7 @@ impl Rides {
     /// and what it turns about (its waterline under its hull's middle, in
     /// the root's frame: `place`).
     pub fn pose(&self, id: &Uuid) -> Option<(f32, Quat, Vec3)> {
-        self.rides.get(id).map(|r| (r.heave.at + r.lift, r.tilt(), r.pivot))
+        self.rides.get(id).map(|r| (r.heave.at + r.lift * r.held, r.tilt(), r.pivot))
     }
 
     /// Hold `id`'s ride `lift` m up the curling wave
@@ -427,6 +434,7 @@ impl Rides {
                         hull,
                         seen: time,
                         lift: 0.0,
+                        held: 0.0,
                     },
                 );
                 true
@@ -446,7 +454,7 @@ impl Rides {
             let dt = (time - r.seen).clamp(0.0, 0.25);
             r.seen = time;
             r.step([0.0; 3], dt, true);
-            let settled = r.heave.settled() && r.pitch.settled() && r.roll.settled();
+            let settled = r.heave.settled() && r.pitch.settled() && r.roll.settled() && (r.lift * r.held).abs() < SETTLED;
             if settled {
                 gone.push(*id);
             }
@@ -517,6 +525,37 @@ pub fn place(position: Vec3, rotation: Quat, heave: f32, tilt: Quat, pivot: Vec3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A boat up on a curling wave takes it up and lets go of it smoothly:
+    /// it neither jumps up as it begins to ride nor hangs there and drops.
+    #[test]
+    fn a_curling_wave_takes_a_boat_up_and_lets_it_down() {
+        let (mut rides, id) = (Rides::default(), Uuid::from_u128(7));
+        let hull = Hull { length: 6.0, beam: 2.0 };
+        let flat = HullSea {
+            heave: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+        };
+        let height = |rides: &Rides| rides.pose(&id).map_or(0.0, |p| p.0);
+        let mut last = 0.0;
+        let mut top: f32 = 0.0;
+        for i in 0..600 {
+            let time = 5.0 + i as f32 / 60.0;
+            if i < 240 {
+                rides.follow(id, time, flat, Vec3::X, Vec3::ZERO, hull);
+                rides.lift(&id, 3.0);
+            } else {
+                rides.release(&[], time);
+            }
+            let now = height(&rides);
+            assert!((now - last).abs() < 0.2, "{last} to {now} m in a frame, at {i}");
+            top = top.max(now);
+            last = now;
+        }
+        assert!(top > 2.95, "{top}");
+        assert!(rides.pose(&id).is_none(), "it stopped riding");
+    }
 
     #[test]
     fn avatars_step_on_and_off_a_deck_eased_and_go_with_it_aboard() {

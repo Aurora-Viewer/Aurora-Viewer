@@ -71,14 +71,17 @@ pub fn sea_panel_setup(settings: &mut Settings) -> bool {
         return false;
     }
     if let Some(shape) = sea_preset() {
-        settings.sea.source = crate::weather::sea::SeaSource::Mine;
-        settings.sea.shape = shape;
-        if mode().is_some_and(|m| m.contains("sea-tube")) {
-            // (whatever the panel was left at: the swell onto the reef)
-            settings.sea.from = 270.0;
-            settings.sea.curls = !mode().is_some_and(|m| m.contains("no-curls"));
-            settings.sea.max_height = f32::MAX;
-        }
+        // (for this launch only: never saved over the user's own sea)
+        settings.hold_over(|settings| {
+            settings.sea.source = crate::weather::sea::SeaSource::Mine;
+            settings.sea.shape = shape;
+            if mode().is_some_and(|m| m.contains("sea-tube")) {
+                // (whatever the panel was left at: the swell onto the reef)
+                settings.sea.from = 270.0;
+                settings.sea.curls = !mode().is_some_and(|m| m.contains("no-curls"));
+                settings.sea.max_height = f32::MAX;
+            }
+        });
     }
     mode().is_some_and(|m| m.contains("sea-panel"))
 }

@@ -101,9 +101,8 @@ pub struct WaterGpu {
     /// How far the void water reaches now (`void_reach`).
     reach: f32,
     /// The patches' grids by level (`lod_level`): a whole patch's for the
-    /// levels from `WHOLE_FROM` up, and each of its 16 m squares' for the
-    /// finest up to `WHOLE_FROM` (16 a level), whose whole grid would pass
-    /// 16-bit indices.
+    /// levels from `WHOLE_FROM` up, and each of its 16 m squares' for those
+    /// up to `SQUARES_TO` (16 a level).
     lod: Vec<Option<MeshAlloc>>,
     lod_sub: Vec<Option<MeshAlloc>>,
     tiles: Vec<Tile>,
@@ -391,8 +390,9 @@ const PATCH: f32 = 64.0;
 /// coarser ones and the patch.
 const LOD_C0: f32 = 0.125;
 const LOD_TOP: u32 = 8;
-/// The levels from which a patch takes one grid; under it, its 16 m squares
-/// take theirs (a whole patch at 12.5 cm would pass 16-bit indices).
+/// The levels from which a patch takes one grid; under it, or where a wave
+/// curls (`Fine`), its 16 m squares take theirs (a whole patch at 12.5 cm
+/// would pass 16-bit indices).
 const WHOLE_FROM: u32 = 2;
 /// The coarsest level the 16 m squares have (4 m cells).
 const SQUARES_TO: u32 = 5;

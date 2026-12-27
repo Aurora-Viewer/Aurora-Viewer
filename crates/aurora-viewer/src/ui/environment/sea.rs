@@ -569,7 +569,7 @@ impl Profile {
         let chop_length = ((6.0 + 2.2 * wind.powf(1.5)).min(90.0) * 0.5).max(1.5);
         let span = (swell_length * 1.25).clamp(30.0, 180.0);
         let sharp = sharpness.clamp(0.0, 2.0) * 0.5;
-        let mut waves = vec![[k0, a0, (9.81 * k0).sqrt(), 0.0, 0.0]];
+        let mut waves = vec![[k0, a0, sea.omega[0], 0.0, 0.0]];
         for (i, (&l, &share)) in CHOP_LENGTHS.iter().zip(&CHOP_SHARES).enumerate() {
             let k = std::f32::consts::TAU / (chop_length * l);
             let a = 0.5 * chop_height * share;

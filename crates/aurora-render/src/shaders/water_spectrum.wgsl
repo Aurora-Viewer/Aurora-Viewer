@@ -164,7 +164,7 @@ fn water_sea_main(sea: WaterSea, at: WaterSeaAt) -> WaterMain {
         m.amp=base*shoal*own;m.height=2.0*base;m.wavelength=wavelength;m.take=0.5*shoal*own; // (its peak: about half the chop's energy, water_sea.rs LAKE_TAKE)
         m.phase=sea.lake.w;m.omega=sqrt(9.81*k);
     } else {
-        m.amp=a0*at.shadow*(1.0-2.0*lake)*at.fade;m.height=2.0*a0;m.wavelength=6.2831853/max(sea.trains[0].z,1e-4);m.take=0.0;
+        m.amp=a0*at.shadow*(1.0-2.0*lake)*at.fade;m.height=2.0*a0;m.wavelength=6.2831853*9.81/max(sea.omega[0]*sea.omega[0],1e-3);m.take=0.0;
         m.phase=sea.phase[0];m.omega=sea.omega[0];
     }
     return m;

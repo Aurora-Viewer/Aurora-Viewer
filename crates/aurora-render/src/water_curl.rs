@@ -14,10 +14,10 @@
 //! begins to rise fast enough (`Site`). A storm's swell is too high for the
 //! depth of a whole region: held down by it, it breaks again at each step up
 //! of the bottom, as high as the water there lets it. A line must be long
-//! enough to make a wave: a few metres of one ran over the sea as a lump. Each crest of that swell that comes to
-//! one is followed (`Wave`): where it is at each of its nodes is the swell's
-//! own phase, refraction and lean included, so that the curl is that very
-//! crest; its
+//! enough to make a wave: a few metres of one ran over the sea as a lump.
+//! Each crest of that swell that comes to one is followed (`Wave`): where it
+//! is at each of its nodes is the swell's own phase, refraction and lean
+//! included, so that the curl is that very crest; its
 //! stage goes on by itself once it breaks, and the break runs along it from
 //! where it started. What is left of it is the white water the sea's own
 //! breakers carry to the beach.
@@ -171,15 +171,10 @@ fn swell(sea: &Sea, at: &SeaPoint) -> Option<(f32, Vec2)> {
     Some((height, swell.wave.try_normalize()?))
 }
 
-/// The main swell's length in deep water (m), by its period.
-fn deep_length(sea: &Sea) -> f32 {
-    TAU * 9.81 / (sea.omega[0] * sea.omega[0]).max(1e-4)
-}
-
 /// The surf similarity of a wave `height` high over a bottom rising by
 /// `slope`.
 fn surf(sea: &Sea, slope: f32, height: f32) -> f32 {
-    let length = deep_length(sea);
+    let length = sea.deep_length();
     slope.max(0.0) / (height / length).max(1e-4).sqrt()
 }
 
@@ -189,7 +184,7 @@ fn surf(sea: &Sea, slope: f32, height: f32) -> f32 {
 /// wall.)
 fn plunge(sea: &Sea, slope: f32, height: f32) -> f32 {
     let open = surf(sea, slope, height);
-    let length = deep_length(sea);
+    let length = sea.deep_length();
     let there = (TAU / sea.omega[0].max(1e-3) * (9.81 * height / BREAKS_AT).max(0.01).sqrt()).min(length);
     let steep = open * (there / length).sqrt();
     smoothstep(0.35, 0.7, open) * (1.0 - smoothstep(3.5, 5.0, steep)) * smoothstep(LEAST, LEAST * 1.5, height)
@@ -519,6 +514,15 @@ impl Wave {
             let behind = (wave.breaks[i].ahead - wave.ahead[i]) - (wave.breaks[from].ahead - wave.ahead[from]);
             (0.42 / wave.height(i) * SPACING + later[i] * behind.clamp(0.0, STEP)).min(0.6)
         };
+        // (what lies past its ends keeps up with them: the crest's curve
+        // runs on into it)
+        let on: Vec<usize> = (0..NODES).filter(|&i| self.drawn(i)).collect();
+        if let (Some(&first), Some(&last)) = (on.first(), on.last()) {
+            for i in (0..first).chain(last + 1..NODES) {
+                let near = i.clamp(first, last);
+                (self.ahead[i], self.stage[i]) = (self.ahead[near], self.stage[near]);
+            }
+        }
         for i in 1..NODES {
             self.follow(i, i - 1, peel(self, i, i - 1));
         }

@@ -96,7 +96,8 @@ pub const LAST_STAGE: f32 = 6.0;
 /// What floats takes the wave's height averaged this far each way (wave
 /// heights): it climbs a standing face over a moment, not in one frame.
 const FLOAT_REACH: f32 = 0.5;
-/// The fastest a float goes up or down on a curling wave (m/s).
+/// What a float's own speed limit is raised by while a wave curls (m/s): it
+/// goes up its face faster than any other wave's.
 pub const MAX_FLOAT_SPEED: f32 = 10.0;
 
 /// The sections, in wave heights (ahead, up): flat, a swell, a standing
@@ -434,6 +435,11 @@ mod tests {
     #[test]
     fn the_shader_reads_the_same_sections() {
         let wgsl = crate::common_wgsl();
+        let curls = CRESTS * (2 + NODES);
+        assert!(wgsl.contains(&format!("curls: array<vec4<f32>,{curls}>")), "crests");
+        assert!(wgsl.contains(&format!("let first={}+c*{NODES};", 2 * CRESTS)), "nodes");
+        assert!(wgsl.contains("return 3.0-2.0*smoothstep(0.2,1.6,stage);"), "width");
+        assert!((wide(0.0), wide(1.6)) == (3.0, 1.0));
         assert!(wgsl.contains(&format!("sections: array<vec4<f32>,{SECTIONS}>")), "size");
         assert!(wgsl.contains("water_fx.sections[k*25+clamp(i,0,24)]"), "order");
         let table = sections();
