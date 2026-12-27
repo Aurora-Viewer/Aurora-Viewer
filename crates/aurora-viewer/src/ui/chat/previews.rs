@@ -1599,12 +1599,15 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         });
     }
     if let Some(player) = pv.playing.as_mut().filter(|player| player.key == k && !player.window) {
-        if ui.is_visible() {
+        // the chat lays out a whole message: a player scrolled out of view
+        // does not count as drawn, so it stops
+        let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size));
+        if visible {
             player.drawn = pass;
         }
         let gap = ui.spacing().item_spacing.y;
         let rect = if let Some(web) = &pv.web
-            && ui.is_visible()
+            && visible
         {
             web.show_sized(&mut player.web, ui, p, size, minimum_width).rect
         } else {
@@ -1963,6 +1966,44 @@ mod tests {
             });
             assert!(used <= width + 0.5, "{used} points used of {width}");
         }
+    }
+
+    #[test]
+    fn a_music_player_out_of_the_clip_does_not_count_as_drawn() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let url = "https://music.apple.com/us/song/dreams/594061856";
+        let target = lp::target(url).unwrap();
+        let mut frames = Frames::new();
+        let mut pv = Previews {
+            playing: Some(Playing {
+                key: 1,
+                link: url.into(),
+                title: "Dreams".into(),
+                web: WebView::default(),
+                window: false,
+                drawn: 0,
+                aspect: DEFAULT_ASPECT,
+                fitted: false,
+                chrome: Vec2::new(0.0, TITLE_BAR),
+                room: egui::Rect::NOTHING,
+            }),
+            ..Default::default()
+        };
+        // only the card's top is in view
+        frames.run(vec![], |ui| {
+            let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(1000.0, 20.0));
+            ui.set_clip_rect(top);
+            card(ui, &p, &mut pv, 1, url, &target, Start::Ask);
+        });
+        frames.run(vec![], |ui| {
+            let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(1000.0, 20.0));
+            ui.set_clip_rect(top);
+            card(ui, &p, &mut pv, 1, url, &target, Start::Ask);
+        });
+        assert_eq!(pv.playing.as_ref().map(|player| player.drawn), Some(0));
+        frames.run(vec![], |ui| card(ui, &p, &mut pv, 1, url, &target, Start::Ask));
+        assert!(pv.playing.as_ref().is_some_and(|player| player.drawn > 0));
     }
 
     #[test]

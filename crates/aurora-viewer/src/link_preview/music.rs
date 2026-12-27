@@ -296,6 +296,10 @@ impl Music {
 
     /// `allowed`: whether the permission behind this load still stands.
     pub async fn metadata(&self, client: &reqwest::Client, allowed: &AtomicBool) -> Result<Info, Failure> {
+        // withdrawn while the load waited for its turn: not even the first request
+        if !allowed.load(Ordering::Relaxed) {
+            return Err(Failure::Unavailable);
+        }
         // the link names a track of a playlist: show that track
         if let Some((video, _)) = self.youtube()
             && video.id != "videoseries"
@@ -1007,5 +1011,24 @@ mod tests {
             decide(&settings, Place::Im, Sender::Resident, dreams),
             Some((Target::Music(_), Start::Ask))
         ));
+    }
+
+    #[test]
+    fn a_withdrawn_load_sends_no_request() {
+        // every request of this client would arrive at the listener
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(proxy).unwrap())
+            .timeout(std::time::Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let Some(super::super::Target::Music(music)) = super::super::target("https://music.apple.com/us/song/dreams/594061856") else {
+            panic!("a music link");
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(runtime.block_on(music.metadata(&client, &AtomicBool::new(false))).is_err());
+        assert!(listener.accept().is_err(), "a request left");
     }
 }
