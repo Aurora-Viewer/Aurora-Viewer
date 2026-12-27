@@ -70,6 +70,7 @@ impl App {
             })
         } else {
             let projector = ui::hud::Projector {
+                curvature: aurora_render::curvature::Curvature::FLAT,
                 view_proj,
                 width: size.0 as f32,
                 height: size.1 as f32,
