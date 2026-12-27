@@ -91,6 +91,12 @@ pub(super) struct Save {
     /// for one that appeared beside them while the question was open.
     pub agreed: Vec<PathBuf>,
 }
+/// The file the system dialog asked about replacing: the name `typed`, if it
+/// is there. It asks nothing about a new one, which may still appear before
+/// the save.
+fn dialog_agreed(typed: &Path) -> Option<PathBuf> {
+    typed.exists().then(|| typed.to_owned())
+}
 /// The existing files that a save to `pose`, and to `bvh` beside it, would
 /// replace, without the `agreed` ones: first the file the system dialog asked
 /// about (it knows neither the extension `pose_file` adds nor the `.bvh`),
@@ -433,10 +439,7 @@ impl Service {
                             else {
                                 return Ok(Output::Cancelled);
                             };
-                            // (the dialog asked only about a file already there)
-                            if path.exists() {
-                                agreed.push(path.clone());
-                            }
+                            agreed.extend(dialog_agreed(&path));
                             pose_file(path)
                         } else {
                             root.join(format!("{name}.aurora-pose.json"))
@@ -501,7 +504,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{bvh_file, pose_file, replaced, write_atomic};
+    use super::{bvh_file, dialog_agreed, pose_file, replaced, write_atomic};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -554,6 +557,26 @@ mod save_as_tests {
         assert_eq!(more, std::slice::from_ref(&bvh));
         agreed.extend(more);
         assert!(replaced(&pose, Some(&bvh), &agreed).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A Save as… to a new name, beside a .bvh to replace: the pose that
+    /// appears while that question is open is asked about, which the dialog
+    /// did not do.
+    #[test]
+    fn a_pose_that_appears_after_the_dialog_is_asked_about() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pose = dir.join("Wave.aurora-pose.json");
+        let bvh = bvh_file(&pose);
+        std::fs::write(&bvh, "bvh").unwrap();
+        let mut agreed: Vec<PathBuf> = dialog_agreed(&pose).into_iter().collect();
+        agreed.extend(replaced(&pose, Some(&bvh), &agreed));
+        assert_eq!(agreed, std::slice::from_ref(&bvh));
+        std::fs::write(&pose, "another program's").unwrap();
+        assert_eq!(replaced(&pose, Some(&bvh), &agreed), std::slice::from_ref(&pose));
+        // one that was there is the dialog's question
+        assert_eq!(dialog_agreed(&pose), Some(pose));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
