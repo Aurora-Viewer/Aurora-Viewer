@@ -654,6 +654,17 @@ impl Snapshots {
         self.job.is_some()
     }
 
+    /// The number of the photo begun last.
+    pub(super) fn begun(&self) -> u64 {
+        self.jobs
+    }
+
+    /// A part of the photo under way is asked of the renderer: false for a
+    /// photo that has just taken another's place, whose part is still there.
+    pub(super) fn part_asked(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.asked)
+    }
+
     /// After a GPU recovery (gpu_recovery.rs): a photo under way is given up,
     /// its frames asked of the lost renderer never come back.
     pub(super) fn gpu_lost(&mut self) {

@@ -210,3 +210,28 @@ fn what_a_photo_lacks_stays_over_its_saving() {
     vf.unsay("A window is open", None, 31.0);
     assert_eq!(line(&vf).map(|l| l.0), Some("Taken without ray tracing".to_owned()));
 }
+
+/// #7166: it is shown for its own time after a refusal too, whichever of the
+/// two came first; an outcome after it, for an outcome's.
+#[test]
+fn what_a_photo_lacks_keeps_its_time_under_a_refusal() {
+    let (lacks, refusal) = ("Taken without ray tracing", "A window is open");
+    let line = |vf: &Viewfinder| vf.message.clone();
+    let mut vf = Viewfinder::default();
+    // said under the refusal
+    vf.say_refusal(refusal, 30.0);
+    vf.say_lacking(lacks, 30.5, 5.0);
+    vf.unsay(refusal, None, 31.0);
+    assert_eq!(line(&vf), Some((lacks.to_owned(), false, 36.0)));
+    vf.busy("Saving", 35.9);
+    assert_eq!(line(&vf).map(|l| l.0), Some(lacks.to_owned()), "read before the progress");
+    // covered by it
+    vf.say_lacking(lacks, 40.0, 5.0);
+    vf.say_refusal(refusal, 41.0);
+    vf.unsay(refusal, None, 42.0);
+    assert_eq!(line(&vf), Some((lacks.to_owned(), false, 47.0)));
+    vf.say_refusal(refusal, 43.0);
+    vf.say_outcome("LUT imported", false, 43.5);
+    vf.unsay(refusal, None, 44.0);
+    assert_eq!(line(&vf), Some(("LUT imported".to_owned(), false, 46.6)));
+}

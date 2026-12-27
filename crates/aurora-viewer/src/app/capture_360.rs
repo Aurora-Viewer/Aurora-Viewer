@@ -196,6 +196,11 @@ impl Capture360 {
         self.stage.is_some()
     }
 
+    /// The number of the capture begun last.
+    pub fn begun(&self) -> u64 {
+        self.epoch
+    }
+
     /// The title of its Save as dialog, while it is open.
     pub fn open_dialog_title(&self) -> Option<&'static str> {
         self.dialog.is_some().then_some(self.dialog_title)

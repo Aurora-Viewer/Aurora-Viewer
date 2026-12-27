@@ -28,12 +28,28 @@ struct Drew {
 pub(super) struct PictureOrder {
     /// A part of the picture under way was.
     picture: bool,
+    /// That picture: the numbers of the photo and the 360° picture begun
+    /// last.
+    begun: (u64, u64),
     /// Said for the film, and for the outfit batch, under way.
     film_said: bool,
     batch_said: bool,
 }
 
 impl PictureOrder {
+    /// [`Self::frame`], with the picture under way (`begun`): what one given
+    /// up or replaced since held is not the next one's, nor is a part still
+    /// drawn for it (`asked`: this picture asked for the part).
+    fn frame_of(&mut self, begun: (u64, u64), asked: bool, drew: Drew) -> bool {
+        if std::mem::replace(&mut self.begun, begun) != begun {
+            self.picture = false;
+        }
+        self.frame(Drew {
+            part: drew.part && asked,
+            ..drew
+        })
+    }
+
     /// Once per frame, after it was drawn; true when the film under way is to
     /// be said.
     fn frame(&mut self, drew: Drew) -> bool {
@@ -67,7 +83,9 @@ impl App {
             film_frame,
             batch: self.outfit_batch.is_some(),
         };
-        if self.picture_order.frame(drew) {
+        let begun = (self.snapshots.begun(), self.capture_360.begun());
+        let asked = self.snapshots.part_asked() || self.capture_360.capturing();
+        if self.picture_order.frame_of(begun, asked, drew) {
             self.say_standard_order(aurora_i18n::tr!("picture-order-film"));
         }
     }
@@ -155,6 +173,31 @@ mod tests {
         });
         o.frame(Drew { standard: false, ..PART });
         assert!(!o.picture(false, false));
+    }
+
+    /// #7166: a photo begun before the next frame's report took over what the
+    /// one given up, or the preview it replaced, had held.
+    #[test]
+    fn a_photo_begun_at_once_does_not_answer_for_the_one_before() {
+        let clear = Drew { standard: false, ..PART };
+        let mut o = PictureOrder::default();
+        // a photo given up, the next one begun before the next frame
+        o.frame_of((1, 0), true, PART);
+        o.frame_of((2, 0), true, clear);
+        assert!(!o.picture(false, false));
+        // replaced in the middle of a frame that still draws its part
+        o.frame_of((3, 0), true, PART);
+        o.frame_of((4, 0), false, PART);
+        o.frame_of((4, 0), true, clear);
+        assert!(!o.picture(false, false));
+        // nor a 360° picture for a photo
+        o.frame_of((4, 1), true, PART);
+        o.frame_of((5, 1), true, clear);
+        assert!(!o.picture(false, false));
+        // the parts of one picture count together
+        o.frame_of((6, 1), true, PART);
+        o.frame_of((6, 1), true, clear);
+        assert!(o.picture(false, false));
     }
 
     #[test]
