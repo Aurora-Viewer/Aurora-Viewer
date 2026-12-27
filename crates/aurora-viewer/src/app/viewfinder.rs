@@ -708,6 +708,11 @@ impl App {
         if !self.viewfinder_on() || self.camera.mouselook() || self.alt || self.object_view {
             return false;
         }
+        // an eyedropper (a studio light's texture or colour) samples what is
+        // clicked: the focus stays where it is
+        if self.texture_pipette() || self.color_pipette() {
+            return false;
+        }
         let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
         // passed to the world as a plain click, the press would act on the
@@ -1074,6 +1079,22 @@ impl App {
         ("N".to_owned(), menu, first)
     }
 
+    /// The room of the windows drawn over the picture (the poser's,
+    /// Phototools', Personal Lighting's, the inventory's), one for all: no
+    /// bars here, so the whole window as large as it is now (the bars' room of
+    /// the last frame with them would keep an older window size), but the
+    /// viewfinder's dock (`windows_room`).
+    pub(super) fn photo_windows_room(&self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let room = if self.viewfinder_on() {
+            crate::ui::viewfinder::windows_room(screen, self.photo_inventory_facts().button())
+        } else {
+            screen
+        };
+        crate::ui::layout::set_work_area(ctx, room);
+        crate::ui::layout::set_move_area(ctx, room);
+    }
+
     /// The viewfinder over the world (the interface hidden): the overlay,
     /// the AF point on the face it holds, and what it asks.
     pub(super) fn viewfinder_ui(
@@ -1227,8 +1248,11 @@ impl App {
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
+            inventory: self.photo_inventory_facts().button(),
             reel: &reel,
             placed: self.placed_view(),
+            placed_texture: self.placed_texture_shown(),
+            images: &self.ui_images,
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1292,11 +1316,13 @@ impl App {
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
                 }
+                Out::Inventory => self.photo_inventory_toggle(),
                 Out::Reel(a) => self.photo_reel_action(a, renderer),
                 Out::Exit => self.panels.snapshot = false,
             }
         }
         self.placed_handles(ctx, p, projector);
+        self.placed_texture_window(ctx, p);
     }
 }
 

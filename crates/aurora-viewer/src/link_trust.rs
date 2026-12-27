@@ -1,10 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llurlentry.cpp, newview/llviewermenu.cpp, newview/llweb.cpp,
-//   newview/llweb.h
+//   [Firestorm] llui/llurlentry.cpp, newview/llviewermenu.cpp,
+//   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, trusted domains)
+//   [Second Life viewer] llui/llurlaction.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -33,11 +39,13 @@ pub enum BrowserEntryPoint {
     /// A link of a text, a notification, a script or a server reply
     /// (LLWeb::loadURL).
     Link,
-    /// A Marketplace page opened from outside the Marketplace window.
+    /// A Marketplace page: a link to it, or the Marketplace listings'
+    /// Edit listing and dashboard, which follow the browser choice (#5786):
+    /// "marketplace_edit_listing" of LLItemBridge::performAction
+    /// (indra/newview/llinventorybridge.cpp) opens the page through
+    /// LLUrlAction::openURL (indra/llui/llurlaction.cpp), which calls
+    /// LLWeb::loadURL.
     MarketplaceLink,
-    /// The Marketplace listings' open action: the Marketplace window in
-    /// every mode.
-    MarketplaceWindow,
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser in every mode.
     ExplicitExternal,
@@ -51,7 +59,6 @@ pub fn should_use_system_browser(url: &str, behavior: crate::settings::BrowserBe
     use crate::settings::BrowserBehavior;
     match (entry, behavior) {
         (BrowserEntryPoint::ExplicitExternal, _) => true,
-        (BrowserEntryPoint::MarketplaceWindow, _) => false,
         (_, BrowserBehavior::SystemForAll) => true,
         (_, BrowserBehavior::BuiltInForAll) => false,
         // the grid's Marketplace (its host can be Aditi's) keeps its window
@@ -495,6 +502,11 @@ fn classify_with(url: &str, sites: &TrustedSites) -> Trust {
         Host::Name(name) => name,
     };
     if in_list(&host, sites.domains()) {
+        // a script's address is an ordinary link; a domain the user added
+        // themselves stays trusted
+        if crate::link_preview::leads_to_script(url) && !in_list(&host, sites.added.iter().map(String::as_str)) {
+            return Trust::Unknown;
+        }
         return Trust::Trusted;
     }
     if !host.is_ascii() || host.split('.').any(|label| label.starts_with("xn--")) {
@@ -596,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn marketplace_links_follow_the_choice_and_its_window_stays_inside() {
+    fn marketplace_links_follow_the_choice() {
         use crate::settings::BrowserBehavior::{BuiltInForAll, BuiltInForSecondLife, SystemForAll};
         let page = "https://marketplace.secondlife.com/p/item";
         // FSLoadSLMarketplace and loadURL: outside only with "system for all"
@@ -606,12 +618,6 @@ mod tests {
                 outside,
                 "{behavior:?}"
             );
-            // the listings' open action, even off the Marketplace host
-            assert!(!should_use_system_browser(
-                "https://not-the-marketplace.example/",
-                behavior,
-                BrowserEntryPoint::MarketplaceWindow
-            ));
         }
     }
 
@@ -831,6 +837,48 @@ mod tests {
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[test]
+    fn a_scripts_address_is_an_ordinary_link() {
+        const CAP: &str = "cap/3d6181b0-6a4b-97ef-18d8-722652995cf1";
+        for url in [
+            format!("http://simhost-0123456789abcdef0.agni.secondlife.io:12046/{CAP}"),
+            format!("https://simhost-0123456789abcdef0.agni.secondlife.io:12043/{CAP}/page?x=1"),
+            format!("https://SIMHOST-0123456789abcdef0.agni.secondlife.io.:12043/{CAP}"),
+            format!("http://sim10253.agni.lindenlab.com:12046/{CAP}"),
+            format!("http://simhost-0123456789abcdef0.aditi.secondlife.io/{CAP}"),
+            "https://simhost-0123456789abcdef0.agni.secondlife.io/".to_owned(),
+            format!("https://secondlife.io:12043/{CAP}"),
+            format!("https://secondlife.com/{CAP}"),
+            format!("https://secondlife.io.:12043/{CAP}"),
+            "https://anyname.casperdns.com/".to_owned(),
+        ] {
+            let trust = classify_with(&url, &TrustedSites::default());
+            assert_eq!(trust, Trust::Unknown, "{url}");
+            assert_eq!(link_gate(trust, true, false), LinkGate::Warn(None), "{url}");
+        }
+        for url in [
+            "https://secondlife.com/support",
+            "https://id.secondlife.com/openid/login",
+            "https://marketplace.secondlife.com/p/cap/1",
+            "https://wiki.secondlife.com/cap/tricorne",
+            "https://www.casperdns.com/",
+            "https://github.com/someone/project/tree/main/cap/readme",
+        ] {
+            assert_eq!(classify_with(url, &TrustedSites::default()), Trust::Trusted, "{url}");
+        }
+        // a site with such a name of its own is no region's
+        for url in ["https://simhosting.example.org/", "https://simhost.example.org:12043/"] {
+            assert!(!crate::link_preview::leads_to_script(url), "{url}");
+        }
+        // a relay the user trusts by name stays trusted
+        let sites = TrustedSites {
+            added: vec!["myshop.casperdns.com".into()],
+            ..TrustedSites::default()
+        };
+        assert_eq!(classify_with("https://myshop.casperdns.com/", &sites), Trust::Trusted);
+        assert_eq!(classify_with("https://other.casperdns.com/", &sites), Trust::Unknown);
     }
 
     #[test]

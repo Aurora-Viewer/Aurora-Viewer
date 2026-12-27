@@ -162,6 +162,9 @@ enum ProfileStep {
 
 struct Job {
     purpose: Purpose,
+    /// The portrait session that asked for it (`outfit_portrait_stamp`): a
+    /// job outlives its session, and its picture is no other session's.
+    portrait: Option<Uuid>,
     size: (u32, u32),
     tiles: Vec<TilePass>,
     next: usize,
@@ -273,6 +276,9 @@ pub(super) struct PhotoFrame {
     /// How many times taller it is than the viewfinder's view of it
     /// (`snapshot::viewfinder_scale`).
     pub scale: f32,
+    /// How many times its size it is drawn, to be reduced once complete
+    /// (`Job::supersample`).
+    pub reduced: u32,
     /// Its look, placed for the part drawn.
     pub look: Option<aurora_render::looks::PhotoLook>,
     pub context: aurora_render::PhotoContext,
@@ -551,6 +557,7 @@ pub(super) struct Snapshots {
     /// What a pixel's render targets take in video memory, as the renderer
     /// last measured them (`RenderStats::target_bytes_per_pixel`).
     target_bytes: Option<f32>,
+    target_memory: Option<aurora_render::TargetMemory>,
     /// The world frozen by the photo mode (`SnapshotUi::freeze_world`):
     /// the instant and the shaders' clock it shows.
     world_freeze: Option<snapshot::Hold>,
@@ -602,6 +609,8 @@ pub(super) struct Snapshots {
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
     pub(super) isolate_hover: Option<Uuid>,
+    /// The inventory asked for over the picture (`app::photo_inventory`).
+    pub(super) inventory_over: super::photo_inventory::PhotoInventory,
 }
 
 impl Snapshots {
@@ -814,6 +823,8 @@ struct DemoViewfinder {
     menu: bool,
     help: bool,
     drawer: bool,
+    /// The drawer's tab.
+    tab: crate::ui::snapshot::Tab,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -840,6 +851,10 @@ struct DemoViewfinder {
     tilt: f32,
     /// The poser opened over the viewfinder (the dock's Poser, #1389).
     poser: bool,
+    /// The inventory opened over it (the dock's Inventory, #2349).
+    inventory: bool,
+    /// The photo's "Interface" on: a photo from the viewfinder has none.
+    interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
     quality_warning: bool,
 }
@@ -1007,6 +1022,7 @@ impl Default for Snapshots {
             fit_note: false,
             gpu_cost: Default::default(),
             target_bytes: None,
+            target_memory: None,
             world_freeze: None,
             free_flying: false,
             free_opened_controls: false,
@@ -1029,6 +1045,7 @@ impl Default for Snapshots {
             isolate_picks: Vec::new(),
             isolate_point: None,
             isolate_hover: None,
+            inventory_over: Default::default(),
         }
     }
 }
@@ -1217,6 +1234,7 @@ impl App {
                 // (the tiles' levels of detail: the same depth)
                 height: job.size.1,
                 scale,
+                reduced: job.supersample,
                 look: None,
                 context: aurora_render::PhotoContext::Record,
                 cube_face: false,
@@ -1259,6 +1277,7 @@ impl App {
             },
             height: job.size.1,
             scale,
+            reduced: job.supersample,
             look,
             context: if job.context == ContextPass::Drawn {
                 aurora_render::PhotoContext::Use
@@ -1278,6 +1297,7 @@ impl App {
         self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
+            self.snapshots.target_memory = stats.target_memory;
         }
     }
 
@@ -1429,7 +1449,7 @@ impl App {
                 self.inventory_images.photo = None;
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
-            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.portrait, job.size, job.pixels, job.cutout),
         }
     }
 
@@ -1799,7 +1819,12 @@ impl App {
         }
         // an outfit's picture shows the outfit: never the interface, the
         // HUDs or the photo's looks, whatever the Photo window has chosen
-        let interface = !outfit && s.interface && snapshot::same_proportions(full, window);
+        let interface = super::photo_inventory::photo_interface(
+            s.interface,
+            snapshot::same_proportions(full, window),
+            outfit,
+            self.photo_full_frame(),
+        );
         // (with the ambient occlusion on: GTAO may be forced over its method)
         let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
         // (the outfit's photo mode keeps the viewfinder's looks: the
@@ -1820,6 +1845,7 @@ impl App {
             known: false,
             first: true,
             purpose,
+            portrait: self.outfit_portrait_stamp(),
             size,
             tiles,
             next: 0,
@@ -1900,6 +1926,11 @@ impl App {
     pub(super) fn photo_pixel_cost(&self, renderer: &Renderer) -> (u64, snapshot::GpuCost) {
         let bytes = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
         (bytes, self.snapshots.gpu_cost)
+    }
+
+    /// The render targets' video memory, as last measured.
+    pub(super) fn photo_target_memory(&self) -> Option<aurora_render::TargetMemory> {
+        self.snapshots.target_memory
     }
 
     /// The library of the user's 3D tables.
@@ -2080,7 +2111,8 @@ impl App {
     /// The GPU time a part is planned within (ms).
     fn photo_pass_ms(&self) -> f32 {
         let s = &self.settings.snapshot;
-        if s.interface || s.huds {
+        // (a view that hides the interface takes none: `photo_interface`)
+        if (s.interface && !self.photo_full_frame()) || s.huds {
             snapshot::OVERLAY_PASS_GPU_MS
         } else {
             snapshot::PASS_GPU_MS
@@ -2563,6 +2595,11 @@ impl App {
 
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
+        let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
+        self.snapshots.inventory_over.follow(full_frame, facts);
+        if !full_frame {
+            crate::ui::widgets::end_photo_windows(&self.egui_ctx);
+        }
         // every opening (toolbar, menu, shortcut, Phototools…) draws a fresh
         // preview, as LLFloaterSnapshot::onOpen's updateSnapshot(true); the
         // preview's own guards (frozen, viewfinder, 360°) still hold it
@@ -3383,6 +3420,7 @@ LUT_3D_SIZE {n}
             self.photo_env_lists(ctx);
             let env_ui = std::mem::take(&mut self.env_ui);
             let view = crate::ui::snapshot::View {
+                viewfinder: true,
                 window,
                 photo,
                 tiles,
@@ -3437,6 +3475,9 @@ LUT_3D_SIZE {n}
                 crate::camera::DEFAULT_FOV,
                 photo,
             ));
+            if !self.snapshots.inventory_over.keeps_full_frame() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.snapshots.ui.full_frame = false;
+            }
         } else if self.panels.snapshot {
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
@@ -3479,6 +3520,7 @@ LUT_3D_SIZE {n}
             let no_time = |_: i64| String::new();
             let gallery = s.gallery.clone();
             let view = crate::ui::snapshot::View {
+                viewfinder: false,
                 window,
                 photo,
                 tiles,
@@ -3621,8 +3663,8 @@ LUT_3D_SIZE {n}
 
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
-    /// closes, the free camera comes back, the first person view ends, then
-    /// the photo mode closes.
+    /// closes, then the inventory over the picture, the free camera comes
+    /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
         if self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
@@ -3645,6 +3687,8 @@ LUT_3D_SIZE {n}
             } else if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
+            } else if self.snapshots.inventory_over.escape() {
+                // the inventory over the picture closes, the shot stays
             } else if self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
                 self.photo_free_camera();
@@ -3659,6 +3703,9 @@ LUT_3D_SIZE {n}
             if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
+                return true;
+            }
+            if self.snapshots.inventory_over.escape() {
                 return true;
             }
             self.snapshots.ui.full_frame = false;
@@ -4255,6 +4302,13 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    tab: if has("camera") {
+                        crate::ui::snapshot::Tab::Camera
+                    } else if has("lens") {
+                        crate::ui::snapshot::Tab::Focus
+                    } else {
+                        crate::ui::snapshot::Tab::Photo
+                    },
                     aperture: has("aperture"),
                     light: has("light") || windlight,
                     focus_mode: if has("mf") {
@@ -4288,6 +4342,8 @@ LUT_3D_SIZE {n}
                         0.0
                     },
                     poser: has("poser"),
+                    inventory: has("inventory"),
+                    interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
             });
@@ -4419,6 +4475,7 @@ LUT_3D_SIZE {n}
                     self.camera.roll = v.tilt.to_radians();
                 }
                 self.snapshots.ui.freeze_world = v.frozen;
+                self.snapshots.ui.tab = v.tab;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
@@ -4434,6 +4491,10 @@ LUT_3D_SIZE {n}
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
                 }
+                if v.inventory {
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.snapshots.inventory_over.over);
+                }
+                self.settings.snapshot.interface |= v.interface;
                 self.snapshots.quality_ask = v.quality_warning;
             }
         }
