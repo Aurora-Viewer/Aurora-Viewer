@@ -20,7 +20,13 @@
 //! the way mirror it, each at the height where its tilt sends the light to
 //! the eye. So it is upright from wherever it is seen, and its height is an
 //! angle: drawn over the lamp, it is made as tall as that angle asks at the
-//! lamp's distance. Right under a lamp, or over it, there is nothing to see.
+//! lamp's distance. A lamp close by has none, with hardly a crystal on the way
+//! to it (`NONE_WITHIN`), nor is there any to see from under one or over it.
+//!
+//! Not all start at their lamp: the crystals that mirror it float halfway
+//! between it and the eye, lower here and higher there, so that some pillars
+//! hang clear over theirs, each at its own height, and rise or sink as one
+//! walks ([`aloft`]).
 //!
 //! Each is one quad of the particle pass (`particle_flags::PILLAR`), hidden
 //! by what stands in front; nothing is made or run while they are off.
@@ -31,7 +37,7 @@ use super::{Pass, Scene};
 use crate::weather::pillars::PillarLook;
 use crate::world::World;
 use aurora_render::{DrawRecord, ParticleInstance, flags, particle_flags};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -78,6 +84,18 @@ const COVER_MOST: usize = 3;
 /// far past each it goes on (m).
 const COVER_FACES: usize = 8;
 const COVER_PAST: f32 = 0.002;
+/// A lamp this near the eye has no pillar (m), and one from there on more and
+/// more of it, all of it this far.
+const NONE_WITHIN: f32 = 12.0;
+const FULL_FROM: f32 = 45.0;
+/// The highest a pillar hangs over its lamp, in its own lengths, at the
+/// Variation slider's middle.
+const ALOFT: f32 = 0.6;
+/// How far apart the crystals are lower and higher (m), and after how many
+/// such steps it starts again: 256 m in all, for the world's coordinates to
+/// move by a region without a jump.
+const PATCH: f32 = 32.0;
+const PATCHES: i32 = 8;
 /// The clock of the shimmer starts again after this long (s): a whole
 /// number of both its waves (`shimmer`).
 const SHIMMER_LOOP: f32 = 10.0 * std::f32::consts::TAU;
@@ -109,6 +127,8 @@ struct Lamp {
     strength: f32,
     /// Half the diagonal of its prim (m).
     size: f32,
+    /// Its own share of how high its pillar hangs (0..1).
+    own: f32,
 }
 
 /// What a lamp's pillar is worth, from its light's colour, intensity and
@@ -355,6 +375,33 @@ fn shimmer(id: &Uuid, clock: f32) -> f32 {
     1.0 + 0.09 * (clock * 0.7 + own).sin() + 0.05 * (clock * 1.9 + own * 3.0).sin()
 }
 
+/// A number of 0..1 for `n`, unlike those of its neighbours.
+fn scatter(n: u64) -> f32 {
+    let mixed = (n ^ (n >> 31)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((mixed ^ (mixed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// How low or high the crystals float at `at` (0..1), even from one place to
+/// the next.
+fn crystals(at: Vec2) -> f32 {
+    let (cell, part) = ((at / PATCH).floor(), (at / PATCH).fract_gl());
+    let part = part * part * (Vec2::splat(3.0) - 2.0 * part);
+    let corner = |x: i32, y: i32| {
+        let wrap = |v: f32, by: i32| (v as i32).wrapping_add(by).rem_euclid(PATCHES) as u64;
+        scatter(1 + wrap(cell.x, x) * PATCHES as u64 + wrap(cell.y, y))
+    };
+    let along = |y: i32| corner(0, y) + (corner(1, y) - corner(0, y)) * part.x;
+    along(0) + (along(1) - along(0)) * part.y
+}
+
+/// How high over its lamp a pillar hangs, in its own lengths: by the lamp, and
+/// by the crystals halfway to `eye`. A few stand on their lamp.
+fn aloft(lamp: &Lamp, eye: Vec3) -> f32 {
+    let here = crystals((lamp.at.truncate() + eye.truncate()) * 0.5);
+    let high = (0.6 * lamp.own + 0.4 * here - 0.3) / 0.7;
+    ALOFT * high.clamp(0.0, 1.0).powf(1.2)
+}
+
 fn smoothstep(from: f32, to: f32, v: f32) -> f32 {
     let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -369,20 +416,24 @@ const PEAK: f32 = 0.16;
 fn quad(lamp: &Lamp, lit: f32, look: &PillarLook, view: &PillarView) -> Option<ParticleInstance> {
     let to = lamp.at - view.eye;
     let (dist, flat) = (to.length(), to.truncate().length());
-    // none right at the lamp, nor from under or over it
-    let near = smoothstep(3.0, 10.0, dist);
+    // none over the lamps close by, nor from under or over one
+    let near = smoothstep(NONE_WITHIN, FULL_FROM, dist);
     let level = 1.0 - smoothstep(0.55, 0.9, to.z.abs() / dist.max(1e-3));
     // and it goes with the lamp, at the end of the draw distance
     let far = 1.0 - smoothstep(0.85, 1.0, dist / view.range.max(1.0));
-    let light = PEAK * look.gain * view.night * lamp.strength * lit * near * level * far;
+    // the higher it hangs, the fainter
+    let aloft = aloft(lamp, view.eye) * look.vary;
+    let light = PEAK * look.gain * view.night * lamp.strength * lit * near * level * far * (1.0 - 0.5 * aloft);
     if !light.is_finite() || light < 0.002 {
         return None;
     }
     // (a few metres more, for a near lamp's not to be a stub)
-    let height = look.rise * (flat + 12.0);
-    // about as wide as its lamp with the halo around it, and half a degree
-    // more
-    let width = 0.12 + lamp.size.min(0.4) * 0.6 + 0.009 * flat;
+    let height = look.rise * (flat + 12.0) * (1.0 + aloft);
+    // (it keeps its length, further up)
+    let start = aloft / (1.0 + aloft);
+    // about as wide as its lamp with the halo around it, and a degree more:
+    // some wider, some narrower
+    let width = (0.15 + lamp.size.min(0.4) * 0.8 + 0.016 * flat) * (0.7 + 0.8 * (lamp.own * 7.0).fract()).powf(look.vary);
     // the crystals whiten the light a little
     let hue = lamp.hue.lerp(Vec3::ONE, 0.15);
     let rgb = hue
@@ -393,7 +444,7 @@ fn quad(lamp: &Lamp, lit: f32, look: &PillarLook, view: &PillarView) -> Option<P
         texture: 0,
         size: [width, height],
         flags: particle_flags::EMISSIVE | particle_flags::ADDITIVE | particle_flags::AXIS | particle_flags::PILLAR,
-        color: [rgb[0], rgb[1], rgb[2], 255],
+        color: [rgb[0], rgb[1], rgb[2], (start * 255.0).round() as u8],
         axis: [0.0, 0.0, height],
         // the shader multiplies the colour by 1 + 2 * glow: in a float, its
         // brightness has no steps
@@ -561,6 +612,7 @@ impl Scene {
             hue: color / color.max_element().max(1e-4),
             strength,
             size: o.visual_scale().length() * 0.5,
+            own: scatter(o.full_id.as_u128() as u64 ^ (o.full_id.as_u128() >> 64) as u64),
         };
         Some((o.full_id, lamp))
     }
@@ -574,6 +626,7 @@ mod tests {
     const LOOK: PillarLook = PillarLook {
         gain: 1.0,
         rise: 0.325,
+        vary: 1.0,
         most: 160,
     };
 
@@ -594,6 +647,7 @@ mod tests {
             hue: Vec3::ONE,
             strength: 1.0,
             size: 0.2,
+            own: 0.0,
         }
     }
 
@@ -840,12 +894,84 @@ mod tests {
         assert!((near - far).abs() < 4.0 && far > 17.0, "{near}° {far}°");
     }
 
+    /// A lamp at `x` with this share of its own, and where its pillar starts
+    /// and ends in the view from `eye`: degrees over the lamp.
+    fn hangs(x: f32, own: f32, eye: Vec3) -> (f32, f32) {
+        let l = Lamp {
+            own,
+            ..lamp(Vec3::new(x, 0.0, 5.0))
+        };
+        let q = quad(&l, 1.0, &LOOK, &view(eye)).expect("seen");
+        let far = (x - eye.x).abs();
+        let degrees = |up: f32| (up / far).atan().to_degrees();
+        (degrees(f32::from(q.color[3]) / 255.0 * q.axis[2]), degrees(q.axis[2]))
+    }
+
+    #[test]
+    fn some_pillars_stand_on_their_lamp_and_others_hang_over_it() {
+        let eye = Vec3::new(0.0, 0.0, 2.0);
+        for x in [20.0, 60.0, 200.0] {
+            let (low, high) = (hangs(x, 0.0, eye), hangs(x, 1.0, eye));
+            assert!(low.0 < 2.0, "{x} m: {low:?}");
+            assert!(high.0 > 4.0 && high.0 < 20.0, "{x} m: {high:?}");
+            // and the higher one ends higher: it is not cut short
+            assert!(high.1 > low.1 + 3.0, "{x} m: {low:?} {high:?}");
+        }
+        // the lamps of a street are not all alike
+        let own: Vec<f32> = (0..64).map(scatter).collect();
+        assert!(own.iter().all(|v| (0.0..1.0).contains(v)));
+        assert!(own.iter().filter(|v| **v < 0.3).count() > 8 && own.iter().filter(|v| **v > 0.7).count() > 8);
+    }
+
+    #[test]
+    fn the_variation_makes_them_all_alike_or_more_unlike() {
+        // where one starts on its height, and its width
+        let drawn = |own: f32, vary: f32| {
+            let l = Lamp {
+                own,
+                ..lamp(Vec3::new(60.0, 0.0, 5.0))
+            };
+            let q = quad(&l, 1.0, &PillarLook { vary, ..LOOK }, &view(Vec3::new(0.0, 0.0, 2.0))).expect("seen");
+            (q.color[3], q.size[0])
+        };
+        // (one narrow lamp's own, one wide)
+        let (narrow, wide) = (0.86, 0.99);
+        assert_eq!(drawn(narrow, 0.0), drawn(wide, 0.0), "all alike");
+        assert_eq!(drawn(wide, 0.0).0, 0, "on their lamp");
+        let apart = |vary: f32| drawn(wide, vary).1 / drawn(narrow, vary).1;
+        assert!(apart(1.0) > 1.5 && apart(2.0) > apart(1.0));
+        assert!(drawn(wide, 1.0).0 > 0 && drawn(wide, 2.0).0 > drawn(wide, 1.0).0);
+    }
+
+    #[test]
+    fn a_pillar_rises_and_sinks_evenly_as_one_walks_and_across_a_region() {
+        let from = |x: f32, own: f32| {
+            let l = Lamp {
+                own,
+                ..lamp(Vec3::new(300.0, 90.0, 5.0))
+            };
+            aloft(&l, Vec3::new(x, 40.0, 2.0))
+        };
+        let walk: Vec<f32> = (0..600).map(|i| from(i as f32 * 0.25, 0.7)).collect();
+        let step = walk.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.01, "a jump of {step}");
+        let (low, high) = walk.iter().fold((1.0f32, 0.0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+        assert!(high - low > 0.05, "{low} to {high}");
+        // the world moves by a region: nothing else does
+        for at in [Vec2::new(3.0, 250.0), Vec2::new(-40.0, 12.5), Vec2::new(511.0, 0.2)] {
+            for shift in [Vec2::new(256.0, 0.0), Vec2::new(-256.0, 512.0)] {
+                assert!((crystals(at) - crystals(at + shift)).abs() < 1e-3);
+            }
+        }
+    }
+
     #[test]
     fn nothing_shows_at_the_lamp_under_it_over_it_or_past_the_draw_distance() {
         let l = lamp(Vec3::new(50.0, 0.0, 5.0));
         let shows = |eye: Vec3| quad(&l, 1.0, &LOOK, &view(eye)).is_some();
         assert!(shows(Vec3::new(20.0, 0.0, 2.0)));
         assert!(!shows(Vec3::new(48.0, 0.0, 4.0)), "beside it");
+        assert!(!shows(Vec3::new(39.0, 0.0, 5.0)), "a lamp close by");
         assert!(!shows(Vec3::new(50.0, 0.5, 40.0)), "over it");
         assert!(!shows(Vec3::new(50.0, 0.5, -30.0)), "under it");
         assert!(!shows(Vec3::new(-207.0, 0.0, 5.0)), "past the draw distance");

@@ -5765,7 +5765,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
 | `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
-| `AURORA_LIGHT_PILLARS=off\|<0..1>[,<height>]` | The light pillars off, or at this brightness (and height, 0..1), until the Aurora Weather window is used |
+| `AURORA_LIGHT_PILLARS=off\|<0..1>[,<height>[,<variation>]]` | The light pillars off, or at this brightness (and height and variation, 0..1), until the Aurora Weather window is used |
 | `AURORA_DEMO_LIGHT_PILLARS=street\|day\|walk` | A street of lamps under a fixed night or day sky, the light pillars on, a placed camera; `walk`: at night, nothing held (demo only) |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
@@ -5802,14 +5802,16 @@ both open states and the selection count. Capture at frame 620.
   more lamps on the hill behind, turns the pillars on at the sliders'
   defaults and places the camera. Look for an upright beam over each street
   lamp under its small cap, each porch light and each far lamp, in the lamp's
-  colour, about as tall in the view near and far, hidden by the houses in
-  front; none over the closed lanterns (the white one beside the pink sign,
+  colour, about as tall in the view near and far, soft, some wider and some
+  hanging clear over their lamp, hidden by the houses in front; next to none
+  over the nearest lamps (none within 12 m, all of it from 45 m on); none over the closed lanterns (the white one beside the pink sign,
   a green one at the far end), over the lamp under the bus shelter's roof
   (right), nor over the pink sign (left), which glows and gives no light. `day` is the same street in the
   afternoon: no pillar. `walk` is the street at night to walk in: the
   camera and the weather are left to you (turn the card on in the Aurora
   Weather window; `AURORA_DEMO_POS` puts you in the street). Compare with `AURORA_LIGHT_PILLARS=off`; `=1,1`
-  is the brightest and tallest. `AURORA_SNOW=0 AURORA_SNOW_LYING=1` puts
+  is the brightest and tallest, `=0.5,0.5,0` all alike and standing on
+  their lamp, `=0.5,0.5,1` as unlike as they get. `AURORA_SNOW=0 AURORA_SNOW_LYING=1` puts
   snow on it, with the pillars off too. A
   capture needs the default 620 frames or so: what covers the lamps is
   looked for a few a frame, then the pillars fade in.

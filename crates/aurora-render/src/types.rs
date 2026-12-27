@@ -1236,8 +1236,9 @@ pub mod particle_flags {
     /// and does not fade where it lies on a surface.
     pub const RIBBON: u32 = 32;
     /// A light pillar (Aurora Weather's), with `AXIS`: a bright core in a
-    /// soft halo across its width, brightest just over its foot (the lamp,
-    /// the axis's start) and fading toward its top.
+    /// soft halo across its width, brightest where it starts and fading
+    /// toward its top. The colour's alpha is where it starts on its height:
+    /// 0 at its foot (the lamp, the axis's start), 255 at its top.
     pub const PILLAR: u32 = 64;
 }
 

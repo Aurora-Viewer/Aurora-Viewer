@@ -1569,7 +1569,7 @@ fn northern_lights_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings)
 }
 
 /// "Light pillars" (weather/pillars.rs): the switch, how bright and how high
-/// the beams over the lamps are.
+/// the beams over the lamps are, and how much they differ.
 fn light_pillars_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     let mut on = w.pillars;
     let head = Head {
@@ -1614,6 +1614,21 @@ fn light_pillars_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
                         aurora_i18n::tr!("ui-weather-pillars-tall"),
                     )),
                     egui::Slider::new(&mut w.pillars_height, 0.0..=1.0),
+                );
+                let variation = format!("{:.0} %", w.pillars_variation * 100.0);
+                slider_row(
+                    ui,
+                    p,
+                    (
+                        aurora_i18n::tr!("ui-weather-pillars-variation"),
+                        aurora_i18n::tr!("ui-weather-pillars-variation-tip"),
+                    ),
+                    &variation,
+                    Some((
+                        aurora_i18n::tr!("ui-weather-pillars-alike"),
+                        aurora_i18n::tr!("ui-weather-pillars-varied"),
+                    )),
+                    egui::Slider::new(&mut w.pillars_variation, 0.0..=1.0),
                 );
                 ui.horizontal_wrapped(|ui| {
                     widgets::glyph(ui, "moon-filled", p.violet_pale, 13.0);

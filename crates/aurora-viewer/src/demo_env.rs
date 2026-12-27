@@ -178,6 +178,7 @@ pub fn weather_scene(mode: &str, w: &mut crate::weather::WeatherSettings) {
             w.pillars = true;
             w.pillars_brightness = 0.5;
             w.pillars_height = 0.5;
+            w.pillars_variation = 0.5;
         }
         // "rain", "1" and anything else: a thunderstorm
         _ => {

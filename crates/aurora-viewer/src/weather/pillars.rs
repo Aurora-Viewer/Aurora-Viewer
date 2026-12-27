@@ -11,6 +11,7 @@ use super::WeatherSettings;
 /// The sliders' defaults (0..1).
 pub const PILLARS_BRIGHTNESS_DEFAULT: f32 = 0.5;
 pub const PILLARS_HEIGHT_DEFAULT: f32 = 0.5;
+pub const PILLARS_VARIATION_DEFAULT: f32 = 0.5;
 
 /// How the pillars are drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,6 +22,10 @@ pub struct PillarLook {
     /// lamp to its pillar's top. An angle, as in nature, where the tilt of
     /// the crystals sets it: a far lamp's pillar is as tall as a near one's.
     pub rise: f32,
+    /// How much they differ from one lamp to another, in how high over it
+    /// they hang and how wide they are: 0 all alike, 1 in the slider's
+    /// middle, 2 the most.
+    pub vary: f32,
     /// The most lamps that have one at once (the weather's quality); those
     /// that fade out go on beside them for a second.
     pub most: usize,
@@ -38,6 +43,7 @@ impl WeatherSettings {
             // from a fifth to five times the middle: even steps to the eye
             gain: 5.0f32.powf(brightness * 2.0 - 1.0),
             rise: rise_angle(height).to_radians().tan(),
+            vary: self.pillars_variation.clamp(0.0, 1.0) * 2.0,
             most: [48, 96, 160][self.quality_index().min(2) as usize],
         })
     }
@@ -53,14 +59,15 @@ fn rise_angle(height: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum EnvPillars {
     Off,
-    /// On at this brightness; the height keeps the settings' when left out.
+    /// On at this brightness; the others keep the settings' when left out.
     On {
         brightness: f32,
         height: Option<f32>,
+        variation: Option<f32>,
     },
 }
 
-/// `AURORA_LIGHT_PILLARS=off|<0..1>[,<height>]`: the pillars until the
+/// `AURORA_LIGHT_PILLARS=off|<0..1>[,<height>[,<variation>]]`: the pillars until the
 /// window is used (demo captures). Their demo street
 /// (`AURORA_DEMO_LIGHT_PILLARS`) has them on, at the sliders' defaults.
 pub(super) fn env_pillars() -> Option<EnvPillars> {
@@ -70,6 +77,7 @@ pub(super) fn env_pillars() -> Option<EnvPillars> {
         Err(_) => crate::demo::light_pillars::staged().then_some(EnvPillars::On {
             brightness: PILLARS_BRIGHTNESS_DEFAULT,
             height: Some(PILLARS_HEIGHT_DEFAULT),
+            variation: Some(PILLARS_VARIATION_DEFAULT),
         }),
     })
 }
@@ -84,6 +92,7 @@ fn parse(spec: &str) -> Option<EnvPillars> {
     Some(EnvPillars::On {
         brightness: parts.next()??,
         height: parts.next().flatten(),
+        variation: parts.next().flatten(),
     })
 }
 
@@ -129,6 +138,19 @@ mod tests {
         assert!(look(0.5, 0.0).rise < middle.rise && middle.rise < look(0.5, 1.0).rise);
         // a settings file edited by hand
         assert_eq!(look(7.0, -3.0), look(1.0, 0.0));
+        let vary = |pillars_variation| {
+            WeatherSettings {
+                enabled: true,
+                pillars: true,
+                pillars_variation,
+                ..Default::default()
+            }
+            .pillar_look()
+            .expect("on")
+            .vary
+        };
+        assert_eq!([vary(-1.0), vary(0.0), vary(0.5), vary(1.0), vary(9.0)], [0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert_eq!(middle.vary, 1.0, "its default");
     }
 
     #[test]
@@ -137,15 +159,24 @@ mod tests {
         assert!(w.enabled && !w.pillars);
         assert_eq!(w.pillars_brightness, PILLARS_BRIGHTNESS_DEFAULT);
         assert_eq!(w.pillars_height, PILLARS_HEIGHT_DEFAULT);
+        assert_eq!(w.pillars_variation, PILLARS_VARIATION_DEFAULT);
     }
 
     #[test]
     fn the_variable_parses() {
-        let on = |brightness, height| Some(EnvPillars::On { brightness, height });
+        let on = |brightness, height, variation| {
+            Some(EnvPillars::On {
+                brightness,
+                height,
+                variation,
+            })
+        };
         assert_eq!(parse(" OFF "), Some(EnvPillars::Off));
-        assert_eq!(parse("0.7"), on(0.7, None));
-        assert_eq!(parse("2, 0.25"), on(1.0, Some(0.25)));
-        assert_eq!(parse("0.5,high"), on(0.5, None));
+        assert_eq!(parse("0.7"), on(0.7, None, None));
+        assert_eq!(parse("2, 0.25"), on(1.0, Some(0.25), None));
+        assert_eq!(parse("0.5,0.4,1"), on(0.5, Some(0.4), Some(1.0)));
+        assert_eq!(parse("0.5,,0"), on(0.5, None, Some(0.0)));
+        assert_eq!(parse("0.5,high"), on(0.5, None, None));
         assert_eq!(parse("yes"), None);
         assert_eq!(parse("nan"), None);
     }
