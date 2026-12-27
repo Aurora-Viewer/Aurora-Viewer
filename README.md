@@ -932,7 +932,7 @@ aperture and Alt + Ctrl + wheel the exposure; Alt + click and the camera's
 drags work as everywhere. **N** switches AF-S, AF-C and MF, **V** the
 avatar or point area, **Tab** opens the quick menu, **H** the help, and
 the dock on the right holds the same for the mouse, with every setting of
-the photo panel in a drawer. Without the keyboard: the value chosen in the
+the photo panel in a drawer of three tabs. Without the keyboard: the value chosen in the
 bottom bar becomes a lens ring to drag (or − and +), the focus mode and
 area are choices at the start of the bar, and the dock's joystick button
 shows a camera pad (turn, slide, a spring-loaded zoom rocker, the tilt, and
@@ -1197,9 +1197,12 @@ what Aurora registered outside its own folders: the `secondlife://`,
 `hop://` and `x-grid-location-info://` link handler when it opens this
 Aurora (another viewer's stays), the Windows notification identity, the
 cache key and saved logins of the system's credential store, and Aurora's
-Blender add-on. It then lists the folders that remain (settings, cache,
-logs, media plugins, and the cache or history folders you chose), each with
-an "Open folder" button: quit Aurora, then delete them and the viewer.
+Blender add-on. It then lists Aurora's own folders that remain (settings,
+cache, logs, media plugins…), each with an "Open folder" button: quit
+Aurora, then delete them and the viewer. Folders of yours that Aurora saves
+files in (one you chose for the chat history, your photos and films) are
+named apart: they may hold other files, or be another viewer's folder, so
+never delete them without looking inside.
 
 ## Under the hood
 
@@ -1379,8 +1382,8 @@ exe before publishing; the local build also writes it to `version.txt`.
 - `--uninstall`: what Preferences › Language and updates › "Remove Aurora
   from this computer" does, without its confirmation (see
   [Removing Aurora](#removing-aurora)); it prints each part with its result,
-  then the folders to delete, and exits with code 1 when a part could not be
-  removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
+  then the folders to delete and those of yours it saves files in, and exits
+  with code 1 when a part could not be removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
   the terminal waits for its text. With `AURORA_DEMO=1` it is a dry run that
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single

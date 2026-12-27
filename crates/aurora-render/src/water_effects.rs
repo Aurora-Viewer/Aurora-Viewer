@@ -461,7 +461,7 @@ pub const OPEN_CLEARANCE: f32 = 6.0;
 pub const OPEN_DEPTH: f32 = 20.0;
 pub const LAND_DEPTH: f32 = 3.0;
 /// Outside the grid, its edge fades into open sea over this (m).
-const EDGE_FADE: f32 = 120.0;
+pub const EDGE_FADE: f32 = 120.0;
 
 /// One cell of the sea grid as the bathymetry texture's w holds it (the
 /// calm in 1/255, the clearance in centimetres): exact in an f32, decoded

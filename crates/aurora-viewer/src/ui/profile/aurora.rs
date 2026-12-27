@@ -41,7 +41,7 @@
 //! Firestorm's LLFloaterProfile), which Preferences › Aurora › Profiles
 //! brings back: only the drawing differs. The other tabs are in `tabs`.
 
-mod tabs;
+pub(super) mod tabs;
 
 use super::{
     Edit, PictureSlot, ProfileAction, TAB_CLASSIFIEDS, TAB_FEED, TAB_NOTES, TAB_PICKS, TAB_RL, TAB_SL, WebContext, Window, has_unsaved,
@@ -1112,7 +1112,7 @@ fn act_button(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, act: Act, f: &Fa
         Act::Call => context::request(ui.ctx(), CtxAction::Call(id)),
         Act::Edit => w.editing = true,
         Act::ViewAsOthers => w.editing = false,
-        Act::Done => w.editing = !save_all(w, env.actions),
+        Act::Done => w.editing = !save_all(w, env.world.balance, env.actions),
         Act::More => {}
     }
 }
@@ -2305,17 +2305,17 @@ fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) 
                     .clicked()
                     {
                         if closing {
-                            w.answer_close(super::CloseChoice::Save, env.actions);
+                            w.answer_close(super::CloseChoice::Save, env.world.balance, env.actions);
                         } else {
-                            save_all(w, env.actions);
+                            save_all(w, env.world.balance, env.actions);
                         }
                     }
                     if closing && widgets::action_button(ui, p, "", aurora_i18n::tr!("common-ignore"), ActionKind::Flat, size).clicked() {
-                        w.answer_close(super::CloseChoice::Ignore, env.actions);
+                        w.answer_close(super::CloseChoice::Ignore, env.world.balance, env.actions);
                     }
                     if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
                         if closing {
-                            w.answer_close(super::CloseChoice::Cancel, env.actions);
+                            w.answer_close(super::CloseChoice::Cancel, env.world.balance, env.actions);
                         } else {
                             revert(w);
                         }
