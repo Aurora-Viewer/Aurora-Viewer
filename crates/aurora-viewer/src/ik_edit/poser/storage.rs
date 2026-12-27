@@ -193,18 +193,50 @@ pub(super) fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     }
     written.map_err(|e| e.to_string())
 }
+/// The system's own rename that refuses to replace a file: an error of another
+/// kind than `AlreadyExists` where the system or the volume has none.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::from);
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: both are NUL-terminated strings that live through the call,
+    // which keeps neither.
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that live through the
+    // call, which keeps neither.
+    let done = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if done != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
 /// Moves `from` to `to`, never over a file that is there, even since a moment
 /// (`AlreadyExists`): the whole contents appear at once.
 fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let there = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
+    match rename_new(from, to) {
+        Err(e) if !there(&e) => {}
+        done => return done,
+    }
     match std::fs::hard_link(from, to) {
         Ok(()) => {
             let _ = std::fs::remove_file(from);
             Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        // a volume without hard links: the name is taken with an empty file,
-        // which the library leaves out as it does a missing one, and the
-        // contents take its place at once
+        Err(e) if there(&e) => Err(e),
+        // a volume with neither: the name is taken with an empty file, which
+        // the library leaves out as it does a missing one, and the contents
+        // take its place at once
         Err(_) => {
             drop(std::fs::File::create_new(to)?);
             std::fs::rename(from, to).inspect_err(|_| {
@@ -243,15 +275,21 @@ impl Staged<'_> {
     }
     /// Puts back what was there before. The file at its place is taken away
     /// first and looked at: one another writer put there since is not ours to
-    /// remove, and goes back. The error names the copy that stays on the disk
-    /// when what was there could not be put back.
+    /// remove, and goes back. The error names every copy that stays on the
+    /// disk when what was there could not be put back.
     fn undo(&self) -> Result<(), String> {
         if !self.published {
             return Ok(());
         }
+        // every copy that stays is named: the one given, and what our file
+        // had replaced
         let left = |kept: &Path, e: std::io::Error| {
             log::warn!("poser: a failed save could not be undone: {e}");
-            let (path, kept) = (self.path.display().to_string(), kept.display().to_string());
+            let mut copies = vec![kept.display().to_string()];
+            if kept != self.previous && self.previous.exists() {
+                copies.push(self.previous.display().to_string());
+            }
+            let (path, kept) = (self.path.display().to_string(), copies.join(", "));
             aurora_i18n::tr!("poser-save-not-undone", path = path.as_str(), kept = kept.as_str()).to_string()
         };
         let aside = self.previous.with_extension("aside.tmp");
@@ -640,7 +678,7 @@ impl Service {
 }
 #[cfg(test)]
 mod save_as_tests {
-    use super::{Staged, bvh_file, dialog_agreed, pose_file, publish, replaced, write_atomic};
+    use super::{Staged, bvh_file, dialog_agreed, move_new, pose_file, publish, rename_new, replaced, write_atomic};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -792,6 +830,25 @@ mod save_as_tests {
         let error = file.undo().unwrap_err();
         assert!(error.contains("old.tmp"), "{error}");
         assert!(read(&pose) == "newer" && read(&file.previous) == "theirs" && count() == 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_never_takes_the_place_of_another() {
+        let dir = std::env::temp_dir().join(format!("aurora-pose-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("new.tmp"), dir.join("Wave.bvh"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "theirs").unwrap();
+        for moved in [rename_new(&from, &to), move_new(&from, &to)] {
+            assert_eq!(moved.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), "theirs");
+            assert!(from.exists());
+        }
+        std::fs::remove_file(&to).unwrap();
+        move_new(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
