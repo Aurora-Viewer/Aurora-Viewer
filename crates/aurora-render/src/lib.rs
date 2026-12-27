@@ -599,8 +599,8 @@ const TWO_LAMP_WALKS: &str = "local = ll_local_diffuse(m.color.rgb, m.n, in.worl
 
 /// Whether a legacy face takes its colour and its highlights from one walk
 /// of the lamps, `asked` being AURORA_LAMP_WALKS. Not on a Mac: Apple's
-/// compiler for the M3 to the M5 refused pipelines written that way
-/// ("Failed to encode", #4687), and no such Mac has tried this one yet.
+/// compiler for the M3 to the M5 refused pipelines written that way (#4687),
+/// and no such Mac has tried this one yet.
 fn one_lamp_walk(asked: Option<&str>, mac: bool) -> bool {
     match asked.map(str::trim) {
         Some("1") => true,

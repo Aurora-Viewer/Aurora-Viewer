@@ -447,7 +447,7 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
     let leaves = spec
         .find("if (spec.a <= 0.0 && env <= 0.0) {\n        return col;\n    }")
         .expect("legacy_local_spec's early return");
-    for lookup in ["light_walk", "add_local_highlight", "add_projector_highlight"] {
+    for lookup in ["light_walk", "add_light_glare"] {
         assert!(spec.find(lookup).expect(lookup) > leaves, "{lookup} comes after the return");
     }
     // and `plain` is those two conditions, on a legacy face that is lit
@@ -518,6 +518,11 @@ fn projector_specular(slot: u32, tc: vec2<f32>, blur: f32) -> vec4<f32> {
 fn bad(c: vec3<f32>) -> bool {
     return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
 }
+// `same`, for the sharpest highlight: a cosine to the power 368, which one
+// step of rounding on the cosine moves by more than `same` allows
+fn close(a: vec3<f32>, b: vec3<f32>) -> bool {
+    return all(abs(a - b) <= 1e-4 * max(abs(a), abs(b)) + vec3<f32>(1e-6));
+}
 // v: the normal's angle from the first lamp, that lamp's distance over its
 // radius, the gloss plus 2 with an environment, the grey
 fn rule(v: vec4<f32>) -> f32 {
@@ -553,8 +558,8 @@ fn rule(v: vec4<f32>) -> f32 {
     images = 0u;
     let after = legacy_local(base, spec, env, n, view, place, vec2<f32>(0.0));
     var out = 0u;
-    if (same(before, after)) { out |= 1u; }
-    if (same(vec3<f32>(glare), vec3<f32>(legacy_glare))) { out |= 2u; }
+    if (close(before, after)) { out |= 1u; }
+    if (close(vec3<f32>(glare), vec3<f32>(legacy_glare))) { out |= 2u; }
     if (shown == images) { out |= 4u; }
     if (bad(before)) { out |= 8u; }
     if (bad(after)) { out |= 16u; }
