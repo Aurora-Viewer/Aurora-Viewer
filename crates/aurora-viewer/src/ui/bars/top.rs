@@ -339,7 +339,9 @@ fn composed(
         .fold(islands::HEIGHT, f32::max);
     let mut body = |ui: &mut egui::Ui, rect: Rect| {
         crate::ui::toolbar::edit_mode::region(ui, p, Bar::Top, rect, buttons.is_empty());
-        let target = ui.interact(rect, Id::unique("top_toolbar_background"), egui::Sense::click());
+        // (the viewer's own title bar: its empty part moves the window)
+        let target = ui.interact(rect, Id::unique("top_toolbar_background"), crate::ui::title_bar::sense(ui.ctx()));
+        crate::ui::title_bar::handle_over(&target);
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(islands::PAD, 0.0))));
         child.set_clip_rect(rect);
@@ -419,17 +421,22 @@ fn composed(
             )
             .exact_size(height)
             .show(ui, |ui| {
-                body(ui, ui.max_rect());
+                let bar = ui.max_rect();
+                crate::ui::title_bar::grip(ui, bar);
+                body(ui, crate::ui::title_bar::beside_controls(ui.ctx(), bar));
             });
     } else {
         let screen = crate::ui::bar_scale::screen(ui.ctx());
-        let rect = Rect::from_min_size(
-            screen.min + Vec2::splat(islands::MARGIN),
-            Vec2::new(screen.width() - islands::MARGIN * 2.0, height),
-        );
         let ctx = ui.ctx().clone();
+        let rect = crate::ui::title_bar::row(&ctx, p, height).unwrap_or_else(|| {
+            Rect::from_min_size(
+                screen.min + Vec2::splat(islands::MARGIN),
+                Vec2::new(screen.width() - islands::MARGIN * 2.0, height),
+            )
+        });
         ctx.data_mut(|data| data.insert_temp(rect_id(), rect));
-        islands::area_surface(&ctx, p, "composed_top_toolbar", rect, !split && !row.editing, |ui| body(ui, rect));
+        let surface = !split && !row.editing && !crate::ui::title_bar::active(&ctx);
+        islands::area_surface(&ctx, p, "composed_top_toolbar", rect, surface, |ui| body(ui, rect));
     }
     action
 }

@@ -120,6 +120,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 );
             });
             cx.group(tr!("common-windows"), |cx| {
+                if crate::title_bar::SUPPORTED {
+                    cx.experimental().toggle(
+                        tr!("ui-options-integrated-title-bar"),
+                        tr!("ui-options-integrated-title-bar-help"),
+                        &field!(integrated_title_bar),
+                    );
+                }
                 // the interface's zoom has its own path, each frame
                 cx.wide().row_with(
                     tr!("ui-options-window-scale"),

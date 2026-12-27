@@ -952,3 +952,7 @@ ui-options-prompts-requests-hint = Requests to join you appear in the centre of 
 ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
+
+ui-options-integrated-title-bar-help = The viewer's top bar replaces the window's title bar, like the tabs of a web browser, with the minimise, maximise and close buttons at its right end. Drag it anywhere but on a button to move the window; double-click a gap to maximise. The bars are then edited only through a right click, Customise interface. Off by default.
+title-bar-minimize = Minimise
+title-bar-maximize = Maximise

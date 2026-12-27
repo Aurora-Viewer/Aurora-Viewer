@@ -629,6 +629,10 @@ pub fn show(
         } else if !intercepting {
             toolbar.button_source(&response, slot.bar, slot.style, &slot.button, slot.locked);
         }
+        // (under the block's own controls, which keep their clicks)
+        if slot.bar == Bar::Top {
+            crate::ui::title_bar::handle_over(&response);
+        }
         if slot.placeholder {
             if slot.bar.vertical() && slot.button.command == "bar_conversations" {
                 crate::ui::widgets::paint_glyph(child.painter(), "messages-filled", slot.rect.center(), islands::ICON, p.muted);

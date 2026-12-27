@@ -602,6 +602,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("linearise", "linearize"),
     ("metre", "meter"),
     ("metres", "meters"),
+    ("maximise", "maximize"),
     ("minimise", "minimize"),
     ("minimised", "minimized"),
     ("minimising", "minimizing"),

@@ -6289,3 +6289,61 @@ fn undo_keeps_the_lock_and_takes_back_bars_replaced_while_editing() {
     assert_eq!(bench.settings.left, after.left, "redone");
     assert_eq!(bench.settings.locked, !before.locked, "the lock still stays");
 }
+
+/// The viewer's own title bar: its gaps, its blocks' faces and its empty end
+/// move the window and pick nothing up; its buttons do not move it, and once
+/// the interface is customized a gap is picked up again.
+#[test]
+fn the_title_bar_moves_the_window_from_its_gaps_and_blocks_but_not_its_buttons() {
+    use crate::title_bar::Command;
+    use crate::ui::title_bar;
+    for classic in [false, true] {
+        let mut bench = Bench {
+            native_top: true,
+            menu_open: false,
+            classic,
+            screen: Vec2::new(1600.0, 900.0),
+            ..Default::default()
+        };
+        title_bar::begin(&bench.ctx, true);
+        bench.settings.compose_top();
+        // as `suspend_lock` holds it for the frame
+        bench.settings.locked = true;
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let before = bench.settings.top.clone();
+        let drag = |bench: &mut Bench, at: Pos2| {
+            title_bar::take_commands(&bench.ctx);
+            bench.pointer(at, Some(true));
+            bench.pointer(at + Vec2::new(0.0, 12.0), None);
+            let picked = ToolbarUi::dragging(&bench.ctx);
+            bench.pointer(at + Vec2::new(0.0, 12.0), Some(false));
+            bench.frame(Vec::new());
+            (title_bar::take_commands(&bench.ctx), picked)
+        };
+        let centre = |bench: &Bench, id| bench.ctx.read_response(id).expect("part of the bar").rect.center();
+        let gaps: Vec<_> = before.iter().filter(|b| structure::is_separator(&b.command)).collect();
+        assert!(!gaps.is_empty());
+        for part in gaps.iter().map(|b| b.command.as_str()).chain(["bar_clock", "bar_ping", "bar_fps"]) {
+            let at = centre(&bench, bars::tool_button_id(part));
+            assert_eq!(drag(&mut bench, at), (vec![Command::Drag], false), "{part}, classic {classic}");
+        }
+        // beside the window buttons (138 wide), kept empty
+        let end = egui::pos2(bench.screen.x - 138.0 - 24.0, centre(&bench, bars::tool_button_id("bar_clock")).y);
+        assert_eq!(drag(&mut bench, end), (vec![Command::Drag], false), "empty end, classic {classic}");
+        for id in ["bars_island_menu", "bars_island_bug"] {
+            let at = centre(&bench, egui::Id::unique(id));
+            assert_eq!(drag(&mut bench, at), (vec![], false), "{id}, classic {classic}");
+        }
+        assert_eq!(bench.settings.top, before);
+
+        bench.settings.locked = false;
+        bench.state.open = true;
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let at = centre(&bench, bars::tool_button_id(&gaps[0].command));
+        assert_eq!(drag(&mut bench, at), (vec![], true), "customizing, classic {classic}");
+    }
+}

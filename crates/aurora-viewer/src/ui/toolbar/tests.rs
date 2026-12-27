@@ -3022,11 +3022,11 @@ fn the_lock_is_set_aside_while_the_interface_is_edited() {
         ..Default::default()
     };
     assert!(!state.commit(&layout(), &mut settings));
-    assert!(!state.suspend_lock(&ctx, &mut settings));
+    assert!(!state.suspend_lock(&ctx, &mut settings, false));
     assert!(settings.locked && !ToolbarUi::lock_shown(&ctx, false));
     // editing: unlocked for the frame, shown locked, locked again after
     state.open = true;
-    let suspended = state.suspend_lock(&ctx, &mut settings);
+    let suspended = state.suspend_lock(&ctx, &mut settings, false);
     assert!(suspended && !settings.locked);
     assert!(ToolbarUi::lock_shown(&ctx, settings.locked), "still shown locked");
     state.pending = Some(Edit::Remove("people".into()));
@@ -3035,7 +3035,7 @@ fn the_lock_is_set_aside_while_the_interface_is_edited() {
     assert!(settings.locked);
     assert_eq!(commands(settings.buttons.as_ref().expect("bottom")), ["inventory", "search"]);
     // "Lock interface" clicked while editing: unlocked
-    let suspended = state.suspend_lock(&ctx, &mut settings);
+    let suspended = state.suspend_lock(&ctx, &mut settings, false);
     state.pending = Some(Edit::Lock);
     assert!(state.commit(&layout(), &mut settings));
     ToolbarUi::restore_lock(&mut settings, suspended);
@@ -3336,4 +3336,32 @@ fn the_editor_shows_every_saved_interface() {
         }
         assert!(rects.iter().any(|rect| rect.top() > rects[0].top()), "{screen:?}: the row wraps");
     }
+}
+
+/// The viewer's own title bar: a drag on it moves the window, so the bars
+/// are locked unless they are customized, and the saved lock stays as it was.
+#[test]
+fn the_title_bar_holds_the_lock_until_the_interface_is_customized() {
+    let ctx = egui::Context::default();
+    let mut state = ToolbarUi::default();
+    let mut settings = ToolbarSettings::default();
+    assert!(!settings.locked);
+    let held = state.suspend_lock(&ctx, &mut settings, true);
+    assert!(held && settings.locked, "locked for the frame");
+    assert!(!ToolbarUi::lock_shown(&ctx, settings.locked), "still shown as saved");
+    ToolbarUi::restore_lock(&mut settings, held);
+    assert!(!settings.locked);
+    // customized: unlocked, the user's own lock set aside too
+    state.open = true;
+    for saved in [false, true] {
+        settings.locked = saved;
+        let held = state.suspend_lock(&ctx, &mut settings, true);
+        assert!(!settings.locked, "the editor edits");
+        ToolbarUi::restore_lock(&mut settings, held);
+        assert_eq!(settings.locked, saved);
+    }
+    // the user's own lock is left alone
+    state.open = false;
+    settings.locked = true;
+    assert!(!state.suspend_lock(&ctx, &mut settings, true) && settings.locked);
 }

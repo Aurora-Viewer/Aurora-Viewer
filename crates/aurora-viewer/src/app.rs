@@ -9350,6 +9350,27 @@ impl App {
         self.settings.save();
     }
 
+    /// What the viewer's own title bar asked of the window (title_bar.rs).
+    fn title_bar_commands(&mut self) {
+        use crate::title_bar::Command;
+        let commands = ui::title_bar::take_commands(&self.egui_ctx);
+        let Some(window) = self.gfx.as_ref().map(|g| g.window.clone()) else {
+            return;
+        };
+        for command in commands {
+            match command {
+                Command::Drag => {
+                    if let Err(error) = window.drag_window() {
+                        log::warn!("title bar: the window could not be moved: {error}");
+                    }
+                }
+                Command::Minimize => window.set_minimized(true),
+                Command::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                Command::Close => self.request_exit(),
+            }
+        }
+    }
+
     /// Navigation bar: teleport to a typed / pasted place (SLURL, Region/x/y/z,
     /// region name). The current region is reached directly, others through
     /// a map lookup by name.
@@ -15844,6 +15865,9 @@ impl App {
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
         let mut raw = gfx.egui_state.take_egui_input(&gfx.window);
+        let own_title_bar = crate::title_bar::follow(&gfx.window, crate::title_bar::wanted(&self.settings));
+        ui::title_bar::begin(&self.egui_ctx, own_title_bar);
+        raw.safe_area_insets = Some(ui::title_bar::insets(own_title_bar, matches!(self.screen, Screen::World)));
         if let Some(release) = tearoff_release {
             // End the old press before processing any new pointer input.
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
@@ -16252,6 +16276,16 @@ impl App {
             actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
             // the layers the bars no longer draw at their scale lose it
             ui::bar_scale::end_frame(ui.ctx());
+            if own_title_bar {
+                let world = matches!(self.screen, Screen::World);
+                ui::title_bar::finish(
+                    ui.ctx(),
+                    &self.palette,
+                    world,
+                    gfx.window.is_maximized(),
+                    crate::cli::window_title().as_ref(),
+                );
+            }
             self.ao_preview_unseen();
             self.studio_overlay(ui.ctx());
             if self.demo {
@@ -22909,7 +22943,9 @@ impl App {
                 }
                 // the interface edited: its lock set aside for this frame,
                 // put back below before anything is saved
-                let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings);
+                // (or held on, with the viewer's own title bar)
+                let own_title_bar = ui::title_bar::active(&ctx);
+                let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings, own_title_bar);
                 let chat_edge = toolbar_settings.location("bar_chat", bar_layout);
                 if self.chat_ui.in_use() && chat_edge == Some(ui::toolbar::Bar::Top) {
                     chrome.top = true;
@@ -23247,7 +23283,12 @@ impl App {
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them
-                ui::layout::set_move_area(ui.ctx(), if classic_bars { area } else { ui.ctx().content_rect() });
+                let mut move_area = if classic_bars { area } else { ui.ctx().content_rect() };
+                // the viewer's own title bar stays clear of them
+                if let Some(bottom) = ui::title_bar::strip_bottom(ui.ctx()) {
+                    move_area.min.y = move_area.min.y.max(bottom);
+                }
+                ui::layout::set_move_area(ui.ctx(), move_area);
                 let mut edges = ui::layout::Edges {
                     left: self.settings.windows_stop_left,
                     right: self.settings.windows_stop_right,
@@ -30427,6 +30468,7 @@ impl ApplicationHandler for App {
         if self.settings.window_fullscreen != self.fullscreen_applied {
             self.apply_fullscreen_setting();
         }
+        self.title_bar_commands();
         self.record_window_geometry(event_loop);
         self.attention_window();
         self.external_links();

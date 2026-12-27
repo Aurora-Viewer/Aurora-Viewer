@@ -157,6 +157,7 @@ mod system_info;
 mod system_notify;
 mod text_validation;
 mod theme;
+mod title_bar;
 mod tolerant;
 mod ui;
 mod ui_sound;

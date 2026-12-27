@@ -1103,10 +1103,18 @@ impl ToolbarUi {
     /// 2026-11-26): the bars and their edits act as unlocked for the frame,
     /// and `restore_lock` puts it back once its edits are applied, before
     /// anything is saved. Whether it was set aside.
-    pub fn suspend_lock(&self, ctx: &egui::Context, settings: &mut ToolbarSettings) -> bool {
-        let suspended = self.open && settings.locked;
+    ///
+    /// With the viewer's own title bar (`title_bar`), the reverse while it is
+    /// not edited: locked for the frame, whatever the setting. A drag on that
+    /// bar moves the window, and must not pick up what it holds.
+    pub fn suspend_lock(&self, ctx: &egui::Context, settings: &mut ToolbarSettings, title_bar: bool) -> bool {
+        let suspended = if self.open {
+            settings.locked
+        } else {
+            title_bar && !settings.locked
+        };
         if suspended {
-            settings.locked = false;
+            settings.locked = !settings.locked;
         }
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_lock_suspended"), suspended));
         suspended
@@ -1136,11 +1144,13 @@ impl ToolbarUi {
     /// maintainers, 2026-12-02).
     pub(crate) fn interface_edit_menu(&mut self, ui: &mut egui::Ui, p: &Palette, command: Option<&str>) {
         native_context::mark_footer(ui);
+        // (with the viewer's own title bar, only customizing unlocks)
+        let own_title_bar = super::title_bar::active(ui.ctx());
         // the lock as saved: the frame's is set aside while customizing
         let locked = Self::lock_shown(ui.ctx(), appearance::settings(ui.ctx()).locked);
         // no filled open lock among the Tabler icons: the outline one
         let icon = if locked { "lock-filled" } else { "lock-open" };
-        if menu::check_closes_on(ui, p, icon, aurora_i18n::tr!("toolbar-interface-lock"), locked) {
+        if !own_title_bar && menu::check_closes_on(ui, p, icon, aurora_i18n::tr!("toolbar-interface-lock"), locked) {
             self.pending = Some(Edit::Lock);
         }
         // customizing already, "Customize interface" has nothing to offer

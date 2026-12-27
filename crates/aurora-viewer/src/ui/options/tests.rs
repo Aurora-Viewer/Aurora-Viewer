@@ -279,6 +279,8 @@ const BEFORE: &[&str] = &[
     "windows_stop_right",
     "windows_stop_bottom",
     "windows_tear_off",
+    #[cfg(windows)]
+    "integrated_title_bar",
     "show_perf",
     "show_minimap",
     "show_bug_report",
