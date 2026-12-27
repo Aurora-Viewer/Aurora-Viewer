@@ -166,7 +166,7 @@ pub mod texture_loading;
 pub(crate) mod texture_pack;
 mod texture_places;
 mod texture_share;
-mod texture_trace;
+pub(crate) mod texture_trace;
 mod texture_turn;
 mod texture_ui;
 use terrain_surface::SurfaceGpu;
@@ -223,11 +223,14 @@ pub enum GeomKey {
         hash: u64,
         lod: u8,
     },
-    /// The sphere a sculpt shows while its map is missing or failed
-    /// (`aurora_prim::sculpt_placeholder`); `hash` is its sculpt's.
+    /// What a sculpt shows while its map is missing or failed: the blurred
+    /// shape of what came of it, or the sphere
+    /// (`aurora_prim::sculpt_placeholder`); `hash` is its sculpt's, `part` says
+    /// what it is made of (`TextureStreamer::sculpt_part_number`).
     SculptPlaceholder {
         hash: u64,
         lod: u8,
+        part: u32,
     },
     Mesh {
         id: Uuid,
@@ -685,7 +688,7 @@ impl ObjGpu {
     /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
-            (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
+            (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l, .. })) => hash == h && lod == l,
             (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
     }
@@ -1115,7 +1118,7 @@ pub struct Scene {
     pub snow_detail: snow_detail::SnowDetail,
     /// Enhanced water's foam texture (water_foam.rs).
     pub water_foam: water_foam::WaterFoam,
-    /// The round beam of the photo mode's studio spots (light_beam.rs).
+    /// The round beam of the photo mode's spots and softboxes (light_beam.rs).
     pub light_beam: light_beam::LightBeam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
@@ -2970,10 +2973,14 @@ impl Scene {
             GeomKey::SculptPlaceholder { lod, .. } => {
                 let params = obj.volume;
                 let detail = aurora_prim::volume::DETAIL_SCALES[lod as usize % 4];
+                let part = params.sculpt.and_then(|s| self.textures.sculpt_part(&s.texture));
                 let pool = self.staging.clone();
                 self.jobs.spawn_or(
                     move || {
-                        let mesh = aurora_prim::sculpt_placeholder(&params, detail);
+                        let mesh = match part {
+                            Some(map) => aurora_prim::generate_sculpt(&params, detail, map.width, map.height, map.components, &map.pixels),
+                            None => aurora_prim::sculpt_placeholder(&params, detail),
+                        };
                         JobResult::geometry(
                             key,
                             jobs::volume_to_faces(&mesh),
@@ -5416,19 +5423,18 @@ impl Scene {
             }
             // A face can already hold this UUID as an ordinary colour map.
             self.textures.want_sculpt(&st);
-            // a map missing or failed shows the sphere placeholder until it
-            // decodes (LLVOVolume::sculpt passes isMissingAsset as
-            // LLVolume::sculpt's visible_placeholder); one still loading
-            // draws nothing, as there
+            // a map missing or failed shows the sphere placeholder, or the
+            // shape of what came of it, until it decodes (LLVOVolume::sculpt
+            // passes isMissingAsset as LLVolume::sculpt's
+            // visible_placeholder); one still loading draws nothing, as there
             if let Some(GeomKey::Sculpt { hash, lod }) = wanted
                 && bind_new.is_none()
                 && self.gpu[idx].geom != wanted
-                && self.textures.is_unavailable(&st)
+                && self.textures.sculpt_unavailable(&st)
+                && let Some(k) = sync_plan::sculpt_stand_in(&self.textures, &st, (hash, lod), self.gpu[idx].geom)
+                && world.objects.get(idx).is_some_and(|obj| self.request_geom(k, obj, need))
             {
-                let k = GeomKey::SculptPlaceholder { hash, lod };
-                if self.gpu[idx].geom != Some(k) && world.objects.get(idx).is_some_and(|obj| self.request_geom(k, obj, need)) {
-                    bind_new = Some(k);
-                }
+                bind_new = Some(k);
             }
         }
         // waits for its sculpt texture only until this sculpt is bound (a
@@ -6053,9 +6059,7 @@ impl Scene {
         for (_, record) in had {
             renderer.records.free(record);
         }
-        for t in old_tex {
-            self.textures.release(&t);
-        }
+        self.give_back(&mut g, old_tex);
         g.tex_generation = self.textures.generation;
         g.mat_generation = self.materials.generation;
         g.built_faces = geom.faces.iter().filter(|f| f.is_some()).count();
@@ -6065,6 +6069,19 @@ impl Scene {
             self.ignored_draws.insert(idx);
         }
         self.gpu[idx] = g;
+    }
+
+    /// Gives back the textures that an object `had` before its faces were built
+    /// again. A sculpt keeps the map that it waits for, whatever stands in for it:
+    /// nothing else would hold it until the object's next sync.
+    fn give_back(&mut self, g: &mut ObjGpu, had: Vec<Uuid>) {
+        for t in had {
+            if g.sculpt_wait == Some(t) && !g.tex_ids.contains(&t) {
+                g.tex_ids.push(t);
+            } else {
+                self.textures.release(&t);
+            }
+        }
     }
 
     /// The pose object `idx`'s own data gives at this sync (a move of its
@@ -10260,6 +10277,88 @@ mod tests {
             Scene::object_geom_key(&Object::from_update(1, update), 3),
             Some(GeomKey::Mesh { id: map, lod: 3, alt: 0 })
         );
+    }
+
+    /// Its map would leave the memory while something stands in for it.
+    #[test]
+    fn a_sculpt_keeps_the_map_that_it_waits_for() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let (map, picture) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        // (a face may wear its map too)
+        for worn in [false, true] {
+            scene.textures.test_used(map, 1 + u32::from(worn), None);
+            scene.textures.test_used(picture, 1, None);
+            let mut g = ObjGpu {
+                sculpt_wait: Some(map),
+                tex_ids: if worn { vec![map] } else { Vec::new() },
+                ..Default::default()
+            };
+            scene.give_back(&mut g, vec![map, picture]);
+            assert_eq!(g.tex_ids, [map]);
+            assert!(scene.textures.is_wanted(&map) && !scene.textures.is_wanted(&picture));
+            // it has its own shape
+            g.sculpt_wait = None;
+            let had = std::mem::take(&mut g.tex_ids);
+            scene.give_back(&mut g, had);
+            assert!(g.tex_ids.is_empty() && !scene.textures.is_wanted(&map));
+        }
+    }
+
+    /// The first bytes of a map whose rest does not come give a blurred shape,
+    /// and nothing the sphere.
+    #[test]
+    fn what_came_of_a_map_stands_in_for_its_shape() {
+        use aurora_prim::params::*;
+        let mut update = crate::demo::action_avatar(false);
+        update.pcode = LL_PCODE_VOLUME;
+        update.volume.path.curve_type = LL_PCODE_PATH_CIRCLE;
+        update.volume.profile.curve_type = LL_PCODE_PROFILE_CIRCLE;
+        let sculpt = SculptParams {
+            texture: Uuid::from_u128(587),
+            sculpt_type: LL_SCULPT_TYPE_PLANE,
+        };
+        update.volume.sculpt = Some(sculpt);
+        let object = Object::from_update(1, update);
+        // a slope
+        let map = Arc::new(jobs::SculptMap {
+            width: 16,
+            height: 16,
+            components: 3,
+            pixels: (0..=255u8).flat_map(|i| [i % 16 * 17, i / 16 * 17, i]).collect(),
+        });
+        let detail = aurora_prim::volume::DETAIL_SCALES[3];
+        let blurred = aurora_prim::generate_sculpt(&object.volume, detail, 16, 16, 3, &map.pixels).surface_area;
+        let sphere = aurora_prim::sculpt_placeholder(&object.volume, detail).surface_area;
+        assert!((blurred - sphere).abs() > 0.1, "{blurred} {sphere}");
+        for (came, expected) in [(false, sphere), (true, blurred)] {
+            let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+            scene.textures.test_used(sculpt.texture, 1, Some(2));
+            if came {
+                scene.textures.on_job(JobResult::Texture {
+                    id: sculpt.texture,
+                    discard: 2,
+                    from: 600,
+                    mips: Vec::new(),
+                    staged: None,
+                    alpha: AlphaKind::Opaque,
+                    alpha_channel: false,
+                    pick_mask: None,
+                    sculpt: Some((map.clone(), false)),
+                });
+            }
+            assert!(scene.textures.sculpt_map(&sculpt.texture).is_none());
+            let part = scene.textures.sculpt_part_number(&sculpt.texture);
+            assert_eq!(part > 0, came);
+            let key = GeomKey::SculptPlaceholder { hash: 1, lod: 3, part };
+            assert!(!scene.request_geom(key, &object, || unreachable!("no mesh")));
+            let wait = std::time::Duration::from_secs(20);
+            let mut results = std::iter::from_fn(|| scene.job_rx.recv_timeout(wait).ok());
+            let area = results.find_map(|made| match made {
+                JobResult::Geometry { key: of, area, .. } if of == key => Some(area),
+                _ => None,
+            });
+            assert_eq!(area, Some(expected), "{came}");
+        }
     }
 
     /// Inspect's 3D of someone far away: an impostor keeps its pose between two

@@ -437,13 +437,18 @@ impl Writer {
         Ok(())
     }
 
+    /// The segments that are there.
+    fn names(pack: &Inner) -> io::Result<Vec<u64>> {
+        match segment::names(&pack.folder) {
+            // no folder any more: somebody removed it by hand, nothing is left
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            names => names,
+        }
+    }
+
     /// Takes in what other viewers did in the folder since the last look.
     fn look(&mut self, pack: &Inner) -> io::Result<()> {
-        let names = match segment::names(&pack.folder) {
-            // no folder any more: somebody removed it by hand, nothing is left
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            names => names?,
-        };
+        let names = Self::names(pack)?;
         let gone: Vec<u64> = self.known.keys().copied().filter(|n| names.binary_search(n).is_err()).collect();
         for name in gone {
             self.leave(pack, name);
@@ -635,14 +640,18 @@ impl Writer {
     /// their next look.
     fn clear(&mut self, pack: &Inner) -> io::Result<()> {
         self.current = None;
-        for name in segment::names(&pack.folder)? {
+        // (with what an earlier one had to leave, which has no index any more)
+        let mut left = segment::remove_orphans(&pack.folder);
+        for name in Self::names(pack)? {
             self.leave(pack, name);
-            // (data that some program holds leave at the next start: they have no
-            // index then)
+            // (data that some program holds leave the next time that all is cleared, or at
+            // the next start: they have no index then)
             for kind in ["data", "index"] {
-                let _ = std::fs::remove_file(segment::file(&pack.folder, name, kind));
+                let removed = std::fs::remove_file(segment::file(&pack.folder, name, kind));
+                left += usize::from(removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound));
             }
         }
+        pack.counts.left.store(left, Relaxed);
         pack.count(self.known.values());
         Ok(())
     }

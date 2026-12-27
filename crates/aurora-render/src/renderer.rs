@@ -213,7 +213,7 @@ struct ProjectorU {
     origin: [f32; 4],
     /// Direction, depth of the frustum.
     dir: [f32; 4],
-    /// Near distance, ambiance.
+    /// Near distance, ambiance, the light's radius (0: no size).
     params: [f32; 4],
     /// Texture slot.
     tex: [u32; 4],
@@ -1358,7 +1358,7 @@ fn finish_encoder(encoder: FrameCommands<wgpu::CommandEncoder>) -> FrameCommands
     encoder.finish()
 }
 
-/// The GPU pass markers (gpu_diagnostics, `AURORA_GPU_MARKERS=1`): the
+/// The GPU pass markers (gpu_diagnostics, on after a GPU loss): the
 /// timer's marks at which a pass of the crash report's list ends. The
 /// marks between passes only, each written once a frame; with the
 /// markers' own at the start of the post encoder and the frame's end.
@@ -2852,6 +2852,32 @@ fn mask_depth() -> MaskDepth {
     *MODE.get_or_init(|| MaskDepth::parse(std::env::var("AURORA_MASK_DEPTH").ok().as_deref()))
 }
 
+/// Whether the opaque faces of scene pass A write the depth they are tested
+/// against (AURORA_OPAQUE_DEPTH=write, the state before, for an A/B), with
+/// `samples` per pixel.
+fn opaque_depth_write(value: Option<&str>, samples: u32) -> bool {
+    samples > 1 || value.map(str::trim) == Some("write")
+}
+
+#[cfg(test)]
+mod opaque_depth_tests {
+    use super::opaque_depth_write;
+
+    #[test]
+    fn opaque_faces_leave_the_prepass_depth_as_it_is_without_msaa() {
+        assert!(!opaque_depth_write(None, 1));
+        assert!(!opaque_depth_write(Some("anything"), 1));
+        assert!(opaque_depth_write(Some(" write "), 1));
+    }
+
+    #[test]
+    fn opaque_faces_write_their_depth_with_msaa() {
+        for samples in [2, 4, 8] {
+            assert!(opaque_depth_write(None, samples), "x{samples}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod mask_depth_tests {
     use super::MaskDepth;
@@ -3206,14 +3232,23 @@ const FG_STALL_RETRY: Duration = Duration::from_secs(5);
 enum FrameTarget {
     Surface(wgpu::SurfaceTexture),
     Offscreen(wgpu::Texture),
+    /// a live film's frame without the window (`Backend::film_image`):
+    /// read back, and shown by nobody
+    Film(wgpu::Texture),
 }
 
 impl FrameTarget {
     fn texture(&self) -> &wgpu::Texture {
         match self {
             FrameTarget::Surface(t) => &t.texture,
-            FrameTarget::Offscreen(t) => t,
+            FrameTarget::Offscreen(t) | FrameTarget::Film(t) => t,
         }
+    }
+
+    /// Whether the frame is one frame generation may show: not a live
+    /// film's own, which never went through its presenter.
+    fn may_be_shown(&self) -> bool {
+        !matches!(self, FrameTarget::Film(_))
     }
 }
 
@@ -3771,6 +3806,10 @@ pub(crate) struct Backend {
     /// in its own `Taa` (`TargetSet`). A snapshot's left unused goes after
     /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
+    /// What a live film's frames are drawn to while the window gives no
+    /// image (`Capture::needs_no_window`), with when the last one was: kept
+    /// from one to the next (`film_image_goes`).
+    film_image: Option<(wgpu::Texture, Instant)>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -4750,6 +4789,12 @@ fn paths_used(u: &FrameU) -> ShaderPaths {
         .with(ShaderPaths::WEATHER, (u.fog_look[2][3] as u32) & 3 != 0)
         // debug_view, light_tiles_checked, LEGACY_NAN_CHECK
         .with(ShaderPaths::DEBUG, mode[2] & 0xff != 0 || mode[1] != 0 || mode[2] & 0x40_0000 != 0)
+        // projector_shadow: a light with a size (params.z) and a shadow map
+        // (tex.y)
+        .with(
+            ShaderPaths::SOFTBOX,
+            u.projectors.iter().any(|p| p.params[2] > 0.0 && p.tex[1] != 0),
+        )
 }
 
 /// The common shader with the optional `paths` compiled in, the others'
@@ -8377,6 +8422,7 @@ impl Backend {
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
+            film_image: None,
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -9013,9 +9059,20 @@ impl Backend {
                 ..base("terrain pbr", "vs_terrain_pbr", g("fs_terrain_pbr", "fs_terrain_pbr_g"))
             },
         );
+        // Without MSAA, scene pass A starts from the single-sample prepass,
+        // which holds the depth of every opaque face it draws (the same
+        // draws, the same position): written again, that depth stays what it
+        // is, and the write costs the early test (fs_opaque can discard, in
+        // portal_clip, so a face that writes depth is tested after its
+        // shader). Every layer of skin and clothing behind the one seen was
+        // lit for a colour the test then threw away. With MSAA they write it
+        // as before: the pass can then start from an empty depth
+        // (AURORA_MSAA_PREPASS=0).
+        let opaque_depth = opaque_depth_write(std::env::var("AURORA_OPAQUE_DEPTH").ok().as_deref(), samples);
         let opaque = fold_pipe(
             pipeline_fold::Slot::Opaque,
             PipeDesc {
+                depth_write: opaque_depth,
                 gbuf,
                 albedo,
                 ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -9028,6 +9085,7 @@ impl Backend {
         let opaque_2s = fold_pipe(
             pipeline_fold::Slot::Opaque2s,
             PipeDesc {
+                depth_write: opaque_depth,
                 cull: None,
                 gbuf,
                 albedo,
@@ -9174,9 +9232,11 @@ impl Backend {
         // Legacy Viewer's alpha pass (LLDrawPoolAlpha::renderAlpha,
         // LLGLDepthTest's GL_LEQUAL): a blended face lying exactly on an
         // opaque face of the same mesh (a dirt track over a road's grass
-        // base, a decal) shows over it (#3059). The same vertex shader
-        // (`@invariant` position) gives both the very same depth; over a
-        // face of another object, its lead settles it (`sheet_lead`).
+        // base, a decal) shows over it (#3059). The opaque face's depth comes
+        // from the prepass (`vs_depth`), this one's from `vs_main`: the same
+        // computation with an `@invariant` position gives both the very same
+        // depth; over a face of another object, its lead settles it
+        // (`sheet_lead`).
         let static_compare = wgpu::CompareFunction::GreaterEqual;
         let blend = blend_pipe("blend", blend_discard != BlendDiscard::Late, false, 1.0, static_compare);
         let blend_late =
@@ -14540,7 +14600,7 @@ impl Backend {
                     matrix: p.matrix.to_cols_array_2d(),
                     origin: p.origin.extend(p.focus).to_array(),
                     dir: p.direction.extend(p.range).to_array(),
-                    params: [p.near, p.ambiance, 0.0, 0.0],
+                    params: [p.near, p.ambiance, p.light_radius, 0.0],
                     tex: [p.texture, 0, 0, 0],
                 };
                 u.light_projectors[i / 32] |= 1 << (i % 32);
@@ -15010,6 +15070,37 @@ impl Backend {
         self.drawn_pick.abandon();
         self.part_pick.abandon();
         self.result(index, stats, None, spent)
+    }
+
+    /// What a frame that is not presented is drawn to: an image of the size
+    /// and format in `config`, read back afterwards.
+    fn offscreen_image(&self, label: &str) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    }
+
+    /// The image of a live film's frame without the window: the last one's,
+    /// or a new one at the first and after a change of size.
+    fn film_image(&mut self, now: Instant) -> wgpu::Texture {
+        let (size, format) = ((self.config.width, self.config.height), self.config.format);
+        let image = match self.film_image.take() {
+            Some((image, _)) if (image.width(), image.height()) == size && image.format() == format => image,
+            _ => self.offscreen_image("film without a window"),
+        };
+        self.film_image = Some((image.clone(), now));
+        image
     }
 
     /// Render one frame from its packet.
@@ -16219,20 +16310,7 @@ impl Backend {
             }
         } else if snapshot.is_some() {
             // a photo is drawn offscreen at its size, never presented
-            Some(FrameTarget::Offscreen(self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("snapshot"),
-                size: wgpu::Extent3d {
-                    width: self.config.width,
-                    height: self.config.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.config.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })))
+            Some(FrameTarget::Offscreen(self.offscreen_image("snapshot")))
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
@@ -16348,6 +16426,22 @@ impl Backend {
                 }
             }
         };
+        // (a live film goes on without the window: its frame is drawn and
+        // read back all the same, and not presented)
+        let surface_tex = match (surface_tex, &wanted) {
+            (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
+                Some(FrameTarget::Film(self.film_image(t_acquire)))
+            }
+            (image, _) => {
+                if window_frame
+                    && let Some((_, last)) = &self.film_image
+                    && crate::packet::film_image_goes(image.is_some(), t_acquire.saturating_duration_since(*last))
+                {
+                    self.film_image = None;
+                }
+                image
+            }
+        };
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused at the window's size (a
         // refusal at an older size is not this one's: with the prototype's
@@ -16422,6 +16516,7 @@ impl Backend {
                 stats.presented = self.fg_hand_over(false);
                 self.present_gate.untracked();
             }
+            let may_be_shown = surface_tex.may_be_shown();
             if let FrameTarget::Surface(t) = surface_tex {
                 // (a window image the present gate kept: presented by a
                 // later frame, present_gate.rs)
@@ -16455,7 +16550,7 @@ impl Backend {
             } else if let Some(fg) = self
                 .frame_gen
                 .as_mut()
-                .filter(|_| snapshot.is_none() && !external_output && !self.external)
+                .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
             {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
@@ -18744,7 +18839,7 @@ impl Backend {
         // inside passes, those take the one before them
         let marks_written = std::cell::Cell::new(0b11u64);
         // the GPU pass markers at the marks that end a pass, timer or not
-        // (gpu_diagnostics, AURORA_GPU_MARKERS=1); the window's frames only,
+        // (gpu_diagnostics, on after a GPU loss); the window's frames only,
         // not photos, the second camera or the headset's eyes, which share
         // the device
         let pass_markers = if window_frame {
@@ -23028,7 +23123,9 @@ impl Backend {
         }
 
         // frame generation: the scene before the interface
+        let may_be_shown = surface_tex.may_be_shown();
         if let Some(fg) = &mut self.frame_gen
+            && may_be_shown
             && snapshot.is_none()
             && !external_output
             && self
@@ -24125,7 +24222,7 @@ impl Backend {
         } else if let Some(fg) = self
             .frame_gen
             .as_mut()
-            .filter(|_| snapshot.is_none() && !external_output && !self.external)
+            .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
         {
             fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
             stats.presented = true;
@@ -24945,6 +25042,13 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
         // a reflection pass (misc.w) with nothing on takes none
         assert_eq!(with(&|u| u.misc = [0.0, 0.0, 0.0, 1.0]), ShaderPaths::NONE);
+        // a softbox: a projector with a size and a shadow map
+        let sized = |u: &mut FrameU| (u.projectors[3].params[2], u.projectors[3].tex[1]) = (0.5, 1);
+        assert_eq!(with(&sized), ShaderPaths::SOFTBOX);
+        // without a shadow map there is nothing to soften
+        assert_eq!(with(&|u| u.projectors[3].params[2] = 0.5), ShaderPaths::NONE);
+        // a lamp without a size casts as before
+        assert_eq!(with(&|u| u.projectors[3].tex[1] = 1), ShaderPaths::NONE);
     }
 
     /// The traced bits of the frame are read through the switch only: a

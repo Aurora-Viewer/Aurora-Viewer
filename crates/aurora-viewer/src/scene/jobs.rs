@@ -362,7 +362,9 @@ pub enum JobResult {
         /// The image has an alpha channel (2 or 4 components), whatever its values.
         alpha_channel: bool,
         pick_mask: Option<super::textures::PickMask>,
-        sculpt: Option<Arc<SculptMap>>,
+        /// The pixels that a shape takes, and whether they are those of the
+        /// whole file (`textures::handed`).
+        sculpt: Option<(Arc<SculptMap>, bool)>,
     },
     /// What a worker made of a texture of `epoch` (`Entry::epoch`): its
     /// `Texture` or its `TextureFailed`.
@@ -3579,7 +3581,7 @@ mod tests {
                 alpha: AlphaKind::Opaque,
                 alpha_channel: false,
                 pick_mask: None,
-                sculpt: Some(sculpt),
+                sculpt: Some((sculpt, true)),
             }
         });
         started.recv_timeout(wait).expect("job started");
