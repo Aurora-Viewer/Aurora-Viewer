@@ -1557,9 +1557,9 @@ pub struct RtTuning {
     /// says.
     pub probes: bool,
     /// How much of the sky's ambient the places the probes find closed keep
-    /// (gi.rs `ambient_share`), 0 to 1. 1 by default: a place keeps the
-    /// ambient it has without ray tracing, as it was built for; at 0 its
-    /// lamps, its glow and the light that comes in light it alone. The
+    /// (gi.rs `ambient_share`), 0 to 1. 0 by default: its lamps, its glow
+    /// and the light that comes in light it alone; at 1 a place keeps the
+    /// ambient it has without ray tracing, as it was built for. The
     /// probes' alone: the viewer leaves it at 1 without them.
     pub sky_kept: f32,
     /// Where the reflection probes hold the light of a place's lamps and
@@ -1594,7 +1594,7 @@ impl Default for RtTuning {
             sun_more: 64,
             projectors: true,
             probes: true,
-            sky_kept: 1.0,
+            sky_kept: 0.0,
             larger_bounce: true,
             gi_step: 2,
             gi_probe_updates: crate::gi::BUDGET,

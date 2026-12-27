@@ -2463,9 +2463,10 @@ pub struct Settings {
     /// indirect light.
     pub rt_gi_probes: bool,
     /// How much of the sky's ambient light the places the probes find closed
-    /// keep, 0 to 1 (aurora-render `RtTuning::sky_kept`). All of it by
-    /// default: a place keeps the ambient it has without ray tracing, as the
-    /// Second Life viewer lights it; read only with the probes.
+    /// keep, 0 to 1 (aurora-render `RtTuning::sky_kept`). None of it by
+    /// default: no sky light reaches a closed room. At 1 a place keeps the
+    /// ambient it has without ray tracing, as the Second Life viewer lights
+    /// it; read only with the probes.
     pub rt_gi_sky_kept: f32,
     /// A face takes the larger of the reflection probes' light and the
     /// traced bounce, not their sum (`RtTuning::larger_bounce`); read only
@@ -3647,7 +3648,7 @@ impl Default for Settings {
             deluxe_rt_warned: false,
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
-            rt_gi_sky_kept: 1.0,
+            rt_gi_sky_kept: 0.0,
             rt_gi_larger_bounce: true,
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
@@ -6170,7 +6171,7 @@ mod tests {
     }
 
     #[test]
-    fn the_skys_ambient_stays_indoors_by_default_and_a_saved_choice_reaches_the_renderer() {
+    fn closed_rooms_keep_no_sky_light_by_default_and_a_saved_choice_reaches_the_renderer() {
         use super::Settings;
         // (AURORA_RT_SKY_KEPT sets it for a launch, a test's included, and
         // AURORA_GI=0 leaves the probes out of one)
@@ -6185,9 +6186,9 @@ mod tests {
             let saved: Settings = serde_json::from_str(json).expect("preferences");
             saved.render_settings().rt_tuning.sky_kept
         };
-        assert_eq!(Settings::default().rt_gi_sky_kept, 1.0);
+        assert_eq!(Settings::default().rt_gi_sky_kept, 0.0);
         // preferences saved before the setting existed
-        assert_eq!(kept("{}"), asked(1.0));
+        assert_eq!(kept("{}"), asked(0.0));
         assert_eq!(kept(r#"{"rt_gi_sky_kept":0.25}"#), asked(0.25));
         assert_eq!(kept(r#"{"rt_gi_sky_kept":-3.0}"#), asked(0.0));
         // read only with the probes, as the greyed slider says

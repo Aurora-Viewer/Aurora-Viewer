@@ -3169,9 +3169,10 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 // How much of its ambient a face takes from the traced global illumination
 // (`screen_sky` of the sky's ambient), the rest the sky's ambient as it is,
 // whatever stands over the face: what Preferences do not keep of the sky's
-// light (gi.rs `ambient_share`), under every sky alike. None while the sky's
-// light is kept whole in closed places (`RtTuning::sky_kept` 1, the
-// default): a face then keeps the ambient it has without ray tracing.
+// light (gi.rs `ambient_share`), under every sky alike. All of it by
+// default; none while the sky's light is kept whole in closed places
+// (`RtTuning::sky_kept` 1): a face then keeps the ambient it has without
+// ray tracing.
 // `frame.sky_optics.w` holds it, and 2 more for `traced_bounced` (gi.rs
 // `traced_shares`); 1 without the traced indirect light.
 fn traced_ambient() -> f32 {
