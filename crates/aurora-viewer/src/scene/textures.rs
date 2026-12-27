@@ -48,7 +48,7 @@ use super::decode_queue::{Again, DecodeQueue, Filed};
 use super::fetch_priority;
 use super::jobs::{AlphaKind, Crew, JobResult, Jobs, SculptMap, Trash};
 use super::legacy_mat::alpha_mode;
-use super::texture_budget::{self, Foreground, Pressure, Recovery};
+use super::texture_budget::{self, Film, Foreground, Pressure, Recovery};
 use super::texture_early::{self as early, FINISHED, Held, Moment, Picture};
 use super::texture_level;
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
@@ -2274,8 +2274,12 @@ pub struct TextureStreamer {
     background: texture_budget::Background,
     in_front: bool,
     minimized: bool,
-    /// The Director films the view (`texture_budget::Background::filmed`).
-    filming: bool,
+    /// What the Director makes of the view
+    /// (`texture_budget::Background::shown_as`), and whether a live recording
+    /// behind has been short of memory for too long.
+    film: Film,
+    film_short: texture_budget::FilmShort,
+    film_stops: bool,
     /// Gaming mode (app/gaming_mode.rs): the textures go back after a
     /// minimised window's second, the avatars' bakes too
     /// (`set_stepped_back`).
@@ -2882,7 +2886,9 @@ impl TextureStreamer {
             background: texture_budget::Background::default(),
             in_front: true,
             minimized: false,
-            filming: false,
+            film: Film::None,
+            film_short: Default::default(),
+            film_stops: false,
             stepped_back: false,
             peers: Default::default(),
             video_usage: 0,
@@ -6821,11 +6827,23 @@ impl TextureStreamer {
 
     /// The window's state, each frame: whether it has the focus, whether it
     /// is minimised (`press` gives the textures back behind,
-    /// texture_budget::Background), and whether the Director films its view.
-    pub fn set_window_state(&mut self, in_front: bool, minimized: bool, filming: bool) {
+    /// texture_budget::Background), and what the Director makes of its view.
+    pub fn set_window_state(&mut self, in_front: bool, minimized: bool, film: Film) {
         self.in_front = in_front;
         self.minimized = minimized;
-        self.filming = filming;
+        self.film = film;
+        if film != Film::Live {
+            // (here and not at the next reading: a recording begun before it
+            // would go on counting from the last one's)
+            self.film_short = Default::default();
+            self.film_stops = false;
+        }
+    }
+
+    /// The live recording is to stop: behind, the viewer stays past the
+    /// driver's budget (`texture_budget::FilmShort`).
+    pub fn film_stops(&self) -> bool {
+        self.film_stops
     }
 
     /// Gaming mode is on (app/gaming_mode.rs): the world is not drawn, and
@@ -6943,7 +6961,9 @@ impl TextureStreamer {
         // again once in front (LLViewerTexture::updateClass,
         // texture_budget::Background)
         let crowded = video.is_some_and(|v| v.usage > v.budget);
-        let (in_front, minimized) = self.background.filmed(self.in_front, self.minimized, self.filming, crowded);
+        let (in_front, minimized) = self.background.shown_as(self.in_front, self.minimized, self.film, crowded);
+        let recorded_behind = self.film == Film::Live && (!self.in_front || self.minimized);
+        self.film_stops = self.film_short.update(now, recorded_behind.then_some(crowded));
         // (gaming mode counts as minimised, `set_stepped_back`)
         let minimized = minimized || self.stepped_back;
         let away = self.background.update(now, in_front, minimized, crowded);
@@ -11467,6 +11487,25 @@ mod tests {
         current.epoch = fresh;
         s.uploads.push(current, shows(true, 1.0));
         assert_eq!(s.uploads.pop(&mut s.trash).unwrap().epoch, fresh);
+    }
+
+    #[test]
+    fn a_recording_begun_right_after_a_stopped_one_counts_its_own_time() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let t0 = Instant::now();
+        let reading = |s: &mut TextureStreamer, n: u32| {
+            s.film_stops = s.film_short.update(t0 + BUDGET_EVERY * n, Some(true));
+            s.film_stops()
+        };
+        s.set_window_state(false, false, Film::Live);
+        let stopped = (0..).find(|&n| reading(&mut s, n)).expect("it stops");
+        s.set_window_state(false, false, Film::Live);
+        assert!(s.film_stops(), "until the recording has ended");
+        // it ends and the next one begins, no reading of the memory between
+        s.set_window_state(false, false, Film::None);
+        assert!(!s.film_stops());
+        s.set_window_state(false, false, Film::Live);
+        assert!(!reading(&mut s, stopped + 1));
     }
 
     #[test]

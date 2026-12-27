@@ -154,6 +154,8 @@ pub(super) struct Films {
     /// once its writer has ended.
     discarding: Vec<std::thread::JoinHandle<()>>,
     cards: Vec<Card>,
+    /// A live film has begun and has asked for no frame yet.
+    pub(super) live_begins: bool,
     /// The titles' fonts were asked for (`Films::fonts_due`).
     fonts_asked: bool,
 }
@@ -320,6 +322,7 @@ impl App {
             tag,
             size: Some(job.size),
             huds: job.huds,
+            first: false,
             shutter,
         });
         self.snapshots.capturing = Some(SnapshotSpec {
@@ -432,6 +435,7 @@ impl App {
         self.director.d.stop();
         self.director.d.scrub(0.0);
         self.director.film = None;
+        self.director.out_of_memory = false;
         let mut job = RenderJob::new(writer, size, schedule, base, out, huds);
         // the titles are drawn for the window's height so far
         if self.director.d.finish.titles.iter().any(|t| !t.text.trim().is_empty()) {
@@ -591,6 +595,7 @@ impl App {
             tag,
             size: None,
             huds,
+            first: std::mem::take(&mut films.live_begins),
             shutter: None,
         });
         films.live_asked.ask(tag, now);

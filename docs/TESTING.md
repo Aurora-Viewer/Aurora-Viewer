@@ -1721,9 +1721,24 @@ when unfocused") is ignored during a screenshot.
   recording keep their speed and their picture: no background frame rate,
   no pause on a busy card (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
   window before and after them, not during them), and the textures stay
-  past the minute behind. Past the driver's memory budget they go all the same
-  (`freeing up video memory`, with `AURORA_VRAM_BUDGET_MB` below what the
-  viewer uses).
+  past the minute behind. Past the driver's memory budget
+  (`AURORA_VRAM_BUDGET_MB` below what the viewer uses) a render gives them back
+  all the same (`freeing up video memory`) and waits. A live recording goes
+  on, its textures lowered as in front (`texture memory: pressure`); short
+  behind for 10 seconds, it stops with a note over its film (`the video
+  memory stays past the driver's budget behind, the recording ends`), the
+  track's playback ends with it, and the textures go then. Minimised, with
+  `AURORA_GPU_OOM=4,10,30` refusing its image (`film without a window: its
+  image was refused`), a live recording leaves those pictures out, and the
+  next ones stand for them. Gaming mode (`AURORA_DEMO_GAMING_MODE=<frame>`)
+  waits for the end of a live recording, and a chat line says so. `record`
+  is over too soon for these: start with `AURORA_DEMO_DIRECTOR=1` and
+  `AURORA_DEMO_DIRECTOR_FILM=<file>`, choose Live on the Output tab, and in
+  the bar at the bottom turn on Loop, then click Record: the recording goes on
+  until it is stopped. For the refused image take `AURORA_GPU_OOM=4,10,30`,
+  click Record and minimise the window between the 30th and the 40th second,
+  and leave it so for half a minute: the image is asked for only once the
+  window gives none.
 - **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:

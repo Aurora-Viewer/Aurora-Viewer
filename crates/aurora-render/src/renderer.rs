@@ -3807,9 +3807,8 @@ pub(crate) struct Backend {
     /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
     /// What a live film's frames are drawn to while the window gives no
-    /// image (`Capture::needs_no_window`), with when the last one was: kept
-    /// from one to the next (`film_image_goes`).
-    film_image: Option<(wgpu::Texture, Instant)>,
+    /// image (`Capture::needs_no_window`).
+    film_image: crate::packet::FilmImage<wgpu::Texture>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -8422,7 +8421,7 @@ impl Backend {
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
-            film_image: None,
+            film_image: Default::default(),
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -15076,7 +15075,11 @@ impl Backend {
     /// What a frame that is not presented is drawn to: an image of the size
     /// and format in `config`, read back afterwards.
     fn offscreen_image(&self, label: &str) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
+        self.device.create_texture(&self.offscreen_desc(label))
+    }
+
+    fn offscreen_desc<'a>(&self, label: &'a str) -> wgpu::TextureDescriptor<'a> {
+        wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: self.config.width,
@@ -15089,19 +15092,23 @@ impl Backend {
             format: self.config.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        })
+        }
     }
 
     /// The image of a live film's frame without the window: the last one's,
-    /// or a new one at the first and after a change of size.
-    fn film_image(&mut self, now: Instant) -> wgpu::Texture {
-        let (size, format) = ((self.config.width, self.config.height), self.config.format);
-        let image = match self.film_image.take() {
-            Some((image, _)) if (image.width(), image.height()) == size && image.format() == format => image,
-            _ => self.offscreen_image("film without a window"),
-        };
-        self.film_image = Some((image.clone(), now));
-        image
+    /// or a new one at the first and after a change of size. `None` while the
+    /// video memory refuses it: the film gets no picture then, and its next
+    /// ones stand for the gap (recorder.rs `Pace::due`). Drawn to all the
+    /// same, each of its pictures would be black or an old one.
+    fn film_image(&mut self, now: Instant) -> Option<wgpu::Texture> {
+        let desc = self.offscreen_desc("film without a window");
+        let bytes = u64::from(desc.size.width) * u64::from(desc.size.height) * u64::from(desc.format.block_copy_size(None).unwrap_or(4));
+        let device = &self.device;
+        self.film_image.get(
+            now,
+            |image| image.size() == desc.size && image.format() == desc.format,
+            || crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false).map(|(image, _)| image),
+        )
     }
 
     /// Render one frame from its packet.
@@ -15281,6 +15288,7 @@ impl Backend {
             drawn_forgotten: Vec::new(),
             capture: None,
             capture_under_way: packet.capture_under_way,
+            film_begins: false,
             memory_free: None,
             equirect: None,
             histogram: None,
@@ -15889,6 +15897,7 @@ impl Backend {
             drawn_forgotten,
             capture: wanted,
             capture_under_way: _,
+            film_begins,
             memory_free,
             // (taken by `render` before the frame)
             equirect: _,
@@ -16431,14 +16440,14 @@ impl Backend {
         // read back all the same, and not presented)
         let surface_tex = match (surface_tex, &wanted) {
             (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
-                Some(FrameTarget::Film(self.film_image(t_acquire)))
+                if film_begins {
+                    self.film_image.begin();
+                }
+                self.film_image(t_acquire).map(FrameTarget::Film)
             }
             (image, _) => {
-                if window_frame
-                    && let Some((_, last)) = &self.film_image
-                    && crate::packet::film_image_goes(image.is_some(), t_acquire.saturating_duration_since(*last))
-                {
-                    self.film_image = None;
+                if window_frame {
+                    self.film_image.rest(t_acquire, image.is_some());
                 }
                 image
             }

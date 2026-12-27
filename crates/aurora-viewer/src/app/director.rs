@@ -21,6 +21,7 @@ use crate::camera::track::Pose;
 use crate::director::{self, Aim, Director, History, KeyAim, Mode, Target};
 use crate::keybinds::Mods;
 use crate::recorder::{self, Finishing, Recording, Sink, Tool};
+use crate::scene::texture_budget::Film;
 use crate::ui;
 use crate::ui::director::Action;
 use crate::ui::environment::EnvAction;
@@ -122,6 +123,9 @@ pub(super) struct DirectorState {
     record_request: bool,
     /// The last film: its file, or why it could not be written.
     pub(super) film: Option<Result<PathBuf, String>>,
+    /// The last recording was stopped, the video memory short for too long
+    /// (`TextureStreamer::film_stops`): said beside its film.
+    pub(super) out_of_memory: bool,
     /// The offline render, the film frames read back, the sound, the
     /// title cards (app/director_render.rs).
     pub(super) films: super::director_render::Films,
@@ -242,6 +246,18 @@ impl App {
     /// and would be filmed with it.
     pub(super) fn director_filming(&self) -> bool {
         self.director.filming()
+    }
+
+    /// What is made of the view, for the memory's rules behind
+    /// (`texture_budget::Background::shown_as`).
+    pub(super) fn director_film(&self) -> Film {
+        if self.director.recording.is_some() {
+            Film::Live
+        } else if self.director_rendering() {
+            Film::Render
+        } else {
+            Film::None
+        }
     }
 
     /// The film being recorded keeps the transparency of the isolation's
@@ -557,6 +573,7 @@ impl App {
             if with_track { "the track" } else { "the live view" }
         );
         self.director.film = None;
+        self.director.out_of_memory = false;
         // a film with sound owes every frame: its picture lasts its sound
         let film = if sound.is_some() {
             Recording::start_with(sink, size, recorder::Pace::uncapped(fps), out.clone())
@@ -564,6 +581,7 @@ impl App {
             Recording::start(sink, size, fps, out.clone())
         };
         self.director.recording = Some((film, with_track));
+        self.director.films.live_begins = true;
         if let Some((encoder, ffmpeg)) = sound {
             self.director_sound_begin(encoder, ffmpeg, &out, fps);
         }
@@ -629,6 +647,21 @@ impl App {
         }
         if self.director.recording_over(self.panels.director && self.in_world()) {
             self.director_record_stop();
+            return;
+        }
+        if self.director.recording.is_some() && self.scene.textures.film_stops() {
+            log::warn!("director: the video memory stays past the driver's budget behind, the recording ends");
+            self.director.out_of_memory = true;
+            self.director_record_stop();
+            // the interface is back, on the tab that says why
+            self.director.d.stop();
+            ui::director::set_tab(&self.egui_ctx, ui::director::Tab::Output);
+            return;
+        }
+        // (begun as the window comes back from the memory's pause: this frame
+        // is still the sky alone, the world is back within a reading of the
+        // memory)
+        if self.scene.drawing_paused {
             return;
         }
         let Some((recording, _)) = &self.director.recording else {
@@ -987,6 +1020,7 @@ impl App {
                     .film
                     .as_ref()
                     .map(|film| film.as_ref().map(PathBuf::as_path).map_err(String::as_str)),
+                out_of_memory: self.director.out_of_memory,
                 render,
             },
             ui::director::Tracks {
