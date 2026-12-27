@@ -722,9 +722,10 @@ fn autotune_writes_again_once_the_steps_reach_the_users_distance() {
         shadow_ms: Some(2.0),
         fresh: true,
         unknown: false,
+        apart: false,
     };
     // the steps climb (Autotune paused meanwhile) and end at 256 m, as the
-    // Legacy Viewer's do: nothing holds the draw distance after the arrival
+    // Firestorm's do: nothing holds the draw distance after the arrival
     let mut t = Duration::ZERO;
     while let Some(steps) = s.draw_stepping {
         assert!(t <= Duration::from_secs(10), "the steps end in about 6 s");
@@ -777,6 +778,7 @@ fn autotune_writes_again_once_the_steps_give_up_on_a_heavy_distance() {
         shadow_ms: Some(if dd >= 128.0 { 60.0 } else { 2.0 }),
         fresh: true,
         unknown: false,
+        apart: false,
     };
     let mut backs = 0;
     let mut t = Duration::ZERO;
@@ -1038,6 +1040,7 @@ impl Holds {
                         shadow_ms: Some(0.5),
                         fresh: true,
                         unknown: false,
+                        apart: false,
                     };
                     match tick(steps, s.draw_distance, true, false, quiet, Self::EVERY, *now) {
                         Tick::Wait => {}

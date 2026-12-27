@@ -936,7 +936,7 @@ pub struct Settings {
     pub draw_distance_stepping: bool,
     /// FSRenderFarClipSteppingInterval: 20 s, 5 to 30 (Debug Settings only):
     /// the pace of the steps while objects are still arriving or the frames
-    /// are slow (the Legacy Viewer's fixed pace).
+    /// are slow (Firestorm's fixed pace).
     pub draw_distance_stepping_interval: u32,
     /// The steps under way; the file keeps the user's draw distance.
     #[serde(skip)]

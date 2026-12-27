@@ -19,7 +19,7 @@
 //! seconds back up to the user's, so that the region sends the nearby
 //! objects first (Preferences › Graphics).
 //!
-//! Port of the draw distance stepping of the Legacy Viewer, after Henri
+//! Port of the draw distance stepping of Firestorm, after Henri
 //! Beauchamp's SpeedRez: LLAgent::teleportCore and LLStartUp (the start),
 //! display() in llviewerdisplay.cpp (the steps), settings
 //! FSRenderFarClipStepping (off) and FSRenderFarClipSteppingInterval (20 s,
@@ -31,17 +31,17 @@
 //! user during the steps ends them and keeps that value.
 //!
 //! Differences: the user's value is never lost. The settings file always
-//! holds it (`Settings::to_saved`), where the Legacy Viewer writes the
+//! holds it (`Settings::to_saved`), where Firestorm writes the
 //! stepped value to RenderFarClip and keeps the user's aside in
 //! FSSavedRenderFarClip until the steps end. Turning the option off during
 //! the steps gives the user's value back at once. The steps follow the
-//! load, where the Legacy Viewer only uses its timer ([`tick`]): the
+//! load, where Firestorm only uses its timer ([`tick`]): the
 //! distance doubles every 2 s while the arrival is quiet and the frames are
-//! fast, keeps the Legacy pace (the interval) with one of the two busy, and
+//! fast, keeps Firestorm's pace (the interval) with one of the two busy, and
 //! the floor pace ([`FLOOR_INTERVALS`]) with both busy, and a frame that
 //! stays heavy steps it back one level. The point is to spare the GPU the
 //! burst of a whole crowd arriving at once after a teleport (the shadow maps
-//! of a busy region drawn in one frame). As in the Legacy Viewer, the steps
+//! of a busy region drawn in one frame). As in Firestorm, the steps
 //! end once they reach the user's distance; they also end there when a
 //! heavy run follows their third step back ([`STEP_BACKS_MAX`]): what
 //! happens after the arrival is Autotune's, which the steps pause while
@@ -80,8 +80,8 @@ pub const MIN_GAP: Duration = Duration::from_secs(2);
 /// or a heavy frame at 32 m (where nothing steps back), the distance still
 /// doubles every this many intervals, so that it always reaches the user's
 /// unless a step back is pending. With the 20 s default: 40 s a step, 32 m
-/// to 256 m in 2 minutes at worst, twice the Legacy Viewer's fixed 60 s;
-/// one interval would be the Legacy pace itself, leaving a busy arrival
+/// to 256 m in 2 minutes at worst, twice Firestorm's fixed 60 s;
+/// one interval would be Firestorm's pace itself, leaving a busy arrival
 /// nothing to spare.
 pub const FLOOR_INTERVALS: u32 = 2;
 
@@ -118,6 +118,10 @@ pub struct Load {
     /// The card gives times, but none of this place yet (just arrived): not
     /// known to be fast, so the steps keep the interval's pace.
     pub unknown: bool,
+    /// A new measure that does not follow the one before: a photo's frames,
+    /// or a stretch without measures, came between. Two heavy ones apart are
+    /// not a heavy run.
+    pub apart: bool,
 }
 
 impl Load {
@@ -147,6 +151,11 @@ impl Load {
 pub struct Measure {
     /// Which measure it is (`gpu_read`; 0: none yet).
     pub read: u64,
+    /// The timer that counted `read` (`gpu_timer`): a headset's eye and the
+    /// window count apart.
+    pub timer: u64,
+    /// When this frame asks.
+    pub at: Instant,
     /// The device has GPU timers (`gpu_timed`; false too in statistics left
     /// empty).
     pub timed: bool,
@@ -160,6 +169,10 @@ pub struct Measure {
 /// waiting to be read back, one with the render thread, and one read but not
 /// told yet.
 const READS_IN_FLIGHT: u64 = 5;
+
+/// More frames than this without a new measure, and longer than a slow GPU
+/// takes: the measures stopped for a while.
+const UNHEARD_FRAMES: u32 = 10;
 
 /// The renderer's measures, as the steps follow them. The renderer gives its
 /// last one again each frame until a new one comes back from the GPU: a
@@ -183,16 +196,23 @@ pub struct Readback {
     /// The device has GPU timers. Without them there is no measure to wait
     /// for: the arrival queue alone paces the steps.
     timed: bool,
+    /// The timer `last`, `left` and `before_step` count on (0: not known).
+    timer: u64,
+    /// When the last fresh measure came, and the frames without one since.
+    heard: Option<Instant>,
+    unheard: u32,
+    /// The next fresh measure does not follow the last one.
+    apart: bool,
 }
 
 impl Readback {
     /// An arrival: the times of the place left say nothing of this one, nor
     /// do those of its frames that are still to come back. `read` is the
-    /// renderer's last measure (0: none known): the login screen's frames
-    /// count too, and the steps have not followed those.
-    pub fn arrived(&mut self, read: u64) {
+    /// renderer's last measure (0: none known), counted by `timer`: the login
+    /// screen's frames count too, and the steps have not followed those.
+    pub fn arrived(&mut self, read: u64, timer: u64) {
         if read != 0 {
-            self.last = read;
+            (self.last, self.timer) = (read, timer);
         }
         self.adrift = read == 0;
         self.left = self.last + READS_IN_FLIGHT;
@@ -231,13 +251,20 @@ impl Readback {
             self.last = m.read;
             self.left = m.read + READS_IN_FLIGHT;
         }
-        // a number going back is another counter's (the headset's frames count
-        // apart from the window's): its next measures may be of frames from
-        // before, as after an arrival
-        if m.read != 0 && m.read < self.last {
-            self.last = m.read;
-            self.left = m.read + READS_IN_FLIGHT;
-            self.before_step = 0;
+        // another timer's measure (the headset's, put on or skipping a frame,
+        // or the window's), whatever its number: its next ones may be of
+        // frames from before, as after an arrival, and the times of the other
+        // say nothing of it
+        if m.read != 0 && m.timer != self.timer {
+            if self.timer != 0 {
+                self.last = m.read;
+                self.left = m.read + READS_IN_FLIGHT;
+                self.before_step = 0;
+                self.world = (None, None);
+                self.waiting = true;
+                self.apart = true;
+            }
+            self.timer = m.timer;
         }
         // (0: nothing measured yet, or statistics left empty while the
         // renderer catches up, which say nothing)
@@ -245,13 +272,24 @@ impl Readback {
         if new {
             self.last = m.read;
         }
+        self.apart |= new && m.photo;
         let new = new && m.read > self.left;
         let fresh = new && !m.photo && (m.gpu_ms.is_some() || m.shadow_ms.is_some());
         if fresh {
+            // a frame's measure follows the last within the frames in flight,
+            // and a slow GPU takes a few of its frames for that
+            let slow = m.gpu_ms.unwrap_or(0.0).max(self.world.0.unwrap_or(0.0)).clamp(0.0, 10_000.0);
+            let quick = HEAVY_HOLD + Duration::from_secs_f32(slow * 4.0 / 1000.0);
+            let late = |heard: Instant| m.at.saturating_duration_since(heard) > quick;
+            self.apart |= self.unheard > UNHEARD_FRAMES && self.heard.is_some_and(late);
+            (self.heard, self.unheard) = (Some(m.at), 0);
             self.world = (m.gpu_ms, m.shadow_ms);
             self.waiting = false;
+        } else {
+            self.unheard = self.unheard.saturating_add(1);
         }
         Load {
+            apart: fresh && std::mem::take(&mut self.apart),
             waiting,
             gpu_ms: self.world.0,
             shadow_ms: self.world.1,
@@ -393,7 +431,7 @@ pub enum Tick {
 /// - the step is the user's distance (a draw distance of 32 m or less at
 ///   the start): the steps end, as display() does once RenderFarClip
 ///   reaches gSavedDrawDistance;
-/// - nothing while teleporting (`TELEPORT_NONE` in the Legacy Viewer);
+/// - nothing while teleporting (`TELEPORT_NONE` in Firestorm);
 /// - a frame heavy for [`HEAVY_HOLD`] halves the distance (not under 32 m),
 ///   and that distance waits [`CEILING_HOLD`] before it is tried again,
 ///   twice as long after each new step back from it; once the steps have
@@ -402,7 +440,7 @@ pub enum Tick {
 /// - the distance doubles, up to the user's, at most every [`MIN_GAP`] while
 ///   the arrival is quiet and the frames are fast; with one of the two busy
 ///   (objects still arriving, or a slow but not heavy frame), at most every
-///   `interval` (FSRenderFarClipSteppingInterval, the Legacy Viewer's fixed
+///   `interval` (FSRenderFarClipSteppingInterval, Firestorm's fixed
 ///   pace); with both busy, or a heavy frame at 32 m, at the floor pace
 ///   ([`FLOOR_INTERVALS`]); not at all while a heavy run may step back,
 ///   which it no longer does once the floor pace has gone by with no new
@@ -420,7 +458,11 @@ pub fn tick(mut s: Stepping, draw_distance: f32, enabled: bool, teleporting: boo
     }
     let heavy = load.heavy();
     if heavy && load.fresh && s.step > FIRST_STEP {
-        let since = s.heavy_since.unwrap_or(now);
+        // two heavy moments apart are not one that lasts. Only within the
+        // floor pace of the last change: measures that always come apart
+        // must not hold the steps for ever.
+        let apart = load.apart && now.saturating_duration_since(s.changed) < interval.max(MIN_GAP) * FLOOR_INTERVALS;
+        let since = s.heavy_since.filter(|_| !apart).unwrap_or(now);
         if now.saturating_duration_since(since) >= HEAVY_HOLD {
             if s.step_backs >= STEP_BACKS_MAX {
                 return Tick::End(s.user);
@@ -438,7 +480,7 @@ pub fn tick(mut s: Stepping, draw_distance: f32, enabled: bool, teleporting: boo
                 value,
             );
         }
-        if s.heavy_since.is_none() {
+        if s.heavy_since != Some(since) {
             return Tick::Hold(Stepping {
                 heavy_since: Some(since),
                 ..s
@@ -504,6 +546,7 @@ mod tests {
             shadow_ms: None,
             fresh: false,
             unknown: false,
+            apart: false,
         }
     }
 
@@ -518,6 +561,7 @@ mod tests {
             shadow_ms: Some(shadow),
             fresh: true,
             unknown: false,
+            apart: false,
         }
     }
 
@@ -735,8 +779,8 @@ mod tests {
     fn the_steps_end_at_the_users_distance_even_where_it_is_heavy() {
         let t0 = Instant::now();
         let (s, dd) = start(None, 256.0, t0);
-        // heavy at 256 m only: the steps reach it and end there, as the
-        // Legacy Viewer's do; what comes after the arrival is Autotune's
+        // heavy at 256 m only: the steps reach it and end there, as
+        // Firestorm's do; what comes after the arrival is Autotune's
         let scene = |dd: f32| if dd >= 256.0 { load(0, 120.0, 60.0) } else { load(0, 8.0, 2.0) };
         let (mut s, mut dd) = (s, dd);
         let mut t = Duration::ZERO;
@@ -840,6 +884,8 @@ mod tests {
             gpu_ms: Some(gpu),
             shadow_ms: Some(shadow),
             photo: false,
+            timer: 1,
+            at: Instant::now(),
         }
     }
 
@@ -866,7 +912,12 @@ mod tests {
         assert_eq!(r.load(0, photo), stale(120.0, 4.0));
         assert_eq!(r.load(0, photo), stale(120.0, 4.0));
         // the world's frame a photo's job waits through is the world's
-        assert_eq!(r.load(0, world(4, 130.0, 4.0)), load(0, 130.0, 4.0));
+        let after = Load {
+            apart: true,
+            ..load(0, 130.0, 4.0)
+        };
+        assert_eq!(r.load(0, world(4, 130.0, 4.0)), after);
+        assert_eq!(r.load(0, world(5, 130.0, 4.0)), load(0, 130.0, 4.0));
         // a device without timestamps
         let none = Measure {
             read: 0,
@@ -874,6 +925,8 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            timer: 1,
+            at: Instant::now(),
         };
         assert_eq!(Readback::default().load(0, none), quiet());
         // a heavy readback seen again and again never steps back
@@ -901,7 +954,7 @@ mod tests {
     fn an_arrival_forgets_the_times_of_the_place_left() {
         let mut r = Readback::default();
         r.load(0, world(7, 120.0, 60.0));
-        r.arrived(7);
+        r.arrived(7, 1);
         let quiet = || Load { unknown: true, ..quiet() };
         assert_eq!(r.load(0, world(7, 120.0, 60.0)), quiet());
         // its frames still in flight
@@ -918,15 +971,17 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            timer: 1,
+            at: Instant::now(),
         };
         assert_eq!(r.load(0, none), stale(90.0, 4.0));
         assert_eq!(r.load(0, world(first, 90.0, 4.0)), stale(90.0, 4.0));
-        r.arrived(0);
+        r.arrived(0, 1);
         r.load(0, none);
         assert_eq!(r.load(0, world(first + 1, 120.0, 60.0)), quiet());
         // a renderer made again after a lost card counts from 1, and draws
         // the place the avatar is at
-        r.arrived(first + 1);
+        r.arrived(first + 1, 1);
         r.renderer_replaced(true);
         assert!(r.load(0, none).unknown, "its timers are known, and have told nothing yet");
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
@@ -973,6 +1028,8 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            timer: 1,
+            at: Instant::now(),
         };
         assert_eq!(untimed.load(0, none), quiet());
         // a card with timers is waited for from before its first frame: the
@@ -990,16 +1047,61 @@ mod tests {
     }
 
     /// The headset counts its measures apart from the window's: put on during
-    /// the climb, its heavy frames count too, whatever the window's number was.
+    /// the climb, its heavy frames count too, whatever the numbers were.
     #[test]
     fn another_counter_is_followed_from_where_it_is() {
-        let mut r = Readback::default();
-        r.arrived(4000);
-        r.load(0, world(4001 + READS_IN_FLIGHT, 20.0, 5.0));
-        r.stepped();
-        assert!(!r.load(0, world(3, 120.0, 60.0)).fresh);
-        assert!(!r.load(0, world(3 + READS_IN_FLIGHT, 120.0, 60.0)).fresh);
-        assert!(r.load(0, world(4 + READS_IN_FLIGHT, 120.0, 60.0)).fresh);
+        let eye = |read| Measure {
+            timer: 2,
+            ..world(read, 120.0, 60.0)
+        };
+        for first in [3, 9000] {
+            let mut r = Readback::default();
+            r.arrived(4000, 1);
+            assert!(r.load(0, world(4001 + READS_IN_FLIGHT, 20.0, 5.0)).fresh);
+            r.stepped();
+            // the window's times say nothing of the headset's
+            assert_eq!(r.load(0, eye(first)), Load { unknown: true, ..quiet() });
+            assert!(!r.load(0, eye(first + READS_IN_FLIGHT)).fresh);
+            let load = r.load(0, eye(first + 1 + READS_IN_FLIGHT));
+            assert!(load.fresh && load.apart);
+            assert!(!r.load(0, eye(first + 2 + READS_IN_FLIGHT)).apart);
+        }
+    }
+
+    /// Two heavy frames with a photo, or a stretch without measures, between
+    /// them are not a heavy run; a slow GPU's, a frame each, are.
+    #[test]
+    fn heavy_frames_apart_are_no_heavy_run() {
+        let t0 = Instant::now();
+        let (s, _) = start(None, 256.0, t0);
+        let s = Stepping { step: 128.0, ..s };
+        let at_ms = |ms: u64| t0 + Duration::from_millis(ms);
+        let heavy = |read, gpu, ms| Measure {
+            at: at_ms(ms),
+            ..world(read, gpu, 60.0)
+        };
+        let then = |frames: u32, photo: bool, gpu: f32, ms: u64| {
+            let mut r = Readback::default();
+            let Tick::Hold(s) = at(s, 128.0, true, false, r.load(0, heavy(1, gpu, 0)), t0) else {
+                panic!("a run starts");
+            };
+            for _ in 0..frames {
+                r.load(0, heavy(1, gpu, ms / 2));
+            }
+            if photo {
+                let m = heavy(2, gpu, ms / 2);
+                r.load(0, Measure { photo, ..m });
+            }
+            at(s, 128.0, true, false, r.load(0, heavy(3, gpu, ms)), at_ms(ms))
+        };
+        let restarted = |tick, ms| matches!(tick, Tick::Hold(s) if s.heavy_since == Some(at_ms(ms)) && s.step == 128.0);
+        assert!(restarted(then(100, false, 120.0, 3000), 3000), "no measure for 3 s");
+        assert!(restarted(then(0, true, 120.0, 600), 600), "a photo between");
+        // one long run: slow frames, whichever of the two is slow
+        assert!(matches!(then(100, false, 1000.0, 3000), Tick::Step(_, 64.0)));
+        assert!(matches!(then(2, false, 120.0, 3000), Tick::Step(_, 64.0)));
+        // measures that always come apart do not hold the steps for ever
+        assert!(matches!(then(100, false, 120.0, 60_000), Tick::Step(_, 64.0)));
     }
 
     /// The GPU gives a frame's times a few frames late: those of frames
@@ -1025,14 +1127,16 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
+            timer: 1,
+            at: Instant::now(),
         };
         // no timers: nothing to wait for
         let mut r = Readback::default();
-        r.arrived(0);
+        r.arrived(0, 1);
         assert_eq!(r.load(0, none(false)), quiet());
         // timers, and nothing back from them yet
         let mut r = Readback::default();
-        r.arrived(0);
+        r.arrived(0, 1);
         assert!(r.load(0, none(true)).unknown);
         // statistics left empty do not take the timers away
         assert!(r.load(0, none(false)).unknown);
@@ -1041,7 +1145,7 @@ mod tests {
         // the login screen's frames, measured before any step, are not the
         // place's
         let mut r = Readback::default();
-        r.arrived(300);
+        r.arrived(300, 1);
         for read in 300..=300 + READS_IN_FLIGHT {
             assert_eq!(r.load(0, world(read, 2.0, 0.5)), Load { unknown: true, ..quiet() });
         }
@@ -1049,7 +1153,7 @@ mod tests {
         // nor when the arrival comes with a frame that tells no measure, the
         // GPU still busy
         let mut r = Readback::default();
-        r.arrived(0);
+        r.arrived(0, 1);
         assert!(r.load(0, none(true)).unknown);
         for read in 300..=300 + READS_IN_FLIGHT {
             assert_eq!(r.load(0, world(read, 2.0, 0.5)), Load { unknown: true, ..quiet() });
