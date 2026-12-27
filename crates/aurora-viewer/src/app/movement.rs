@@ -531,6 +531,11 @@ impl App {
                 &at,
             ) - level
         });
+        self.world.water_float.quick = if self.scene.lists.water_sea.curls.count() > 0 {
+            aurora_render::water_barrel::MAX_FLOAT_SPEED
+        } else {
+            0.0
+        };
         self.world.water_float.update(
             self.world.main_region.unwrap_or(0),
             position,

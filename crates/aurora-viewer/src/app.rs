@@ -8283,7 +8283,8 @@ impl App {
             .main()
             .map_or(Vec3::ZERO, |r| r.wind.velocity(self.camera.position, r.heightmap.size_x as f32))
             .truncate();
-        sea.wind(region, weather)
+        let wind = sea.wind(region, weather);
+        if self.demo { crate::demo::water::swung(wind) } else { wind }
     }
 
     /// audio_update_wind: the wind at our avatar, heard while flying above

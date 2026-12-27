@@ -11,6 +11,10 @@ pub struct Follower {
     previous: Option<(u64, Vec3, f32)>,
     z: f32,
     surface: bool,
+    /// How much faster than `MAX_RISE` the sea may lift it now (m/s): the
+    /// curling wave's face goes by quicker than a swell's
+    /// (aurora_render::water_barrel), 0 without one.
+    pub quick: f32,
 }
 
 impl Follower {
@@ -75,7 +79,8 @@ impl Follower {
         // shallows), as fast as its crests rise, as for a floating object
         // (water_ride.rs).
         let change = (target.clamp(-MAX_HEAVE, MAX_HEAVE) - self.z) * (1.0 - (-dt / 0.10).exp());
-        self.z += change.clamp(-MAX_RISE * dt, MAX_RISE * dt);
+        let rise = MAX_RISE + self.quick.max(0.0);
+        self.z += change.clamp(-rise * dt, rise * dt);
         if self.z.abs() < 0.0001 {
             self.z = 0.0;
         }

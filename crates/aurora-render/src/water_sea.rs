@@ -45,7 +45,7 @@ pub fn developed(speed: f32) -> (f32, f32) {
     (height, TAU * G / (omega * omega))
 }
 
-/// What the shaders read (`WaterSea`): 16 × vec4.
+/// What the shaders read (`WaterSea`, but for `curls`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Sea {
@@ -109,6 +109,9 @@ pub struct Sea {
     /// `WindFrame`), so that what is drawn in it turns with the wind about
     /// the camera, not about the region's corner; z, w unused.
     pub turn: [f32; 4],
+    /// The crests that curl over (water_curl.rs finds and follows them; none
+    /// by default). The shaders read them beside `WaterSea`, not in it.
+    pub curls: crate::water_barrel::Curls,
 }
 
 /// The share of the sea's surface whitecaps cover in a wind of `speed` m/s
@@ -309,8 +312,11 @@ impl Sea {
             let k = TAU / (peak * TRAIN_LENGTH[i]);
             let a = (steep * TRAIN_STEEPNESS[i] / k).min(highest);
             let d = Vec2::from_angle(TRAIN_ANGLE[i] * spread).rotate(if i == 0 { swell } else { heading });
-            self.trains[i] = [d.x, d.y, k, a];
             self.omega[i] = (G * k).sqrt();
+            // (the main swell, raised over deep water, keeps its period and
+            // shortens as it comes over the region's bottom)
+            let k = if i == 0 { over_the_bottom(self.omega[0]) } else { k };
+            self.trains[i] = [d.x, d.y, k, a];
         }
         // (shore[0], the sea grid's crossfade, is the scene's to set; the
         // rest the spectrum's, SeaDriver::advance)
@@ -405,7 +411,7 @@ impl Sea {
             Main {
                 amp: a0 * shadow * ocean * at.swell.map_or(1.0, |s| s.fade),
                 height: 2.0 * a0,
-                length: TAU / self.trains[0][2].max(1e-4),
+                length: self.deep_length(),
                 take: 0.0,
                 phase: self.phase[0],
                 omega: self.omega[0],
@@ -579,6 +585,16 @@ impl Sea {
         swell.phase + swell.turn - (phase + omega * (time - self.frame[2]))
     }
 
+    /// How far ahead of its phase's crest (`crest_phase`) the main swell's
+    /// top is drawn where the sea is read as `at` (rad): it leans forward
+    /// as it breaks (`Local::lean`, as `open`), by metres (water_curl.rs).
+    pub fn crest_lead(&self, xy: Vec2, at: &SeaPoint) -> f32 {
+        let swell = self.swell_at(xy, at);
+        let lean = self.local(at, swell.shadow, swell.chop).lean;
+        // (the top is where θ - lean·sin θ is a quarter turn)
+        (0..4).fold(lean, |lead: f32, _| lean * lead.cos())
+    }
+
     /// The main wave's set at `p` at `time` (`wave_set`), for itself and
     /// for the one reaching the shore (`Sea::local_in_set`), `swell` read at
     /// `xy` nearby: `p` is where the water drawn at `xy` comes from, where
@@ -647,7 +663,13 @@ impl Sea {
     /// slides up the sand); up to ~3 they plunge; past that they crash on
     /// what stands steep (rocks, a wall). Same as `water_sea_surf`.
     pub fn surf(&self, slope: f32) -> f32 {
-        surf_similarity(slope, 2.0 * self.trains[0][3], TAU / self.trains[0][2].max(1e-4))
+        surf_similarity(slope, 2.0 * self.trains[0][3], self.deep_length())
+    }
+
+    /// The main swell's length in deep water (m), by its period: its train's
+    /// own is the one it has over the region's bottom (`over_the_bottom`).
+    pub(crate) fn deep_length(&self) -> f32 {
+        TAU * G / (self.omega[0] * self.omega[0]).max(1e-3)
     }
 
     /// Height of the displayed macro surface over a still `level`, at
@@ -920,8 +942,31 @@ pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 /// How long the wind chop and the swell take to turn with the wind (s).
 const CHOP_TURN: f32 = 20.0;
 const SWELL_TURN: f32 = 240.0;
+/// The swell's under a wind set by hand (s): whoever turns it waits to see
+/// the waves come round, and took minutes of nothing for a slider that does
+/// not work (the human, 2026-12-26). It lies low while the wind is across it
+/// (down to this share of its height), as its crests sweep round.
+const SWELL_TURN_SET: f32 = 20.0;
+const SWELL_LULL: f32 = 0.45;
 /// How long the swell takes to follow the wind's speed (s).
 const SWELL_EASE: f32 = 90.0;
+
+/// The wavenumber (rad/m) of a swell of angular frequency `omega` over open
+/// water `OPEN_DEPTH` deep: ω² = g·k·tanh(k·d). The sea grid slows it from
+/// there on by the depth (the viewer's water_shelter.rs `index`), so by its
+/// deep water length a storm's swell ran nearly twice too fast all over a
+/// region ("in fast forward", the human, 2026-12-26).
+fn over_the_bottom(omega: f32) -> f32 {
+    let deep = omega * omega / G;
+    // (Newton's, from Eckart's approximation: under 0.1 % in three steps)
+    let mut kd = deep * OPEN_DEPTH;
+    kd /= kd.tanh().max(1e-6).sqrt();
+    for _ in 0..3 {
+        let t = kd.tanh();
+        kd -= (kd * t - deep * OPEN_DEPTH) / (t + kd * (1.0 - t * t)).max(1e-6);
+    }
+    kd / OPEN_DEPTH
+}
 
 /// How the Sea panel shapes the sea the wind raises (the viewer's
 /// `SeaSettings`): each 1 by default.
@@ -948,6 +993,13 @@ pub struct SeaTune {
     /// limit). The swell and the chop are scaled down together to keep
     /// under it (the shallows still raise the swell a little).
     pub max_height: f32,
+    /// Whether the swell curls over where the bottom rises to it
+    /// (water_curl.rs); without, it breaks as a leaning crest everywhere.
+    pub curls: bool,
+    /// Whether the wind is set by hand (the Sea panel's own wind): the swell
+    /// then comes round to it within the minute, not over several
+    /// (`SWELL_TURN_SET`).
+    pub wind_set: bool,
 }
 
 impl Default for SeaTune {
@@ -961,6 +1013,8 @@ impl Default for SeaTune {
             spray: 1.0,
             spectrum: Some(Spectrum::Jonswap),
             max_height: f32::INFINITY,
+            curls: true,
+            wind_set: false,
         }
     }
 }
@@ -1057,6 +1111,8 @@ pub struct SeaDriver {
     /// minute and a half (a gusty region's wind once changed its length and
     /// height every few seconds, and baked its refraction again each time).
     swell_speed: f32,
+    /// How low the swell lies as it turns to a wind set by hand (0 to 1).
+    lull: f32,
     last: Option<f32>,
     /// The wind sea as a spectrum, when on (`set_spectrum`), its worker,
     /// and its maps.
@@ -1114,6 +1170,7 @@ impl Default for SeaDriver {
             swell: Vec2::new(sea.wind[0], sea.wind[1]),
             speed: sea.wind[2],
             swell_speed: sea.wind[2],
+            lull: 0.0,
             sea,
             last: None,
             ocean: None,
@@ -1222,14 +1279,20 @@ impl SeaDriver {
         let tau = if target > self.speed { 6.0 } else { 15.0 };
         self.speed += (target - self.speed) * (1.0 - (-dt / tau).exp());
         self.swell_speed += (self.speed - self.swell_speed) * (1.0 - (-dt / SWELL_EASE).exp());
+        let mut lull = 0.0;
         if let Some(to) = wind.try_normalize() {
             let turn = |from: Vec2, tau: f32| {
                 let k = 1.0 - (-dt / tau).exp();
                 Vec2::from_angle(from.angle_to(to) * k).rotate(from).normalize_or(to)
             };
             self.heading = turn(self.heading, CHOP_TURN);
-            self.swell = turn(self.swell, SWELL_TURN);
+            self.swell = turn(self.swell, if self.tune.wind_set { SWELL_TURN_SET } else { SWELL_TURN });
+            if self.tune.wind_set {
+                lull = smoothstep(0.15, 0.9, self.swell.angle_to(to).abs());
+            }
         }
+        // (eased: a wind turned at one go does not drop it at one go)
+        self.lull += (lull - self.lull) * (1.0 - (-dt / 3.0).exp());
         let sea = &mut self.sea;
         // the phases reach `time` at the old speeds
         for i in 0..SEA_TRAINS {
@@ -1259,7 +1322,8 @@ impl SeaDriver {
         // twice the swell's amplitude and the chop's significant height)
         let tune = self.tune;
         let finite = |v: f32, or: f32| if v.is_finite() { v.max(0.0) } else { or };
-        let (swell_scale, chop_scale) = (finite(tune.swell, 1.0), finite(tune.chop, 1.0));
+        let lying = 1.0 - (1.0 - SWELL_LULL) * self.lull;
+        let (swell_scale, chop_scale) = (finite(tune.swell, 1.0) * lying, finite(tune.chop, 1.0));
         // the spectrum's crests sharpen with the wind, as the trains'
         let chop = (0.6 + 0.4 * sea.frame[3]) * finite(tune.choppiness, 1.0);
         let fetch = finite(tune.fetch, crate::water_fft::FETCH);
@@ -1430,6 +1494,51 @@ mod tests {
         assert!((lake_sea.chop_height([1.0, 0.0]) - 2.0).abs() < 1e-6);
     }
 
+    /// The swell goes as fast as a real one of its period does over the
+    /// open water's depth, however long.
+    #[test]
+    fn a_long_swell_goes_no_faster_than_its_depth_lets_it() {
+        for length in [10.0, 49.0, 120.0, 389.0, 600.0] {
+            let omega = (G * TAU / length).sqrt();
+            let k = over_the_bottom(omega);
+            assert!((G * k * (k * OPEN_DEPTH).tanh() / (omega * omega) - 1.0).abs() < 1e-3, "{length} m");
+            assert!(omega / k <= (G * OPEN_DEPTH).sqrt(), "{length} m");
+        }
+        let mut storm = Sea::default();
+        storm.shape(Vec2::X, 21.6);
+        let speed = storm.omega[0] / storm.trains[0][2];
+        assert!((12.0..14.0).contains(&speed), "{speed} m/s");
+    }
+
+    /// A wind turned by hand brings the swell round within the minute, low
+    /// as it turns and as high as before once round; the region's does not.
+    #[test]
+    fn a_wind_set_by_hand_turns_the_swell() {
+        let swing = |wind_set: bool| {
+            let mut driver = SeaDriver::default();
+            driver.set_tune(SeaTune {
+                spectrum: None,
+                wind_set,
+                ..SeaTune::default()
+            });
+            let before = driver.advance(1.0, Vec2::new(12.0, 0.0), Vec2::ZERO);
+            let mut low = f32::MAX;
+            for i in 0..600 {
+                low = low.min(driver.advance(1.0 + i as f32 * 0.1, Vec2::new(0.0, 12.0), Vec2::ZERO).trains[0][3]);
+            }
+            let after = driver.sea();
+            (
+                after.trains[0][1],
+                low / before.trains[0][3],
+                after.trains[0][3] / before.trains[0][3],
+            )
+        };
+        let (round, low, back) = swing(true);
+        assert!(round > 0.99 && low < 0.7 && back > 0.95, "{round} {low} {back}");
+        let (round, low, _) = swing(false);
+        assert!(round < 0.5 && low > 0.95, "{round} {low}");
+    }
+
     #[test]
     fn a_near_gale_raises_a_real_open_sea() {
         // Pierson-Moskowitz at 16 m/s: 5.5 m, the peak some 210 m long
@@ -1441,7 +1550,8 @@ mod tests {
                 driver.advance(i as f32 * 0.5, Vec2::new(speed, 0.0), Vec2::ZERO);
             }
             let sea = driver.sea();
-            (2.0 * sea.trains[0][3], TAU / sea.trains[0][2])
+            // (its length in deep water, by its period)
+            (2.0 * sea.trains[0][3], TAU * G / (sea.omega[0] * sea.omega[0]))
         };
         let (gale, long) = open(16.0);
         assert!(gale > 4.5 && gale < 6.0 && long > 180.0, "{gale} {long}");

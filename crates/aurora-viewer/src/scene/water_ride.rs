@@ -125,6 +125,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
     }
     // the sea under each hull, over its whole footprint (with the hull's
     // place in `afloat`: each sea goes to its own boat)
+    let barrel = |p: Vec2| aurora_render::water_barrel::heights(sea, p).map_or(0.0, |h| h.float);
     let under: Vec<(usize, HullSea)> = crate::frame_par::filter_map_indexed(&afloat, HULL_GRAIN, |i, a| {
         let side = a.forward.perp();
         let c = (a.root + a.turn * a.hull.centre).truncate();
@@ -139,7 +140,10 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             samples[n] = (along, across, sea_at(c + a.forward * along + side * across));
             n += 1;
         }
-        Some((i, fit_hull(&samples[..n])))
+        let mut under = fit_hull(&samples[..n]);
+        // (the curling wave holds it up apart from its heave: `Rides::lift`)
+        under.heave -= barrel(c);
+        Some((i, under))
     });
     let mut targets = Vec::new();
     let mut hulls = Vec::new();
@@ -153,7 +157,8 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             length: 2.0 * a.flat.x,
             beam: 2.0 * a.flat.y,
         };
-        targets.push((a.id, under, a.forward.extend(0.0), pivot, size));
+        let lift = barrel((a.root + a.turn * a.hull.centre).truncate());
+        targets.push((a.id, under, a.forward.extend(0.0), pivot, size, lift));
         hulls.push((a.id, a.root, a.turn, a.hull.whole_centre, a.hull.whole_half));
     }
     let keep: Vec<_> = targets.iter().map(|t| t.0).collect();
@@ -161,10 +166,11 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
     for id in world.water_ride.release(&keep, time) {
         set_riding(world, &id, false);
     }
-    for (id, under, forward, pivot, size) in targets {
+    for (id, under, forward, pivot, size, lift) in targets {
         if world.water_ride.follow(id, time, under, forward, pivot, size) {
             set_riding(world, &id, true);
         }
+        world.water_ride.lift(&id, lift);
     }
     let on = standing_on_decks(world, &hulls, now);
     world.water_ride.stand(&on, time);

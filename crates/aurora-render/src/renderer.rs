@@ -1874,6 +1874,7 @@ struct Pipelines {
     water_particles: wgpu::RenderPipeline,
     water_particles_under: wgpu::RenderPipeline,
     water_crest_mist: wgpu::RenderPipeline,
+    water_curl_spray: wgpu::RenderPipeline,
     /// Rain prototype (`vs_rain` in env.wgsl, `AURORA_RAIN`).
     rain: wgpu::RenderPipeline,
     /// Aurora Weather's debris (debris.rs, `vs_debris`): cards and points
@@ -9477,6 +9478,16 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("crest fuzz", "vs_water_crest_mist", "fs_water_particle")
         });
+        // the curling waves' spray (env.wgsl vs_water_curl_spray)
+        let water_curl_spray = pipe(PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            blend: Some(suppress),
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base("curling wave spray", "vs_water_curl_spray", "fs_water_particle")
+        });
         let water_particles_under = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -10588,6 +10599,7 @@ impl Backend {
             water_particles: water_particles.resolve(&mut done),
             water_particles_under: water_particles_under.resolve(&mut done),
             water_crest_mist: water_crest_mist.resolve(&mut done),
+            water_curl_spray: water_curl_spray.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
             gift_light: gift_light.resolve(&mut done),
@@ -21235,6 +21247,11 @@ impl Backend {
         } else {
             self.water_effects.crest_mist
         };
+        let curl_spray = if f.cutout || f.scene_paused {
+            0
+        } else {
+            self.water_effects.curl_spray
+        };
         // (none once the camera is too far from my avatar to see them,
         // `RainLook::fall_seen`: the drops' box goes with the camera, and
         // kilometres up it drew a snowfall in the sky, its far layers and
@@ -21667,6 +21684,10 @@ impl Backend {
             if crest_mist > 0 {
                 pass.set_pipeline(&self.pipelines.water_crest_mist);
                 pass.draw(0..crate::water_effects::WATER_PARTICLE_VERTICES, 0..crest_mist);
+            }
+            if curl_spray > 0 {
+                pass.set_pipeline(&self.pipelines.water_curl_spray);
+                pass.draw(0..crate::water_effects::WATER_PARTICLE_VERTICES, 0..curl_spray);
             }
             pass_mark(pass, MARK_RAIN_BEGIN);
             if rain_drops > 0 {

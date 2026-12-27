@@ -72,6 +72,9 @@ pub struct Effects {
     /// Spray blown off the breaking crests in a strong wind
     /// (water_spindrift.rs).
     spindrift: super::water_spindrift::Spindrift,
+    /// The crests of the swell that curl over, near the camera
+    /// (aurora_render::water_curl).
+    curls: aurora_render::water_curl::CurlDriver,
     /// The sea grid's shelter prims at the last scan (full id, local id,
     /// where and how big, quantized as the grid's signature), and those
     /// seen moving or dropping out while near the water, with when: left out
@@ -588,6 +591,7 @@ impl Effects {
             self.sea_grid = None;
             self.sea_waiting = None;
             self.sea_baking = None;
+            self.curls.clear();
             self.bed = Default::default();
             // (what was sampled there goes at once, not at the next look)
             self.ground_at = f32::NEG_INFINITY;
@@ -1381,6 +1385,25 @@ impl Scene {
         self.lists.water_spray = if waves && settings.splashes { tune.spray } else { 0.0 };
         // (the CPU's samplers read the maps of this frame, as the GPU)
         effects.ground.ocean = effects.sea.maps();
+        // the crests that curl over where the bottom rises to them
+        self.lists.water_sea.curls = if waves && tune.curls {
+            // (the crossfade the shaders read this frame, set below)
+            let mut sea = self.lists.water_sea;
+            sea.shore[0] = effects.sea_grid.as_ref().map_or(1.0, |g| g.blend(time));
+            let ground = &effects.ground;
+            let probe = |p: glam::Vec2| {
+                let [bed, level] = ground.sample(p).unwrap_or([0.0, 20.0]);
+                ground.sea_point(p, &sea, level - bed)
+            };
+            effects.curls.update(&probe, &sea, eye.truncate(), time)
+        } else {
+            effects.curls.clear();
+            Default::default()
+        };
+        // (a curl moves the surface past a patch's own square by more than
+        // its height)
+        self.water.bulge = self.lists.water_sea.curls.top() * 1.5;
+        self.water.fine = super::water::Fine::of(&self.lists.water_sea.curls);
         // waves crashing on walls and rocks throw up spray (water_crash.rs)
         if waves && settings.splashes {
             let sea = &self.lists.water_sea;

@@ -4463,7 +4463,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
 }
 
 // Local water controls and history. Opaque GTAO depth is never overwritten.
-struct WaterFxControls { area: vec4<f32>, previous: vec4<f32>, clock: vec4<f32>, counts: vec4<u32>, sea_area: vec4<f32>, sea: WaterSea, fine: vec4<f32>, wet: vec4<f32> };
+struct WaterFxControls { area: vec4<f32>, previous: vec4<f32>, clock: vec4<f32>, counts: vec4<u32>, sea_area: vec4<f32>, sea: WaterSea, curls: array<vec4<f32>,208>, fine: vec4<f32>, wet: vec4<f32>, sections: array<vec4<f32>,150> };
 struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> };
 @group(0) @binding(15) var water_field: texture_2d<f32>;
 @group(0) @binding(16) var<storage, read> water_events: array<WaterFxEvent>;
@@ -4474,6 +4474,141 @@ struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> 
 // displacement and slopes, then the foam; `fine` in water_fx says whether
 // they hold this frame's sea and their tiles
 @group(0) @binding(45) var water_fine: texture_2d_array<f32>;
+struct WaterBarrel {
+    // what it moves the surface by (m)
+    offset: vec3<f32>,
+    // the surface's tangents, along the way it goes and along its crest
+    ahead: vec3<f32>,
+    along: vec3<f32>,
+    // x its stage (0: none here), y the section's point (0..24), z how far
+    // along its crest (m), w its share (its ends run out flat)
+    at: vec4<f32>,
+    // xy the way it goes, z its height (m)
+    way: vec3<f32>,
+};
+// Point i of the curling waves' section at a stage, in wave heights (ahead,
+// up): `sections` holds water_barrel.rs KEYS, 25 points for each stage of
+// its life with the next stage's beside them. (In the uniform: as a constant
+// here, read at a place found as it runs, the table was copied at every
+// reading, and cost all that the curling waves did, a quarter of the
+// water's time.)
+fn water_barrel_key(stage: f32, i: i32) -> vec2<f32> {
+    let k=clamp(i32(stage),0,5);
+    let pair=water_fx.sections[k*25+clamp(i,0,24)];
+    return mix(pair.xy,pair.zw,stage-f32(k));
+}
+// The section of a stage at point u (xy), and its derivative by u (zw).
+fn water_barrel_section(stage: f32, u: f32) -> vec4<f32> {
+    let i=clamp(i32(u),0,23);let t=u-f32(i);
+    let a=water_barrel_key(stage,i-1);let b=water_barrel_key(stage,i);
+    let c=water_barrel_key(stage,i+1);let d=water_barrel_key(stage,i+2);
+    let p=c-a;let q=2.0*a-5.0*b+4.0*c-d;let r=3.0*b-a-3.0*c+d;
+    return vec4<f32>(0.5*(2.0*b+p*t+q*t*t+r*t*t*t),0.5*(p+2.0*q*t+3.0*r*t*t));
+}
+// The crest of wave c, `along` metres from its first node (water_barrel.rs
+// `Curls::node`): where it is ahead (m), its height, its stage, its share.
+fn water_barrel_node(c: i32, along: f32) -> vec4<f32> {
+    let f=along/water_fx.curls[c*2+1].x;
+    if(f<=0.0||f>=23.0){return vec4<f32>(0.0);}
+    let i=i32(floor(f+0.5));let s=f-f32(i);
+    let first=16+c*24;
+    return water_fx.curls[first+max(i-1,0)]*(0.5*(0.5-s)*(0.5-s))+water_fx.curls[first+i]*(0.75-s*s)+water_fx.curls[first+min(i+1,23)]*(0.5*(0.5+s)*(0.5+s));
+}
+// How many times as wide as its section a wave is (water_barrel.rs `wide`):
+// a broad low swell at first, drawn together as it stands up.
+fn water_barrel_wide(stage: f32) -> f32 { return 3.0-2.0*smoothstep(0.2,1.6,stage); }
+// Whether wave c may move the surface at p: xy p along its way and along
+// its crest, z 1 or 0.
+fn water_barrel_near(c: i32, p: vec2<f32>) -> vec3<f32> {
+    let base=water_fx.curls[c*2];let reach=water_fx.curls[c*2+1];
+    let q=vec2<f32>(dot(p,base.xy)-base.z,dot(p,vec2<f32>(-base.y,base.x))-base.w);
+    let near=q.y>0.0&&q.y<reach.x*23.0&&q.x>reach.z&&q.x<reach.w;
+    return vec3<f32>(q,select(0.0,1.0,near));
+}
+// The curling wave at the surface's point that lies at p, with its sheet's
+// tangents: the one that moves it the most (`offset`: all of them). Its
+// slope along the crest comes from the same reading as its place, by the
+// slopes of its nodes' curve and of its section over the stage: read again a
+// step along the crest, it cost each of the water's pixels twice.
+fn water_barrel(p: vec2<f32>) -> WaterBarrel {
+    var out=WaterBarrel(vec3<f32>(0.0),vec3<f32>(1.0,0.0,0.0),vec3<f32>(0.0,1.0,0.0),vec4<f32>(0.0),vec3<f32>(1.0,0.0,1.0));
+    var most=0.0;
+    for(var c=0;c<8;c++) {
+        let reach=water_fx.curls[c*2+1];
+        if(reach.y<=0.0){break;}
+        let q=water_barrel_near(c,p);
+        if(q.z==0.0){continue;}
+        // (its nodes' curve there, `water_barrel_node`, and its slope a metre)
+        let f=q.y/reach.x;
+        let i=i32(floor(f+0.5));let s=f-f32(i);
+        let first=16+c*24;
+        let n0=water_fx.curls[first+max(i-1,0)];let n1=water_fx.curls[first+i];let n2=water_fx.curls[first+min(i+1,23)];
+        let node=n0*(0.5*(0.5-s)*(0.5-s))+n1*(0.75-s*s)+n2*(0.5*(0.5+s)*(0.5+s));
+        if(node.w<=0.001||node.z<=0.0||node.z>=6.0){continue;}
+        let wide=water_barrel_wide(node.z);
+        let x=(q.x-node.x)/(node.y*wide);
+        let u=(x+3.5)*4.0;
+        if(u<=0.0||u>=24.0){continue;}
+        let slopes=(n0*(s-0.5)-n1*(2.0*s)+n2*(s+0.5))/reach.x;
+        // its section there, with its slopes by u and by the stage
+        let j=clamp(i32(u),0,23);let t=u-f32(j);
+        let k=clamp(i32(node.z),0,5);let into=node.z-f32(k);
+        let a=water_fx.sections[k*25+max(j-1,0)];let b=water_fx.sections[k*25+j];
+        let d=water_fx.sections[k*25+j+1];let e=water_fx.sections[k*25+min(j+2,24)];
+        let v1=d-a;let v2=2.0*a-5.0*b+4.0*d-e;let v3=3.0*b-a-3.0*d+e;
+        let both=0.5*(2.0*b+v1*t+v2*t*t+v3*t*t*t);
+        let steep=0.5*(v1+2.0*v2*t+3.0*v3*t*t);
+        let at=mix(both.xy,both.zw,into);
+        let by_u=mix(steep.xy,steep.zw,into);
+        let by_stage=both.zw-both.xy;
+        let by=(at-vec2<f32>(x,0.0))*vec2<f32>(wide,1.0)*node.y*node.w;
+        let way=water_fx.curls[c*2].xy;let side=vec2<f32>(-way.y,way.x);
+        out.offset+=vec3<f32>(way*by.x,by.y);
+        let size=dot(by,by)+1e-6;
+        if(size<=most){continue;}
+        most=size;
+        // (how it changes along the crest: its place, height, width, stage
+        // and share each do)
+        let r=clamp((node.z-0.2)/1.4,0.0,1.0);
+        let widens=-2.0*6.0*r*(1.0-r)/1.4*slopes.z/wide;
+        let grows=slopes.y/node.y;
+        let moves=-slopes.x/(node.y*wide)-x*(grows+widens);
+        let shape=by_u*4.0*moves+by_stage*slopes.z-vec2<f32>(moves,0.0);
+        let next=shape*vec2<f32>(wide,1.0)*node.y*node.w+by*(grows+slopes.w/node.w+vec2<f32>(widens,0.0));
+        let slope=mix(vec2<f32>(1.0,0.0),by_u*vec2<f32>(4.0,4.0/wide),node.w);
+        out.ahead=vec3<f32>(way*slope.x,slope.y);
+        out.along=vec3<f32>(side+way*next.x,next.y);
+        out.at=vec4<f32>(node.z,u,q.y,node.w);
+        out.way=vec3<f32>(way,node.y);
+    }
+    return out;
+}
+// The lowest of the curling waves' sheets over p (m, water_barrel.rs
+// Heights::low): the tube's floor under the lip, where what stands in the
+// tube is in the air.
+fn water_barrel_low(p: vec2<f32>) -> f32 {
+    var total=0.0;
+    for(var c=0;c<8;c++) {
+        if(water_fx.curls[c*2+1].y<=0.0){break;}
+        let q=water_barrel_near(c,p);
+        if(q.z==0.0){continue;}
+        let node=water_barrel_node(c,q.y);
+        if(node.w<=0.001||node.z<=0.0||node.z>=6.0){continue;}
+        let x=(q.x-node.x)/(node.y*water_barrel_wide(node.z));
+        if(x<=-3.5||x>=2.5){continue;}
+        var low=1e9;
+        var a=vec2<f32>(-3.5,0.0);
+        for(var j=1;j<=48;j++) {
+            let u=f32(j)*0.5;
+            let rest=vec2<f32>(u*0.25-3.5,0.0);
+            let b=rest+(water_barrel_section(node.z,u).xy-rest)*node.w;
+            if((a.x-x)*(b.x-x)<=0.0&&abs(b.x-a.x)>1e-6){low=min(low,mix(a.y,b.y,(x-a.x)/(b.x-a.x)));}
+            a=b;
+        }
+        total+=select(low*node.y,0.0,low>1e8);
+    }
+    return total;
+}
 fn water_fx_on(bit: u32) -> bool { return WATER_FX_PATH && (water_fx.counts.z & bit) != 0u; }
 fn water_fx_uv(p: vec2<f32>) -> vec2<f32> { return (p - water_fx.area.xy) / max(water_fx.area.z,1.0); }
 fn water_fx_bed(p: vec2<f32>) -> vec2<f32> {
@@ -4812,7 +4947,8 @@ fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
 // (`_noinline`: our naga keeps it a call on Metal. Apple's shader compiler
 // crashed on some of the scene's fragments with this code in them.)
 fn water_fx_under_waves_noinline(world_pos: vec3<f32>) -> bool {
-    let still = water_fx_bed(world_pos.xy).y;
+    // (on the curling wave, the other waves ride its lowest sheet)
+    let still = water_fx_bed(world_pos.xy).y + water_barrel_low(world_pos.xy);
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }
     if (world_pos.z < still - reach) { return true; }
