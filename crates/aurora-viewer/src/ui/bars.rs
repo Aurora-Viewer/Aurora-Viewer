@@ -2710,7 +2710,7 @@ fn location_field_scoped(
         let lw = text_w.min(w).ceil();
         // a web address in the parcel's name opens in the browser, as the
         // Legacy Viewer's LLURLLineEditor links it (LLUrlRegistry)
-        let link_color = p.written_on_bar(crate::ui::colors::text(crate::ui::colors::get().chat_urls));
+        let link_color = crate::ui::colors::text(crate::ui::colors::get().chat_urls);
         let (resp, link_hovered, link_clicked) = ui
             .allocate_ui_with_layout(Vec2::new(lw, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_max_width(lw);
@@ -3097,6 +3097,9 @@ pub fn top_bars(
                     }
                     ui.add_space(4.0);
                     if settings.address_visible.unwrap_or(true) {
+                        // (the field keeps its own background, and what is
+                        // written on it its usual colours)
+                        let p = usual;
                         egui::Frame::new()
                             .fill(p.field)
                             .corner_radius(ui.visuals().window_corner_radius)

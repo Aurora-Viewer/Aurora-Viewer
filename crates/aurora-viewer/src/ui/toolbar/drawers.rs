@@ -955,7 +955,6 @@ pub fn show(
     row: &bars::Row<'_>,
     button: &ToolButton,
 ) {
-    let p = &p.window();
     let ctx = &response.ctx;
     let settings = ToolbarUi::layout_configuration(ctx).unwrap_or_else(|| super::appearance::settings(ctx));
     if settings.drawer_of(&button.command).is_some() {
@@ -984,6 +983,8 @@ pub fn show(
         7.0,
         p.muted,
     );
+    // (the arrow stands on the bar, the drawer over the world)
+    let p = &p.window();
     let mut open = is_open(ctx, &button.command);
     if !super::surface_drop::claimed(ctx, &button.command) && response.clicked() {
         open = !open;
