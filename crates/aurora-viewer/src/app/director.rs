@@ -150,6 +150,16 @@ pub(super) struct DirectorState {
     library: library::DirectorLibrary,
 }
 
+/// What a place measured from the corner `old` gains once it is measured
+/// from `new`.
+fn moved(old: (u32, u32), new: (u32, u32)) -> Vec3 {
+    Vec3::new(
+        (f64::from(old.0) - f64::from(new.0)) as f32,
+        (f64::from(old.1) - f64::from(new.1)) as f32,
+        0.0,
+    )
+}
+
 impl DirectorState {
     /// Each frame in a world: the main region's corner is where positions
     /// are measured from. When it changed, by a border crossing, a teleport
@@ -164,11 +174,7 @@ impl DirectorState {
         let Some(old) = self.origin.replace(new).filter(|old| *old != new) else {
             return false;
         };
-        let delta = Vec3::new(
-            (f64::from(old.0) - f64::from(new.0)) as f32,
-            (f64::from(old.1) - f64::from(new.1)) as f32,
-            0.0,
-        );
+        let delta = moved(old, new);
         self.d.track.shift(delta);
         self.history.shift(delta);
         if let Some(player) = &mut self.library.player {
@@ -178,9 +184,7 @@ impl DirectorState {
             *point += delta;
         }
         self.gizmo.cancel();
-        self.library.thumbs.shift(delta);
-        // the first views it lists are places too
-        self.library.stale = true;
+        self.library.shift(delta);
         true
     }
 

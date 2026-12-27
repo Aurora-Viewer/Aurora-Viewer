@@ -12,11 +12,11 @@
 //! overwritten by an import (a name taken gets " 2").
 
 use super::super::App;
-use crate::camera::track::{self, Track, TrackFile};
+use crate::camera::track::{self, Pose, Track, TrackFile};
 use crate::director_ffmpeg::PackDownload;
 use crate::director_library::{self as library, Imported, MontageFile, Refused, ShotInfo};
 use crate::director_montage::{MontagePlayer, Step};
-use crate::director_thumbs::{PoseKey, Thumbs};
+use crate::director_thumbs::Thumbs;
 use crate::ui::director_library::{LibAction, LibraryUi};
 use crate::ui::director_ruler::{self, Pictures};
 use aurora_render::Renderer;
@@ -31,7 +31,9 @@ enum Done {
     /// montages' names.
     Listed {
         infos: HashMap<String, ShotInfo>,
-        firsts: HashMap<String, PoseKey>,
+        /// Measured from `origin`, the region's corner when it was asked.
+        firsts: HashMap<String, Pose>,
+        origin: Option<(u32, u32)>,
         montages: Vec<String>,
     },
     /// A file work ended: what to say, and whether the folder changed.
@@ -98,6 +100,29 @@ impl DirectorLibrary {
         self.ui.deleting = None;
         self.ui.note = None;
         self.stale = true;
+    }
+
+    /// Places are measured from another corner: the pictures and the first
+    /// views listed move together, so that a saved track keeps its picture.
+    pub(super) fn shift(&mut self, delta: glam::Vec3) {
+        self.thumbs.shift(delta);
+        for pose in self.ui.firsts.values_mut() {
+            pose.position += delta;
+        }
+    }
+
+    /// The first views read, measured from the corner `from`, while places
+    /// are now measured from `now`: the region may have changed meanwhile.
+    fn listed_firsts(&mut self, mut firsts: HashMap<String, Pose>, from: Option<(u32, u32)>, now: Option<(u32, u32)>) {
+        if let Some((from, now)) = from.zip(now) {
+            let delta = super::moved(from, now);
+            for pose in firsts.values_mut() {
+                pose.position += delta;
+            }
+        }
+        // (none is known without a region: read again in it)
+        self.stale |= from.is_none() && now.is_some();
+        self.ui.firsts = firsts;
     }
 
     /// Answers as a thread started now would: true while someone listens.
@@ -167,7 +192,7 @@ fn list(folder: &Path, origin: Option<(u32, u32)>, aim: crate::director::Aim) ->
             Ok(file) => {
                 let first = origin
                     .and_then(|origin| Track::from_file(&file, origin, aim))
-                    .and_then(|track| track.keys().first().map(|key| PoseKey::of(&key.pose)));
+                    .and_then(|track| track.keys().first().map(|key| key.pose));
                 if let Some(first) = first {
                     firsts.insert(name.clone(), first);
                 }
@@ -183,6 +208,7 @@ fn list(folder: &Path, origin: Option<(u32, u32)>, aim: crate::director::Aim) ->
     Done::Listed {
         infos,
         firsts,
+        origin,
         montages: library::names_in(&folder.join(library::MONTAGES)),
     }
 }
@@ -381,12 +407,18 @@ impl App {
     }
 
     fn director_library_done(&mut self, done: Done) {
+        let now = self.director.origin;
         let lib = &mut self.director.library;
         match done {
-            Done::Listed { infos, firsts, montages } => {
+            Done::Listed {
+                infos,
+                firsts,
+                origin,
+                montages,
+            } => {
                 lib.listing = false;
                 lib.ui.infos = infos;
-                lib.ui.firsts = firsts;
+                lib.listed_firsts(firsts, origin, now);
                 lib.ui.montages = montages;
             }
             Done::Finished {
@@ -725,5 +757,38 @@ impl App {
             self.director.library.player = Some(player);
             self.director_play();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::director_thumbs::Slot;
+    use glam::Vec3;
+
+    /// The picture of a saved track stays beside it when the region changes,
+    /// also when its file was being read then.
+    #[test]
+    fn a_saved_track_keeps_its_picture_in_another_region() {
+        let at = |x: f32| Pose::from_view(Vec3::new(x, 12.345, 20.0), Vec3::X, Vec3::Z, 1.0);
+        let (here, there) = ((256_000, 256_000), (258_048, 255_744));
+        let firsts = || HashMap::from([("Beach".to_owned(), at(10.5))]);
+        let mut lib = DirectorLibrary::default();
+        lib.listed_firsts(firsts(), Some(here), Some(here));
+        assert_eq!(lib.ui.firsts, firsts());
+        let delta = super::super::moved(here, there);
+        assert_eq!(delta, Vec3::new(-2048.0, 256.0, 0.0));
+        lib.shift(delta);
+        let moved = lib.ui.firsts.clone();
+        assert_ne!(moved, firsts());
+        // read before the move, told after it
+        lib.listed_firsts(firsts(), Some(here), Some(there));
+        assert_eq!(lib.ui.firsts, moved);
+
+        let mut thumbs: crate::director_thumbs::Thumbs<u32> = Thumbs::default();
+        let tag = thumbs.request(&at(10.5));
+        thumbs.arrived(tag, 1);
+        thumbs.shift(delta);
+        assert_eq!(thumbs.slot(&moved["Beach"]), Slot::Picture(1));
     }
 }
