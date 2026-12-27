@@ -8068,7 +8068,6 @@ photo-quality-warning-text = Jakość zdjęć podnosi każde ustawienie grafiki 
 photo-quality-warning-ok = Włącz mimo wszystko
 photo-quality-loading = Wczytywanie szczegółów… (tekstury: { $count })
 photo-quality-off-after-crash = Wyłączaj jakość zdjęć po awarii
-photo-quality-off-after-crash-help = Gdy Aurora ulegnie awarii lub zostanie zatrzymana przy włączonej jakości zdjęć, następne uruchomienie ją wyłącza i informuje o tym na ekranie logowania.
 photo-freeze-hint = Zrobione teraz i trzymane na ekranie do zapisania
 photo-freeze-world = Zatrzymaj świat
 photo-freeze-world-hint = Awatary, animacje i wszystko, co się porusza, zastygają w miejscu, a kamera porusza się dalej.

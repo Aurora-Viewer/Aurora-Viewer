@@ -7998,7 +7998,6 @@ photo-quality-warning-text = Die Fotoqualität hebt bei geöffnetem Fotofenster 
 photo-quality-warning-ok = Trotzdem einschalten
 photo-quality-loading = Details werden geladen… ({ $count } Texturen)
 photo-quality-off-after-crash = Fotoqualität nach einem Absturz ausschalten
-photo-quality-off-after-crash-help = Wenn Aurora abstürzt oder angehalten wird, während die Fotoqualität aktiviert ist, wird sie beim nächsten Start ausgeschaltet, und der Anmeldebildschirm weist darauf hin.
 photo-freeze-hint = Jetzt aufgenommen und bis zum Speichern auf dem Bildschirm angezeigt
 photo-freeze-world = Die Welt einfrieren
 photo-freeze-world-hint = Avatare, Animationen und alles, was sich bewegt, bleiben stehen, während sich die Kamera weiterbewegt.

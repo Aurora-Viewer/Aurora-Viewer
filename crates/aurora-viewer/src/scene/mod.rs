@@ -266,6 +266,21 @@ pub enum GeomKey {
 }
 
 impl GeomKey {
+    /// Whether an object is drawn as the box of its geometry says, moved,
+    /// turned and scaled: not what bends, sways or follows a skeleton.
+    fn keeps_its_shape(&self) -> bool {
+        match self {
+            GeomKey::Prim { .. } | GeomKey::Sculpt { .. } | GeomKey::SculptPlaceholder { .. } | GeomKey::Mesh { .. } => true,
+            GeomKey::Flexible { .. }
+            | GeomKey::Tree { .. }
+            | GeomKey::Grass { .. }
+            | GeomKey::AvatarPart(..)
+            | GeomKey::AvatarMorph { .. } => false,
+        }
+    }
+}
+
+impl GeomKey {
     /// Whether two keys are of one shape, whatever their level of detail
     /// and its variant: false for a shape that replaces another (a mesh
     /// changed for another asset, a prim reshaped).
@@ -616,6 +631,8 @@ pub struct ObjGpu {
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
+    /// They hold every vertex drawn (`Placement::bounded`).
+    pub bounded: bool,
     pub tex_generation: u64,
     /// Avatars: bake slots used by worn attachments (bakes on mesh), whose
     /// system body parts are hidden.
@@ -824,6 +841,10 @@ impl ObjGpu {
             (self.hidden, object_flags::HIDDEN),
             (self.unseen, object_flags::UNSEEN),
             (self.physical, object_flags::PHYSICAL),
+            (
+                posed.is_some() || self.bounded && !self.rigged && !self.is_avatar,
+                object_flags::BOUNDED,
+            ),
         ] {
             if on {
                 fl |= bit;
@@ -1537,7 +1558,7 @@ pub struct Scene {
     pub lod_factor: f32,
     /// 0 for ordinary detail, 1 for modest hardware, 2 under VRAM pressure.
     pub(crate) geometry_pressure: u8,
-    geometry_guard_until: Option<Instant>,
+    detail_return: geometry_budget::DetailReturn,
     geometry_watch_distance: f32,
     /// Keep glTF colour and coverage when its lighting and extra maps are off.
     pub pbr_enabled: bool,
@@ -2665,7 +2686,7 @@ impl Scene {
             meshes_leave: None,
             lod_factor: 2.0,
             geometry_pressure: 0,
-            geometry_guard_until: None,
+            detail_return: Default::default(),
             geometry_watch_distance: 0.0,
             pbr_enabled: true,
             lod_repair: true,
@@ -3229,8 +3250,10 @@ impl Scene {
     pub fn travels(&mut self, step: Travel) {
         texture_trace::note(texture_trace::Step::Travel, step.number());
         let now = Instant::now();
-        if matches!(step, Travel::Arrived(_)) {
-            self.share.arrives(now);
+        match step {
+            Travel::Granted(_) => self.detail_return.leaves(now),
+            Travel::Arrived(_) => self.share.arrives(now),
+            _ => {}
         }
         self.textures.travels(step, &self.jobs, now);
     }
@@ -3532,7 +3555,7 @@ impl Scene {
             // (the faces built next note themselves as the slot's users)
             self.slot_users.remove(&(f.base_slot, idx as u32));
             renderer.records.set_lod_fade(f.record, out);
-            renderer.records.set_face(f.record, lod_fade::routed(cull_face(f, idx, false)));
+            renderer.records.set_face(f.record, lod_fade::leaving(cull_face(f, idx, false)));
         }
         let fade = lod_fade::Fade {
             old_geom: old,
@@ -3664,9 +3687,9 @@ impl Scene {
         left
     }
 
-    /// Release everything (logout / teleport cleanup).
+    /// Release everything (logout, or the graphics card is lost).
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        self.geometry_guard_until = None;
+        self.detail_return = Default::default();
         self.remote_soles = Default::default();
         self.foot_scope.clear();
         self.release_foot_support();
@@ -5022,6 +5045,7 @@ impl Scene {
         }
         g.center = m.center;
         g.radius = m.radius;
+        g.bounded = m.bounded;
         g.local_center = m.local_center;
         if m.changed {
             if let Some(still) = &mut self.still
@@ -5495,6 +5519,7 @@ impl Scene {
             let g = &mut self.gpu[idx];
             g.center = pos;
             g.radius = radius;
+            g.bounded = false;
             self.anchors.unbound(idx);
             g.posed = None;
             g.wide = None;
@@ -5515,6 +5540,7 @@ impl Scene {
             model,
             center,
             radius,
+            bounded,
             rigged,
             skeleton_owner,
             anchor,
@@ -5599,6 +5625,7 @@ impl Scene {
         let g = &mut self.gpu[idx];
         g.center = center;
         g.radius = radius;
+        g.bounded = bounded;
         g.local_center = local_center;
         g.posed = posed;
         g.wide = g.wide.filter(|_| posed.is_some());
@@ -9692,6 +9719,64 @@ mod tests {
         assert!(!Scene::next_shape_over(&world, front, g, past));
     }
     use aurora_net::NetEvent;
+
+    /// The sun's cascades leave out a caster for its sphere alone: only what
+    /// the sphere holds whole may say so (`object_flags::BOUNDED`).
+    #[test]
+    fn only_what_its_sphere_holds_is_bounded() {
+        use aurora_render::gpu_cull::object_flags;
+        let (id, hash, lod) = (Uuid::nil(), 1, 3);
+        for (key, kept) in [
+            (GeomKey::Prim { hash, lod }, true),
+            (GeomKey::Sculpt { hash, lod }, true),
+            (GeomKey::SculptPlaceholder { hash, lod, part: 0 }, true),
+            (GeomKey::Mesh { id, lod, alt: 0 }, true),
+            (GeomKey::Flexible { id, hash, lod }, false),
+            (GeomKey::Tree { species: 0, lod }, false),
+            (GeomKey::Grass { id, hash }, false),
+            (GeomKey::AvatarPart(0), false),
+        ] {
+            assert_eq!(key.keeps_its_shape(), kept, "{key:?}");
+        }
+        let object = |bounded: bool| ObjGpu {
+            faces: vec![test_face(Pass::Opaque, false)],
+            bounded,
+            ..Default::default()
+        };
+        let anchor = anchors::AnchorRef {
+            wearer: 0,
+            slot: 0,
+            matrix: 7,
+        };
+        let posed = |count: u32| anchors::Posed {
+            boxes: 0,
+            count,
+            binds: 0,
+            rest: [0.0, 0.0, 0.0, 2.0],
+        };
+        let is = |g: &ObjGpu, anchor| g.cull_object(0, anchor).flags & object_flags::BOUNDED != 0;
+        assert!(is(&object(true), None) && is(&object(true), Some(anchor)));
+        assert!(!is(&object(false), None) && !is(&object(false), Some(anchor)));
+        let mut avatar = object(true);
+        avatar.is_avatar = true;
+        assert!(!is(&avatar, None));
+        // a rigged mesh: only as the GPU poses its boxes
+        let mut rigged = object(true);
+        rigged.rigged = true;
+        assert!(!is(&rigged, None) && !is(&rigged, Some(anchor)));
+        rigged.posed = Some(posed(0));
+        assert!(!is(&rigged, Some(anchor)));
+        rigged.posed = Some(posed(3));
+        assert!(is(&rigged, Some(anchor)) && !is(&rigged, None));
+        // nothing drawn
+        assert!(!is(
+            &ObjGpu {
+                bounded: true,
+                ..Default::default()
+            },
+            None
+        ));
+    }
 
     #[test]
     fn another_level_is_the_same_shape_and_another_asset_is_not() {

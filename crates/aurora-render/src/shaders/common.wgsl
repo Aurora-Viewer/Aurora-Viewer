@@ -1561,10 +1561,15 @@ fn studio_sky_color(dir: vec3<f32>) -> vec3<f32> {
     let violet = frame.studio_aurora[2].rgb;
     let indigo = frame.studio_aurora[3].rgb;
     var c = mix(navy * 0.55, mix(navy, indigo, 0.22), clamp(h, 0.0, 1.0));
-    let bases = array<f32, 4>(0.30, 0.38, 0.24, 0.46);
-    let heights = array<f32, 4>(0.26, 0.20, 0.16, 0.14);
-    let speeds = array<f32, 4>(0.050, -0.035, 0.028, -0.020);
-    let phases = array<f32, 4>(0.0, 1.7, 3.1, 4.6);
+    // Vectors, not `array<f32, 4>`: with the four as arrays read by the
+    // loop's index, AMD's Windows driver (seen with 26.11.2 on an RX 9060 XT)
+    // reset the card once splashes were drawn. Their fragment shader
+    // holds this function through `sky_color`, even though it never runs
+    // outside the studio (#6763).
+    let bases = vec4<f32>(0.30, 0.38, 0.24, 0.46);
+    let heights = vec4<f32>(0.26, 0.20, 0.16, 0.14);
+    let speeds = vec4<f32>(0.050, -0.035, 0.028, -0.020);
+    let phases = vec4<f32>(0.0, 1.7, 3.1, 4.6);
     let tops = array<vec3<f32>, 4>(violet, indigo, teal, mix(violet, vec3<f32>(1.0), 0.2));
     let lows = array<vec3<f32>, 4>(teal, violet, indigo, teal);
     for (var k = 0u; k < 4u; k++) {
@@ -4333,7 +4338,9 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
 }
 
 // Local lights on a classic surface (multiPointLightF): light color x n.l x
-// attenuation x albedo, with its final_scale.
+// attenuation x albedo, with its final_scale. A legacy face takes the same
+// with its highlights, in one walk (object.wgsl `legacy_local`), but on a Mac
+// (lib.rs `one_lamp_walk`).
 fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     var local = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);

@@ -1545,6 +1545,11 @@ impl Renderer {
         crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
     }
 
+    /// The most pixels of a view that can have them (0: none can).
+    pub fn blend_lists_most(&self) -> u64 {
+        crate::blend_exact::most_pixels(self.device.limits().max_storage_buffer_binding_size)
+    }
+
     /// The window was resized: the swapchain and the render targets follow
     /// with the next frame. Minimised (0 x 0), the last real size stays and
     /// the frames stop asking the swapchain for an image until it is back.
@@ -2355,6 +2360,7 @@ impl Renderer {
             .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
+        let mut film_begins = false;
         let capture = match self.snapshot_request {
             Some(_) if self.snapshot_sent => None,
             // a face of a 360° capture is sent and forgotten: nothing comes
@@ -2367,6 +2373,7 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
+                    film_begins = film.first;
                     // (a sub-frame before a shutter's last is answered by
                     // nothing: the last carries the frame)
                     if film.shutter.is_none_or(|s| s.last()) {
@@ -2472,6 +2479,7 @@ impl Renderer {
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
             capture_under_way,
+            film_begins,
             memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),

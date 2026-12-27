@@ -364,7 +364,7 @@ pub const MERGE_TEXELS: f32 = 2.0;
 pub const SLOPE_BIAS: f32 = 2.0;
 /// Most the merge follows the slope read from the map, in metres: at a
 /// silhouette it is not that of a surface.
-const MERGE_BIAS_MAX: f32 = 0.3;
+pub(crate) const MERGE_BIAS_MAX: f32 = 0.3;
 
 /// How far the faces with alpha are drawn behind their place in cascade `k`,
 /// as a depth, where they face the light (object.wgsl `layer_push`): the
