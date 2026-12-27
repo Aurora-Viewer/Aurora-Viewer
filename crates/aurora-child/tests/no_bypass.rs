@@ -72,32 +72,43 @@ fn stream_of_a_file(code: &str) -> bool {
     })
 }
 
+/// Which lines are test code: inside a `#[cfg(test)]` module, to the brace
+/// that closes it, as rustfmt places it.
+fn in_tests(lines: &[&str]) -> Vec<bool> {
+    let mut tests = vec![false; lines.len()];
+    let mut n = 0;
+    while n < lines.len() {
+        let module = lines.get(n + 1).copied().unwrap_or_default();
+        let inner = module.trim_start();
+        if lines[n].trim_start() == "#[cfg(test)]" && inner.starts_with("mod ") && module.ends_with('{') {
+            let close = format!("{}}}", &module[..module.len() - inner.len()]);
+            let end = (n + 2..lines.len()).find(|&at| lines[at] == close).unwrap_or(lines.len());
+            tests[n..end].fill(true);
+            n = end;
+        }
+        n += 1;
+    }
+    tests
+}
+
 /// The calls of `source` that start a program around the rule: line number
 /// and pattern.
 fn found(source: &str) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
+    let lines: Vec<&str> = source.lines().collect();
+    let tests = in_tests(&lines);
     // other types have a `spawn` or an `output` too (the particles, the
     // photo's sizes): only in files that know the standard library's Command
-    if !source.contains("process::Command") && !(source.contains("process::{") && source.contains("Command")) {
+    // outside their tests
+    let names = |word: &str| lines.iter().zip(&tests).any(|(line, test)| !test && line.contains(word));
+    if !names("process::Command") && !(names("process::{") && names("Command")) {
         return found;
     }
-    let lines: Vec<&str> = source.lines().collect();
-    let mut tests_end = 0;
     for (n, line) in lines.iter().enumerate() {
-        if n < tests_end {
+        if tests[n] {
             continue;
         }
         let code = line.trim_start();
-        if code == "#[cfg(test)]"
-            && let Some(module) = lines.get(n + 1)
-            && module.trim_start().starts_with("mod ")
-            && module.ends_with('{')
-        {
-            // to the brace that closes it, as rustfmt places it
-            let close = format!("{}}}", &module[..module.len() - module.trim_start().len()]);
-            tests_end = (n + 2..lines.len()).find(|&at| lines[at] == close).unwrap_or(lines.len());
-            continue;
-        }
         if code.starts_with("//") {
             continue;
         }
@@ -177,4 +188,10 @@ fn the_guard_sees_the_calls_and_the_exceptions() {
     // the tests are free, the code after them is not
     let tests = "#[cfg(test)]\nmod more_tests;\n#[cfg(test)]\nmod tests {\n    fn a() { command.spawn(); }\n}\ncommand.spawn();\n";
     assert_eq!(found(tests), [(7, ".spawn()")]);
+    // a test that starts one says nothing about the code before it
+    let sizes = "let size = quality.output();\n";
+    let started = "#[cfg(test)]\nmod tests {\n    fn a() { std::process::Command::new(\"a\").output(); }\n}\n";
+    assert_eq!(unrelated(&format!("{sizes}{started}")), []);
+    let used = "let run = std::process::Command::new(\"a\").output();\n";
+    assert_eq!(unrelated(&format!("{used}{started}")), [(1, ".output()")]);
 }
