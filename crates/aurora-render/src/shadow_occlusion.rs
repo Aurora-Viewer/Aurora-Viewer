@@ -507,8 +507,9 @@ impl ShadowOcclusion {
         })
     }
 
+    /// None too while the comparison has no memory for what it keeps.
     pub(crate) fn check(&self) -> Option<&Check> {
-        self.check.as_ref()
+        self.check.as_ref().filter(|c| c.groups.is_some())
     }
 
     fn make_pyramids(&self, device: &wgpu::Device, atlas: &wgpu::TextureView, size: u32) -> Result<Pyramids, String> {
@@ -704,6 +705,7 @@ pub(crate) struct Check {
     /// 0 free, 1 copied by a frame, 2 being mapped, 3 mapped, to be read.
     state: std::sync::Arc<std::sync::atomic::AtomicU32>,
     frames: std::cell::Cell<u32>,
+    backoff: Backoff,
 }
 
 /// Bytes of `Found` in shadow_occlusion_check.wgsl.
@@ -763,6 +765,7 @@ impl Check {
             groups: None,
             state: Default::default(),
             frames: Default::default(),
+            backoff: Backoff::default(),
         }
     }
 
@@ -795,13 +798,30 @@ impl Check {
             }
             _ => {}
         }
-        if self.groups.is_none() {
-            let kept = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("shadow occlusion check kept"),
-                size: u64::from(size) * u64::from(size) * CASCADES as u64 * 4,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
+        let now = std::time::Instant::now();
+        if self.groups.is_none() && self.backoff.ready(now) {
+            let bytes = u64::from(size) * u64::from(size) * CASCADES as u64 * 4;
+            let kept = if bytes > device.limits().max_storage_buffer_binding_size {
+                Err("larger than a shader may bind".to_owned())
+            } else {
+                // (COPY_DST: what `try_buffer` checks a new buffer with)
+                let desc = wgpu::BufferDescriptor {
+                    label: Some("shadow occlusion check kept"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                };
+                crate::gpu_alloc::try_buffer(device, &desc)
+            };
+            let kept = match kept {
+                Ok(kept) => kept,
+                Err(e) => {
+                    log::warn!("shadow occlusion check: nothing is compared for now ({e})");
+                    self.backoff.failed(now);
+                    return;
+                }
+            };
+            self.backoff.succeeded();
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadow occlusion check"),
                 layout: &self.layout,
