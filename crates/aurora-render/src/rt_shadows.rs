@@ -8235,16 +8235,21 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
 /// Where a light is, where a projector points and the top of its image.
 type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
 
-/// The frame's lights as rt_lights.wgsl reads them, in the frame uniform's
-/// order, as many as cast traced shadows ([`traced_count`]); `places` is
-/// where each was last frame and how it was turned, then where it is. A projector whose shadows
-/// are off is listed (the lights keep their place) but never drawn
-/// (`source.y` 2, rt_lights.wgsl `light_target`).
+/// The frame's lights as the traced passes read them, in the frame uniform's
+/// order, all of them: the hits of the indirect light and of the reflections
+/// are lit by each (rt_hit_plan.wgsl sends one ray at a hit, or four, however
+/// many lamps there are), and the view's own shadows take the first of them
+/// ([`shadow_casters`]). With as many as cast traced shadows, a room of
+/// twenty lamps kept the bounce of the eight nearest the camera, others as
+/// the view turned. `places` is where each was last frame and how it was
+/// turned, then where it is. A projector whose shadows are off is listed
+/// (the lights keep their place) but never drawn (`source.y` 2,
+/// rt_lights.wgsl `light_target`).
 fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, LampPlace>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
     lights
         .iter()
-        .take(traced_count(tuning))
+        .take(MAX_TRACED_LIGHTS)
         .map(|l| {
             let aim = l.projector.map_or(glam::Vec3::ZERO, |p| p.direction);
             let up = l.projector.map_or(glam::Vec3::ZERO, |p| p.up);
@@ -8288,6 +8293,14 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
             }
         })
         .collect()
+}
+
+/// The lights of [`traced_lights`] whose shadows the view traces
+/// (rt_lights.wgsl): the first of them ([`traced_count`]), none unless the
+/// point lights' shadows are traced.
+fn shadow_casters(mut lamps: Vec<TracedLightU>, points: bool, tuning: crate::RtTuning) -> Vec<TracedLightU> {
+    lamps.truncate(if points { traced_count(tuning) } else { 0 });
+    lamps
 }
 
 impl RtShadows {
@@ -8430,8 +8443,7 @@ impl RtShadows {
             );
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
-        let listed = if l.points { lamps } else { Vec::new() };
-        l.listed = listed;
+        l.listed = shadow_casters(lamps, l.points, tuning);
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
@@ -14048,12 +14060,19 @@ fn rule(v: vec4<f32>) -> f32 {{
             step.contains("let off = select(length(d), length(cross(lt.aim.xyz, d)), hit);"),
             "{step}"
         );
-        // as many lights as cast traced shadows, one at least, 64 at most
+        // every light lights the hits, and as many cast the view's traced
+        // shadows as Preferences ask, one at least, 64 at most
         let few = crate::RtTuning {
             lamps: 1,
             ..crate::RtTuning::default()
         };
-        assert_eq!(traced_lights(&[light(None), light(None)], &mut HashMap::new(), few).len(), 1);
+        let all = traced_lights(&[light(None), light(None)], &mut HashMap::new(), few);
+        assert_eq!(all.len(), 2);
+        assert_eq!(shadow_casters(all.clone(), true, few).len(), 1);
+        assert_eq!(shadow_casters(all.clone(), true, crate::RtTuning::default()).len(), 2);
+        assert!(shadow_casters(all, false, few).is_empty());
+        let crowd: Vec<_> = (0..MAX_TRACED_LIGHTS + 6).map(|_| light(None)).collect();
+        assert_eq!(traced_lights(&crowd, &mut HashMap::new(), few).len(), MAX_TRACED_LIGHTS);
         for (lamps, count) in [(0, 1), (8, 8), (64, MAX_TRACED_LIGHTS), (500, MAX_TRACED_LIGHTS)] {
             assert_eq!(
                 traced_count(crate::RtTuning {
