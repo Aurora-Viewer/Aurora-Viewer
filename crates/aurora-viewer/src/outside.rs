@@ -955,7 +955,7 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
                 native.title = builder.title;
             }
             if native.route.overlaid {
-                native.text_menu.dismiss();
+                native.text_menu.dismiss(ctx);
             } else {
                 text_menu = palette.map(|p| (std::mem::take(&mut native.text_menu), p));
             }

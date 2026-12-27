@@ -182,6 +182,43 @@ const DEMO_TYPE: u64 = 703;
 const DEMO_TYPE_MORE: u64 = 705;
 const DEMO_OPEN: u64 = 706;
 
+fn hold_id() -> Id {
+    Id::unique("text_field_menu_hold")
+}
+
+fn menu_rect_id() -> Id {
+    Id::unique("text_field_menu_rect")
+}
+
+/// True while this menu is open on `field`, or a chosen entry is waiting to
+/// run there next frame. `popup_at` uses `open_bool`, so egui's
+/// `Popup::is_any_open` never sees it: callers that dismiss a field on focus
+/// loss (the SLURL editor) check this instead.
+pub(crate) fn holds_field(ctx: &Context, field: Id) -> bool {
+    ctx.data(|d| d.get_temp::<Id>(hold_id()) == Some(field))
+}
+
+/// Last laid-out screen rect of the open menu, if any. Used to ignore
+/// "outside" presses that land on a Paste (or other) row.
+pub(crate) fn open_menu_rect(ctx: &Context) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp::<egui::Rect>(menu_rect_id()))
+}
+
+fn publish(ctx: &Context, field: Option<Id>, rect: Option<egui::Rect>) {
+    ctx.data_mut(|d| {
+        if let Some(id) = field {
+            d.insert_temp(hold_id(), id);
+        } else {
+            d.remove::<Id>(hold_id());
+        }
+        if let Some(r) = rect {
+            d.insert_temp(menu_rect_id(), r);
+        } else {
+            d.remove::<egui::Rect>(menu_rect_id());
+        }
+    });
+}
+
 #[derive(Default)]
 pub(crate) struct TextMenu {
     /// The focused field's selection when the right button went down.
@@ -210,6 +247,13 @@ impl TextMenu {
         self.open.is_some()
     }
 
+    /// Screen rect of the open menu once laid out (tests and callers that
+    /// click a row without knowing its serial).
+    pub(crate) fn open_rect(&self, ctx: &Context) -> Option<egui::Rect> {
+        let open = self.open.as_ref()?;
+        ctx.memory(|m| m.area_rect(Id::unique("text_field_menu").with((ctx.viewport_id(), open.serial))))
+    }
+
     /// A Paste chosen outside this menu (the script editor's own menus and
     /// toolbar) runs like this menu's: `field` takes the focus back, the
     /// clipboard is read before the next frame and played there as the
@@ -219,10 +263,14 @@ impl TextMenu {
         ctx.memory_mut(|m| m.request_focus(field));
         self.paste = None;
         self.pending = Some((field, Pending::Entry(Entry::Paste)));
+        publish(ctx, Some(field), open_menu_rect(ctx));
     }
 
-    pub fn dismiss(&mut self) {
+    pub fn dismiss(&mut self, ctx: &Context) {
         self.open = None;
+        if self.pending.is_none() {
+            publish(ctx, None, None);
+        }
     }
 
     pub fn before(&mut self, ctx: &Context, input: &mut Vec<Event>, demo_frame: Option<u64>) {
@@ -290,7 +338,7 @@ impl TextMenu {
         if ui.input(|i| i.focused) {
             self.after(ui.ctx(), p);
         } else {
-            self.dismiss();
+            self.dismiss(ui.ctx());
         }
     }
 
@@ -335,6 +383,16 @@ impl TextMenu {
             });
         }
         self.show(ctx, p);
+        let hold = self
+            .open
+            .as_ref()
+            .map(|o| o.field)
+            .or_else(|| self.pending.as_ref().map(|(id, _)| *id));
+        let rect = self
+            .open
+            .as_ref()
+            .and_then(|o| ctx.memory(|m| m.area_rect(Id::unique("text_field_menu").with((ctx.viewport_id(), o.serial)))));
+        publish(ctx, hold, rect);
     }
 
     fn show(&mut self, ctx: &Context, p: &Palette) {

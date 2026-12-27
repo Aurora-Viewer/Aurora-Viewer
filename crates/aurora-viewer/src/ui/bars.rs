@@ -2832,14 +2832,17 @@ fn location_field_scoped(
         && ui.ctx().pointer_interact_pos().and_then(|pos| ui.ctx().layer_id_at(pos))
             == Some(egui::LayerId::new(egui::Order::Foreground, list_id));
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    // A right-click Paste takes the keyboard for a frame. The text menu uses
+    // open_bool, so Popup::is_any_open never sees it: also ask text_menu.
+    let popup_open = egui::Popup::is_any_open(ui.ctx()) || crate::ui::text_menu::holds_field(ui.ctx(), id);
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !popup_open;
     if enter {
         let typed = std::mem::take(text);
         panels.nav_edit = None;
         if !typed.trim().is_empty() {
             return Some(BarAction::TeleportTo(typed));
         }
-    } else if escape || (!resp.has_focus() && !on_list) {
+    } else if escape || (!resp.has_focus() && !on_list && !popup_open) {
         // Escape or a click elsewhere: back to the location as it was
         panels.nav_edit = None;
         ui.memory_mut(|m| m.surrender_focus(id));
