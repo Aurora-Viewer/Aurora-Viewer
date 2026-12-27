@@ -244,6 +244,8 @@ struct Drawn {
     texts: Vec<(String, Rect)>,
     /// The texts drawn in the greyed ink.
     dim: Vec<String>,
+    /// What was asked since the menu opened.
+    out: Vec<Out>,
     /// The faces of the tiles and chips.
     faces: Vec<Rect>,
 }
@@ -266,6 +268,7 @@ impl Drawn {
             given: GIVEN,
             texts: Vec::new(),
             dim: Vec::new(),
+            out: Vec::new(),
             faces: Vec::new(),
         };
         for _ in 0..4 {
@@ -281,9 +284,9 @@ impl Drawn {
             ..Default::default()
         };
         let (s, panel, p, given) = (&mut self.s, &mut self.panel, &self.p, &self.given);
-        let (screen, right) = (self.screen, self.right);
+        let (screen, right, out) = (self.screen, self.right, &mut self.out);
         let output = crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
-            show(ui.ctx(), p, screen, right, s, panel, given, "Q / Tab", &mut Vec::new());
+            show(ui.ctx(), p, screen, right, s, panel, given, "Q / Tab", out);
         }));
         let greyed = |t: &egui::epaint::TextShape| {
             let ink = t.override_text_color.unwrap_or(t.galley.job.sections[0].format.color);
@@ -337,8 +340,8 @@ impl Drawn {
 /// At several window and text sizes (French is looked at in the captures).
 #[test]
 fn the_menu_stays_clear_of_the_dock_and_on_the_screen() {
-    for size in [[900.0, 700.0], [1280.0, 640.0], [1600.0, 900.0], [1920.0, 1080.0]] {
-        for (columns, text) in [(1, 1.0), (2, 1.0), (2, 1.5)] {
+    for size in [[900.0, 700.0], [1280.0, 640.0], [1280.0, 720.0], [1600.0, 900.0], [1920.0, 1080.0]] {
+        for (columns, text) in [(1, 1.0), (2, 1.0), (2, 1.5), (2, 2.0)] {
             for pano in [false, true] {
                 let drawn = Drawn::new(Vec2::from(size), columns, text, pano);
                 let place = drawn.place();
@@ -455,6 +458,92 @@ fn a_greyed_tile_takes_no_click() {
 
 #[test]
 fn the_groups_stack_in_a_narrow_window() {
-    assert_eq!(columns(1272.0), 3);
-    assert_eq!(columns(999.0), 1);
+    assert_eq!(columns(1272.0, [0.0; 3]), 3);
+    assert_eq!(columns(999.0, [0.0; 3]), 1);
+    // a value wider than its column
+    let room = side_by_side(1077.0)[2];
+    assert_eq!(columns(1077.0, [0.0, 0.0, room]), 3);
+    assert_eq!(columns(1077.0, [0.0, 0.0, room + 1.0]), 1);
+}
+
+/// The longest names of the other languages, as the narrowest column has
+/// them: every word stays whole, and no line begins with a space.
+#[test]
+fn a_tile_never_cuts_a_word() {
+    let labels = [
+        "Bildausschnitt beibehalten",
+        "Schärfentiefe",
+        "Зафиксировать кадр",
+        "Повернуться к камере",
+        "Manter o enquadramento",
+        "Controls list",
+        "Photo quality",
+    ];
+    for text in [1.0, 1.25, 1.5, 2.0] {
+        for room in [250.0, 334.0, 400.0, 700.0] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, text);
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let (_, size) = tile_size(ui, &labels, room);
+                for label in labels {
+                    let galley = face_text(ui, label, size.x, egui::Color32::PLACEHOLDER);
+                    let words: Vec<String> = galley
+                        .rows
+                        .iter()
+                        .flat_map(|r| {
+                            let line = r.text();
+                            assert!(!line.starts_with(' '), "{label} at {text} in {room}: {line:?}");
+                            line.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let whole: Vec<&str> = label.split_whitespace().collect();
+                    assert_eq!(words, whole, "at {text} in {room}");
+                    assert!(galley.size().y <= size.y, "{label} at {text} in {room}");
+                }
+            }));
+        }
+    }
+}
+
+/// The view stops at once where it is frozen, and turns once.
+#[test]
+fn freeze_frame_and_turn_to_camera_act_at_once() {
+    let mut drawn = Drawn::new(Vec2::new(1600.0, 900.0), 1, 1.0, false);
+    for on in [true, false] {
+        drawn.out.clear();
+        drawn.click(tr!("photo-freeze"));
+        assert_eq!(drawn.panel.freeze, on);
+        assert!(drawn.out.contains(&Out::Panel(Action::Freeze(on))));
+    }
+    drawn.out.clear();
+    drawn.click(tr!("photo-turn-to-camera"));
+    assert!(drawn.out.contains(&Out::Panel(Action::TurnToCamera)));
+}
+
+/// In a small window the wheel brings the last group in sight.
+#[test]
+fn the_wheel_reaches_the_last_setting_in_a_small_window() {
+    let mut drawn = Drawn::new(Vec2::new(800.0, 520.0), 2, 1.0, false);
+    let place = drawn.place();
+    let seen = |drawn: &Drawn| {
+        let last = drawn.texts.iter().find(|(t, _)| t == tr!("photo-vf-hints"));
+        last.is_some_and(|(_, r)| r.bottom() <= place.bottom() - MARGIN)
+    };
+    assert!(!seen(&drawn));
+    for _ in 0..40 {
+        drawn.frame(vec![
+            egui::Event::PointerMoved(place.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    assert!(seen(&drawn));
+    let hints = drawn.s.viewfinder.hints;
+    drawn.click(tr!("photo-vf-hints"));
+    assert_ne!(drawn.s.viewfinder.hints, hints);
 }

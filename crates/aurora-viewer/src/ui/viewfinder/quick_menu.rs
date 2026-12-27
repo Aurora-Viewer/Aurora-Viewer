@@ -13,7 +13,7 @@ use crate::snapshot::profile::ProfileSize;
 use crate::snapshot::viewfinder::{self as vf, Peaking, Sounds};
 use crate::snapshot::{Aspect, FileFormat, Guide, Resolution, Settings};
 use crate::theme::Palette;
-use crate::ui::snapshot::{Action, Destination, SnapshotUi, chip};
+use crate::ui::snapshot::{Action, Destination, SnapshotUi, chip, chip_width};
 use crate::ui::widgets;
 use aurora_i18n::tr;
 use egui::{Align2, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -77,6 +77,8 @@ pub(super) struct Tile {
     pub label: &'static str,
     pub on: bool,
     pub off: Option<&'static str>,
+    /// What it does, where its name does not say it all.
+    pub hint: Option<&'static str>,
     pub flip: Flip,
 }
 
@@ -218,21 +220,64 @@ pub(super) fn scene_tiles(s: &Settings, panel: &SnapshotUi, given: &Given) -> Ve
     // (as in All settings: a 360° picture has none of these)
     let flat = panel.pano.then(|| tr!("photo-not-in-360"));
     let held = given.camera_held.then(|| tr!("rlva-blocked"));
+    let v = &s.viewfinder;
     [
-        (tr!("photo-quality"), s.quality && !panel.pano, flat, Flip::Quality),
-        (tr!("photo-section-dof"), s.dof.enabled, flat, Flip::Dof),
-        (tr!("photo-huds"), s.huds, flat, Flip::Huds),
-        (tr!("photo-light-attached"), panel.light.attached_lights, None, Flip::WornLights),
-        (tr!("photo-vf-clouds-frozen"), panel.light.clouds_paused, None, Flip::Clouds),
-        (tr!("photo-freeze"), panel.freeze, flat, Flip::Freeze),
-        (tr!("photo-freeze-world"), panel.freeze_world, flat, Flip::FreezeWorld),
-        (tr!("photo-look-at-camera"), s.look_at_camera, None, Flip::LookAtCamera),
-        (tr!("photo-look-others"), s.look_at_camera_others, None, Flip::OthersLook),
-        (tr!("photo-free-camera"), panel.free.on, held, Flip::FreeCamera),
-        (tr!("photo-vf-keep-framing"), s.viewfinder.keep_framing, None, Flip::KeepFraming),
+        (
+            Flip::Quality,
+            tr!("photo-quality"),
+            s.quality,
+            flat,
+            Some(tr!("photo-quality-hint")),
+        ),
+        (Flip::Dof, tr!("photo-section-dof"), s.dof.enabled, flat, None),
+        (Flip::Huds, tr!("photo-huds"), s.huds, flat, None),
+        (
+            Flip::WornLights,
+            tr!("photo-light-attached"),
+            panel.light.attached_lights,
+            None,
+            Some(tr!("photo-light-attached-hint")),
+        ),
+        (Flip::Clouds, tr!("photo-vf-clouds-frozen"), panel.light.clouds_paused, None, None),
+        (
+            Flip::Freeze,
+            tr!("photo-freeze"),
+            panel.freeze,
+            flat,
+            Some(tr!("photo-freeze-hint")),
+        ),
+        (
+            Flip::FreezeWorld,
+            tr!("photo-freeze-world"),
+            panel.freeze_world,
+            flat,
+            Some(tr!("photo-freeze-world-hint")),
+        ),
+        (
+            Flip::LookAtCamera,
+            tr!("photo-look-at-camera"),
+            s.look_at_camera,
+            None,
+            Some(tr!("photo-look-at-camera-hint")),
+        ),
+        (
+            Flip::OthersLook,
+            tr!("photo-look-others"),
+            s.look_at_camera_others,
+            None,
+            Some(tr!("photo-look-others-hint")),
+        ),
+        (Flip::FreeCamera, tr!("photo-free-camera"), panel.free.on, held, None),
+        (Flip::KeepFraming, tr!("photo-vf-keep-framing"), v.keep_framing, None, None),
     ]
     .into_iter()
-    .map(|(label, on, off, flip)| Tile { label, on, off, flip })
+    .map(|(flip, label, on, off, hint)| Tile {
+        label,
+        on,
+        off,
+        hint,
+        flip,
+    })
     .collect()
 }
 
@@ -289,6 +334,7 @@ pub(super) fn controls_tile(s: &Settings) -> Tile {
         label: tr!("photo-vf-hints"),
         on: s.viewfinder.hints,
         off: None,
+        hint: None,
         flip: Flip::ControlsList,
     }
 }
@@ -377,9 +423,35 @@ const TILE_GAP: f32 = 6.0;
 /// A tile's least height (two lines of text at the normal size).
 const TILE_HEIGHT: f32 = 36.0;
 
-/// The groups side by side, or one under the other.
-fn columns(width: f32) -> usize {
-    if width >= 1000.0 { 3 } else { 1 }
+/// The groups' widths side by side in `width`: the photo's formats and sizes
+/// are the longest rows.
+fn side_by_side(width: f32) -> [f32; 3] {
+    let one = (width - 2.0 * BETWEEN) / 3.1;
+    [one * 1.1, one, one]
+}
+
+/// The groups go side by side when there is room for them, each with its
+/// widest value beside its names (`needs`): a value never wraps, and would
+/// push the menu over the dock. One under the other if not (a narrow window,
+/// larger text, a language with long words).
+fn columns(width: f32, needs: [f32; 3]) -> usize {
+    let fits = side_by_side(width).iter().zip(needs).all(|(room, need)| need <= *room);
+    if width >= 1000.0 && fits { 3 } else { 1 }
+}
+
+/// The width of the column of names, and that of the widest value.
+fn rows_need(ui: &egui::Ui, rows: &[Row]) -> (f32, f32) {
+    let name = |r: &Row| {
+        ui.painter()
+            .layout_no_wrap(r.label.to_owned(), regular(12.0), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let value = |c: &Choice| chip_width(ui, &c.label, c.sub.as_deref());
+    (
+        rows.iter().map(name).fold(0.0, f32::max).ceil() + 10.0,
+        rows.iter().flat_map(|r| &r.choices).map(value).fold(0.0, f32::max).ceil(),
+    )
 }
 
 /// The menu, clear of the dock (`right`: its left).
@@ -434,29 +506,32 @@ fn groups(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, panel: &mut Snapshot
     let mut flipped = None;
     let mut turn = false;
     let width = ui.available_width();
+    let (photo, time) = (photo_rows(s, panel), [time_row(panel, given)]);
+    let finder = viewfinder_rows(s, given);
+    let needs = [&photo[..], &time[..], &finder[..]].map(|rows| {
+        let (names, value) = rows_need(ui, rows);
+        names + value
+    });
     let mut group = |ui: &mut egui::Ui, n: usize| match n {
         0 => {
             title(ui, p, tr!("photo-title"));
-            rows(ui, p, &photo_rows(s, panel), &mut picked);
+            rows(ui, p, &photo, &mut picked);
         }
         1 => {
             title(ui, p, tr!("photo-vf-menu-scene"));
             turn = tiles(ui, p, &scene_tiles(s, panel, given), true, &mut flipped);
-            rows(ui, p, &[time_row(panel, given)], &mut picked);
+            rows(ui, p, &time, &mut picked);
         }
         _ => {
             title(ui, p, tr!("photo-vf-menu-viewfinder"));
-            rows(ui, p, &viewfinder_rows(s, given), &mut picked);
+            rows(ui, p, &finder, &mut picked);
             tiles(ui, p, &[controls_tile(s)], false, &mut flipped);
         }
     };
-    if columns(width) == 3 {
+    if columns(width, needs) == 3 {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = BETWEEN;
-            let one = (width - 2.0 * BETWEEN) / 3.1;
-            for n in 0..3 {
-                // (the photo's formats and sizes are the longest rows)
-                let width = if n == 0 { one * 1.1 } else { one };
+            for (n, width) in side_by_side(width).into_iter().enumerate() {
                 let layout = egui::Layout::top_down(egui::Align::Min);
                 ui.allocate_ui_with_layout(Vec2::new(width, 0.0), layout, |ui| {
                     ui.set_width(width);
@@ -490,7 +565,7 @@ fn title(ui: &mut egui::Ui, p: &Palette, text: &str) {
 /// many lines as they need.
 fn rows(ui: &mut egui::Ui, p: &Palette, rows: &[Row], picked: &mut Option<Pick>) {
     let name = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), regular(12.0), p.muted);
-    let named = rows.iter().map(|r| name(ui, r.label).size().x).fold(0.0, f32::max).ceil() + 10.0;
+    let (named, _) = rows_need(ui, rows);
     for r in rows {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -525,29 +600,17 @@ fn rows(ui: &mut egui::Ui, p: &Palette, rows: &[Row], picked: &mut Option<Pick>)
     }
 }
 
-/// The tiles, three a line, or two when a text would take more than three
-/// lines (larger text); `turn`: "Turn to camera" after them, a button of their
-/// size. True when it is clicked.
+/// The tiles, three a line, or fewer where a word would be cut in two or a
+/// text take more than three lines (larger text, a language with long words);
+/// `turn`: "Turn to camera" after them, a button of their size. True when it
+/// is clicked.
 fn tiles(ui: &mut egui::Ui, p: &Palette, tiles: &[Tile], turn: bool, flipped: &mut Option<Flip>) -> bool {
     let cells: Vec<Option<&Tile>> = tiles.iter().map(Some).chain(turn.then_some(None)).collect();
-    let room = ui.available_width();
-    // (all of one height: the tallest text's)
-    let sized = |ui: &egui::Ui, per_line: usize| {
-        let n = per_line as f32;
-        let width = ((room - (n - 1.0) * TILE_GAP) / n).floor();
-        let texts = cells
-            .iter()
-            .map(|cell| cell.map_or(tr!("photo-turn-to-camera"), |t| t.label))
-            .map(|label| face_text(ui, label, width, p.ink));
-        let (lines, tallest) = texts.fold((0, 0.0_f32), |(lines, tall), g| (lines.max(g.rows.len()), tall.max(g.size().y)));
-        (lines, Vec2::new(width, (tallest + 6.0).ceil().max(TILE_HEIGHT)))
-    };
-    let (lines, mut size) = sized(ui, 3);
-    let mut per_line = 3;
-    if lines > 3 {
-        per_line = 2;
-        size = sized(ui, 2).1;
-    }
+    let labels: Vec<&str> = cells
+        .iter()
+        .map(|cell| cell.map_or(tr!("photo-turn-to-camera"), |t| t.label))
+        .collect();
+    let (per_line, size) = tile_size(ui, &labels, ui.available_width());
     let mut turned = false;
     for line in cells.chunks(per_line) {
         ui.horizontal(|ui| {
@@ -590,8 +653,33 @@ fn turn_button(ui: &mut egui::Ui, p: &Palette, size: Vec2) -> bool {
 /// without one: the text does not move with the tick.)
 const FACE_LEFT: f32 = 26.0;
 
+/// How many tiles go in a line of `room` points, and their size: all of one
+/// height, the tallest text's.
+fn tile_size(ui: &egui::Ui, labels: &[&str], room: f32) -> (usize, Vec2) {
+    let ink = egui::Color32::PLACEHOLDER;
+    // (with the space after it: one more letter's room, and a line does not
+    // begin with it)
+    let word = |w: &str| ui.painter().layout_no_wrap(format!("{w} "), regular(12.0), ink).size().x;
+    let widest = labels.iter().flat_map(|l| l.split_whitespace()).map(word).fold(0.0, f32::max);
+    let mut per_line = 3;
+    loop {
+        let n = per_line as f32;
+        let width = ((room - (n - 1.0) * TILE_GAP) / n).floor();
+        let texts = labels.iter().map(|label| face_text(ui, label, width, ink));
+        let (lines, tallest) = texts.fold((0, 0.0_f32), |(lines, tall), g| (lines.max(g.rows.len()), tall.max(g.size().y)));
+        if per_line == 1 || lines <= 3 && widest <= face_room(width) {
+            return (per_line, Vec2::new(width, (tallest + 6.0).ceil().max(TILE_HEIGHT)));
+        }
+        per_line -= 1;
+    }
+}
+
+fn face_room(width: f32) -> f32 {
+    width - FACE_LEFT - 6.0
+}
+
 fn face_text(ui: &egui::Ui, label: &str, width: f32, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout(label.to_owned(), regular(12.0), ink, width - FACE_LEFT - 6.0)
+    ui.painter().layout(label.to_owned(), regular(12.0), ink, face_room(width))
 }
 
 /// A tile's icon and its text.
@@ -636,7 +724,9 @@ fn tile(ui: &mut egui::Ui, p: &Palette, size: Vec2, t: &Tile) -> bool {
     } else {
         resp
     };
-    resp.on_hover_text(t.off.unwrap_or(t.label));
+    if let Some(text) = t.off.or(t.hint) {
+        resp.on_hover_text(text);
+    }
     clicked
 }
 
