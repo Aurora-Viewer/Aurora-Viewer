@@ -4466,7 +4466,7 @@ impl App {
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
         self.attention.title.set_account(None);
-        self.placed_reset();
+        self.placed_end_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -15157,9 +15157,7 @@ impl App {
             );
         if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             env = Environment::from_eep(
-                &crate::world::eep::SkyFrame::with_sun(
-                    glam::Quat::from_rotation_z(self.avatar_studio.yaw) * Vec3::new(0.3, -0.4, 0.86).normalize(),
-                ),
+                &crate::avatar_studio::sky(self.avatar_studio.yaw, !self.placed_only()),
                 &crate::world::eep::WaterFrame::default(),
                 glam::Vec2::ZERO,
                 64.0,
@@ -15356,7 +15354,7 @@ impl App {
             }
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
+        let (lights, spot_shadows) = if in_world && !scene_paused {
             let placed = self.placed_lights_frame(&mut gfx.renderer);
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
@@ -15372,7 +15370,8 @@ impl App {
                     gfx.renderer.max_texture_dimension(),
                 ),
                 placed_shadows: self.photo_shadow_quality() > 0,
-                world_lights: !self.placed_only(),
+                // (the Avatar Studio shows none of the world: none of its lights)
+                world_lights: studio_view.is_none() && !self.placed_only(),
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
@@ -15380,7 +15379,12 @@ impl App {
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
-        let (lights, spot_shadows) = self.with_moment_light(lights, spot_shadows);
+        // (nor do the moments light the Studio's own stage)
+        let (lights, spot_shadows) = if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
+            (lights, spot_shadows)
+        } else {
+            self.with_moment_light(lights, spot_shadows)
+        };
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
@@ -15639,6 +15643,7 @@ impl App {
             water_height: self.world.main_water_height(),
             void_water: self.scene.void_water(),
             shadows: sun_shadows,
+            projector_shadows_only: false,
             shadows_to_come,
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
@@ -16254,7 +16259,7 @@ impl App {
             // the layers the bars no longer draw at their scale lose it
             ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
-            self.studio_overlay(ui.ctx());
+            self.studio_overlay(ui.ctx(), &projector);
             if self.demo {
                 crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
             }

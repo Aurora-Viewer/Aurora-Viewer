@@ -16930,13 +16930,16 @@ impl Backend {
         let mirror = f.mirror.filter(|_| self.targets.mirror.is_some());
 
         self.show_ao_method();
-        self.contact_now = self.contact_on(f.shadows);
+        // the sun's shadows, and what comes with them: not where the
+        // projectors' alone are asked
+        let sun_shadows = f.shadows && !f.projector_shadows_only;
+        self.contact_now = self.contact_on(sun_shadows);
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
-        self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
+        self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());
         let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
@@ -17190,9 +17193,11 @@ impl Backend {
         }
         if self.soft_now {
             main.soft[0] = 1.0;
-            if crate::soft_shadows::projectors_soft() {
-                main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
-            }
+        }
+        // (the projectors' own need no mask: soft without the sun's too)
+        let projectors_soft = self.soft_now || f.projector_shadows_only && self.soft_on(f.shadows, f.shadow_softness);
+        if projectors_soft && crate::soft_shadows::projectors_soft() {
+            main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
         }
         main.misc = [
             // 2: GTAO's occlusion, without the normal map part the Legacy
@@ -18106,7 +18111,9 @@ impl Backend {
         let shadow_path = self.shadow_path;
         let gpu = lists.gpu.filter(|_| self.gpu_cull);
         let mut receivers = None;
-        let caster_planes = if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        let caster_planes = if f.projector_shadows_only {
+            [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
+        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -18150,7 +18157,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)

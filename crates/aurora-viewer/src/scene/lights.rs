@@ -680,7 +680,7 @@ mod tests {
     /// The studio lights of a photographer at `view`'s camera, `spots` of
     /// them spots, as the app gives them to the frame.
     fn placed(view: &LightView, count: usize, spots: usize) -> Vec<FrameLight> {
-        use crate::snapshot::placed_lights::{Kind, PlacedLights};
+        use crate::snapshot::placed_lights::{Kind, PlacedLights, Space};
         let eye = view.eye.as_dvec3().to_array();
         let subject = (view.eye + view.forward * 3.0).as_dvec3().to_array();
         let mut lights = PlacedLights::default();
@@ -690,7 +690,8 @@ mod tests {
         for l in &mut lights.lights[..spots] {
             l.kind = Kind::Spot;
         }
-        lights.lights.iter().filter_map(|l| l.frame_light((0, 0), 0, None)).collect()
+        let world = Space::World { origin: (0, 0) };
+        lights.lights.iter().filter_map(|l| l.frame_light(&world, 0, None)).collect()
     }
 
     /// The studio lights are in the list whatever the user's maximum, before

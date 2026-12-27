@@ -2763,6 +2763,11 @@ pub struct FrameParams {
     /// None: `water_height` everywhere, as LLVOVoidWater.
     pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
+    /// With `shadows`, the projectors' maps alone: the sun casts none (its
+    /// cascades stay empty), and there are no contact shadows nor anything
+    /// traced. The Avatar Studio's, where only the user's studio lights cast
+    /// shadows and most of the world the ray tracer holds is not drawn.
+    pub projector_shadows_only: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,
     /// With soft shadows: the size of the light, 1 = 2.3 degrees across (the

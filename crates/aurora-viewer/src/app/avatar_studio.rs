@@ -98,6 +98,7 @@ impl App {
                 }
                 self.scene.studio_stage.clear(renderer);
             }
+            self.placed_stage();
             renderer.cut_motion_history();
             log::info!("avatar studio: {}", if active { "entered" } else { "left" });
         }
@@ -303,30 +304,31 @@ impl App {
 
     pub(super) fn studio_render(&mut self, renderer: &mut Renderer, fp: &mut FrameParams, view: View) {
         let studio_lighting = self.avatar_studio.lighting == Lighting::Studio;
-        if studio_lighting {
+        if studio_lighting && !self.placed_only() {
             let rotation = Quat::from_rotation_z(self.avatar_studio.yaw);
             let lights = [
                 (Vec3::new(2.8, -2.5, 3.5), Vec3::splat(2.8)),
                 (Vec3::new(1.5, 3.0, 2.8), Vec3::new(1.2, 1.3, 1.5)),
                 (Vec3::new(-2.0, 0.5, 3.5), Vec3::splat(1.8)),
             ];
-            fp.lights = lights
-                .into_iter()
-                .map(|(position, color)| PointLight {
-                    position: view.floor + rotation * position,
-                    color,
-                    radius: 12.0,
-                    falloff: 0.5,
-                    projector: None,
-                    source_radius: 0.0,
-                    source_id: 0,
-                })
-                .collect();
+            // (after the user's own studio lights, which the shadow maps
+            // name by their place in the list)
+            fp.lights.extend(lights.into_iter().map(|(position, color)| PointLight {
+                position: view.floor + rotation * position,
+                color,
+                radius: 12.0,
+                falloff: 0.5,
+                projector: None,
+                source_radius: 0.0,
+                source_id: 0,
+            }));
         }
-        fp.spot_shadows.fill(None);
         fp.probes = Default::default();
         fp.mirror = None;
-        fp.shadows = false;
+        // the stage's own lighting casts no shadow: the user's spots and
+        // softboxes alone do (`placed_lights`)
+        fp.projector_shadows_only = true;
+        fp.shadows &= fp.spot_shadows.iter().any(Option::is_some);
         fp.water_height = view.floor.z + crate::scene::avatar_studio::WATER_OFFSET;
         let effect_age = self.studio_effect_age();
         if studio_lighting {
@@ -383,7 +385,7 @@ impl App {
         }
     }
 
-    pub(super) fn studio_overlay(&mut self, ctx: &egui::Context) {
+    pub(super) fn studio_overlay(&mut self, ctx: &egui::Context, projector: &crate::ui::hud::Projector) {
         // nothing of it while the UI is not drawn (Ctrl+Alt+F1)
         if !self.avatar_studio.active || self.viewfinder_on() || self.interface.ui_off {
             return;
@@ -483,6 +485,25 @@ impl App {
                             &mut self.avatar_studio.lighting,
                             demo_menu.as_deref() == Some("lighting-menu") && self.frame_count == 800,
                         );
+                        let kind = if self.avatar_studio.lights {
+                            crate::ui::widgets::ActionKind::SoftAccent
+                        } else {
+                            crate::ui::widgets::ActionKind::Flat
+                        };
+                        if crate::ui::widgets::action_button(
+                            ui,
+                            &self.palette,
+                            "bulb-filled",
+                            aurora_i18n::tr!("photo-placed-title"),
+                            kind,
+                            egui::vec2(0.0, crate::ui::bars::islands::SLOT),
+                        )
+                        .on_hover_text(aurora_i18n::tr!("avatar-studio-lights-tip"))
+                        .clicked()
+                        {
+                            let window = crate::ui::viewfinder::placed_lights::WINDOW;
+                            crate::ui::widgets::toggle_floater(ctx, window, &mut self.avatar_studio.lights);
+                        }
                         let animation_label = if self.avatar_studio.animation_editor {
                             aurora_i18n::tr!("avatar-studio-animation-editor-close-short")
                         } else {
@@ -535,6 +556,7 @@ impl App {
                     });
                 });
             });
+        self.studio_lights(ctx, projector);
         if self.avatar_studio.animation_editor {
             self.ik_editor.studio_animation_timeline(ctx, &self.palette, &self.world);
         }
@@ -600,6 +622,7 @@ impl App {
             let pose = self.avatar_studio.pose;
             let lighting = self.avatar_studio.lighting;
             let animation_editor = self.avatar_studio.animation_editor;
+            let lights = self.avatar_studio.lights;
             let hover_height = self.avatar_studio.hover_height;
             let (partner_hover, hover_partner) = (self.avatar_studio.partner_hover_height, self.avatar_studio.hover_partner);
             self.avatar_studio.enter(self.avatar_studio.facing, self.studio_subject().1);
@@ -608,6 +631,7 @@ impl App {
             self.avatar_studio.pose = pose;
             self.avatar_studio.lighting = lighting;
             self.avatar_studio.animation_editor = animation_editor;
+            self.avatar_studio.lights = lights;
             self.avatar_studio.hover_height = hover_height;
             self.avatar_studio.partner_hover_height = partner_hover;
             self.avatar_studio.hover_partner = hover_partner;
