@@ -4954,6 +4954,43 @@ print(\"bye\")"
     }
 
     #[test]
+    fn wheel_scrolls_overflowing_tabs_without_changing_selection() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let mut settings = settings::ScriptSettings::default();
+        for n in 0..12 {
+            let target = ScriptTarget {
+                object: Uuid::from_u128(20 + n),
+                item: Uuid::from_u128(100 + n),
+            };
+            open_loaded(&mut editors, target, &format!("A very long script name {n}"), "default {}\n");
+        }
+        settle_settings(&ctx, &mut editors, &mut settings);
+        let selected = editors.windows[0].selected;
+        let before = editors.windows[0].tabs_state.scroll;
+        let pointer = editors.windows[0].tabs_state.bar_rect.expect("tab bar").center();
+        frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, 200.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        )
+        .textures_delta
+        .clear();
+        assert!(editors.windows[0].tabs_state.scroll < before);
+        assert_eq!(editors.windows[0].selected, selected);
+    }
+
+    #[test]
     fn the_selected_tab_stays_reachable_when_the_bar_overflows() {
         let ctx = egui::Context::default();
         let mut editors = Editors::default();

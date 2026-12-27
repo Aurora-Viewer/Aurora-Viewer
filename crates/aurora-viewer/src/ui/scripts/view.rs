@@ -1854,6 +1854,14 @@ pub(super) fn document_tabs(
         }
         state.scroll = state.scroll.clamp(0.0, max_scroll);
     }
+    if chevrons && ui.rect_contains_pointer(bar) {
+        let delta = ui.input(|input| input.smooth_scroll_delta);
+        let amount = if delta.x != 0.0 { delta.x } else { delta.y };
+        if amount != 0.0 {
+            state.scroll = (state.scroll - amount).clamp(0.0, max_scroll);
+            ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+        }
+    }
     // Tabs paint and take clicks only in the reserved viewport: the
     // chevrons at the bar's right end own the rest of the track.
     // The selected tab's face runs from the strip down to the source
@@ -1866,6 +1874,7 @@ pub(super) fn document_tabs(
     // The panel paints over the extra width (same fill, its own top
     // line across), leaving the sides meeting the line cleanly.
     let attach_bottom = bar.bottom() + ui.spacing().item_spacing.y + surface_stroke(p).width;
+    let control_center_y = (bar.top() + 3.0 + attach_bottom) / 2.0;
     let view_rect = egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + pad + view_w, bar.bottom()));
     // Where each tab stands in opening order, before any drag: the
     // place a carried tab would take is counted against these centres.
@@ -2167,7 +2176,10 @@ pub(super) fn document_tabs(
             (true, "chevron-left", "‹", aurora_i18n::tr!("script-tabs-scroll-left")),
             (false, "chevron-right", "›", aurora_i18n::tr!("script-tabs-scroll-right")),
         ] {
-            let rect = egui::Rect::from_min_size(egui::pos2(at, bar.top() + 3.0), Vec2::new(chevron_w, DOCUMENT_TAB_H - 6.0));
+            let rect = egui::Rect::from_center_size(
+                egui::pos2(at + chevron_w / 2.0, control_center_y),
+                Vec2::new(chevron_w, DOCUMENT_TAB_H - 6.0),
+            );
             if left_side {
                 state.scroll_left = Some(rect);
             } else {
@@ -2201,8 +2213,8 @@ pub(super) fn document_tabs(
             at += chevron_w + DOCUMENT_TAB_GAP;
         }
     }
-    let list_rect = egui::Rect::from_min_size(
-        egui::pos2(bar.right() - pad - list_w, bar.top() + 3.0),
+    let list_rect = egui::Rect::from_center_size(
+        egui::pos2(bar.right() - pad - list_w / 2.0, control_center_y),
         Vec2::new(list_w, DOCUMENT_TAB_H - 6.0),
     );
     let response = ui.interact(list_rect, egui::Id::unique(("script_tab_list", group)), egui::Sense::click());
