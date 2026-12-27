@@ -326,7 +326,10 @@ fn accept(c: Confirm, parcel: &ParcelInfo, world: &mut World) {
         }
         Confirm::ResetEnvironment => world
             .land
-            .environment(world.main_region, |local_id| LandCommand::EnvironmentReset { local_id }),
+            .environment(world.main_region, |handle, local_id| LandCommand::EnvironmentReset {
+                handle,
+                local_id,
+            }),
     }
 }
 
@@ -423,6 +426,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                     done = super::super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked();
                 });
             });
+            if done {
+                super::super::widgets::closed_by_user(ctx, "land_dialog");
+            }
             (open && !done).then_some(Dialog::Read(what))
         }
         Dialog::Confirm(c) => {
@@ -993,15 +999,19 @@ fn environment_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut
             _ => (-1, -1),
         };
         let (track, flags) = (f.track, settings_flags(owner_mask));
-        world.land.environment(world.main_region, |local_id| LandCommand::EnvironmentApply {
-            local_id,
-            track,
-            asset,
-            name,
-            flags,
-            day_length,
-            day_offset,
-        });
+        world
+            .land
+            .environment(world.main_region, |handle, local_id| LandCommand::EnvironmentApply {
+                handle,
+                local_id,
+                track,
+                asset,
+                name,
+                flags,
+                day_length,
+                day_offset,
+                request: None,
+            });
         *close = true;
     }
 }

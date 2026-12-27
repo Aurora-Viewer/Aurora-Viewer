@@ -48,6 +48,8 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod destination_guide;
 mod dev_toolbox;
 mod director;
@@ -67,6 +69,8 @@ mod editor_sync;
 mod external_url;
 mod far_terrain;
 mod fast_hash;
+mod file_watch;
+mod film_memory;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
@@ -116,6 +120,7 @@ mod oiia;
 mod omnifilter;
 mod open_files;
 mod open_path;
+mod openxr_layers;
 mod outside;
 mod overlay_hooks;
 mod own_motion;
@@ -123,6 +128,7 @@ mod physics_editor;
 mod pose_stand;
 mod power_saving;
 mod power_state;
+mod present_gate;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -189,6 +195,7 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    allocator::refused::this_is_the_main_thread();
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet
     let allow_overlays = settings::Settings::allow_overlays_at_start();
@@ -197,6 +204,8 @@ fn main() -> anyhow::Result<()> {
     let vulkan_layers_off = unsafe { aurora_render::vulkan_layers::disable(allow_overlays) };
     // SAFETY: as above, no other thread yet.
     let dozen_off = unsafe { aurora_render::vulkan_drivers::disable() };
+    // SAFETY: as above, no other thread yet.
+    let openxr_layers_off = unsafe { openxr_layers::disable() };
     // the switch to a new version shows the startup splash's window
     // throughout (splash/), handed to the new viewer's own splash
     let mut update_window = splash::UpdateWindow::default();
@@ -241,6 +250,10 @@ fn main() -> anyhow::Result<()> {
     {
         return Ok(());
     }
+    // Linux: the menu entry and the icon the window's app_id points to,
+    // before the first window (the splash) maps; logged once the log is up
+    #[cfg(target_os = "linux")]
+    let desktop_entry = desktop_entry::install();
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
     aurora_i18n::select("default", cli::get().language.as_deref());
@@ -258,6 +271,8 @@ fn main() -> anyhow::Result<()> {
     // the interface language file, read with the settings before the log
     language_file::report();
     splash::settings();
+    #[cfg(target_os = "linux")]
+    desktop_entry::report(desktop_entry);
     // started by an update: its helper waits while the start moves on
     splash::report_to_update();
     splash::test_slow_start();
@@ -300,6 +315,9 @@ fn main() -> anyhow::Result<()> {
             aurora_render::vulkan_drivers::DISABLE_VARIABLE,
             aurora_render::vulkan_drivers::DOZEN_GLOB
         );
+    }
+    if !openxr_layers_off.is_empty() {
+        log::info!("{}", openxr_layers::log_line(&openxr_layers_off));
     }
     // the hooks injected later (Discord's overlay…) cannot be kept out:
     // they are named in the log when they arrive
@@ -375,6 +393,8 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // and the voice's, which are to be on time while the workers fill the PC
+    aurora_voice::set_thread_start(aurora_render::frame_priority::apply);
     // the main and render threads on the cores kept for them on a hybrid
     // processor (sys_probe/cores.rs)
     aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);

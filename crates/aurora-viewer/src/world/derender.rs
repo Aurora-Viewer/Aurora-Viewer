@@ -281,15 +281,12 @@ impl Derender {
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         // a list whose last write was refused is read from memory
-        let bytes = match OWED.owed(&path).map_or_else(|| std::fs::read(&path), Ok) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("asset blacklist not read: {e}");
-                }
-                return list;
-            }
-        };
+        let bytes = OWED.owed(&path).or_else(|| {
+            let file = crate::tolerant::read_list(path.clone());
+            list.path = file.save_to;
+            file.bytes
+        });
+        let Some(bytes) = bytes else { return list };
         match FileEntries::from_xml(&bytes) {
             Ok(file) => {
                 list.entries = file.entries.into_iter().collect();
@@ -297,6 +294,7 @@ impl Derender {
             }
             Err(e) => {
                 log::warn!("asset blacklist unreadable: {e}");
+                crate::tolerant::backup_bytes(&path, bytes);
                 return list;
             }
         }
@@ -436,6 +434,21 @@ impl Derender {
             Some(Kind::Sound(flags)) => flags & 7,
             _ => 0,
         }
+    }
+
+    /// The name kept with an owner's sound categories.
+    pub fn owner_sound_name(&self, owner: &Uuid) -> Option<&str> {
+        self.entries
+            .get(owner)
+            .filter(|e| matches!(e.kind, Kind::Sound(_)) && !e.name.is_empty())
+            .map(|e| e.name.as_str())
+    }
+
+    /// An owner's sound categories can be kept: the list holds one entry
+    /// for an id, and no other kind of entry (a derendered resident) has
+    /// this one.
+    pub fn can_hold_sounds(&self, owner: &Uuid) -> bool {
+        !owner.is_nil() && self.entries.get(owner).is_none_or(|e| matches!(e.kind, Kind::Sound(_)))
     }
 
     /// Set one category without changing the other two, using the same saved
@@ -803,6 +816,11 @@ impl Derender {
             self.requests.push((*region, ids.clone()));
         }
         restore
+    }
+
+    /// The region is asked for these objects with the next requests.
+    pub fn ask_again(&mut self, handle: RegionHandle, local_ids: Vec<u32>) {
+        self.requests.push((handle, local_ids));
     }
 
     /// RequestMultipleObjects for what came back, taken by the app.

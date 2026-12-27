@@ -90,8 +90,25 @@ pub enum LoadState {
     Degraded,
 }
 
-/// MuteListLimit.
-pub const MUTE_LIMIT: usize = 1000;
+/// MuteListLimit's default, the same in the Second Life viewer, Firestorm and
+/// Alchemy (Firestorm's LLMuteList::add, llmutelist.cpp; the other two have
+/// the same). Also Aurora's floor: a lower limit
+/// would refuse blocks the reference viewers accept.
+pub const MUTE_LIMIT_DEFAULT: usize = 1000;
+/// Aurora's ceiling for MuteListLimit (#6780). The reference viewers take any
+/// value; this one covers the largest lists reported on the grid (about 2000)
+/// with room, and fits the mute list file download even at the longest avatar,
+/// object and group names (`aurora_net::social::MAX_MUTE_FILE`, tested below).
+/// By-name entries can be longer (254 bytes): `add` also refuses a new entry
+/// that would take the file past that size. Only adding checks the limit: a
+/// longer list from the server still loads in full, as in the reference
+/// viewers.
+pub const MUTE_LIMIT_MAX: usize = 5000;
+
+/// MuteListLimit within Aurora's bounds.
+pub fn clamp_limit(limit: usize) -> usize {
+    limit.clamp(MUTE_LIMIT_DEFAULT, MUTE_LIMIT_MAX)
+}
 /// LLMuteList::updateLoadState: wait this long for the server.
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -109,6 +126,16 @@ pub struct MuteList {
     /// is only loaded because the user changed it first (updateAdd keeps
     /// MLS_NONE).
     from_server: bool,
+    /// The entries the user added, changed or removed before the server's
+    /// list came, by id with the properties (`flag`) they chose, and by name:
+    /// they win over the list it sends (`apply_early`).
+    early: (BTreeMap<Uuid, u32>, BTreeSet<String>),
+    /// When the list still awaited was asked for, once a change of the
+    /// user's made the state Loaded meanwhile (`changed`): the cached copy
+    /// still stands in for it when the server stays silent (`check_timeout`).
+    unanswered: Option<Instant>,
+    /// MuteListLimit: adding an entry past it is refused (`set_limit`).
+    limit: usize,
 }
 
 impl Default for MuteList {
@@ -120,6 +147,9 @@ impl Default for MuteList {
             version: 0,
             agent: Uuid::nil(),
             from_server: false,
+            early: Default::default(),
+            unanswered: None,
+            limit: MUTE_LIMIT_DEFAULT,
         }
     }
 }
@@ -129,7 +159,9 @@ impl Default for MuteList {
 pub enum AddError {
     Linden,
     Myself,
-    Limit,
+    /// The list is full with this many entries: its limit (MuteLimitReached),
+    /// or fewer when one more would not fit the mute list file.
+    Limit(usize),
     Empty,
     Duplicate,
 }
@@ -139,11 +171,24 @@ impl AddError {
         match self {
             AddError::Linden => aurora_i18n::tr!("world-mutes-cannot-block-a-linden-s-chat").into(),
             AddError::Myself => aurora_i18n::tr!("world-mutes-you-cannot-block-yourself").into(),
-            AddError::Limit => aurora_i18n::tr!("world-mutes-block-list-full-entries", MUTE_LIMIT = format!("{}", MUTE_LIMIT)),
+            AddError::Limit(limit) => aurora_i18n::tr!("world-mutes-block-list-full-entries", MUTE_LIMIT = format!("{limit}")),
             AddError::Empty => aurora_i18n::tr!("world-mutes-empty-name").into(),
             AddError::Duplicate => aurora_i18n::tr!("world-mutes-already-on-the-block-list").into(),
         }
     }
+}
+
+/// Bytes of a by-name entry's line in `MuteList::to_text`: "0 ", the nil id
+/// (36), a space, the name, "|" and the line end.
+fn by_name_line_len(name: &str) -> usize {
+    2 + 36 + 1 + name.len() + 2
+}
+
+/// Bytes of an avatar, object or group entry's line in `MuteList::to_text`:
+/// as a by-name one, with the flags' digits after the "|".
+fn entry_line_len(kind: MuteType, name: &str, flags: u32) -> usize {
+    let digits = |n: u32| n.checked_ilog10().map_or(1, |d| d as usize + 1);
+    digits(kind as i32 as u32) + 1 + 36 + 1 + name.len() + 1 + digits(flags) + 1
 }
 
 /// Group chat blocks are legacy by-name entries (exoGroupMuteList).
@@ -161,8 +206,10 @@ pub fn is_linden(name: &str) -> bool {
 
 impl MuteList {
     pub fn reset(&mut self, agent: Uuid) {
+        // the limit is a setting, not the account's
         *self = MuteList {
             agent,
+            limit: self.limit,
             ..Default::default()
         };
     }
@@ -193,48 +240,53 @@ impl MuteList {
     }
 
     /// The server did not answer in time: our cached copy, if any
-    /// (LLMuteList::tryLoadCacheFallback). True when the state changed.
-    pub fn check_timeout(&mut self, cache_dir: Option<&Path>) -> bool {
-        let LoadState::Requested(t) = self.state else {
-            return false;
+    /// (LLMuteList::tryLoadCacheFallback), under what the user changed since
+    /// the request (the reference then keeps that change alone, the cached
+    /// blocks missing for the session). None while there is nothing to do,
+    /// else what the server is to be told (`apply_early`).
+    pub fn check_timeout(&mut self, cache_dir: Option<&Path>) -> Option<Vec<NetCommand>> {
+        let asked = match self.state {
+            LoadState::Requested(at) => at,
+            _ => self.unanswered?,
         };
-        if t.elapsed().as_secs() < REQUEST_TIMEOUT_SECS {
-            return false;
+        if asked.elapsed().as_secs() < REQUEST_TIMEOUT_SECS {
+            return None;
         }
         log::warn!("mute list request timed out; using the cached copy");
+        self.unanswered = None;
         let text = Self::read_cache(cache_dir, &self.agent).and_then(|b| String::from_utf8(b).ok());
+        let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
         self.load_text(text.as_deref().unwrap_or(""));
+        // (still the user's over the server's list, if it comes after all)
+        let early = self.early.clone();
+        let told = self.apply_early(&mutes, &legacy);
+        self.early = early;
         self.state = LoadState::Degraded;
         self.from_server = false;
-        true
+        Some(told)
     }
 
-    /// From the server (file, "use your cache" or "empty").
-    pub fn on_server(&mut self, src: aurora_net::MuteListSource, cache_dir: Option<&Path>) {
+    /// From the server (file, "use your cache" or "empty"). What it is to be
+    /// told in return (`apply_early`).
+    pub fn on_server(&mut self, src: aurora_net::MuteListSource, cache_dir: Option<&Path>) -> Vec<NetCommand> {
+        self.unanswered = None;
         let text = match src {
             aurora_net::MuteListSource::File(t) => t,
             aurora_net::MuteListSource::UseCache => Self::read_cache(cache_dir, &self.agent)
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default(),
             aurora_net::MuteListSource::ServerEmpty => {
-                self.on_server_empty(cache_dir);
-                return;
+                return self.on_server_empty(cache_dir);
             }
         };
-        // entries added before the list arrived stay (they were sent already)
-        let pending: Vec<Mute> = if self.is_loaded() {
-            Vec::new()
-        } else {
-            self.mutes.values().cloned().collect()
-        };
+        let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
         self.load_text(&text);
-        for m in pending {
-            self.mutes.entry(m.id).or_insert(m);
-        }
+        let told = self.apply_early(&mutes, &legacy);
         self.state = LoadState::Loaded;
         self.from_server = true;
         log::info!("mute list: {} entries, {} by name", self.mutes.len(), self.legacy.len());
         self.save(cache_dir);
+        told
     }
 
     /// LLDispatchEmptyMuteList (llmutelist.cpp): the server holds no block
@@ -244,12 +296,14 @@ impl MuteList {
     /// stay. Then the list is loaded from the
     /// server (MLS_SERVER_EMPTY), so the cache file is written again, empty
     /// when nothing stays (LLMuteList::cache).
-    fn on_server_empty(&mut self, cache_dir: Option<&Path>) {
+    fn on_server_empty(&mut self, cache_dir: Option<&Path>) -> Vec<NetCommand> {
+        let mut told = Vec::new();
         if self.state == LoadState::Degraded && !(self.mutes.is_empty() && self.legacy.is_empty()) {
             log::warn!("mute list: the server says it is empty, but our cached copy is not; dropping it");
-            self.mutes.clear();
-            self.legacy.clear();
+            let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
+            told = self.apply_early(&mutes, &legacy);
         }
+        self.early = Default::default();
         self.version += 1;
         self.state = LoadState::Loaded;
         self.from_server = true;
@@ -258,6 +312,57 @@ impl MuteList {
             self.mutes.len() + self.legacy.len()
         );
         self.save(cache_dir);
+        told
+    }
+
+    /// What the user did before the server's list came (`early`), as the list
+    /// had it then (`mutes`, `legacy`): kept over the one just read. A
+    /// difference from LLMuteList::loadFromFile, which forgets it for the
+    /// session: a resident just blocked was heard again.
+    ///
+    /// Of an entry both have, only the properties the user chose are theirs
+    /// (blocking the voice of someone whose text the server's list blocks
+    /// keeps both). The server was told the entry without what its list adds
+    /// (UpdateMuteListEntry carries every property): the commands returned
+    /// tell it the whole one.
+    fn apply_early(&mut self, mutes: &BTreeMap<Uuid, Mute>, legacy: &BTreeSet<String>) -> Vec<NetCommand> {
+        let (ids, names) = std::mem::take(&mut self.early);
+        let mut told = Vec::new();
+        for (id, chosen) in ids {
+            let (ours, theirs) = (mutes.get(&id), self.mutes.get(&id));
+            let Some(mut m) = ours.or(theirs).cloned() else {
+                continue;
+            };
+            // (an entry that is not there blocks nothing)
+            let flags = |m: Option<&Mute>| m.map_or(flag::ALL, |m| m.flags);
+            m.flags = (flags(theirs) & !chosen) | (flags(ours) & chosen);
+            let whole = m.flags & flag::ALL == flag::ALL;
+            if m.flags != flags(ours) {
+                told.push(if whole {
+                    NetCommand::RemoveMute { id, name: m.name.clone() }
+                } else {
+                    NetCommand::UpdateMute {
+                        id,
+                        name: m.name.clone(),
+                        kind: m.kind as i32,
+                        flags: m.flags,
+                    }
+                });
+            }
+            if whole {
+                self.mutes.remove(&id);
+            } else {
+                self.mutes.insert(id, m);
+            }
+        }
+        for name in names {
+            if legacy.contains(&name) {
+                self.legacy.insert(name);
+            } else {
+                self.legacy.remove(&name);
+            }
+        }
+        told
     }
 
     /// LLMuteList::loadFromFile: lines " %d %254s %254[^|]| %u".
@@ -278,9 +383,11 @@ impl MuteList {
         self.version += 1;
     }
 
-    /// LLMuteList::saveToFile (never from the degraded state, like cache()).
+    /// LLMuteList::saveToFile (never from the degraded state, like cache(),
+    /// nor before the server's list came: a file with the one block just
+    /// added would replace the whole list kept for the next login).
     pub fn save(&self, cache_dir: Option<&Path>) {
-        if self.state != LoadState::Loaded || self.agent.is_nil() {
+        if self.state != LoadState::Loaded || !self.from_server || self.agent.is_nil() {
             return;
         }
         let Some(dir) = cache_dir else {
@@ -318,6 +425,21 @@ impl MuteList {
             s.push_str(&format!("{} {} {}|{}\n", m.kind as i32, m.id, m.name, m.flags));
         }
         s
+    }
+
+    /// The longest `to_text` can get without a new entry, without writing it.
+    /// Each entry is priced at its widest flags: `remove` sets bits of
+    /// `flag::ALL` with no size check (0 to 10 takes one more digit) and
+    /// `add` only clears bits, so its flags never pass `flags | ALL`.
+    fn text_len(&self) -> usize {
+        let legacy: usize = self.legacy.iter().map(|n| by_name_line_len(n)).sum();
+        let mutes: usize = self
+            .mutes
+            .values()
+            .filter(|m| m.kind != MuteType::External)
+            .map(|m| entry_line_len(m.kind, &m.name, m.flags | flag::ALL))
+            .sum();
+        legacy + mutes
     }
 
     /// LLMuteList::isMuted(id, name, flags): `flags` = the properties the
@@ -378,6 +500,11 @@ impl MuteList {
         v
     }
 
+    /// The MuteListLimit setting, kept within `clamp_limit`.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = clamp_limit(limit);
+    }
+
     /// LLMuteList::add: `flags` = properties to mute (0 = all). Returns the
     /// message for the server.
     pub fn add(&mut self, mute: Mute, flags: u32) -> Result<NetCommand, AddError> {
@@ -387,8 +514,33 @@ impl MuteList {
         if mute.kind == MuteType::Agent && mute.id == self.agent {
             return Err(AddError::Myself);
         }
-        if self.len() >= MUTE_LIMIT {
-            return Err(AddError::Limit);
+        // A difference from LLMuteList::add, which checks the size before
+        // anything else: on a full list an existing entry can still block one
+        // more property (People › Blocked's checkboxes), as that adds no entry.
+        // For the same reason a by-name entry already on the list is a
+        // duplicate, not "list full".
+        if mute.kind == MuteType::ByName && self.legacy.contains(&mute.name) {
+            return Err(AddError::Duplicate);
+        }
+        let existing = mute.kind != MuteType::ByName && self.mutes.contains_key(&mute.id);
+        if !existing && self.len() >= self.limit {
+            return Err(AddError::Limit(self.limit));
+        }
+        // Aurora's own check, the reference viewers have none: a new entry
+        // that would take the list's file past the largest one the viewer
+        // downloads is refused too. Past that size the next login would drop
+        // the server's file and, with no cached copy, unblock everyone. Only
+        // by-name entries (names up to 254 bytes) can get there under the
+        // 5000 ceiling. An entry already on the list stays editable.
+        if !existing {
+            let line = match mute.kind {
+                MuteType::ByName => by_name_line_len(&mute.name),
+                MuteType::External => 0,
+                kind => entry_line_len(kind, &mute.name, flag::ALL),
+            };
+            if self.text_len() + line > aurora_net::social::MAX_MUTE_FILE {
+                return Err(AddError::Limit(self.len()));
+            }
         }
         if mute.kind == MuteType::ByName {
             if mute.name.is_empty() {
@@ -396,6 +548,9 @@ impl MuteList {
             }
             if !self.legacy.insert(mute.name.clone()) {
                 return Err(AddError::Duplicate);
+            }
+            if !self.from_server {
+                self.early.1.insert(mute.name.clone());
             }
             self.changed();
             return Ok(NetCommand::UpdateMute {
@@ -408,8 +563,38 @@ impl MuteList {
         // an existing entry keeps its flags, a new one starts "nothing muted"
         let mut m = mute;
         m.flags = self.mutes.get(&m.id).map(|e| e.flags).unwrap_or(flag::ALL);
-        if let (true, Some(e)) = (m.name.is_empty(), self.mutes.get(&m.id)) {
-            m.name = e.name.clone();
+        // LLMuteList::add (Second Life viewer and Firestorm, llmutelist.cpp)
+        // re-adds an existing entry under the caller's name, so a renamed
+        // object or resident takes its new name. Aurora keeps the stored name
+        // when the caller has none, and when the longer name would take the
+        // file past the download size (the check above prices new entries
+        // only): the flag change still applies, as for any existing entry.
+        // Lines are priced as `text_len` prices them (an External entry has
+        // none in the file, so one re-added as an avatar, a voice block,
+        // adds a whole line). A change that does not lengthen its line is
+        // always taken, even when a loaded file is already at the size (the
+        // estimate prices every entry at its widest flags); one that still
+        // passes the size under the stored name is refused, as a new entry.
+        if let Some(e) = self.mutes.get(&m.id) {
+            let line = |kind: MuteType, name: &str| match kind {
+                MuteType::External => 0,
+                kind => entry_line_len(kind, name, e.flags | flag::ALL),
+            };
+            let old = line(e.kind, &e.name);
+            // `text_len` counts `old`: no underflow
+            let fits = |name: &str| {
+                let new = line(m.kind, name);
+                new <= old || self.text_len() - old + new <= aurora_net::social::MAX_MUTE_FILE
+            };
+            let name = if m.name.is_empty() || !fits(&m.name) {
+                e.name.clone()
+            } else {
+                m.name.clone()
+            };
+            if !fits(&name) {
+                return Err(AddError::Limit(self.len()));
+            }
+            m.name = name;
         }
         m.flags = if flags != 0 { m.flags & !flags } else { 0 };
         let cmd = NetCommand::UpdateMute {
@@ -418,6 +603,9 @@ impl MuteList {
             kind: m.kind as i32,
             flags: m.flags,
         };
+        if !self.from_server {
+            *self.early.0.entry(m.id).or_default() |= if flags != 0 { flags } else { flag::ALL };
+        }
         self.mutes.insert(m.id, m);
         self.changed();
         Ok(cmd)
@@ -427,6 +615,9 @@ impl MuteList {
     /// entry). Legacy entries are matched by name.
     pub fn remove(&mut self, id: &Uuid, name: &str, flags: u32) -> Option<NetCommand> {
         if let Some(mut m) = self.mutes.remove(id) {
+            if !self.from_server {
+                *self.early.0.entry(m.id).or_default() |= if flags != 0 { flags } else { flag::ALL };
+            }
             let cmd = if flags != 0 {
                 m.flags |= flags;
                 if m.flags == flag::ALL {
@@ -454,6 +645,9 @@ impl MuteList {
             return Some(cmd);
         }
         if self.legacy.remove(name) {
+            if !self.from_server {
+                self.early.1.insert(name.to_owned());
+            }
             self.changed();
             return Some(NetCommand::RemoveMute {
                 id: Uuid::nil(),
@@ -468,6 +662,9 @@ impl MuteList {
         // LLMuteList::updateAdd: the server may never answer when it has no
         // file, so any change makes the list "loaded"
         if !self.is_loaded() {
+            if let LoadState::Requested(at) = self.state {
+                self.unanswered = Some(at);
+            }
             self.state = LoadState::Loaded;
         }
     }
@@ -524,7 +721,7 @@ mod tests {
         let mut m = list();
         m.request(None);
         m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
-        assert!(m.check_timeout(None));
+        assert!(m.check_timeout(None).is_some());
         assert!(m.is_loaded() && !m.is_loaded_from_server());
         // the server answering late still makes it the server's
         m.on_server(aurora_net::MuteListSource::UseCache, None);
@@ -735,7 +932,7 @@ mod tests {
         m.request(Some(&dir));
         // the request timed out: our cached copy, degraded
         m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
-        assert!(m.check_timeout(Some(&dir)));
+        assert!(m.check_timeout(Some(&dir)).is_some());
         assert_eq!(m.state, LoadState::Degraded);
         assert!(m.text_muted(&a, ""));
         // the late "emptymutelist": the cached entries are outdated
@@ -746,6 +943,134 @@ mod tests {
         assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
         assert_eq!(std::fs::read_to_string(&file).expect("cache rewritten"), "");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the user blocks or unblocks before the server's list comes stays
+    /// done once it comes, also over the cached copy of a timeout, and that
+    /// lone entry never replaces the cached copy.
+    #[test]
+    fn a_change_made_before_the_servers_list_outlives_it() {
+        let dir = cache_dir("early");
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let block = |id, name: &str, kind| Mute {
+            id,
+            name: name.into(),
+            kind,
+            flags: 0,
+        };
+        let served = format!("1 {b} Jane Doe|0\n1 {c} John Doe|0\n0 {} Spammer Bob|\n", Uuid::nil());
+        for timed_out in [false, true] {
+            let mut m = list();
+            let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+            std::fs::write(&file, &served).expect("cache file");
+            m.request(Some(&dir));
+            if timed_out {
+                m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
+                assert!(m.check_timeout(Some(&dir)).is_some());
+                assert!(m.remove(&b, "Jane Doe", 0).is_some());
+                assert!(m.remove(&Uuid::nil(), "Spammer Bob", 0).is_some());
+            }
+            m.add(block(a, "Jane Roe", MuteType::Agent), 0).unwrap();
+            m.add(block(Uuid::nil(), "Loud Box", MuteType::ByName), 0).unwrap();
+            m.save(Some(&dir));
+            assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
+            assert_eq!(std::fs::read_to_string(&file).expect("cache"), served, "timed out: {timed_out}");
+            m.on_server(aurora_net::MuteListSource::File(served.clone()), None);
+            assert!(m.text_muted(&a, "") && m.text_muted(&c, ""), "timed out: {timed_out}");
+            assert!(m.is_muted(&Uuid::nil(), "Loud Box", 0));
+            assert_eq!(m.text_muted(&b, ""), !timed_out);
+            assert_eq!(m.is_muted(&Uuid::nil(), "Spammer Bob", 0), !timed_out);
+            // a later answer of the server is taken as it is
+            m.on_server(aurora_net::MuteListSource::File(served.clone()), None);
+            assert!(!m.text_muted(&a, "") && m.text_muted(&b, ""));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A resident blocked while the server stays silent: the cached blocks
+    /// still come at the timeout, under that change, and the server's own
+    /// list later wins over the cached ones only.
+    #[test]
+    fn a_block_made_while_waiting_does_not_lose_the_cached_ones() {
+        let dir = std::env::temp_dir().join(format!("aurora-mutes-waiting-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let block = |id, name: &str| Mute {
+            id,
+            name: name.into(),
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let mut m = list();
+        let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+        let cached = format!("1 {b} Jane Doe|0\n1 {c} John Doe|{}\n", flag::ALL & !flag::TEXT_CHAT);
+        std::fs::write(&file, &cached).expect("cache file");
+        m.request(Some(&dir));
+        m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
+        m.add(block(a, "Jane Roe"), 0).unwrap();
+        m.add(block(c, "John Doe"), flag::VOICE_CHAT).unwrap();
+        assert!(m.state == LoadState::Loaded && !m.text_muted(&b, ""));
+        let told = m.check_timeout(Some(&dir)).expect("timed out");
+        assert!(m.state == LoadState::Degraded && !m.is_loaded_from_server());
+        assert!(m.text_muted(&a, "") && m.text_muted(&b, "") && m.text_muted(&c, ""));
+        assert!(m.is_muted(&c, "", flag::VOICE_CHAT));
+        // the voice block said nothing of the text one: told whole
+        assert!(matches!(told.as_slice(), [NetCommand::UpdateMute { id, flags, .. }]
+            if *id == c && *flags == flag::ALL & !(flag::TEXT_CHAT | flag::VOICE_CHAT)));
+        assert!(m.check_timeout(Some(&dir)).is_none(), "once");
+        // the server's list after all, without the resident only cached
+        let served = format!("1 {c} John Doe|{}\n", flag::ALL & !(flag::TEXT_CHAT | flag::VOICE_CHAT));
+        assert!(m.on_server(aurora_net::MuteListSource::File(served), None).is_empty());
+        assert!(m.text_muted(&a, "") && !m.text_muted(&b, "") && m.text_muted(&c, ""));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One property chosen before the server's list came leaves the others as
+    /// that list has them, and the server is told the whole entry.
+    #[test]
+    fn a_property_chosen_early_keeps_the_others_of_the_servers_entry() {
+        let a = Uuid::from_u128(1);
+        let resident = || Mute {
+            id: a,
+            name: "Jane Doe".into(),
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let served = |flags: u32| aurora_net::MuteListSource::File(format!("1 {a} Jane Doe|{flags}\n"));
+        // the voice blocked here, the text there: both
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), flag::VOICE_CHAT).unwrap();
+        let told = m.on_server(served(flag::ALL & !flag::TEXT_CHAT), None);
+        assert!(m.text_muted(&a, "") && m.is_muted(&a, "", flag::VOICE_CHAT));
+        assert!(!m.is_muted(&a, "", flag::PARTICLES));
+        let both = flag::ALL & !flag::TEXT_CHAT & !flag::VOICE_CHAT;
+        assert!(matches!(told[..], [NetCommand::UpdateMute { id, kind: 1, flags, .. }] if id == a && flags == both));
+        // the server's list has it already: nothing to tell
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), flag::VOICE_CHAT).unwrap();
+        assert!(m.on_server(served(flag::ALL & !flag::VOICE_CHAT), None).is_empty());
+        // the text unblocked here, over a list that blocks everything
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), 0).unwrap();
+        m.early = Default::default();
+        m.remove(&a, "", flag::TEXT_CHAT);
+        m.on_server(served(0), None);
+        assert!(!m.text_muted(&a, "") && m.is_muted(&a, "", flag::VOICE_CHAT));
+        // the whole block, added or removed, is whole
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), 0).unwrap();
+        assert!(m.on_server(served(flag::ALL & !flag::TEXT_CHAT), None).is_empty());
+        assert!(m.is_muted(&a, "", flag::VOICE_CHAT));
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), 0).unwrap();
+        m.remove(&a, "", 0);
+        assert!(m.on_server(served(0), None).is_empty());
+        assert!(!m.is_muted(&a, "", 0));
     }
 
     #[test]
@@ -795,5 +1120,306 @@ mod tests {
         )
         .unwrap();
         assert!(!m.sounds_muted(&b));
+    }
+
+    fn agent(n: u128) -> Mute {
+        Mute {
+            id: Uuid::from_u128(n),
+            name: format!("Resident {n}"),
+            kind: MuteType::Agent,
+            flags: 0,
+        }
+    }
+
+    fn fill(m: &mut MuteList, from: u128, count: usize) {
+        for n in from..from + count as u128 {
+            m.add(agent(n), 0).expect("room on the list");
+        }
+    }
+
+    /// MuteListLimit (#6780): the reference viewers' default of 1000, never
+    /// lower; up to Aurora's 5000, never higher.
+    #[test]
+    fn the_limit_stays_between_the_default_and_aurora_s_ceiling() {
+        assert_eq!(clamp_limit(0), MUTE_LIMIT_DEFAULT);
+        assert_eq!(clamp_limit(999), MUTE_LIMIT_DEFAULT);
+        assert_eq!(clamp_limit(1000), 1000);
+        assert_eq!(clamp_limit(2000), 2000);
+        assert_eq!(clamp_limit(5000), MUTE_LIMIT_MAX);
+        assert_eq!(clamp_limit(usize::MAX), MUTE_LIMIT_MAX);
+        let mut m = list();
+        m.set_limit(10);
+        assert_eq!(m.limit, MUTE_LIMIT_DEFAULT);
+        m.set_limit(1_000_000);
+        assert_eq!(m.limit, MUTE_LIMIT_MAX);
+    }
+
+    /// LLMuteList::add: a full list refuses the next entry and names its
+    /// limit; a raised limit lets it in.
+    #[test]
+    fn a_full_list_refuses_until_the_limit_is_raised() {
+        let mut m = list();
+        fill(&mut m, 1000, MUTE_LIMIT_DEFAULT);
+        assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
+        assert!(AddError::Limit(1000).message().contains("1000"));
+        // an entry already on the full list can still block one more property
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        assert!(!m.sounds_muted(&Uuid::from_u128(1000)));
+        assert!(m.add(agent(1000), flag::OBJECT_SOUNDS).is_ok());
+        assert!(m.sounds_muted(&Uuid::from_u128(1000)));
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT);
+        m.set_limit(1500);
+        assert!(m.add(agent(5000), 0).is_ok());
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT + 1);
+        // the setting outlives a new login
+        m.reset(Uuid::from_u128(98));
+        assert_eq!(m.limit, 1500);
+    }
+
+    /// A full list at the ceiling, every avatar name as long as the grid
+    /// allows (63 bytes, 31-character first and last names), still fits the
+    /// file download: otherwise the next login would drop the list.
+    #[test]
+    fn a_full_list_of_the_longest_avatar_names_fits_the_download() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        for n in 0..MUTE_LIMIT_MAX {
+            let name = format!("{n:04}{} {}", "x".repeat(27), "y".repeat(31));
+            assert_eq!(name.len(), 63);
+            let mute = Mute {
+                id: Uuid::from_u128(1_000_000 + n as u128),
+                name,
+                kind: MuteType::Agent,
+                flags: 0,
+            };
+            m.add(mute, 0).expect("room on the list");
+        }
+        assert_eq!(m.len(), MUTE_LIMIT_MAX);
+        let file = m.to_text();
+        assert!(file.len() <= aurora_net::social::MAX_MUTE_FILE, "{} bytes", file.len());
+    }
+
+    /// By-name entries can have 254-byte names: a list of those reaches the
+    /// file download's size before the ceiling, and the entry that would pass
+    /// it is refused, so the list always loads again at the next login. An
+    /// entry already on the list can still change, and room freed lets a new
+    /// one in.
+    #[test]
+    fn by_name_entries_stop_at_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1, 1);
+        let name = |n: usize| format!("{n:04}{}", "z".repeat(250));
+        let by_name = |n: usize| Mute {
+            id: Uuid::nil(),
+            name: name(n),
+            kind: MuteType::ByName,
+            flags: 0,
+        };
+        assert_eq!(name(0).len(), 254);
+        let mut added = 0;
+        let full = loop {
+            match m.add(by_name(added), 0) {
+                Ok(_) => added += 1,
+                Err(e) => break e,
+            }
+        };
+        assert!(added > 3000 && added < MUTE_LIMIT_MAX - 1, "{added} entries");
+        assert_eq!(full, AddError::Limit(added + 1));
+        assert!(m.to_text().len() <= m.text_len());
+        assert!(m.text_len() <= aurora_net::social::MAX_MUTE_FILE);
+        // a name already on the list is a duplicate, not "list full"
+        assert!(matches!(m.add(by_name(0), 0), Err(AddError::Duplicate)));
+        // an entry already on the list can still block one more property
+        m.remove(&Uuid::from_u128(1), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        assert!(m.add(agent(1), flag::OBJECT_SOUNDS).is_ok());
+        assert!(m.to_text().len() <= m.text_len());
+        // room freed lets the refused entry in
+        m.remove(&Uuid::nil(), &name(0), 0).expect("removed");
+        assert!(m.add(by_name(added), 0).is_ok());
+        assert!(m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE);
+    }
+
+    /// LLMuteList::add re-adds an existing entry under the caller's name: a
+    /// rename that fits is taken, one that would take the file past the
+    /// download size keeps the stored name, and the flag change applies
+    /// either way.
+    #[test]
+    fn a_renamed_entry_never_takes_the_file_past_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1000, 1);
+        let renamed = |name: String, flags: u32| Mute {
+            id: Uuid::from_u128(1000),
+            name,
+            kind: MuteType::Agent,
+            flags,
+        };
+        // a rename with room to spare is taken, like the reference viewers
+        m.remove(&Uuid::from_u128(1000), "", flag::TEXT_CHAT).expect("chat unblocked");
+        m.add(renamed("Resident Renamed".into(), 0), flag::TEXT_CHAT).expect("renamed");
+        assert_eq!(m.get(&Uuid::from_u128(1000)).map(|e| e.name.as_str()), Some("Resident Renamed"));
+        // fill the file with by-name entries up to the download size
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        // a much longer name near the cap keeps the stored one, flags change
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        let cmd = m.add(renamed("x".repeat(4000), 0), flag::OBJECT_SOUNDS).expect("flags changed");
+        let e = m.get(&Uuid::from_u128(1000)).expect("entry");
+        assert_eq!(e.name, "Resident Renamed");
+        assert!(m.sounds_muted(&Uuid::from_u128(1000)));
+        assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Renamed"));
+        assert!(
+            m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE,
+            "{} bytes",
+            m.to_text().len()
+        );
+        // a loaded file can already sit past the estimate (loading has no
+        // size check): a name no longer than the stored one is still taken
+        let past = (aurora_net::social::MAX_MUTE_FILE + 1).saturating_sub(m.text_len());
+        m.legacy.insert("p".repeat(past.max(1)));
+        assert!(m.text_len() > aurora_net::social::MAX_MUTE_FILE);
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        m.add(renamed("Resident Shorter".into(), 0), flag::OBJECT_SOUNDS)
+            .expect("same length");
+        assert_eq!(m.get(&Uuid::from_u128(1000)).map(|e| e.name.as_str()), Some("Resident Shorter"));
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        let cmd = m.add(renamed("Resident Short".into(), 0), flag::OBJECT_SOUNDS).expect("shorter");
+        assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Short"));
+    }
+
+    /// An External entry has no line in the file: re-added as an avatar (a
+    /// voice block) it adds a whole one. On a short list that is no
+    /// underflow; at the download size it is refused, and the entry stays.
+    #[test]
+    fn an_external_entry_blocked_as_an_avatar_is_priced_as_a_new_line() {
+        let id = Uuid::from_u128(7);
+        let external = |name: String| Mute {
+            id,
+            name,
+            kind: MuteType::External,
+            flags: 0,
+        };
+        let as_agent = |name: String| Mute {
+            id,
+            name,
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let mut m = list();
+        m.add(external("e".repeat(300)), 0).expect("external");
+        m.add(as_agent("e".repeat(300)), 0).expect("room for the line");
+        assert_eq!(m.get(&id).map(|e| e.kind), Some(MuteType::Agent));
+
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        m.add(external("e".repeat(254)), 0).expect("external");
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        assert!(matches!(m.add(as_agent("e".repeat(254)), 0), Err(AddError::Limit(_))));
+        assert_eq!(m.get(&id).map(|e| e.kind), Some(MuteType::External));
+        assert!(m.text_len() <= aurora_net::social::MAX_MUTE_FILE);
+    }
+
+    /// `remove` widens an entry's flags with no size check (0 to 10 takes
+    /// one more digit): the size check prices every entry at its widest
+    /// flags, so a list filled to the download size stays under it however
+    /// its entries' flags change afterwards.
+    #[test]
+    fn widened_flags_stay_under_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1000, 1000);
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        let priced = m.text_len();
+        for id in 1000..2000u128 {
+            m.remove(&Uuid::from_u128(id), "", flag::VOICE_CHAT).expect("voice unblocked");
+            m.remove(&Uuid::from_u128(id), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+            assert_eq!(m.get(&Uuid::from_u128(id)).map(|e| e.flags), Some(10));
+        }
+        assert_eq!(m.text_len(), priced);
+        assert!(
+            m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE,
+            "{} bytes",
+            m.to_text().len()
+        );
+        // every entry at its widest flags is exactly the priced length
+        for id in 1000..2000u128 {
+            m.remove(&Uuid::from_u128(id), "", flag::TEXT_CHAT).expect("text unblocked");
+        }
+        assert_eq!(m.to_text().len(), priced);
+    }
+
+    /// LLMuteList::add's duplicate: a by-name entry already on the list is
+    /// refused as one, on a full list too, and nothing changes.
+    #[test]
+    fn a_by_name_duplicate_on_a_full_list_is_a_duplicate() {
+        let mut m = list();
+        fill(&mut m, 1000, MUTE_LIMIT_DEFAULT - 1);
+        let by_name = Mute {
+            id: Uuid::nil(),
+            name: "Spammer".into(),
+            kind: MuteType::ByName,
+            flags: 0,
+        };
+        assert!(m.add(by_name.clone(), 0).is_ok());
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT);
+        let version = m.version;
+        assert!(matches!(m.add(by_name, 0), Err(AddError::Duplicate)));
+        assert_eq!(m.version, version);
+        assert!(matches!(m.add(agent(9000), 0), Err(AddError::Limit(_))));
+    }
+
+    /// Only adding checks the limit: a list from the server longer than it
+    /// loads in full (LLMuteList::loadFromFile has no limit).
+    #[test]
+    fn a_list_longer_than_the_limit_still_loads() {
+        let text: String = (1..=1200u128)
+            .map(|n| format!("1 {} Resident {n}|0\n", Uuid::from_u128(n)))
+            .collect();
+        let mut m = list();
+        m.load_text(&text);
+        assert_eq!(m.len(), 1200);
+        assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
     }
 }

@@ -27,7 +27,9 @@ use panels::{avatar_controls, journal_controls};
 
 /// The preview's options. `views`: with the edges, the collision shape and
 /// the skin weights, which the import window's view switch shows instead.
-pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, views: bool) {
+/// `own`: our own avatar wears it, which takes neither the guides nor the
+/// import skeleton's options.
+pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, views: bool, own: bool) {
     let Some(Source::Mesh(draft)) = &mut entry.source else { return };
     let old_preview = (
         draft.preview_lod,
@@ -56,12 +58,14 @@ pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry
                     .map(|instance| instance.name.as_str())
                     .unwrap_or(aurora_i18n::tr!("import-mesh"))
             })
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
+                // (in the stage's own menu, over the opaque stage)
+                crate::ui::menu::over_window(ui);
                 if scene_supported {
-                    selection(ui, &mut model, None, aurora_i18n::tr!("import-local-mesh-scene"));
+                    list_selection(ui, &mut model, None, aurora_i18n::tr!("import-local-mesh-scene"));
                 }
                 for (index, instance) in draft.scene.instances.iter().enumerate() {
-                    selection(ui, &mut model, Some(index), &instance.name);
+                    list_selection(ui, &mut model, Some(index), &instance.name);
                 }
             });
         entry.local_scene = model.is_none();
@@ -79,11 +83,16 @@ pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry
     if views {
         checkbox(ui, p, &mut draft.preview_physics, aurora_i18n::tr!("import-physics-preview"));
     }
-    checkbox(ui, p, &mut entry.view.uv, aurora_i18n::tr!("import-uv-guide"));
+    if !own {
+        checkbox(ui, p, &mut entry.view.uv, aurora_i18n::tr!("import-uv-guide"));
+    }
     let skinned = draft.inspector.avatar.valid() && draft.options.skin;
     ui.add_enabled_ui(skinned, |ui| {
         if views {
             checkbox(ui, p, &mut draft.preview_weights, aurora_i18n::tr!("import-preview-weights"));
+        }
+        if own {
+            return;
         }
         checkbox(ui, p, &mut draft.show_joints, aurora_i18n::tr!("import-preview-rig"));
         checkbox(ui, p, &mut draft.show_overrides, aurora_i18n::tr!("import-preview-overrides"));

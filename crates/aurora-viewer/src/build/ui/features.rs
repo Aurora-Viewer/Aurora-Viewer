@@ -137,6 +137,9 @@ fn spin(
 pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     let Some(key) = tool.selection.first().copied() else { return };
     let Some(idx) = world.objects.index_of(&key) else { return };
+    let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
+        return;
+    };
     let Some(o) = world.objects.get(idx) else { return };
     let single = tool.sel_prims(world).len() == 1;
     let editable = tool.can_modify(world, idx) && !crate::build::linking::permanent(world, crate::build::root_of(world, idx));
@@ -177,7 +180,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                     keep_light_image,
                     probe: extra.reflection_probe,
                     material: material & 0x0f,
-                    physics: tool.physics.get(&key.local_id).copied(),
+                    physics: tool.physics.get(&id).copied(),
                 });
             }
         });
@@ -281,7 +284,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         [140.0, 43.0, 135.0, 205.0],
         |ui| {
             label(ui, p, aurora_i18n::tr!("build-ui-features-physics-shape-type"));
-            let phys = tool.physics.get(&key.local_id).copied();
+            let phys = tool.physics.get(&id).copied();
             let shape = phys.map(|x| x.shape_type);
             let roots: Vec<bool> = tool
                 .sel_prims(world)
@@ -337,7 +340,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 tool.set_material(world, m);
                 // the panel shows the material's values (not sent)
                 let k = m as usize;
-                if let Some(x) = tool.physics.get_mut(&key.local_id) {
+                if let Some(x) = tool.physics.get_mut(&id) {
                     x.gravity_multiplier = 1.0;
                     x.friction = FRICTION[k];
                     x.density = 1000.0;

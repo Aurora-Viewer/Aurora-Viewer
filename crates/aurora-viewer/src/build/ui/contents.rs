@@ -190,7 +190,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             aurora_i18n::tr!("build-ui-contents-filters"),
             lit,
         ) {
-            tool.ui.contents_filters_open = !tool.ui.contents_filters_open;
+            widgets::flip_floater(ui.ctx(), "build_contents_filters", &mut tool.ui.contents_filters_open);
         }
     });
     ui.horizontal(|ui| {
@@ -210,7 +210,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             .on_hover_text(aurora_i18n::tr!("build-ui-contents-change-content-permissions"))
             .clicked()
         {
-            tool.ui.bulk_perms_open = !tool.ui.bulk_perms_open;
+            widgets::flip_floater(ui.ctx(), "bulk_perms", &mut tool.ui.bulk_perms_open);
         }
         let response = permissions::rights_button(ui, p, &mut tool.ui.contents_rights, 26.0);
         #[cfg(test)]

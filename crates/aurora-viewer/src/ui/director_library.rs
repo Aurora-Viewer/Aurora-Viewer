@@ -18,7 +18,7 @@
 
 use super::director::{Action, Tracks};
 use super::director_ruler;
-use super::widgets::{self, ActionKind};
+use super::widgets::{self, ActionKind, ChoiceList as _};
 use crate::camera::track;
 use crate::director_ffmpeg::{LookAgain, PackState};
 use crate::director_library::{self as library, ShotInfo};
@@ -393,9 +393,9 @@ pub fn montage_section(ui: &mut egui::Ui, p: &Palette, saved: &[String], library
             egui::ComboBox::from_id_salt("director_montage_add")
                 .width(170.0)
                 .selected_text(shown)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for name in saved {
-                        ui.selectable_value(&mut library.adding, Some(name.clone()), name.as_str());
+                        widgets::choice_value(ui, &mut library.adding, Some(name.clone()), name.as_str());
                     }
                 })
                 .response

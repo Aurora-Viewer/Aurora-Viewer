@@ -42,7 +42,7 @@ mod environment;
 mod experiences;
 pub(crate) mod files;
 /// The FS:PP import of a CSV list, also the estate lists'.
-pub(crate) use access::import_csv;
+pub(crate) use access::{csv_field, import_csv};
 mod general;
 mod manage;
 mod media;
@@ -302,6 +302,12 @@ enum PickFor {
     Access,
     Ban,
     SellTo,
+    /// A list of the Aurora window's People (`AL_BAN` or `AL_ACCESS`), and
+    /// the parcel it was opened for: what is chosen goes to that one only.
+    People {
+        kind: u32,
+        parcel: Option<(RegionHandle, i32)>,
+    },
 }
 
 /// The About Land window's floater id: each layout keeps its own place and
@@ -380,6 +386,9 @@ pub struct LandUi {
     dialog: Option<Dialog>,
     picker: AvatarPicker,
     pick_for: Option<PickFor>,
+    /// Demo captures: the resident picker of People's allowed list, once
+    /// the parcel is known.
+    pick_once: bool,
     texture: TexturePicker,
     /// Which texture the picker is choosing: true = snapshot, false = media.
     texture_snapshot: bool,
@@ -409,9 +418,10 @@ pub struct LandUi {
     /// "Custom" was chosen: the app opens the day cycle editor on the
     /// parcel's day (taken once).
     pub custom_day: bool,
-    /// Sound tab: the music URL last sent (parcel, URL) and the selection
-    /// revision then (FIRE-29157).
-    last_music_url: Option<(i32, String)>,
+    /// Sound tab: the music URL last sent (region and parcel, whose number
+    /// other regions use too, then URL) and the selection revision then
+    /// (FIRE-29157).
+    last_music_url: Option<((RegionHandle, i32), String)>,
     last_music_rev: u64,
     /// Access tab: passes sold to the group (the combo, not kept by the
     /// parcel), pass price / hours being edited.
@@ -685,10 +695,16 @@ impl LandUi {
             self.manage_sec = manage::Section::General;
             return;
         }
-        // People's allowed list, shown first in a compact window
-        if key == "people-allowed" {
+        // People's allowed list, shown first in a compact window: as it is,
+        // with its resident picker open, or with the start of a friend's
+        // name typed
+        if matches!(key.as_str(), "people-allowed" | "people-picker" | "people-typed") {
             self.page = Page::People;
             self.people_list = aurora_net::land::AL_ACCESS;
+            self.pick_once = key == "people-picker";
+            if key == "people-typed" {
+                self.allow_query = "no".into();
+            }
             return;
         }
         if key == "owners" {
@@ -764,6 +780,12 @@ impl LandUi {
             // the review asks first, as for the title bar's close; a name
             // being typed on Manage joins the stage below
             *open = true;
+            // the button forgot that the window was outside
+            // (`toggle_floater`): it only asks, where it is
+            let window = egui::Id::unique(window_id(classic));
+            if crate::outside::native(ctx, window) {
+                crate::outside::want(ctx, window, true);
+            }
             self.page = Page::Manage;
             self.view_as = None;
             self.review = true;
@@ -810,6 +832,10 @@ impl LandUi {
         if self.show_once && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
             self.show_once = false;
             world.land.show_objects(aurora_net::land::RT_OWNER, Vec::new());
+        }
+        if self.pick_once && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
+            self.pick_once = false;
+            people::open_picker(self, world, aurora_net::land::AL_ACCESS);
         }
         self.demo = demo;
         // Manage's changes wait in the stage: lent to `world.land` while the
@@ -955,6 +981,10 @@ impl LandUi {
                         world.social.want_name(*id);
                     }
                 }
+                Some(PickFor::People { kind, parcel }) => {
+                    let now_t = ctx.input(|i| i.time);
+                    people::picked(self, world, kind, parcel, &ids, view.now, now_t);
+                }
                 None => {}
             }
         }
@@ -993,6 +1023,7 @@ impl LandUi {
         self.finish_stage(world, ctx.input(|i| i.time));
         if std::mem::take(&mut self.close_now) {
             *open = false;
+            widgets::closed_by_user(ctx, id);
         }
         streams_changed
     }
@@ -1090,8 +1121,8 @@ impl LandUi {
                 self.undo = (!undo.is_empty()).then_some((undo, time));
                 // FIRE-29157: a stream the region answers with another URL
                 // leaves the saved streams; only once it was really sent
-                if let (Some(url), Some((_, local_id))) = (stage.music_url(), stage.target) {
-                    self.last_music_url = Some((local_id, url.to_owned()));
+                if let (Some(url), Some(target)) = (stage.music_url(), stage.target) {
+                    self.last_music_url = Some((target, url.to_owned()));
                     self.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.properties);
                 }
             }

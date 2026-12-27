@@ -28,10 +28,13 @@ pub(crate) fn vertex_mode_name() -> &'static str {
     match mode() {
         Mode::Scalar => "scalar",
         Mode::P18 => "p18",
-        #[cfg(target_arch = "x86_64")]
-        Mode::Auto if std::is_x86_feature_detected!("avx2") => "p26-avx2",
-        _ if cfg!(all(target_arch = "x86_64", target_feature = "sse2")) => "p26-sse2",
-        _ => "p26-portable",
+        Mode::Four => "p26-four",
+        Mode::Auto => match aurora_mesh::cpu::path() {
+            aurora_mesh::cpu::Path::Avx2 => "quasar-avx2",
+            aurora_mesh::cpu::Path::Avx => "quasar-avx",
+            aurora_mesh::cpu::Path::Sse41 => "quasar-sse41",
+            aurora_mesh::cpu::Path::Portable => "quasar-portable",
+        },
     }
 }
 
@@ -271,12 +274,27 @@ fn batches(f: &MeshFace, transform: Transform, min: &mut Vec3, max: &mut Vec3, m
 
 pub(super) fn mesh_vertices(
     f: &MeshFace,
-    xform: Option<glam::Mat4>,
-    normal_m: Option<glam::Mat3>,
-    min: &mut Vec3,
-    max: &mut Vec3,
-) -> Option<Vec<Vertex>> {
-    prepare(f, xform.zip(normal_m), min, max, mode())
+    shared: &aurora_mesh::build::Shared,
+    bounds: &mut aurora_mesh::build::Bounds,
+    out: &mut Vec<Vertex>,
+) -> bool {
+    let path = mode();
+    if path != Mode::Auto {
+        // Explicit A/B diagnostics with the older packing kernels.
+        let transform = shared.matrix().map(|m| (m, glam::Mat3::from_mat4(m).inverse().transpose()));
+        let Some(v) = prepare(f, transform, &mut bounds.min, &mut bounds.max, path) else {
+            return false;
+        };
+        *out = v;
+        return true;
+    }
+    let start = crate::deep_profile::timer();
+    let drawn = shared.vertices_into(f, bounds, out);
+    if drawn && start.is_some() {
+        let wide = aurora_mesh::cpu::path() >= aurora_mesh::cpu::Path::Avx;
+        crate::deep_profile::mesh_vertices_prepared(start, out.len(), 0, if wide { out.len() } else { 0 });
+    }
+    drawn
 }
 
 fn prepare(f: &MeshFace, transform: Transform, min: &mut Vec3, max: &mut Vec3, mode: Mode) -> Option<Vec<Vertex>> {

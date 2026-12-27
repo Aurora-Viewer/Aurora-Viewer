@@ -49,7 +49,9 @@
 #[cfg(test)]
 use super::deviation::measure;
 use super::deviation::{Deviation, Reference};
-use super::{LodLevel, LodOptions, LodTarget, simplify};
+#[cfg(test)]
+use super::simplify;
+use super::{LodLevel, LodOptions, LodTarget, Work};
 use crate::MeshFace;
 
 /// What to do with one level of a mesh.
@@ -165,8 +167,8 @@ fn triangles(faces: &[MeshFace]) -> usize {
 
 /// A generated level is used when it drops a quarter of its source's
 /// triangles at least: under that, the source did not have the fault.
-fn worth_it(level: LodLevel, source_triangles: usize) -> Option<LodLevel> {
-    (level.triangles > 0 && level.triangles.saturating_mul(4) <= source_triangles.saturating_mul(3)).then_some(level)
+fn worth_it(remaining: usize, source_triangles: usize) -> bool {
+    remaining > 0 && remaining.saturating_mul(4) <= source_triangles.saturating_mul(3)
 }
 
 /// A heavy level without the triangles that `max_error` (a fraction of the
@@ -180,7 +182,45 @@ pub fn lighten(faces: &[MeshFace], max_error: f32) -> Option<LodLevel> {
         max_triangles: 0,
         max_error,
     };
-    worth_it(simplify(faces, &[target], &options(max_error)).pop()?, count)
+    // At a fine error many meshes keep nearly every triangle. Check the
+    // count before gathering their vertices, normals, skin and indices.
+    // A source Work cannot build would come back unchanged from simplify.
+    let mut work = Work::build(faces, &options(max_error))?;
+    work.reduce(&target);
+    worth_it(work.triangles(), count).then(|| work.finish())
+}
+
+/// Reduce through the same targets as `simplify`, collecting only the
+/// levels that might be drawn. A bounded level already under the ceiling
+/// is also the final one. If forcing the count takes a visible face away,
+/// prefer the bounded level whenever the caller allows it.
+fn repaired_levels(
+    high: &[MeshFace],
+    max_error: f32,
+    bounds: &[LodTarget],
+    ceiling: usize,
+    keep_bounded: bool,
+) -> Option<(LodLevel, Option<LodLevel>)> {
+    let Some(mut work) = Work::build(high, &options(max_error)) else {
+        return Some((LodLevel::original(high), None));
+    };
+    for target in bounds {
+        work.reduce(target);
+    }
+    if work.triangles() <= ceiling {
+        return Some((work.finish(), None));
+    }
+    let bounded = keep_bounded.then(|| work.snapshot());
+    work.reduce(&LodTarget {
+        max_triangles: ceiling,
+        max_error: f32::INFINITY,
+    });
+    let forced = work.finish();
+    if keeps_faces(&forced.faces, high) {
+        Some((forced, bounded))
+    } else {
+        Some((bounded?, None))
+    }
 }
 
 /// Level `lod` made again from the `high` level, for a creator's level of
@@ -191,22 +231,12 @@ pub fn lighten(faces: &[MeshFace], max_error: f32) -> Option<LodLevel> {
 pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error: f32) -> Option<LodLevel> {
     let count = triangles(high);
     let ceiling = (count >> (3 - u32::from(lod.min(2)))).max(1);
-    let targets = [
-        LodTarget {
-            max_triangles: 0,
-            max_error,
-        },
-        LodTarget {
-            max_triangles: ceiling,
-            max_error: f32::INFINITY,
-        },
-    ];
-    let mut levels = simplify(high, &targets, &options(max_error));
-    let (forced, bounded) = (levels.pop()?, levels.pop()?);
-    // a ceiling that took a visible face away gives way to the error bound
-    let level = if keeps_faces(&forced.faces, high) { forced } else { bounded };
-    let level = worth_it(level, count)?;
-    (uploaded_triangles.saturating_mul(REBUILD_RATIO) < level.triangles).then_some(level)
+    let limit = LodTarget {
+        max_triangles: 0,
+        max_error,
+    };
+    let (level, _) = repaired_levels(high, max_error, &[limit], ceiling, true)?;
+    (worth_it(level.triangles, count) && uploaded_triangles.saturating_mul(REBUILD_RATIO) < level.triangles).then_some(level)
 }
 
 /// Share of a mesh's area from which a face is one the eye sees.
@@ -280,7 +310,10 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
     }
     let count = triangles(high);
     let ceiling = (count >> (3 - u32::from(lod.min(2)))).max(1);
-    let targets = [
+    // The first step guides the reductions but is never drawn. For a
+    // dense mesh a bounded level above the ceiling is never used either:
+    // keep the creator's level if forcing the count wrecks a visible face.
+    let limits = [
         LodTarget {
             max_triangles: 0,
             max_error,
@@ -289,35 +322,16 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
             max_triangles: ceiling,
             max_error: limit,
         },
-        LodTarget {
-            max_triangles: ceiling,
-            max_error: f32::INFINITY,
-        },
     ];
-    let mut levels = simplify(high, &targets, &options(max_error));
-    let (forced, bounded) = (levels.pop()?, levels.pop()?);
-    // The first step only guides the next reductions. Release its vertex
-    // order and faces before measuring the two candidates.
-    drop(levels);
-    let wrecked = bounded.triangles > ceiling && !keeps_faces(&forced.faces, high);
-    if wrecked && count > HIGH_DENSE_FROM {
-        // the slats of a blind, the leaves of a plant: forced down, they
-        // go whole, and the high level is too heavy to stand in; the
-        // creator's level stays, as the reference viewers draw it
-        return None;
+    let (mut level, fallback) = repaired_levels(high, max_error, &limits, ceiling, count <= HIGH_DENSE_FROM)?;
+    let mut after: Deviation = reference.measure(&level.faces)?;
+    let within_limit = after.shape <= limit;
+    if let Some(bounded) = fallback
+        && !within_limit
+    {
+        after = reference.measure(&bounded.faces)?;
+        level = bounded;
     }
-    let (level, after): (LodLevel, Deviation) = if bounded.triangles <= ceiling || wrecked {
-        let after = reference.measure(&bounded.faces)?;
-        (bounded, after)
-    } else {
-        let after = reference.measure(&forced.faces)?;
-        if after.shape <= limit || count > HIGH_DENSE_FROM {
-            (forced, after)
-        } else {
-            let after = reference.measure(&bounded.faces)?;
-            (bounded, after)
-        }
-    };
     if level.triangles == 0 {
         return None;
     }
@@ -432,6 +446,37 @@ mod tests {
         assert_eq!(plan(0, block(6000), high), Plan::Lighten);
         // a light object drawn whole at every level costs nothing
         assert_eq!(plan(0, block(300), block(300)), Plan::Keep);
+    }
+
+    #[test]
+    fn checking_the_count_before_gathering_vertices_keeps_the_same_levels() {
+        assert!(worth_it(300, 400));
+        assert!(!worth_it(301, 400));
+        assert!(!worth_it(0, 400));
+        let source = [blob(48, 24)];
+        let mut made = 0;
+        for max_error in [0.0, 0.0001, 0.001, 0.005, 0.02] {
+            let target = LodTarget {
+                max_triangles: 0,
+                max_error,
+            };
+            let full = simplify(&source, &[target], &options(max_error)).pop().expect("level");
+            let light = lighten(&source, max_error);
+            if full.triangles == 0 || full.triangles * 4 > triangles(&source) * 3 {
+                assert!(light.is_none());
+            } else {
+                let light = light.expect("worth reducing");
+                assert_eq!(light.triangles, full.triangles);
+                assert_eq!(light.error.to_bits(), full.error.to_bits());
+                assert_eq!(light.faces, full.faces);
+                assert_eq!(light.source_vertices, full.source_vertices);
+                made += 1;
+            }
+        }
+        assert!((1..5).contains(&made));
+        let mut broken = source;
+        broken[0].positions.fill([0.0; 3]);
+        assert!(lighten(&broken, 0.01).is_none());
     }
 
     #[test]

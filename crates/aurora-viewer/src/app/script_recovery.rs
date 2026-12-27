@@ -245,6 +245,8 @@ impl App {
             base_mask: 0x7fff_ffff,
             owner_mask: 0x7fff_ffff,
             next_owner_mask: 0x0008_2000,
+            // dated like the server's, for the Recent tab (#5891)
+            created_at: crate::ui::inventory::view::now(),
             ..Default::default()
         };
         self.demo_script_sources.insert(

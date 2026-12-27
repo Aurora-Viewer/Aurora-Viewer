@@ -34,11 +34,12 @@ pub enum Texels {
     /// Written by the job into the staging pool: the main thread only
     /// records the copies.
     Staged(StagedTexture),
-    /// What the pool could not take: a chain larger than one of its chunks
-    /// (a 2048² RGBA chain is 22 MB, a small pool's chunk 16 MB: #5131),
-    /// every chunk still busy with the world's textures after
-    /// [`STAGE_TRIES`], or no pool yet. The main thread writes it, one
-    /// 2048² chain a frame at most ([`MAIN_THREAD_BYTES`]), as
+    /// What the pool could not take: a chain larger than one of its regions
+    /// (a 2048² RGBA chain is 22 MB, and a chunk of a card with little memory
+    /// 16 MB: #5131), more than an import may keep of it ([`share`]), all of it
+    /// still busy with the world's textures after [`STAGE_TRIES`], or no pool
+    /// yet. The main thread writes it, one 2048² chain a frame at most
+    /// ([`MAIN_THREAD_BYTES`]), as
     /// legacy_bump_stream.rs keeps the chains too large for a chunk for the
     /// streamer's budgeted writes: a local texture is a file the user
     /// chose, never dropped nor shrunk below what the Second Life viewer
@@ -55,13 +56,14 @@ pub const MAIN_THREAD_BYTES: u64 = 24 << 20;
 pub fn writes_this_frame(written: u64, bytes: u64) -> bool {
     bytes == 0 || written == 0 || written + bytes <= MAIN_THREAD_BYTES
 }
-/// Tries at staging a chain that fits a chunk, each waiting up to the
-/// pool's own wait (100 ms) for a chunk to come back, before it is kept for
-/// the main thread: a busy region keeps every chunk in use for a moment.
+/// Tries at staging a chain that the pool may take ([`share`]), each waiting
+/// up to the pool's own wait (100 ms, or a second at most where the frames
+/// are slow) for some of it to come back, before the chain is kept for the
+/// main thread: a busy region keeps all of it in use for a moment.
 const STAGE_TRIES: usize = 5;
 impl Texels {
-    /// The texels can be copied: always for a kept chain, once its chunk is
-    /// unmapped for a staged one.
+    /// The texels can be copied: always for a kept chain and for one staged in
+    /// the memory of the PC, once its chunk is unmapped for one in a chunk.
     pub fn ready(&self) -> bool {
         match self {
             Texels::Staged(staged) => staged.data.ready(),
@@ -99,25 +101,34 @@ impl Texels {
         }
     }
 }
-/// Whether an RGBA mip chain fits one staging region of `max_region`
-/// bytes, rows padded as the pool lays them out.
-fn stageable(max_region: u64, mips: &[(u32, u32, Vec<u8>)]) -> bool {
-    let (_, bytes) = aurora_render::upload::level_layout(
-        aurora_render::TexelFormat::Rgba8,
-        mips.iter().map(|(width, height, _)| (*width, *height)),
-    );
-    bytes <= max_region
+/// Bytes that an RGBA mip chain takes in the staging pool, rows padded as it
+/// lays them out.
+fn staged_bytes(mips: &[(u32, u32, Vec<u8>)]) -> u64 {
+    let sizes = mips.iter().map(|(width, height, _)| (*width, *height));
+    aurora_render::upload::level_layout(aurora_render::TexelFormat::Rgba8, sizes).1
+}
+/// Whether an import that holds `held` bytes of a pool of `all` bytes may take
+/// `bytes` more, in one region of `max_region` at most. It holds them until
+/// its last texture is ready and the frame has taken them all: a quarter of
+/// the pool, so that the world's textures go on meanwhile, or one chain.
+fn share(bytes: u64, held: u64, (max_region, all): (u64, u64)) -> bool {
+    bytes <= max_region && (held == 0 || held + bytes <= all / 4)
 }
 /// Stage a local texture's mip chain in the pool, or keep it for the main
-/// thread when the pool cannot take it (see [`Texels::Mips`]).
-fn texels(pool: Option<&StagingPool>, mips: Vec<(u32, u32, Vec<u8>)>) -> Texels {
-    // Larger than a chunk: never staged, so no wait for a chunk first.
-    let Some(pool) = pool.filter(|pool| stageable(pool.max_region_bytes(), &mips)) else {
+/// thread when the pool cannot take it (see [`Texels::Mips`]). `held`: what
+/// this import has there.
+fn texels(pool: Option<&StagingPool>, mips: Vec<(u32, u32, Vec<u8>)>, held: &mut u64) -> Texels {
+    let bytes = staged_bytes(&mips);
+    // (not for it: no wait first)
+    let Some(pool) = pool.filter(|pool| share(bytes, *held, (pool.largest_region_bytes(), pool.bytes()))) else {
         return Texels::Mips(mips);
     };
     let refs: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
     match (0..STAGE_TRIES).find_map(|_| StagedTexture::new(pool, &refs)) {
-        Some(staged) => Texels::Staged(staged),
+        Some(staged) => {
+            *held += bytes;
+            Texels::Staged(staged)
+        }
         None => Texels::Mips(mips),
     }
 }
@@ -986,7 +997,7 @@ fn prepare(
         }
         _ => return Err(aurora_i18n::tr!("import-local-images-only").into()),
     }
-    let mut seen = HashSet::new();
+    let (mut seen, mut held) = (HashSet::new(), 0);
     for (id, pixels) in textures {
         if !seen.insert(id) {
             continue;
@@ -1005,7 +1016,7 @@ fn prepare(
         let mips = aurora_render::build_mips(pixels.width, pixels.height, rgba, 12);
         prepared.textures.push(Texture {
             id,
-            texels: texels(pool, mips),
+            texels: texels(pool, mips, &mut held),
             alpha,
             has_alpha,
         });
@@ -1221,8 +1232,10 @@ impl Imports {
             return;
         };
         entry.local_pending = true;
+        entry.local_again = false;
         entry.local_failed_generation = None;
         let generation = entry.preview_generation;
+        entry.local_job_generation = generation;
         let options = entry.options;
         let tx = self.tx.clone();
         let wake = ctx.clone();
@@ -1263,7 +1276,7 @@ impl Imports {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 jobs.discard(prepared);
                 continue;
             }
@@ -1320,7 +1333,7 @@ mod tests {
     use super::*;
 
     /// The sizes of a full RGBA mip chain (`build_mips`), without texels:
-    /// `stageable` reads the sizes only.
+    /// `staged_bytes` reads the sizes only.
     fn chain(width: u32, height: u32) -> Vec<(u32, u32, Vec<u8>)> {
         let (mut w, mut h) = (width, height);
         let mut levels = vec![(w, h, Vec::new())];
@@ -1336,12 +1349,24 @@ mod tests {
         // #5131: the small pool's chunk (integrated GPU, or under 4 GB)
         // takes 1500² but not 2048², which the reporters saw as a file
         // that loads once resized.
+        let stageable = |region, mips: &[_]| share(staged_bytes(mips), 0, (region, 4 * region));
         let small = 16 << 20;
         assert!(!stageable(small, &chain(2048, 2048)));
         assert!(stageable(small, &chain(1500, 1500)));
         assert!(stageable(small, &chain(2048, 1024)));
         // the large and window pools' 32 MB chunks take every local size
         assert!(stageable(32 << 20, &chain(2048, 2048)));
+    }
+
+    #[test]
+    fn an_import_leaves_most_of_the_staging_memory_to_the_world() {
+        // the smallest pool, and the largest chain that one of its regions takes
+        let pool = (32 << 20, 64 << 20);
+        let chain = staged_bytes(&chain(2048, 2048));
+        assert!(share(chain, 0, pool) && !share(chain, chain, pool));
+        // small ones, up to a quarter
+        let taken = (0..100).fold(0, |held, _| if share(1 << 20, held, pool) { held + (1 << 20) } else { held });
+        assert_eq!(taken, 16 << 20);
     }
 
     #[test]
@@ -1906,6 +1931,18 @@ mod tests {
         };
         imports.publish_local(id, &jobs, &ctx, None);
         assert!(imports.entries[0].local_pending);
+        // a first one dropped on the way (the preview's wearer or level
+        // changed) is asked for again, once
+        receive(&mut imports);
+        assert!(!imports.entries[0].wants_local(), "on its way");
+        imports.entries[0].invalidate_preview();
+        assert!(!imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
+        assert!(!imports.entries[0].local_published && imports.entries[0].wants_local());
+        imports.publish_local(id, &jobs, &ctx, None);
+        // (an older one coming back late leaves the new one its place)
+        let older = imports.entries[0].preview_generation - 1;
+        imports.entries[0].local_outdated(older);
+        assert!(imports.entries[0].local_pending && !imports.entries[0].local_again);
         receive(&mut imports);
         assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];
@@ -1921,7 +1958,7 @@ mod tests {
         assert!(!original_looks.is_empty() && original_looks.iter().all(|id| looks.peek(id).is_some()));
         assert!(streamer.meta(&original).is_some());
         assert!(imports.entries[0].local_published);
-        assert!(!imports.entries[0].local_pending);
+        assert!(!imports.entries[0].local_pending && !imports.entries[0].wants_local());
 
         imports.publish_local(id, &jobs, &ctx, None);
         receive(&mut imports);

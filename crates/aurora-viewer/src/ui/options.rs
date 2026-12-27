@@ -48,7 +48,7 @@ use super::icons::Icons;
 use super::widgets::{Floater, keycap};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::UiUpper;
 use cx::{Counts, Cx, Mode};
 use egui::{Rect, RichText, Sense, Vec2, pos2, vec2};
@@ -624,6 +624,9 @@ pub struct OptionsUi {
     /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
     /// later); set by the app with the GPUs.
     pub metalfx_fg: aurora_render::MetalFxSupport,
+    /// Whether direct presentation is offered on this card; set by the app
+    /// with the GPUs.
+    pub direct_present: bool,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
@@ -1208,9 +1211,9 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label) in choices {
-                changed |= ui.selectable_value(value, *v, *label).changed();
+                changed |= super::widgets::choice_value(ui, value, *v, *label).changed();
             }
         });
     changed
@@ -1225,10 +1228,10 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
-                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
                     .inner;
                 match blocked {
                     Some(why) => {
@@ -1251,10 +1254,10 @@ pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: 
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
-                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
                     .inner;
                 match blocked {
                     Some(why) => {
@@ -1331,7 +1334,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("ui-maturity")
             .selected_text(label(access.preferred))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (m, name) in &choices {
                     // the badges of the navigation bar, as the Legacy
                     // Viewer's rating icons, before each choice
@@ -1339,7 +1342,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
                         ui.add_sized(Vec2::new(54.0, 16.0), |ui: &mut egui::Ui| {
                             ui.horizontal(|ui| super::widgets::maturity_badges_up_to(ui, p, *m, 14.0)).response
                         });
-                        if ui.selectable_label(picked == *m, *name).clicked() {
+                        if super::widgets::choice_label(ui, picked == *m, *name).clicked() {
                             picked = *m;
                         }
                     });
@@ -1679,10 +1682,10 @@ fn choice_combo(
         .width(width)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
-            changed |= ui.selectable_value(value, String::new(), default_label).changed();
+        .show_choices(ui, |ui| {
+            changed |= super::widgets::choice_value(ui, value, String::new(), default_label).changed();
             for d in devices {
-                changed |= ui.selectable_value(value, d.clone(), d).changed();
+                changed |= super::widgets::choice_value(ui, value, d.clone(), d).changed();
             }
             if listing {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-options-listing-devices")).size(12.0).weak());
@@ -2335,12 +2338,17 @@ fn reset_rows(
     r: &mut OptionsResult,
     page: Option<Page>,
 ) {
-    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
-    for each in Page::ALL {
-        if page.is_none_or(|only| only == each) {
-            run_page(&mut cx, each, None);
+    s.choose(|s| {
+        let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
+        for each in Page::ALL {
+            if page.is_none_or(|only| only == each) {
+                run_page(&mut cx, each, None);
+            }
         }
-    }
+        if page.is_none_or(|only| only == Page::Graphics) {
+            crate::settings::autotune::Hold::chosen(s);
+        }
+    });
 }
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
@@ -2381,6 +2389,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
+        super::widgets::closed_by_user(ctx, WINDOW);
     }
     st.was_open = *open && !super::widgets::floater_minimized(ctx, WINDOW);
     if !st.was_open || st.joystick_capture.as_ref().is_some_and(|capture| !capture.visible()) {
@@ -2397,6 +2406,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     cache_move_modal(ctx, p, st, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
     pages::proxy::frame(ctx, p, s, st, *open);
+    pages::spelling::frame(ctx, p, st, *open);
     clear_conversation_log_modal(ctx, p, st, &mut r, *open);
     reset_modal(ctx, p, st, *open);
     chat_import_modal(ctx, p, st, &mut r, *open);

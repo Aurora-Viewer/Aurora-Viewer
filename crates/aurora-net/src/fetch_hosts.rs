@@ -23,7 +23,8 @@
 //! (`fetch_pace.rs`) suit Linden Lab's asset CDN, but on another grid they
 //! all went to one simulator, and a user behind a VPN reported losing the
 //! internet link a few minutes after each arrival (#4975). There, the
-//! connections are bounded to those of the Second Life viewer.
+//! connections are bounded to those of the Second Life viewer, unless the user
+//! sets a number of their own (`AssetConnections::Custom`).
 //!
 //! The HTTP version cannot tell the two apart: the CDN is asked, and
 //! answers, in HTTP/1.1 too. The host's name can, and is known before the
@@ -33,12 +34,13 @@
 //! What is counted is the requests under way, each on one connection, by the
 //! host asked: one that redirects to another host stays counted for the
 //! first. A connection no request uses any more is closed after
-//! `IDLE_TIMEOUT`, by a client of their own (`pool`).
+//! `IDLE_TIMEOUT`, by clients of their own (`AssetClients`).
 
+use crate::{AssetConnections, LIMITED_FETCH_SLOTS};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// `AP_TEXTURE`: textures (`LLTextureFetch`), and every other asset
 /// (`LLViewerAssetStorage::assetRequestCoro`).
@@ -70,9 +72,63 @@ const ALL_HOSTS: usize = 2 * (TEXTURE_CONNECTIONS + MESH_CONNECTIONS) + LARGE_ME
 /// next one's for a few seconds only.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Idle connections kept per host for 24 requests at once or fewer.
+const FEW_IDLE_PER_HOST: usize = 32;
+
 /// The connection pool of these hosts' client.
-pub fn pool(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    builder.pool_max_idle_per_host(PER_HOST).pool_idle_timeout(IDLE_TIMEOUT)
+fn pool(builder: reqwest::ClientBuilder, idle_per_host: usize) -> reqwest::ClientBuilder {
+    builder.pool_max_idle_per_host(idle_per_host).pool_idle_timeout(IDLE_TIMEOUT)
+}
+
+/// The HTTP clients of the fetcher. What a client keeps open is set when it
+/// is built, and the mode can change while the viewer runs: each size has a
+/// client of its own, and the mode picks one for every request. The unused
+/// connections of the one left behind close with their idle timeout.
+pub struct AssetClients {
+    /// Second Life's hosts and this computer: a few requests at once, or many.
+    few: reqwest::Client,
+    many: reqwest::Client,
+    /// The bounded hosts: their usual connections, or as many as a custom
+    /// number asks for.
+    bounded: reqwest::Client,
+    bounded_many: reqwest::Client,
+}
+
+impl AssetClients {
+    /// The clients, `client` building one with its pool. `most`: the most
+    /// requests the fetcher may have under way in any mode.
+    pub fn build<E>(
+        most: usize,
+        client: impl Fn(&dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder) -> Result<reqwest::Client, E>,
+    ) -> Result<AssetClients, E> {
+        Ok(AssetClients {
+            few: client(&|b| b.pool_max_idle_per_host(FEW_IDLE_PER_HOST))?,
+            many: client(&|b| b.pool_max_idle_per_host(most))?,
+            bounded: client(&|b| pool(b, PER_HOST))?,
+            bounded_many: client(&|b| pool(b, most))?,
+        })
+    }
+
+    /// The same client for every host.
+    pub fn one(http: reqwest::Client) -> AssetClients {
+        AssetClients {
+            few: http.clone(),
+            many: http.clone(),
+            bounded: http.clone(),
+            bounded_many: http,
+        }
+    }
+
+    /// The client of a request to `host`.
+    pub fn pick(&self, mode: AssetConnections, host: &Bounded) -> &reqwest::Client {
+        match (host, mode) {
+            (Some(_), AssetConnections::Custom(n)) if n > PER_HOST => &self.bounded_many,
+            (Some(_), _) => &self.bounded,
+            (None, AssetConnections::Adaptive) => &self.many,
+            (None, AssetConnections::Custom(n)) if n > LIMITED_FETCH_SLOTS => &self.many,
+            (None, _) => &self.few,
+        }
+    }
 }
 
 /// A host whose connections are bounded, by its name: several simulators of
@@ -90,42 +146,36 @@ pub fn bounded_host(url: &str) -> Bounded {
     Some(host.into())
 }
 
-/// The connections to the bounded hosts: a permit for each request under way.
+/// The requests under way to the bounded hosts, counted for each and for all
+/// of them. The limits can change at any time: a lower one stops no request
+/// under way, there is only no room for a new one until enough have ended.
 pub struct HostLimits {
-    /// Their client (`pool`). None: the other hosts' client.
-    pub http: Option<reqwest::Client>,
     per_host: usize,
-    all: Arc<Semaphore>,
-    hosts: HashMap<Arc<str>, Arc<Semaphore>>,
+    all: usize,
+    under_way: Arc<AtomicUsize>,
+    hosts: HashMap<Arc<str>, Arc<AtomicUsize>>,
 }
 
 impl Default for HostLimits {
     fn default() -> HostLimits {
-        HostLimits::new(PER_HOST, ALL_HOSTS)
+        HostLimits::new(AssetConnections::Adaptive)
     }
 }
 
 impl HostLimits {
-    fn new(per_host: usize, all: usize) -> HostLimits {
+    pub fn new(mode: AssetConnections) -> HostLimits {
+        let (per_host, all) = limits(mode);
         HostLimits {
-            http: None,
             per_host,
-            all: Arc::new(Semaphore::new(all)),
+            all,
+            under_way: Arc::default(),
             hosts: HashMap::new(),
         }
     }
 
-    /// The limits, with the hosts' own client.
-    pub fn with_client(http: reqwest::Client) -> HostLimits {
-        HostLimits {
-            http: Some(http),
-            ..HostLimits::default()
-        }
-    }
-
-    /// `n` requests at once whatever the host (`AURORA_FETCH_SLOTS`).
-    pub fn fixed(n: usize) -> HostLimits {
-        HostLimits::new(n, n)
+    /// The limits of another mode, the requests under way still counted.
+    pub fn set(&mut self, mode: AssetConnections) {
+        (self.per_host, self.all) = limits(mode);
     }
 
     /// Whether one more request may go to `host` now.
@@ -133,21 +183,50 @@ impl HostLimits {
         let Some(host) = host else {
             return true;
         };
-        self.all.available_permits() > 0 && self.hosts.get(host).is_none_or(|s| s.available_permits() > 0)
+        let to_host = self.hosts.get(host).map_or(0, |n| n.load(Ordering::Relaxed));
+        self.under_way.load(Ordering::Relaxed) < self.all && to_host < self.per_host
     }
 
     /// The place of a request to `host`, given back when it is dropped. None
     /// when the host is not bounded, or has no room (`has_room` first).
-    pub fn take(&mut self, host: Bounded) -> Option<[OwnedSemaphorePermit; 2]> {
+    pub fn take(&mut self, host: Bounded) -> Option<Place> {
         // (the hosts of the regions left behind)
-        self.hosts.retain(|_, s| s.available_permits() < self.per_host);
-        let own = self.hosts.entry(host?).or_insert_with(|| Arc::new(Semaphore::new(self.per_host)));
-        let own = own.clone().try_acquire_owned().ok()?;
-        Some([own, self.all.clone().try_acquire_owned().ok()?])
+        self.hosts.retain(|_, n| n.load(Ordering::Relaxed) > 0);
+        if !self.has_room(&host) {
+            return None;
+        }
+
+        let to_host = self.hosts.entry(host?).or_default().clone();
+        let place = Place([to_host, self.under_way.clone()]);
+        for count in &place.0 {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(place)
     }
 }
 
-/// For the log, at start.
+/// A request under way to a bounded host, in its host's count and in the
+/// count of them all.
+pub struct Place([Arc<AtomicUsize>; 2]);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        for count in &self.0 {
+            count.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The requests at once to one bounded host, and to all of them. A custom
+/// number replaces both: it is the user's own limit, whatever the grid.
+fn limits(mode: AssetConnections) -> (usize, usize) {
+    match mode {
+        AssetConnections::Adaptive | AssetConnections::Limited => (PER_HOST, ALL_HOSTS),
+        AssetConnections::Custom(n) => (n, n),
+    }
+}
+
+/// For the log.
 pub fn describe() -> String {
     format!("{PER_HOST} requests at once per host and {ALL_HOSTS} in all outside Second Life and this computer")
 }
@@ -205,5 +284,53 @@ mod tests {
         drop((first, second));
         limits.take(None);
         assert!(limits.hosts.is_empty(), "the hosts left behind are forgotten");
+    }
+    /// As many requests to `host` as there is room for.
+    fn fill(limits: &mut HostLimits, host: &Bounded) -> Vec<Place> {
+        let mut places = Vec::new();
+        while limits.has_room(host) {
+            places.push(limits.take(host.clone()).expect("a place"));
+        }
+        places
+    }
+
+    #[test]
+    fn a_custom_number_replaces_both_limits_below_and_above_18() {
+        let (a, b): (Bounded, Bounded) = (Some("a".into()), Some("b".into()));
+        for n in [2, 10, 18, 60, 192] {
+            let mut limits = HostLimits::new(AssetConnections::Custom(n));
+            let first = fill(&mut limits, &a);
+            assert_eq!(first.len(), n, "one host may have them all");
+            assert!(!limits.has_room(&b), "{n} is for all the hosts together");
+            assert!(limits.take(b.clone()).is_none());
+            assert!(limits.has_room(&None), "Second Life's hosts follow the pace alone");
+        }
+        for mode in [AssetConnections::Adaptive, AssetConnections::Limited] {
+            assert_eq!(fill(&mut HostLimits::new(mode), &a).len(), 18, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_number_counts_the_requests_already_under_way() {
+        let a: Bounded = Some("a".into());
+        let mut limits = HostLimits::default();
+        let mut places = fill(&mut limits, &a);
+        assert_eq!(places.len(), 18);
+
+        limits.set(AssetConnections::Custom(40));
+        places.extend(fill(&mut limits, &a));
+        assert_eq!(places.len(), 40, "raised: 22 more");
+
+        limits.set(AssetConnections::Custom(4));
+        assert!(!limits.has_room(&a) && limits.take(a.clone()).is_none());
+        places.truncate(4);
+        assert!(!limits.has_room(&a), "lowered: none until fewer than 4 are left");
+        places.truncate(3);
+        places.extend(fill(&mut limits, &a));
+        assert_eq!(places.len(), 4);
+
+        limits.set(AssetConnections::Adaptive);
+        places.extend(fill(&mut limits, &a));
+        assert_eq!(places.len(), 18);
     }
 }

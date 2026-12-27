@@ -20,7 +20,8 @@
 // not at random nor carried over from last frame, so the frames a pixel's
 // history averages cover its lights instead of repeating a choice; then
 // one shadow ray toward it. A light has a size (`light_size`): the ray
-// goes to a point of the disc it shows the pixel, another each frame, so
+// goes to a point of its disc, which faces the pixel (a softbox's lies
+// across its beam, `light_ray`), another each frame, so
 // its shadow has a penumbra, narrow at the foot of what casts it and wider
 // away from it. The light drawn and what the ray found are written to `mid`.
 // `cs_lights_reuse`: the share of the local light that arrives, from the
@@ -138,7 +139,9 @@ struct Params {
     // may send a frame (`sun_more_count`), 0 for none; w: the further rays
     // to the sun from a pixel the view just uncovered (rt_shadows.rs
     // `uncovered_rays`), and 16 more for the history read at its old place
-    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`).
+    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`), and 32 more
+    // for a body's own shadows counted as ones that move (`body_asked`,
+    // rt_shadows.rs `ab_body_off`).
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -252,7 +255,8 @@ const SUN_ASK_SLOTS: u32 = 64u;
 const SUN_ASK_WORDS: u32 = 128u;
 // No ray around met anything: how sharp the shadow is, is not known.
 const PENUMBRA_UNKNOWN: f32 = 1e9;
-// A light's radius (m): its prim's, within these. The Legacy Viewer's point
+// A light's radius (m): its prim's, within these, but for a light with a size
+// of its own, a softbox (`light_size`). The Legacy Viewer's point
 // lights cast no shadow: the size is this pass's own, a lamp's bulb at
 // least, and no wider than a large lamp however large the prim.
 const LIGHT_SIZE_MIN: f32 = 0.04;
@@ -403,7 +407,7 @@ fn light_target(i: u32, world: vec3<f32>, n: vec3<f32>) -> f32 {
         l = normalize(lt.apex.xyz - world);
     }
     // A light behind the surface still counts, by `BEHIND`: the rays' normal
-    // is the mesh's, or the depth's on an edge (rt_history.wgsl
+    // is the mesh's, or the depth's where the prepass drew none (rt_history.wgsl
     // `smooth_normal`), and the shading's own normal map or an edge's real
     // normal may still face a light it turns from. A pixel no light reached
     // was not shadowed at all (`cs_lights_reuse`: nothing to shadow), so a
@@ -515,8 +519,12 @@ fn weighted_light(fraction: f32, total: f32, reaching: vec2<u32>, world: vec3<f3
     return to;
 }
 
-// (times Preferences' softness: 0 a point, whose shadows are sharp)
+// The radius of the disc light `i`'s rays aim at (m). A light with a size of
+// its own (the photo mode's softbox, `apex.w`) keeps it, as its shadow map's
+// filter does (softbox_shadow.wgsl). The others take their prim's, times
+// Preferences' softness: 0 a point, whose shadows are sharp.
 fn light_size(i: u32) -> f32 {
+    if (lights[i].apex.w > 0.0) { return lights[i].apex.w; }
     return clamp(lights[i].source.x, LIGHT_SIZE_MIN, LIGHT_SIZE_MAX) * params.tuning.x;
 }
 
@@ -530,6 +538,45 @@ fn light_size(i: u32) -> f32 {
 // diameter, 4 within a quarter; the shadow's grain the same.)
 fn light_fresh(i: u32) -> f32 {
     return clamp(2.0 * lights[i].source.z / max(light_size(i), LIGHT_SIZE_MIN), 1.0 / HISTORY, 1.0);
+}
+
+// The least way behind where a pixel's rays start that its own surface is
+// looked for in the posed level (m, `body_reach`): a centimetre is where a
+// ray starts off a pose that waits (rt_view.wgsl `LIFT_LATE`), and a level
+// stands as far from its pose at most (rt_shadows.rs `drift_allowed`).
+const BODY_REACH: f32 = 0.03;
+
+// How far behind where a pixel's rays start (`origin`) its own surface is
+// looked for in the posed level (m): twice the rays' lift there (a level
+// stands under the part of the lift that is along the normal, which grows
+// with the distance: 3.8 cm at 25 m), and `BODY_REACH` at least.
+fn body_reach(origin: vec3<f32>) -> f32 {
+    return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));
+}
+
+// Whether the shadow that the posed level's instance `custom` casts, which
+// moved by `by` (m, rt_common.wgsl `caster_shift`), is looked up for the
+// body it falls on (`lamp_trace`): one that moves, cast by a part of a body
+// (rt_common.wgsl `caster_body`), and not with `AURORA_RT_AB`'s `body`
+// taken out.
+//
+// On the body that casts it, what casts and what receives move together:
+// the shadow stays where it is on the surface however far the body went in
+// the world, and its history is a still shadow's. `caster_shift` measures
+// the caster alone, as on a surface that stands: by it, every shadow an
+// avatar that sways in an idle animation casts on itself counted as one
+// that moves, at the pace of its fastest joint, and kept a frame or two of
+// history. Under one lamp the rays around a pixel agree and nothing shows;
+// under several, each frame's ray goes to another lamp, and with nothing to
+// average them over the lamps' share was a grain on the avatar's skin, hair
+// and clothes, worse the softer the shadows, the room around it clean
+// (2026-12-24, grid report: a room lit by 64 lamps, gone with one). A
+// limb's shadow that does cross the body it belongs to is averaged as a
+// still one's, over `HISTORY` frames at most.
+//
+// A shadow from another body, or on what stands, is told as before.
+fn body_asked(custom: u32, by: f32) -> bool {
+    return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;
 }
 
 // The shadow ray of a lamp (`light_ray`) from `origin`, a pixel of the
@@ -560,7 +607,8 @@ fn light_fresh(i: u32) -> f32 {
 // shader holds, run or not. `shift`: raised to how far what stopped the ray
 // moved since last frame where the ray met it (m, rt_common.wgsl
 // `caster_shift`), where it is one of the posed level's (an avatar, what
-// it wears, a part that moves), left as it is otherwise; never in xyz,
+// it wears, a part that moves) and the pixel, turned `flat`, is no part of
+// the same body (`body_asked`), left as it is otherwise; never in xyz,
 // which is light and nothing else.
 // Whether the lamp's rays meet what an avatar wears blended (`STRANDS`):
 // a projector's, as in the Second Life viewer's maps (pipeline.cpp
@@ -572,6 +620,7 @@ var<private> strands_cast: bool;
 fn lamp_trace(
     origin: vec3<f32>,
     dir: vec3<f32>,
+    flat: vec3<f32>,
     reach: f32,
     last: f32,
     past: bool,
@@ -591,6 +640,10 @@ fn lamp_trace(
     glass_weighed = 0u;
     let mask = select(SOLID | GLASS, SOLID, own_ray) | select(0u, STRANDS, strands_cast);
     var rq: ray_query;
+    // where the ray was stopped, and by which instance of the posed level
+    // (its custom index, never 0), in either stretch
+    var stopped = -1.0;
+    var stopper = 0u;
     if (reach > 0.0) {
         // (the curved pixel's own mesh is sorted by `shadows`, so its ray
         // meets the faces from both sides)
@@ -616,16 +669,16 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, caster_shift(hit.instance_custom_data, origin + dir * hit.t));
+                stopper = hit.instance_custom_data;
             }
             if (counted) {
                 glass_tally(false);
             }
-            return vec4<f32>(0.0, 0.0, 0.0, hit.t);
+            stopped = hit.t;
         }
     }
     let near = max(reach, 0.0);
-    if (past) {
+    if (stopped < 0.0 && past) {
         let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_NO_OPAQUE | select(SHADOW_CULL, RAY_FLAG_NONE, curved);
         let ray = RayDesc(flags, mask, near, last, origin, dir);
         rayQueryInitialize(&rq, scene_tlas, ray);
@@ -648,13 +701,43 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, caster_shift(hit.instance_custom_data, origin + dir * hit.t));
+                stopper = hit.instance_custom_data;
             }
             if (counted) {
                 glass_tally(false);
             }
-            return vec4<f32>(0.0, 0.0, 0.0, hit.t);
+            stopped = hit.t;
         }
+    }
+    if (stopped >= 0.0) {
+        if (stopper != 0u) {
+            // how far the shadow moved on the pixel's surface: what casts
+            // it, or nothing on its own body (`body_asked`)
+            var by = caster_shift(stopper, origin + dir * stopped);
+            if (body_asked(stopper, by)) {
+                // the pixel's own surface: the nearest face of the posed
+                // level behind where its rays start, any kind, either side
+                // (nothing before the start counts)
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));
+                while (rayQueryProceed(&rq)) {
+                }
+                let under = rayQueryGetCommittedIntersection(&rq);
+                if (under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == caster_body(stopper)) {
+                    // and no face of what stands before it: a wall an
+                    // avatar leans on from the other side, a cushion it
+                    // sinks in, are no part of it
+                    let before = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));
+                    while (rayQueryProceed(&rq)) {
+                    }
+                    if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE) {
+                        by = 0.0;
+                    }
+                }
+            }
+            *shift = max(*shift, by);
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, stopped);
     }
     // the glass's own ray (a curved pixel, much glass), over the same way:
     // every pane is a candidate, none is committed
@@ -770,34 +853,104 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
     return glass_passes(c, posed, dir);
 }
 
-// The ray from `origin` to the point `u` (two numbers in 0..1) of the disc
-// light `i` shows it: w -1 when nothing stands in its way, xyz then what
+// The place on a light's disc for the numbers `u` (0..1 each), in radii along
+// its two sides, every place of the part used as likely as any other. `height`
+// is how far the disc's centre stands over a plane through the point (m, over
+// 0), `slope` how much higher the rim is on each of its sides: what is under
+// the plane is left out.
+//
+// Seen from its centre, what is left is a triangle, whose far side is where
+// the plane cuts the disc, and the rest of the turn. `u.y` picks a direction by
+// the area up to it, from the middle of the cut each way, and `u.x` how far
+// along it: the places move evenly with `u`, so its sequence fills this part
+// from frame to frame and between neighbours as it fills a whole disc, which it
+// becomes as the plane leaves it. (Another draw for a place under the plane
+// would break the sequence; the place mirrored would count a part twice.)
+fn disc_place(u: vec2<f32>, height: f32, slope: vec2<f32>) -> vec2<f32> {
+    var way = 2.0 * PI * u.y;
+    var out = 1.0;
+    let steep = length(slope);
+    if (height < steep) {
+        // how far off the centre the cut is, the angle from there to its end,
+        // and the area of that half of the triangle
+        let cut = height / steep;
+        let end = acos(cut);
+        let corner = 0.5 * cut * sin(end);
+        let down = atan2(-slope.y, -slope.x);
+        let part = 2.0 * fract(u.y - down / (2.0 * PI) + 0.5) - 1.0;
+        let area = abs(part) * (corner + 0.5 * (PI - end));
+        var off = end + 2.0 * (area - corner);
+        if (area < corner) {
+            let along = 2.0 * area / (cut * cut);
+            off = atan(along);
+            out = cut * sqrt(1.0 + along * along);
+        }
+        way = down + sign(part) * off;
+    }
+    return out * sqrt(u.x) * vec2<f32>(cos(way), sin(way));
+}
+
+// How a softbox's disc stands over the plane of the surface it lights, as
+// `disc_place` takes it: x how far its centre is over it (m), yz how much higher
+// its rim is on each of its sides. `aim` goes from the point to the centre, `side`
+// and `up` from there to the rim.
+//
+// The part of the disc below that plane gives the surface no light, shadow or
+// not: no ray goes there, as its shadow map's filter does not count it
+// (softbox_shadow.wgsl `faced`). Stopped by the surface itself, such rays
+// darkened a bare wall beside the lamp. The plane is that of the triangle
+// (`flat`). Where it is turned from the middle of the disc, only the smooth normal
+// `n` still lights the pixel, along the terminator of a rounded mesh: that
+// normal's plane, which the triangles about it do not cut (rt_common.wgsl
+// `shadows`). Where both are, no plane: the whole disc.
+fn disc_rise(aim: vec3<f32>, side: vec3<f32>, up: vec3<f32>, flat: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let face = select(n, flat, dot(flat, aim) > 0.0);
+    let height = dot(face, aim);
+    if (height <= 0.0) {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    return vec3<f32>(height, dot(face, side), dot(face, up));
+}
+
+// The ray from `origin` to the point `u` (two numbers in 0..1) of light
+// `i`'s disc: w -1 when nothing stands in its way, xyz then what
 // the glass on its way leaves of the light (`lamp_trace`); else w the
 // width of the penumbra there (m): the light's width seen through what
 // stopped the ray, from as far behind it as the pixel is, and xyz 0: a
 // stopped ray brings no light, and `cs_layer_direct` adds xyz as the light
 // that arrives, whatever w says. `flat` is the normal of the pixel's
-// triangle. `shift`: raised to how far the shadow of what stopped the ray
-// moved here since last frame (m; `lamp_trace`'s is what casts it).
-fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
+// triangle, `n` its smooth one. `shift`: raised to how far the shadow of
+// what stopped the ray moved here since last frame (m; `lamp_trace`'s is what
+// casts it).
+fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
     let lt = lights[i];
     let size = light_size(i);
     // the sphere about the light's prim, and the disc the rays aim at (a
-    // projector's about its apex)
+    // projector's about its apex), which faces the point
     let centre = lt.pos_radius.xyz - origin;
     let aim = light_aim(i) - origin;
-    let axis = aim / max(length(aim), 1e-6);
+    var axis = aim / max(length(aim), 1e-6);
+    // but a light with a size of its own is flat across its beam, as a real
+    // softbox and as its shadow map's filter have it: turned to each point,
+    // it was too wide for those beside its axis, and so was their penumbra.
+    // (`beam` gives the way it shines: its w is the depth along the beam.)
+    if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }
     let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
     let up = cross(axis, side);
-    let r = size * sqrt(u.x);
-    let phi = 2.0 * PI * u.y;
-    let toward = aim + (side * cos(phi) + up * sin(phi)) * r;
+    // (a disc of 30 cm at most loses little below the surface: the lamps
+    // without a size of their own keep all of it)
+    var over = vec3<f32>(1.0, 0.0, 0.0);
+    if (lt.apex.w > 0.0) { over = disc_rise(aim, size * side, size * up, flat, n); }
+    let at = size * disc_place(u, over.x, over.yz);
+    let toward = aim + side * at.x + up * at.y;
     let span = length(toward);
     let dir = toward / max(span, 1e-6);
     // up to where the ray enters the sphere that holds the light's own
     // prim, then (`EMITTER_SPHERE` aside) on to the light past that prim
-    // alone, short of the light's point by a centimetre
-    let body = max(lt.source.x, max(size, 0.05));
+    // alone, short of the light's point by a centimetre. A light with a size
+    // of its own is wider than its prim: the sphere is not widened to it, or
+    // what stands nearer to it than that would cast nothing.
+    let body = max(lt.source.x, select(max(size, 0.05), 0.05, lt.apex.w > 0.0));
     let along = dot(centre, dir);
     let beside = dot(centre, centre) - along * along;
     let inside = body * body - beside;
@@ -812,7 +965,7 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     let lying = lying_on(flat, dir, distance(origin, params.camera.xyz));
     var moved = 0.0;
     strands_cast = lt.source.y > 0.5;
-    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, &moved);
+    let traced = lamp_trace(origin, dir, flat, reach, last, past, posed, curved, own, lying, &moved);
     if (traced.w < 0.0) {
         return traced;
     }
@@ -842,6 +995,23 @@ const LAMP_BEHIND: f32 = 0.5;
 // or more: a still shadow's to the share (`MID_MOVING`).
 fn lamp_frames(shift: f32, penumbra: f32, pixel: f32) -> f32 {
     return LAMP_BEHIND / max(shadow_haste(shift, penumbra, pixel), 1e-6);
+}
+
+// The radius (m) past which a light with a size of its own, a softbox, counts
+// no wider for how far its shadow may fall behind. Half of its own penumbra is
+// so much that the shadow of a walking avatar dragged: too pale, with a light
+// patch behind it. A choice, made with the pictures side by side (2026-12-26):
+// past this radius the history drags, and held this short it leaves single dark
+// dots on the rear edge of the shadow, more of them the shorter it is. What
+// stands and breathes is too slow to be held to it.
+const LAG_RADIUS: f32 = 0.2;
+// The penumbra `lamp_frames` takes, of a light whose own radius is `own` (m; 0
+// for a lamp without a size, which keeps its penumbra as it is).
+fn lag_penumbra(penumbra: f32, own: f32) -> f32 {
+    if (own <= LAG_RADIUS) {
+        return penumbra;
+    }
+    return penumbra * (LAG_RADIUS / own);
 }
 
 // The number that draws a pixel's light this frame: with rt_view.wgsl
@@ -908,7 +1078,7 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
     let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
     var came = back_from(pixel, still, world, dist);
     // (`AURORA_RT_AB`'s `height` taken out)
-    if (params.tuning.w > 15.5) {
+    if ((u32(params.tuning.w) & 16u) != 0u) {
         came = back_of(pixel, world, dist);
     }
     if (params.mode.w < 0.5 || came.at.x < 0.0) {
@@ -1393,9 +1563,15 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     var near = lights_near(px, world, min(u32(params.mode.x), MAX_LIGHTS));
     var reaching = vec2<u32>(0u);
     var total = 0.0;
+    // one of them has a size of its own, whatever the lamps' softness
+    var sized = false;
     for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
         let weight = light_target(i, world, n);
-        if (weight > 0.0) { total += weight; reaching = with_light(reaching, i); }
+        if (weight > 0.0) {
+            total += weight;
+            reaching = with_light(reaching, i);
+            sized = sized || lights[i].apex.w > 0.0;
+        }
     }
     if (total <= 0.0) {
         textureStore(out_layer_lamps, at, vec4<f32>(0.0));
@@ -1406,7 +1582,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = ray_origin(world, flat, layer.z);
     var sent = vec3<f32>(0.0);
     var arrived = vec3<f32>(0.0);
-    let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
+    let count = select(1u, 4u, sized || params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
     let spread = (u32(params.changes.w) & 4u) == 0u;
     for (var r = 0u; r < count; r++) {
         let t = (f32(r)+0.5)/f32(count);
@@ -1414,7 +1590,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
         let i = weighted_light(pick.x, total, reaching, world, n);
         let tint = light_tint(i);
         var shift = 0.0;
-        let ray = light_ray(i, origin, flat, pick.yz, &shift);
+        let ray = light_ray(i, origin, flat, n, pick.yz, &shift);
         sent += tint;
         arrived += tint * ray.rgb;
     }
@@ -1593,13 +1769,13 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
                 to = weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n);
             }
             var shift = 0.0;
-            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
+            let ray = light_ray(to, origin, flat, n, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
             if (ray.w < 0.0) {
                 arrived |= 1u << r;
                 through[r] = ray.xyz;
             } else {
                 penumbra = ray.w;
-                most = min(most, lamp_frames(shift, ray.w, across));
+                most = min(most, lamp_frames(shift, lag_penumbra(ray.w, lights[to].apex.w), across));
             }
         }
         if (most < HISTORY) {
