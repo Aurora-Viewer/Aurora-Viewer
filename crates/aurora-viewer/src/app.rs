@@ -16887,11 +16887,13 @@ impl App {
         );
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
-        let cap = crate::instances::throttle(
+        let cap = shared_card_cap(
             cap,
+            &self.settings,
             self.in_front(),
-            self.instances.peers().in_front(),
-            timed || !self.settings.background_fps_cap,
+            self.instances.peers().in_front() || (self.demo && crate::instances::demo_peer_front()),
+            timed,
+            self.director_filming(),
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
@@ -30479,6 +30481,16 @@ fn frame_cap(
     under_user_cap(render_cap(s, focused, headset_engaged, in_world, monitor_hz, timed, fps_limit), s)
 }
 
+/// `cap` with another viewer in front on the same card (`shared`): a window
+/// behind draws at 10 frames a second at most (`instances::throttle`), except
+/// for what the background cap leaves alone too: a `timed` run, and a film of
+/// the Director (`filming`), or a live one would repeat most of its pictures
+/// and a render would take many times as long. The user's own limits, in
+/// `cap` already, still hold.
+fn shared_card_cap(cap: f32, s: &Settings, focused: bool, shared: bool, timed: bool, filming: bool) -> f32 {
+    crate::instances::throttle(cap, focused, shared, timed || filming || !s.background_fps_cap)
+}
+
 /// The limits of this frame: [`frame_cap`], or [`render_cap`] while a film
 /// the Director renders has a frame to draw.
 fn frame_limits(rendering: bool) -> fn(&Settings, bool, bool, bool, f32, bool, Option<u32>) -> f32 {
@@ -31748,6 +31760,33 @@ mod tests {
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, None), 0.0);
         assert_eq!(frame_cap(&settings, false, false, true, 60.0, false, None), 15.0);
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, Some(120)), 120.0);
+    }
+
+    #[test]
+    fn a_film_behind_another_viewer_is_not_held_to_its_ten_frames() {
+        use super::{frame_limits, shared_card_cap};
+        let settings = |background_fps_cap| Settings {
+            fps_cap: true,
+            fps_limit: 60,
+            background_fps_cap,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // behind, in the world, not timed: what the loop is held to
+        let rate = |s: &Settings, shared, filming, rendering| {
+            let cap = frame_limits(rendering)(s, false, false, true, 144.0, filming, None);
+            shared_card_cap(cap, s, false, shared, false, filming)
+        };
+        let s = settings(true);
+        assert_eq!(rate(&s, true, false, false), crate::instances::BEHIND_FPS, "no film");
+        assert_eq!(rate(&s, false, false, false), 15.0, "no other viewer");
+        // a film, live or rendered, beside another viewer as without one:
+        // the user's own limit holds, but for a render's frame that is due
+        for shared in [false, true] {
+            assert_eq!(rate(&s, shared, true, false), 60.0);
+            assert_eq!(rate(&s, shared, true, true), 0.0);
+        }
+        assert_eq!(rate(&settings(false), true, false, false), 60.0, "the background cap off");
     }
 
     #[test]
