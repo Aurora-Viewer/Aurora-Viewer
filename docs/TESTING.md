@@ -713,7 +713,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:folded\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), and the choice of a spot's texture with `picker` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|four\|spots\|eight[:panel\|:folded\|:picker]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` (the last one open) or `folded` (every row closed), and the choice of a spot's texture with `picker` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1079,7 +1079,10 @@ click on a joint selects it without moving the AF point), `inventory` the
 inventory opened over it (the dock's briefcase button lit, its window above
 the dock and the bars), `interface` the photo's "Interface" on for the run
 (greyed in the drawer: with `frozen` and `shoot`, the photo saved is the same
-with and without `inventory`), `focus`
+with and without `inventory`), `edit` Edit on over it, one of the plaza's
+objects selected (the dock's pointer button lit, the Build window above the
+viewfinder, stopping at the dock; the arrows and the outline in the world,
+none in the photo of `shoot`), `focus`
 the own avatar's face aimed at
 and the shutter half-pressed at `AURORA_DEMO_SNAPSHOT_FRAME`, `shoot` the
 same then released two frames later (the photo saved to disk; with `timer`
@@ -1103,13 +1106,19 @@ panel for the run.
 frame 605, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
 avatar, also with the projectors' shadows off in Preferences), `angled` the same
-spot pointed 20° down and 25° to its right of the head, `four` a spot, a
+spot pointed 20° down and 25° to its right of the head, `softbox` a softbox of
+1 m where `spot` stands (its shadow crisp at the feet and softer further away),
+`softbox-far` the same 12 m away and 45° up, with a longer reach, for a wide
+floor under it (in a skybox with `AURORA_DEMO_ALTITUDE=2500`, the lit floor
+stays clean), `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb, `spots` four spots (the
 cost of four shadow maps), `eight` a ring of weak spots from warm to cool, the
 most lights there can be (eight shadow maps, and eight rows with
 `:folded`; on a card whose textures stop at 8,192 pixels, four maps at the
 highest shadow quality and eight at the others); the log gives `studio lights
-demo: <n> placed` and `projector shadow maps active: <n>`.
+demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
+`AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
+eight softboxes cost: their beams, 90° and not 40°, light more of the view.)
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`
@@ -1993,7 +2002,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-look|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -2074,6 +2083,13 @@ when unfocused") is ignored during a screenshot.
   the camera; the system head, red skull/Jaw attachments and linked skull child
   are absent from the direct view. With the preference off, the whole own body
   and its 3D attachments disappear. Other avatars and HUDs remain visible.
+  `ml-look` enters first person at 600 and turns the view by mouse from 620 to
+  660, then the other way from 700 to 780, the cursor locked, and leaves at
+  840. With `AURORA_DEMO_LOOKAT=own` (and `AURORA_FPS_LIMIT=60`), the
+  `demo camera` lines end with our look-at target: `kind 9` (mouselook), 0
+  degrees off the view while it turns (640, 740) and once the mouse rests
+  (662, 690, 782, 830); then `kind 1` (idle, ahead of us) once out of
+  mouselook (860, 1000).
   `ml-floor` enters first person at 600, looks down at the floor at the
   avatar's feet from 620 to 659 and stays there, the body not drawn (the
   preference's default); the avatar walks on from 1500 to 1560. It is the
@@ -16893,6 +16909,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
+| `AURORA_PROJECTOR_SIZE=<m>` | Every projector gets a light of this size, 0.3 to 2 m, but a studio softbox, which keeps its own Size (to see and measure the softbox's shadows) |
 | `AURORA_SHADER_LOOPS=bounded` | Measure only, Metal: the compute passes' shaders keep the counter wgpu writes into every loop, as before (`compute_modules.rs`), to compare the frame time; the picture is the same |
 | `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |

@@ -90,8 +90,9 @@ struct Light {
     source: vec4<f32>,
     // A projector's: world to its texture (common.wgsl `projector_at`:
     // inside its frustum where z >= 0 and x / w, y / w are in 0..1), and
-    // the apex of its frustum (xyz), which its rays aim at. Zero for a
-    // point light.
+    // the apex of its frustum (xyz), which its rays aim at, with the radius
+    // of its light (w, m; 0: none of its own, rt_lights.wgsl `light_size`).
+    // Zero for a point light.
     beam: mat4x4<f32>,
     apex: vec4<f32>,
 };

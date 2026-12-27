@@ -237,6 +237,7 @@ pub const DETAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 pub fn boost(s: &mut Settings) -> Held {
     let values = Values::read(s);
     let shadows = s.shadows;
+    crate::settings::autotune::Hold::rest(s);
     boosted(values).write(s);
     Held {
         values,
