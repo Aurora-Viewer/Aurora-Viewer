@@ -228,6 +228,14 @@ fn mirror() -> bool {
     *MIRROR
 }
 
+/// AURORA_DEMO_NEON_PROBE=0: the room without its probe, as one a resident
+/// built and gave none. The probes the viewer places by itself light it.
+fn probe() -> bool {
+    static PROBE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("AURORA_DEMO_NEON_PROBE").map_or(true, |v| v.trim() != "0"));
+    *PROBE
+}
+
 /// Local ids the room takes.
 pub fn count() -> u32 {
     let lamps = if variant() == Some(Variant::Lamps) {
@@ -242,7 +250,21 @@ pub fn count() -> u32 {
 /// the ground's slope under its east end (the plaza is far: the ground is
 /// the terrain).
 fn floor() -> f32 {
-    height(CENTER.0, CENTER.1) + FOUNDATION
+    height(CENTER.0, CENTER.1) + FOUNDATION + lift()
+}
+
+/// AURORA_DEMO_NEON_LIFT=<metres> (0 to 4000): the room that much higher, a
+/// resident's skybox. A region position is rounded a hundred times more
+/// there than on the ground.
+fn lift() -> f32 {
+    static LIFT: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        std::env::var("AURORA_DEMO_NEON_LIFT")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|m| (0.0..=4000.0).contains(m))
+            .unwrap_or(0.0)
+    });
+    *LIFT
 }
 
 /// The top of the room's or the porch's floor under (x, y), for the demo's
@@ -706,7 +728,7 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
         boxp,
         te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
         ExtraParams {
-            reflection_probe: Some(aurora_prim::extra::ReflectionProbeParams {
+            reflection_probe: probe().then_some(aurora_prim::extra::ReflectionProbeParams {
                 ambiance: 0.0,
                 clip_distance: 0.0,
                 flags: 0x1,

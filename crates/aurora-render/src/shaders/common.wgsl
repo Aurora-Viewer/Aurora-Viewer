@@ -1482,6 +1482,18 @@ fn world_from_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return remove_curvature(w.xyz / w.w, frame.curvature);
 }
 
+// From the eye to the point drawn at pixel `frag` with depth `depth`, by the
+// view's rotation alone: a skybox's height rounds a region position to a
+// quarter of a millimetre. The shading of a polished face and the traced
+// reflections that take its reflection out again (ssr.wgsl `fs_ssr_rt`) both
+// read their place here, so that what is taken out is what was given.
+fn view_ray_to(frag: vec2<f32>, depth: f32) -> vec3<f32> {
+    let uv = screen_uv(frag);
+    let seen = frame.inv_view_proj_rot * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let bent = seen.xyz / seen.w;
+    return bent + vec3<f32>(0.0, 0.0, curvature_drop(frame.camera_pos.xy + bent.xy, frame.curvature));
+}
+
 fn scene_depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<i32>(textureDimensions(depth_tex));
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));

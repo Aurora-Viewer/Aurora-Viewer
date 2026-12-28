@@ -27412,6 +27412,17 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         let traced = traced.split_once("\n}\n").map_or(traced, |(body, _)| body);
         assert!(traced.contains("let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());"));
         assert!(!traced.contains("sample_probes(p,"));
+        // the place itself, the same on both sides
+        assert!(traced.contains("let away = view_ray_to(in.clip.xy, d);"));
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        assert!(object.contains("let away = view_ray_to(clip.xy, clip.z);"));
+        for shading in ["ll_classic_pbr", "shade_pbr"] {
+            let call = format!("col = {shading}(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at,");
+            assert!(
+                object.contains(&call),
+                "{shading} is not lit from where the traced reflections look"
+            );
+        }
     }
 
     /// The temporal anti-aliasing's resolve on a still view, a dark half

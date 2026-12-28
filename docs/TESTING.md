@@ -7023,6 +7023,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board`, `projector`, `glass`, `lamps` or `colours` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_NEON_LOOK=<degrees>` | With `AURORA_DEMO_NEON_ROOM`: where our avatar looks from its start, counter-clockwise from the east (0 the pink strip, 90 the red wall, 270 the doorway); not a number: east |
 | `AURORA_DEMO_NEON_MIRROR=1` | With `AURORA_DEMO_NEON_ROOM`: a flat polished metal mirror on the room's south wall (ray-traced reflections) |
+| `AURORA_DEMO_NEON_PROBE=0` | With `AURORA_DEMO_NEON_ROOM`: the room without its reflection probe |
+| `AURORA_DEMO_NEON_LIFT=<metres>` | With `AURORA_DEMO_NEON_ROOM`: the room that much higher, 0 to 4000 (a skybox) |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -19098,6 +19100,12 @@ What the inventory must show with these scenarios:
   them from the camera (the places the reflections light themselves,
   rt_reflect.wgsl `beside`). `AURORA_RT_REFLECT_OWN=1` lights every place
   that way: the mirror must hardly change.
+- **`AURORA_DEMO_NEON_PROBE=0`** and **`AURORA_DEMO_NEON_LIFT=<metres>`**
+  (with `AURORA_DEMO_NEON_ROOM`): the room as a resident may have built it,
+  without a reflection probe of its own, or up in a skybox (0 to 4000 m,
+  anything else is ignored), where a region position is rounded to a quarter
+  of a millimetre. A mirror there must show no pale line or dash that
+  changes from one frame to the next.
 - **`AURORA_DEMO_GLITTER=1`** (with `AURORA_DEMO_NEON_ROOM=closed`): on
   the room's south wall, four panels 0.9 m wide with a grain normal map
   (128 texels a side, each tilted its own way up to 40°, repeated so that

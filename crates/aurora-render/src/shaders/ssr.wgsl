@@ -146,8 +146,9 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
         discard;
     }
     let n = oct_decode(g.xy);
-    let p = world_from_depth(uv, d);
-    let v = normalize(frame.camera_pos.xyz - p);
+    let away = view_ray_to(in.clip.xy, d);
+    let p = frame.camera_pos.xyz + away;
+    let v = -normalize(away);
     let r = reflect(-v, n);
     let nv = max(dot(n, v), 1e-4);
     // the planar mirror wins over the traced reflections as over SSR
