@@ -57,6 +57,10 @@ const STILL: Duration = Duration::from_secs(4);
 const RETRY: Duration = Duration::from_secs(600);
 /// A patch unused that long is let go.
 const UNUSED: Duration = Duration::from_secs(60);
+/// What was seen of a region that no map asked for in that long is let go,
+/// far from the user, and how often they are looked over.
+const SURVEYS_KEPT: Duration = Duration::from_secs(300);
+const SURVEYS_LOOK: Duration = Duration::from_secs(30);
 /// The height (m) over the sea of the land looked for past the horizon of a
 /// curved planet.
 const LAND_OVER_HORIZON: f32 = 40.0;
@@ -250,6 +254,10 @@ pub struct FarTerrain {
     store: Store<RegionHeights>,
     /// What was seen of the regions from above, and the rounds made for it.
     surveys: Store<RegionSurvey>,
+    /// When a map last asked for each (`survey_of`), and when those that
+    /// nothing uses are let go next.
+    asked: HashMap<Cell, Instant>,
+    next_let_go: Option<Instant>,
     rounds: Rounds,
     /// The squares' objects, as `square_prints` last gave them, and since
     /// when; those pictured this session; those compared this visit; those
@@ -372,6 +380,8 @@ impl FarTerrain {
             draws_land: true,
             store: Store::new(dir.clone()),
             surveys: Store::new(dir.clone()),
+            asked: HashMap::new(),
+            next_let_go: None,
             with_objects: false,
             objects: Store::new(dir),
             looks: Looks::default(),
@@ -453,10 +463,30 @@ impl FarTerrain {
         self.store.put(cell, heights);
     }
 
-    /// What was seen of a region from above, None while it is read or when
-    /// nothing is kept of it. Asks for it to be read.
+    /// What was seen of a region from above, for the maps: None while it is
+    /// read or when nothing is kept of it. Asks for it to be read, and holds
+    /// it for a while (`let_surveys_go`).
     pub fn survey_of(&mut self, cell: Cell) -> Option<Arc<RegionSurvey>> {
+        self.asked.insert(cell, Instant::now());
         self.surveys.get(cell).flatten()
+    }
+
+    /// Lets go of what was seen of the regions that no map asked for lately
+    /// (`survey_of`) and that are past what is drawn around the user (`at`,
+    /// metres on the grid; `reach`): the world map reads every region it
+    /// shows. They are read again from the disk when wanted.
+    pub fn let_surveys_go(&mut self, at: (f64, f64), reach: f32, now: Instant) {
+        if self.next_let_go.is_some_and(|t| now < t) {
+            return;
+        }
+        self.next_let_go = Some(now + SURVEYS_LOOK);
+        self.asked.retain(|_, asked| now.saturating_duration_since(*asked) < SURVEYS_KEPT);
+        // (a patch at the edge has regions past the reach)
+        let around = (reach / 256.0).ceil() as u32 + (1 << (build::SURVEYED - 1)) + 1;
+        let home = ((at.0.max(0.0) / 256.0) as u32, (at.1.max(0.0) / 256.0) as u32);
+        let near = |cell: &Cell| cell.0.abs_diff(home.0) <= around && cell.1.abs_diff(home.1) <= around;
+        let asked = &self.asked;
+        self.surveys.let_go(|cell| near(cell) || asked.contains_key(cell));
     }
 
     /// The square asked for could not be surveyed now: its objects are
@@ -815,6 +845,7 @@ impl FarTerrain {
         // (its request numbers go on: a late picture of the other grid
         // answers none of this one's)
         self.rounds.reset();
+        self.asked.clear();
         self.prints.clear();
         self.taken.clear();
         self.pictured.clear();
@@ -1628,6 +1659,42 @@ mod tests {
         far.square_prints(HashMap::from([(now, 4), (before, 6)]), at(2100));
         assert_eq!(far.surveys.get((7, 7)).flatten().map(|s| s.prints[0]), Some(4));
         assert_eq!(far.changed, HashSet::from([before]));
+    }
+
+    /// The world map reads every region it shows: those it no longer does
+    /// go, but the ones around the user.
+    #[test]
+    fn the_regions_no_map_shows_any_more_are_let_go() {
+        let dir = std::env::temp_dir().join(format!("aurora-let-go-{}", uuid::Uuid::new_v4()));
+        let mut far = FarTerrain::new(Some(dir.clone()));
+        far.surveys.set_grid("a grid");
+        let square = Square {
+            colors: vec![0; 64 * 64 * 3],
+            tops: vec![0; 32 * 32],
+            parts: survey::ALL,
+            print: 7,
+        };
+        let survey = || RegionSurvey::with(None, (0, 0), 1, &square, true, false).expect("survey");
+        let (around, shown, left) = ((1000, 1000), (1200, 1000), (1300, 1000));
+        for cell in [around, shown, left] {
+            far.surveys.put(cell, survey());
+            assert!(far.survey_of(cell).is_some());
+        }
+        let start = Instant::now();
+        let at = (1000.5 * 256.0, 1000.5 * 256.0);
+        far.let_surveys_go(at, 512.0, start);
+        assert_eq!(far.surveys.known(), 3, "asked for a moment ago");
+        // the map goes on showing one of them
+        let later = start + SURVEYS_KEPT * 2;
+        far.asked.insert(shown, later);
+        let generation = far.surveys.generation;
+        far.let_surveys_go(at, 512.0, later);
+        assert_eq!(far.surveys.known(), 2);
+        assert!(far.surveys.get(around).flatten().is_some() && far.surveys.get(shown).flatten().is_some());
+        assert_eq!(far.surveys.generation, generation, "nothing is made again for it");
+        // (read again when it is wanted: not taken for one with nothing kept)
+        assert!(far.surveys.get(left).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

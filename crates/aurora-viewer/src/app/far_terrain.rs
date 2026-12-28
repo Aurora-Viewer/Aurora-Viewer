@@ -201,6 +201,11 @@ impl App {
         let hidden = studio || self.settings.debug.hidden_types.terrain || !shown;
         if hidden {
             self.scene.set_void_water(None);
+            // (nothing is compared meanwhile, `prints_followed` below: a
+            // square that leaves and comes back now is not seen to leave)
+            if let Some(far) = &mut self.far_terrain {
+                far.prints_off();
+            }
             return FarOut::default();
         }
         let land = distance.is_some();
@@ -360,6 +365,13 @@ impl App {
         // (nothing read for the maps under a name that is not sure)
         if keep {
             feed_map_surveys(far, &mut self.map_tiles.surveys);
+        }
+        // (after the maps asked for theirs)
+        if let Some((ox, oy)) = self.world.main_origin() {
+            let eye = self.camera.position;
+            let here = (f64::from(ox) + f64::from(eye.x), f64::from(oy) + f64::from(eye.y));
+            let reach = distance.unwrap_or_default().max(self.scene.draw_distance);
+            far.let_surveys_go(here, reach, std::time::Instant::now());
         }
         FarOut {
             frame,

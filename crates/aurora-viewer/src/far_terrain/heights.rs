@@ -452,6 +452,15 @@ impl<T: Kept> Store<T> {
         }
     }
 
+    /// Lets go of what is held of the regions not `used`: read again from the
+    /// disk when next wanted. With no folder to read it from (the demo),
+    /// all stays.
+    pub fn let_go(&mut self, used: impl Fn(&Cell) -> bool) {
+        if self.dir.is_some() {
+            self.cells.retain(|cell, entry| matches!(entry, Entry::Loading) || used(cell));
+        }
+    }
+
     /// How many regions something is kept of, of those read.
     pub fn known(&self) -> usize {
         self.cells.values().filter(|e| matches!(e, Entry::Loaded(Some(_)))).count()
