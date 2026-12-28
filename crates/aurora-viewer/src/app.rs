@@ -6832,10 +6832,11 @@ impl App {
         // only at the next frame (`game_control_frame`), which a short press
         // can miss
         if self.settings.keybinds.held_actions_of(&input).contains(&Action::PushToTalk) {
-            if self.settings.audio.mic_hold {
-                self.game_control.speaking = false;
-            } else {
+            if !self.settings.audio.mic_hold {
                 self.toggle_mic();
+            } else if self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods()) {
+                // (with its modifiers, as `talking`: Up is not Ctrl+Up)
+                self.game_control.speaking = false;
             }
         }
         if self
