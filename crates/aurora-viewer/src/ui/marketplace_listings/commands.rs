@@ -341,6 +341,9 @@ impl ListingsUi {
             }
             Command::Refresh => {
                 self.data.refresh_listing(inv, root, id);
+                // a correction given up is tried again, the inventory
+                // unchanged
+                self.reconcile_again = true;
             }
         }
     }

@@ -1275,6 +1275,32 @@ mod tests {
         ui
     }
 
+    /// Refresh compares the listing with the inventory again once it is read,
+    /// the inventory not having changed.
+    #[test]
+    fn a_refreshed_listing_is_compared_with_the_inventory_again() {
+        let inv = demo_inventory();
+        let root = mp::root(&inv).unwrap();
+        let mut ui = merchant(&inv);
+        let now = std::time::Instant::now();
+        let answer = |ui: &mut ListingsUi| {
+            for request in ui.data.take_requests(now) {
+                let reply = demo::DemoSlm::new(demo::Mode::Merchant).answer(&request);
+                ui.data.apply(&inv, root, &request, reply, now);
+            }
+        };
+        for _ in 0..8 {
+            ui.reconcile(&inv);
+            answer(&mut ui);
+        }
+        assert!(!ui.reconcile_again && !ui.data.waiting(), "settled");
+        ui.inventory_command(&inv, &HashSet::new(), root, demo::POSTER, Command::Refresh, &mut Vec::new());
+        assert!(ui.data.waiting() && ui.reconcile_again);
+        answer(&mut ui);
+        ui.reconcile(&inv);
+        assert!(!ui.data.waiting() && !ui.reconcile_again);
+    }
+
     /// A listing revealed (pasted) waits for a frame that draws the tree:
     /// kept while the listings load, dropped once the tree is drawn without
     /// its row (another tab), so the list does not jump to it later.
