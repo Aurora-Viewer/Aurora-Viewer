@@ -1574,7 +1574,7 @@ fn stopping_ends_a_reply_the_addon_does_not_read() {
         std::thread::sleep(Duration::from_millis(5));
     }
     // the start of the points is here: they are being written, and they are
-    // far larger than what the two sockets hold, so that write cannot end
+    // far larger than what the two sockets hold, so the reply cannot end
     let mut start = [0; 4096];
     while stream.peek(&mut start).expect("the reply starts") < start.len() {
         assert!(asked.elapsed() < Duration::from_secs(5), "the points are on their way");

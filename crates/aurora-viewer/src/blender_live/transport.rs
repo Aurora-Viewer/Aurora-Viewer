@@ -54,8 +54,8 @@ pub(super) fn start_listener(
             match accepted {
                 Ok((mut stream, _)) => {
                     // (served only once the handle that ends it is kept:
-                    // without it, `Shared::close` could not cut a reply the
-                    // add-on does not read)
+                    // without it, `Shared::close` could not end at once a
+                    // read that waits for the add-on)
                     let served = stream.try_clone().and_then(|other| {
                         *worker.stream.lock() = Some(other);
                         serve(&mut stream, &secret, &worker, &supported, &rest_axes, &ctx)
@@ -144,6 +144,44 @@ fn read(stream: &mut TcpStream, mut target: &mut [u8], shared: &Shared, idle: Du
     Ok(())
 }
 
+/// How long a reply waits for an add-on that reads nothing of it.
+const REPLY_IDLE: Duration = Duration::from_secs(2);
+
+/// Writes one line, in pieces, and gives up at once when the server stops.
+/// `Shared::close` cannot free a write that waits on Windows: a write under
+/// way there ends at its time limit, whatever its socket was told meanwhile.
+fn send(stream: &mut TcpStream, line: &impl std::fmt::Display, shared: &Shared) -> io::Result<()> {
+    let text = format!("{line}\n");
+    stream.set_nonblocking(true)?;
+    let sent = send_pieces(stream, text.as_bytes(), shared);
+    stream.set_nonblocking(false)?;
+    sent
+}
+
+fn send_pieces(stream: &mut TcpStream, mut bytes: &[u8], shared: &Shared) -> io::Result<()> {
+    let mut last = Instant::now();
+    while !bytes.is_empty() {
+        if shared.stop.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        // (Windows takes a write of any size whole, and keeps it)
+        match stream.write(&bytes[..bytes.len().min(64 << 10)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                bytes = &bytes[n..];
+                last = Instant::now();
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && last.elapsed() < REPLY_IDLE => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn serve(
     stream: &mut TcpStream,
     secret: &str,
@@ -153,15 +191,14 @@ fn serve(
     ctx: &egui::Context,
 ) -> io::Result<()> {
     // On macOS and Windows an accepted socket inherits the listener's
-    // non-blocking mode, under which the timeouts below do nothing.
+    // non-blocking mode, under which the timeout below does nothing.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(150)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.set_nodelay(true)?;
     let mut magic = [0; 8];
     read(stream, &mut magic, shared, Duration::from_secs(3))?;
     if &magic == OLD_MAGIC {
-        let _ = writeln!(stream, "{}", serde_json::json!({ "protocol": protocol::VERSION + 1 }));
+        let _ = send(stream, &serde_json::json!({ "protocol": protocol::VERSION + 1 }), shared);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             aurora_i18n::tr!("livemesh-addon-outdated").to_string(),
@@ -181,7 +218,7 @@ fn serve(
     let mut joints: Vec<_> = supported.iter().collect();
     joints.sort();
     let hello = serde_json::json!({ "protocol": protocol::VERSION, "joints": joints, "rest_axes": rest_axes, "max_bytes": protocol::MAX_BYTES, "max_decoded_bytes": protocol::MAX_DECODED_BYTES, "features": ["pbr-materials", "source-ids", "shape-transfer", "shape-apply", "import-lods", "static-meshes", "object-links", "compressed-snapshots", "packed-geometry", "object-warnings", "compressed-lods", "lod-inputs", "import-revision"] });
-    writeln!(stream, "{hello}")?;
+    send(stream, &hello, shared)?;
     {
         let mut status = shared.status.lock();
         // counted for the whole run, not per server: a server started again
@@ -367,7 +404,7 @@ fn reply(stream: &mut TcpStream, shared: &Shared, mut reply: serde_json::Value) 
     if capable && let Some(id) = shared.shape_cancel.lock().take() {
         reply["shape_cancel"] = serde_json::json!(id);
     }
-    writeln!(stream, "{reply}")
+    send(stream, &reply, shared)
 }
 
 #[cfg(test)]
