@@ -222,6 +222,8 @@ fn modules() -> Vec<Module> {
             crate::soft_shadows::source().to_owned()
         }),
         plain!("shadow_merge.wgsl"),
+        plain!("shadow_occlusion.wgsl"),
+        plain!("shadow_occlusion_check.wgsl"),
         plain!("probe_filter.wgsl"),
         plain!("smaa.wgsl"),
         plain!("taa.wgsl"),
@@ -233,6 +235,7 @@ fn modules() -> Vec<Module> {
         plain!("motion_debug.wgsl"),
         plain!("motion_history.wgsl"),
         plain!("exposure.wgsl"),
+        plain!("local_exposure.wgsl"),
         plain!("histogram.wgsl"),
         plain!("shutter.wgsl"),
         plain!("looks.wgsl"),

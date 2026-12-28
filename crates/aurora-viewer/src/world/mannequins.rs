@@ -491,6 +491,7 @@ impl World {
                         local_id: parent,
                     },
                     super::mirror::copy_of(object, full_id, local, parent),
+                    object.still_frame(),
                 ));
             }
             m.copies.retain(|id, (local, _)| {
@@ -503,8 +504,8 @@ impl World {
                 keep
             });
         }
-        for (parent, update) in updates {
-            self.objects.upsert_preview(Some(parent), update);
+        for (parent, update, still) in updates {
+            self.objects.upsert_preview_copy(Some(parent), update, still);
         }
         for (key, sides) in overrides {
             match sides {
@@ -803,7 +804,14 @@ mod tests {
             .expect("a texture entry");
         te.faces.truncate(1);
         let te = Arc::new(te);
-        world.objects.get_mut(hat).expect("hat").te = Some(te.clone());
+        // (over a texture animation left on at rate 0, which goes with it)
+        let still = Some(aurora_net::objects::TextureAnim {
+            mode: aurora_net::objects::TextureAnim::ON,
+            face: -1,
+            ..Default::default()
+        });
+        let worn = world.objects.get_mut(hat).expect("hat");
+        (worn.te, worn.tex_anim) = (Some(te.clone()), still);
         world.update_fit_lab(&[Body::Curvy], Motion::Stand, false, now);
         let mannequin = world
             .objects
@@ -812,7 +820,9 @@ mod tests {
             .expect("drawn")
             .key;
         let copy = world.objects.children_of(&mannequin)[0];
-        assert_eq!(world.objects.get(copy).and_then(|o| o.te.clone()), Some(te), "the new alpha cut");
+        let drawn = world.objects.get(copy).expect("copy");
+        assert_eq!(drawn.te, Some(te), "the new alpha cut");
+        assert_eq!(drawn.tex_anim, still);
         // the hat taken off: its copy goes, the mannequin stays
         let copy_local = world.objects.get(copy).map(|o| o.key.local_id).expect("copy");
         world.kill_objects(handle, &[HAT]);
