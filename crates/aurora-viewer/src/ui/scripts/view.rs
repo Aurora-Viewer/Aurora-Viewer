@@ -1845,7 +1845,7 @@ pub(super) fn document_tabs(
         widths.push(10.0 + if e.dirty { dot_w } else { 0.0 } + 18.0 + full.min(DOCUMENT_TAB_NAME_MAX) + 6.0 + 18.0 + 8.0);
     }
     let collides: Vec<bool> = tabs.iter().map(|t| tabs.iter().filter(|o| o.name == t.name).count() > 1).collect();
-    let pad = 3.0;
+    let pad = 0.0;
     let gaps = DOCUMENT_TAB_GAP * tabs.len().saturating_sub(1) as f32;
     let total: f32 = widths.iter().sum::<f32>() + gaps + pad * 2.0;
     let chevron_w = 22.0;
@@ -3030,6 +3030,7 @@ fn console_panel(
                     // filter icon (closing it clears the filter),
                     // and the scope is the icon beside that one.
                     ui.horizontal(|ui| {
+                        ui.add_space(8.0);
                         // Slightly above the small style, so the
                         // title reads as the panel's heading next
                         // to the 20pt icon buttons.
@@ -3127,8 +3128,29 @@ fn console_panel(
                             .max_height((inner_h - (ui.cursor().top() - inner_top)).max(0.0))
                             .stick_to_bottom(true)
                             .show(ui, |ui| {
-                                for (index, entry) in visible.iter().enumerate() {
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), egui::Sense::click());
+                                for entry in &visible {
+                                    let width = ui.available_width();
+                                    let time_width = 54.0;
+                                    let sender_width = if state.all { (width - 140.0).clamp(0.0, 110.0) } else { 0.0 };
+                                    let message_x = 8.0 + time_width + if state.all { sender_width + 8.0 } else { 0.0 } + 8.0;
+                                    let font = egui::TextStyle::Small.resolve(ui.style());
+                                    let ink = if entry.error {
+                                        crate::ui::colors::script_error_color()
+                                    } else {
+                                        p.ink
+                                    };
+                                    let message = ui
+                                        .painter()
+                                        .layout(entry.text.clone(), font.clone(), ink, (width - message_x).max(1.0));
+                                    let row_height = (message.size().y + 4.0).max(18.0);
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_height), egui::Sense::click());
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            format!("{} {}: {}", console_time(entry.time), entry.from, entry.text),
+                                        )
+                                    });
                                     if resp.hovered() {
                                         ui.painter().rect_filled(
                                             rect,
@@ -3146,35 +3168,28 @@ fn console_panel(
                                     // Every row's content starts past
                                     // the error bar's gutter, bar or
                                     // not, so the times line up.
-                                    let content_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + 8.0, rect.top()), rect.max);
-                                    let mut child = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .id_salt(("script_console_row", index))
-                                            .max_rect(content_rect)
-                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                                    );
-                                    child.set_width(content_rect.width());
-                                    child.scope(|ui| {
-                                        ui.set_min_width(54.0);
-                                        ui.set_max_width(54.0);
-                                        ui.label(RichText::new(console_time(entry.time)).small().color(p.muted));
-                                    });
+                                    let time = ui.painter().layout_no_wrap(console_time(entry.time), font.clone(), p.muted);
+                                    crate::ui::widgets::paint_row_text(ui.painter(), time, rect.left() + 8.0, rect.top() + 9.0, p.muted);
                                     // In "this object" scope the sender
                                     // column mostly repeats itself, so
                                     // it shows only in "all objects".
                                     if state.all {
-                                        child.scope(|ui| {
-                                            ui.set_min_width(130.0);
-                                            ui.set_max_width(130.0);
-                                            ui.add(egui::Label::new(RichText::new(entry.from.clone()).small().color(p.muted)).truncate());
-                                        });
+                                        let sender = egui::WidgetText::from(RichText::new(entry.from.clone()).color(p.muted)).into_galley(
+                                            ui,
+                                            Some(egui::TextWrapMode::Truncate),
+                                            sender_width,
+                                            font,
+                                        );
+                                        crate::ui::widgets::paint_row_text(
+                                            ui.painter(),
+                                            sender,
+                                            rect.left() + 8.0 + time_width + 8.0,
+                                            rect.top() + 9.0,
+                                            p.muted,
+                                        );
                                     }
-                                    let ink = if entry.error {
-                                        crate::ui::colors::script_error_color()
-                                    } else {
-                                        p.ink
-                                    };
-                                    child.add(egui::Label::new(RichText::new(entry.text.clone()).small().color(ink)).truncate());
+                                    ui.painter()
+                                        .galley(egui::pos2(rect.left() + message_x, rect.top() + 2.0), message, ink);
                                     if resp.clicked()
                                         && let Some(target) = entry.target
                                     {
