@@ -449,7 +449,7 @@ impl ChatUi {
         match target {
             NearbyTypingTarget::Detached => {
                 self.draft_mut(None).push_str(text);
-                self.popped.raise(None, true);
+                self.raise_nearby(ctx);
             }
             NearbyTypingTarget::Main => {
                 self.draft_mut(None).push_str(text);
@@ -810,7 +810,7 @@ impl ChatUi {
         self.gesture_keep_cursor = false;
         let typed = std::mem::take(&mut self.input);
         self.draft_mut(None).push_str(&typed);
-        if self.popped.raise(None, true) {
+        if self.raise_nearby(ctx) {
             return;
         }
         self.selected = None;
@@ -856,9 +856,19 @@ impl ChatUi {
         self.popped.contains(Some(conversation))
     }
 
-    /// The nearby chat's own window is on screen, expanded.
+    /// The nearby chat's own window is on screen, expanded, and not asked
+    /// to close.
     pub fn nearby_window_shown(&self, ctx: &egui::Context) -> bool {
-        self.popped.shown(None) && !super::widgets::floater_minimized(ctx, &popout::floater_id(None))
+        let id = popout::floater_id(None);
+        self.popped.shown(None) && !super::widgets::floater_minimized(ctx, &id) && !super::widgets::close_waits(ctx, &id)
+    }
+
+    /// The user brings the nearby chat's own window back, its field taking
+    /// the keyboard: a close that still waits does not take it away again.
+    /// False when it has no window of its own.
+    fn raise_nearby(&mut self, ctx: &egui::Context) -> bool {
+        super::widgets::drop_close(ctx, &popout::floater_id(None));
+        self.popped.raise(None, true)
     }
 
     /// The chat island's button with the nearby chat in its own window:
@@ -868,7 +878,7 @@ impl ChatUi {
         if self.nearby_window_shown(ctx) {
             self.popped.set_hidden(None, true);
         } else {
-            self.popped.raise(None, true);
+            self.raise_nearby(ctx);
         }
     }
 
@@ -901,8 +911,7 @@ impl ChatUi {
         };
         match nearby_chat_shortcut(view) {
             NearbyChatShortcut::RaiseDetached => {
-                super::widgets::drop_close(ctx, &id);
-                self.popped.raise(None, true);
+                self.raise_nearby(ctx);
             }
             NearbyChatShortcut::HideDetached => {
                 self.popped.set_hidden(None, true);
@@ -4688,7 +4697,7 @@ pub fn show(
                 // of a session, nor when its last conversation closes, nor
                 // when the viewer opened it (`open_unasked`).
                 if *open && !st.main_open && st.drawn_once && !st.opened_unasked {
-                    st.popped.raise(None, true);
+                    st.raise_nearby(ctx);
                 }
                 // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):
                 // close an empty container without reattaching its last tab.

@@ -1329,18 +1329,28 @@ mod tests {
     }
 
     /// A close that still waits (the window outside closed while the
-    /// interface is hidden) counts as done for the shortcut: it brings the
-    /// nearby chat back, and the close no longer takes it away.
+    /// interface is hidden) counts as done: each way in brings the nearby
+    /// chat back, and the close no longer takes it away.
     #[test]
-    fn the_shortcut_brings_back_a_nearby_chat_whose_close_still_waits() {
+    fn the_user_brings_back_a_nearby_chat_whose_close_still_waits() {
+        type WayIn = fn(&mut Kit, &egui::Context);
+        let ways: [(&str, WayIn); 3] = [
+            ("the shortcut", |kit, ctx| kit.st.toggle_nearby_chat(ctx, &mut kit.main_open)),
+            ("the chat island's button", |kit, ctx| kit.st.toggle_nearby_window(ctx)),
+            ("the Conversations button", |kit, ctx| {
+                crate::ui::widgets::toggle_floater(ctx, "conversations", &mut kit.main_open);
+            }),
+        ];
         for style in STYLES {
-            let (mut kit, mut frames, source) = detached_fixture(style, false);
-            crate::ui::widgets::close_floater(&frames.ctx, &source);
-            let ctx = frames.ctx.clone();
-            kit.st.toggle_nearby_chat(&ctx, &mut kit.main_open);
-            settle(&mut frames, &mut kit);
-            assert!(drawn(&frames, &source), "{style:?}: shown again");
-            assert!(kit.st.popped.shown(None), "{style:?}: not put away");
+            for (way, open) in ways {
+                let (mut kit, mut frames, source) = detached_fixture(style, false);
+                let ctx = frames.ctx.clone();
+                crate::ui::widgets::close_floater(&ctx, &source);
+                open(&mut kit, &ctx);
+                settle(&mut frames, &mut kit);
+                assert!(drawn(&frames, &source), "{style:?}, {way}: shown again");
+                assert!(kit.st.popped.shown(None), "{style:?}, {way}: not put away");
+            }
         }
     }
 
