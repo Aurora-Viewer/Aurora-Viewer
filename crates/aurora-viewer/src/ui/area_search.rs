@@ -204,6 +204,15 @@ impl AreaSearchUi {
         self.table.owner = None;
     }
 
+    /// These objects are not what their rows were about: nothing the window
+    /// has open acts on them.
+    pub(crate) fn drop_objects(&mut self, ids: &[Uuid]) {
+        if self.selection.ids.iter().any(|id| ids.contains(id)) {
+            self.selection.clear();
+            self.menu_at = None;
+        }
+    }
+
     /// The objects the 3D view shows: the selected ones, a few at most.
     pub(crate) fn staged(&self) -> &[Uuid] {
         const MOST: usize = 12;

@@ -14,7 +14,7 @@
 //! Preferences › Aurora, what they ask for, and the demo's scenario.
 
 use super::*;
-use crate::interaction::Action;
+use crate::interaction::{Action, Refusal};
 use ui::pay::PayAction;
 
 impl App {
@@ -31,6 +31,10 @@ impl App {
         if !self.world.rlva_can_pay() && self.pay_ui.close_resident() {
             self.world
                 .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        if self.interactions.check_expired() {
+            self.world
+                .system_notice(Refusal::NoAnswer.text(), crate::world::notice_topics::Topic::Warning);
         }
         let classic = self.settings.classic_pay_window || self.pay_ui.demo_classic;
         let (confirm, threshold) = (self.settings.confirm_payments, self.settings.payment_confirm_threshold);

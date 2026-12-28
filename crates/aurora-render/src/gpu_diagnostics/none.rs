@@ -1,6 +1,6 @@
 //! Metal (macOS) has no fault report and no pass markers: devices open as
 //! before, and the report's reader stays portable.
-use super::Report;
+use super::{LaterLoss, Report};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -36,6 +36,18 @@ pub fn first_loss() -> Option<Report> {
 
 pub fn set_sink(_sink: impl Fn(&Report, &[u8]) + Send + Sync + 'static) {}
 
+pub fn later_loss() -> Option<LaterLoss> {
+    None
+}
+
+/// Never made on Metal.
+pub enum LossNote {
+    Later,
+    Remember(super::Remember),
+}
+
+pub fn set_loss_sink(_sink: impl Fn(LossNote) + Send + Sync + 'static) {}
+
 pub(crate) mod vulkan {
     /// Never offered on Metal.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +62,7 @@ pub(crate) mod vulkan {
         pub(crate) fn asks(&self) -> bool {
             false
         }
+        pub(crate) fn without_geometry(&mut self) {}
         pub(crate) fn disable(&mut self) {}
         pub(crate) fn refused(&mut self, _e: &dyn std::fmt::Display) {}
         pub(crate) fn or_without<T, E>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {

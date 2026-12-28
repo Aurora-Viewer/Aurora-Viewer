@@ -1366,6 +1366,11 @@ pub struct Settings {
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
+    /// With it, a compact line holding a keyword still alerts: sound and
+    /// "Keyword alert" (#6291; off, so #741's quiet stays the default). Not in
+    /// the reference viewers: Firestorm, which has no compact option, alerts
+    /// on every line.
+    pub compact_keyword_alerts: bool,
     /// What the nearby chat shows of a blocked resident's lines
     /// (FSShowMutedChatHistory, off: hidden; Preferences › Chat).
     pub blocked_chat: BlockedChat,
@@ -1985,6 +1990,10 @@ pub struct Settings {
     /// lens. All settings saves must write this preference, not the photo lens.
     #[serde(skip)]
     pub photo_fov_before: Option<f32>,
+    /// The same while the Director is open, whose track and lens turn
+    /// `camera.fov` too.
+    #[serde(skip)]
+    pub director_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -2343,6 +2352,13 @@ pub struct Settings {
     /// Reflection probes (RenderReflectionProbeLevel): 0 none (sky only),
     /// 1 manual, 2 manual + terrain, 3 full scene.
     pub reflection_probes: u8,
+    /// Dim rooms keep their brightness as lamps leave the view
+    /// (aurora-render `RenderSettings::exposure_steady_dark`).
+    pub exposure_steady_dark: bool,
+    /// Local exposure (aurora-render `LocalExposureSettings`): on, and how
+    /// much of it, 0 to 1.
+    pub local_exposure: bool,
+    pub local_exposure_strength: f32,
     /// Reflection probe cube slots (RenderReflectionProbeCount; 8..=256).
     pub probe_count: u32,
     /// How far automatic reflection probes are placed around the camera
@@ -2438,9 +2454,15 @@ pub struct Settings {
     /// How many of the nearest lamps cast traced shadows.
     pub rt_shadow_lamps: u8,
     /// The traced indirect light's global illumination probes (aurora-render
-    /// `RtTuning::probes`): more bounces, and no sky's light in a closed
-    /// room. On by default; read only with the traced indirect light.
+    /// `RtTuning::probes`): more bounces, and less of the sky's light in a
+    /// closed room as `rt_gi_sky_kept` goes down. On by default; read only with the traced
+    /// indirect light.
     pub rt_gi_probes: bool,
+    /// How much of the sky's ambient light the places the probes find closed
+    /// keep, 0 to 1 (aurora-render `RtTuning::sky_kept`). All of it by
+    /// default: a place keeps the ambient it has without ray tracing, as the
+    /// Second Life viewer lights it; read only with the probes.
+    pub rt_gi_sky_kept: f32,
     /// The ray tracing quality, 0 Low, 1 Medium, 2 High (`RT_QUALITY_HIGH`,
     /// the default and Deluxe (RT)'s image): every traced effect stays on,
     /// traced with fewer samples, at a coarser grid for the indirect light
@@ -3271,6 +3293,7 @@ impl Default for Settings {
             group_emotes: false,
             chat_show_usernames: false,
             compact_im_system_lines: false,
+            compact_keyword_alerts: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
             chat_keep_focus: true,
@@ -3472,6 +3495,7 @@ impl Default for Settings {
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
             photo_fov_before: None,
+            director_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -3578,6 +3602,9 @@ impl Default for Settings {
             screen_indirect_intensity: SCREEN_INDIRECT_INTENSITY,
             water_reflections: 1,
             reflection_probes: 3,
+            exposure_steady_dark: true,
+            local_exposure: true,
+            local_exposure_strength: 1.0,
             probe_count: 256,
             probe_range: 512.0,
             probe_refresh: PROBE_REFRESH_DEFAULT,
@@ -3610,6 +3637,7 @@ impl Default for Settings {
             deluxe_rt_warned: false,
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
+            rt_gi_sky_kept: 1.0,
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
             rt_quality: RT_QUALITY_HIGH,
@@ -3810,6 +3838,13 @@ pub fn cache_dir() -> PathBuf {
 pub const ASSET_STORE: &str = "store";
 
 pub fn asset_cache_dir() -> PathBuf {
+    // a demo run may have a store of its own, empty or left by an earlier
+    // run (docs/TESTING.md)
+    if std::env::var_os("AURORA_DEMO").is_some()
+        && let Some(store) = std::env::var_os("AURORA_DEMO_STORE").filter(|dir| !dir.is_empty())
+    {
+        return PathBuf::from(store);
+    }
     cache_dir().join(ASSET_STORE)
 }
 
@@ -3858,6 +3893,14 @@ fn saved_window_state(file: &serde_json::Value) -> (Option<bool>, bool) {
 /// (`forced`: a capture, which needs its exact window).
 pub(crate) fn window_starts_maximized(saved_maximized: Option<bool>, saved_size: bool, forced: bool) -> bool {
     !forced && saved_maximized.unwrap_or(!saved_size)
+}
+
+/// The lens held over the user's own view angle, set aside while that angle
+/// is edited ([`Settings::lend_own_fov`]).
+pub struct HeldLens {
+    lens: f32,
+    director: Option<f32>,
+    photo: Option<f32>,
 }
 
 impl Settings {
@@ -3941,7 +3984,7 @@ impl Settings {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&b) else {
                     // rewritten with the defaults at the next save: keep it
                     log::warn!("settings.json is not readable JSON, defaults used");
-                    crate::tolerant::backup(path);
+                    crate::tolerant::backup_bytes(path, b);
                     return None;
                 };
                 saved_window = saved_window_state(&value);
@@ -3950,7 +3993,7 @@ impl Settings {
                 let file = language_file_in(&value);
                 crate::language_file::start(file.as_deref());
                 crate::language_file::select(value["language"].as_str().unwrap_or("default"), file.is_some());
-                let (s, from_newer) = Self::read_document(value, path)?;
+                let (s, from_newer) = Self::read_document(value, path, &b)?;
                 newer = from_newer;
                 Some(s)
             })
@@ -3969,12 +4012,12 @@ impl Settings {
         s.finished(newer)
     }
 
-    /// Reads the parsed file, leaving out only what this build does not
+    /// Reads the parsed file (its `bytes`, for the copy kept of them), leaving out only what this build does not
     /// understand; for a newer build's file, also what to keep of it on save.
-    fn read_document(value: serde_json::Value, path: &Path) -> Option<(Settings, Option<(serde_json::Value, Vec<String>)>)> {
+    fn read_document(value: serde_json::Value, path: &Path, bytes: &[u8]) -> Option<(Settings, Option<(serde_json::Value, Vec<String>)>)> {
         let version = value["settings_version"].as_u64().unwrap_or(0);
         let Some(mut read) = crate::tolerant::from_value::<Settings>(value.clone(), "settings.json") else {
-            crate::tolerant::backup(path);
+            crate::tolerant::backup_bytes(path, bytes.to_vec());
             return None;
         };
         if version <= SETTINGS_VERSION as u64 && value.get("gamepad").is_none() && read.value.joystick.enabled {
@@ -4006,7 +4049,7 @@ impl Settings {
             newer = Some((value, kept));
         }
         if read.repaired() || newer.is_some() {
-            crate::tolerant::backup(path);
+            crate::tolerant::backup_bytes(path, bytes.to_vec());
         }
         Some((read.value, newer))
     }
@@ -4990,6 +5033,56 @@ impl Settings {
         copy
     }
 
+    /// The user's own view angle, under the lens the Director or the photo
+    /// mode holds.
+    pub fn own_fov(&mut self) -> &mut f32 {
+        // (the Director's first: the photo mode opened over it noted its lens)
+        self.director_fov_before
+            .as_mut()
+            .or(self.photo_fov_before.as_mut())
+            .unwrap_or(&mut self.camera.fov)
+    }
+
+    /// Puts the user's own view angle in `camera.fov` while the settings are
+    /// edited (Preferences, the Debug Settings): what is shown and changed
+    /// there is theirs, not the lens the Director or the photo mode holds.
+    /// The lens goes back with [`Settings::take_back_lens`].
+    pub fn lend_own_fov(&mut self) -> Option<HeldLens> {
+        if self.director_fov_before.is_none() && self.photo_fov_before.is_none() {
+            return None;
+        }
+        let own = *self.own_fov();
+        Some(HeldLens {
+            lens: std::mem::replace(&mut self.camera.fov, own),
+            director: self.director_fov_before.take(),
+            photo: self.photo_fov_before.take(),
+        })
+    }
+
+    /// The edit is over: the held lens is in place again, over the user's own
+    /// angle as it is now.
+    pub fn take_back_lens(&mut self, held: Option<HeldLens>) {
+        let Some(held) = held else { return };
+        let own = std::mem::replace(&mut self.camera.fov, held.lens);
+        self.director_fov_before = held.director;
+        self.photo_fov_before = held.photo;
+        *self.own_fov() = own;
+    }
+
+    /// The Director closes: the view angle to go back to, with `opened` the
+    /// one it opened over. The user's own one, which RLVa may have changed
+    /// meanwhile; the photo mode's lens while that one is still open.
+    pub fn end_director_fov(&mut self, opened: f32) -> f32 {
+        let own = self.director_fov_before.take().unwrap_or(opened);
+        match self.photo_fov_before.as_mut() {
+            Some(before) => {
+                *before = own;
+                opened
+            }
+            None => own,
+        }
+    }
+
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
@@ -4999,11 +5092,24 @@ impl Settings {
             held.sync(self);
             held.restore(self);
         }
+        // (a distance the user set during the steps is told by them alone)
+        if let Some(mut hold) = self.autotune_hold {
+            hold.sync(self);
+            self.autotune_hold = Some(hold);
+        }
         if let Some(fov) = self.photo_fov_before.take() {
             self.camera.fov = fov;
         }
-        // the draw distance being stepped: the user's
-        if let Some(steps) = self.draw_stepping.take() {
+        // (last: the photo mode opened over the Director noted its lens)
+        if let Some(fov) = self.director_fov_before.take() {
+            self.camera.fov = fov;
+        }
+        // the draw distance being stepped: the user's, unless the user set
+        // another since the last step (a graphics level, the slider): that
+        // one is theirs, saved now (the next tick ends the steps on it)
+        if let Some(steps) = self.draw_stepping.take()
+            && self.draw_distance == steps.step
+        {
             self.draw_distance = steps.user;
         }
         // the values Autotune holds: the user's (after the two above, whose
@@ -5210,6 +5316,19 @@ impl Settings {
             lamp_softness: self.rt_lamp_softness.clamp(0.0, RT_SOFTNESS_MAX),
             projectors: self.projector_shadows,
             probes: self.rt_gi_probes,
+            // (the probes' alone: without them, off in Preferences or left
+            // out of the launch by AURORA_GI=0, the hits know nothing of
+            // what stands over a face, and a choice saved with them on would
+            // light a closed room with the sky's ambient bounce after bounce)
+            sky_kept: if self.rt_gi_probes && !aurora_render::RtTuning::probes_off_from_env() {
+                aurora_render::RtTuning::sky_kept_from_env()
+                    .unwrap_or(self.rt_gi_sky_kept)
+                    .clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            // (no setting: lamp light is counted once)
+            larger_bounce: aurora_render::RtTuning::larger_bounce_from_env().unwrap_or(true),
             ..aurora_render::RtTuning::default()
         };
         let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
@@ -5243,6 +5362,18 @@ impl Settings {
             vsync: self.vsync,
             direct: self.direct_present,
         }
+    }
+
+    /// The local exposure this launch draws with.
+    pub fn local_exposure_now(&self) -> aurora_render::LocalExposureSettings {
+        let share = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+        aurora_render::LocalExposureSettings {
+            on: self.local_exposure,
+            strength: share(self.local_exposure_strength),
+            // (no setting: the dark parts are given back all they may be)
+            shadows: 1.0,
+        }
+        .for_launch()
     }
 
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
@@ -5328,6 +5459,10 @@ impl Settings {
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
             rt_tuning: self.rt_tuning(),
+            // (no setting: as the Second Life viewer's captures)
+            probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(true),
+            exposure_steady_dark: self.exposure_steady_dark,
+            local_exposure: self.local_exposure_now(),
             // set each frame by the app while it rains
             rain_surfaces: false,
             anisotropy: self.anisotropy,
@@ -5775,7 +5910,10 @@ mod tests {
     fn selection_detail_and_occlusion_persist_independently() {
         let load = |build| {
             let document = serde_json::json!({ "build": build });
-            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+            Settings::read_document(document, Path::new("settings.json"), b"{}")
+                .unwrap()
+                .0
+                .sanitized()
         };
         for build in [
             serde_json::json!({}),
@@ -6085,6 +6223,31 @@ mod tests {
     }
 
     #[test]
+    fn the_skys_ambient_stays_indoors_by_default_and_a_saved_choice_reaches_the_renderer() {
+        use super::Settings;
+        // (AURORA_RT_SKY_KEPT sets it for a launch, a test's included, and
+        // AURORA_GI=0 leaves the probes out of one)
+        let asked = |saved: f32| {
+            if aurora_render::RtTuning::probes_off_from_env() {
+                1.0
+            } else {
+                aurora_render::RtTuning::sky_kept_from_env().unwrap_or(saved)
+            }
+        };
+        let kept = |json: &str| {
+            let saved: Settings = serde_json::from_str(json).expect("preferences");
+            saved.render_settings().rt_tuning.sky_kept
+        };
+        assert_eq!(Settings::default().rt_gi_sky_kept, 1.0);
+        // preferences saved before the setting existed
+        assert_eq!(kept("{}"), asked(1.0));
+        assert_eq!(kept(r#"{"rt_gi_sky_kept":0.25}"#), asked(0.25));
+        assert_eq!(kept(r#"{"rt_gi_sky_kept":-3.0}"#), asked(0.0));
+        // read only with the probes, as the greyed slider says
+        assert_eq!(kept(r#"{"rt_gi_sky_kept":0.25,"rt_gi_probes":false}"#), 1.0);
+    }
+
+    #[test]
     fn the_normal_precision_defaults_to_automatic_and_reaches_the_renderer() {
         use super::{NORMAL_PRECISION_AUTO, NORMAL_PRECISION_HIGH, NORMAL_PRECISION_STANDARD, Settings};
         use aurora_render::NormalPrecision;
@@ -6209,7 +6372,7 @@ mod tests {
         };
         old.raw_gamepad_preset();
         let document = serde_json::json!({"settings_version":30,"joystick":old});
-        let (loaded, newer) = super::Settings::read_document(document.clone(), &path).expect("legacy preset");
+        let (loaded, newer) = super::Settings::read_document(document.clone(), &path, b"{}").expect("legacy preset");
         let loaded = loaded.finished(newer);
         assert!(loaded.gamepad.enabled);
         assert!(!loaded.joystick.enabled);
@@ -6218,7 +6381,7 @@ mod tests {
         assert_eq!(loaded.gamepad.flycam, old.flycam);
         let mut explicit = document;
         explicit["gamepad"] = serde_json::to_value(crate::joystick::Settings::gamepad_defaults()).unwrap();
-        let (loaded, _) = super::Settings::read_document(explicit, &path).expect("existing profile");
+        let (loaded, _) = super::Settings::read_document(explicit, &path, b"{}").expect("existing profile");
         assert!(!loaded.gamepad.enabled);
         assert!(loaded.pending_legacy_gamepad.is_none());
     }
@@ -6227,7 +6390,7 @@ mod tests {
     fn legacy_raw_joystick_classification_preserves_the_original_input() {
         let path = scratch_settings_file();
         let document = serde_json::json!({"settings_version":30,"joystick":{"enabled":true,"device":"flight"}});
-        let (loaded, newer) = super::Settings::read_document(document, &path).expect("legacy flight stick");
+        let (loaded, newer) = super::Settings::read_document(document, &path, b"{}").expect("legacy flight stick");
         let mut loaded = loaded.finished(newer);
         let snapshot = crate::joystick::Snapshot {
             devices: vec![crate::joystick::Device::new("flight".into(), "Flight stick".into(), 6)],
@@ -6247,7 +6410,7 @@ mod tests {
             r#"{"settings_version":30,"joystick":{"enabled":true,"mapping":[2,1,0,3,5,4,6],"jump_button":1,"flycam_button":0}}"#,
         )
         .expect("write legacy settings");
-        let (loaded, newer) = super::Settings::read_document(read_back(&path), &path).expect("read legacy settings");
+        let (loaded, newer) = super::Settings::read_document(read_back(&path), &path, b"{}").expect("read legacy settings");
         let mut loaded = loaded.finished(newer);
         assert_eq!(loaded.gamepad, crate::joystick::Settings::gamepad_defaults());
         assert!(loaded.pending_legacy_gamepad.is_some(), "classification waits for the saved device");
@@ -7129,7 +7292,7 @@ mod tests {
             level(&mut s);
             let mut file = serde_json::to_value(s).expect("synthetic saved settings");
             file.as_object_mut().expect("settings object").remove("ray_tracing");
-            let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+            let (s, newer) = Settings::read_document(file, &path, b"{}").expect("readable settings");
             s.finished(newer)
         };
         let now = without(44, &|s| Preset::High.apply(s));
@@ -8555,12 +8718,17 @@ mod tests {
         })
         .expect("synthetic settings");
         file["download_connections"] = serde_json::json!("SomethingLater");
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         let s = s.finished(newer);
         assert_eq!(s.download_connections, DownloadConnections::Automatic);
         assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
-        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the file is kept aside"
+        );
         let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
@@ -8775,15 +8943,20 @@ mod tests {
     fn a_newer_builds_file_keeps_everything_else_and_loses_nothing_on_save() {
         let path = scratch_settings_file();
         let file = file_from_a_newer_build();
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         let s = s.finished(newer);
         // only what is not understood falls back to its default
         assert_eq!(s.draw_distance, 200.0);
         assert_eq!(s.username, "Someone Resident");
         assert_eq!(s.chat_style, ChatStyle::Aurora);
         assert_eq!(s.keybinds, Settings::default().keybinds);
-        assert!(crate::tolerant::backup_path(&path).exists(), "the newer file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the newer file is kept aside"
+        );
         // saved unchanged: the newer build finds its own values again
         s.save_to(&path);
         let written = read_back(&path);
@@ -8809,7 +8982,8 @@ mod tests {
         assert_eq!(written["chat_style"], "Legacy");
         assert_eq!(written["future_option"], serde_json::json!({ "x": 1 }));
         // read again here: the change stays, the newer values are still kept
-        let (again, newer) = Settings::read_document(written, &path).expect("readable settings");
+        let (again, newer) =
+            Settings::read_document(written.clone(), &path, &serde_json::to_vec(&written).expect("serialize")).expect("readable settings");
         assert_eq!(again.chat_style, ChatStyle::Legacy);
         assert_eq!(again.draw_distance, 128.0);
         assert!(newer.is_some());
@@ -8825,13 +8999,18 @@ mod tests {
         .expect("synthetic settings");
         file["chat_style"] = serde_json::json!(42);
         file["former_key"] = serde_json::json!(true);
-        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
-        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let bytes = serde_json::to_vec(&file).expect("serialize");
+        std::fs::write(&path, &bytes).expect("write");
+        let (s, newer) = Settings::read_document(file, &path, &bytes).expect("readable settings");
         assert!(newer.is_none(), "same version: nothing to keep on save");
         let s = s.finished(newer);
         assert_eq!(s.draw_distance, 180.0);
         assert_eq!(s.chat_style, ChatStyle::Aurora);
-        assert!(crate::tolerant::backup_path(&path).exists(), "the damaged file is kept aside");
+        assert_eq!(
+            std::fs::read(crate::tolerant::backup_path(&path)).expect("a copy"),
+            bytes,
+            "the damaged file is kept aside"
+        );
         s.save_to(&path);
         let written = read_back(&path);
         // a key no build writes any more is not carried forward

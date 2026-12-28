@@ -40,7 +40,7 @@ mod details;
 
 use super::place_details::Ctx;
 use super::web_view::WebView;
-use super::widgets::{self, ActionKind, Floater};
+use super::widgets::{self, ActionKind, ChoiceList as _, Floater};
 use crate::settings::ClockZone;
 use crate::theme::Palette;
 use crate::world::search::{Key, List, RatingBoxes, Request, Row, RowIcon, SearchSettings, Status, Tab, Value};
@@ -589,9 +589,9 @@ fn combo<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, items:
     egui::ComboBox::from_id_salt(id)
         .selected_text(current)
         .width(width)
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label) in items {
-                if ui.selectable_label(*v == *value, *label).clicked() && *v != *value {
+                if widgets::choice_label(ui, *v == *value, *label).clicked() && *v != *value {
                     *value = *v;
                     changed = true;
                 }
@@ -663,6 +663,11 @@ impl SearchUi {
     /// The web page that has the keyboard, if any.
     pub fn web_has_focus(&self) -> bool {
         self.tab() == Tab::Web && self.web.focused && self.web.running()
+    }
+
+    /// The window's page, for its volume (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        std::iter::once(&mut self.web)
     }
 
     /// The web page that has the keyboard, if any.
@@ -1280,6 +1285,19 @@ fn paint_row(ui: &egui::Ui, p: &Palette, row: &Row, cells: &[Rect], font: &egui:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_of_the_search_opens_on_its_current_choice() {
+        use crate::ui::widgets::choice_tests::{assert_opens_on, opened};
+        let names: Vec<String> = (0..20).map(|i| format!("category {i}")).collect();
+        let items: Vec<(usize, &str)> = names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect();
+        let mut value = 17;
+        let texts = opened("category 17", |ui| {
+            combo(ui, "categories", &mut value, &items, 160.0);
+        });
+        assert_opens_on(&texts, "category 17", "category 0");
+        assert_eq!(value, 17);
+    }
 
     #[test]
     fn the_form_builds_the_request_of_its_tab() {

@@ -275,7 +275,9 @@ impl App {
             }
         };
         let inv = &self.world.inventory;
-        let Some(name) = inv.folders.get(&outfit).map(|f| f.info.name.clone()) else {
+        // (confirmed for an outfit: never paid into what is one no more)
+        let still = crate::world::outfit_folders::takes_picture(inv, outfit);
+        let Some(name) = inv.folders.get(&outfit).filter(|_| still).map(|f| f.info.name.clone()) else {
             self.inventory_images.hd.upload = None;
             self.outfit_hd_failed(batch, aurora_i18n::tr!("app-outfit-hd-outfit-gone").to_owned());
             return;
