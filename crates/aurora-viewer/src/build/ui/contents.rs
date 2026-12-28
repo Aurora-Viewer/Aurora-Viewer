@@ -72,7 +72,7 @@ impl Projection {
                 let item = &inv.items[i];
                 !item.is_folder
                     && filters.matches(item)
-                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter))
+                    && (filter.is_empty() || crate::ui::inventory::view::matches_text(&searchable_name(item).to_uppercase(), filter, false))
             })
             .collect();
         // The key function runs once per item, not once per comparison.

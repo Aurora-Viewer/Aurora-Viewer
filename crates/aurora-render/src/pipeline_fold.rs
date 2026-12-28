@@ -468,6 +468,9 @@ pub(super) enum Slot {
     Opaque2s,
     Mask,
     Mask2s,
+    /// The full-screen pass that shades once (`fs_once`).
+    Once,
+    OncePlanes,
     BlendOnce,
     BlendOnce2s,
     Colour,
@@ -576,6 +579,8 @@ pub(super) struct Set {
     pub opaque_2s: wgpu::RenderPipeline,
     pub mask: wgpu::RenderPipeline,
     pub mask_2s: wgpu::RenderPipeline,
+    pub once: wgpu::RenderPipeline,
+    pub once_planes: wgpu::RenderPipeline,
     pub blend: Blended,
 }
 
@@ -602,6 +607,8 @@ impl Set {
             opaque_2s: made.next()?,
             mask: made.next()?,
             mask_2s: made.next()?,
+            once: made.next()?,
+            once_planes: made.next()?,
             blend: match blend {
                 Blend::Exact => Blended::Exact([made.next()?, made.next()?]),
                 Blend::Sorted => Blended::Sorted {

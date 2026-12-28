@@ -359,6 +359,7 @@ mod photo_isolate;
 mod photo_reel;
 mod phototools;
 mod physics_editor;
+mod picture_order;
 mod placed_lights;
 mod plate_click;
 mod pointing;
@@ -1452,6 +1453,8 @@ pub struct App {
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
     busy_pause: busy_pause::BusyPause,
+    /// Photos and films in the Standard order (app/picture_order.rs).
+    picture_order: picture_order::PictureOrder,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
     /// The frame rate held in Low Power Mode or on a hot computer
@@ -2967,6 +2970,7 @@ impl App {
             session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
+            picture_order: Default::default(),
             gaming_mode: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
@@ -3246,6 +3250,10 @@ impl App {
                 }
                 return;
             }
+        }
+        // (the answer to it is told from what the region sends by itself)
+        if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+            self.world.objects.asked_again(*handle, local_ids);
         }
         // (not before: a payment refused above waits for no answer)
         self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
@@ -14209,12 +14217,19 @@ impl App {
             gfx.renderer.apply_settings(self.photo_render_settings());
         }
         // the order of the blended faces: the user's, the exact one only
-        // where the renderer draws it (not under MSAA, scene/blend_order.rs)
+        // where the renderer draws it (not under MSAA, scene/blend_order.rs),
+        // nor while the video memory has no room for it
         let msaa = match self.settings.antialiasing {
             aa @ 2..=4 => gfx.renderer.msaa_supported().iter().any(|&m| m <= 1 << (aa - 1)),
             _ => false,
         };
         crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
+        // (as it was at its start for the parts of a photo, the faces of a 360°
+        // picture and the frames of a film rendered to files: they would not
+        // match otherwise)
+        if !self.snapshots.drawing() && !self.capture_360.capturing() && !self.director_rendering() {
+            crate::scene::blend_order::set_exact_refused(self.last_render.blend_exact_refused);
+        }
         if let Some(mode) = crate::demo::aa_switch::due(&mut self.aa_switch_demo, self.frame_count) {
             if mode >= 8 {
                 log::info!("demo: frame generation {} at frame {}", mode == 9, self.frame_count);
@@ -17241,6 +17256,9 @@ impl App {
         } else {
             &self.empty_lists
         };
+        // (what the frame holds of a photo or a film, app/picture_order.rs)
+        let standard_order = lists.blend_exact_held && !lists.blend.is_empty();
+        let (part, film_frame) = (gfx.renderer.snapshot_request.is_some(), gfx.renderer.film_request.is_some());
         // (not once quitting: out of the world the weather is the user's own,
         // and rain there would compile a pipeline set the closing renderer
         // has to wait for)
@@ -17266,6 +17284,7 @@ impl App {
         self.window_hidden.presented(stats.presented);
         self.window_hidden.unshown(stats.unshown);
         self.photo_gpu_time(&stats);
+        self.picture_order_frame(standard_order, part, film_frame);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
@@ -18660,6 +18679,12 @@ impl App {
         }
         if let Some(demo) = &mut self.texture_missing_demo {
             demo.tick(self.frame_count, &mut self.world, &mut self.scene.textures);
+        }
+        // AURORA_DEMO_TEXANIM: a script's own frames
+        if self.demo
+            && let Some(event) = crate::demo::sprite::tick(self.frame_count, &self.world)
+        {
+            self.world.apply(event);
         }
         // AURORA_DEMO_SLIDESHOW: a scripted slideshow
         if let Some(demo) = &mut self.slideshow_demo {
@@ -28976,13 +29001,12 @@ impl ApplicationHandler for App {
                         self.inventory_ui.tab = 2;
                         self.inventory_ui.enter_advanced(SearchField::Name);
                         if let Some(query) = self.inventory_ui.smart_query() {
+                            let mut date = Rule::of(Field::Date);
+                            date.age = Age::Newer;
+                            date.hours = 5 * 24;
                             *query = SmartQuery {
                                 root: Group {
-                                    nodes: vec![Node::Rule(Rule {
-                                        age: Age::Newer,
-                                        hours: 5 * 24,
-                                        ..Rule::of(Field::Date)
-                                    })],
+                                    nodes: vec![Node::Rule(date)],
                                     ..Group::default()
                                 },
                             };
@@ -29044,11 +29068,11 @@ impl ApplicationHandler for App {
                         // group) but not the no-copy object (a Not rule),
                         // with saved searches in the sidebar
                         use ui::inventory::smart::{Field, Group, Node, Op, Rule, SmartQuery};
-                        let kinds = Rule {
-                            bits: (1 << 6) | (1 << 10),
-                            ..Rule::of(Field::Type)
-                        };
+                        let mut kinds = Rule::of(Field::Type);
+                        kinds.bits = (1 << 6) | (1 << 10);
                         let no_copy = aurora_i18n::tr!("world-inventory-demo-no-copy-object").to_lowercase();
+                        let mut exclude_no_copy = Rule::text(Field::Name, Op::Contains, &no_copy);
+                        exclude_no_copy.not = true;
                         let query = SmartQuery {
                             root: Group {
                                 any: false,
@@ -29059,10 +29083,7 @@ impl ApplicationHandler for App {
                                         not: false,
                                         nodes: vec![Node::Rule(kinds), Node::Rule(Rule::text(Field::Name, Op::EndsInNumber, ""))],
                                     }),
-                                    Node::Rule(Rule {
-                                        not: true,
-                                        ..Rule::text(Field::Name, Op::Contains, &no_copy)
-                                    }),
+                                    Node::Rule(exclude_no_copy),
                                 ],
                             },
                         };

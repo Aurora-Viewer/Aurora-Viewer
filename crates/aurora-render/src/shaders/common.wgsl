@@ -3727,10 +3727,13 @@ fn normal_map_occlusion(n: vec3<f32>, nm: vec3<f32>, p: vec3<f32>, view_z: f32) 
     if (!SCREEN_PATH || frame_misc().x < 0.5 || frame_misc().x > 1.5 || in_reflection_pass()) {
         return 0.0;
     }
-    // surface offset of one pixel right and of one pixel down (in the plane
-    // of `n`: an interpolated normal is not a tilt)
-    let dp1 = dpdx(p);
-    let dp2 = dpdy(p);
+    return normal_map_occlusion_of(n, nm, dpdx(p), dpdy(p), view_z);
+}
+
+// `normal_map_occlusion` with the surface's offsets of one pixel right and of
+// one pixel down given.
+fn normal_map_occlusion_of(n: vec3<f32>, nm: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, view_z: f32) -> f32 {
+    // (in the plane of `n`: an interpolated normal is not a tilt)
     let jx = dp1 - n * dot(dp1, n);
     let jy = dp2 - n * dot(dp2, n);
     // height gained above the tilted plane per pixel, in the direction that
