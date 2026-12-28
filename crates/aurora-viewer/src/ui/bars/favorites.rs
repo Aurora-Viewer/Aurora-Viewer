@@ -484,6 +484,7 @@ fn menu_row(
 /// list (eight rows, then it scrolls), "Add this place", Places and the
 /// choice of where the favourites live.
 pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out: &mut Option<FavAction>) {
+    let p = &p.window();
     mark_shown(ui.ctx());
     if view.list.is_empty() && !view.loading {
         ui.set_width(380.0 - 12.0);
@@ -794,6 +795,7 @@ fn row_menu(resp: &egui::Response, p: &Palette, view: &View, out: &mut Option<Fa
 /// The grid of the dock's Favorites button (F3): four tiles a line, the
 /// thumbnail with its rating, the name and the region; opened upwards.
 pub fn grid_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out: &mut Option<FavAction>) {
+    let p = &p.window();
     mark_shown(ui.ctx());
     const TILE: Vec2 = Vec2::new(124.0, 104.0);
     const COLS: usize = 4;

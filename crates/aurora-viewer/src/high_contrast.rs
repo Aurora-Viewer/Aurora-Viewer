@@ -80,6 +80,7 @@ pub fn palette() -> Palette {
         on_accent: hex("#000000"),
         panel_alpha: 255,
         high_contrast: true,
+        god: crate::theme::GodBar::Off,
     }
 }
 

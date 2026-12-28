@@ -810,7 +810,7 @@ impl Backoff {
     }
 
     /// A try that worked, when what follows it in the same frame can still
-    /// be refused (the rigged blend depth after the render targets, the
+    /// be refused (a photo's blend order fronts after the render targets, the
     /// labels' glass after the glass): the wait is kept, so a refusal right
     /// after lengthens it instead of starting again at 2 s, which would
     /// rebuild the whole set every 2 s for good. [`Self::settle`] ends it
@@ -842,14 +842,13 @@ impl Backoff {
 /// and when to try again. The render targets (`targets`) are made as a set
 /// at a resize or a setting; others are made on first use, mid-frame:
 ///
-/// - **required** ones the frame cannot go without (the rigged blend
-///   depth, RLVa's spheres and reduced scene, the TAA history of a setting
-///   change): refused, the frame shows the interface alone, as for the
-///   render targets. Drawn without RLVa's targets, a frame would show what
-///   RLVa hides. They wait on the render targets' wait, which a remade
-///   set keeps until the frame goes through (`Backoff::made`): otherwise
-///   every remade set would start it again at 2 s, and the world come and
-///   go every 2 s;
+/// - **required** ones the frame cannot go without (RLVa's spheres and
+///   reduced scene, the TAA history of a setting change): refused, the
+///   frame shows the interface alone, as for the render targets. Drawn
+///   without RLVa's targets, a frame would show what RLVa hides. They wait
+///   on the render targets' wait, which a remade set keeps until the frame
+///   goes through (`Backoff::made`): otherwise every remade set would start
+///   it again at 2 s, and the world come and go every 2 s;
 /// - **extras** the frame can go without (the selection outline, the depth
 ///   of field, a photo look): refused, the frame is drawn without them
 ///   until their wait (`extras`) is over.
@@ -877,9 +876,22 @@ pub struct Refusals {
     /// extras waiting while they fit.
     shadow_atlas: Backoff,
     probes: Backoff,
+    /// What the order of the blended faces draws into (`Targets::blend_layers`
+    /// and `blend_exact`), extras with a wait each: the faces are drawn
+    /// without them too ([`Self::blend`]).
+    blend_layers: Backoff,
+    blend_exact: Backoff,
+    /// The exact order is refused: said to the viewer, which gives the faces
+    /// sorted meanwhile (`RenderStats::blend_exact_refused`).
+    pub exact_refused: bool,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
+    /// The same without what a photo was refused ([`Self::blend_ready`]).
+    window_refused: Option<Instant>,
+    /// A photo is being drawn, at its own size: what it has no room for, the
+    /// window's targets, made again after it, may have.
+    pub photo: bool,
 }
 
 impl Refusals {
@@ -888,9 +900,16 @@ impl Refusals {
         self.targets && self.targets_backoff.ready(now)
     }
 
+    fn required_failed(&mut self, now: Instant) {
+        self.required_refused = Some(now);
+        if !self.photo {
+            self.window_refused = Some(now);
+        }
+    }
+
     /// The render targets were refused; true the first time (to say so).
     pub fn targets_failed(&mut self, now: Instant) -> bool {
-        self.required_refused = Some(now);
+        self.required_failed(now);
         let first = !self.said;
         self.said = true;
         self.targets = true;
@@ -915,7 +934,7 @@ impl Refusals {
         if !refused {
             return false;
         }
-        self.required_refused = Some(now);
+        self.required_failed(now);
         let first = !self.said;
         self.said = true;
         self.targets = true;
@@ -958,6 +977,7 @@ impl Refusals {
     /// of, kept by these refusals of a renderer made in its place.
     pub fn keep_required(&mut self, old: &Refusals) {
         self.required_refused = self.required_refused.max(old.required_refused);
+        self.window_refused = self.window_refused.max(old.window_refused);
     }
 
     /// An extra may be made now.
@@ -1002,6 +1022,36 @@ impl Refusals {
     /// their own wait.
     pub fn probes(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.probes, refused, now)
+    }
+
+    /// The outcome of a target of the blended faces' order (the exact one's,
+    /// or the copy of the depth), as [`Self::water_copy`]'s: taken as
+    /// required, a card with no room for one showed the interface alone,
+    /// made every target again and asked for the same one once more, for as
+    /// long as it stayed full (#7166).
+    pub fn blend(&mut self, exact: bool, refused: bool, now: Instant) -> bool {
+        let wait = if exact { &mut self.blend_exact } else { &mut self.blend_layers };
+        extra_outcome(wait, refused, now)
+    }
+
+    /// That target may be made now: its wait is over, and no required target
+    /// was refused for `quiet`, which it may be what left no room for. (A
+    /// photo gives the window's back before it takes its own: refused, it
+    /// says nothing of the window's room, and the exact order is back with
+    /// the window's next frame.)
+    pub fn blend_ready(&self, exact: bool, now: Instant, quiet: Duration) -> bool {
+        let wait = if exact { &self.blend_exact } else { &self.blend_layers };
+        wait.ready(now) && self.window_refused.is_none_or(|at| now.duration_since(at) >= quiet)
+    }
+
+    /// Whether the window has no room for the exact order (`refused`), every
+    /// frame it is asked; true when it starts to wait for a required target
+    /// instead of its own refusal (`ready`, [`Self::blend_ready`]), which
+    /// nothing else says.
+    pub fn exact_outcome(&mut self, refused: bool, ready: bool) -> bool {
+        let waits = refused && !ready && !self.exact_refused;
+        self.exact_refused = refused;
+        waits
     }
 }
 
@@ -1467,6 +1517,85 @@ pub(crate) mod tests {
         // an extra made does not end the wait of either
         assert!(!r.extra(false, t0 + s(2)));
         assert!(!r.probes_ready(t0 + s(2)));
+    }
+
+    #[test]
+    fn a_refused_blend_order_does_not_stop_the_world() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let quiet = s(60);
+        let mut r = Refusals::default();
+        for exact in [true, false] {
+            assert!(r.blend_ready(exact, t0, quiet));
+            assert!(r.blend(exact, true, t0), "said the first time");
+            assert!(!r.targets && !r.settle(), "the world is drawn without it");
+            assert!(!r.blend_ready(exact, t0 + s(1), quiet));
+        }
+        // each waits on its own: the copy of the depth made does not have
+        // the exact order asked for sooner
+        assert!(!r.blend(true, true, t0 + s(2)));
+        assert!(!r.blend(false, false, t0 + s(2)));
+        assert!(r.blend_ready(false, t0 + s(3), quiet));
+        assert!(!r.blend_ready(true, t0 + s(5), quiet) && r.blend_ready(true, t0 + s(6), quiet));
+        // nor do the other extras wait for them
+        assert!(r.extras_ready(t0 + s(3)) && r.water_copy_ready(t0 + s(3)));
+        // a required target refused goes first
+        r.first_use(true, t0 + s(10));
+        r.targets_made();
+        assert!(!r.blend_ready(true, t0 + s(69), quiet) && r.blend_ready(true, t0 + s(70), quiet));
+    }
+
+    /// #7166: in a window too large for the exact order, never refused it,
+    /// the line that it waits was written every frame for a minute.
+    #[test]
+    fn the_exact_order_says_once_that_it_waits_and_never_in_a_window_too_large_for_it() {
+        let max = 1 << 31;
+        let said = |size: (u32, u32), ready: bool| {
+            let mut r = Refusals::default();
+            let refused = crate::blend_exact::out_of_memory(false, size, max);
+            let said = (0..3).filter(|_| r.exact_outcome(refused, ready)).count();
+            assert_eq!(r.exact_refused, refused);
+            said
+        };
+        assert_eq!(said((7680, 4320), false), 0, "too large: nothing was refused");
+        assert_eq!(said((3840, 2160), false), 1);
+        assert_eq!(said((3840, 2160), true), 0, "its own refusal is said by `blend`");
+
+        // made again, the next wait is said too
+        let mut r = Refusals::default();
+        assert!(r.exact_outcome(true, false));
+        assert!(!r.exact_outcome(false, true) && !r.exact_refused);
+        assert!(r.exact_outcome(true, false));
+    }
+
+    /// #7166: a photo that did not fit left the window without the exact
+    /// order for a minute, with room for it all along.
+    #[test]
+    fn a_photo_refused_does_not_keep_the_window_from_its_blend_order() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let quiet = s(60);
+        let mut r = Refusals::default();
+        for exact in [true, false] {
+            r.photo = true;
+            r.targets_failed(t0);
+            r.first_use(true, t0);
+            r.photo = false;
+            r.targets_made();
+            assert!(r.blend_ready(exact, t0, quiet), "with the window's next frame");
+            // the window's own wait is none of the photo's
+            r.blend(exact, true, t0);
+            assert!(!r.blend_ready(exact, t0 + s(1), quiet) && r.blend_ready(exact, t0 + s(2), quiet));
+        }
+        assert!(!r.required_quiet(t0 + s(59), quiet), "the water's copy waits as before");
+        // the window's targets refused after it: they go first
+        r.targets_failed(t0 + s(5));
+        r.targets_made();
+        assert!(!r.blend_ready(true, t0 + s(64), quiet) && r.blend_ready(true, t0 + s(65), quiet));
+        // and a renderer made in this one's place knows of it
+        let mut fresh = Refusals::default();
+        fresh.keep_required(&r);
+        assert!(!fresh.blend_ready(true, t0 + s(64), quiet) && fresh.blend_ready(true, t0 + s(65), quiet));
     }
 
     #[test]

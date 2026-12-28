@@ -18,6 +18,12 @@
 //   newview/llxmlrpctransaction.cpp, newview/llxmlrpctransaction.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanellogin.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fspanellogin.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] llcorehttp/_httpoprequest.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -347,9 +353,16 @@ fn refusal(v: &Llsd) -> LoginError {
     }
 }
 
-fn split_username(username: &str) -> (String, String) {
+/// The first and last names of what is typed. Second Life also takes
+/// "first_last"; another grid's names may hold an underscore, so it is no
+/// separator there (LLPanelLogin::getFields, Second Life viewer,
+/// indra/newview/llpanellogin.cpp; FSPanelLogin::getFields, Firestorm,
+/// indra/newview/fspanellogin.cpp).
+fn split_username(username: &str, second_life: bool) -> (String, String) {
     let t = username.trim();
-    let mut parts = t.split([' ', '.']).filter(|s| !s.is_empty());
+    let mut parts = t
+        .split(|c| matches!(c, ' ' | '.') || (second_life && c == '_'))
+        .filter(|s| !s.is_empty());
     let first = parts.next().unwrap_or("").to_owned();
     let last = parts.next().unwrap_or("Resident").to_owned();
     (first, last)
@@ -371,11 +384,7 @@ pub fn hash_password(password: &str, truncate16: bool) -> String {
 /// The password form the login sends to this grid (what a remembered
 /// password keeps).
 pub fn login_hash(login_uri: &str, password: &str) -> String {
-    hash_password(password, is_linden_grid(login_uri))
-}
-
-fn is_linden_grid(uri: &str) -> bool {
-    uri.contains("lindenlab.com")
+    hash_password(password, is_linden_login(login_uri))
 }
 
 /// The login server's host, lower case, with its port when one is given.
@@ -525,11 +534,14 @@ fn go_on(from: &str, to: &str, accepted: &[String]) -> Result<(), LoginError> {
 /// are those this server gets (`device_id_for`), the password's form that
 /// of the account's grid.
 fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
-    let (first, last) = split_username(&req.username);
+    let (first, last) = split_username(&req.username, is_linden_login(&req.login_uri));
     let mut p = Map::new();
     p.insert("first".into(), first.into());
     p.insert("last".into(), last.into());
-    p.insert("passwd".into(), hash_password(&req.password, is_linden_grid(&req.login_uri)).into());
+    p.insert(
+        "passwd".into(),
+        hash_password(&req.password, is_linden_login(&req.login_uri)).into(),
+    );
     p.insert("start".into(), req.start.to_login_string().into());
     p.insert("channel".into(), CHANNEL.into());
     p.insert("version".into(), aurora_version::login_version().into());
@@ -807,9 +819,14 @@ mod tests {
 
     #[test]
     fn username_split() {
-        assert_eq!(split_username("jane"), ("jane".into(), "Resident".into()));
-        assert_eq!(split_username("Jane Doe"), ("Jane".into(), "Doe".into()));
-        assert_eq!(split_username("jane.doe"), ("jane".into(), "doe".into()));
+        for second_life in [true, false] {
+            let split = |name| split_username(name, second_life);
+            assert_eq!(split("jane"), ("jane".into(), "Resident".into()));
+            assert_eq!(split("Jane Doe"), ("Jane".into(), "Doe".into()));
+            assert_eq!(split("jane.doe"), ("jane".into(), "doe".into()));
+        }
+        assert_eq!(split_username("jane_doe", true), ("jane".into(), "doe".into()));
+        assert_eq!(split_username("jane_x doe", false), ("jane_x".into(), "doe".into()));
     }
 
     #[test]
@@ -933,6 +950,18 @@ mod tests {
             "",
         ] {
             assert!(!is_linden_login(uri), "{uri}");
+        }
+        // the names and the password's form follow the same rule
+        let long = "a password of more than sixteen";
+        for (uri, linden) in [
+            ("https://LOGIN.agni.LindenLab.com/cgi-bin/login.cgi", true),
+            ("https://grid.example/lindenlab.com", false),
+        ] {
+            assert_eq!(login_hash(uri, long), hash_password(long, linden));
+            let mut req = synthetic_request(uri, &[]);
+            req.username = "jane_doe".into();
+            let params = build_params(&req, uri);
+            assert_eq!(params["last"].as_str(), if linden { "doe" } else { "Resident" });
         }
     }
 
