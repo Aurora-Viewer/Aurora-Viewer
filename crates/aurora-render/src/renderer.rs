@@ -2949,6 +2949,12 @@ impl Thin {
         });
         Self { views, group, planes }
     }
+
+    /// Whether a prepass that writes the mesh normals, or not, can use them:
+    /// beside the normals, every target has the window's size.
+    fn serves(&self, normals: bool) -> bool {
+        self.planes || !normals
+    }
 }
 
 fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -17184,7 +17190,7 @@ impl Backend {
         if !still && self.targets.thin.is_some() && self.shade_once.lets_go(Instant::now()) {
             self.targets.thin = None;
         }
-        let thin_fits = self.targets.thin.as_ref().is_some_and(|t| t.planes || !self.motion_now);
+        let thin_fits = self.targets.thin.as_ref().is_some_and(|t| t.serves(self.motion_now));
         // (what video memory refuses is tried again later: the forward pass
         // lights the faces meanwhile)
         if self.shade_once.makes_targets(crate::shade_once::Mode::from_env()) && !still && !thin_fits {
@@ -18700,7 +18706,9 @@ impl Backend {
         // what the next frame's pass is chosen by (shade_once.rs)
         if !rt_still {
             let solid = main_lists.iter().filter(|(_, kind)| *kind == crate::occlusion::KIND_PREPASS);
-            let from_cpu: u64 = solid.flat_map(|(list, _)| list.iter()).map(|c| u64::from(c.index_count / 3)).sum();
+            let listed: u64 = solid.flat_map(|(list, _)| list.iter()).map(|c| u64::from(c.index_count / 3)).sum();
+            let hidden = if occl { self.occlusion.last_hidden_triangles } else { 0 };
+            let from_cpu = listed.saturating_sub(u64::from(hidden));
             let from_gpu = if gpu.is_some() { self.cull.last.solid_triangles() } else { 0 };
             let pixels = u64::from(world_size.0) * u64::from(world_size.1);
             stats.solid_triangles = from_cpu + from_gpu;
@@ -19676,11 +19684,15 @@ impl Backend {
             wet_avatars: !scene.dry_avatars,
             terrain_mask: rg.terrain_mask.1 != 0,
             mip_bias: main.tex_lod[0] != 0.0,
+            derived_tangents: main.light_sets.mode[2] & 0x800 == 0,
             still: rt_still,
             records: scene.records.size() / std::mem::size_of::<DrawRecord>() as u64,
         };
         let takes_once = self.shade_once.takes(crate::shade_once::Mode::from_env(), limits);
-        let once = if takes_once { self.targets.thin.as_ref() } else { None };
+        // (made without the planes, before a frame it could not light: the
+        // forward pass, until the next one makes them again)
+        let thin_made = self.targets.thin.as_ref().filter(|t| t.serves(normals.is_some()));
+        let once = if takes_once { thin_made } else { None };
         stats.shade_once = once.is_some();
         let thin_target = |load: wgpu::LoadOp<wgpu::Color>| -> Vec<Option<wgpu::RenderPassColorAttachment<'_>>> {
             let kept = |view| {

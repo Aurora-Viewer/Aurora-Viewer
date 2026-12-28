@@ -20727,7 +20727,7 @@ What the inventory must show with these scenarios:
     MSAA, a G-buffer, the sun's shadows without mesh normals, wet or snowy
     avatars, a portal or deep snow in the prepass, a terrain drawn through a
     mask, a world drawn smaller than the window with sharper textures (FSR),
-    photos.
+    `AURORA_TANGENTS=derivative`, photos.
   - `shade_once=` in the `perf summary` line is the share of the frames that
     took it, `solid_tris_k=` the thousands of triangles the choice follows
     (opaque and masked faces in view, without those the occlusion hides).

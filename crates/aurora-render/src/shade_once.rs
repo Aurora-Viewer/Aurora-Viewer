@@ -85,6 +85,9 @@ pub(crate) struct Limits {
     /// with a bias (`fsr::mip_bias`), which a card applies to the steps it
     /// takes itself and not as closely to those it is given.
     pub mip_bias: bool,
+    /// `AURORA_TANGENTS=derivative`: the frame of a normal map keeps the
+    /// lengths of its axes, which the pass does not carry.
+    pub derived_tangents: bool,
     /// A photo, or a tile of one: drawn once, at a size of its own, where
     /// time does not count.
     pub still: bool,
@@ -100,6 +103,7 @@ impl Limits {
             || self.wet_avatars
             || self.terrain_mask
             || self.mip_bias
+            || self.derived_tangents
             || self.still;
         !refused && self.records <= RECORDS
     }
@@ -255,13 +259,14 @@ mod tests {
             ..Default::default()
         };
         assert!(plain.fits());
-        let refusals: [fn(&mut Limits); 8] = [
+        let refusals: [fn(&mut Limits); 9] = [
             |l| l.other_targets = true,
             |l| l.shadows_alone = true,
             |l| l.other_prepass = true,
             |l| l.wet_avatars = true,
             |l| l.terrain_mask = true,
             |l| l.mip_bias = true,
+            |l| l.derived_tangents = true,
             |l| l.still = true,
             |l| l.records = RECORDS + 1,
         ];
