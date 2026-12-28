@@ -200,6 +200,15 @@ impl Popped {
         });
     }
 
+    /// The floater of `conversation`'s own window: a conference that got its
+    /// id from the server keeps the one it was opened with ([`Self::rekey`]).
+    pub(super) fn floater(&self, conversation: Option<Uuid>) -> Option<&str> {
+        self.windows
+            .iter()
+            .find(|w| w.conversation == conversation)
+            .map(|w| w.floater.as_str())
+    }
+
     pub(super) fn rekey(&mut self, from: Uuid, to: Uuid) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.conversation == Some(from)) {
             // Keep the floater's identity, geometry and minimized state.
@@ -1387,6 +1396,20 @@ mod tests {
         }
     }
 
+    /// A conference keeps its window's floater when the server gives it its
+    /// id: the close that waits is that floater's.
+    #[test]
+    fn a_close_that_waits_is_dropped_for_a_conference_with_a_new_id() {
+        let (mut kit, frames, _) = detached_fixture(ChatStyle::Aurora, false);
+        let (ctx, source) = (frames.ctx.clone(), floater_id(Some(JANE)));
+        let conference = Uuid::from_u128(0xC0F);
+        kit.st.popped.rekey(JANE, conference);
+        crate::ui::widgets::close_floater(&ctx, &source);
+        assert!(crate::ui::widgets::close_waits(&ctx, &source));
+        kit.st.drop_waiting_close(&ctx, Some(conference));
+        assert!(!crate::ui::widgets::close_waits(&ctx, &source));
+    }
+
     /// The Contacts tab opened by the user in the frame a call shows a
     /// conversation with its own window: Conversations stays open on it.
     #[test]
@@ -1539,6 +1562,14 @@ mod tests {
             let mut frames = crate::ui::widgets::elide_tests::Frames::new();
             settle(&mut frames, &mut kit);
             assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: nothing asked for it");
+            // pressed before the first draw: it answers all the same
+            let mut quick = Kit::new(style);
+            quick.st.popped.pop_out(None, false, false, false);
+            quick.st.popped.set_hidden(None, true);
+            let mut first = crate::ui::widgets::elide_tests::Frames::new();
+            crate::ui::widgets::toggle_floater(&first.ctx.clone(), "conversations", &mut quick.main_open);
+            settle(&mut first, &mut quick);
+            assert!(!quick.main_open && quick.st.popped.shown(None), "{style:?}: asked at once");
             // opened by the viewer (a call, offline messages) for Jane's
             // conversation, in its own window: the nearby chat stays away
             let ctx = frames.ctx.clone();

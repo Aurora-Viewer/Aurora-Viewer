@@ -875,7 +875,9 @@ impl ChatUi {
     /// window that still waits (the window outside closed while the interface
     /// is hidden) is over. A call or a message that shows it leaves the close.
     pub fn drop_waiting_close(&self, ctx: &egui::Context, conversation: Option<uuid::Uuid>) {
-        super::widgets::drop_close(ctx, &popout::floater_id(conversation));
+        if let Some(floater) = self.popped.floater(conversation) {
+            super::widgets::drop_close(ctx, floater);
+        }
     }
 
     /// The chat island's button with the nearby chat in its own window:
@@ -4708,9 +4710,10 @@ pub fn show(
                 // with every conversation detached, the nearby chat
                 // included: that window comes instead, put away or not, so
                 // that the button always answers (#6938). Not at the start
-                // of a session, nor when its last conversation closes, nor
-                // when the viewer opened it (`open_unasked`).
-                if *open && !st.main_open && st.drawn_once && !st.opened_unasked {
+                // of a session (unless the user was as quick), nor when its
+                // last conversation closes, nor when the viewer opened it
+                // (`open_unasked`).
+                if *open && !st.main_open && (st.drawn_once || asked) && !st.opened_unasked {
                     st.raise_nearby(ctx);
                 }
                 // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):
