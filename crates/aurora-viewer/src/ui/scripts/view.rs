@@ -2946,10 +2946,9 @@ fn console_panel(
     } else {
         p.muted.gamma_multiply(0.5)
     };
-    for offset in [-21.0, -14.0, -7.0, 0.0, 7.0, 14.0, 21.0] {
-        let center = row.center() + egui::vec2(offset, 0.0);
-        ui.painter().circle_filled(center, 1.0, grip_color);
-    }
+    let grip = egui::Rect::from_center_size(row.center(), Vec2::new(48.0, 2.0));
+    ui.painter()
+        .rect_filled(grip, ui.visuals().widgets.inactive.corner_radius, grip_color);
     let delta = ui.input(|input| input.pointer.delta().y);
     if handle_resp.dragged() && delta != 0.0 {
         let hi = max_h.clamp(36.0, 480.0);
