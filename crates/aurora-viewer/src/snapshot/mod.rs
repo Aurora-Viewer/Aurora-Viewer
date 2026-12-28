@@ -28,6 +28,7 @@
 
 pub mod capture_360;
 pub mod gallery;
+pub mod gobos;
 pub mod inventory;
 pub mod isolate;
 pub mod knobs;
