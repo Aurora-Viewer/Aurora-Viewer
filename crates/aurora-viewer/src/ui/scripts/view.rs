@@ -797,6 +797,20 @@ pub(super) fn body(
         ui.spacing_mut().item_spacing.y = 0.0;
     }
     source(ui, p, e, id, settings, height, &prefs.search);
+    // The source frame paints after the tabs. Erase only its top stroke
+    // inside the visible selected tab, leaving both tab side strokes intact.
+    if !tabs.is_empty()
+        && drag.is_none()
+        && let (Some(target), Some(view), Some(source)) = (selected, tabs_state.viewport, e.tools.source_rect)
+        && let Some(tab) = tabs_state.rects.get(target)
+    {
+        let left = (tab.left() + 1.0).max(view.left()).max(source.left() + 1.0);
+        let right = (tab.right() - 1.0).min(view.right()).min(source.right() - 1.0);
+        if right > left {
+            let seam = egui::Rect::from_min_max(egui::pos2(left, source.top() - 1.0), egui::pos2(right, source.top() + 1.0));
+            ui.painter().rect_filled(seam, 0.0, panel_fill);
+        }
+    }
     ui.spacing_mut().item_spacing.y = spacing_y;
     // Over the source's top, below the toolbar: painting it last over the
     // source frame leaves its layout, scroll and caret where they were.
@@ -1527,6 +1541,7 @@ pub(super) struct TabBarState {
     pub(super) rects: std::collections::HashMap<aurora_net::scripts::ScriptTarget, egui::Rect>,
     pub(super) close_rects: std::collections::HashMap<aurora_net::scripts::ScriptTarget, egui::Rect>,
     pub(super) bar_rect: Option<egui::Rect>,
+    viewport: Option<egui::Rect>,
     pub(super) scroll_left: Option<egui::Rect>,
     pub(super) scroll_right: Option<egui::Rect>,
     tab_search: String,
@@ -1658,8 +1673,8 @@ fn paint_document_tab(
         // around tab and panel, visible against the panel fill inside
         // it. The stroke's bottom segment is covered back over with
         // the fill, so the panel's own top border (the same stroke,
-        // on that edge line) closes the tab there — nothing of the
-        // tab crosses into the panel.
+        // on that edge line) is removed beneath the selected tab after
+        // the source panel is painted.
         let stroke = surface_stroke(p);
         painter.rect_stroke(fill_rect, top_radius, stroke, egui::StrokeKind::Inside);
         // Between the side strokes only: covering the full width
@@ -1784,6 +1799,7 @@ pub(super) fn document_tabs(
     state.close_rects.clear();
     state.scroll_left = None;
     state.scroll_right = None;
+    state.viewport = None;
     // A tab reaped mid-drag (its save-close acknowledgement) must not
     // leave the carried index pointing at another tab: in its own
     // bar re-derive it from the carried target, or drop the drag
@@ -1880,6 +1896,7 @@ pub(super) fn document_tabs(
     let attach_bottom = bar.bottom() + ui.spacing().item_spacing.y + surface_stroke(p).width;
     let control_center_y = (bar.top() + 3.0 + attach_bottom) / 2.0;
     let view_rect = egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + pad + view_w, bar.bottom()));
+    state.viewport = Some(view_rect);
     // Where each tab stands in opening order, before any drag: the
     // place a carried tab would take is counted against these centres.
     let mut base_lefts = Vec::with_capacity(tabs.len());
