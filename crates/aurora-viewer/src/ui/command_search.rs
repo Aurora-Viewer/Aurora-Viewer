@@ -12,6 +12,7 @@ pub(crate) enum Action {
     Teleport { asset: Uuid, name: String },
     ShowOnMap(Uuid),
     TeleportHome,
+    LogOut,
     Environment(super::environment::EnvAction),
 }
 
@@ -59,7 +60,7 @@ fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
     !clicked_outside
         && !matches!(
             action,
-            Some(Action::Preferences(..) | Action::Teleport { .. } | Action::TeleportHome | Action::ShowOnMap(_))
+            Some(Action::Preferences(..) | Action::Teleport { .. } | Action::TeleportHome | Action::LogOut | Action::ShowOnMap(_))
         )
 }
 
@@ -68,7 +69,10 @@ fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
 /// exit dialog, Teleport home asks as a landmark does.
 fn ask_first(bar: &mut BarAction, action: &mut Option<Action>) {
     match bar {
-        BarAction::Logout => *bar = BarAction::Quit,
+        BarAction::Logout => {
+            *bar = BarAction::None;
+            *action = Some(Action::LogOut);
+        }
         BarAction::TeleportHome => {
             *bar = BarAction::None;
             *action = Some(Action::TeleportHome);
@@ -333,7 +337,8 @@ mod tests {
         use super::{BarAction, ask_first};
         let (mut bar, mut action) = (BarAction::Logout, None);
         ask_first(&mut bar, &mut action);
-        assert!(matches!(bar, BarAction::Quit) && action.is_none());
+        assert!(matches!(bar, BarAction::None));
+        assert_eq!(action, Some(Action::LogOut));
         let (mut bar, mut action) = (BarAction::TeleportHome, None);
         ask_first(&mut bar, &mut action);
         assert!(matches!(bar, BarAction::None));

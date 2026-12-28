@@ -40,6 +40,11 @@ impl App {
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_search_landmark(asset, name);
             }
+            // the exit dialog, where Enter then logs out as was chosen
+            Action::LogOut => {
+                self.request_exit();
+                self.exit_prompt.enter_logs_out();
+            }
             Action::TeleportHome if self.user_teleport_allowed(&aurora_net::NetCommand::TeleportHome) => {
                 self.places_ui.confirm_search_home();
             }

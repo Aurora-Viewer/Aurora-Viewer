@@ -16336,6 +16336,13 @@ impl App {
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
+            // under the open palette no window closes behind it
+            if self.command_search.is_open() {
+                ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::W);
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::W);
+                });
+            }
             ui::close_key::begin(ui.ctx());
             // before any window scrolls: a web page holding the pointer keeps
             // the wheel from what is drawn before it (review of #3599)
