@@ -87,6 +87,7 @@ pub fn output_section(
         formats,
         recording,
         finishing,
+        out_of_memory,
         last,
         render,
     } = record;
@@ -183,7 +184,13 @@ pub fn output_section(
     } else {
         live_part(ui, p, options, &render, recording, finishing, live, actions);
     }
-    last_film(ui, p, recording.is_some() || render.progress.is_some() || finishing, last, actions);
+    // (said at once, the encoder still at work: whether the film was saved
+    // follows below)
+    if out_of_memory {
+        note(ui, aurora_i18n::tr!("director-record-memory-full"), p.warn);
+    }
+    let writing = recording.is_some() || render.progress.is_some() || finishing;
+    last_film(ui, p, writing, last, actions);
 }
 
 /// The ffmpeg found, or how to get one.

@@ -409,7 +409,7 @@ fn controls(
                         music.on_hover_ui(|ui| {
                             ui.set_max_width(300.0);
                             ui.label(&music_tip);
-                            warning_line(ui, p, icons, text, 12.0);
+                            warning_line(ui, &p.window(), icons, text, 12.0);
                         })
                     }
                     None => music.on_hover_text(&music_tip),
@@ -452,6 +452,7 @@ fn controls(
         st.hover(true, false, false, 0.0);
     }
     if st.panel_open {
+        let p = &p.window();
         let id = egui::Id::unique("volume_panel");
         // placed on the screen, where the bars' scale puts the icon, and
         // scaled from there with the bars

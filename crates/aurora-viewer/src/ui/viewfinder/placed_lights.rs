@@ -1,4 +1,5 @@
-//! The "Studio lights" page of the viewfinder's light panel
+//! The "Studio lights" page of the viewfinder's light panel, and the Avatar
+//! Studio's window with the same page
 //! (`snapshot::placed_lights`): a row per light (`head`), as LiveMesh's
 //! objects. The light selected is the row open, one at a time or none: its
 //! kind, brightness, colour, reach, size and beam, and where it stands around
@@ -13,7 +14,7 @@ mod head;
 
 use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
-use crate::ui::snapshot::{chip, level_row, tall_level_row};
+use crate::ui::snapshot::{chip, level_row, level_switch, tall_level_row};
 use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets;
 use crate::world::World;
@@ -24,7 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
 
-/// What the section is given of the world, in global metres.
+/// What the section is given of the stage on screen, its places in the space
+/// of the lights (`placed::Space`).
 #[derive(Debug, Clone, Copy)]
 pub struct PlacedView {
     pub eye: [f64; 3],
@@ -33,8 +35,15 @@ pub struct PlacedView {
     pub subject: [f64; 3],
     /// RLVa holds the scene's light: the lights are out.
     pub locked: bool,
-    /// The photo's shadows are on: a spot or a softbox casts them.
+    /// The shadows are on, the photo's or Preferences': a spot or a softbox
+    /// casts them.
     pub shadows: bool,
+    /// The world's lights are left out now (`App::placed_only`).
+    pub world_out: bool,
+    /// These are the Avatar Studio's lights.
+    pub stage: bool,
+    /// The photo mode is open.
+    pub photo: bool,
 }
 
 /// The texture that the spot shown projects now.
@@ -134,8 +143,35 @@ impl TexturePick {
     }
 }
 
+/// The Avatar Studio's window of the lights.
+pub const WINDOW: &str = "studio_lights";
+/// As wide inside as the light panel, which the page is drawn for.
+const WINDOW_SIZE: egui::Vec2 = egui::vec2(384.0, 560.0);
+/// Under the Studio's bar.
+const WINDOW_TOP: f32 = 104.0;
+
+/// The page in a window of its own, at the right of the Avatar Studio's stage
+/// the first time.
+pub fn window(ctx: &egui::Context, p: &Palette, open: &mut bool, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) {
+    let screen = ctx.content_rect();
+    let left = (screen.right() - WINDOW_SIZE.x - 16.0).max(screen.left());
+    let pos = egui::pos2(left, screen.top() + WINDOW_TOP);
+    let mut floater = widgets::Floater::new(WINDOW, tr!("photo-placed-title"), pos, WINDOW_SIZE);
+    floater.min_size = egui::vec2(340.0, 200.0);
+    floater.show(ctx, p, open, |ui| {
+        let width = widgets::scrolled_width(ui);
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .id_salt("studio_lights_page")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(width);
+                section(ui, p, lights, view, textures);
+            });
+    });
+}
+
 /// What the page shows and chooses a spot's texture with.
-pub(super) struct Textures<'a> {
+pub struct Textures<'a> {
     pub shown: Option<&'a ShownTexture>,
     pub images: &'a HashMap<Uuid, egui::TextureHandle>,
     pub pick: &'a mut TexturePick,
@@ -147,10 +183,21 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
     ui.add_enabled_ui(!view.locked, |ui| {
         header(ui, p, lights, view);
         if lights.lights.is_empty() {
-            let hint = RichText::new(tr!("photo-placed-none")).size(11.0).color(p.muted);
+            let none = if view.stage {
+                tr!("avatar-studio-lights-none")
+            } else {
+                tr!("photo-placed-none")
+            };
+            let hint = RichText::new(none).size(11.0).color(p.muted);
             ui.add(egui::Label::new(hint).wrap());
-            return;
         }
+        // (above the lights' rows: it is there without any)
+        let only = if view.stage {
+            tr!("avatar-studio-lights-only-hint")
+        } else {
+            tr!("photo-placed-only-hint")
+        };
+        level_switch(ui, p, tr!("photo-placed-only"), only, &mut lights.only);
         let mut pressed = None;
         let mut remove = None;
         for light in &mut lights.lights {
@@ -327,13 +374,19 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
 /// shadow now: in the label's column, the three types would cover the hint
 /// where their names are long (Japanese).
 fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
+    // (nothing is ray traced on the Avatar Studio's stage)
+    let bulb = if view.stage {
+        tr!("avatar-studio-lights-bulb-tip")
+    } else {
+        tr!("photo-placed-bulb-tip")
+    };
     level_row(ui, p, tr!("photo-placed-type"), None, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // (right to left: the bulb first, the softbox last)
         for (kind, label, tip) in [
             (Kind::Softbox, tr!("photo-placed-softbox"), tr!("photo-placed-softbox-tip")),
             (Kind::Spot, tr!("photo-placed-spot"), tr!("photo-placed-spot-tip")),
-            (Kind::Bulb, tr!("photo-placed-bulb"), tr!("photo-placed-bulb-tip")),
+            (Kind::Bulb, tr!("photo-placed-bulb"), bulb),
         ] {
             if chip(ui, p, label, None, light.kind == kind, true).on_hover_text(tip).clicked() {
                 light.kind = kind;
@@ -341,7 +394,12 @@ fn type_row(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Plac
         }
     });
     if light.kind.beams() && !view.shadows {
-        let hint = RichText::new(tr!("photo-placed-no-shadows")).size(11.0).color(p.muted);
+        let off = if view.photo {
+            tr!("photo-placed-no-shadows")
+        } else {
+            tr!("avatar-studio-lights-no-shadows")
+        };
+        let hint = RichText::new(off).size(11.0).color(p.muted);
         ui.add(egui::Label::new(hint).wrap());
     }
 }
@@ -464,6 +522,17 @@ mod tests {
         subject: [256_128.0, 256_128.0, 25.0],
         locked: false,
         shadows: true,
+        world_out: false,
+        stage: false,
+        photo: true,
+    };
+    /// The Avatar Studio's window: metres from the podium.
+    const STAGE: PlacedView = PlacedView {
+        eye: [4.0, 0.0, 1.2],
+        subject: [0.0, 0.0, 1.6],
+        stage: true,
+        photo: false,
+        ..VIEW
     };
 
     const ITEM: Uuid = Uuid::from_u128(0x11);
@@ -742,12 +811,16 @@ mod tests {
         }
 
         fn press_at(&mut self, pos: egui::Pos2) {
-            self.frame(&VIEW, vec![egui::Event::PointerMoved(pos)]);
+            self.press_in(&VIEW, pos);
+        }
+
+        fn press_in(&mut self, view: &PlacedView, pos: egui::Pos2) {
+            self.frame(view, vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 let button = egui::PointerButton::Primary;
                 let modifiers = egui::Modifiers::NONE;
                 self.frame(
-                    &VIEW,
+                    view,
                     vec![egui::Event::PointerButton {
                         pos,
                         button,
@@ -756,7 +829,7 @@ mod tests {
                     }],
                 );
             }
-            self.frame(&VIEW, Vec::new());
+            self.frame(view, Vec::new());
         }
     }
 
@@ -793,6 +866,28 @@ mod tests {
             let mut page = three();
             page.press(id);
             assert_eq!(page.ctx.memory(|m| m.focused()), None);
+        }
+    }
+
+    /// "Only studio lights" is there with no light placed too (the lamps of
+    /// the place out, the sun and the sky alone), and does nothing while
+    /// RLVa holds the scene's light.
+    #[test]
+    fn the_worlds_lights_switch_needs_no_light_and_obeys_rlva() {
+        const LOCKED: PlacedView = PlacedView { locked: true, ..VIEW };
+        let mut page = Page::new(PlacedLights::default(), 1.0);
+        for count in 0..2 {
+            page.settle();
+            let row = page.text(|t| t == tr!("photo-placed-only"));
+            let switch = egui::pos2(page.sight.right() - 24.0, row.center().y);
+            page.press_in(&LOCKED, switch);
+            assert!(!page.lights.only, "{count} lights, held by RLVa");
+            page.press_in(&VIEW, switch);
+            assert!(page.lights.only, "{count} lights");
+            assert_eq!(page.ctx.memory(|m| m.focused()), None, "the keys stay the viewfinder's");
+            page.press_in(&VIEW, switch);
+            assert!(!page.lights.only, "{count} lights, off again");
+            page.lights.add(VIEW.eye, VIEW.subject);
         }
     }
 
@@ -950,6 +1045,95 @@ mod tests {
                 assert_eq!(page.lights, before);
             }
         }
+    }
+
+    /// The Avatar Studio's page says its own things: how long its lights last,
+    /// and that Preferences, not a photo, has the shadows off.
+    #[test]
+    fn the_studios_page_speaks_of_the_stage() {
+        let mut page = Page::new(PlacedLights::default(), 1.0);
+        for (view, none, only) in [
+            (VIEW, tr!("photo-placed-none"), tr!("photo-placed-only-hint")),
+            (STAGE, tr!("avatar-studio-lights-none"), tr!("avatar-studio-lights-only-hint")),
+        ] {
+            page.frame(&view, Vec::new());
+            page.frame(&view, Vec::new());
+            // (wrapped or not, the galley has the whole text)
+            assert!(page.has(none) && page.has(only), "{view:?}");
+        }
+        page.lights.add(STAGE.eye, STAGE.subject);
+        page.lights.lights[0].kind = Kind::Spot;
+        for (photo, hint) in [
+            (true, tr!("photo-placed-no-shadows")),
+            (false, tr!("avatar-studio-lights-no-shadows")),
+        ] {
+            let view = PlacedView {
+                photo,
+                shadows: false,
+                ..STAGE
+            };
+            page.frame(&view, Vec::new());
+            page.frame(&view, Vec::new());
+            assert!(page.has(hint), "photo mode {photo}");
+        }
+    }
+
+    /// The window has the page at the panel's width: "Add light" adds one, seen
+    /// open.
+    #[test]
+    fn the_studios_window_adds_a_light() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let (mut lights, mut pick, mut open) = (PlacedLights::default(), TexturePick::default(), true);
+        let mut frame = |lights: &mut PlacedLights, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let mut textures = Textures {
+                    shown: None,
+                    images: &HashMap::new(),
+                    pick: &mut pick,
+                };
+                window(ui.ctx(), &p, &mut open, lights, &STAGE, &mut textures);
+            }));
+            let add = output.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == tr!("photo-placed-add") => Some(Rect::from_min_size(t.pos, t.galley.size())),
+                _ => None,
+            });
+            (add, ctx.memory(|m| m.area_rect(egui::Id::unique(WINDOW))))
+        };
+        for _ in 0..4 {
+            frame(&mut lights, Vec::new());
+        }
+        let (add, place) = frame(&mut lights, Vec::new());
+        let (add, place) = (add.expect("the button"), place.expect("the window"));
+        assert!(
+            place.right() <= 1280.0 && place.left() > 640.0,
+            "at the right of the stage: {place:?}"
+        );
+        let pos = add.center();
+        frame(&mut lights, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut lights, vec![press]);
+        }
+        frame(&mut lights, Vec::new());
+        assert_eq!((lights.lights.len(), lights.selected), (1, Some(0)));
+        let [x, y, z] = lights.lights[0].position;
+        assert!(
+            (x - 4.0).abs() < 1e-3 && y.abs() < 1e-3 && (z - 1.2).abs() < 1e-3,
+            "at the camera: {x} {y} {z}"
+        );
     }
 
     /// Size is the softbox's own, the texture the spot's; the softbox has the

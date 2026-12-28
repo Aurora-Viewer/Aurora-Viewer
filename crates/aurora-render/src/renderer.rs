@@ -77,6 +77,10 @@ const FEATURE_FACE_SELECT_SLOT: usize = 2;
 /// Bit of `FrameU::features[0]`: a temporal anti-aliasing blends the frames
 /// (common.wgsl FEATURE_TEMPORAL_AA).
 pub(crate) const FEATURE_TEMPORAL_AA: u32 = 2;
+/// Bits of `FrameU::features[3]` (common.wgsl's of the same names): the
+/// volumetric clouds replace the Legacy layer, the far terrain is drawn.
+const FEATURE_VOLUMETRIC_CLOUDS: u32 = 1;
+const FEATURE_FAR_TERRAIN: u32 = 2;
 /// Tries at setting up the XR session for one VR request, and the wait
 /// between them (`render_xr`).
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -365,8 +369,7 @@ struct FrameU {
     /// x: how far the snow lying is drawn (m), whatever falls
     /// (`RainLook::snow_distance`); yzw unused.
     snow_far: [f32; 4],
-    /// Planet curvature (`Curvature::uniform`): xy the main camera, z 1 / 2R;
-    /// w 1 while the far terrain is drawn.
+    /// Planet curvature (`Curvature::uniform`): xy the main camera, z 1 / 2R.
     curvature: [f32; 4],
     /// Aurora Weather's fog (fog.rs `frame_terms`; zero: none).
     fog_look: [[f32; 4]; 7],
@@ -436,6 +439,8 @@ struct PostU {
     ripple: [[f32; 4]; 2],
     /// x: the pixels between CAS's taps (`FrameParams::photo_reduced`).
     sharpen_step: [f32; 4],
+    /// x: 1 with the local exposure, y its strength, z the shadows'.
+    local_exposure: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -708,14 +713,17 @@ impl Smaa {
     }
 }
 
-/// The irradiance pass of LLReflectionMapManager: direct light only, without
-/// the sky ambient (LLSettingsVOSky::applySpecial) nor the hemisphere colours
-/// the surfaces of a sky with a probe ambiance take it from (shade_pbr); no
+/// The irradiance pass of LLReflectionMapManager: direct light, without the
+/// sky's ambient colour (LLSettingsVOSky::applySpecial) nor the hemisphere
+/// colours the surfaces of a sky with a probe ambiance take it from
+/// (shade_pbr), which keep the cloud cover's share of it alone
+/// (`cloud_ambient`, probes.rs; 0 leaves them none); no
 /// clouds (LLDrawPoolWLSky::renderDeferred); the sky's blue_horizon and
 /// blue_density at their HSL lightness (RenderDesaturateIrradiance,
 /// draw_color), so that the sky does not tint the world's ambient blue; the
 /// `lights` local lights times `light_scale` (mLightScale).
-fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize) {
+fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize, cloud_ambient: f32) {
+    u.curvature[3] = cloud_ambient;
     let lightness = |c: [f32; 4]| {
         let l = (c[0].max(c[1]).max(c[2]) + c[0].min(c[1]).min(c[2])) * 0.5;
         [l, l, l, c[3]]
@@ -2004,6 +2012,9 @@ struct Pipelines {
     refl_terrain: wgpu::RenderPipeline,
     refl_terrain_pbr: wgpu::RenderPipeline,
     refl_obj: wgpu::RenderPipeline,
+    /// Those four for the probes' irradiance capture, whose alpha holds the
+    /// sky's part of each texel (common.wgsl `CAPTURE_SKY_ALPHA`).
+    refl_irradiance: [wgpu::RenderPipeline; 4],
     /// The mirror's blended faces (`fs_reflect_blend`): the rigged ones
     /// writing depth, then the others reading it.
     refl_blend_rigged: wgpu::RenderPipeline,
@@ -2144,6 +2155,8 @@ struct GpuTimer {
     last_soft: Option<f32>,
     /// Last time of the bloom levels (ms).
     last_bloom: Option<f32>,
+    /// The automatic exposure's dispatch, then the local exposure's (ms).
+    last_exposure: Option<[f32; 2]>,
     /// Last times of the rest of the effects (ms), in [`GPU_EFFECT_PARTS`]
     /// order.
     last_effects: Option<[f32; 4]>,
@@ -2246,7 +2259,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 50;
+const GPU_MARKS: u32 = 53;
 /// Where a frame's span timestamps (gpu_outside.rs) are in its readback
 /// buffer: after the frame's timestamps and frame generation's two.
 const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
@@ -2282,7 +2295,9 @@ const MARK_BLEND_END: u32 = 15;
 /// After scene pass B (particles).
 const MARK_SCENE_END: u32 = 16;
 /// Before the shadow pass (after the culling), then inside it after the
-/// first and the second cascade.
+/// first and the second cascade. Without the casters no light reaches, the
+/// first part also holds what the three cascades draw first and the test of
+/// the others (shadow_occlusion.rs).
 const MARK_SHADOW_BEGIN: u32 = 17;
 const MARK_SHADOW_C0_END: u32 = 18;
 const MARK_SHADOW_C1_END: u32 = 19;
@@ -2381,6 +2396,12 @@ const MARK_SNOW_END: u32 = 48;
 const MARK_PROBE_SHADOW_END: u32 = 49;
 const MARK_PROBE_RADIANCE_END: u32 = 50;
 const MARK_PROBE_IRRADIANCE_END: u32 = 51;
+/// Around the automatic exposure's dispatch (exposure.rs), then after the
+/// local exposure's (local_exposure.rs; an empty span while it is off); part
+/// of the post.
+const MARK_EXPOSURE_BEGIN: u32 = 52;
+const MARK_EXPOSURE_END: u32 = 53;
+const MARK_LOCAL_EXPOSURE_END: u32 = 54;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -2479,6 +2500,9 @@ const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
     MARK_ST_ACCUM_END,
     MARK_ST_COMPOSITE_END,
     MARK_SCENE_END,
+    MARK_EXPOSURE_BEGIN,
+    MARK_EXPOSURE_END,
+    MARK_LOCAL_EXPOSURE_END,
     MARK_BLOOM_BEGIN,
     MARK_BLOOM_END,
     1,
@@ -2626,6 +2650,7 @@ impl GpuTimer {
             last_far: None,
             last_soft: None,
             last_bloom: None,
+            last_exposure: None,
             st_sum: [0.0; 4],
             st_n: 0,
             last_st: None,
@@ -2699,6 +2724,10 @@ impl GpuTimer {
                             self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
+                            self.last_exposure = Some([
+                                ms(MARK_EXPOSURE_BEGIN, MARK_EXPOSURE_END),
+                                ms(MARK_EXPOSURE_END, MARK_LOCAL_EXPOSURE_END),
+                            ]);
                             self.last_st = None;
                             if self.slot_st[slot].get() {
                                 let parts = [
@@ -3508,6 +3537,7 @@ pub(crate) struct Backend {
     bloom: crate::bloom::Bloom,
     /// The automatic exposure of skies that are not classic (exposure.rs).
     exposure: crate::exposure::Exposure,
+    local_exposure: crate::local_exposure::LocalExposure,
     /// The photo viewfinder's luminance histogram (histogram.rs).
     histogram: crate::histogram::Histogram,
     /// The small pictures of the view asked for (thumbnail.rs).
@@ -3577,6 +3607,9 @@ pub(crate) struct Backend {
     shelter_centre: Option<Vec3>,
     /// Opaque casters shared between the cascades (shadow_merge.rs).
     shadow_merge: crate::shadow_merge::ShadowMerge,
+    /// Casters the light does not reach (shadow_occlusion.rs), where the
+    /// lists are the GPU's.
+    shadow_occlusion: Option<crate::shadow_occlusion::ShadowOcclusion>,
     post_buffer: wgpu::Buffer,
     post_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
@@ -3808,9 +3841,8 @@ pub(crate) struct Backend {
     /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
     /// What a live film's frames are drawn to while the window gives no
-    /// image (`Capture::needs_no_window`), with when the last one was: kept
-    /// from one to the next (`film_image_goes`).
-    film_image: Option<(wgpu::Texture, Instant)>,
+    /// image (`Capture::needs_no_window`).
+    film_image: crate::packet::FilmImage<wgpu::Texture>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -7828,6 +7860,7 @@ impl Backend {
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
         let cull = GpuCull::new(&device);
+        let shadow_occlusion = crate::shadow_occlusion::ShadowOcclusion::supported(&device);
         let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -8083,6 +8116,7 @@ impl Backend {
         }
         let mut exposure = crate::exposure::Exposure::new(&device);
         exposure.bind(&device, &targets.color, &targets.depth_ss, &glow.views[1]);
+        let local_exposure = crate::local_exposure::LocalExposure::new(&device, exposure.state());
         let mut histogram = crate::histogram::Histogram::new(&device);
         histogram.bind(&device, &targets.color);
         lost_at_start(&lost, &surface)?;
@@ -8292,6 +8326,7 @@ impl Backend {
             blend_ao_depth: true,
             bloom,
             exposure,
+            local_exposure,
             histogram,
             thumbnails: crate::thumbnail::Thumbnails::new(),
             water_shore,
@@ -8326,6 +8361,7 @@ impl Backend {
             snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
+            shadow_occlusion,
             post_buffer,
             post_sampler,
             shadow_sampler,
@@ -8423,7 +8459,7 @@ impl Backend {
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
-            film_image: None,
+            film_image: Default::default(),
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -10347,6 +10383,31 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("reflection objects", "vs_main", "fs_reflect")
         });
+        let sky_alpha = [("CAPTURE_SKY_ALPHA", 1.0)];
+        let sky_alpha_late = [sky_alpha[0], reflect_late[0]];
+        let irradiance = |label: &'static str, vs: &'static str, fs: &'static str| PipeDesc {
+            constants: &sky_alpha,
+            vb: Vb::Mesh,
+            cull: None,
+            samples: 1,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base(label, vs, fs)
+        };
+        let refl_irradiance = [
+            pipe(PipeDesc {
+                vb: Vb::None,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                ..irradiance("irradiance sky", "vs_sky", "fs_sky")
+            }),
+            pipe(irradiance("irradiance terrain", "vs_terrain", "fs_terrain")),
+            pipe(irradiance("irradiance terrain pbr", "vs_terrain_pbr", "fs_terrain_pbr")),
+            pipe(PipeDesc {
+                constants: &sky_alpha_late,
+                ..irradiance("irradiance objects", "vs_main", "fs_reflect")
+            }),
+        ];
         // the mirror's blended faces, as the main view's with
         // `RiggedBlendDepth::Write` (the Legacy Viewer's rule): the rigged
         // write their depth from 1/255 as they are drawn, the others only
@@ -10653,6 +10714,7 @@ impl Backend {
             refl_terrain: refl_terrain.resolve(&mut done),
             refl_terrain_pbr: refl_terrain_pbr.resolve(&mut done),
             refl_obj: refl_obj.resolve(&mut done),
+            refl_irradiance: refl_irradiance.map(|p| p.resolve(&mut done)),
             refl_blend_rigged: refl_blend_rigged.resolve(&mut done),
             refl_blend: refl_blend.resolve(&mut done),
             shadow: shadow.resolve(&mut done),
@@ -11859,6 +11921,9 @@ impl Backend {
         self.shelter_slot = shelter;
         self.shelter_drawn = None;
         self.shadow_merge.atlas_changed(for_merge);
+        if let Some(o) = &mut self.shadow_occlusion {
+            o.atlas_changed();
+        }
         log::info!(
             "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
             s.projector_shadow_limit,
@@ -14428,7 +14493,6 @@ impl Backend {
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();
-        u.curvature[3] = f32::from(u8::from(f.far_terrain.is_some() && !f.cutout));
         // the height fog in every view; the main view may read the volume
         // instead (render_frame)
         if let Some((look, ground)) = &self.fog_terms {
@@ -14473,6 +14537,11 @@ impl Backend {
         u.selection_color = f.selection_color;
         // (object.wgsl fs_selection_pattern; 0: its procedural stand-in)
         u.features[FEATURE_FACE_SELECT_SLOT] = f.face_select_texture;
+        u.features[3] = if f.far_terrain.is_some() && !f.cutout {
+            FEATURE_FAR_TERRAIN
+        } else {
+            0
+        };
         u.part_joints = [
             [f.part_joints[0], f.part_joints[1], f.part_joints[2], f.part_joints[3]],
             [f.part_joints[4], f.part_joints[5], f.part_joints[6], f.part_joints[7]],
@@ -14577,7 +14646,9 @@ impl Backend {
         u.sky_ll = [ll_mode, s.distance_multiplier, if pbr_occlusion_now() { 1.0 } else { 0.0 }, 0.0];
         // w: colored sky ambient (common.wgsl colored_sky_ambient)
         u.sky_obj_light = s.object_sunlight.extend(if s.colored_ambient { 1.0 } else { 0.0 }).to_array();
-        u.sky_optics = [s.moisture_level, s.droplet_radius, s.ice_level, 0.0];
+        // w: common.wgsl `traced_ambient`, all of it without the traced
+        // indirect light
+        u.sky_optics = [s.moisture_level, s.droplet_radius, s.ice_level, 1.0];
         u.sky_optics_tex = [s.rainbow_texture, s.halo_texture, 0, 0];
         u.sky_stars = s.stars.uniform();
         u.sky_star_pass = [0.0; 4];
@@ -14736,6 +14807,7 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        self.film_reads.let_go();
         stats.unshown = self.present_gate.holds();
         FrameResult {
             index,
@@ -15077,7 +15149,11 @@ impl Backend {
     /// What a frame that is not presented is drawn to: an image of the size
     /// and format in `config`, read back afterwards.
     fn offscreen_image(&self, label: &str) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
+        self.device.create_texture(&self.offscreen_desc(label))
+    }
+
+    fn offscreen_desc<'a>(&self, label: &'a str) -> wgpu::TextureDescriptor<'a> {
+        wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: self.config.width,
@@ -15090,19 +15166,23 @@ impl Backend {
             format: self.config.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        })
+        }
     }
 
     /// The image of a live film's frame without the window: the last one's,
-    /// or a new one at the first and after a change of size.
-    fn film_image(&mut self, now: Instant) -> wgpu::Texture {
-        let (size, format) = ((self.config.width, self.config.height), self.config.format);
-        let image = match self.film_image.take() {
-            Some((image, _)) if (image.width(), image.height()) == size && image.format() == format => image,
-            _ => self.offscreen_image("film without a window"),
-        };
-        self.film_image = Some((image.clone(), now));
-        image
+    /// or a new one at the first and after a change of size. `None` while the
+    /// video memory refuses it: the film gets no picture then, and its next
+    /// ones stand for the gap (recorder.rs `Pace::due`). Drawn to all the
+    /// same, each of its pictures would be black or an old one.
+    fn film_image(&mut self, now: Instant) -> Option<wgpu::Texture> {
+        let desc = self.offscreen_desc("film without a window");
+        let bytes = u64::from(desc.size.width) * u64::from(desc.size.height) * u64::from(desc.format.block_copy_size(None).unwrap_or(4));
+        let device = &self.device;
+        self.film_image.get(
+            now,
+            |image| image.size() == desc.size && image.format() == desc.format,
+            || crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false).map(|(image, _)| image),
+        )
     }
 
     /// Render one frame from its packet.
@@ -15282,6 +15362,7 @@ impl Backend {
             drawn_forgotten: Vec::new(),
             capture: None,
             capture_under_way: packet.capture_under_way,
+            film_begins: false,
             memory_free: None,
             equirect: None,
             histogram: None,
@@ -15321,6 +15402,7 @@ impl Backend {
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
+            p.params.film_dt = None;
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
@@ -15484,6 +15566,22 @@ impl Backend {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
+        }
+        // another place than the last frame's: each view that is there takes its
+        // level at once, whichever of them this frame draws
+        if packet.params.exposure_cut {
+            self.local_exposure.cut();
+            if let Some(second) = &mut self.second {
+                second.backend.local_exposure.cut();
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if packet.params.exposure_cut
+            && let Some(world) = &mut self.xr_world
+        {
+            for eye in &mut world.backends {
+                eye.local_exposure.cut();
+            }
         }
         // a lost device draws nothing until the app replaces the renderer
         // (app/gpu_recovery.rs): the frame goes to `render_view`, which
@@ -15807,6 +15905,9 @@ impl Backend {
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
             let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             self.shadow_merge.atlas_changed(for_merge);
+            if let Some(o) = &mut self.shadow_occlusion {
+                o.shed();
+            }
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
         // (only a reduction that came through counts: a refused one leaves
@@ -15890,6 +15991,7 @@ impl Backend {
             drawn_forgotten,
             capture: wanted,
             capture_under_way: _,
+            film_begins,
             memory_free,
             // (taken by `render` before the frame)
             equirect: _,
@@ -16432,14 +16534,14 @@ impl Backend {
         // read back all the same, and not presented)
         let surface_tex = match (surface_tex, &wanted) {
             (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
-                Some(FrameTarget::Film(self.film_image(t_acquire)))
+                if film_begins {
+                    self.film_image.begin();
+                }
+                self.film_image(t_acquire).map(FrameTarget::Film)
             }
             (image, _) => {
-                if window_frame
-                    && let Some((_, last)) = &self.film_image
-                    && crate::packet::film_image_goes(image.is_some(), t_acquire.saturating_duration_since(*last))
-                {
-                    self.film_image = None;
+                if window_frame {
+                    self.film_image.rest(t_acquire, image.is_some());
                 }
                 image
             }
@@ -16932,13 +17034,16 @@ impl Backend {
         let mirror = f.mirror.filter(|_| self.targets.mirror.is_some());
 
         self.show_ao_method();
-        self.contact_now = self.contact_on(f.shadows);
+        // the sun's shadows, and what comes with them: not where the
+        // projectors' alone are asked
+        let sun_shadows = f.shadows && !f.projector_shadows_only;
+        self.contact_now = self.contact_on(sun_shadows);
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = sun_shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
-        self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
+        self.soft_now = !self.rt_now && self.soft_on(sun_shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());
         let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
@@ -17192,9 +17297,11 @@ impl Backend {
         }
         if self.soft_now {
             main.soft[0] = 1.0;
-            if crate::soft_shadows::projectors_soft() {
-                main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
-            }
+        }
+        // (the projectors' own need no mask: soft without the sun's too)
+        let projectors_soft = self.soft_now || f.projector_shadows_only && self.soft_on(f.shadows, f.shadow_softness);
+        if projectors_soft && crate::soft_shadows::projectors_soft() {
+            main.soft[2] = crate::soft_shadows::PROJECTOR_LIGHT_RADIUS * f.shadow_softness;
         }
         main.misc = [
             // 2: GTAO's occlusion, without the normal map part the Legacy
@@ -17463,7 +17570,14 @@ impl Backend {
             main.light_sets.mode[3] |= 0x100;
         }
         if rt_gi_now {
+            // (common.wgsl `traced_ambient`, `traced_bounced`; without the
+            // probes `screen_sky` is 1, and the ambient whole)
+            main.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
             main.light_sets.mode[3] |= 0x200;
+            // (common.wgsl TRACED_LARGER)
+            if self.settings.rt_tuning.larger_bounce {
+                main.light_sets.mode[3] |= 0x20000;
+            }
         }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
@@ -17527,7 +17641,7 @@ impl Backend {
         self.clouds_now = cloud_params.is_some() && cloud_targets_ok;
         if self.clouds_now {
             // (env.wgsl, features.w: the sky pass leaves the clouds to clouds.rs)
-            main.features[3] = 1;
+            main.features[3] |= FEATURE_VOLUMETRIC_CLOUDS;
         }
         paths |= paths_used(&main);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
@@ -17573,7 +17687,8 @@ impl Backend {
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
-        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
+        let clouds_read = crate::probes::clouds_read(self.settings.probe_cloud_ambient, f.probes.enabled, probe_list.len());
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], clouds_read);
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -17720,6 +17835,8 @@ impl Backend {
             // plane the place is the mirror's own panel)
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
+                // (the mirror shows the room's ambient as the view has it)
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
                 let side = if n.dot(f.camera_pos - m.point) < 0.0 { -n } else { n };
                 gi_points[1] = Some(m.point + side * 0.5);
             }
@@ -17782,6 +17899,8 @@ impl Backend {
             u.light_sets.mode[2] |= radiance_bits | crate::probes::capture_lighting::DOME;
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
+                // (a capture takes the place's ambient as the view has it)
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept);
                 gi_points[0] = Some(c.origin);
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)
@@ -17812,7 +17931,12 @@ impl Backend {
                 self.probe_irr_faces = 0;
             }
             if irr_capture && c.pass.irradiance() {
-                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
+                let cloud_ambient = if self.settings.probe_cloud_ambient {
+                    crate::probes::cloud_ambient(f.sky.cloud_shadow)
+                } else {
+                    0.0
+                };
+                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS), cloud_ambient);
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
@@ -17945,6 +18069,14 @@ impl Backend {
             || self.taa.as_ref().is_some_and(|t| t.metalfx.is_some());
         let cas = hdr && (dlss_on || !matches!(self.settings.aa, AntiAliasing::Fsr(_)));
         let (post_sharpen, mut upscale_sharpen) = crate::rlva::resolution::sharpening(f.sharpen, cas, spatial_upscale);
+        let local = self.settings.local_exposure;
+        let local_frame = crate::local_exposure::LocalFrame::of(crate::local_exposure::Drawn {
+            on: local.on && hdr && !f.sky.no_post,
+            photo: snapshot.is_some() && f.film_dt.is_none(),
+            tile: f.photo_tile != Mat4::IDENTITY,
+            measured: f.photo_context == crate::types::PhotoContext::Use,
+            partial: f.cutout || snapshot.is_some_and(|s| s.cube.is_some()),
+        });
         let mut post = PostU {
             exposure: if hdr { f.exposure } else { 1.0 },
             // SMAA works on a gamma-encoded 8-bit image
@@ -18021,6 +18153,7 @@ impl Backend {
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
+            local_exposure: [if local_frame.applied() { 1.0 } else { 0.0 }, local.strength, local.shadows, 0.0],
             sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
@@ -18108,7 +18241,9 @@ impl Backend {
         let shadow_path = self.shadow_path;
         let gpu = lists.gpu.filter(|_| self.gpu_cull);
         let mut receivers = None;
-        let caster_planes = if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
+        let caster_planes = if f.projector_shadows_only {
+            [crate::shadow_cull::CASTER_PLANES_NONE; CASCADES]
+        } else if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
@@ -18152,7 +18287,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if sun_shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -18266,11 +18401,11 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
-        // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
+        // GPU occlusion of the main draws and of the sun's casters
+        // (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let occl = self.settings.occlusion
-            && (main_count > 0 || gpu.is_some())
-            && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
+        let occlusion_on = self.settings.occlusion && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
+        let occl = occlusion_on && (main_count > 0 || gpu.is_some());
         if occl {
             use crate::occlusion::CullDraw;
             let mut cull = std::mem::take(&mut self.cull_cpu);
@@ -18500,7 +18635,7 @@ impl Backend {
             for (k, draws) in stats.shadow.draws.iter_mut().enumerate() {
                 *draws += c.cascade_draws(k);
             }
-            stats.shadow.triangles = c.shadow_triangles;
+            stats.shadow.triangles = std::array::from_fn(|k| c.shadow_triangles[k].saturating_sub(c.shadow_left_triangles[k]));
             stats.shadow.rigged_draws = c.shadow_rigged;
             stats.shadow.rigged_triangles = c.shadow_rigged_triangles;
             // what the probe capture of the frame counted drew, once per
@@ -18592,6 +18727,25 @@ impl Backend {
             first_pass = false;
             first
         };
+        if let Some(o) = &mut self.shadow_occlusion {
+            let cascades_drawn = gpu.as_ref().is_some_and(|g| g.shadows && f.shadows) && shadow_depth_only;
+            if cascades_drawn && occlusion_on && o.wanted(&self.cull.last) {
+                o.prepare(
+                    &self.device,
+                    &self.queue,
+                    self.cull.casters(&scene.faces, &scene.objects),
+                    &cascades,
+                    merges.as_ref(),
+                    &self.shadow_view,
+                    self.shadow_size,
+                );
+            } else {
+                o.skip();
+            }
+            if o.on() {
+                self.cull.shadows_tested();
+            }
+        }
         // ---- GPU draw lists: every face against every view of the frame
         let gpu_on = gpu.is_some();
         if gpu_on {
@@ -18925,23 +19079,24 @@ impl Backend {
             } else {
                 ONE_PASS
             };
-            for (i, steps) in passes.iter().enumerate() {
-                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("shadow"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.shadow_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: if i == 0 { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
-                            store: wgpu::StoreOp::Store,
+            let begin_pass = |encoder: &mut wgpu::CommandEncoder, label, load, ts| {
+                let mut pass = encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.shadow_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
                         }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: ts,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                        timestamp_writes: ts,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    })
+                    .forget_lifetime();
                 let cpu_ranges = rg.shadow.iter().chain(&rg.shadow_alpha).chain(&rg.shadow_terrain);
                 if gpu_on || cpu_ranges.chain(&rg.spot).chain(&rg.spot_terrain).any(|r| r.1 > 0) {
                     pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -18950,24 +19105,63 @@ impl Backend {
                     pass.set_vertex_buffer(1, scene.skin.slice(..));
                     pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
                 }
+                pass
+            };
+            let set_cascade = |pass: &mut wgpu::RenderPass, ci: usize| {
+                let (x, y) = ((ci as u32 % 2) * size, (ci as u32 / 2) * size);
+                pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, size, size);
+                pass.set_bind_group(3, &self.shadow_bind_groups[ci], &[]);
+            };
+            // AURORA_SHADOW_BIAS=texels: the biased pipeline for every
+            // caster (the same depth, `fs_shadow` keeping the lit sides)
+            let opaque_pipe = if shadow_texels {
+                &self.pipelines.shadow
+            } else if shadow_sides {
+                &self.pipelines.shadow_depth_sided
+            } else {
+                &self.pipelines.shadow_depth
+            };
+            let alpha_pipe = if shadow_texels {
+                &self.pipelines.shadow
+            } else {
+                &self.pipelines.shadow_exact
+            };
+            // The casters the light saw last frame, then which of the others
+            // are not behind them (shadow_occlusion.rs): the passes below add
+            // those in place of the whole bins.
+            use crate::shadow_occlusion::List;
+            let occluded = self.shadow_occlusion.as_ref().filter(|o| f.shadows && o.on());
+            if let Some(o) = occluded {
+                let casters = cull.casters(&scene.faces, &scene.objects);
+                o.encode_first(&self.device, &mut encoder, casters);
+                let mut pass = begin_pass(&mut encoder, "shadow first", wgpu::LoadOp::Clear(1.0), None);
+                pass.set_pipeline(opaque_pipe);
+                for ci in 0..CASCADES {
+                    set_cascade(&mut pass, ci);
+                    o.draw(&mut pass, List::First, ci);
+                    calls.set(calls.get() + 1);
+                }
+                drop(pass);
+                o.encode_test(&self.device, &mut encoder, casters);
+            }
+            for (i, steps) in passes.iter().enumerate() {
+                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
+                let load = if i == 0 && occluded.is_none() {
+                    wgpu::LoadOp::Clear(1.0)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                let mut pass = begin_pass(&mut encoder, "shadow", load, ts);
                 for step in steps.iter().copied() {
                     match step {
                         Opaque(ci) | Alpha(ci) => {
-                            let (x, y) = ((ci as u32 % 2) * size, (ci as u32 / 2) * size);
-                            pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
-                            pass.set_scissor_rect(x, y, size, size);
-                            pass.set_bind_group(3, &self.shadow_bind_groups[ci], &[]);
+                            set_cascade(&mut pass, ci);
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
-                            let (pipe, (off, count), bin) = match step {
-                                // AURORA_SHADOW_BIAS=texels: the biased
-                                // pipeline for every caster (the same depth,
-                                // `fs_shadow` keeping the lit sides)
-                                Opaque(_) if shadow_texels => (&self.pipelines.shadow, rg.shadow[ci], BIN_SHADOW + ci),
-                                Opaque(_) if shadow_sides => (&self.pipelines.shadow_depth_sided, rg.shadow[ci], BIN_SHADOW + ci),
-                                Opaque(_) => (&self.pipelines.shadow_depth, rg.shadow[ci], BIN_SHADOW + ci),
-                                _ if shadow_texels => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
-                                _ => (&self.pipelines.shadow_exact, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
+                            let (pipe, (off, count), bin, list) = match step {
+                                Opaque(_) => (opaque_pipe, rg.shadow[ci], BIN_SHADOW + ci, List::Next),
+                                _ => (alpha_pipe, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci, List::Alpha),
                             };
                             if count > 0 || gpu_on {
                                 pass.set_pipeline(pipe);
@@ -18975,7 +19169,13 @@ impl Backend {
                                     pass.multi_draw_indexed_indirect(&self.indirect, off, count);
                                     calls.set(calls.get() + 1);
                                 }
-                                draw_bin(&mut pass, None, bin, bin);
+                                match occluded {
+                                    Some(o) => {
+                                        o.draw(&mut pass, list, ci);
+                                        calls.set(calls.get() + 1);
+                                    }
+                                    None => draw_bin(&mut pass, None, bin, bin),
+                                }
                             }
                             if let Alpha(_) = step {
                                 let terrain = if shadow_texels {
@@ -19054,6 +19254,19 @@ impl Backend {
                 {
                     self.shadow_merge.extract(&mut encoder, i, &merges[i]);
                 }
+            }
+            // AURORA_SHADOW_OCCLUSION=check: every caster over the finished
+            // cascades, which must not change a texel
+            if let Some(check) = occluded.and_then(|o| o.check()) {
+                check.keep(&mut encoder);
+                let mut pass = begin_pass(&mut encoder, "shadow check", wgpu::LoadOp::Load, None);
+                for ci in 0..CASCADES {
+                    set_cascade(&mut pass, ci);
+                    draw_bin(&mut pass, Some(opaque_pipe), BIN_SHADOW + ci, BIN_SHADOW + ci);
+                    draw_bin(&mut pass, Some(alpha_pipe), BIN_SHADOW_ALPHA + ci, BIN_SHADOW_ALPHA + ci);
+                }
+                drop(pass);
+                check.compare(&mut encoder);
             }
         }
 
@@ -20020,6 +20233,8 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                larger_bounce: self.settings.rt_tuning.larger_bounce,
+                traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
             };
@@ -20513,15 +20728,21 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let p = &self.pipelines;
+                let [sky, terrain, terrain_pbr, objects] = if end == MARK_PROBE_IRRADIANCE_END {
+                    p.refl_irradiance.each_ref()
+                } else {
+                    [&p.refl_sky, &p.refl_terrain, &p.refl_terrain_pbr, &p.refl_obj]
+                };
                 bind_mesh(&mut pass, group);
-                pass.set_pipeline(&self.pipelines.refl_sky);
+                pass.set_pipeline(sky);
                 pass.draw(0..3, 0..1);
                 // the default probe sees sky, terrain and water only
-                draw(&mut pass, &self.pipelines.refl_terrain, rg.refl_terrain_probe);
-                draw(&mut pass, &self.pipelines.refl_terrain_pbr, rg.refl_terrain_pbr_probe);
+                draw(&mut pass, terrain, rg.refl_terrain_probe);
+                draw(&mut pass, terrain_pbr, rg.refl_terrain_pbr_probe);
                 if !c.sky_only {
-                    draw(&mut pass, &self.pipelines.refl_obj, rg.probe);
-                    draw_bin(&mut pass, Some(&self.pipelines.refl_obj), BIN_PROBE, BIN_PROBE);
+                    draw(&mut pass, objects, rg.probe);
+                    draw_bin(&mut pass, Some(objects), BIN_PROBE, BIN_PROBE);
                 }
                 drop(pass);
                 mark(&mut encoder, end);
@@ -21391,6 +21612,8 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                        larger_bounce: self.settings.rt_tuning.larger_bounce,
+                        traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                     };
@@ -22620,7 +22843,8 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
-        self.exposure.encode(
+        mark(&mut encoder, MARK_EXPOSURE_BEGIN);
+        let eased = self.exposure.encode(
             &self.queue,
             &mut encoder,
             &crate::exposure::FrameExposure {
@@ -22631,13 +22855,32 @@ impl Backend {
                 // (a cut-out photo's empty background would raise it: the
                 // subject keeps the exposure the whole scene gave it;
                 // without HDR there is none to keep)
-                hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
+                // (a film's own frame measures itself; the window's frames
+                // between them would drag it along their clock)
+                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout)
+                    && self.settings.hdr,
+                film_dt: f.film_dt,
+                steady_dark: self.settings.exposure_steady_dark,
                 glow: self.glow_drawn,
                 scale: post.exposure,
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
         );
+        mark(&mut encoder, MARK_EXPOSURE_END);
+        // ---- local exposure, from the image the tone mapping reads, before
+        // its motion blur (the depth of field is in it)
+        self.local_exposure.encode(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            post_src,
+            self.exposure.state(),
+            local_frame,
+            &eased,
+            f.photo_job.is_some(),
+        );
+        mark(&mut encoder, MARK_LOCAL_EXPOSURE_END);
         // the viewfinder's histogram, of the live view only
         if let Some(exposure) = histogram
             && snapshot.is_none()
@@ -22833,6 +23076,7 @@ impl Backend {
                 Some(st) => (&st.ldr, &self.smaa.post_ldr, None, ts),
                 None => (post_target, &self.pipelines.post, ts, None),
             };
+            let post_group = self.bloom.post_group(&self.device, self.local_exposure.views(local_frame));
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("post"),
@@ -22852,7 +23096,7 @@ impl Backend {
                 });
                 pass.set_pipeline(post_pipe);
                 pass.set_bind_group(0, post_bg, &[]);
-                pass.set_bind_group(1, self.bloom.post_bg(), &[]);
+                pass.set_bind_group(1, &post_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             if let Some(st) = &self.smaa_targets {
@@ -23505,7 +23749,7 @@ impl Backend {
                 source.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout);
+            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout, true);
         }
         // the Director's keyframe thumbnail: the same view, read back later
         if let Some(tag) = thumbnail
@@ -23772,7 +24016,7 @@ impl Backend {
                     texture.format(),
                     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
                 );
-                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
             }
         } else if snapshot.is_some() && self.film_reads.carried() {
             // an offline render's frame, drawn at its size: read back
@@ -23782,7 +24026,7 @@ impl Backend {
                 texture.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout, false);
         } else if snapshot.is_some() {
             capture = self.encode_capture(&mut encoder, surface_tex.texture(), true);
         }
@@ -24312,6 +24556,7 @@ impl Backend {
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
+        stats.gpu_exposure = self.timer.as_ref().and_then(|t| t.last_exposure);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
@@ -24805,6 +25050,23 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             ..Default::default()
         });
         let bloom = crate::test_gpu::mottled(&device, &queue, 1, 1);
+        // (the local exposure, off)
+        let grid = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let draw = |scale: u32, step: u32, strength: f32| {
             let params = PostU {
                 exposure: 1.0,
@@ -24833,7 +25095,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                             resource: wgpu::BindingResource::Sampler(&sampler),
                         },
                     ],
-                    _ => vec![image(0, &bloom)],
+                    _ => vec![image(0, &bloom), image(1, &grid), image(2, &bloom)],
                 },
             )
         };
@@ -25878,6 +26140,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             inside(part, GpuElement::Effects);
         }
         inside(&[(MARK_BLOOM_BEGIN, MARK_BLOOM_END)], GpuElement::Post);
+        inside(&[(MARK_EXPOSURE_BEGIN, MARK_LOCAL_EXPOSURE_END)], GpuElement::Post);
     }
 
     #[test]
@@ -26055,7 +26318,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
-    fn the_irradiance_pass_has_no_ambient_and_scales_the_local_lights() {
+    fn the_irradiance_pass_keeps_the_clouds_ambient_alone_and_scales_the_local_lights() {
         let mut u: Box<FrameU> = bytemuck::zeroed_box();
         u.sky_ambient = [0.5, 0.5, 0.5, 0.7];
         u.sky_zenith = [0.4, 0.4, 0.4, 1.0];
@@ -26066,7 +26329,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         u.sun_color = [3.0, 3.0, 3.0, 1.0];
         u.lights[0].color_falloff = [1.0, 0.5, 0.25, 0.75];
         u.lights[1].color_falloff = [1.0, 1.0, 1.0, 0.5];
-        irradiance_pass_uniforms(&mut u, 0.1, 1);
+        irradiance_pass_uniforms(&mut u, 0.1, 1, 0.25);
+        assert_eq!(u.curvature, [0.0, 0.0, 0.0, 0.25]);
         // no ambient, whichever way the shaders read it (w is not a light)
         assert_eq!(u.sky_ambient, [0.0, 0.0, 0.0, 0.7]);
         assert_eq!(u.sky_zenith, [0.0, 0.0, 0.0, 1.0]);

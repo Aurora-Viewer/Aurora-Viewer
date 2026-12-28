@@ -431,6 +431,73 @@ fn a_finer_picture_waits_for_its_room_and_a_first_one_does_not() {
     assert_eq!((b.s.decodes, b.s.coming.values().sum::<u32>()), (2, 2));
 }
 
+/// The room that the meshes are told is where the guard goes up once every
+/// texture has come: not before they take it, and as soon as they do, on any
+/// card.
+#[test]
+fn the_meshes_are_told_what_they_can_take_before_the_memory_is_guarded() {
+    use crate::gpu_load::{left, oversubscribed};
+    let mut draw = Draw(11);
+    let now = Instant::now();
+    let mut causes = [0; 3];
+    for _ in 0..6000 {
+        // (a card of 1 GB, one time out of four)
+        let most = if draw.below(4) == 0 { 300 } else { 9000 };
+        let budget = 700 + draw.below(most);
+        let pages = 20 + draw.below(budget / 2);
+        let rest = draw.below(budget - pages);
+        let (setting, steady) = (pages + pages / 10 + draw.below(8000), draw.below(3) > 0);
+        // of an integrated GPU, one time out of four
+        let shared_budget = if draw.below(4) == 0 { budget / 4 * 3 * MB } else { 0 };
+        // other programs on the card, one time out of two
+        let total = budget / 8 * 9 * MB;
+        let others = (draw.below(2) == 0).then(|| draw.below(budget / 2));
+        // (our own count can be ahead of the driver's, or behind)
+        let ahead = draw.below(3) * 30;
+        let video = |pages: u64, more: u64| aurora_render::vram::VideoMemory {
+            budget: budget * MB,
+            usage: (pages + rest + more) * MB,
+            allocated: (pages + rest + more + ahead).saturating_sub(30) * MB,
+            shared_budget,
+            passing: 0,
+        };
+        let held = |usage: u64| others.map(|others| others * MB + usage);
+        let guarded = |more| {
+            let mut s = streamer(Vec::new());
+            s.adaptive.tick(now, true, false);
+            let video = video(pages, more);
+            let over = held(video.usage).map_or(0, |held| oversubscribed(total, held, video.usage));
+            let target = texture_budget::texture_target(setting * MB, pages * MB, Some(video), steady);
+            let card = Card {
+                target: texture_budget::relieve(target, texture_budget::Relief::default().update(1, pages * MB, over)),
+                pages: pages * MB,
+                live: pages * MB,
+                usage: video.usage.max(video.allocated),
+                budget: budget * MB,
+                refused: 0,
+            };
+            let short = s.press_share(now, card);
+            (s.guarding_memory(), usize::from(short) + usize::from(short && over > 0))
+        };
+        if guarded(0).0 {
+            continue;
+        }
+        // (a part of the textures may still be on its way)
+        let there = if draw.below(2) == 0 { pages } else { draw.below(pages) };
+        let card = video(there, 0);
+        let left = held(card.usage).map(|held| left(total, held));
+        let room = texture_budget::room_for_meshes(there * MB, pages * MB, Some(card), steady, left).expect("the driver tells") / MB;
+        assert!(
+            !guarded(room.saturating_sub(1)).0,
+            "{budget} {pages} {there} {rest} {others:?} {room}"
+        );
+        let (guards, cause) = guarded(room + 2);
+        assert!(guards, "{budget} {pages} {there} {rest} {others:?} {room}");
+        causes[cause] += 1;
+    }
+    assert!(causes.iter().all(|&n| n > 200), "{causes:?}");
+}
+
 /// Less is wanted of it since a worker took it.
 #[test]
 fn a_picture_on_its_way_counts_for_the_level_that_is_made() {
