@@ -145,6 +145,14 @@ impl Settings {
         self.hidden_sites.iter().any(|site| in_domain(host, site))
     }
 
+    pub(crate) fn hide_site(&mut self, site: String) -> bool {
+        if self.hidden_sites.iter().any(|saved| crate::link_trust::normalize(saved).as_deref() == Some(site.as_str())) {
+            return false;
+        }
+        self.hidden_sites.push(site);
+        true
+    }
+
     /// What the player starts with, in the viewer's `language`.
     pub fn player_options(&self, language: &str) -> PlayerOptions {
         let language = language_code(language).unwrap_or_else(|| "en".to_owned());
@@ -1510,6 +1518,19 @@ mod tests {
             ..s
         };
         assert_eq!(decide(&hidden, Place::Im, Sender::Resident, "https://prnt.sc/demo42"), None);
+    }
+
+    #[test]
+    fn an_explicit_subdomain_stays_hidden_after_removing_its_parent() {
+        let mut settings = Settings {
+            hidden_sites: vec!["example.com".into()],
+            ..Settings::default()
+        };
+        assert!(settings.hide_site("a.example.com".into()));
+        assert!(!settings.hide_site("a.example.com".into()));
+        settings.hidden_sites.remove(0);
+        assert!(settings.site_hidden("a.example.com"));
+        assert!(!settings.site_hidden("b.example.com"));
     }
 
     /// A page or a feed is read up to its head only, and the pause a rate

@@ -1268,8 +1268,7 @@ impl App {
             CtxAction::OpenUrl(url) => self.open_web_link(url, None),
             CtxAction::OpenNamedLink { url, says } => self.open_named_link(url, says),
             CtxAction::HideSitePreviews(site) => {
-                if !self.settings.link_previews.site_hidden(&site) {
-                    self.settings.link_previews.hidden_sites.push(site);
+                if self.settings.link_previews.hide_site(site) {
                     self.settings.save();
                 }
             }
