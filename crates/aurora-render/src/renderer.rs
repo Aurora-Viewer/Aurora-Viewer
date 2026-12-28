@@ -3748,6 +3748,7 @@ pub(crate) struct Backend {
     depth_pick: crate::pick::DepthPick,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
+    pick_bounds: Option<pick_bounds::Cache>,
     /// The poser's part under the cursor (part_pick.rs), and this frame's
     /// pixel to read; whether the part overlay draws this frame (a part is
     /// lit: the subject's faces are also listed for the pick alone).
@@ -4457,6 +4458,8 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 
 #[path = "depth_commands.rs"]
 mod depth_commands;
+#[path = "pick_bounds.rs"]
+mod pick_bounds;
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
@@ -8356,6 +8359,7 @@ impl Backend {
         });
         let depth_pick = crate::pick::DepthPick::new(&device);
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
+        let pick_bounds = gpu_cull.then(|| pick_bounds::Cache::new(&device));
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
@@ -8569,6 +8573,7 @@ impl Backend {
             gpu_cull,
             depth_pick,
             drawn_pick,
+            pick_bounds,
             part_pick,
             part_pick_px: None,
             part_lit: false,
@@ -17996,6 +18001,7 @@ impl Backend {
         } else {
             None
         };
+        let mut pick_projection = None;
         if let Some((x, y, mode)) = drawn_px {
             let narrow = crate::drawn_pick::narrow(x, y, self.config.width, self.config.height);
             let mut u = main;
@@ -18005,7 +18011,10 @@ impl Backend {
             // (what fades is still there to be clicked on)
             u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
-            u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
+            let clip = narrow * Mat4::from_cols_array_2d(&main.eye_view_proj);
+            u.eye_view_proj = clip.to_cols_array_2d();
+            // A press, photo or editing tool always gets the original lists.
+            pick_projection = (mode == crate::DrawnMode::Hover).then_some(clip);
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
         }
         if let Some(view) = lists.hud_view {
@@ -19178,9 +19187,26 @@ impl Backend {
             }
         };
 
-        // ---- faces drawn under a clicked pixel: opaque and masked, then
-        // blended ones in front of them (only in the frame of a click)
+        // ---- faces drawn under a requested pixel: opaque and masked, then
+        // blended ones in front of them. Only hover uses the filtered copy.
+        let pick_commands = pick_projection.filter(|_| gpu_on).and_then(|projection| {
+            self.pick_bounds.as_mut()?.prepare(
+                &self.device,
+                &self.queue,
+                pick_bounds::View {
+                    cull: cull.casters(&scene.faces, &scene.objects),
+                    commands: &self.indirect,
+                    alpha: [rg.blend, rg.blend_under],
+                    projection,
+                    eye: main.eye,
+                    curve: main.curvature,
+                },
+            )
+        });
         let draw_pick = |encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
+            if let Some(filtered) = &pick_commands {
+                filtered.encode(encoder);
+            }
             let mode = mode.alpha_mode();
             let blend_pick = match mode {
                 crate::DrawnMode::Visible => &self.pipelines.pick_visible,
@@ -19259,9 +19285,28 @@ impl Backend {
                 });
                 bind_mesh(&mut pass, &self.groups.refl[6]);
                 for (pipe, range, bin) in draws.iter() {
-                    draw(&mut pass, pipe, *range);
-                    if let Some(b) = bin {
-                        draw_bin(&mut pass, Some(pipe), *b, *b);
+                    if let Some(filtered) = &pick_commands {
+                        if let Some(part) = filtered.blend(*range) {
+                            draw_from(&mut pass, pipe, &filtered.buffer, part);
+                        } else {
+                            draw(&mut pass, pipe, *range);
+                        }
+                        if let Some(b) = bin {
+                            calls.set(calls.get() + 1);
+                            pass.set_pipeline(pipe);
+                            pass.multi_draw_indexed_indirect_count(
+                                &filtered.buffer,
+                                filtered.bin(*b),
+                                cull.counts(),
+                                GpuCull::count_offset(*b),
+                                filtered.cap,
+                            );
+                        }
+                    } else {
+                        draw(&mut pass, pipe, *range);
+                        if let Some(b) = bin {
+                            draw_bin(&mut pass, Some(pipe), *b, *b);
+                        }
                     }
                 }
                 // Last in the opaque layer so the card's depth also hides
