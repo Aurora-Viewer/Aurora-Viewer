@@ -496,9 +496,14 @@ impl App {
         if !self.in_world() {
             return Err(McpError::NotInWorld);
         }
-        let message = message
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| aurora_i18n::tr!("mcp-teleport-offer-default").to_owned());
+        let is_request = mode.eq_ignore_ascii_case("request");
+        let message = message.filter(|m| !m.is_empty()).unwrap_or_else(|| {
+            if is_request {
+                aurora_i18n::tr!("mcp-teleport-request-default").to_owned()
+            } else {
+                aurora_i18n::tr!("mcp-teleport-offer-default").to_owned()
+            }
+        });
         for &id in &target_uuids {
             if !self.world.rlva_can_offer_teleport(id) {
                 return Err(McpError::PermissionDenied(format!(
@@ -506,7 +511,7 @@ impl App {
                 )));
             }
         }
-        if mode.eq_ignore_ascii_case("request") {
+        if is_request {
             const IM_TELEPORT_REQUEST: u8 = 26;
             for &to in &target_uuids {
                 self.mcp_send(NetCommand::SendImDialog {

@@ -17735,6 +17735,7 @@ agent-control-reason-asset-upload = Upload staged assets to grid inventory
 agent-control-reason-asset-upload-ui = Upload staged assets via UI button
 agent-control-reason-viewer-login-menu = Initiate viewer login via menu
 mcp-teleport-offer-default = Join me here!
+mcp-teleport-request-default = May I teleport to you?
 agent-control-reason-script-prompt-grant = Grant script permission request
 agent-control-reason-parcel-eject = Eject / ban avatar from parcel
 agent-control-reason-parcel-access = Modify parcel access/ban list

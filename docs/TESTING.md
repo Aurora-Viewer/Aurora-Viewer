@@ -17274,10 +17274,25 @@ What the inventory must show with these scenarios:
 | `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
-| `AURORA_MCP=1` | Starts the local Model Context Protocol (MCP) server; see [MCP.md](MCP.md) for `AURORA_MCP_*` options |
+| `AURORA_MCP=1` | Starts the local Model Context Protocol (MCP) server; see [MCP.md](MCP.md) for the full `AURORA_MCP_*` reference |
+| `AURORA_MCP_HUMAN_MODE=ask`, `auto` or `hold` | Initial MCP agent-control gate mode (`auto` when unset; `ask` prompts per turn; `hold` blocks all agents) |
+| `AURORA_MCP_AUTO_LEASE=1` | Automatically grants an active MCP control lease for mutating tool calls when unset/0 requires an explicit `control_acquire` |
+| `AURORA_MCP_AUDIT_ALL=1` | Records read-only MCP tool calls in the session audit log in addition to mutating calls (off by default) |
 
 ### Details
 
+- **`AURORA_MCP=1`**, **`AURORA_MCP_HUMAN_MODE=ask|auto|hold`**,
+  **`AURORA_MCP_AUTO_LEASE=1`** and **`AURORA_MCP_AUDIT_ALL=1`**
+  (`crates/aurora-mcp/src/{lease,router}.rs`): `AURORA_MCP=1` starts the
+  localhost MCP server (equivalent to `--mcp`). `AURORA_MCP_HUMAN_MODE`
+  sets the initial human-control gate (`auto` by default, `ask` to prompt
+  before granting a turn, `hold` to keep agents queued until released).
+  `AURORA_MCP_AUTO_LEASE=1` lets mutating tools acquire an ephemeral lease
+  without a prior `control_acquire` call while still respecting `ask`/`hold`
+  modes. `AURORA_MCP_AUDIT_ALL=1` extends the JSONL audit log beyond
+  mutating tools to cover read-only MCP calls as well. See
+  [MCP.md](MCP.md) for the remaining `AURORA_MCP_*` policy and port
+  variables.
 - **`AURORA_LOW_POWER_MODE=1|0`**,
   **`AURORA_THERMAL_STATE=nominal|fair|serious|critical`** and
   **`AURORA_HEAT_LIMIT=0|1`** (`power_state.rs`, `power_saving.rs`,

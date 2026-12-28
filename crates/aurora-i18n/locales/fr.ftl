@@ -17764,6 +17764,7 @@ agent-control-reason-object-delete = Supprimer un objet dans le monde
 agent-control-working = { $agent } utilise le viewer
 agent-control-left = Reste : { $minutes } min
 mcp-teleport-offer-default = Rejoignez-moi ici !
+mcp-teleport-request-default = Puis-je me téléporter vers vous ?
 agent-control-take-back = Reprendre
 agent-control-take-back-hint = Termine son tour maintenant et tient les agents à l'écart jusqu'à ce que vous choisissiez Me demander ou Laisser entrer
 agent-control-held = Agents en attente
