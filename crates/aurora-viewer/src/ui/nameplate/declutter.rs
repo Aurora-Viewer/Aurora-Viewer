@@ -19,8 +19,8 @@
 //! (LLSmoothInterpolation::getInterpolant, indra/llcommon/llcriticaldamp.cpp).
 //! While the camera moves, the tags keep their places
 //! (MAX_STABLE_CAMERA_VELOCITY over LLViewerCamera's velocity stat,
-//! indra/newview/llviewercamera.cpp). A tag stays inside the screen as
-//! LLHUDNameTag::updateScreenPos keeps it.
+//! indra/newview/llviewercamera.cpp). A tag stays inside the screen, the
+//! camera moving or not, as LLHUDNameTag::updateScreenPos keeps it.
 //!
 //! Aurora's own: a tag slides at most `REACH` of its heights, the screen
 //! edges are a setting; a plate pushes with its size at rest, so one that
@@ -113,12 +113,18 @@ pub fn solve(items: &[Item], screen: Rect, o: &Options) -> Vec<Vec2> {
     off
 }
 
-/// `offset` within the tag's reach, then its tag inside the screen when its
-/// avatar is in view (LLHUDNameTag::updateScreenPos).
+/// `offset` within the tag's reach, then its tag inside the screen
+/// (LLHUDNameTag::updateScreenPos).
 fn settle(it: &Item, offset: Vec2, screen: Rect, o: &Options) -> Vec2 {
     let limit = o.reach * it.height;
     let length = offset.length();
-    let mut offset = if length > limit { offset * (limit / length) } else { offset };
+    let offset = if length > limit { offset * (limit / length) } else { offset };
+    inside_screen(it, offset, screen, o)
+}
+
+/// `offset` moved so that its tag is inside the screen, when its avatar is
+/// in view: the screen comes before the reach.
+fn inside_screen(it: &Item, mut offset: Vec2, screen: Rect, o: &Options) -> Vec2 {
     if o.keep_on_screen && screen.contains(it.rect.center_bottom()) {
         let r = it.rect.translate(offset);
         let inside = |lo: f32, hi: f32, min: f32, max: f32| {
@@ -177,7 +183,10 @@ impl Declutter {
                 .collect()
         };
         self.offsets = items.iter().map(|it| it.id).zip(next.iter().copied()).collect();
-        next
+        // the held or eased place is kept as it is, and the tag drawn inside
+        // the screen every frame, the camera moving or not
+        // (`updateScreenPos(mPositionOffset)` when a tag is drawn)
+        items.iter().zip(next).map(|(it, off)| inside_screen(it, off, screen, o)).collect()
     }
 }
 
@@ -306,6 +315,26 @@ mod tests {
         // still again: they go on
         let on = d.update(&items, SCREEN, &OPTIONS, Vec3::X, 0.5);
         assert!(on[1].y > half[1].y, "{on:?} {half:?}");
+    }
+
+    #[test]
+    fn a_tag_stays_inside_the_screen_while_the_camera_moves() {
+        let at = |y: f32| [tag(1, pos2(500.0, y), vec2(120.0, 30.0))];
+        let mut d = Declutter::default();
+        // it appears at the top edge: whole from its first frame
+        assert_eq!(d.update(&at(5.0), SCREEN, &OPTIONS, Vec3::ZERO, 0.0), vec![vec2(0.0, 10.0)]);
+        // the camera moves: whole at the edge, on its avatar away from it
+        for (step, y) in [(1u8, 100.0), (2, 12.0), (3, -5.0), (4, 100.0)] {
+            let items = at(y);
+            let off = d.update(&items, SCREEN, &OPTIONS, Vec3::X * f32::from(step), f64::from(step) * 0.1);
+            assert_eq!(off, vec![vec2(0.0, (15.0 - y).max(0.0))], "step {step}");
+        }
+        // the setting off: cut by the edge
+        let o = Options {
+            keep_on_screen: false,
+            ..OPTIONS
+        };
+        assert_eq!(d.update(&at(5.0), SCREEN, &o, Vec3::X * 5.0, 0.5), vec![Vec2::ZERO]);
     }
 
     #[test]

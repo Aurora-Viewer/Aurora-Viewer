@@ -961,13 +961,13 @@ fn grows(from: Level, to: Level) -> bool {
 }
 
 impl Plates {
-    /// A click on `id`'s plate at `now`, for the click combo: counted,
-    /// and the plate pressed in. None when it has no plate on screen.
     /// `id`'s plate size at rest, as last drawn (`Entry::steady`).
     pub fn steady_size(&self, id: Uuid) -> Option<Vec2> {
         self.entries.get(&id)?.steady
     }
 
+    /// A click on `id`'s plate at `now`, for the click combo: counted,
+    /// and the plate pressed in. None when it has no plate on screen.
     pub fn click(&mut self, id: Uuid, now: f64) -> Option<combo::Hit> {
         let entry = self.entries.get_mut(&id)?;
         let total = self.tally.add(id, now);
