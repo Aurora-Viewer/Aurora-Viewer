@@ -3,18 +3,25 @@
 //! driver offers it, and read once after the first loss. It costs nothing
 //! until a loss. The public part is fixed words and counts (model.rs); the
 //! addresses and the driver's texts stay in a private file on the PC.
-//! Ported from KanikaBreed's GPU breadcrumbs (#2649), its fault part.
+//! After a loss, for the next one, the pass the GPU stopped in too: a
+//! marker at the end of each pass of the frame (`VK_AMD_buffer_marker`),
+//! which costs a little every frame, hence off until a loss
+//! (after_loss.rs; `AURORA_GPU_MARKERS=1` or `=0` decides instead).
+//! Ported from KanikaBreed's GPU breadcrumbs (#2649).
+mod after_loss;
 mod model;
-pub use model::Report;
+pub use after_loss::{Remember, after_earlier_loss, after_missed_loss, set_room_check};
+pub(crate) use model::pass;
+pub use model::{LaterLoss, Report};
 #[cfg(not(target_os = "macos"))]
 mod recorder;
 #[cfg(target_os = "macos")]
 #[path = "none.rs"]
 mod recorder;
-pub(crate) use recorder::Recorder;
 #[cfg(target_os = "macos")]
 pub(crate) use recorder::vulkan;
-pub use recorder::{first_loss, set_sink};
+pub(crate) use recorder::{FrameMarkers, Recorder};
+pub use recorder::{LossNote, first_loss, later_loss, set_loss_sink, set_sink};
 #[cfg(not(target_os = "macos"))]
 pub(crate) mod vulkan;
 

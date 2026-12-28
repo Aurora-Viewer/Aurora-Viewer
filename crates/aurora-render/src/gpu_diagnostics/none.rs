@@ -1,6 +1,6 @@
-//! Metal (macOS) has no fault report: devices open as before, and the
-//! report's reader stays portable.
-use super::Report;
+//! Metal (macOS) has no fault report and no pass markers: devices open as
+//! before, and the report's reader stays portable.
+use super::{LaterLoss, Report};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -11,6 +11,23 @@ impl Recorder {
         Arc::new(Self)
     }
     pub(crate) fn lost(self: &Arc<Self>, _confirmed: bool) {}
+    pub(crate) fn has_markers(&self) -> bool {
+        false
+    }
+    pub(crate) fn frame(self: &Arc<Self>) -> Option<FrameMarkers> {
+        None
+    }
+}
+
+/// Never made on Metal.
+pub(crate) struct FrameMarkers;
+
+impl FrameMarkers {
+    pub(crate) fn mark(&self, _encoder: &mut wgpu::CommandEncoder, _pass: usize) {}
+    pub(crate) fn take(&self, tail: wgpu::CommandEncoder) -> Vec<wgpu::CommandEncoder> {
+        vec![tail]
+    }
+    pub(crate) fn submitted(self, _queue: &wgpu::Queue) {}
 }
 
 pub fn first_loss() -> Option<Report> {
@@ -18,6 +35,18 @@ pub fn first_loss() -> Option<Report> {
 }
 
 pub fn set_sink(_sink: impl Fn(&Report, &[u8]) + Send + Sync + 'static) {}
+
+pub fn later_loss() -> Option<LaterLoss> {
+    None
+}
+
+/// Never made on Metal.
+pub enum LossNote {
+    Later,
+    Remember(super::Remember),
+}
+
+pub fn set_loss_sink(_sink: impl Fn(LossNote) + Send + Sync + 'static) {}
 
 pub(crate) mod vulkan {
     /// Never offered on Metal.
@@ -30,6 +59,10 @@ pub(crate) mod vulkan {
         pub(crate) fn query(_adapter: &wgpu::Adapter) -> Self {
             Self::default()
         }
+        pub(crate) fn asks(&self) -> bool {
+            false
+        }
+        pub(crate) fn without_geometry(&mut self) {}
         pub(crate) fn disable(&mut self) {}
         pub(crate) fn refused(&mut self, _e: &dyn std::fmt::Display) {}
         pub(crate) fn or_without<T, E>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {

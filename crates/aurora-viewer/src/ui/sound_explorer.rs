@@ -221,7 +221,7 @@ impl SoundExplorer {
                 }
             });
             let height = (ui.available_height() - 110.0).max(50.0);
-            let out = egui::ScrollArea::vertical()
+            let out = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("sound_rows")
                 .max_height(height)
                 .auto_shrink([false, false])

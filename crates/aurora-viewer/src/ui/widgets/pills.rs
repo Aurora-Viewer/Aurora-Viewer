@@ -550,7 +550,12 @@ pub fn search_list_item(ui: &mut egui::Ui, selected: bool, text: impl Into<egui:
 }
 
 /// A virtual row must be brought into the viewport before it can be drawn.
-pub fn search_scroll_to_row<S: crate::ui::scroll_area::Offsets>(ui: &egui::Ui, scroll: S, row: Option<usize>, height: f32) -> S {
+pub fn search_scroll_to_row(
+    ui: &egui::Ui,
+    scroll: crate::ui::scroll_area::ScrollArea,
+    row: Option<usize>,
+    height: f32,
+) -> crate::ui::scroll_area::ScrollArea {
     if search_cleared(ui)
         && let Some(row) = row
     {
@@ -562,7 +567,12 @@ pub fn search_scroll_to_row<S: crate::ui::scroll_area::Offsets>(ui: &egui::Ui, s
     }
 }
 
-pub fn search_scroll_to_column<S: crate::ui::scroll_area::Offsets>(ui: &egui::Ui, scroll: S, column: Option<usize>, width: f32) -> S {
+pub fn search_scroll_to_column(
+    ui: &egui::Ui,
+    scroll: crate::ui::scroll_area::ScrollArea,
+    column: Option<usize>,
+    width: f32,
+) -> crate::ui::scroll_area::ScrollArea {
     if search_cleared(ui)
         && let Some(column) = column
     {

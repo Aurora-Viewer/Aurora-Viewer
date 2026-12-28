@@ -590,6 +590,21 @@ impl Bridge {
             && self.sent.is_some_and(|mode| matches!(mode.2.mode, 3 | 6 | 7 | 8 | 9 | 10 | 13))
             && self.capture_sent.is_some_and(|at| now.duration_since(at) < Duration::from_secs(1))
     }
+    /// The viewer asks the bridge to take the movement controls outright:
+    /// one of the modes bridge.lsl syncControls captures, not seated. The
+    /// simulator's ScriptControlChange for that capture arrives after this
+    /// is set (`ScriptControls::set_own_capture`). `seated` is the viewer's
+    /// own seating now, not the bridge's last acknowledgement: after standing
+    /// up over water a stale acknowledged seat would arm the tracking only
+    /// once the bridge's take had already arrived, and its hold would then
+    /// count as a script's (#3827).
+    pub fn capture_requested(&self, seated: bool) -> bool {
+        self.available() && !seated && Self::captures_in(self.motion.mode)
+    }
+    /// bridge.lsl syncControls' capture modes.
+    fn captures_in(mode: u8) -> bool {
+        matches!(mode, 3 | 4 | 6 | 7 | 8 | 9 | 10 | 13)
+    }
     fn enter(&mut self, phase: Phase, now: Instant) {
         log::info!("Aurora bridge: {:?} -> {:?}", self.phase, phase);
         self.phase = phase;
@@ -1062,9 +1077,14 @@ impl Bridge {
             self.query_upload = None;
             // An explicit resume/repair must still discover and rez an absent
             // inventory item, even when the region changed while paused.
+            // Taken off to be saved, it is in the inventory, not on the
+            // avatar: it still waits for its save, then is worn again here.
+            let storing = self.phase == Phase::Store && world.worn_attachment(&self.item).is_none();
             self.enter(
                 if self.item.is_nil() || self.phase == Phase::Inventory {
                     Phase::Inventory
+                } else if storing {
+                    Phase::Store
                 } else {
                     Phase::Attach
                 },
@@ -1390,12 +1410,22 @@ impl Bridge {
                     }
                 }
             }
+            // worn again during the wait (by the user, a script): nothing is
+            // left to wait for
+            Phase::Store if self.detached.is_some() && world.worn_attachment(&self.item).is_some() => {
+                self.save_pending = false;
+                self.candidate = None;
+                self.enter(Phase::Restore, now);
+            }
             Phase::Store if world.worn_attachment(&self.item).is_none() => {
                 let detached = *self.detached.get_or_insert_with(|| {
                     log::info!("Aurora bridge: detachment observed; waiting for simulator save delay");
                     now
                 });
-                if now.duration_since(detached) >= STORE_DELAY {
+                // (not before the arrival in a region entered meanwhile: the
+                // request is sent once)
+                let arrived = world.movement_complete && !world.teleporting;
+                if arrived && now.duration_since(detached) >= STORE_DELAY {
                     self.save_pending = false;
                     self.candidate = None;
                     self.attach(world, Phase::Restore, now);

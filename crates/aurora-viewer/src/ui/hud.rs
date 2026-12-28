@@ -273,7 +273,7 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
         if !world.rlva.hover_visible(o.full_id, true) {
             continue;
         }
-        if o.text_color[3] == 0 || !scene.gpu.get(idx).is_some_and(|g| g.hud && g.owner_avatar == own) {
+        if o.text_color[3] == 0 || !scene.gpu.get(idx).is_some_and(|g| g.hud && g.owner_avatar == own) || world.hud_put_away(idx) {
             continue;
         }
         let Some((pos, _, _)) = Scene::object_transform(world, idx, now, 0) else {
@@ -315,6 +315,9 @@ pub struct PlateFrame<'a> {
 
 /// An object's floating text, as it will be painted.
 struct ObjectText {
+    /// Its object, which frame generation follows from frame to frame
+    /// (`aurora_render::world_label_of`).
+    id: uuid::Uuid,
     distance: f32,
     /// Where it stands in the world, for the scene to hide it.
     at: Vec3,
@@ -680,15 +683,19 @@ pub fn object_bubbles(
         .zip(lifts)
         .map(|((spot, foot, bubble), lift)| {
             let top = Pos2::new(foot.x, foot.y - lift - bubble.size.y);
-            (spot.highlighted, spot.distance, spot.at, top, bubble)
+            (spot.highlighted, spot.distance, spot.at, spot.id, top, bubble)
         })
         .collect();
     // far first; those over a highlighted text last, in front of the scene
     // as that text is (`draw`: no depth test while highlighted)
     bubbles.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
     let now_s = ctx.input(|i| i.time);
-    for (highlighted, _, at, top, bubble) in &bubbles {
-        aurora_render::world_label_at(ctx, (!highlighted).then_some(*at));
+    for (highlighted, _, at, speaker, top, bubble) in &bubbles {
+        if *highlighted {
+            aurora_render::world_label_at(ctx, None);
+        } else {
+            aurora_render::world_label_of(ctx, *at, &("object bubble", speaker));
+        }
         super::chat_bubbles::paint(&painter, p, bubble, *top, 1.0, settings.chat_bubble_opacity, plate, now_s);
     }
     aurora_render::world_label_at(ctx, None);
@@ -760,7 +767,7 @@ pub fn draw(
         // (AURORA_PROFILE: the avatars' turns and the texts' apart)
         let _scope = crate::frame_profile::Scope::new(if o.is_avatar() { "tags_avatars" } else { "tags_texts" });
         // the animation editor's mirror of us has no name tag
-        if !label_visible(world, idx, &o.full_id) {
+        if !label_visible(world, idx, &o.full_id) || scene.hides_loading_label(world, idx) {
             continue;
         }
         if !o.is_avatar() && !world.rlva.hover_visible(o.full_id, scene.gpu.get(idx).is_some_and(|g| g.hud)) {
@@ -1017,6 +1024,7 @@ pub fn draw(
             let alpha = if highlighted { 255.0 } else { c[3] as f32 * fade };
             let background = floating_text_background(settings, highlighted, fade, c).filter(|_| !worn(world, idx));
             texts.push(ObjectText {
+                id: o.full_id,
                 distance: d,
                 at: anchor,
                 screen: sp,
@@ -1039,7 +1047,7 @@ pub fn draw(
     texts.sort_by(|a, b| b.distance.total_cmp(&a.distance));
     let (highlighted, texts): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| t.highlighted);
     for t in texts {
-        aurora_render::world_label_at(ctx, Some(t.at));
+        aurora_render::world_label_of(ctx, t.at, &("floating text", t.id));
         super::floating_text::paint(
             &painter,
             t.text,
@@ -1057,8 +1065,12 @@ pub fn draw(
     tags.sort_by(|a, b| b.0.total_cmp(&a.0));
     let opacity = bubbles.as_ref().map_or(0.0, |b| b.opacity);
     for (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble) in tags {
-        // the scene hides what it has in front of this point
-        aurora_render::world_label_at(ctx, Some(at));
+        // the scene hides what it has in front of this point; frame
+        // generation follows the avatar's tag from frame to frame
+        match avatar {
+            Some(id) => aurora_render::world_label_of(ctx, at, &("name tag", id)),
+            None => aurora_render::world_label_at(ctx, Some(at)),
+        }
         let fade = (1.0 - (d - 40.0) / 24.0).clamp(0.35, 1.0) * alpha;
         let mut y = sp.y;
         // measure

@@ -109,6 +109,11 @@ impl Feed {
         self.recent.get(id).is_some_and(|until| Instant::now() < *until)
     }
 
+    /// The touches of these objects still waiting are not sent.
+    pub(super) fn drop_touches(&mut self, ids: &[Uuid]) {
+        self.touches.retain(|(_, id)| !ids.contains(id));
+    }
+
     fn reset(&mut self) {
         // Replies and reliable duplicates can arrive after closing or crossing.
         // Preserve their provenance and outstanding counts through the timeout.
@@ -281,7 +286,7 @@ impl App {
             .chain(self.inspect_prims())
             .filter_map(|(i, _)| self.world.objects.get(i).map(|o| o.full_id))
             .collect();
-        for_build(props, area_reads, &self.build.props, &used)
+        for_build(props, area_reads, &self.build.props, used, self.object_menu.take_property_ids())
     }
 
     pub(super) fn demo_area_search(&mut self, mode: &str) {
@@ -512,8 +517,7 @@ impl App {
                 }
             }
             Action::Edit(ids) => {
-                self.area_search_select(&ids);
-                if !self.build.selection.is_empty() {
+                if self.select_objects(&ids) && !self.build.selection.is_empty() {
                     self.build.open_build(crate::build::Tool::Edit);
                     self.build.edit_mode = crate::build::EditMode::Move;
                 }
@@ -521,21 +525,27 @@ impl App {
             }
             Action::Return(ids) => self.ask_return_objects(&ids),
             Action::Delete(ids) => {
-                // LLSelectMgr::selectDelete's question, on all their linksets
-                let flags: Vec<u32> = ids
-                    .iter()
-                    .filter_map(|id| self.world.objects.index_of_uuid(id))
-                    .flat_map(|idx| crate::build::family(&self.world, context_menu::linkset_root(&self.world, idx)))
-                    .filter_map(|i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&flags) {
-                    Some(text) => self.delete_confirm = Some((ids, text)),
+                // (checked again once confirmed)
+                let Some(ids) = self.selectable(&ids) else { return };
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Rows(ids), warning)),
                     None => self.delete_objects(&ids),
                 }
             }
             Action::Blacklist(ids) => {
-                for id in ids {
-                    self.derender(id, true);
+                // the rows chosen, never the rest of a selection of the build
+                // tools one of them is in; a linked part's row is that part
+                // alone (FSPanelAreaSearchList kills the row's own object)
+                let rows: Vec<(Uuid, Uuid)> = ids
+                    .iter()
+                    .filter_map(|id| {
+                        let idx = self.world.objects.index_of_uuid(id)?;
+                        let root = self.world.objects.get(context_menu::linkset_root(&self.world, idx))?;
+                        Some((*id, root.full_id))
+                    })
+                    .collect();
+                for (id, part) in blacklisted(&rows) {
+                    self.derender_one(id, true, part);
                 }
             }
             Action::Buy(id) => self.on_ctx_action(CtxAction::Buy(id)),
@@ -560,14 +570,84 @@ impl App {
         }
     }
 
-    fn area_search_select(&mut self, ids: &[Uuid]) {
+    /// Selects these objects for an action on them; false, with a notice,
+    /// when none can be (`selectable`).
+    pub(super) fn select_objects(&mut self, ids: &[Uuid]) -> bool {
+        let Some(ids) = self.selectable(ids) else { return false };
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        let selected = self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        if selected {
+            // (none left of them: the tools stay as they were)
+            self.settings.build.edit_linked &= self.build.selection.is_empty();
+        }
+        selected
     }
 
-    /// Delete to the trash, confirmed: the objects of several rows together.
+    /// Those of these objects the build tools take now; None, with a notice,
+    /// while their Replace holds the selection (the action would go to the
+    /// object being replaced instead), or when "Select only my objects" and
+    /// the options beside it, or RLVa, leave every one out (LLSelectMgr::
+    /// canSelectObject, where the action then does nothing without a word).
+    /// None too once they are all gone: what is selected then stays.
+    pub(super) fn selectable(&mut self, ids: &[Uuid]) -> Option<Vec<Uuid>> {
+        if self.replace_holds() {
+            return None;
+        }
+        let present: Vec<(Uuid, usize)> = ids
+            .iter()
+            .filter_map(|id| Some((*id, self.world.objects.index_of_uuid(id)?)))
+            .collect();
+        if present.is_empty() {
+            return None;
+        }
+        let idxs: Vec<usize> = present.iter().map(|(_, idx)| *idx).collect();
+        let together: HashSet<usize> = crate::build::selected_together(&self.world, &self.settings.build, &idxs)
+            .into_iter()
+            .collect();
+        let taken: Vec<Uuid> = present
+            .iter()
+            .filter(|(_, idx)| together.contains(idx))
+            .map(|(id, _)| *id)
+            .collect();
+        if taken.is_empty() {
+            // (what may not be selected at all is RLVa's: @edit, @fartouch…)
+            let text = if idxs.iter().any(|&idx| crate::build::selectable(&self.world, idx)) {
+                aurora_i18n::tr!("area-search-select-only-left-out")
+            } else {
+                aurora_i18n::tr!("rlva-blocked")
+            };
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("toolbar-command-area-search"),
+                text,
+                crate::world::notifications::Data::None,
+            );
+            return None;
+        }
+        Some(taken)
+    }
+
+    /// Whether the build tools' Replace holds the selection, with a notice
+    /// that says so.
+    fn replace_holds(&mut self) -> bool {
+        let holds = self.build.replacement_active();
+        if holds {
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("replace-button"),
+                aurora_i18n::tr!("replace-holds-selection"),
+                crate::world::notifications::Data::None,
+            );
+        }
+        holds
+    }
+
+    /// Delete to the trash, confirmed: the objects of the rows chosen, one
+    /// or several, and no other object selected before.
     pub(super) fn delete_objects(&mut self, ids: &[Uuid]) {
-        self.area_search_select(ids);
+        if !self.select_objects(ids) {
+            return;
+        }
         self.build.delete(&mut self.world);
         self.flush_build();
     }
@@ -827,11 +907,24 @@ fn for_build(
     props: Vec<ObjectProps>,
     area_reads: &HashSet<Uuid>,
     existing: &HashMap<Uuid, ObjectProps>,
-    used: &HashSet<Uuid>,
+    mut used: HashSet<Uuid>,
+    take_ids: impl IntoIterator<Item = Uuid>,
 ) -> Vec<ObjectProps> {
+    used.extend(take_ids);
     props
         .into_iter()
         .filter(|p| !p.full || !area_reads.contains(&p.object_id) || existing.contains_key(&p.object_id) || used.contains(&p.object_id))
+        .collect()
+}
+
+/// What the blacklist takes of these rows, each with its linkset's root: the
+/// row's object, and whether it is a linked part taken alone. A part whose
+/// root is chosen too goes with it, whichever row comes first: one entry
+/// brings the whole linkset back.
+fn blacklisted(rows: &[(Uuid, Uuid)]) -> Vec<(Uuid, bool)> {
+    rows.iter()
+        .filter(|(id, root)| id == root || !rows.iter().any(|(other, _)| other == root))
+        .map(|(id, root)| (*id, id != root))
         .collect()
 }
 
@@ -839,6 +932,19 @@ fn for_build(
 mod tests {
     use super::*;
     use glam::Quat;
+
+    #[test]
+    fn a_part_chosen_with_its_root_is_blacklisted_with_it_in_any_order() {
+        let [root, part, other_root, other_part] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let whole = vec![(root, false)];
+        assert_eq!(blacklisted(&[(root, root), (part, root)]), whole);
+        assert_eq!(blacklisted(&[(part, root), (root, root)]), whole);
+        assert_eq!(
+            blacklisted(&[(other_part, other_root), (root, root)]),
+            [(other_part, true), (root, false)],
+            "a part chosen without its root stays alone"
+        );
+    }
 
     #[test]
     fn area_search_asks_for_the_nearest_first_and_only_for_what_is_missing() {
@@ -929,10 +1035,11 @@ mod tests {
         let area_reads = props.iter().take(5999).map(|p| p.object_id).collect();
         let existing = HashMap::from([(props[0].object_id, props[0].clone())]);
         let used = HashSet::from([props[1].object_id]);
-        let build_props = for_build(props, &area_reads, &existing, &used);
+        let pending_take = [props[2].object_id];
+        let build_props = for_build(props, &area_reads, &existing, used, pending_take);
         assert_eq!(
             build_props.iter().map(|p| p.object_id.as_u128()).collect::<Vec<_>>(),
-            [1, 2, 5999, 6000]
+            [1, 2, 3, 5999, 6000]
         );
         assert_eq!(
             feed.props.len(),

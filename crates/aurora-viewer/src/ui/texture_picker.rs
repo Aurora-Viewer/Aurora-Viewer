@@ -28,7 +28,7 @@
 //! "Transparent" and "None" buttons, the UUID field, and lists
 //! materials for a PBR material (PICK_MATERIAL), plus published local previews.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
 use crate::world::inventory::{Inventory, actions};
 use crate::world::{LocalAssetRequest, World};
@@ -102,6 +102,15 @@ fn row_locked(inv: &Inventory, agent: Uuid, id: Uuid, required: u32) -> bool {
     actions::original(inv, id)
         .and_then(|id| inv.items.get(&id))
         .is_some_and(|item| lacks_rights(item, agent, required))
+}
+
+/// Why a row is greyed out under the rights `required` (`row_locked`).
+fn locked_text(required: u32) -> &'static str {
+    if required & actions::TRANSFER == 0 {
+        aurora_i18n::tr!("ui-texture-picker-copy-only")
+    } else {
+        aurora_i18n::tr!("build-ui-texture-drop-restricted")
+    }
 }
 
 /// A drop that needs copy and transfer (`drop_target_copy_transfer`): a
@@ -206,6 +215,9 @@ pub struct TexturePicker {
     original: Uuid,
     live_value: Uuid,
     cancelled: bool,
+    /// Cancel asked from outside the window (`ask_cancel`): the next `show`
+    /// closes it as its button does.
+    cancel_asked: bool,
     /// The targets hold different values and the highlighted inventory row
     /// has not been reported yet: the preview says "Multiple" and OK waits
     /// (LLUICtrl::setTentative on LLTextureCtrl and its floater,
@@ -219,6 +231,9 @@ pub struct TexturePicker {
     /// (LLFloaterTexturePicker::onBtnSetToDefault, onBtnBlank, onBtnNone:
     /// `setCanApply(true, true)` and the list's selection cleared).
     preset: bool,
+    /// Open over the photo mode's viewfinder (`open_items`): a window of its
+    /// own, kept where it is put there, over the viewfinder's controls.
+    over_photo: bool,
     pub(crate) generation: u64,
 }
 
@@ -372,9 +387,12 @@ impl TexturePicker {
         self.original = current;
         self.live_value = current;
         self.cancelled = false;
+        // (asked of the texture picked before)
+        self.cancel_asked = false;
         self.tentative = false;
         self.highlight_confirms = !current.is_nil();
         self.preset = false;
+        self.over_photo = false;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -397,6 +415,18 @@ impl TexturePicker {
         self.default = default;
         self.allow_none = allow_none;
         self.extra_buttons = true;
+    }
+
+    /// For the photo mode's light texture, which keeps what was chosen, not
+    /// its asset: the inventory's textures with the rights `required`, the
+    /// images of this PC, and "None". No other preset, no bake and no UUID
+    /// field: nothing without an item or a local image behind it.
+    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
+        self.open(title, current);
+        self.allow_none = true;
+        self.allow_local = true;
+        self.required_permissions = required;
+        self.over_photo = true;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.
@@ -455,6 +485,18 @@ impl TexturePicker {
         }
         self.live_value = value;
         Some(value)
+    }
+
+    /// Escape is the picker's own: open, with no eyedropper in hand, which
+    /// takes it itself. (So does a question over it, once it shows: the
+    /// caller looks for a dialog on top.)
+    pub(crate) fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open && !pipette::armed(ctx)
+    }
+
+    /// What its Cancel button does, at the next `show`.
+    pub(crate) fn ask_cancel(&mut self) {
+        self.cancel_asked = true;
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -614,6 +656,12 @@ impl TexturePicker {
             return Some(asset);
         }
         self.pipette_input(ctx, &world.inventory, world.agent_id);
+        if std::mem::take(&mut self.cancel_asked) && self.open {
+            self.open = false;
+            self.cancelled = true;
+            self.stop_pipette(ctx);
+            self.live_preview_warning = None;
+        }
         if !self.open {
             return None;
         }
@@ -671,17 +719,27 @@ impl TexturePicker {
         let size = Vec2::new(320.0, 720.0);
         // Adopt the portrait default once for layouts saved by the wider picker.
         // Later manual resizing remains part of the user's persisted layout.
-        let layout_id = egui::Id::unique("texture_picker").with("portrait_default");
+        // Over the viewfinder it starts at the left: the subject is in the
+        // middle, the light panel on the right.
+        let (window, corner) = if self.over_photo {
+            ("photo_light_texture", egui::pos2(24.0, screen.center().y - size.y * 0.5))
+        } else {
+            ("texture_picker", screen.center() - size * 0.5)
+        };
+        let layout_id = egui::Id::unique(window).with("portrait_default");
         let adopt_default = ctx.data_mut(|data| {
             let adopted = data.get_persisted::<bool>(layout_id).unwrap_or(false);
             data.insert_persisted(layout_id, true);
             !adopted
         });
         if adopt_default {
-            widgets::size_floater(ctx, "texture_picker", size);
+            widgets::size_floater(ctx, window, size);
         }
-        let mut floater = Floater::new("texture_picker", self.title.clone(), screen.center() - size * 0.5, size);
+        let mut floater = Floater::new(window, self.title.clone(), corner, size);
         floater.min_size = Vec2::new(320.0, 480.0);
+        if self.over_photo {
+            floater.order = egui::Order::Foreground;
+        }
         let preview_texture = self.preview_texture();
         floater.show(ctx, p, &mut open, |ui| {
             let radius = ui.visuals().window_corner_radius;
@@ -699,6 +757,9 @@ impl TexturePicker {
                             &mut self.material_view,
                             Vec2::splat(side),
                         );
+                        // the middle-drag pans the 3D view: not the auto-scroll of
+                        // Preferences › Accessibility › Scrolling in the list around it
+                        crate::ui::scroll_area::claim_middle(ui, &response);
                         #[cfg(test)]
                         ui.ctx()
                             .data_mut(|data| data.insert_temp(egui::Id::unique("picker_material_scene"), response.rect));
@@ -905,6 +966,8 @@ impl TexturePicker {
                 // reopening or a live text-size change.
                 let base = if self.extra_buttons {
                     if self.materials { 200.0 } else { 240.0 }
+                } else if self.allow_none {
+                    122.0
                 } else {
                     90.0
                 };
@@ -1084,7 +1147,7 @@ impl TexturePicker {
             let mut menu = (self.source != 1).then(|| super::inventory::picker_menu::Rows::begin(ctx, session));
             let mut menu_open = false;
             let demo_rows = demo_menu_input() || demo_keys_input();
-            let mut scroll = egui::ScrollArea::vertical();
+            let mut scroll = crate::ui::scroll_area::ScrollArea::vertical();
             if self.reveal_selection {
                 let row = if self.source == 1 {
                     locals.iter().position(|(id, _)| Some(**id) == self.selected).map(|index| index + 1)
@@ -1243,7 +1306,7 @@ impl TexturePicker {
                             );
                         let response = if cut { response.on_hover_text(&name) } else { response };
                         let response = if locked {
-                            response.on_hover_text(aurora_i18n::tr!("build-ui-texture-drop-restricted"))
+                            response.on_hover_text(locked_text(required))
                         } else {
                             response
                         };
@@ -1309,11 +1372,15 @@ impl TexturePicker {
             let local_top = ui.cursor().top();
             if local_tab {
                 // LLFloaterTexturePicker's local mode: Add, Remove, Upload.
+                // (no Upload over the photo mode, which hides the importer it
+                // opens)
+                let upload = !self.over_photo;
                 ui.add_space(6.0);
                 let chosen_local = self.selected.filter(|asset| world.local_assets.contains_key(asset));
                 ui.horizontal(|ui| {
                     let gap = ui.spacing().item_spacing.x;
-                    let size = Vec2::new((ui.available_width() - 2.0 * gap) / 3.0, 26.0);
+                    let buttons = if upload { 3.0 } else { 2.0 };
+                    let size = Vec2::new((ui.available_width() - (buttons - 1.0) * gap) / buttons, 26.0);
                     let flat = widgets::ActionKind::Flat;
                     if widgets::action_button(ui, p, "plus", aurora_i18n::tr!("common-add"), flat, size)
                         .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-add-tip"))
@@ -1331,9 +1398,10 @@ impl TexturePicker {
                         self.selected = None;
                         self.uuid_text.clear();
                     }
-                    if widgets::action_button_if(ui, p, "file-upload-filled", aurora_i18n::tr!("import-upload"), flat, size, enabled)
-                        .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-upload-tip"))
-                        .clicked()
+                    if upload
+                        && widgets::action_button_if(ui, p, "file-upload-filled", aurora_i18n::tr!("import-upload"), flat, size, enabled)
+                            .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-upload-tip"))
+                            .clicked()
                         && let Some(id) = chosen_local
                     {
                         world.local_asset_requests.push(LocalAssetRequest::Upload(id));
@@ -1381,12 +1449,9 @@ impl TexturePicker {
                     egui::ComboBox::from_id_salt("picker_bom")
                         .width(ui.available_width())
                         .selected_text(RichText::new(label).size(12.0))
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for (name, asset) in choices {
-                                if ui
-                                    .selectable_label(self.selected == Some(asset), RichText::new(name).size(12.0))
-                                    .clicked()
-                                {
+                                if widgets::choice_label(ui, self.selected == Some(asset), RichText::new(name).size(12.0)).clicked() {
                                     self.select(asset, None, true);
                                 }
                             }
@@ -1411,11 +1476,17 @@ impl TexturePicker {
                         self.uuid_from_user = true;
                     }
                 });
+            } else if self.allow_none {
+                let size = Vec2::new(ui.available_width(), 26.0);
+                if widgets::flat_button_sized(ui, p, aurora_i18n::tr!("common-none-2"), size).clicked() {
+                    self.select(Uuid::nil(), None, true);
+                    self.preset = true;
+                }
             }
             let message = if self.pipette_error {
                 // the greyed-out rows' own reason
                 if self.pipette_restricted {
-                    aurora_i18n::tr!("build-ui-texture-drop-restricted")
+                    locked_text(self.required_permissions)
                 } else if self.materials {
                     aurora_i18n::tr!("picker-pipette-no-material")
                 } else {
@@ -2246,6 +2317,18 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    /// The live preview's question waits for a double click: Escape is still
+    /// the picker's meanwhile.
+    #[test]
+    fn a_question_not_shown_yet_leaves_escape_to_the_picker() {
+        let ctx = egui::Context::default();
+        let mut picker = TexturePicker::default();
+        assert!(!picker.takes_escape(&ctx), "closed");
+        picker.open("Texture", Uuid::nil());
+        picker.live_preview_warning = Some(1e9);
+        assert!(picker.takes_escape(&ctx));
+    }
 
     #[test]
     fn pipette_is_shared_by_plain_build_and_material_pickers_and_restores_on_cancel() {

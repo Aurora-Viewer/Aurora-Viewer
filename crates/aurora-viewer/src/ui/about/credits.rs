@@ -84,7 +84,6 @@ pub const AUTHORS: &[&str] = &[
     "Arcane Portal",
     "Armin Weatherwax",
     "Arrehn Oberlander",
-    "Ayamo Nozaki",
     "Ayane Lyla",
     "Beq Janus",
     "Belen Masia",
@@ -128,9 +127,11 @@ pub const AUTHORS: &[&str] = &[
     "Mister Acacia",
     "MJP",
     "Modular Systems",
+    "Morten S. Mikkelsen",
     "nhede Core",
     "Nicky Dasmijn",
     "NiranV Dean",
+    "nya",
     "Oren Hurvitz",
     "PanteraPolnocy",
     "paperwork",
@@ -155,6 +156,7 @@ pub const AUTHORS: &[&str] = &[
     "Techwolf Lupindo",
     "Testicular Slingshot",
     "The Khronos Group",
+    "The mikktspace Library Developers",
     "Tinker",
     "Tonya Souther",
     "Tozh Taurog",
@@ -253,7 +255,7 @@ fn lists() -> &'static Lists {
 /// their roles.
 pub fn show(ui: &mut egui::Ui, p: &Palette, to_end: bool) {
     let lists = lists();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("about_credits")
         .auto_shrink([false, false])
         .show(ui, |ui| {

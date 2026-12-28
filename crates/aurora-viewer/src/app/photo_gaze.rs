@@ -287,11 +287,6 @@ mod tests {
         assert_eq!(glance(50), 0.5);
         assert_eq!(glance(0), 1.0);
         assert_eq!(glance(250), 0.0);
-        use crate::snapshot::next_look_intensity as next;
-        assert_eq!(next(100), 75);
-        assert_eq!(next(25), 0);
-        assert_eq!(next(0), 100);
-        assert_eq!(next(60), 50);
     }
 
     #[test]

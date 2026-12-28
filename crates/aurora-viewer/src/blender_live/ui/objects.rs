@@ -814,6 +814,9 @@ fn quick_look(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol
         live.quick_pose.1.clone(),
     )
     .on_hover_text(aurora_i18n::tr!("blender-live-quick-look-drag"));
+    // the middle-drag pans the 3D view: not the auto-scroll of
+    // Preferences › Accessibility › Scrolling in the list around it
+    crate::ui::scroll_area::claim_middle(ui, &response);
     if source.rigged() && live.quick_pose.1.is_some() {
         let bend = aurora_i18n::tr!(
             "blender-live-quick-look-bend",
@@ -915,7 +918,7 @@ fn placement(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol:
                     // a flat button like its neighbours, its menu under it
                     let response = widgets::flat_button(ui, p, label);
                     menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             for (point, is_hud, name) in &live.attach_choices {
                                 if *is_hud == hud && menu::item(ui, p, if hud { "device-desktop-filled" } else { "man-filled" }, name) {
                                     live.object_action = Some((source.id, Action::Attach(*point)));

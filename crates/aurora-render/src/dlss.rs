@@ -1430,6 +1430,9 @@ mod sl {
             /// Whether the window takes frames; None from an sl-ngx built
             /// before it.
             pub get_window: Option<unsafe extern "C" fn(*mut c_void, *mut Window) -> vk::Result>,
+            /// Its question before each present, whether the window showed
+            /// the last; None from an sl-ngx built before it.
+            pub set_gate: Option<unsafe extern "C" fn(*mut c_void, *const Gate) -> vk::Result>,
         }
 
         /// `SLNGX_PACE_VERSION`
@@ -1463,6 +1466,18 @@ mod sl {
             pub frames_dropped: u64,
             pub image_timeouts: u64,
             pub presented_timeouts: u64,
+        }
+
+        /// `SLNGX_GATE_VERSION`
+        pub const GATE_VERSION: u32 = 1;
+
+        /// `SlngxPresentGate`
+        #[repr(C)]
+        pub struct Gate {
+            pub version: u32,
+            pub user: *mut c_void,
+            pub shown: unsafe extern "C" fn(*mut c_void, u64) -> u32,
+            pub present: unsafe extern "C" fn(*mut c_void),
         }
     }
 
@@ -1627,6 +1642,7 @@ mod sl {
                         pace: as_fn(symbol(handle, c"slngxPresenterPace")),
                         get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
                         get_window: as_fn(symbol(handle, c"slngxPresenterGetWindow")),
+                        set_gate: as_fn(symbol(handle, c"slngxPresenterSetGate")),
                     };
                     if fns.pace.is_none() {
                         log::info!(
@@ -3691,7 +3707,11 @@ mod imp {
             Ok((raw, rr)) => {
                 INSTANCE.store(true, Ordering::Relaxed);
                 RR_INSTANCE.store(rr, Ordering::Relaxed);
-                // Linux's is wgpu-hal's own, with the layer when asked
+                // Linux's is wgpu-hal's own, with the layer when asked.
+                // Windows' stays without it: once the instance has the
+                // layer and debug_utils, Streamline 2.14 registers its own
+                // messenger, which passes each message to its log as a
+                // printf format, and the `%` of SPIR-V messages crash it
                 #[cfg(windows)]
                 if let Some(text) = crate::main_thread::validation_unreached(
                     desc.flags,
@@ -3947,20 +3967,20 @@ mod imp {
             #[cfg(not(target_os = "linux"))]
             let _ = with_fg;
             // the driver's fault report, where it is offered (gpu_diagnostics)
-            let mut fault_feature = fault.feature();
+            let mut fault_feature = fault.features();
             // SAFETY: features, limits and hints are the descriptor's, as
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
             // device, and only adds extensions, queues and features the
             // device supports, the feature structure outliving the call;
             // a refusal is wgpu-hal's panic, taken as the error while the
-            // fault report is asked for (gpu_diagnostics::refusal_as_error)
-            let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
-                raw_adapter.open_with_callback(
-                    desc.required_features,
-                    &limits,
-                    &desc.memory_hints,
-                    Some(Box::new(|args| {
+            // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error)
+            let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
+                crate::geometry_memory::open_hal(
+                    &raw_adapter,
+                    (desc.required_features, &limits, &desc.memory_hints),
+                    fault.geometry,
+                    Box::new(|args| {
                         fault.add(args.extensions, args.create_info, &mut fault_feature);
                         added = device_extensions(lib, &raw_adapter).map(|mut wanted| {
                             if with_rr && let Some(extra) = rr_device_extensions(lib, &raw_adapter, &wanted) {
@@ -3987,7 +4007,7 @@ mod imp {
                                 }
                             }
                         });
-                    })),
+                    }),
                 )
             });
             (opened, added, rr, fg)
@@ -3996,19 +4016,17 @@ mod imp {
         // devices for super resolution alone: `RR_INSTANCE`)
         let with_rr = rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed);
         let with_fg = cfg!(target_os = "linux");
-        // each way below asks for the driver's fault report again, and one
-        // refused with it opens that way without it, all else kept
-        // (gpu_diagnostics reads the device's own extension list)
+        // each way below asks for the geometry's queue and the driver's fault
+        // report again, and one refused with them opens that way without them,
+        // all else kept (gpu_diagnostics reads the device's own extension list)
         let attempt = |with_rr: bool, with_fg: bool| {
-            let tried = open(with_rr, with_fg, fault);
-            match &tried.0 {
-                Err(e) if fault.enabled => {
-                    log::warn!("DLSS: device with the driver's fault report failed: {e}: opening it without");
-                    let mut without = *fault;
-                    without.disable();
-                    open(with_rr, with_fg, &without)
+            let mut plan = *fault;
+            loop {
+                let tried = open(with_rr, with_fg, &plan);
+                match &tried.0 {
+                    Err(e) if plan.asks() => plan.refused(e),
+                    _ => break tried,
                 }
-                _ => tried,
             }
         };
         let (mut opened, mut added, mut rr, mut fg) = attempt(with_rr, with_fg);
@@ -4768,25 +4786,69 @@ mod imp {
         /// again each frame; the sleep and the markers go on, as on
         /// Windows (`fg_win.reflex_refused`)
         mode_refused: bool,
+        /// what the presenter's thread asks before each present
+        /// ([`Presenter::set_gate`]): let go once it is destroyed, and kept
+        /// for good where it was not
+        gate: Option<std::mem::ManuallyDrop<crate::present_gate::Side>>,
     }
 
     #[cfg(target_os = "linux")]
     impl Presenter {
         /// The presenter on `surface`, which no swapchain uses (renderer.rs
         /// drops the window's configured surface and makes it afresh), at
-        /// `config`'s size and format. Err with the reason: frame
+        /// `config`'s size and format. `gate`: the window's present gate,
+        /// where it has one (present_gate.rs). Err with the reason: frame
         /// generation then presents the prototype's way.
         pub(crate) fn new(
             device: &wgpu::Device,
             lost: &DeviceLost,
             surface: &wgpu::Surface<'_>,
             config: &wgpu::SurfaceConfiguration,
+            gate: Option<crate::present_gate::Side>,
         ) -> Result<Self, crate::dlss_fg::FgRefusal> {
             use crate::dlss_fg::FgRefusal;
             let lib = sl::loaded().ok_or_else(|| FgRefusal::Failed(String::from("no sl-ngx")))?;
             let fns = lib.presenter.as_ref().ok_or(FgRefusal::OldSlNgx)?;
             let bits = presenter_device().ok_or(FgRefusal::NoQueue)?;
-            Self::make(device, lost, surface, config, lib, fns, bits).map_err(FgRefusal::Failed)
+            let mut made = Self::make(device, lost, surface, config, lib, fns, bits).map_err(FgRefusal::Failed)?;
+            if let Some(gate) = gate {
+                made.set_gate(gate);
+            }
+            Ok(made)
+        }
+
+        /// The presenter asks `side` before each present whether the window
+        /// showed the last, and so never enters one that waits for a hidden
+        /// window with no limit, holding the main thread's Reflex sleep.
+        fn set_gate(&mut self, side: crate::present_gate::Side) {
+            use std::ffi::c_void;
+            type Shared = std::sync::Mutex<Box<dyn crate::present_gate::PresentGate>>;
+            unsafe extern "C" fn shown(user: *mut c_void, ns: u64) -> u32 {
+                // SAFETY: the `Shared` handed over below, held until the
+                // presenter is destroyed
+                let side = unsafe { &*user.cast::<Shared>() };
+                crate::present_gate::with(side, |s| s.shown(std::time::Duration::from_nanos(ns))).into()
+            }
+            unsafe extern "C" fn present(user: *mut c_void) {
+                // SAFETY: as in `shown`
+                crate::present_gate::with(unsafe { &*user.cast::<Shared>() }, |s| s.tag());
+            }
+            let gate = sl::present::Gate {
+                version: sl::present::GATE_VERSION,
+                user: std::sync::Arc::as_ptr(&side).cast_mut().cast(),
+                shown,
+                present,
+            };
+            // SAFETY: under the lock, the presenter live on its start; `gate`
+            // lives through the call, its `user` as long as the presenter
+            // may call it (`end`)
+            let r = self.call(|fns, raw| fns.set_gate.map(|f| unsafe { f(raw, &gate) })).flatten();
+            if r == Some(vk::Result::SUCCESS) {
+                self.gate = Some(std::mem::ManuallyDrop::new(side));
+                log::info!("DLSS frame generation: sl-ngx's presenter waits for the compositor to show each frame, a bounded time");
+            } else {
+                log::info!("DLSS frame generation: sl-ngx's presenter waits for a hidden window in the driver ({r:?})");
+            }
         }
 
         fn make(
@@ -4923,6 +4985,7 @@ mod imp {
                 token: None,
                 latency_failed: false,
                 mode_refused,
+                gate: None,
             })
         }
 
@@ -5326,6 +5389,8 @@ mod imp {
                         // SAFETY: under the lock, the presenter live on
                         // its start, taken out of it above
                         unsafe { (fns.destroy)(self.raw as *mut std::ffi::c_void) };
+                        // (its thread is over)
+                        drop(self.gate.take().map(std::mem::ManuallyDrop::into_inner));
                     }
                 }
             } else {
@@ -9628,7 +9693,7 @@ impl SimMarks {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "de3d72fcc3c392cf4a8fad0fa0da4b3bda8714f2";
+pub(crate) const SL_NGX_COMMIT: &str = "305c8a934cbd2904e068f63e3e1f37c784143337";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

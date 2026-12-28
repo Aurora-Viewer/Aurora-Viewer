@@ -224,6 +224,9 @@ pub enum Part {
     ExtrasLostTextures,
     /// Ban lines, portals and the other animated markers (`Extras`).
     ExtrasLines,
+    /// `Scene::follow_land`: the coarse land map, the water left out under
+    /// the land (just after the `Extras` step, in the lists').
+    ExtrasLand,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -257,7 +260,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 45] = [
+    pub const ALL: [Part; 46] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -290,6 +293,7 @@ impl Part {
         Part::ExtrasClouds,
         Part::ExtrasLostTextures,
         Part::ExtrasLines,
+        Part::ExtrasLand,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -349,6 +353,7 @@ impl Part {
             Part::ExtrasClouds => "clouds",
             Part::ExtrasLostTextures => "lost_textures",
             Part::ExtrasLines => "lines",
+            Part::ExtrasLand => "land_map",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",
@@ -499,6 +504,9 @@ struct Period {
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
+    /// The automatic exposure's dispatch, then the local exposure's (inside
+    /// g_post).
+    gpu_exposure: [f32; 2],
     gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
@@ -893,6 +901,9 @@ impl FrameProfile {
         p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
+        for (sum, ms) in p.gpu_exposure.iter_mut().zip(render.gpu_exposure.unwrap_or_default()) {
+            *sum += ms;
+        }
         p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);
@@ -1385,6 +1396,14 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)
     let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
+    // the automatic exposure's dispatch and the local exposure's, alone
+    // (inside g_post; 0 while off)
+    let _ = write!(
+        out,
+        " g_exposure={:.3} g_local_exposure={:.3}",
+        p.gpu_exposure[0] / gpu_n,
+        p.gpu_exposure[1] / gpu_n
+    );
     // the far terrain's draws alone (inside g_objects; 0 while off), its
     // patches and the video memory it holds
     let _ = write!(
@@ -1576,6 +1595,23 @@ impl Drop for Scope {
     }
 }
 
+/// What the main thread does between two frames (the `between` lap), in named
+/// steps ([`step`]): a slow frame's line then says where it waited.
+#[derive(Default)]
+pub struct Loop(Option<Instant>);
+
+impl Loop {
+    /// A frame is over: what follows stands before the next one.
+    pub fn start(&mut self) {
+        self.0 = collecting().then(Instant::now);
+    }
+
+    /// The part `name` ends here, and another begins.
+    pub fn turn(&mut self, name: &'static str) {
+        self.0 = self.0.map(|started| step(name, started));
+    }
+}
+
 fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
     match steps.iter_mut().find(|(n, _)| *n == name) {
         Some((_, total)) => *total += ms,
@@ -1708,7 +1744,7 @@ mod tests {
         assert!(l.contains(" r_finish=0.00 ") && l.contains(" g_objects=0.000 "), "{l}");
         assert!(
             l.contains(
-                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
+                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_exposure=0.000 g_local_exposure=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
             ),
             "{l}"
         );
@@ -1952,7 +1988,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 e_land_map=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"

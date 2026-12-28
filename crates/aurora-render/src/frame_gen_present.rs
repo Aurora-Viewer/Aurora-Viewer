@@ -50,6 +50,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::outside::NoImage;
 use crate::pipeline_cache::CachedPipelines;
 
 /// Offscreen images in turn: the frame being drawn, the one the pacing
@@ -150,22 +151,22 @@ pub(crate) fn open_with_present_queue(
         log::info!("frame gen: the graphics family has {count} queue(s), the presents share wgpu's");
         return None;
     }
-    let mut fault_feature = fault.feature();
+    let mut fault_feature = fault.features();
     // SAFETY: the callback only raises the first family's queue count to
     // two, which the family offers, and adds the driver's fault report
     // where it is offered (its feature outliving the call); it removes
     // nothing. A refusal is wgpu-hal's panic, taken as the error while the
-    // fault report is asked for (gpu_diagnostics::refusal_as_error).
-    let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
-        hal_adapter.open_with_callback(
-            descriptor.required_features,
-            &descriptor.required_limits,
-            &descriptor.memory_hints,
-            Some(Box::new(|args: hal::vulkan::CreateDeviceCallbackArgs| {
+    // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error).
+    let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
+        crate::geometry_memory::open_hal(
+            &hal_adapter,
+            (descriptor.required_features, &descriptor.required_limits, &descriptor.memory_hints),
+            fault.geometry,
+            Box::new(|args| {
                 let first = args.queue_create_infos[0];
                 args.queue_create_infos[0] = first.queue_priorities(&PRIORITIES);
                 fault.add(args.extensions, args.create_info, &mut fault_feature);
-            })),
+            }),
         )
     });
     drop(hal_adapter);
@@ -461,7 +462,10 @@ impl Presenter {
         };
         let thread = std::thread::Builder::new()
             .name("frame gen pacing".into())
-            .spawn(move || pacer.run(rx))
+            .spawn(move || {
+                crate::render_thread::enter_render_thread();
+                pacer.run(rx)
+            })
             .ok();
         let real = std::array::from_fn(|i| reals[i].0.clone());
         let real_raw = std::array::from_fn(|i| reals[i].1.clone());
@@ -567,16 +571,17 @@ impl Presenter {
     /// The end of frame `frame`, drawn into `target`: the generated frame
     /// (`generated`: its picture and the scene before the interface)
     /// composed with the interface, and both handed to the pacing thread.
+    /// False for a frame drawn aside, which is not.
     pub(crate) fn present(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: u64,
         generated: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    ) {
+    ) -> bool {
         // (a frame drawn aside: its image still holds an older frame)
         if !self.held.handed(frame) {
-            return;
+            return false;
         }
         let slot = (frame % SLOTS as u64) as usize;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -619,6 +624,14 @@ impl Presenter {
                 sent: Instant::now(),
             });
         }
+        true
+    }
+
+    /// The images frame `frame` was handed over in, for the test modes'
+    /// files: the real frame, and the generated one as shown.
+    pub(crate) fn shown_images(&self, frame: u64) -> (&wgpu::Texture, &wgpu::Texture) {
+        let slot = (frame % SLOTS as u64) as usize;
+        (&self.real[slot], &self.composed_tex[slot])
     }
 }
 
@@ -1005,13 +1018,15 @@ impl Pacer {
         if self.lost.get() || crate::present::main_size() != (self.config.width, self.config.height) {
             return None;
         }
-        let image = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                crate::present::main_outdated();
+        let image = match crate::outside::image(self.surface.get_current_texture()) {
+            Ok(t) => t,
+            Err(why) => {
+                crate::present::main_no_image(why);
+                if matches!(why, NoImage::Outdated | NoImage::Lost) {
+                    crate::present::main_outdated();
+                }
                 return None;
             }
-            _ => return None,
         };
         // (read again: the acquire can wait, and a loss meanwhile leaves
         // the image acquired but not presented, nothing more on that device)
@@ -1026,7 +1041,7 @@ impl Pacer {
         draw(&mut encoder, &view, &self.plain, group);
         self.queue.submit([encoder.finish()]);
         let index = done_flag(&self.queue);
-        self.queue.present(image);
+        crate::present_apart::show(&self.queue, image);
         self.note(generated);
         Some(index)
     }
@@ -1723,6 +1738,7 @@ mod raw {
                 .ok()?;
                 let swapchains = [self.swapchain];
                 let indices = [index];
+                let apart = crate::present_apart::showing();
                 let presented = self.swapchain_fn.queue_present(
                     self.queue,
                     &vk::PresentInfoKHR::default()
@@ -1730,6 +1746,7 @@ mod raw {
                         .swapchains(&swapchains)
                         .image_indices(&indices),
                 );
+                drop(apart);
                 if presented == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {
                     crate::present::main_outdated();
                 }
