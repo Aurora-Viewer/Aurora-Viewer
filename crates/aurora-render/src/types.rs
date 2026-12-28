@@ -869,6 +869,9 @@ pub struct DrawLists {
     /// `reflection` without avatars, their attachments and animesh: what a
     /// static reflection probe captures (LLViewerWindow::cubeSnapshot).
     pub probe: Vec<ShadowCaster>,
+    /// The blended faces of those objects: a capture does not draw them, its
+    /// shadow map does.
+    pub probe_blend: Vec<ShadowCaster>,
     pub reflection_terrain: Vec<DrawCmd>,
     /// `reflection_terrain` of the PBR regions (their own shader).
     pub reflection_terrain_pbr: Vec<DrawCmd>,
@@ -1061,6 +1064,7 @@ impl DrawLists {
         self.reflection_blend.clone_from(&src.reflection_blend);
         self.reflection_blend_rigged = src.reflection_blend_rigged;
         self.probe.clone_from(&src.probe);
+        self.probe_blend.clone_from(&src.probe_blend);
         self.reflection_terrain.clone_from(&src.reflection_terrain);
         self.reflection_terrain_pbr.clone_from(&src.reflection_terrain_pbr);
         self.particles.clone_from(&src.particles);
@@ -1135,6 +1139,7 @@ impl DrawLists {
         self.reflection_blend.clear();
         self.reflection_blend_rigged = 0;
         self.probe.clear();
+        self.probe_blend.clear();
         self.reflection_terrain.clear();
         self.reflection_terrain_pbr.clear();
         self.particles.clear();
@@ -3191,6 +3196,10 @@ pub struct ProbeFrame {
     /// Index 0 is the default (sky) probe.
     pub probes: Vec<ProbeGpu>,
     pub capture: Option<ProbeCapture>,
+    /// The local lights of the probe being captured, chosen from its place
+    /// and held for its whole cube: `FrameParams::lights` are the camera's,
+    /// and would light the capture as the view happens to be turned.
+    pub lights: Vec<PointLight>,
     /// The captures draw one pass a frame (`CapturePass`), as by default,
     /// or both together (`AURORA_PROBE_SPLIT`): what the profile counts
     /// this frame's GPU time with.
@@ -4029,6 +4038,15 @@ mod tests {
         scene.hud_select_outline_child.push(cmd(35));
         scene.select_outline_prims.push(true, [1.0; 4], [cmd(36)]);
         scene.hud_select_outline_prims.push(false, [2.0; 4], [cmd(37)]);
+        let caster = |record| ShadowCaster {
+            cmd: cmd(record),
+            center: Vec3::ONE,
+            radius: 2.0,
+            alpha: true,
+            two_sided: false,
+        };
+        scene.probe.push(caster(40));
+        scene.probe_blend.push(caster(41));
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -4088,6 +4106,7 @@ mod tests {
         assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
+        assert_eq!((packet.probe[0].cmd.record, packet.probe_blend[0].cmd.record), (40, 41));
         assert_eq!(packet.select_faces[0].record, 6);
         assert_eq!(packet.select_outline_root[0].record, 32);
         assert_eq!(packet.select_outline_child[0].record, 33);
@@ -4559,7 +4578,7 @@ mod tests {
         }
         assert_eq!(sharing_a_bit(&flags), []);
         // the traced lights' count, a number in the word's top bits, takes
-        // none of theirs either (common.wgsl `light_traced`)
+        // none of theirs either (common.wgsl `light_cast`)
         let common = crate::common_wgsl();
         let number = |name: &str| -> u32 {
             let declared = format!("const {name}: u32 = ");

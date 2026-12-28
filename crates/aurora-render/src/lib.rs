@@ -176,6 +176,7 @@ mod host_memory;
 mod host_pool;
 pub mod hud;
 mod label_depth;
+mod lamp_casters;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
