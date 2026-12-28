@@ -1405,7 +1405,7 @@ impl Renderer {
     /// Whether the ray tracer drew the last frame that came back: not while
     /// it is being made, after ray tracing was turned on.
     pub fn rt_tracing(&self) -> bool {
-        self.rt_made != 0
+        self.last_stats.traced
     }
 
     /// Remember the weather headers and, for ray tracing, the pose itself.

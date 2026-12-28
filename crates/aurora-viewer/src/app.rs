@@ -14007,6 +14007,7 @@ impl App {
             let rt = &mut self.settings.ray_tracing;
             match step {
                 Step::Shadows => rt.enabled = true,
+                Step::Off => rt.enabled = false,
                 Step::Effects => (rt.lights, rt.indirect, rt.reflections) = (true, true, true),
             }
             gfx.renderer.apply_settings(self.photo_render_settings());
