@@ -3769,6 +3769,16 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
     }
 
+    /// Escape closes the right-click menu of the viewfinder's dock; true
+    /// when it was open.
+    pub(super) fn dock_menu_escape(&mut self) -> bool {
+        if !self.viewfinder_on() {
+            return false;
+        }
+        let events = self.gfx.as_mut().map(|g| &mut g.egui_state.egui_input_mut().events);
+        self.snapshots.vf.escape_dock_menu(events)
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: the dock's
     /// right-click menu closes, before what Edit shows, then a menu open
@@ -3776,11 +3786,9 @@ LUT_3D_SIZE {n}
     /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
-        if self.viewfinder_on() {
-            let events = self.gfx.as_mut().map(|g| &mut g.egui_state.egui_input_mut().events);
-            if self.snapshots.vf.escape_dock_menu(events) {
-                return true;
-            }
+        // (again here for a key other than Escape bound to this)
+        if self.dock_menu_escape() {
+            return true;
         }
         if self.photo_edit_asks() {
             return true;
