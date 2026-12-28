@@ -516,7 +516,7 @@ pub(crate) fn reconcile(
     let Some(toolbar) = settings.toolbar.as_ref() else {
         return Reconciled::Unchanged;
     };
-    if profile::snapshot(toolbar, layout, !settings.classic_bars) != selection.baseline {
+    if !profile::snapshot(toolbar, layout, !settings.classic_bars).same_interface(&selection.baseline) {
         return Reconciled::Unchanged;
     }
     let Ok(profile) = profile::read(&entry.text) else {
@@ -874,6 +874,28 @@ mod tests {
         assert_eq!(reconcile(&mut edited, &library, &layout, true), Reconciled::Unchanged);
         assert_eq!(edited.toolbar, kept);
         assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
+    }
+
+    /// Locking or unlocking the interface is no edit of it: the version
+    /// another account saved still comes in, and the lock stays (#7487).
+    #[test]
+    fn the_interface_lock_does_not_hold_back_another_accounts_version() {
+        let layout = Layout::default();
+        for locked in [false, true] {
+            let mut library = Library::memory();
+            let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+            let mut settings = crate::settings::Settings::default();
+            settings.toolbar.get_or_insert_default().locked = !locked;
+            selected(&mut settings, &library, studio, Uuid::nil());
+            settings.toolbar.as_mut().expect("bars").locked = locked;
+            library.put(Some(studio), "Studio", text(Preset::OldSchool));
+            assert_eq!(
+                reconcile(&mut settings, &library, &layout, true),
+                Reconciled::Updated,
+                "locked={locked}"
+            );
+            assert_eq!(settings.toolbar.as_ref().expect("bars").locked, locked, "the user's lock stays");
+        }
     }
 
     #[test]

@@ -116,7 +116,13 @@ impl View {
 
     pub fn dirty(&self, selected: Option<&Selection>) -> bool {
         match selected {
-            Some(selection) => selection.source == Source::Custom || self.snapshot.as_ref() != Some(&selection.baseline),
+            Some(selection) => {
+                selection.source == Source::Custom
+                    || !self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|current| current.same_interface(&selection.baseline))
+            }
             None => self.inferred.is_none(),
         }
     }
@@ -150,6 +156,46 @@ mod tests {
             assert!(!view.dirty(Some(&selection)), "reverting clears unsaved state");
             view.refresh(&original, &layout, settings.classic_bars);
             assert!(view.dirty(Some(&selection)), "the Aurora/Legacy base belongs to the snapshot");
+        }
+    }
+
+    /// The editor sets the lock aside, a save stores it as the user has it:
+    /// an interface saved while locked is saved all the same (#7487).
+    #[test]
+    fn the_interface_lock_is_no_unsaved_change() {
+        let layout = Layout::default();
+        let ctx = egui::Context::default();
+        for saved_locked in [false, true] {
+            let mut toolbar = Preset::OldSchool.layout(&layout);
+            toolbar.locked = saved_locked;
+            let mut state = super::super::ToolbarUi {
+                open: true,
+                islands: true,
+                ..Default::default()
+            };
+            state.notecards.use_library(super::super::saved::Library::memory());
+            state.notecards.open_save(None);
+            state.notecards.demo_save(&toolbar, &layout, true);
+            let selection = state.notecards.take_selection().expect("saved");
+            assert_eq!(selection.baseline.toolbar.locked, saved_locked);
+            // locked or unlocked since, the editor open or not
+            for locked in [false, true] {
+                for editing in [false, true] {
+                    toolbar.locked = locked;
+                    let suspended = editing && state.suspend_lock(&ctx, &mut toolbar);
+                    let mut view = View::default();
+                    view.refresh(&toolbar, &layout, true);
+                    assert!(
+                        !view.dirty(Some(&selection)),
+                        "saved_locked={saved_locked} locked={locked} editing={editing}"
+                    );
+                    let mut edited = toolbar.clone();
+                    edited.address_visible = Some(!edited.address_visible.unwrap_or(true));
+                    view.refresh(&edited, &layout, true);
+                    assert!(view.dirty(Some(&selection)), "an edit still is one");
+                    super::super::ToolbarUi::restore_lock(&mut toolbar, suspended);
+                }
+            }
         }
     }
 
