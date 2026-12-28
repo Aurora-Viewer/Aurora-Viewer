@@ -1661,7 +1661,11 @@ fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
         }
     }
     let far = max(max(abs(inward.x), abs(inward.y)), 1.0);
-    return textureLoad(scene_tex, clamp(own + vec2<i32>(round(inward / far)), vec2<i32>(0), last), 0).rgb;
+    var from_px = clamp(own + vec2<i32>(round(inward / far)), vec2<i32>(0), last);
+    if ((textureLoad(depth_tex, from_px, 0) > 0.0) != (depth > 0.0)) {
+        from_px = own; // (a thing a pixel wide: the step would leave it)
+    }
+    return textureLoad(scene_tex, from_px, 0).rgb;
 }
 
 // The sun glint under which its shadow is not looked up (water_pixel):
