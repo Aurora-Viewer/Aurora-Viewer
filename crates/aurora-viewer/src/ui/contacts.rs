@@ -208,7 +208,10 @@ enum Dialog {
         changes: Vec<(Uuid, i32)>,
         grant: bool,
     },
-    LeaveGroup(Uuid),
+    LeaveGroup {
+        group: Uuid,
+        requested: bool,
+    },
     /// AddFriendWithMessage.
     Friendship {
         to: Uuid,
@@ -427,7 +430,10 @@ impl ContactsUi {
 
     /// "Quit" of any group menu (GroupLeaveConfirmMember).
     pub fn ask_leave_group(&mut self, id: Uuid) {
-        self.dialog = Some(Dialog::LeaveGroup(id));
+        self.dialog = Some(Dialog::LeaveGroup {
+            group: id,
+            requested: false,
+        });
     }
 
     /// The right to modify our objects changed from a profile: asked first,
@@ -1921,7 +1927,7 @@ fn group_buttons(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Con
         world.groups.toggle_favorite(sel);
     }
     if side_button(ui, p, aurora_i18n::tr!("common-quit"), "", real) && world.rlva_can_leave_group(sel) {
-        st.dialog = Some(Dialog::LeaveGroup(sel));
+        st.ask_leave_group(sel);
     }
     ui.add_space(6.0);
     // FSFloaterContacts: under the group limit only
@@ -2342,6 +2348,32 @@ pub(super) fn set_color_button(ui: &mut egui::Ui, p: &Palette, id: &str, color: 
     changed.then(|| egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_rgba_unmultiplied())
 }
 
+/// LLGroupActions::processLeaveGroupDataResponse (Firestorm, indra/newview/
+/// llgroupactions.cpp; Alchemy has the same behavior) distinguishes a paid
+/// group from a free one. The membership list contains no fee: ask for the
+/// profile if it has not arrived, and do not confirm departure before it does.
+fn leave_group_confirmation(world: &mut World, group: Uuid, requested: &mut bool) -> (String, bool) {
+    let name = world.groups.group(&group).map(|g| g.name.clone()).unwrap_or_default();
+    match world.search.groups.get(&group) {
+        Some(profile) if profile.membership_fee > 0 => (
+            aurora_i18n::tr!(
+                "ui-contacts-leave-group-fee",
+                n = name,
+                fee = aurora_i18n::integer(i64::from(profile.membership_fee))
+            ),
+            true,
+        ),
+        Some(_) => (aurora_i18n::tr!("ui-contacts-leave-group-2", n = name), true),
+        None => {
+            if !*requested {
+                world.search.request_group(group);
+                *requested = true;
+            }
+            (aurora_i18n::tr!("ui-contacts-leave-group-checking-fee", n = name), false)
+        }
+    }
+}
+
 /// The pending confirmation or prompt, as a modal window.
 fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut ContactsUi, actions: &mut Vec<ContactsAction>) {
     let Some(d) = st.dialog.as_mut() else {
@@ -2353,6 +2385,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
         Dialog::RemoveFriends(_) | Dialog::RemoveSet(_) | Dialog::RemoveFromSet { .. } => ("trash-filled", widgets::ActionKind::Danger),
         _ => ("check", widgets::ActionKind::Primary),
     };
+    let mut can_confirm = true;
     let (title, text, ok, has_input) = match d {
         Dialog::RemoveFriends(ids) if ids.len() == 1 => (
             aurora_i18n::tr!("ui-contacts-remove-a-friend"),
@@ -2401,11 +2434,12 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
             aurora_i18n::tr!("common-yes"),
             false,
         ),
-        Dialog::LeaveGroup(g) => {
-            let n = world.groups.group(g).map(|g| g.name.clone()).unwrap_or_default();
+        Dialog::LeaveGroup { group, requested } => {
+            let (text, ready) = leave_group_confirmation(world, *group, requested);
+            can_confirm = ready;
             (
                 aurora_i18n::tr!("ui-contacts-leave-group"),
-                aurora_i18n::tr!("ui-contacts-leave-group-2", n = n.to_string()),
+                text,
                 aurora_i18n::tr!("common-quit"),
                 false,
             )
@@ -2546,7 +2580,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
-            if widgets::action_button(ui, p, icon, ok, kind, size).clicked() {
+            if widgets::action_button_if(ui, p, icon, ok, kind, size, can_confirm).clicked() {
                 done = Some(true);
             }
             // a warning has nothing to cancel
@@ -2583,7 +2617,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
                     .map(|(friend, rights)| ContactsAction::Net(NetCommand::GrantUserRights { friend, rights })),
             );
         }
-        Dialog::LeaveGroup(g) => actions.push(ContactsAction::Net(NetCommand::LeaveGroup(g))),
+        Dialog::LeaveGroup { group, .. } => actions.push(ContactsAction::Net(NetCommand::LeaveGroup(group))),
         Dialog::Friendship { to, message } => actions.push(ContactsAction::OfferFriendship { to, message }),
         Dialog::TeleportRequest { to, message } => actions.push(ContactsAction::Net(NetCommand::SendImDialog {
             to,
@@ -2639,6 +2673,62 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn leaving_a_group_waits_for_its_fee_and_warns_if_it_costs_to_rejoin() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let group = id(40);
+        let other = id(41);
+        world.groups.groups.push(aurora_net::GroupMembership {
+            id: group,
+            name: "Builders".into(),
+            insignia: Uuid::nil(),
+            powers: 0,
+            accept_notices: true,
+            list_in_profile: true,
+            contribution: 0,
+        });
+        world.search.groups.insert(
+            other,
+            aurora_net::search::GroupProfile {
+                id: other,
+                membership_fee: 0,
+                ..Default::default()
+            },
+        );
+
+        let mut requested = false;
+        let checking = aurora_i18n::tr!("ui-contacts-leave-group-checking-fee", n = "Builders");
+        assert_eq!(
+            leave_group_confirmation(&mut world, group, &mut requested),
+            (checking.clone(), false)
+        );
+        assert!(matches!(
+            &world.search.take_commands()[..],
+            [NetCommand::GroupProfileRequest(id)] if *id == group
+        ));
+        assert_eq!(leave_group_confirmation(&mut world, group, &mut requested), (checking, false));
+        assert!(world.search.take_commands().is_empty());
+
+        world.apply(aurora_net::NetEvent::GroupProfile(Box::new(aurora_net::search::GroupProfile {
+            id: group,
+            name: "Builders".into(),
+            membership_fee: 150,
+            ..Default::default()
+        })));
+        let paid = aurora_i18n::tr!("ui-contacts-leave-group-fee", n = "Builders", fee = aurora_i18n::integer(150));
+        assert_eq!(leave_group_confirmation(&mut world, group, &mut requested), (paid.clone(), true));
+
+        // Opening again with a cached fee does not need another request.
+        requested = false;
+        assert_eq!(leave_group_confirmation(&mut world, group, &mut requested), (paid, true));
+        assert!(!requested);
+        assert!(world.search.take_commands().is_empty());
+
+        world.search.groups.get_mut(&group).unwrap().membership_fee = 0;
+        let free = aurora_i18n::tr!("ui-contacts-leave-group-2", n = "Builders");
+        assert_eq!(leave_group_confirmation(&mut world, group, &mut requested), (free, true));
     }
 
     #[test]
