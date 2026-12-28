@@ -18559,6 +18559,21 @@ What the inventory must show with these scenarios:
     frame latency of 4 instead of 2 (`AURORA_FG_SWAPCHAIN_LATENCY`): with 2
     the pacing thread waited about 5 ms a frame for the compositor to give
     an image back, and held the render thread behind it.
+  - On Vulkan, `cargo test --workspace --locked frame_gen_present::raw::tests`
+    simulates a timeout before and after acquiring an image, late signalling,
+    copy failure, device loss and a rejected present without stalling a GPU.
+    A timeout before acquisition permits another attempt. Once an image is
+    acquired, an interrupted frame retires the presenter. The render thread
+    replaces the swapchain unless the device was lost. The retirement worker
+    keeps any outstanding acquire fence and submitted copy alive.
+    For the live control, use `AURORA_AA=7 AURORA_FSR_FG=1`,
+    `AURORA_DEMO_WINDOW_SIZE_SWITCH=700:860x540,760:1060x648,830:960x600`,
+    `AURORA_DEMO_AA_SWITCH=930:8,1060:9` and `AURORA_GPU_VALIDATION=1` in
+    demo mode. Confirm the second queue in the log, fresh frames after each
+    resize and both switches, and no new fence, image or queue validation
+    errors. Repeat with `AURORA_FG_END_APART=1` and then separately with
+    `AURORA_FG_PRESENT_QUEUE=0`. These runs exercise normal retirement and
+    fallback. They do not force a driver timeout.
   - The optical flow skips the search of its finest level (8 x 8 blocks at
     the window's size, three quarters of its work): its vectors there are
     the half-size level's, upscaled and matched at full size.

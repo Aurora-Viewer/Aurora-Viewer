@@ -16374,7 +16374,7 @@ impl Backend {
             // again here, the thread that owns the surface; not while
             // minimised, where it cannot be made: left for the restore, and
             // frame generation is off until then)
-            if !surface.minimised && crate::present::take_main_outdated() && !self.external {
+            if !self.external && !surface.minimised && crate::present::take_main_outdated() {
                 self.quiet_fsr_fg();
                 self.present_gate.release();
                 crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
