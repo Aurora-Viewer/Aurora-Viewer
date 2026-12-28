@@ -4789,6 +4789,23 @@ fn rlva_forced_wear_is_asked_again_once_its_object_came_and_left() {
     let mut world = parity_demo_world();
     let handle = world.main_region.unwrap();
     let item = Uuid::from_u128(0x7101);
+    // (without a Current Outfit the wear could not go out)
+    let cof = Uuid::from_u128(0x7100);
+    world.inventory.folders.insert(
+        cof,
+        crate::world::inventory::Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: cof,
+                parent: world.inventory.root,
+                type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: crate::world::inventory::FetchState::Fetched,
+            library: false,
+        },
+    );
     world.inventory.items.insert(
         item,
         aurora_net::inventory::InvItem {

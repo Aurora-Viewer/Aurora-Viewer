@@ -181,6 +181,8 @@ impl Host {
                         self.send(command, outfit.actor);
                     }
                 }
+            } else {
+                self.world.rlva_force_failed(&outfit.attachments);
             }
             return;
         }
@@ -191,7 +193,6 @@ impl Host {
     /// an outfit update, then the attachment requests that follow it.
     fn apply_action(&mut self, action: appearance::Action, actor: Uuid) {
         let mut attachments = appearance::attachments_for_action(&self.world.inventory, self.world.agent_id, &action);
-        let forced = matches!(action, appearance::Action::Force { .. });
         let Ok((change, sync)) = appearance::plan(&self.world.inventory, action, &self.world.outfit_attachment_points()) else {
             return;
         };
@@ -205,9 +206,6 @@ impl Host {
             // there, and that is where the user is told
             self.send(command, actor);
             return;
-        }
-        if forced {
-            self.world.rlva_force_sent(&attachments, self.now);
         }
         if let NetCommand::UpdateOutfit { change, .. } = &mut command {
             appearance::defer_attachment_links(&self.world.inventory, change, &worn_before, &mut attachments, self.world.agent_id);

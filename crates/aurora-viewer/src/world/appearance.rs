@@ -4426,49 +4426,81 @@ mod tests {
         );
     }
 
-    /// A forced wear refused for the attachment limit is tried again as soon
-    /// as the region gives another limit; one that was sent is not.
+    /// Over the attachment limit, a forced wear goes out once: its repeats
+    /// would each be refused and reload the outfit. It is tried again as soon
+    /// as the limit or the outfit changes, another batch is never held, and
+    /// nothing refused counts as on its way.
     #[test]
-    fn a_forced_wear_refused_for_the_limit_is_tried_under_a_new_one() {
-        for sent in [false, true] {
-            let mut world = super::super::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-            for event in crate::demo::events() {
-                world.apply(event);
-            }
-            // (OpenSim: the region gives the limit)
-            world.second_life = false;
-            world.inventory = fixture();
-            let item = Uuid::from_u128(990);
-            world.inventory.add_items(vec![InvItem {
-                id: item,
-                parent: world.inventory.root,
-                asset_type: 6,
-                inv_type: 6,
-                flags: 4,
-                name: "item".into(),
-                ..Default::default()
-            }]);
-            let action = Action::Force {
-                remove: Vec::new(),
-                wear: vec![WearRequest {
-                    item,
-                    replace: false,
-                    point: 0,
-                }],
-            };
-            let start = std::time::Instant::now();
-            let after = |ms| start + std::time::Duration::from_millis(ms);
-            assert!(!world.rlva_force_settled(&action, start));
-            if sent {
-                let attachments = attachments_for_action(&world.inventory, world.agent_id, &action);
-                world.rlva_force_sent(&attachments, start);
-            }
-            assert!(world.rlva_force_settled(&action, after(500)), "sent {sent}: a repeat waits");
-            let region = world.main_region.expect("a region");
-            world.regions.get_mut(&region).expect("the region").max_agent_attachments = Some(50);
-            assert_eq!(world.attachment_limit(), 50);
-            assert_eq!(world.rlva_force_settled(&action, after(1000)), sent, "sent {sent}: a new limit");
+    fn a_forced_wear_refused_for_the_limit_waits_for_a_change() {
+        let mut world = super::super::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
         }
+        // (OpenSim: the region gives the limit)
+        world.second_life = false;
+        world.inventory = fixture();
+        let template = world.inventory.items[&Uuid::from_u128(723)].clone();
+        let objects: Vec<_> = (8000..8042)
+            .map(|id| InvItem {
+                id: Uuid::from_u128(id),
+                ..template.clone()
+            })
+            .collect();
+        world.inventory.add_items(objects.clone());
+        let current = cof(&world.inventory).expect("current outfit");
+        let link = |world: &mut super::super::World, count: usize| {
+            let links: Vec<_> = objects[..count].iter().map(item_link).collect();
+            demo_replace(&mut world.inventory, Uuid::from_u128(1), current, &links);
+        };
+        let limited = |world: &mut super::super::World, limit| {
+            let region = world.main_region.expect("a region");
+            world.regions.get_mut(&region).expect("the region").max_agent_attachments = Some(limit);
+            assert_eq!(world.attachment_limit(), limit as usize);
+        };
+        let force = |remove: Vec<Uuid>, id: usize| Action::Force {
+            remove,
+            wear: vec![WearRequest {
+                item: objects[id].id,
+                replace: false,
+                point: 0,
+            }],
+        };
+        let start = std::time::Instant::now();
+        let after = |ms| start + std::time::Duration::from_millis(ms);
+        let taken = world.outfit_attachment_points().len();
+        let worn = 40 - taken;
+        link(&mut world, worn);
+        limited(&mut world, 40 - taken as u32);
+        let wear = force(Vec::new(), 41);
+        assert!(!world.rlva_force_settled(&wear, start), "refused, and the user is told");
+        assert!(world.rlva.requested_wears.is_empty(), "nothing is on its way");
+        assert!(world.rlva_force_settled(&wear, after(500)), "its repeat waits");
+        assert!(
+            !world.rlva_force_settled(&force(Vec::new(), 40), after(600)),
+            "another batch does not"
+        );
+        assert!(
+            !world.rlva_force_settled(&force(vec![objects[0].id], 41), after(700)),
+            "nor one that makes room"
+        );
+        world.rlva.requested_wears.clear();
+        // another limit, still too low
+        limited(&mut world, 39 - taken as u32);
+        assert!(!world.rlva_force_settled(&wear, after(1000)), "a new limit");
+        assert!(world.rlva_force_settled(&wear, after(1100)));
+        // an object taken off
+        link(&mut world, worn - 1);
+        assert!(!world.rlva_force_settled(&wear, after(1200)), "the outfit changed");
+        assert!(!world.rlva_force_settled(&wear, after(6300)), "tried again once old");
+        // room for it: on its way
+        limited(&mut world, 60);
+        assert!(!world.rlva_force_settled(&wear, after(6400)));
+        assert!(world.rlva.requested_wears.contains_key(&objects[41].id));
+        assert!(world.rlva_force_settled(&wear, after(6500)), "not asked twice");
+        // the outfit change failed: it never went out
+        let attachments = attachments_for_action(&world.inventory, world.agent_id, &wear);
+        world.rlva_force_failed(&attachments);
+        assert!(!world.rlva_force_settled(&wear, after(6600)), "asked again after a failure");
     }
 
     /// The bridge item: on while it is worn, whether the COF links it or not,

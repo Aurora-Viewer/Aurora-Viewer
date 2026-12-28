@@ -5317,6 +5317,7 @@ impl App {
                         }
                     }
                     Err(reason) => {
+                        self.world.rlva_force_failed(&self.appearance_ui.attachments);
                         self.appearance_ui.attachments.clear();
                         self.inventory_ui.message.clone_from(&reason);
                         self.appearance_ui.message = reason;
