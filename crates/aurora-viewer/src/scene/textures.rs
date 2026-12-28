@@ -1267,7 +1267,7 @@ impl Entry {
         }
         let fresh = std::mem::take(&mut self.host_retry);
         if fresh {
-            self.host_generation = self.host_generation.wrapping_add(1);
+            self.host_generation = next_host_generation();
         }
         Some(aurora_net::image_udp::Want {
             region,
@@ -1367,6 +1367,8 @@ impl Entry {
         self.fetch_key = 0;
         self.host_asked = false;
         if matches!(self.source, TexSource::Host { .. }) {
+            // (an answer already here is of before)
+            self.host_generation = next_host_generation();
             self.host_retry = true;
         }
         std::mem::take(&mut self.data)
@@ -4305,7 +4307,7 @@ impl TextureStreamer {
                     // crossing): an unfinished bake is asked of the new one,
                     // and one the old region did not have may be there.
                     *region = *now;
-                    e.host_generation = e.host_generation.wrapping_add(1);
+                    e.host_generation = next_host_generation();
                     e.clear_failures();
                 } else if unheld || e.gone {
                     // Acquired again (a rebuild, an appearance applied),
@@ -4352,7 +4354,7 @@ impl TextureStreamer {
                 && now != *region
             {
                 *region = now;
-                e.host_generation = e.host_generation.wrapping_add(1);
+                e.host_generation = next_host_generation();
                 e.clear_failures();
                 Self::settle(todo, counts, *id, e);
             }
@@ -8010,6 +8012,13 @@ fn texture_result_from<'a>(
 /// Levels that own their bytes, as [`texture_result_from`] takes them.
 fn owned_levels<'a>(levels: Vec<(u32, u32, Vec<u8>)>) -> Vec<Level<'a>> {
     levels.into_iter().map(|(w, h, level)| (w, h, Cow::Owned(level))).collect()
+}
+
+/// The number of a new request of a host bake, never given before: neither
+/// an entry evicted since nor one refreshed takes the answer to an older one.
+fn next_host_generation() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 fn next_asset_epoch(epoch: &mut u32) -> u32 {
@@ -16188,6 +16197,32 @@ mod tests {
             s.host_image_told(told);
         }
         assert!(s.entries[&id].gone);
+    }
+
+    /// An answer that was already here when its entry was evicted, or
+    /// refreshed, is not taken for that of the next request.
+    #[test]
+    fn a_host_bake_never_takes_the_answer_to_an_older_request() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x286B);
+        let ask = |s: &mut TextureStreamer| {
+            let e = s.entries.get_mut(&id).expect("entry");
+            (e.host_asked, e.want, e.refs) = (true, 0, 1);
+            e.host_want(id).expect("asked for").generation
+        };
+        s.acquire_in(&mut Slots::default(), id, host(0xB2));
+        let evicted = ask(&mut s);
+        s.entries.remove(&id);
+        s.acquire_in(&mut Slots::default(), id, host(0xB2));
+        let refreshed = ask(&mut s);
+        s.note_host_image(id, 42, evicted, None);
+        assert!(!s.entries[&id].gone, "the evicted entry's answer");
+        drop(s.entries.get_mut(&id).expect("entry").forget(1));
+        s.note_host_image(id, 42, refreshed, Some(vec![1; 20]));
+        assert!(!s.entries[&id].complete, "the answer of before the refresh");
+        let now = ask(&mut s);
+        s.note_host_image(id, 42, now, None);
+        assert!(s.entries[&id].gone, "its own answer");
     }
 
     /// An asset server's 404 kept from an evicted entry does not mark the
