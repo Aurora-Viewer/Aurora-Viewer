@@ -744,8 +744,9 @@ pub struct World {
     /// blocked left out, nothing recorded in do not disturb (LLAgent::heardChat
     /// from process_chat_from_simulator): what Look at Last Chatter frames.
     pub last_speaker: Option<Uuid>,
-    /// What the nearby chat's entry counts as unread: `chat_unread`, or only
-    /// the people's lines while `quiet_automated_chat` is on.
+    /// What the nearby chat's entry counts as unread (`counts_as_unread`): the
+    /// residents' and the objects' lines of `chat_unread`, or only the
+    /// people's while `quiet_automated_chat` is on.
     pub chat_badge: usize,
     /// Lines not sent by a person neither count as unread nor alert
     /// (Preferences › Chat, #741, off), given every frame by the app.
@@ -3020,16 +3021,23 @@ impl World {
     }
 
     fn push_chat(&mut self, line: ChatLine) {
-        if self.alerts(line.kind) {
+        if self.counts_as_unread(line.kind) {
             self.chat_badge += 1;
         }
         self.nearby_push(line);
         self.chat_unread += 1;
     }
 
-    /// A line of this kind counts as unread and may alert (keyword sound,
-    /// flash, system notification): always, or only a person's while the
-    /// option asks for it (#741).
+    /// A line of this kind raises the nearby chat's unread count: a
+    /// resident's or an object's, never a notice of the viewer (a friend
+    /// online or offline, the radar, a teleport).
+    fn counts_as_unread(&self, kind: ChatKind) -> bool {
+        kind != ChatKind::System && self.alerts(kind)
+    }
+
+    /// A line of this kind may alert (keyword sound, flash, system
+    /// notification): always, or only a person's while the option asks for
+    /// it (#741).
     pub(crate) fn alerts(&self, kind: ChatKind) -> bool {
         !(self.quiet_automated_chat && kind.is_automated())
     }
@@ -4223,6 +4231,11 @@ impl World {
                     self.objects.mark_saved(&ObjKey { region: handle, local_id });
                 }
                 applied
+            }
+            NetEvent::ObjectsUnchanged { handle, local_ids } => {
+                let at = self.received.unwrap_or_else(Instant::now);
+                self.objects.nothing_new(handle, &local_ids, at);
+                None
             }
             NetEvent::ObjectUpdates { handle, objects } => {
                 let me = self.agent_id;

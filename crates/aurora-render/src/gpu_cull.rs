@@ -799,6 +799,13 @@ pub fn face_bins_from(
         && o.flags & object_flags::NO_PROBE == 0
         && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
         && sphere_in(&frame.probe, c, r);
+    // the capture's shadow map too (cull.wgsl)
+    let probe_caster = !hidden
+        && fl & frame_flags::REFLECTIONS != 0
+        && fl & frame_flags::PROBE_SHADOW != 0
+        && o.flags & object_flags::NO_PROBE == 0
+        && r >= crate::probes::CASTER_MIN
+        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
@@ -806,12 +813,12 @@ pub fn face_bins_from(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters {
         return (0, false);
     }
     // small object culling is the camera's too
     let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
-    if !large && !captured {
+    if !large && !captured && !probe_caster {
         return (0, false);
     }
     let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
@@ -855,12 +862,7 @@ pub fn face_bins_from(
             }
         }
     }
-    if reflects
-        && fl & frame_flags::PROBE_SHADOW != 0
-        && o.flags & object_flags::NO_PROBE == 0
-        && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0)
-        && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r)
-    {
+    if probe_caster && (p != pass::BLEND || fl & frame_flags::BLEND_CASTS != 0) {
         m |= 1 << BIN_PROBE_SHADOW;
     }
     let solid = (pass::OPAQUE..=pass::MASK_2S).contains(&p);
@@ -2202,6 +2204,7 @@ mod tests {
         ] {
             assert_eq!(value(name), v, "{name}");
         }
+        assert!(src.contains(&format!("const PROBE_CASTER_MIN: f32 = {:?};", crate::probes::CASTER_MIN)));
         const { assert!(REGION_PRE2 + MAIN_BINS == REGIONS && REGION_PRE1 == BINS) };
     }
 
@@ -2718,6 +2721,44 @@ mod tests {
         // and no capture this frame: not drawn at all
         frame.sizes[3] &= !frame_flags::PROBE;
         assert_eq!(bins(&frame, 0.01), (0, false));
+    }
+
+    /// A wall drawn in a probe's capture casts its shadow there, however far
+    /// or small the camera sees it.
+    #[test]
+    fn what_a_probe_captures_casts_in_its_shadow_map() {
+        let mut frame = frame_for_tests();
+        frame.sizes[3] |= frame_flags::PROBE | frame_flags::PROBE_SHADOW;
+        frame.probe_eye = [45.0, 0.0, 0.0, 64.0];
+        frame.probe_shadow = crate::probes::shadow_matrix(Vec3::new(45.0, 0.0, 0.0), Vec3::Z).to_cols_array_2d();
+        let bin = 1 << BIN_PROBE_SHADOW;
+        let faces = [CullFace {
+            index_count: 30,
+            object: 0,
+            bits: pass::OPAQUE | FACE_FIRST,
+            ..CullFace::NONE
+        }];
+        let casts = |frame: &CullFrame, x: f32, radius: f32, flags: u32| {
+            let objects = [CullObject {
+                sphere: [x, 0.0, 0.0, radius],
+                flags: object_flags::ACTIVE | flags,
+                ..CullObject::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            face_bins(frame, &faces, &objects, &spheres, 0).0 & bin != 0
+        };
+        // past the camera's reflection distance (32 m)
+        assert!(casts(&frame, 50.0, 1.0, 0));
+        // too small for the camera, not for the map
+        assert!(casts(&frame, 50.0, 0.1, 0));
+        assert!(!casts(&frame, 50.0, crate::probes::CASTER_MIN * 0.9, 0), "under half a texel");
+        // by the camera, out of the map
+        assert!(!casts(&frame, -25.0, 1.0, 0));
+        // an avatar is in no capture
+        assert!(!casts(&frame, 50.0, 1.0, object_flags::NO_PROBE));
+        // the map is not drawn this frame
+        frame.sizes[3] &= !frame_flags::PROBE_SHADOW;
+        assert!(!casts(&frame, 50.0, 1.0, 0));
     }
 
     #[test]
@@ -3361,6 +3402,7 @@ mod tests {
             | frame_flags::WATER
             | frame_flags::WATER_AIR
             | frame_flags::PROBE
+            | frame_flags::PROBE_SHADOW
             | frame_flags::OCCLUSION
             | frame_flags::SHADOW_STATS
             | frame_flags::BLEND_CASTS;

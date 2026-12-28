@@ -3784,8 +3784,10 @@ struct Lights {
     sun_asks: wgpu::Buffer,
     sun_list: SunList,
     denoise: Denoise,
-    /// The lights listed this frame (the timer's log counts them).
+    /// The lights listed this frame ([`shadow_casters`]; the timer's log
+    /// counts them), and the buffer the passes read them from.
     listed: Vec<TracedLightU>,
+    casters: wgpu::Buffer,
     /// Where each light was last frame, by what it shines from
     /// (`PointLight::source_id`): how far it moved shortens its shadows'
     /// history.
@@ -5137,12 +5139,7 @@ impl RtShadows {
             rebased: 0,
             cpu: Cpu::default(),
             frame: 0,
-            lamps: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("rt lights list"),
-                size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            lamps: lamp_list(device, "rt lights list"),
             lamps_count: 0,
             lamps_moved: false,
             sun: ParamsU::zeroed(),
@@ -8151,6 +8148,7 @@ impl Lights {
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
             },
             listed: Vec::new(),
+            casters: lamp_list(device, "rt lights casters"),
             places: HashMap::new(),
             changes: crate::rt_light_changes::LightChanges::default(),
             timer: Timer::new(device, queue, 5),
@@ -8306,9 +8304,9 @@ fn posed_build_named(value: Option<&str>) -> wgpu::AccelerationStructureFlags {
     }
 }
 
-/// How many of the frame's first lights cast traced shadows, as
-/// Preferences set it: common.wgsl `shared_light` leaves the others
-/// unshadowed (the frame's `light_mode.z`, renderer.rs).
+/// How many of the frame's lights cast traced shadows, as Preferences set
+/// it (lamp_casters.rs, which has them come and go smoothly): common.wgsl
+/// `shared_light` leaves the others unshadowed.
 pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
@@ -8319,7 +8317,7 @@ type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
 /// The frame's lights as the traced passes read them, in the frame uniform's
 /// order, all of them: the hits of the indirect light and of the reflections
 /// are lit by each (rt_hit_plan.wgsl sends one ray at a hit, or four, however
-/// many lamps there are), and the view's own shadows take the first of them
+/// many lamps there are), and the view's own shadows take some of them
 /// ([`shadow_casters`]). With as many as cast traced shadows, a room of
 /// twenty lamps kept the bounce of the eight nearest the camera, others as
 /// the view turned. `places` is where each was last frame and how it was
@@ -8376,12 +8374,37 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
         .collect()
 }
 
-/// The lights of [`traced_lights`] whose shadows the view traces
-/// (rt_lights.wgsl): the first of them ([`traced_count`]), none unless the
-/// point lights' shadows are traced.
-fn shadow_casters(mut lamps: Vec<TracedLightU>, points: bool, tuning: crate::RtTuning) -> Vec<TracedLightU> {
-    lamps.truncate(if points { traced_count(tuning) } else { 0 });
+/// `lamps` ([`traced_lights`]) as the view's own shadows are traced
+/// (rt_lights.wgsl): up to the last that casts, each lighting by the share of
+/// its shadow it casts, so that the tracer draws it by that much.
+fn shadow_casters(lamps: &[TracedLightU], casters: &crate::lamp_casters::LampCasters) -> Vec<TracedLightU> {
+    let mut lamps = lamps[..lamps.len().min(casters.listed())].to_vec();
+    for (i, lamp) in lamps.iter_mut().enumerate() {
+        let cast = casters.cast(i);
+        for c in &mut lamp.color_falloff[..3] {
+            *c *= cast;
+        }
+    }
     lamps
+}
+
+fn lamp_list(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The lights of each screen column (light_tiles.rs), those of `set` alone.
+fn columns_of(mut columns: [[u32; 4]; crate::light_tiles::TILES / 2], set: [u32; 2]) -> [[u32; 4]; crate::light_tiles::TILES / 2] {
+    for pair in &mut columns {
+        for (k, word) in pair.iter_mut().enumerate() {
+            *word &= set[k % 2];
+        }
+    }
+    columns
 }
 
 impl RtShadows {
@@ -8471,6 +8494,7 @@ impl RtShadows {
         t: &Targets,
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
+        casters: &crate::lamp_casters::LampCasters,
         depth: &wgpu::TextureView,
         layer_drawn: bool,
         legacy_ao: u8,
@@ -8483,20 +8507,25 @@ impl RtShadows {
         let scene_group = self.scene_group(device, scene);
         // the frame's lights, for the hits the reflections and the indirect
         // light shade too (a photo's later rounds have the first's)
-        let lamps = match (round.first(), self.lights.as_mut()) {
-            (false, Some(l)) if l.points => self.lamps_still.clone(),
-            (false, _) => Vec::new(),
-            (true, Some(l)) => traced_lights(point_lights, &mut l.places, tuning),
-            (true, None) => traced_lights(point_lights, &mut HashMap::new(), tuning),
-        };
         if round.first() {
+            let lamps = match self.lights.as_mut() {
+                Some(l) => traced_lights(point_lights, &mut l.places, tuning),
+                None => traced_lights(point_lights, &mut HashMap::new(), tuning),
+            };
+            // the lamps whose shadows the view traces, in a list of their own
+            if let Some(l) = self.lights.as_mut() {
+                l.listed = if l.points { shadow_casters(&lamps, casters) } else { Vec::new() };
+                if !l.listed.is_empty() {
+                    queue.write_buffer(&l.casters, 0, bytemuck::cast_slice(&l.listed));
+                }
+            }
             if !lamps.is_empty() {
                 queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&lamps));
             }
             self.lamps_count = lamps.len() as u32;
             self.lamps_moved = lamps.iter().any(TracedLightU::moved);
             if round.still() {
-                self.lamps_still = lamps.clone();
+                self.lamps_still = lamps;
             }
         } else if std::mem::take(&mut self.lamps_moved) {
             // a lamp that moved since the view's last frame stands still
@@ -8505,6 +8534,12 @@ impl RtShadows {
                 lamp.hold();
             }
             put(device, queue, encoder, &self.lamps, bytemuck::cast_slice(&self.lamps_still), round);
+            if let Some(l) = self.lights.as_mut().filter(|l| !l.listed.is_empty()) {
+                for lamp in &mut l.listed {
+                    lamp.hold();
+                }
+                put(device, queue, encoder, &l.casters, bytemuck::cast_slice(&l.listed), round);
+            }
         }
         let (Some(l), Some(tlas), Some(lt)) = (self.lights.as_mut(), self.tlas.as_ref(), t.lights.as_ref()) else {
             return;
@@ -8524,13 +8559,14 @@ impl RtShadows {
             );
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
-        l.listed = shadow_casters(lamps, l.points, tuning);
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
         let normals = round.normal_mode(mesh_normals, ab_smooth_off());
         let tinted = l.points && lt.tinted;
-        let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
+        // (every lamp's, whether it casts or not: one that joins the casters
+        // did not come)
+        let traced = if l.points { point_lights } else { &[] };
         let changed = l
             .changes
             .update(traced, light.sky(), clip_from_world, camera, 1.0 / LIGHTS_HISTORY, valid);
@@ -8573,7 +8609,7 @@ impl RtShadows {
                 light.light_sets.forward[2],
                 light.light_sets.mode[0] as f32,
             ],
-            columns: light.light_sets.columns,
+            columns: columns_of(light.light_sets.columns, casters.set()),
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
             tuning: {
@@ -8628,7 +8664,7 @@ impl RtShadows {
                     view(1, depth),
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.lamps.as_entire_binding(),
+                        resource: l.casters.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -8665,7 +8701,7 @@ impl RtShadows {
                     view(1, depth),
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.lamps.as_entire_binding(),
+                        resource: l.casters.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -8702,7 +8738,7 @@ impl RtShadows {
                 view(1, depth),
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.lamps.as_entire_binding(),
+                    resource: l.casters.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -8726,7 +8762,7 @@ impl RtShadows {
             view(1, depth),
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: self.lamps.as_entire_binding(),
+                resource: l.casters.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
@@ -14224,9 +14260,9 @@ fn rule(v: vec4<f32>) -> f32 {{
         };
         let all = traced_lights(&[light(None), light(None)], &mut HashMap::new(), few);
         assert_eq!(all.len(), 2);
-        assert_eq!(shadow_casters(all.clone(), true, few).len(), 1);
-        assert_eq!(shadow_casters(all.clone(), true, crate::RtTuning::default()).len(), 2);
-        assert!(shadow_casters(all, false, few).is_empty());
+        let mut casters = crate::lamp_casters::LampCasters::default();
+        casters.still(2, traced_count(few));
+        assert!(shadow_casters(&all, &casters) == all[..1]);
         let crowd: Vec<_> = (0..MAX_TRACED_LIGHTS + 6).map(|_| light(None)).collect();
         assert_eq!(traced_lights(&crowd, &mut HashMap::new(), few).len(), MAX_TRACED_LIGHTS);
         for (lamps, count) in [(0, 1), (8, 8), (64, MAX_TRACED_LIGHTS), (500, MAX_TRACED_LIGHTS)] {
