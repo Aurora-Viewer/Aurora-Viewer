@@ -1642,7 +1642,7 @@ impl WorldMapUi {
             .selected_text(current)
             .width(ui.available_width() - 4.0)
             .truncate()
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 // listed while the combo is open only
                 let friends = mappable_friends(world);
                 if friends.is_empty() {
@@ -1650,7 +1650,7 @@ impl WorldMapUi {
                 }
                 for (id, name) in friends {
                     // by friend: the rows move when one comes online
-                    let row = ui.push_id(id, |ui| ui.selectable_label(followed == Some(id), name)).inner;
+                    let row = ui.push_id(id, |ui| widgets::choice_label(ui, followed == Some(id), name)).inner;
                     if row.clicked() {
                         picked = Some(id);
                     }
