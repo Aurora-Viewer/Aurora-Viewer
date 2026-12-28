@@ -133,7 +133,9 @@ impl RtAside {
 
     /// Ray tracing may be tried again in a view of `pixels`: its wait is over,
     /// and the memory `free` (in bytes, and when that reading began) has room
-    /// for it. Where the memory cannot be read, the wait alone decides.
+    /// for it. Where the memory cannot be read, the wait alone decides. (Free
+    /// by the budget the driver reports now, `VideoMemoryProbe::free_reported`:
+    /// a rise of a moment costs one refused try, and a longer wait.)
     pub fn due(&self, pixels: u64, free: Option<(i64, Instant)>, now: Instant) -> bool {
         self.aside.is_some_and(|a| {
             let since = a.remade.map_or(a.refused, |remade| remade.max(a.refused));
@@ -265,6 +267,33 @@ mod tests {
         assert!(!rt.due(VIEW, None, tried + seconds(19)));
         assert!(rt.due(VIEW, None, tried + seconds(20)));
         assert!(!rt.due(VIEW, room(8 * GB, tried), tried + seconds(20)));
+    }
+
+    /// Room that comes for a moment only: tried once, refused, and the next
+    /// try waits longer, also when there seems to be room again. Meanwhile the
+    /// world is drawn without ray tracing (`Backend::with_rt_aside`).
+    #[test]
+    fn room_of_a_moment_costs_one_try_and_a_longer_wait() {
+        let t = Instant::now();
+        let mut rt = RtAside::default();
+        rt.put(ALL, 2 * GB, VIEW, t);
+        // no room for minutes: nothing is tried, the wait does not grow
+        assert!((11..200).all(|s| !rt.due(VIEW, room(GB, t + seconds(s)), t + seconds(s))));
+        let mut now = t + seconds(200);
+        for wait in [20, 40, 80] {
+            assert!(rt.due(VIEW, room(8 * GB, now), now), "a rise, tried at once");
+            // gone again before its targets were made
+            rt.refused(now);
+            assert!(rt.on(), "the world is drawn on without it");
+            let early = now + seconds(wait - 1);
+            assert!(!rt.due(VIEW, room(8 * GB, early), early), "{wait} s to wait");
+            now += seconds(wait);
+            assert!(!rt.due(VIEW, room(GB, now), now), "no room: not tried");
+        }
+        // it stays: back at the first reading
+        assert!(rt.due(VIEW, room(8 * GB, now), now));
+        rt.back(now);
+        assert!(!rt.on());
     }
 
     #[test]

@@ -7982,8 +7982,9 @@ both open states and the selection count. Capture at frame 620.
   switch. The log says `ray tracing: out of video memory for its targets
   (<MB> MB), put aside until there is room`. It is tried again after 10 s
   (then twice as long each time, up to 5 minutes), once the video memory
-  has room for that many MB and 256 more: targets made beside the world,
-  which stays as it is when they are refused; with room, `ray tracing:
+  has room for that many MB and 256 more, by the budget the driver reports
+  now (what a closed game gives back counts at once): targets made beside
+  the world, which stays as it is when they are refused; with room, `ray tracing:
   there is room in the video memory again, it comes back`. Traced again
   for 10 s, a second notification says it is back, in the place of the
   first; a pause after that one is said again, and the next "back" then

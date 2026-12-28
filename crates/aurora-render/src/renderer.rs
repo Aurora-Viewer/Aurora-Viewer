@@ -12616,7 +12616,8 @@ impl Backend {
 
     /// The settings a frame asks for, with ray tracing aside or not
     /// (rt_aside.rs). It comes back once the memory `free` (read by the main
-    /// thread) has room for its targets and they were made beside the world,
+    /// thread, by the budget the driver reports now: what a closed game gives
+    /// back) has room for its targets and they were made beside the world,
     /// to be sure of it: refused here, the world is drawn on as it was. Not
     /// while `held`, a photo or a film being drawn, whose frames would not
     /// match; nor while the world is drawn at a fraction of its size (3D
@@ -15779,6 +15780,7 @@ impl Backend {
             capture_under_way: packet.capture_under_way,
             film_begins: false,
             memory_free: None,
+            memory_reported: None,
             rt_sooner: false,
             rt_held: false,
             equirect: None,
@@ -16425,6 +16427,7 @@ impl Backend {
             capture_under_way: _,
             film_begins,
             memory_free,
+            memory_reported,
             rt_sooner,
             rt_held,
             // (taken by `render` before the frame)
@@ -16566,7 +16569,7 @@ impl Backend {
         if rt_sooner {
             self.rt_aside.sooner(Instant::now());
         }
-        let settings = self.with_rt_aside(settings, memory_free, held || rt_held || params.film_job.is_some());
+        let settings = self.with_rt_aside(settings, memory_reported, held || rt_held || params.film_job.is_some());
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         // (a test remake is due though no setting changed)

@@ -251,6 +251,10 @@ pub(crate) struct FramePacket {
     /// Reconstruction refused for one is tried again by (dlss.rs
     /// `snapshot_begins`).
     pub memory_free: Option<(i64, std::time::Instant)>,
+    /// The same by the budget the driver reports now
+    /// (`VideoMemoryProbe::free_reported`), with ray tracing asked: put aside,
+    /// it comes back by it (rt_aside.rs).
+    pub memory_reported: Option<(i64, std::time::Instant)>,
     /// The user made room for ray tracing (`Renderer::ray_tracing_sooner`).
     pub rt_sooner: bool,
     /// Ray tracing put aside stays so (`Renderer::ray_tracing_held`).

@@ -2485,12 +2485,12 @@ impl Renderer {
         if let Some(told) = crate::ON_HANDED.get() {
             told(index);
         }
-        // (the last sample, no driver call; with ray tracing asked, for it to
-        // come back once there is room, rt_aside.rs: at each frame, as none
-        // there means that the memory cannot be read)
-        let memory_free = (capture.is_some() || params.photo_job.is_some() || rt_asked)
+        // (the last sample, no driver call)
+        let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        // (at each frame, as none there means that the memory cannot be read)
+        let memory_reported = rt_asked.then(|| self.video_memory.free_reported()).flatten();
         params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
         let capture_under_way =
             crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
@@ -2520,6 +2520,7 @@ impl Renderer {
             capture_under_way,
             film_begins,
             memory_free,
+            memory_reported,
             rt_sooner: std::mem::take(&mut self.rt_sooner),
             rt_held: self.ray_tracing_held,
             equirect: self.equirect_request.take(),
