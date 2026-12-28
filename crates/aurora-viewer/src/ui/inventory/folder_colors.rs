@@ -136,6 +136,7 @@ impl Picker {
             if let Some([r, g, b]) = shared(prefs, &ids) {
                 self.custom = [r, g, b, 255];
             }
+            self.subfolders = false;
             self.ids = ids;
         }
     }
@@ -205,7 +206,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut I
             let count = picker.below(inv).len();
             ui.add_enabled_ui(count > 0, |ui| {
                 let label = aurora_i18n::tr!("inventory-folder-color-subfolders", count = count);
-                crate::ui::widgets::switch_labeled(ui, p, &mut picker.subfolders, RichText::new(label).color(p.ink));
+                crate::ui::widgets::switch_labeled_wrapped(ui, p, &mut picker.subfolders, RichText::new(label).color(p.ink));
             });
             palette(ui, p, ui_id, inv, picker, prefs, current);
         });
@@ -253,13 +254,13 @@ fn palette(
         }
         ui.label(RichText::new(aurora_i18n::tr!("inventory-folder-color-custom")).color(p.ink));
     });
-    let reach = picker.colored_by_a_click(inv);
-    let colored = reach.iter().any(|id| prefs.folder_colors.contains_key(id));
+    let has_color = |id: &Uuid| prefs.folder_colors.contains_key(id);
+    let colored = picker.ids.iter().any(has_color) || (picker.subfolders && picker.below(inv).iter().any(has_color));
     if ui
         .add_enabled(colored, egui::Button::new(aurora_i18n::tr!("inventory-folder-color-restore")))
         .clicked()
     {
-        set(prefs, &reach, None);
+        set(prefs, &picker.colored_by_a_click(inv), None);
     }
 }
 
@@ -316,7 +317,7 @@ pub fn demo_frame(
     ctx: &egui::Context,
     inv: &Inventory,
     st: &mut InventoryUi,
-    prefs: &mut InventoryPreferences,
+    settings: &mut crate::settings::Settings,
     frame: u64,
 ) -> Option<InvAction> {
     let mode = std::env::var("AURORA_DEMO_INVENTORY").ok()?;
@@ -335,7 +336,7 @@ pub fn demo_frame(
         ("aurora-folder-colors-behind", 700) => crate::ui::widgets::bring_floater_front(ctx, "inventory"),
         ("aurora-folder-colors-behind", 760) => {
             select(st, 8000);
-            st.folder_color = Some(Picker::new(prefs, vec![Uuid::from_u128(8000)]));
+            st.folder_color = Some(Picker::new(&settings.inventory, vec![Uuid::from_u128(8000)]));
         }
         ("aurora-folder-colors-follow", 700) => select(st, 8203),
         ("aurora-folder-colors-follow", 780) => select(st, 8100),
@@ -347,16 +348,16 @@ pub fn demo_frame(
         }
         ("aurora-folder-colors-subfolders", 720) => {
             if let Some(picker) = &mut st.folder_color {
-                set(prefs, &picker.colored_by_a_click(inv), Some(PRESETS[8]));
+                settings.for_this_launch(|settings| {
+                    set(&mut settings.inventory, &picker.colored_by_a_click(inv), Some(PRESETS[8]));
+                });
             }
         }
         // the open tree is long: scroll to the colored ones (Body, the last)
         ("aurora-folder-colors-subfolders", 730) => st.reveal = Some(Uuid::from_u128(8204)),
-        // after the start-up selection (600, every mode)
-        ("aurora-folder-colors-inherit", 605) => prefs.folder_colors_inherit = true,
         ("aurora-folder-colors-inherit", 610) => st.expand_all = Some(true),
         ("aurora-folder-colors-inherit", 700) => {
-            let change = rules::create_folder(Uuid::from_u128(8200), aurora_i18n::tr!("common-new-folder")).ok()?;
+            let change = rules::create_folder(Uuid::from_u128(8200), crate::text_validation::default_name("common-new-folder")).ok()?;
             return Some(InvAction::Edit(change));
         }
         // New Folder sorts after Clothing, the folder before it
@@ -389,12 +390,15 @@ mod tests {
         set(&mut prefs, &[b], Some(PRESETS[9]));
         let mut picker = Picker::new(&prefs, vec![a]);
         picker.custom = [1, 2, 3, 255];
+        picker.subfolders = true;
         // same folders: the custom color being picked stays
         picker.retarget(&prefs, vec![a]);
         assert_eq!(picker.custom, [1, 2, 3, 255]);
+        assert!(picker.subfolders);
         // another folder: it is the target, with its color
         picker.retarget(&prefs, vec![b]);
         assert_eq!(picker.ids, vec![b]);
+        assert!(!picker.subfolders);
         assert_eq!(picker.custom, [0xD6, 0x40, 0x9F, 255]);
         // an uncolored one keeps the last swatch; no folder empties the target
         picker.retarget(&prefs, vec![c]);
