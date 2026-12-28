@@ -168,12 +168,18 @@ impl AsideNotice {
         std::mem::replace(&mut self.textures, mb) > mb && self.aside
     }
 
-    /// True when a picture just taken is to be said: each one while ray
+    /// A photo or a 360° picture is drawn: true when it is to be said that it
+    /// was without the ray tracing the settings ask for. Each one while ray
     /// tracing is aside, the first alone of an outfit batch (`batch`).
-    fn picture(&mut self, batch: bool) -> bool {
+    pub(super) fn picture(&mut self, batch: bool) -> bool {
         let say = self.aside && !(batch && self.batch_said);
         self.batch_said |= say && batch;
         say
+    }
+
+    /// Said for the film under way.
+    pub(super) fn film_said(&self) -> bool {
+        self.film_said
     }
 
     /// Once per frame, after [`Self::update`]; true when the film under way
@@ -259,7 +265,10 @@ impl App {
             self.say_ray_tracing(Kind::Info, title, aurora_i18n::tr!("ray-tracing-back").to_owned(), Data::None);
         }
         if self.ray_tracing_aside.film(filming) {
-            self.say_without_ray_tracing(aurora_i18n::tr!("ray-tracing-aside-film"));
+            self.say_film_lacks(picture_order::Lacks {
+                ray_tracing: true,
+                ..Default::default()
+            });
         }
         self.ray_tracing_aside.batch_said &= self.outfit_batch.is_some();
         let (dedicated, shared, integrated) = self.options_ui.vram;
@@ -281,28 +290,6 @@ impl App {
         if let Some(before) = self.ray_tracing_aside.shown.replace(id) {
             notices.list.retain(|n| n.id != before);
         }
-    }
-
-    /// A photo or a 360° picture is drawn (`batch`: an outfit batch's
-    /// picture): said when that is without the ray tracing the settings ask
-    /// for.
-    pub(super) fn ray_tracing_aside_picture(&mut self, batch: bool) {
-        if self.ray_tracing_aside.picture(batch) {
-            self.say_without_ray_tracing(aurora_i18n::tr!("ray-tracing-aside-photo"));
-        }
-    }
-
-    /// In the viewfinder on its own line, where a photo that failed is said:
-    /// the notices' cards stay out of its view.
-    fn say_without_ray_tracing(&mut self, body: &str) {
-        use crate::world::notifications::{Data, Kind};
-        if self.viewfinder_on() {
-            let now = self.egui_ctx.input(|i| i.time);
-            self.snapshots.vf.say_lacking(body, now, 5.0);
-            return;
-        }
-        let title = aurora_i18n::tr!("ray-tracing-aside-title");
-        self.world.notifications.push(Kind::Alert, title, body, Data::None);
     }
 
     /// The button of ray tracing's notice `id`: Preferences, on the first

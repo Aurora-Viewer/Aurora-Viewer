@@ -75,6 +75,40 @@ impl PictureOrder {
     }
 }
 
+/// What a photo, a 360° picture or a film goes without for want of memory.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(super) struct Lacks {
+    /// Its transparent surfaces are in the Standard order.
+    pub(super) exact_order: bool,
+    pub(super) ray_tracing: bool,
+}
+
+impl Lacks {
+    /// The one text that names all of it; none when nothing lacks.
+    fn text(self, film: bool) -> Option<&'static str> {
+        Some(match (self.ray_tracing, self.exact_order, film) {
+            (false, false, _) => return None,
+            (true, false, false) => aurora_i18n::tr!("ray-tracing-aside-photo"),
+            (true, false, true) => aurora_i18n::tr!("ray-tracing-aside-film"),
+            (false, true, false) => aurora_i18n::tr!("picture-order-photo"),
+            (false, true, true) => aurora_i18n::tr!("picture-order-film"),
+            (true, true, false) => aurora_i18n::tr!("picture-order-without-ray-tracing-photo"),
+            (true, true, true) => aurora_i18n::tr!("picture-order-without-ray-tracing-film"),
+        })
+    }
+
+    /// The viewfinder's one line, which each text takes from the one before:
+    /// what is said now, with what was `said` of the same film.
+    fn line(self, said: Self, film: bool) -> Option<&'static str> {
+        self.text(film)?;
+        Self {
+            exact_order: self.exact_order || said.exact_order,
+            ray_tracing: self.ray_tracing || said.ray_tracing,
+        }
+        .text(film)
+    }
+}
+
 impl App {
     /// Every frame, after the render and before its pictures are read:
     /// `standard`, its lists held transparent surfaces the exact order was
@@ -92,30 +126,70 @@ impl App {
         let begun = (self.snapshots.begun(), self.capture_360.begun());
         let asked = self.snapshots.part_asked() || self.capture_360.capturing();
         if self.picture_order.frame_of(begun, asked, drew) {
-            self.say_standard_order(aurora_i18n::tr!("picture-order-film"));
+            self.say_film_lacks(Lacks {
+                exact_order: true,
+                ..Default::default()
+            });
         }
     }
 
     /// A photo is drawn or a 360° picture is made (`quiet`: a preview,
-    /// `batch`: an outfit batch's picture).
-    pub(super) fn picture_order_drawn(&mut self, quiet: bool, batch: bool) {
-        if self.picture_order.picture(quiet, batch) {
-            self.say_standard_order(aurora_i18n::tr!("picture-order-photo"));
-        }
+    /// `batch`: an outfit batch's picture): what it lacks is said.
+    /// `untraced`: that it was drawn without ray tracing is to be said
+    /// ([`busy_pause::AsideNotice::picture`]).
+    pub(super) fn picture_drawn(&mut self, quiet: bool, batch: bool, untraced: bool) {
+        let lacks = Lacks {
+            exact_order: self.picture_order.picture(quiet, batch),
+            ray_tracing: untraced,
+        };
+        self.say_lacks(lacks, Lacks::default(), false);
+    }
+
+    /// The film under way lacks `lacks`, just found: said, beside what was
+    /// said of it before.
+    pub(super) fn say_film_lacks(&mut self, lacks: Lacks) {
+        let said = Lacks {
+            exact_order: self.picture_order.film_said,
+            ray_tracing: self.ray_tracing_aside.film_said(),
+        };
+        self.say_lacks(lacks, said, true);
     }
 
     /// In the viewfinder on its own line, where a photo that failed is said:
-    /// the notices' cards stay out of its view.
-    fn say_standard_order(&mut self, body: &str) {
+    /// the notices' cards stay out of its view. Elsewhere a card for each.
+    fn say_lacks(&mut self, lacks: Lacks, said: Lacks, film: bool) {
         use crate::world::notifications::{Data, Kind};
-        log::info!("blend order: a photo or a film in the Standard order, for want of video memory");
+        let Some(line) = lacks.line(said, film) else {
+            return;
+        };
+        if lacks.exact_order {
+            log::info!("blend order: a photo or a film in the Standard order, for want of video memory");
+        }
+        if lacks.ray_tracing {
+            log::info!("ray tracing: a photo or a film without it, for want of video memory");
+        }
         if self.viewfinder_on() {
             let now = self.egui_ctx.input(|i| i.time);
-            self.snapshots.vf.say_lacking(body, now, 5.0);
+            self.snapshots.vf.say_lacking(line, now, 5.0);
             return;
         }
-        let title = aurora_i18n::tr!("picture-order-title");
-        self.world.notifications.push(Kind::Alert, title, body, Data::None);
+        let order = Lacks {
+            ray_tracing: false,
+            ..lacks
+        };
+        let tracing = Lacks {
+            exact_order: false,
+            ..lacks
+        };
+        let cards = [
+            (aurora_i18n::tr!("picture-order-title"), order),
+            (aurora_i18n::tr!("ray-tracing-aside-title"), tracing),
+        ];
+        for (title, one) in cards {
+            if let Some(body) = one.text(film) {
+                self.world.notifications.push(Kind::Alert, title, body, Data::None);
+            }
+        }
     }
 }
 
@@ -268,6 +342,59 @@ mod tests {
         o.frame_of((0, 2), true, waits);
         o.frame_of((0, 2), false, Drew { taking: false, ..waits });
         assert!(!o.picture(false, false));
+    }
+
+    /// #7166: the viewfinder has one line, and the second text took the first
+    /// one's place: a photo that lacked both named ray tracing alone.
+    #[test]
+    fn the_viewfinder_names_both_things_a_picture_lacks() {
+        let order = Lacks {
+            exact_order: true,
+            ray_tracing: false,
+        };
+        let tracing = Lacks {
+            exact_order: false,
+            ray_tracing: true,
+        };
+        let both = Lacks {
+            exact_order: true,
+            ray_tracing: true,
+        };
+        let none = Lacks::default();
+        for (film, alone, joined) in [
+            (
+                false,
+                [aurora_i18n::tr!("picture-order-photo"), aurora_i18n::tr!("ray-tracing-aside-photo")],
+                aurora_i18n::tr!("picture-order-without-ray-tracing-photo"),
+            ),
+            (
+                true,
+                [aurora_i18n::tr!("picture-order-film"), aurora_i18n::tr!("ray-tracing-aside-film")],
+                aurora_i18n::tr!("picture-order-without-ray-tracing-film"),
+            ),
+        ] {
+            assert_eq!(none.line(none, film), None);
+            assert_eq!(none.line(both, film), None, "said already");
+            assert_eq!(order.line(none, film), Some(alone[0]));
+            assert_eq!(tracing.line(none, film), Some(alone[1]));
+            assert_eq!(both.line(none, film), Some(joined));
+            // found one after the other, in a film
+            assert_eq!(order.line(tracing, film), Some(joined));
+            assert_eq!(tracing.line(order, film), Some(joined));
+        }
+        // the text itself names both
+        for (language, words) in [
+            ("en", ["without ray tracing", "Standard order"]),
+            ("fr", ["sans lancer de rayons", "ordre Standard"]),
+            ("ja", ["レイトレーシングなし", "「標準」"]),
+        ] {
+            for text in [
+                aurora_i18n::text_in(language, "picture-order-without-ray-tracing-photo"),
+                aurora_i18n::text_in(language, "picture-order-without-ray-tracing-film"),
+            ] {
+                assert!(words.iter().all(|word| text.contains(word)), "{language}: {text}");
+            }
+        }
     }
 
     #[test]
