@@ -442,9 +442,47 @@ pub struct GeometryArena {
     /// Bytes of the buffers made larger since the last
     /// [`Self::take_grown`] (AURORA_PROFILE): fresh video memory.
     grown: u64,
+    refilled: Refilled,
     /// The ranges, where the memory comes in place: those above stay empty,
     /// and nothing of what makes the buffers larger is used.
     in_place: Option<InPlace<crate::geometry_memory::Blocks>>,
+}
+
+/// The index ranges given to meshes since the last [`Refilled::take`], and
+/// whether they were more than it keeps ([`REFILLED_KEPT`]).
+#[derive(Default)]
+struct Refilled {
+    ranges: Vec<std::ops::Range<u32>>,
+    all: bool,
+}
+
+/// Refilled index ranges [`GeometryArena`] keeps for the ray tracer: past
+/// them, all its placed levels are let go of (a ray tracer off while a
+/// region went by).
+const REFILLED_KEPT: usize = 1 << 14;
+
+impl Refilled {
+    fn add(&mut self, m: &MeshAlloc) {
+        if self.ranges.len() < REFILLED_KEPT {
+            self.ranges.push(m.index_offset..m.index_offset + m.index_alloc_len());
+        } else {
+            self.all = true;
+        }
+    }
+
+    /// The ranges, sorted and merged, or `true` when there were more.
+    fn take(&mut self) -> (Vec<std::ops::Range<u32>>, bool) {
+        let mut ranges = std::mem::take(&mut self.ranges);
+        ranges.sort_unstable_by_key(|r| r.start);
+        ranges.dedup_by(|next, kept| {
+            let joined = next.start <= kept.end;
+            if joined {
+                kept.end = kept.end.max(next.end);
+            }
+            joined
+        });
+        (ranges, std::mem::take(&mut self.all))
+    }
 }
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
@@ -524,6 +562,7 @@ impl GeometryArena {
             loading_region: None,
             ahead_refused: false,
             grown: 0,
+            refilled: Refilled::default(),
             in_place,
         }
     }
@@ -594,6 +633,18 @@ impl GeometryArena {
             let buffers = [&mut self.vertex_buffer, &mut self.skin_buffer, &mut self.index_buffer];
             in_place.memory.go_over(buffers, parts)
         });
+    }
+
+    /// The index ranges given to meshes since the last call, sorted and
+    /// merged, or `true` when they were more than are kept: the ray
+    /// tracer's level of a placed face is known by its counts and its
+    /// place in the arena (rt_shadows.rs `Key`), and is another mesh's once
+    /// that place is written again. Not when it is freed: the still set
+    /// names a freed mesh for some frames more, and a level let go of then
+    /// was built again from the old triangles, which the next mesh in that
+    /// place found.
+    pub fn take_refilled(&mut self) -> (Vec<std::ops::Range<u32>>, bool) {
+        self.refilled.take()
     }
 
     fn make(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -950,8 +1001,25 @@ impl GeometryArena {
     }
 
     /// Vertex and index ranges for a mesh, growing the arena when full.
-    /// `skinned`: it fills the second stream.
+    /// `skinned`: it fills the second stream. Every mesh gets its place
+    /// here, which the ray tracer is told of ([`Self::take_refilled`]).
     fn reserve(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        uploads: &mut UploadQueue,
+        vcount: u32,
+        skinned: bool,
+        icount: u32,
+    ) -> Option<MeshAlloc> {
+        let m = self.place(device, writes, uploads, vcount, skinned, icount)?;
+        self.refilled.add(&m);
+        Some(m)
+    }
+
+    /// The ranges of [`Self::reserve`], in the blocks or in the buffers that
+    /// grow by copies.
+    fn place(
         &mut self,
         device: &wgpu::Device,
         writes: &mut GpuWrites,
@@ -2061,6 +2129,80 @@ mod tests {
         meshes.frame(arena);
         meshes.check(arena);
         meshes
+    }
+
+    #[test]
+    fn refilled_ranges_come_out_sorted_merged_and_once() {
+        let mesh = |index_offset: u32, index_count: u32| MeshAlloc {
+            vertex_offset: 0,
+            vertex_count: 3,
+            index_offset,
+            index_count,
+        };
+        let mut refilled = Refilled::default();
+        assert_eq!(refilled.take(), (Vec::new(), false));
+        // out of order, touching (an odd count takes one more), twice the
+        // same place, and one apart
+        for m in [mesh(40, 6), mesh(4, 6), mesh(0, 3), mesh(40, 6)] {
+            refilled.add(&m);
+        }
+        assert_eq!(refilled.take(), (vec![0..10, 40..46], false));
+        assert_eq!(refilled.take(), (Vec::new(), false));
+        // more than it keeps: told once
+        for i in 0..=REFILLED_KEPT as u32 {
+            refilled.add(&mesh(i * 8, 6));
+        }
+        let (ranges, all) = refilled.take();
+        assert_eq!((ranges.len(), all), (REFILLED_KEPT, true));
+        assert_eq!(refilled.take(), (Vec::new(), false));
+    }
+
+    /// The ray tracer hears of a place when a mesh is given it, not when it
+    /// is freed: a level built again from the freed triangles meanwhile is
+    /// let go of before the next mesh is traced.
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_place_given_to_another_mesh_is_told_when_it_is_given() {
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+        let told = |device: &wgpu::Device, mut arena: GeometryArena| {
+            let mut writes = GpuWrites::default();
+            let mut uploads = UploadQueue::new(device, false);
+            let first = arena.reserve(device, &mut writes, &mut uploads, 3, false, 6).unwrap();
+            let place = first.index_offset..first.index_offset + 6;
+            assert_eq!(arena.take_refilled(), (vec![place.clone()], false));
+            arena.free(first);
+            assert_eq!(arena.take_refilled(), (Vec::new(), false));
+            // the same place, some frames later
+            assert_eq!(arena.reserve(device, &mut writes, &mut uploads, 3, false, 6), Some(first));
+            assert_eq!(arena.take_refilled(), (vec![place], false));
+        };
+        // the arena that grows by copies
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        told(&device, GeometryArena::new(&device, device.limits().max_buffer_size));
+        // and the one in place, where the card does it
+        #[cfg(not(target_os = "macos"))]
+        {
+            let Some(binding) = crate::geometry_memory::Binding::of_this_card(&adapter, false) else {
+                eprintln!("{}: no buffer gets its memory by parts: skipped", adapter.get_info().name);
+                return;
+            };
+            let descriptor = wgpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..Default::default()
+            };
+            let plan = crate::gpu_diagnostics::vulkan::Plan {
+                geometry: Some(binding),
+                ..Default::default()
+            };
+            let (device, _queue) = crate::gpu_diagnostics::vulkan::open(&adapter, &descriptor, &plan).expect("GPU device");
+            let arena = GeometryArena::open(&device);
+            assert!(arena.in_place.is_some(), "opened for it");
+            told(&device, arena);
+        }
     }
 
     /// The budget must cover the rounded allocation and the old buffers

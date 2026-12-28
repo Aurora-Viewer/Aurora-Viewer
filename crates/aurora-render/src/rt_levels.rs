@@ -17,10 +17,13 @@
 //! - after a refusal nothing new is made until a wait is over (2 s, then
 //!   longer while the memory stays full, [`crate::gpu_alloc::Backoff`]):
 //!   a try per frame would cost a refused allocation per frame;
-//! - a frame wgpu rejects for a level that was never built or is invalid,
-//!   whatever left it so (a build whose scratch memory was refused, a frame
-//!   the queue rejected for another reason), starts the levels afresh
-//!   ([`note_gpu_error`], [`Making::reset_due`]).
+//! - a frame that built none of what was booked as built starts the levels
+//!   afresh ([`Making::reset_due`]): one wgpu rejects for a level never
+//!   built or invalid, whatever left it so (a build whose scratch memory was
+//!   refused, say; [`note_gpu_error`]), and one the renderer saw rejected
+//!   for another reason, or never submitted ([`Making::frame_lost`]). Lost
+//!   again within a second of that or of a wait's end, with levels made in
+//!   between, they are waited for like a refusal.
 //!
 //! Aurora's own: the Legacy Viewer has no ray tracing.
 
@@ -29,6 +32,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::gpu_alloc::{Backoff, LogThrottle};
+
+/// A frame lost this soon after the last one counts as a refusal
+/// ([`Making::reset_due`]): frames lost one after another would otherwise
+/// have the levels made at each, and each batch is held until a later frame
+/// is built without it and, for the skeletons' (100 MB or more each), until
+/// the card is done with that frame (`Retired` in rt_shadows.rs). It counts
+/// from the end of a wait too, where the next batch is made.
+const LOST_AGAIN: Duration = Duration::from_secs(1);
 
 /// Submits wgpu rejected for an acceleration structure never built, since
 /// the start: the device's error handler counts them (main_thread.rs), the
@@ -103,6 +114,14 @@ pub(crate) struct Making {
     log: LogThrottle,
     /// [`REJECTED`] when last looked at.
     rejected: u64,
+    /// A frame was rejected or never submitted since ([`Making::frame_lost`]).
+    frame_lost: bool,
+    /// When the levels were last due afresh for a lost frame.
+    lost_at: Option<Instant>,
+    /// When the last wait ends, or ended.
+    wait_end: Option<Instant>,
+    /// Something was made since the last loss and the last refusal.
+    made_since: bool,
 }
 
 impl Making {
@@ -111,17 +130,33 @@ impl Making {
             wait: Backoff::default(),
             log: LogThrottle::new(Duration::from_secs(10)),
             rejected: REJECTED.load(Ordering::Relaxed),
+            frame_lost: false,
+            lost_at: None,
+            wait_end: None,
+            made_since: false,
         }
     }
 
-    /// Whether a submit was rejected for a level never built since the last
-    /// frame: the levels are then all made again, the faces traced as they
-    /// come back.
+    /// The frame last encoded was rejected, for whatever reason, or never
+    /// submitted: what it booked as built is not.
+    pub(crate) fn frame_lost(&mut self) {
+        self.frame_lost = true;
+    }
+
+    /// The start of a frame. Whether a frame was rejected since the last
+    /// one, for a level never built or as [`Self::frame_lost`] tells: the
+    /// levels are then all made again, the faces traced as they come back.
+    /// At once for one lost frame; for one lost less than [`LOST_AGAIN`]
+    /// after the last or after the end of a wait, with levels made between,
+    /// only after the wait of a refusal ([`Self::waiting`]). With none lost,
+    /// and no wait under way, the next wait starts from the shortest again: a
+    /// lost frame does not count as one that went through, or the builds
+    /// refused at each batch would have two made every 2 s for good.
     pub(crate) fn reset_due(&mut self) -> bool {
-        let due = self.rejected_since(REJECTED.load(Ordering::Relaxed));
+        let due = self.rejected_since(REJECTED.load(Ordering::Relaxed), Instant::now());
         if due
             && let Some(line) = self.log.note(
-                "ray tracing: a frame was rejected for a level never built, the levels are made again",
+                "ray tracing: a frame was rejected or not submitted, the levels are made again",
                 Instant::now(),
             )
         {
@@ -130,8 +165,28 @@ impl Making {
         due
     }
 
-    fn rejected_since(&mut self, count: u64) -> bool {
-        std::mem::replace(&mut self.rejected, count) != count
+    /// [`Self::reset_due`] with [`REJECTED`] at `count`, at `now`. Both
+    /// causes are taken at once: one frame's two give one fresh start.
+    fn rejected_since(&mut self, count: u64, now: Instant) -> bool {
+        let lost = std::mem::take(&mut self.frame_lost);
+        let due = std::mem::replace(&mut self.rejected, count) != count || lost;
+        if !due {
+            self.wait.settle();
+            return false;
+        }
+        // (zero for a wait still under way)
+        let again = [self.lost_at.replace(now), self.wait_end]
+            .into_iter()
+            .flatten()
+            .any(|at| now.saturating_duration_since(at) < LOST_AGAIN);
+        // (with nothing made there is no batch to hold back: what else loses
+        // frames during a wait does not lengthen it)
+        if std::mem::take(&mut self.made_since) && again {
+            // (a wait under way keeps its end)
+            self.wait.failed_try(now);
+            self.wait_end = self.wait.next_try();
+        }
+        true
     }
 
     /// A bottom level, unless the memory refuses it or a refusal is being
@@ -183,10 +238,13 @@ impl Making {
             Ok(made) => {
                 // (a refusal later in the frame lengthens the wait)
                 self.wait.made();
+                self.made_since = true;
                 Some(made)
             }
             Err(why) => {
                 self.wait.failed(now);
+                self.wait_end = self.wait.next_try();
+                self.made_since = false;
                 let message = format!("ray tracing: {label} refused ({why}): what it holds is not traced until it is made");
                 if let Some(line) = self.log.note(&message, now) {
                     log::warn!("{line}");
@@ -195,11 +253,57 @@ impl Making {
             }
         }
     }
+}
 
-    /// The end of a frame: one with no refusal ends the wait.
-    pub(crate) fn settle(&mut self) {
-        self.wait.settle();
-    }
+/// The video memory a bottom level of these geometries takes, and the
+/// scratch memory a full build and an update in place of it ask for
+/// (wgpu-core 30 allocates it afresh at each `build_acceleration_structures`,
+/// from the sizes the level was made with), in bytes; Vulkan only, for the
+/// profile's log.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn level_bytes(
+    device: &wgpu::Device,
+    flags: wgpu::AccelerationStructureFlags,
+    sizes: &[wgpu::BlasTriangleGeometrySizeDescriptor],
+) -> Option<(u64, u64, u64)> {
+    use wgpu::hal::Device as _;
+    // SAFETY: the hal device is only borrowed for this size query, which
+    // reads the descriptors and touches no GPU memory.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let entries = wgpu::hal::AccelerationStructureEntries::Triangles(
+        sizes
+            .iter()
+            .map(|s| wgpu::hal::AccelerationStructureTriangles {
+                vertex_buffer: None,
+                vertex_format: s.vertex_format,
+                first_vertex: 0,
+                vertex_count: s.vertex_count,
+                vertex_stride: s.vertex_format.size(),
+                indices: None,
+                transform: None,
+                flags: s.flags,
+            })
+            .collect(),
+    );
+    // SAFETY: a query of the driver's sizes; no buffer is read (none is
+    // given) and `flags` has no USE_TRANSFORM, which would read one.
+    let got = unsafe {
+        hal.get_acceleration_structure_build_sizes(&wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
+            entries: &entries,
+            flags: flags - wgpu::AccelerationStructureFlags::USE_TRANSFORM,
+        })
+    };
+    Some((got.acceleration_structure_size, got.build_scratch_size, got.update_scratch_size))
+}
+
+/// [`level_bytes`]: Metal's sizes are not asked (no Vulkan on macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn level_bytes(
+    _device: &wgpu::Device,
+    _flags: wgpu::AccelerationStructureFlags,
+    _sizes: &[wgpu::BlasTriangleGeometrySizeDescriptor],
+) -> Option<(u64, u64, u64)> {
+    None
 }
 
 /// The flags and the update mode of a bottom level made with `flags`,
@@ -259,7 +363,7 @@ mod tests {
             }),
             None
         );
-        m.settle();
+        assert!(!m.rejected_since(m.rejected, t0));
         assert_eq!(
             m.make("level", t0 + s(1), || {
                 tried = true;
@@ -281,18 +385,19 @@ mod tests {
         let s = Duration::from_secs;
         let mut m = Making::new();
         let refuse = || Err::<u32, String>("out of memory".into());
+        let seen = m.rejected;
         assert_eq!(m.make("level", t0, refuse), None);
-        m.settle();
+        assert!(!m.rejected_since(seen, t0));
         // after 2 s, one made then one refused in the same frame: 4 s
         let t1 = t0 + s(2);
         assert_eq!(m.make("level", t1, || Ok::<_, String>(1)), Some(1));
         assert_eq!(m.make("level", t1, refuse), None);
-        m.settle();
+        assert!(!m.rejected_since(seen, t1));
         assert_eq!(m.make("level", t1 + s(3), || Ok::<_, String>(2)), None);
         let t2 = t1 + s(4);
         assert_eq!(m.make("level", t2, || Ok::<_, String>(2)), Some(2));
         // a frame that went through: the next refusal waits 2 s again
-        m.settle();
+        assert!(!m.rejected_since(seen, t2));
         assert_eq!(m.make("level", t2, refuse), None);
         assert_eq!(m.make("level", t2 + s(2), || Ok::<_, String>(3)), Some(3));
     }
@@ -301,10 +406,134 @@ mod tests {
     fn a_rejected_submit_starts_the_levels_afresh_once() {
         let mut m = Making::new();
         let seen = m.rejected;
-        assert!(!m.rejected_since(seen));
-        assert!(m.rejected_since(seen + 1));
-        assert!(!m.rejected_since(seen + 1), "once per rejection");
-        assert!(m.rejected_since(seen + 3));
+        let t0 = Instant::now();
+        assert!(!m.rejected_since(seen, t0));
+        assert!(m.rejected_since(seen + 1, t0));
+        assert!(!m.rejected_since(seen + 1, t0), "once per rejection");
+        assert!(m.rejected_since(seen + 3, t0));
+    }
+
+    #[test]
+    fn a_lost_frame_starts_the_levels_afresh_once() {
+        let mut m = Making::new();
+        let seen = m.rejected;
+        let t0 = Instant::now();
+        m.frame_lost();
+        assert!(m.rejected_since(seen, t0));
+        assert!(!m.rejected_since(seen, t0), "once per lost frame");
+        // lost and counted for a level: still once
+        m.frame_lost();
+        assert!(m.rejected_since(seen + 1, t0 + Duration::from_secs(5)));
+        assert!(!m.rejected_since(seen + 1, t0 + Duration::from_secs(5)));
+        assert!(!m.waiting(t0 + Duration::from_secs(5)), "one frame, one loss");
+    }
+
+    #[test]
+    fn frames_lost_one_after_another_are_waited_out() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut m = Making::new();
+        let seen = m.rejected;
+        m.frame_lost();
+        assert!(m.rejected_since(seen, t0));
+        assert!(!m.waiting(t0), "one lost frame starts afresh at once");
+        assert_eq!(m.make("level", t0, || Ok::<_, String>(1)), Some(1));
+        assert!(!m.rejected_since(seen, t0));
+        // the next one lost too, by either cause
+        let t1 = t0 + ms(500);
+        assert!(m.rejected_since(seen + 1, t1));
+        assert!(m.waiting(t1));
+        let tried = std::cell::Cell::new(false);
+        let try_at = |m: &mut Making, now| {
+            m.make("level", now, || {
+                tried.set(true);
+                Ok::<_, String>(2)
+            })
+        };
+        assert_eq!(try_at(&mut m, t1), None);
+        // another during the wait keeps its end
+        m.frame_lost();
+        assert!(m.rejected_since(seen + 1, t1 + ms(16)));
+        assert_eq!(try_at(&mut m, t1 + ms(1999)), None);
+        assert!(!tried.get(), "no try during the wait");
+        assert_eq!(try_at(&mut m, t1 + ms(2000)), Some(2));
+    }
+
+    #[test]
+    fn frames_lost_far_apart_are_not_waited_out() {
+        let t0 = Instant::now();
+        let mut m = Making::new();
+        let seen = m.rejected;
+        for n in 0..3 {
+            let now = t0 + Duration::from_secs(5 * n);
+            m.frame_lost();
+            assert!(m.rejected_since(seen, now));
+            assert!(!m.waiting(now));
+            assert_eq!(m.make("level", now, || Ok::<_, String>(1)), Some(1));
+            assert!(!m.rejected_since(seen, now));
+        }
+    }
+
+    /// Frames lost at each batch, their own builds refused: the wait grows,
+    /// also where the loss follows a wait's end by less than a second.
+    #[test]
+    fn a_batch_lost_after_a_wait_waits_longer() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut m = Making::new();
+        let seen = m.rejected;
+        let batch = |m: &mut Making, now| m.make("level", now, || Ok::<_, String>(1));
+        assert_eq!(batch(&mut m, t0), Some(1));
+        // one lost frame: made again at once
+        m.frame_lost();
+        assert!(m.rejected_since(seen, t0 + ms(16)));
+        assert_eq!(batch(&mut m, t0 + ms(16)), Some(1));
+        // lost again: 2 s
+        m.frame_lost();
+        let t1 = t0 + ms(32);
+        assert!(m.rejected_since(seen, t1));
+        assert_eq!(batch(&mut m, t1 + ms(1999)), None);
+        let t2 = t1 + ms(2000);
+        assert!(!m.rejected_since(seen, t2 - ms(16)));
+        assert_eq!(batch(&mut m, t2), Some(1));
+        // the batch made at the wait's end lost: 4 s, no second one at once
+        m.frame_lost();
+        let t3 = t2 + ms(16);
+        assert!(m.rejected_since(seen, t3));
+        assert_eq!(batch(&mut m, t3), None);
+        assert_eq!(batch(&mut m, t3 + ms(3999)), None);
+        assert_eq!(batch(&mut m, t3 + ms(4000)), Some(1));
+    }
+
+    /// Frames lost for another reason while nothing can be made leave the
+    /// wait as it is.
+    #[test]
+    fn frames_lost_during_a_wait_do_not_lengthen_it() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        // a wait after a refusal, then one after two lost batches
+        for refused in [true, false] {
+            let mut m = Making::new();
+            let seen = m.rejected;
+            let batch = |m: &mut Making, now| m.make("level", now, || Ok::<_, String>(1));
+            assert_eq!(batch(&mut m, t0), Some(1));
+            if refused {
+                assert_eq!(m.make("level", t0, || Err::<u32, _>("out of memory".into())), None);
+            } else {
+                m.frame_lost();
+                assert!(m.rejected_since(seen, t0));
+                assert_eq!(batch(&mut m, t0), Some(1));
+                m.frame_lost();
+                assert!(m.rejected_since(seen, t0));
+            }
+            for frame in 1..=125 {
+                let now = t0 + ms(16 * frame);
+                m.frame_lost();
+                assert!(m.rejected_since(seen, now));
+                // (the wait ends when it did: at the first frame 2 s on)
+                assert_eq!(batch(&mut m, now), (frame == 125).then_some(1), "frame {frame}");
+            }
+        }
     }
 
     /// The texts of wgpu-core 30's `ValidateAsActionsError`, as the device's
