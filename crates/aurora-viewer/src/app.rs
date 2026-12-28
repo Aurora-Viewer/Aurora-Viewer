@@ -6437,6 +6437,11 @@ impl App {
         if self.vr_mode.is_none() {
             self.world.cancel_friend_join();
             if self.autopilot.is_some() || self.follow_recovery.is_some() || self.world.following_avatar.is_some() {
+                // A follow that was already waiting at entry (no pilot, no
+                // recovery). Its Escape only cancels the intent; a pilot this
+                // handler cancels (an arrival action) keeps the camera reset of
+                // the same press instead of a second one.
+                let waiting_follow = self.autopilot.is_none() && self.follow_recovery.is_none();
                 if self.camera.on_avatar() {
                     self.stop_autopilot(true);
                     return;
@@ -6450,7 +6455,7 @@ impl App {
                     // presses would prolong indefinitely.
                     return;
                 }
-                if self.autopilot.is_none() && self.follow_recovery.is_none() {
+                if waiting_follow && self.autopilot.is_none() && self.follow_recovery.is_none() {
                     // Waiting follow with no active pilot/recovery: stop intent.
                     self.stop_autopilot(true);
                     return;

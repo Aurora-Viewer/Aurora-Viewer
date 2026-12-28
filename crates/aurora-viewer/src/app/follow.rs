@@ -28,6 +28,30 @@ enum RecoveryStep {
     Resume,
 }
 
+/// What a recovery at its arrival point (`RecoveryStep::Resume`) does next.
+#[derive(Debug, PartialEq, Eq)]
+enum FollowResume {
+    /// The leader is targetable again: resume the follow from here.
+    Follow,
+    /// An accepted lure with the option on whose leader is still unresolved
+    /// after arrival: move to the two-minute missing-target wait instead of
+    /// letting the 30-second recovery deadline drop the follow intent.
+    MissingTargetWait,
+    /// Nothing to do: "Teleport if stuck" keeps its bounded recovery, which
+    /// the step above ends at the 30-second deadline.
+    None,
+}
+
+fn follow_resume(accepted_lure: bool, targetable: bool, auto_accept_enabled: bool) -> FollowResume {
+    if targetable {
+        FollowResume::Follow
+    } else if accepted_lure && auto_accept_enabled {
+        FollowResume::MissingTargetWait
+    } else {
+        FollowResume::None
+    }
+}
+
 pub(super) fn follow_wait_timed_out(now: Instant, since: Option<Instant>) -> bool {
     since.is_some_and(|s| now.saturating_duration_since(s) >= Duration::from_secs(120))
 }
@@ -152,19 +176,26 @@ impl App {
             RecoveryStep::Wait => {}
             RecoveryStep::Resume => {
                 let leader = recovery.leader;
-                if autopilot::avatar_target(&self.world, leader, self.pelvis_to_foot() * 2.0).is_some() {
-                    self.travel_to_avatar(leader, true);
-                    if let Some(ap) = &mut self.autopilot {
-                        ap.recovered(if ap.flying {
-                            self.world.agent.server_pos
-                        } else {
-                            self.world.agent.position
-                        });
+                let accepted_lure = recovery.accepted_lure;
+                let targetable = autopilot::avatar_target(&self.world, leader, self.pelvis_to_foot() * 2.0).is_some();
+                match follow_resume(accepted_lure, targetable, self.settings.follow.auto_accept_teleport_from_followed) {
+                    FollowResume::Follow => {
+                        self.travel_to_avatar(leader, true);
+                        if let Some(ap) = &mut self.autopilot {
+                            ap.recovered(if ap.flying {
+                                self.world.agent.server_pos
+                            } else {
+                                self.world.agent.position
+                            });
+                        }
                     }
-                } else if recovery.accepted_lure && self.settings.follow.auto_accept_teleport_from_followed {
-                    // Arrived, but leader not targetable yet: wait for reappearance.
-                    self.follow_recovery = None;
-                    self.keep_follow_intent_for_missing_target(leader);
+                    FollowResume::MissingTargetWait => {
+                        // Arrived, but leader not targetable yet: wait for
+                        // reappearance (the lure path, option on).
+                        self.follow_recovery = None;
+                        self.keep_follow_intent_for_missing_target(leader);
+                    }
+                    FollowResume::None => {}
                 }
             }
         }
@@ -228,13 +259,16 @@ impl App {
         self.media.on_teleport();
         self.world.begin_teleport(show_progress);
         self.send_animation_stops();
-        // Keep follow intent/recovery for the accepted lure from the followed avatar.
+        // Keep follow intent/recovery for the accepted lure from the followed
+        // avatar: on arrival with the leader still unresolved, the recovery
+        // moves to the missing-target wait (`follow_resume`), not the 30-second
+        // deadline. "Teleport if stuck" keeps `accepted_lure: false`.
         self.world.teleport_invites.follow_session = follow_session;
         self.follow_recovery = Some(Recovery {
             leader,
             started: Instant::now(),
             arrived: !self.world.teleporting,
-            accepted_lure: false,
+            accepted_lure: true,
         });
         self.world.following_avatar = Some(leader);
         self.follow_ui.open = true;
@@ -252,6 +286,23 @@ mod tests {
         assert!(!follow_wait_timed_out(now, None));
         assert!(!follow_wait_timed_out(now + Duration::from_secs(119), Some(now)));
         assert!(follow_wait_timed_out(now + Duration::from_secs(120), Some(now)));
+    }
+
+    /// Delayed leader resolution after an accepted-lure arrival: while the
+    /// leader stays unresolved the recovery moves to the two-minute wait
+    /// instead of the 30-second deadline dropping the follow, and the moment
+    /// the leader becomes targetable the follow resumes.
+    #[test]
+    fn an_accepted_lure_waits_for_a_delayed_leader_after_arrival() {
+        // Arrived, leader still unresolved, option on: wait for it.
+        assert_eq!(follow_resume(true, false, true), FollowResume::MissingTargetWait);
+        // Leader resolves later (after the 30-second deadline would have hit):
+        // the wait resumes the follow.
+        assert_eq!(follow_resume(true, true, true), FollowResume::Follow);
+        // Option off: no wait, the bounded recovery ends at its deadline.
+        assert_eq!(follow_resume(true, false, false), FollowResume::None);
+        // "Teleport if stuck" (not a lure) never moves to the wait.
+        assert_eq!(follow_resume(false, false, true), FollowResume::None);
     }
 
     #[test]
