@@ -176,7 +176,7 @@ fn font_for(family: &FontFamily, c: char) -> Option<FontInsert> {
         found.path.display(),
         found.label
     );
-    let key = format!("system:{}#{}", found.path.to_string_lossy().to_lowercase(), found.index);
+    let key = font_key(&found.path, found.index);
     Some(FontInsert::new(
         &key,
         data,
@@ -185,6 +185,12 @@ fn font_for(family: &FontFamily, c: char) -> Option<FontInsert> {
             priority: FontPriority::Lowest,
         }],
     ))
+}
+
+/// egui's key for a face: the path as the system gave it (its case and bytes
+/// kept, so two files that differ only in case stay distinct) and its index.
+fn font_key(path: &Path, index: u32) -> String {
+    format!("system:{path:?}#{index}")
 }
 
 fn cached(cache: &Cache, c: char) -> Option<Found> {
@@ -503,8 +509,8 @@ mod platform {
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWriteCreateFactory, IDWriteFactory2, IDWriteFont,
-        IDWriteFontCollection, IDWriteFontFallback, IDWriteFontFile, IDWriteFontFileLoader, IDWriteLocalFontFileLoader,
-        IDWriteNumberSubstitution, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+        IDWriteFontCollection, IDWriteFontFallback, IDWriteLocalFontFileLoader, IDWriteNumberSubstitution, IDWriteTextAnalysisSource,
+        IDWriteTextAnalysisSource_Impl,
     };
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::core::{Interface, OutRef, PCWSTR, implement};
@@ -670,7 +676,6 @@ mod platform {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     fn wait() -> &'static Backend {
         start();
         for _ in 0..5000 {
@@ -680,6 +685,39 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("the system font lookup did not initialize");
+    }
+
+    #[test]
+    fn font_key_keeps_path_case() {
+        let upper = font_key(Path::new("/Library/Fonts/Foo.ttf"), 0);
+        let lower = font_key(Path::new("/Library/Fonts/foo.ttf"), 0);
+        assert_ne!(upper, lower);
+        assert_ne!(
+            font_key(Path::new("/Library/Fonts/Foo.ttf"), 0),
+            font_key(Path::new("/Library/Fonts/Foo.ttf"), 1)
+        );
+        assert!(upper.contains("Foo.ttf"));
+        assert!(lower.contains("foo.ttf"));
+    }
+
+    #[test]
+    fn system_lookup_covers_a_common_glyph_on_every_system() {
+        if !fallback::enabled() {
+            return;
+        }
+        let backend = wait();
+        if backend.inner.is_none() {
+            return;
+        }
+        if font_for(&FontFamily::Proportional, 'A').is_none() {
+            eprintln!("no installed system font draws U+0041 A");
+            return;
+        }
+        assert!(
+            font_for(&FontFamily::Proportional, '\u{0378}').is_none(),
+            "an unassigned codepoint is a miss"
+        );
+        assert!(font_for(&FontFamily::Proportional, '\u{0378}').is_none(), "a miss stays cached");
     }
 
     #[cfg(target_os = "macos")]
