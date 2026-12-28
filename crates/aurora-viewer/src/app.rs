@@ -6826,9 +6826,16 @@ impl App {
             ui::toolbar::shortcuts::press_all(&self.egui_ctx, keys);
             return;
         }
-        // push-to-talk key in toggle mode: each press switches the microphone
-        if !self.settings.audio.mic_hold && self.settings.keybinds.held_actions_of(&input).contains(&Action::PushToTalk) {
-            self.toggle_mic();
+        // push-to-talk key in toggle mode: each press switches the microphone;
+        // held to talk, it takes over from the controller's, here and not
+        // only at the next frame (`game_control_frame`), which a short press
+        // can miss
+        if self.settings.keybinds.held_actions_of(&input).contains(&Action::PushToTalk) {
+            if self.settings.audio.mic_hold {
+                self.game_control.speaking = false;
+            } else {
+                self.toggle_mic();
+            }
         }
         if self
             .settings
