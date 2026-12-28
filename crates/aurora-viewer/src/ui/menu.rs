@@ -988,6 +988,22 @@ fn row_presented(
         None
     };
     let font = FontId::proportional(12.5);
+    // thousands of places in the palette's list: a row out of view takes its
+    // height and nothing is laid out for it (the lit one is, to scroll to it)
+    if culls() && !ui.is_sizing_pass() && matches!(end, End::None | End::Keys(_)) && !keyed.as_ref().is_some_and(|k| k.selected) {
+        let height = ROW_H.max((ui.fonts_mut(|f| f.row_height(&font)) + 6.0).ceil());
+        let size = Vec2::new(ui.available_width(), height);
+        if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+            let (_, resp) = ui.allocate_exact_size(size, sense);
+            // Enter or Space on it, with the keyboard brought there by Tab
+            if resp.clicked() {
+                let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+                ui.ctx().data_mut(|d| d.insert_temp(row_chosen_id(), now));
+            }
+            track(ui, false);
+            return resp;
+        }
+    }
     let ink = if enabled { p.ink } else { p.muted_dim };
     let galley = ui.painter().layout_no_wrap(display.to_owned(), font.clone(), ink);
     let keys = match end {
@@ -2145,6 +2161,12 @@ struct KeyRow {
     scroll: bool,
 }
 
+/// Whether the rows drawn are the palette's filtered list, the one that can
+/// hold thousands.
+fn culls() -> bool {
+    FILTER.with_borrow(|f| f.as_ref().is_some_and(|f| f.prefer_exact))
+}
+
 /// The next selectable row of the filtered menu, `None` when not filtering.
 fn keyboard_row(label: &str) -> Option<KeyRow> {
     FILTER.with_borrow_mut(|f| {
@@ -2842,6 +2864,40 @@ mod tests {
         assert_eq!(run("avatars"), ["Avatars"]);
         // no exact name: the first row that switches nothing off
         assert_eq!(run("sky"), ["Sky presets"]);
+    }
+
+    #[test]
+    fn a_long_palette_list_still_runs_and_scrolls_to_a_far_row() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut ran = Vec::new();
+        let mut frames = vec![vec![], vec![egui::Event::Text("place".into())], vec![]];
+        // up from the first row wraps to the last, far out of view
+        frames.extend([vec![key(egui::Key::ArrowUp)], vec![], vec![key(egui::Key::Enter)]]);
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                searchable_with_prompt(ui, &p, "", true, |ui| {
+                    for n in 0..300 {
+                        if row(ui, &p, "", &format!("place {n}"), true, End::None, false).clicked() {
+                            ran.push(n);
+                        }
+                    }
+                });
+            }));
+        }
+        assert_eq!(ran, [299]);
     }
 
     #[test]
