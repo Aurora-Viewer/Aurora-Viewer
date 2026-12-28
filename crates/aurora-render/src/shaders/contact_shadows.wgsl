@@ -274,9 +274,10 @@ fn caster_shadow(w: ShadowWindow, c: Caster, depth: f32) -> f32 {
 // between the toes and the band (issue 988, and the grid report of
 // 2026-12-27). One depth a pixel does not say how deep a thing is, but the
 // march sees how wide: a foot is about as deep as it is wide, a post or a
-// strap is not (the rule of the thick casters of pull request 3336). The
-// closest the ray came is held against the width crossed since: the ray that
-// enters deep is told once the march has seen the caster whole.
+// strap is not (the rule of the thick casters of pull request 3336, by
+// anne-skydancer). The closest the ray came is held against the width crossed
+// since: the ray that enters deep is told once the march has seen the caster
+// whole.
 fn caster_depth(w: ShadowWindow, c: Caster) -> f32 {
     return clamp(c.run * w.width, 1.0, w.depth);
 }
