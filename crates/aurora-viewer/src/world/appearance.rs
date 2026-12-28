@@ -846,6 +846,8 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
         cof: None,
     };
     let original_current = current.clone();
+    // the originals the action itself asks to wear
+    let mut asked: HashSet<Uuid> = HashSet::new();
     let mut sync = true;
     match action {
         Action::ImportJson { backup, name, partial } => {
@@ -896,6 +898,7 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
             });
             // (`resolve` leaves out a bridge a backup made before #4865 holds)
             change.links = links.clone();
+            asked.extend(links.iter().map(|link| link.target));
             keep_bridge(inv, &original_current, worn, &mut links);
             links.push(OutfitLink {
                 target: id,
@@ -1046,6 +1049,7 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
                 });
                 next.reverse();
             }
+            asked.extend(next.iter().map(|l| l.target));
             for old in current.iter().filter(|l| !l.folder) {
                 let preserve = (append
                     && (!replace_items
@@ -1119,6 +1123,7 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
             remove_links(inv, &mut current, remove)?;
             let mut seen = HashSet::new();
             for request in wear {
+                asked.extend(super::inventory::actions::original(inv, request.item));
                 // RLVa already chose replace or add per item (the first
                 // clothing of a layer replaces, the next ones add).
                 let layers = if request.replace { Layers::ReplaceAll } else { Layers::Add };
@@ -1161,6 +1166,7 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
                 Action::Add(id) => (vec![id], false, 0),
                 _ => unreachable!(),
             };
+            asked.extend(ids.iter().filter_map(|id| super::inventory::actions::original(inv, *id)));
             let mut seen = HashSet::new();
             let mut replaced_clothing = HashSet::new();
             for id in ids {
@@ -1285,9 +1291,14 @@ pub fn plan_limited(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>, l
     // Only what attaches one more object is refused, like Firestorm
     // (LLVOAvatar::canAttachMoreObjects is asked before an attach alone): in
     // a region whose limit is under what is worn, objects still come off.
-    // (an object worn a moment ago may have no link yet)
+    // (an object worn a moment ago may have no link yet, and one linked may
+    // not be worn, the region having refused it: it counts when the action
+    // asks for it again, not when another object comes off or clothes change)
     let attaches = || {
-        attachments().any(|l| !worn.contains_key(&l.target) && !original_current.iter().any(|link| !link.folder && link.target == l.target))
+        attachments().any(|l| {
+            !worn.contains_key(&l.target)
+                && (asked.contains(&l.target) || !original_current.iter().any(|link| !link.folder && link.target == l.target))
+        })
     };
     if sync && attachments().count() > limit && attaches() {
         return Err(aurora_i18n::tr!("world-appearance-outfit-exceeds-attachment-limit", limit = limit));
@@ -2643,6 +2654,37 @@ mod tests {
         let on: HashMap<_, _> = objects.iter().map(|it| (it.id, 0)).collect();
         assert!(plan_limited(&inv, Action::Wear(outfit, false), &on, 20).is_ok());
         assert!(plan_limited(&inv, Action::Wear(outfit, false), &HashMap::new(), 20).is_err());
+
+        // all 45 linked, the region refused the last ones: asking for them
+        // again is refused, while an object comes off
+        let links: Vec<_> = objects.iter().map(item_link).collect();
+        demo_replace(&mut inv, Uuid::from_u128(1), current, &links);
+        let on: HashMap<_, _> = objects[..38].iter().map(|it| (it.id, 0)).collect();
+        let wear = |item: Uuid| Action::WearItem {
+            item,
+            replace: false,
+            point: 0,
+        };
+        let force = |item: Uuid| Action::Force {
+            remove: Vec::new(),
+            wear: vec![WearRequest {
+                item,
+                replace: false,
+                point: 0,
+            }],
+        };
+        for action in [
+            Action::Wear(outfit, false),
+            Action::Wear(outfit, true),
+            Action::Add(last.id),
+            wear(last.id),
+            force(last.id),
+        ] {
+            assert!(plan_limited(&inv, action, &on, 38).is_err(), "not worn, over the limit");
+        }
+        assert!(plan_limited(&inv, wear(objects[0].id), &on, 38).is_ok(), "worn already");
+        assert!(plan_limited(&inv, Action::Remove(objects[0].id), &on, 38).is_ok());
+        assert!(plan_limited(&inv, Action::Wear(outfit, false), &on, 45).is_ok());
     }
 
     #[test]
