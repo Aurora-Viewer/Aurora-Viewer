@@ -6,9 +6,10 @@
 //! diamonds; the long swell (water_sea.rs) stays a single refracted train
 //! on top of it.
 //!
-//! The FFTs run on the CPU every frame (one scoped thread per map) and their maps are uploaded
-//! to the bathymetry texture: the shaders and the CPU's samplers (buoyancy,
-//! contacts, boats) read the very same maps, with no readback from the GPU.
+//! The FFTs run on the CPU every frame (a thread per cascade,
+//! `OceanThreads`) and their maps are uploaded to the bathymetry texture:
+//! the shaders and the CPU's samplers (buoyancy, contacts, boats) read the
+//! very same maps, with no readback from the GPU.
 //!
 //! Each map texel holds, per cascade, the horizontal displacement and the
 //! height (`disp`: x, y, z, and ∂x/∂y of the displacement) and the slope
@@ -18,6 +19,7 @@
 //! which lingers after the crest has passed, fading over some seconds and
 //! drawn out downwind into streaks, as a sea's foam does.
 
+use crate::helpers::Helpers;
 use glam::{Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -38,6 +40,8 @@ const SPLIT: f32 = 10.0;
 /// grid finds a short fetch (water_shelter.rs `exposure`), the open sea's
 /// cascades give way to it, scaled by that fetch (`ocean_weights`).
 pub const LAKE: usize = 2;
+/// The open sea's long cascade (`OCEAN_TILES[0]`).
+const LONG: usize = 0;
 /// The open sea's short cascade (`OCEAN_TILES[1]`): its crests, as the
 /// lakes', leave no foam behind (`Ocean::linger`).
 const SHORT: usize = 1;
@@ -285,8 +289,9 @@ impl OceanMaps {
 pub struct Ocean {
     /// Per cascade and wave vector: two unit Gaussian numbers.
     noise: Vec<[f32; 2]>,
-    /// Per cascade and wave vector: the initial amplitude h0(k).
-    h0: Vec<C>,
+    /// Per cascade and wave vector: the initial amplitude h0(k) (read by
+    /// the threads that work the maps out, `OceanThreads`).
+    h0: std::sync::Arc<Vec<C>>,
     /// The wind the spectrum was laid out for (toward, speed, spectrum,
     /// fetch).
     laid: Option<(Vec2, f32, Spectrum, f32)>,
@@ -347,7 +352,7 @@ impl Ocean {
         let count = OCEAN_TILES.len() * OCEAN_N * OCEAN_N;
         Self {
             noise: (0..count as u32).map(gaussian).collect(),
-            h0: vec![C::default(); count],
+            h0: std::sync::Arc::new(vec![C::default(); count]),
             laid: None,
             foam: vec![0.0; count],
             ride: vec![0.0; count],
@@ -393,6 +398,7 @@ impl Ocean {
     /// and the lakes' (`LAKE`).
     fn lay(&mut self, toward: Vec2, speed: f32, spectrum: Spectrum, fetch: f32) -> (f32, f32) {
         let (mut variance, mut lake) = (0.0, 0.0);
+        let h0 = std::sync::Arc::make_mut(&mut self.h0);
         for (c, tile) in OCEAN_TILES.iter().enumerate() {
             let dk = TAU / tile;
             for y in 0..OCEAN_N {
@@ -424,7 +430,7 @@ impl Ocean {
                     // (none on the Nyquist row and column: their -k is
                     // themselves, which the GPU's finer grid does not share)
                     let nyquist = x == OCEAN_N / 2 || y == OCEAN_N / 2;
-                    self.h0[i] = if nyquist { C::default() } else { C(a * amp, b * amp) };
+                    h0[i] = if nyquist { C::default() } else { C(a * amp, b * amp) };
                 }
             }
         }
@@ -481,9 +487,28 @@ impl Ocean {
     /// the height limit's). `lakes`: whether any water around takes the
     /// lakes' cascade (`SeaDriver::set_lakes`); without, its maps stay flat
     /// and its FFTs and foam are not worked out (a third of the work).
+    /// On threads started here, which end with it, as the tests want: a frame
+    /// has its own ([`Self::update_on`]).
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
+        time: f64,
+        toward: Vec2,
+        speed: f32,
+        spectrum: Spectrum,
+        chop: f32,
+        fetch: f32,
+        scale: f32,
+        lakes: bool,
+    ) -> std::sync::Arc<OceanMaps> {
+        self.update_on(&OceanThreads::start(), time, toward, speed, spectrum, chop, fetch, scale, lakes)
+    }
+
+    /// The same on `threads` kept from one frame to the next.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_on(
+        &mut self,
+        threads: &OceanThreads,
         time: f64,
         toward: Vec2,
         speed: f32,
@@ -510,32 +535,27 @@ impl Ocean {
         };
         let height = raw * scale;
         let n = OCEAN_N;
-        let h0 = &self.h0;
-        // one job per cascade and packed pair of fields: the spectrum at
-        // `time`, then its inverse FFT (real fields: A + iB comes back as
-        // a + ib)
-        // (the lakes' cascade only where some water takes it)
-        let grids: Vec<Option<Vec<C>>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = (0..OCEAN_TILES.len() * 4)
-                .map(|job| (lakes || job / 4 != LAKE).then(|| scope.spawn(move || field(h0, job / 4, job % 4, time, chop, scale))))
-                .collect();
-            jobs.into_iter()
-                .map(|j| j.map(|j| j.join().unwrap_or_else(|_| vec![C::default(); n * n])))
-                .collect()
-        });
+        let job = |c| CascadeJob {
+            h0: self.h0.clone(),
+            c,
+            time,
+            chop,
+            scale,
+        };
+        // (the lakes' cascade only where some water takes it; flat maps for
+        // one whose thread died on it)
+        let ([short, lake], long) = threads.0.share([Some(job(SHORT)), lakes.then(|| job(LAKE))], || cascade(job(LONG)));
         let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
-        for (job, grid) in grids.iter().enumerate() {
-            let Some(grid) = grid else {
-                continue;
-            };
-            let (c, f) = (job / 4, job % 4);
-            // fields 0, 1 fill `disp` (xy, zw), 2, 3 fill `slope`
-            let rows = c * OCEAN_BLOCKS * n + (f / 2) * n;
-            let lane = (f % 2) * 2;
-            for (i, v) in grid.iter().enumerate() {
-                let t = &mut texels[rows * n + i];
-                t[lane] = v.0;
-                t[lane + 1] = v.1;
+        for (c, fields) in [(LONG, Some(long)), (SHORT, short), (LAKE, lake)] {
+            for (f, grid) in fields.iter().flatten().enumerate() {
+                // fields 0, 1 fill `disp` (xy, zw), 2, 3 fill `slope`
+                let rows = c * OCEAN_BLOCKS * n + (f / 2) * n;
+                let lane = (f % 2) * 2;
+                for (i, v) in grid.iter().enumerate() {
+                    let t = &mut texels[rows * n + i];
+                    t[lane] = v.0;
+                    t[lane + 1] = v.1;
+                }
             }
         }
         self.linger(&mut texels, time, toward, speed);
@@ -723,19 +743,49 @@ impl Ocean {
     }
 }
 
-/// Packed pair `f` of cascade `c`'s fields at `time`, brought back to the
-/// tile by an inverse FFT: 0 (Dx, Dy), 1 (h, ∂Dx/∂y), 2 (∂h/∂x, ∂h/∂y),
-/// 3 (∂Dx/∂x, ∂Dy/∂y).
-fn field(h0: &[C], c: usize, f: usize, time: f64, chop: f32, scale: f32) -> Vec<C> {
+/// The threads that work out the maps of all the cascades but one, whose
+/// maps the caller does itself. They stay from one frame to the next: the
+/// frame waits for its maps, and a thread started for them (there were
+/// eight or twelve a frame, one per packed pair of fields) begins at normal
+/// priority, behind whatever keeps the cores busy. While a place loads on a
+/// processor with few cores, that is every worker that makes its textures
+/// and its meshes (scene/jobs.rs): on four, one frame in ten took 27 ms or
+/// more, asleep here.
+pub struct OceanThreads(Helpers<CascadeJob, CascadeFields>);
+
+impl OceanThreads {
+    pub fn start() -> Self {
+        Self(Helpers::new(OCEAN_TILES.len() - 1, "sea cascade", cascade))
+    }
+}
+
+/// A cascade to work out: number `c` of `h0` at `time`.
+struct CascadeJob {
+    h0: std::sync::Arc<Vec<C>>,
+    c: usize,
+    time: f64,
+    chop: f32,
+    scale: f32,
+}
+
+/// A cascade's fields at one time, in packed pairs (real fields: A + iB
+/// comes back from the inverse FFT as a + ib): 0 (Dx, Dy), 1 (h, ∂Dx/∂y),
+/// 2 (∂h/∂x, ∂h/∂y), 3 (∂Dx/∂x, ∂Dy/∂y).
+type CascadeFields = [Vec<C>; 4];
+
+/// The fields of `job`'s cascade: its waves at that time, once for the four
+/// pairs, then each pair brought back to the tile by an inverse FFT.
+fn cascade(job: CascadeJob) -> CascadeFields {
+    let CascadeJob { h0, c, time, chop, scale } = job;
     let n = OCEAN_N;
     let tile = OCEAN_TILES[c];
-    let mut grid: Vec<C> = (0..n * n)
+    let waves: Vec<(Vec2, f32, C)> = (0..n * n)
         .map(|i| {
             let (x, y) = (i % n, i / n);
             let k = wave(x, y, tile);
             let len = k.length();
             if len < 1e-6 {
-                return C::default();
+                return (k, len, C::default());
             }
             // h(k, t) = h0(k) e^{-iωt} + conj(h0(-k)) e^{iωt}: with the
             // field brought back as Σ h(k) e^{ik·x}, a wave of vector k then
@@ -747,28 +797,54 @@ fn field(h0: &[C], c: usize, f: usize, time: f64, chop: f32, scale: f32) -> Vec<
             let mirror = ((n - x) % n, (n - y) % n);
             let a = h0[(c * n + y) * n + x];
             let b = h0[(c * n + mirror.1) * n + mirror.0];
-            let h = a.mul(C(co, -s)).add(b.conj().mul(C(co, s))).scale(scale);
-            // displacement toward the crests, D = i k/|k| h (a train
-            // cos(kx) moves by -sin(kx), as a Gerstner train): its
-            // divergence folds the crests together, as the Gerstner
-            // trains' (the Jacobian falls below 1 on them)
-            let ih = h.i().scale(chop / len);
-            match f {
-                0 => ih.scale(k.x).add(ih.scale(k.y).i()),
-                1 => h.add(h.scale(-k.x * k.y * chop / len).i()),
-                2 => h.i().scale(k.x).add(h.i().scale(k.y).i()),
-                // ∂Dx/∂x = i kx · i kx/|k| h = -kx²/|k| h
-                _ => h.scale(-k.x * k.x * chop / len).add(h.scale(-k.y * k.y * chop / len).i()),
-            }
+            (k, len, a.mul(C(co, -s)).add(b.conj().mul(C(co, s))).scale(scale))
         })
         .collect();
-    inverse_fft_2d(&mut grid, n);
-    grid
+    let turns = fft_turns(n);
+    std::array::from_fn(|f| {
+        let mut grid: Vec<C> = waves
+            .iter()
+            .map(|&(k, len, h)| {
+                if len < 1e-6 {
+                    return C::default();
+                }
+                // displacement toward the crests, D = i k/|k| h (a train
+                // cos(kx) moves by -sin(kx), as a Gerstner train): its
+                // divergence folds the crests together, as the Gerstner
+                // trains' (the Jacobian falls below 1 on them)
+                let ih = h.i().scale(chop / len);
+                match f {
+                    0 => ih.scale(k.x).add(ih.scale(k.y).i()),
+                    1 => h.add(h.scale(-k.x * k.y * chop / len).i()),
+                    2 => h.i().scale(k.x).add(h.i().scale(k.y).i()),
+                    // ∂Dx/∂x = i kx · i kx/|k| h = -kx²/|k| h
+                    _ => h.scale(-k.x * k.x * chop / len).add(h.scale(-k.y * k.y * chop / len).i()),
+                }
+            })
+            .collect();
+        inverse_fft_2d(&mut grid, n, &turns);
+        grid
+    })
+}
+
+/// What each step of an inverse FFT of `n` numbers turns its second halves
+/// by: 1 number for the blocks of 2, 2 for those of 4… (each from the one
+/// before: a table, for the steps not to wait for it number after number).
+fn fft_turns(n: usize) -> Vec<C> {
+    let mut turns = Vec::with_capacity(n);
+    let mut len = 2;
+    while len <= n {
+        let angle = TAU / len as f32;
+        let step = C(angle.cos(), angle.sin());
+        turns.extend(std::iter::successors(Some(C(1.0, 0.0)), |w| Some(w.mul(step))).take(len / 2));
+        len <<= 1;
+    }
+    turns
 }
 
 /// In-place inverse FFT of a power-of-two length (no 1/n: the spectrum's
-/// amplitudes are already the waves').
-fn inverse_fft(data: &mut [C]) {
+/// amplitudes are already the waves'), `turns` being `fft_turns`' for it.
+fn inverse_fft(data: &mut [C], mut turns: &[C]) {
     let n = data.len();
     let mut j = 0;
     for i in 1..n {
@@ -784,32 +860,31 @@ fn inverse_fft(data: &mut [C]) {
     }
     let mut len = 2;
     while len <= n {
-        let angle = TAU / len as f32;
-        let step = C(angle.cos(), angle.sin());
-        for start in (0..n).step_by(len) {
-            let mut w = C(1.0, 0.0);
-            for k in 0..len / 2 {
-                let a = data[start + k];
-                let b = data[start + k + len / 2].mul(w);
-                data[start + k] = a.add(b);
-                data[start + k + len / 2] = C(a.0 - b.0, a.1 - b.1);
-                w = w.mul(step);
+        let (step, rest) = turns.split_at(len / 2);
+        for block in data.chunks_exact_mut(len) {
+            let (first, second) = block.split_at_mut(len / 2);
+            for ((p, q), &w) in first.iter_mut().zip(second).zip(step) {
+                let (a, b) = (*p, q.mul(w));
+                *p = a.add(b);
+                *q = C(a.0 - b.0, a.1 - b.1);
             }
         }
+        turns = rest;
         len <<= 1;
     }
 }
 
-/// The inverse FFT of an `n`-square grid, rows then columns.
-fn inverse_fft_2d(grid: &mut [C], n: usize) {
-    grid.chunks_mut(n).for_each(inverse_fft);
+/// The inverse FFT of an `n`-square grid, rows then columns (`turns`:
+/// `fft_turns(n)`).
+fn inverse_fft_2d(grid: &mut [C], n: usize, turns: &[C]) {
+    grid.chunks_mut(n).for_each(|row| inverse_fft(row, turns));
     let mut columns: Vec<C> = vec![C::default(); n * n];
     for y in 0..n {
         for x in 0..n {
             columns[x * n + y] = grid[y * n + x];
         }
     }
-    columns.chunks_mut(n).for_each(inverse_fft);
+    columns.chunks_mut(n).for_each(|column| inverse_fft(column, turns));
     for x in 0..n {
         for y in 0..n {
             grid[y * n + x] = columns[x * n + y];
@@ -929,7 +1004,7 @@ mod tests {
     fn the_inverse_fft_brings_a_single_wave_back() {
         let mut data = vec![C::default(); 16];
         data[3] = C(1.0, 0.0);
-        inverse_fft(&mut data);
+        inverse_fft(&mut data, &fft_turns(16));
         for (x, v) in data.iter().enumerate() {
             let phase = TAU * 3.0 * x as f32 / 16.0;
             assert!((v.0 - phase.cos()).abs() < 1e-5 && (v.1 - phase.sin()).abs() < 1e-5, "{x}: {v:?}");

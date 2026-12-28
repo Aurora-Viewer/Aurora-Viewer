@@ -166,14 +166,6 @@ pub fn pack_volume_tangents(base: &mut [Vertex], corners: &[u16]) {
     }
 }
 
-/// Cached bytes are in the original triangle order, before reordering.
-pub(super) fn weld_packed(vertices: &[Vertex], indices: &[u16], codes: &[u8]) -> Option<Welded> {
-    if codes.len() != indices.len() {
-        return None;
-    }
-    emit(vertices, indices, codes.iter().map(|&code| code as i8))
-}
-
 // Use source indices even when derivatives are shared across duplicates.
 // Split only if the actual byte read by the shader differs.
 fn emit(base: &[Vertex], corners: &[u16], bytes: impl Iterator<Item = i8>) -> Option<Welded> {

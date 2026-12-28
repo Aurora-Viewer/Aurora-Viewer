@@ -1077,9 +1077,14 @@ impl Bridge {
             self.query_upload = None;
             // An explicit resume/repair must still discover and rez an absent
             // inventory item, even when the region changed while paused.
+            // Taken off to be saved, it is in the inventory, not on the
+            // avatar: it still waits for its save, then is worn again here.
+            let storing = self.phase == Phase::Store && world.worn_attachment(&self.item).is_none();
             self.enter(
                 if self.item.is_nil() || self.phase == Phase::Inventory {
                     Phase::Inventory
+                } else if storing {
+                    Phase::Store
                 } else {
                     Phase::Attach
                 },
@@ -1405,12 +1410,22 @@ impl Bridge {
                     }
                 }
             }
+            // worn again during the wait (by the user, a script): nothing is
+            // left to wait for
+            Phase::Store if self.detached.is_some() && world.worn_attachment(&self.item).is_some() => {
+                self.save_pending = false;
+                self.candidate = None;
+                self.enter(Phase::Restore, now);
+            }
             Phase::Store if world.worn_attachment(&self.item).is_none() => {
                 let detached = *self.detached.get_or_insert_with(|| {
                     log::info!("Aurora bridge: detachment observed; waiting for simulator save delay");
                     now
                 });
-                if now.duration_since(detached) >= STORE_DELAY {
+                // (not before the arrival in a region entered meanwhile: the
+                // request is sent once)
+                let arrived = world.movement_complete && !world.teleporting;
+                if arrived && now.duration_since(detached) >= STORE_DELAY {
                     self.save_pending = false;
                     self.candidate = None;
                     self.attach(world, Phase::Restore, now);

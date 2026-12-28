@@ -1,10 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterland.cpp, newview/llfloaterland.h
+//   [Firestorm] newview/llfloaterland.cpp, newview/llfloaterland.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, group access kept) and
 //     PanteraPolnocy (FS:PP, ban and access lists to CSV)
+//   [Firestorm] llui/llspinctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -18,6 +21,7 @@
 use super::general::set;
 use super::{Dialog, LandUi, PickFor, View, check, dim};
 use crate::theme::Palette;
+use crate::ui::widgets;
 use crate::world::World;
 use crate::world::land::{add_entry, powers};
 use aurora_net::land::{AL_ACCESS, AL_BAN, AccessEntry, PARCEL_MAX_ACCESS_LIST};
@@ -239,22 +243,31 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         // another change)
         let (mut price, mut hours) = s.pass_edit.unwrap_or((now.price, now.hours));
         dim(ui, p, aurora_i18n::tr!("ui-land-access-price-in-l"));
-        let r = ui.add_enabled(
+        let before = (price, hours);
+        let mut r = ui.add_enabled(
             pass_on,
             egui::DragValue::new(&mut price)
                 .custom_parser(aurora_i18n::parse_number)
-                .range(0..=500),
+                .range(0..=500)
+                // what the region has stays until it is edited
+                // (LLSpinCtrl::setValue does not clamp, #5700)
+                .clamp_existing_to_range(false),
         );
         ui.add_space(16.0);
         dim(ui, p, aurora_i18n::tr!("ui-land-access-duration-in-hours"));
-        let r2 = ui.add_enabled(
+        let mut r2 = ui.add_enabled(
             pass_on,
             egui::DragValue::new(&mut hours)
                 .custom_parser(aurora_i18n::parse_number)
                 .range(0.0..=24.0)
+                // what the region has stays until it is edited
+                // (LLSpinCtrl::setValue does not clamp, #5700)
+                .clamp_existing_to_range(false)
                 .speed(0.1)
                 .fixed_decimals(2),
         );
+        widgets::keep_edit_in(&mut r, &mut price, before.0, 0..=500);
+        widgets::keep_edit_in(&mut r2, &mut hours, before.1, 0.0..=24.0);
         let active = r.dragged() || r.has_focus() || r2.dragged() || r2.has_focus();
         if active {
             s.pass_edit = Some((price, hours));
@@ -548,24 +561,75 @@ pub(super) fn commit(world: &mut World, parcel: &aurora_net::ParcelInfo, a: &Acc
 pub(super) fn export_csv(list: &[AccessEntry], name: impl Fn(&Uuid) -> String) -> String {
     let mut out = String::from("Name,UUID\n");
     for e in list {
-        out.push_str(&format!("{},{}\n", name(&e.id), e.id));
+        out.push_str(&format!("{},{}\n", csv_field(&name(&e.id)), e.id));
     }
     out
 }
 
-/// ll_sd_from_csv + the "UUID" column of each row.
+/// A field of an exported list, quoted when it holds a comma ("Example,
+/// Inc."), which Firestorm's export leaves to shift the columns.
+pub(crate) fn csv_field(text: &str) -> String {
+    // (read back line by line)
+    let line = text.replace(['\n', '\r'], " ");
+    crate::world::chat_log::service::csv::quote_csv(&line).into_owned()
+}
+
+/// The fields of a line, quoted ones without their quotes.
+fn csv_line(line: &str) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let field = fields.last_mut().expect("never empty");
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            '"' if quoted => quoted = false,
+            '"' if field.trim().is_empty() => {
+                field.clear();
+                quoted = true;
+            }
+            ',' if !quoted => fields.push(String::new()),
+            c => field.push(c),
+        }
+    }
+    if quoted {
+        // never closed: a quote of the name, in a file written without any
+        return line.split(',').map(str::to_owned).collect();
+    }
+    fields
+}
+
+/// An id in any form where the row says which field it is; as the viewers
+/// write it (`strict`) where it is looked for: the bare 32 digits would fit
+/// in a group's name (35 characters), which could then pass for the row's id.
+fn csv_id(field: &str, strict: bool) -> Option<Uuid> {
+    let field = field.trim();
+    (!strict || field.len() == 36).then(|| Uuid::parse_str(field).ok()).flatten()
+}
+
+/// ll_sd_from_csv + the "UUID" column of each row. In a row whose name has
+/// commas and no quotes (Firestorm's files, our earlier ones) the id is as
+/// many columns further, at most, as the row has too many; a row where two
+/// fields could be it is left out, never guessed.
 pub(crate) fn import_csv(text: &str) -> Vec<Uuid> {
     let mut lines = text.lines();
     let Some(header) = lines.next() else {
         return Vec::new();
     };
-    let cols: Vec<&str> = header.split(',').map(|c| c.trim().trim_matches('"')).collect();
-    let Some(at) = cols.iter().position(|c| *c == "UUID") else {
+    let header = csv_line(header);
+    let Some(at) = header.iter().position(|c| c.trim() == "UUID") else {
         return Vec::new();
     };
     lines
-        .filter_map(|l| l.split(',').nth(at))
-        .filter_map(|v| Uuid::parse_str(v.trim().trim_matches('"')).ok())
+        .filter_map(|l| {
+            let fields = csv_line(l);
+            let extra = fields.len().saturating_sub(header.len());
+            let mut ids = fields.iter().skip(at).take(extra + 1).filter_map(|f| csv_id(f, extra > 0));
+            ids.next().filter(|_| ids.next().is_none())
+        })
         .filter(|id| !id.is_nil())
         .collect()
 }
@@ -635,5 +699,35 @@ mod tests {
         assert_eq!(csv, format!("Name,UUID\nTess Touch,{id}\n"));
         assert_eq!(import_csv(&csv), vec![id]);
         assert!(import_csv("nothing\nhere").is_empty());
+    }
+
+    #[test]
+    fn a_name_with_a_comma_keeps_its_row() {
+        let id = Uuid::from_u128(0x1234);
+        let list = [AccessEntry { id, time: 0, flags: 0 }];
+        for name in ["Example, Inc.", "The \"Best\", really", "Two\nlines"] {
+            let csv = export_csv(&list, |_| name.into());
+            assert_eq!(csv.lines().count(), 2, "{csv}");
+            assert_eq!(import_csv(&csv), vec![id], "{csv}");
+        }
+        // Firestorm's files quote nothing
+        assert_eq!(import_csv(&format!("Name,UUID\nExample, Inc.,{id}\n")), vec![id]);
+        assert_eq!(import_csv(&format!("\"Name\",\"UUID\"\n\"Jane Doe\",\"{id}\"\n")), vec![id]);
+        // the estate's export of bans; another column's id is never taken
+        let bans = "Name,UUID,Last Login,Ban Date,Banned By\n";
+        let other = Uuid::from_u128(0x5678);
+        assert_eq!(import_csv(&format!("{bans}Example, Inc.,{id},a,b,{other}\n")), vec![id]);
+        assert!(import_csv(&format!("{bans}{other},damaged,a,b,{other}\n")).is_empty());
+        assert!(import_csv(&format!("Name,UUID\na,b,{other},{id}\n")).is_empty());
+        // a name that holds an id: whose row it is cannot be told
+        assert!(import_csv(&format!("Name,UUID\na,{other},{id}\n")).is_empty());
+        // the bare digits, which fit in a group's name, are never one
+        assert_eq!(import_csv(&format!("Name,UUID\na,{},{id}\n", other.simple())), vec![id]);
+        // (they are, in a row that says which field it is)
+        assert_eq!(import_csv(&format!("Name,UUID\nJane Doe,{}\n", id.simple())), vec![id]);
+        // quotes in a name of a file that quotes nothing
+        for name in ["\"Best\" of all", "\"Never closed", "\"Never, closed", "6\" heels"] {
+            assert_eq!(import_csv(&format!("Name,UUID\n{name},{id}\n")), vec![id], "{name}");
+        }
     }
 }

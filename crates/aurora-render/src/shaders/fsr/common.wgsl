@@ -77,8 +77,10 @@ struct FsrParams {
     reactive_on: f32,
     // 0 without the transparency and composition mask (AURORA_FSR_COMPOSITION=0)
     composition_on: f32,
+    // the pixels between RCAS's taps: 1, or as many as a photo is drawn
+    // times its size before it is reduced (FrameParams::photo_reduced)
+    rcas_step: f32,
     pad1: f32,
-    pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> fsr: FsrParams;

@@ -2,6 +2,7 @@
 //! Tracks, Clip, Display) and the key/export footer. Playback, scrubbing and
 //! key navigation live in the timeline window, never twice.
 use super::*;
+use crate::ui::widgets::ChoiceList as _;
 
 pub(super) fn checkpoint_on_edit(response: &egui::Response) -> bool {
     response.drag_started() || (response.changed() && !response.dragged())
@@ -50,7 +51,7 @@ impl Editor {
         }
         let order = self.clip.draft_order();
         combo
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (position, entry) in order.iter().enumerate() {
                     let draft = match entry {
                         Some(index) => &self.clip.history[*index],
@@ -60,7 +61,7 @@ impl Editor {
                         },
                     };
                     let label = format!("{} · {}", position + 1, draft.name);
-                    if ui.selectable_label(entry.is_none(), label).clicked() && entry.is_some() {
+                    if crate::ui::widgets::choice_label(ui, entry.is_none(), label).clicked() && entry.is_some() {
                         choice = Some(position);
                     }
                 }
@@ -658,9 +659,9 @@ impl Editor {
         let hands = crate::imports::animation::hands();
         egui::ComboBox::from_id_salt("native-hand-pose")
             .selected_text(hands[(meta.hand_pose as usize).min(13)])
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (index, label) in hands.iter().enumerate() {
-                    let response = ui.selectable_value(&mut meta.hand_pose, index as u32, *label);
+                    let response = crate::ui::widgets::choice_value(ui, &mut meta.hand_pose, index as u32, *label);
                     changed |= response.changed();
                     checkpoint_needed |= checkpoint_on_edit(&response);
                 }
@@ -674,9 +675,9 @@ impl Editor {
                     .find(|(name, _, _)| *name == meta.emote_name)
                     .map_or(aurora_i18n::tr!("import-emote-none"), |(_, _, label)| *label),
             )
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (name, _, label) in emotes {
-                    let response = ui.selectable_value(&mut meta.emote_name, name.to_owned(), label);
+                    let response = crate::ui::widgets::choice_value(ui, &mut meta.emote_name, name.to_owned(), label);
                     changed |= response.changed();
                     checkpoint_needed |= checkpoint_on_edit(&response);
                 }
