@@ -1,0 +1,682 @@
+Windows: run web pages in Chromium's sandbox
+
+The sandbox needs one executable for the browser and for all its
+sub-processes: since CEF 138 this is CEF's bootstrap.exe under the name of the
+consumer's own DLL.
+
+ - dullahan::executeProcess(sandbox_info), to be called first in RunWinMain(..),
+   runs the sub-processes and keeps the sandbox information for init().
+ - init() starts CEF with the sandbox, and fails without that information.
+ - dullahan_settings::no_sandbox, off unless a consumer sets it, gives the old
+   way with dullahan_host.exe back.
+ - setOnRenderProcessGoneCallback(..) says that a page has no process any more,
+   or never got one.
+ - The application of the sub-processes moves from dullahan_host.cpp to
+   dullahan_host_app.h, unchanged but for its name.
+
+Base: secondlife/dullahan 7ea86f8 (v1.50.0-CEF_152.0.6.83). Dullahan is MIT.
+The idea of handing the sandbox information through Dullahan is Alchemy
+Viewer's (AlchemyViewer/dullahan 5bfd90bbbd, MIT); this is written anew.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2f4afdb..088f173 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -254,6 +254,7 @@ if(IS_WINDOWS)
+         dullahan_host
+         WIN32
+         src/host/dullahan_host.cpp
++        src/host/dullahan_host_app.h
+         src/win/compatibility.manifest
+     )
+ 
+diff --git a/examples/opengl-example/src/opengl-example.cpp b/examples/opengl-example/src/opengl-example.cpp
+index bcd0f80..0ce281a 100644
+--- a/examples/opengl-example/src/opengl-example.cpp
++++ b/examples/opengl-example/src/opengl-example.cpp
+@@ -321,6 +321,10 @@ bool openglExample::init()
+ #ifdef __APPLE__
+     settings.use_mock_keychain = true;
+ #endif
++#ifdef WIN32
++    // this example is an executable of its own, not a DLL for CEF's bootstrap.exe
++    settings.no_sandbox = true;
++#endif
+ 
+     bool result = mDullahan->init(settings);
+     if (result)
+diff --git a/src/dullahan.cpp b/src/dullahan.cpp
+index 43a1f67..0d5593e 100644
+--- a/src/dullahan.cpp
++++ b/src/dullahan.cpp
+@@ -33,6 +33,9 @@ dullahan::dullahan() :
+     mImpl(new dullahan_impl())
+ {
+     DLNOUT("dullahan::dullahan()");
++
++    // CEF counts references to it as well, and would delete it when init(..) fails
++    mImpl->AddRef();
+ }
+ 
+ dullahan::~dullahan()
+@@ -40,6 +43,13 @@ dullahan::~dullahan()
+     DLNOUT("dullahan::~dullahan()");
+ }
+ 
++#ifdef WIN32
++int dullahan::executeProcess(void* sandbox_info)
++{
++    return dullahan_impl::executeProcess(sandbox_info);
++}
++#endif
++
+ bool dullahan::init(dullahan_settings& user_settings)
+ {
+     return mImpl->init(user_settings);
+@@ -409,6 +419,11 @@ void dullahan::setOnLoadStartCallback(std::function<void()> callback)
+     mImpl->getCallbackManager()->setOnLoadStartCallback(callback);
+ }
+ 
++void dullahan::setOnRenderProcessGoneCallback(std::function<void(bool could_not_start, int error_code)> callback)
++{
++    mImpl->getCallbackManager()->setOnRenderProcessGoneCallback(callback);
++}
++
+ void dullahan::setOnOpenPopupCallback(std::function<void(const std::string url,
+                                       const std::string target)> callback)
+ {
+diff --git a/src/dullahan.h b/src/dullahan.h
+index 40960b8..3a7a7e6 100644
+--- a/src/dullahan.h
++++ b/src/dullahan.h
+@@ -144,6 +144,10 @@ class dullahan
+             // host process path (Not required for macOS)
+             std::string host_process_path = std::string();
+ 
++            // Windows: run every page without Chromium's sandbox, in the host process above.
++            // When off, init() fails if there is no sandbox (see executeProcess(..))
++            bool no_sandbox = false;
++
+             // substring inserted into existing user agent string
+             // leave it blank by default otherwise "Chrome xx.x" part is removed
+             std::string user_agent_substring = std::string();
+@@ -211,6 +215,16 @@ class dullahan
+         dullahan();
+         ~dullahan();
+ 
++#ifdef WIN32
++        // Chromium's sandbox on Windows needs one executable for the browser and all of its
++        // sub-processes: CEF's bootstrap.exe under the name of the consumer's DLL, whose exported
++        // RunWinMain(..) it calls with the sandbox information. Pass that information on here
++        // before doing anything else. In a sub-process, this returns its exit code once it has
++        // ended: return it from RunWinMain(..). In the browser process it returns -1 at once and
++        // init() then starts CEF with the sandbox
++        static int executeProcess(void* sandbox_info);
++#endif
++
+         // initialize everything - call before anything else
+         bool init(dullahan_settings& user_settings);
+ 
+@@ -368,6 +382,10 @@ class dullahan
+         // page starts to load
+         void setOnLoadStartCallback(std::function<void()> callback);
+ 
++        // the process of the page ended by itself or, if could_not_start is set, never started
++        // (on Windows, the sandbox may refuse to start it)
++        void setOnRenderProcessGoneCallback(std::function<void(bool could_not_start, int error_code)> callback);
++
+         // popup opened
+         void setOnOpenPopupCallback(std::function<void(const std::string url,
+                                     const std::string target)> callback);
+diff --git a/src/dullahan_browser_client.cpp b/src/dullahan_browser_client.cpp
+index a7720a6..7fe512a 100644
+--- a/src/dullahan_browser_client.cpp
++++ b/src/dullahan_browser_client.cpp
+@@ -353,6 +353,17 @@ bool dullahan_browser_client::OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
+     return false;
+ }
+ 
++// CefRequestHandler override
++void dullahan_browser_client::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
++        TerminationStatus status, int error_code, const CefString& error_string)
++{
++    CEF_REQUIRE_UI_THREAD();
++
++    // (a Windows sandbox that refuses a DLL to the new process ends it with an integrity failure)
++    const bool could_not_start = status == TS_LAUNCH_FAILED || status == TS_INTEGRITY_FAILURE;
++    mParent->getCallbackManager()->onRenderProcessGone(could_not_start, error_code);
++}
++
+ // CefRequestHandler override
+ bool dullahan_browser_client::GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefString& origin_url, bool isProxy,
+         const CefString& host, int port, const CefString& realm,
+diff --git a/src/dullahan_browser_client.h b/src/dullahan_browser_client.h
+index a692f99..f363007 100644
+--- a/src/dullahan_browser_client.h
++++ b/src/dullahan_browser_client.h
+@@ -124,6 +124,8 @@ class dullahan_browser_client :
+         }
+         bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+                             CefRefPtr<CefRequest> request, bool user_gesture, bool isRedirect) override;
++        void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status,
++                                       int error_code, const CefString& error_string) override;
+         bool GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefString& origin_url, bool isProxy,
+                                 const CefString& host, int port, const CefString& realm,
+                                 const CefString& scheme, CefRefPtr<CefAuthCallback> callback) override;
+diff --git a/src/dullahan_callback_manager.cpp b/src/dullahan_callback_manager.cpp
+index 395bbaa..2ef9006 100644
+--- a/src/dullahan_callback_manager.cpp
++++ b/src/dullahan_callback_manager.cpp
+@@ -137,6 +137,19 @@ void dullahan_callback_manager::onLoadStart()
+     }
+ }
+ 
++void dullahan_callback_manager::setOnRenderProcessGoneCallback(std::function<void(bool could_not_start, int error_code)> callback)
++{
++    mOnRenderProcessGoneCallbackFunc = callback;
++}
++
++void dullahan_callback_manager::onRenderProcessGone(bool could_not_start, int error_code)
++{
++    if (mOnRenderProcessGoneCallbackFunc)
++    {
++        mOnRenderProcessGoneCallbackFunc(could_not_start, error_code);
++    }
++}
++
+ void dullahan_callback_manager::setOnOpenPopupCallback(
+     std::function<void(const std::string url, const std::string target)> callback)
+ {
+diff --git a/src/dullahan_callback_manager.h b/src/dullahan_callback_manager.h
+index cac7952..d0ae25f 100644
+--- a/src/dullahan_callback_manager.h
++++ b/src/dullahan_callback_manager.h
+@@ -58,6 +58,9 @@ class dullahan_callback_manager
+         void setOnLoadStartCallback(std::function<void()> callback);
+         void onLoadStart();
+ 
++        void setOnRenderProcessGoneCallback(std::function<void(bool could_not_start, int error_code)> callback);
++        void onRenderProcessGone(bool could_not_start, int error_code);
++
+         void setOnOpenPopupCallback(std::function<void(const std::string url, const std::string target)> callback);
+         void onOpenPopup(const std::string url, const std::string target);
+ 
+@@ -103,6 +106,7 @@ class dullahan_callback_manager
+         std::function<void(int, const std::string)> mOnLoadEndCallbackFunc;
+         std::function<void(int, const std::string, const std::string)> mOnLoadErrorCallbackFunc;
+         std::function<void()> mOnLoadStartCallbackFunc;
++        std::function<void(bool, int)> mOnRenderProcessGoneCallbackFunc;
+         std::function<void(const std::string, const std::string)> mOnOpenPopupCallbackFunc;
+         std::function<void(const unsigned char*, int, int, int, int)> mOnPageChangedCallbackFunc;
+         std::function<void(const std::string)> mOnStatusMessageCallbackFunc;
+diff --git a/src/dullahan_impl.cpp b/src/dullahan_impl.cpp
+index bdd938f..9cf72f4 100644
+--- a/src/dullahan_impl.cpp
++++ b/src/dullahan_impl.cpp
+@@ -241,31 +241,44 @@ bool dullahan_impl::initCEF(dullahan::dullahan_settings& user_settings)
+ 
+     // point to host application helper
+ #ifdef WIN32
+-    // Note: as of CEF 83, it appears that on Windows builds, the path to the host
+-    // helper application must be an absolute path vs the existing, relative path.
+-    // If the user has not specified a path to the helper explicitly, then we can,
+-    // as a first pass, assume it's located next to the executable (it often is)
+-    // and for use cases where it is located elsewhere, the consumer can specify
+-    // the absolute path directly.
+-    std::string host_process_path = user_settings.host_process_path;
+-    if (host_process_path.empty())
++    void* sandbox_info = nullptr;
++    if (user_settings.no_sandbox)
+     {
+-        // path is not specified so assume it's adjacent to the executable
+-        std::vector<wchar_t> exe_path(MAX_PATH + 1);
+-        GetModuleFileNameW(NULL, &exe_path[0], MAX_PATH);
+-        std::string cur_exe_path = convert_wide_to_string(&exe_path[0], CP_UTF8);
+-        const size_t last_slash_idx = cur_exe_path.find_last_of("\\/");
+-        if (last_slash_idx == std::string::npos)
++        // Note: as of CEF 83, it appears that on Windows builds, the path to the host
++        // helper application must be an absolute path vs the existing, relative path.
++        // If the user has not specified a path to the helper explicitly, then we can,
++        // as a first pass, assume it's located next to the executable (it often is)
++        // and for use cases where it is located elsewhere, the consumer can specify
++        // the absolute path directly.
++        std::string host_process_path = user_settings.host_process_path;
++        if (host_process_path.empty())
+         {
+-            return false;
++            // path is not specified so assume it's adjacent to the executable
++            std::vector<wchar_t> exe_path(MAX_PATH + 1);
++            GetModuleFileNameW(NULL, &exe_path[0], MAX_PATH);
++            std::string cur_exe_path = convert_wide_to_string(&exe_path[0], CP_UTF8);
++            const size_t last_slash_idx = cur_exe_path.find_last_of("\\/");
++            if (last_slash_idx == std::string::npos)
++            {
++                return false;
++            }
++            host_process_path = cur_exe_path.erase(last_slash_idx + 1);
+         }
+-        host_process_path = cur_exe_path.erase(last_slash_idx + 1);
+-    }
+ 
+-    // finally, tell CEF where to find the host process helper
+-    CefString(&settings.browser_subprocess_path) = host_process_path + "\\" + user_settings.host_process_filename;
++        // finally, tell CEF where to find the host process helper
++        CefString(&settings.browser_subprocess_path) = host_process_path + "\\" + user_settings.host_process_filename;
+ 
+-    settings.no_sandbox = true;
++        settings.no_sandbox = true;
++    }
++    else
++    {
++        // CEF starts this same executable for its sub-processes too: no helper to name
++        sandbox_info = bootstrap_sandbox_info;
++        if (!sandbox_info)
++        {
++            return false;
++        }
++    }
+ #elif __APPLE__
+     NSString* appBundlePath = [[NSBundle mainBundle] bundlePath];
+     CefString(&settings.browser_subprocess_path) =
+@@ -420,7 +433,11 @@ bool dullahan_impl::initCEF(dullahan::dullahan_settings& user_settings)
+ 	}
+ 
+     // initiaize CEF
++#ifdef WIN32
++    bool result = CefInitialize(args, settings, this, sandbox_info);
++#else
+     bool result = CefInitialize(args, settings, this, nullptr);
++#endif
+     return result;
+ }
+ 
+diff --git a/src/dullahan_impl.h b/src/dullahan_impl.h
+index 4a3b735..c22ca63 100644
+--- a/src/dullahan_impl.h
++++ b/src/dullahan_impl.h
+@@ -64,6 +64,9 @@ class dullahan_impl :
+         // CefBrowserProcessHandler overrides
+         virtual void OnContextInitialized() override;
+ 
++#ifdef WIN32
++        static int executeProcess(void* sandbox_info);
++#endif
+         bool init(dullahan::dullahan_settings& user_settings);
+         void shutdown();
+         void requestExit();
+diff --git a/src/dullahan_impl_windows.cpp b/src/dullahan_impl_windows.cpp
+index 13f92ae..08cae03 100644
+--- a/src/dullahan_impl_windows.cpp
++++ b/src/dullahan_impl_windows.cpp
+@@ -1,4 +1,21 @@
+ 
++#include "host/dullahan_host_app.h"
++
++// What CEF's bootstrap executable gave executeProcess(..), kept for initCEF(..)
++static void* bootstrap_sandbox_info = nullptr;
++
++int dullahan_impl::executeProcess(void* sandbox_info)
++{
++    CefMainArgs args(GetModuleHandle(nullptr));
++    const CefRefPtr<dullahan_host_app> app = new dullahan_host_app();
++    const int exit_code = CefExecuteProcess(args, app, sandbox_info);
++    if (exit_code < 0)
++    {
++        bootstrap_sandbox_info = sandbox_info;
++    }
++    return exit_code;
++}
++
+ void dullahan_impl::platormInitWidevine(std::string cachePath)
+ {
+ }
+diff --git a/src/host/dullahan_host.cpp b/src/host/dullahan_host.cpp
+index 3a2abd0..872ea59 100644
+--- a/src/host/dullahan_host.cpp
++++ b/src/host/dullahan_host.cpp
+@@ -26,142 +26,7 @@
+ 
+ #define NOMINMAX
+ 
+-#include "cef_app.h"
+-#include "cef_scheme.h"
+-
+-#include "../dullahan_embed_scheme.h"
+-
+-#include <string>
+-
+-namespace
+-{
+-    bool url_is_embed(const std::string& url)
+-    {
+-        static const std::string prefix(kEmbedSchemePrefix);
+-        if (url.size() < prefix.size()) return false;
+-        // Scheme comparison is case-insensitive.
+-        for (size_t i = 0; i < prefix.size(); ++i)
+-        {
+-            if (ascii_tolower(url[i]) != prefix[i]) return false;
+-        }
+-        return true;
+-    }
+-}
+-
+-// Shared by Windows and Mac sub-process entry points
+-class JSONtoCPPHandler : public CefV8Handler
+-{
+-    public:
+-        JSONtoCPPHandler(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame) :
+-            // Save the browser + frame references from OnContextCreated()
+-            // for later use in IPC communication. The frame reference is used
+-            // so the browser process can identify which document originated
+-            // each message (for embed:// origin checks).
+-            mBrowser(browser),
+-            mFrame(frame)
+-        {
+-        }
+-
+-        bool Execute(const CefString& name,
+-                     CefRefPtr<CefV8Value> object,
+-                     const CefV8ValueList& arguments,
+-                     CefRefPtr<CefV8Value>& retval,
+-                     CefString& exception) override
+-        {
+-            if (name == "JSONtoCPP")
+-            {
+-                // Check args
+-                if (arguments.size() != 2 || ! arguments[0]->IsString() || ! arguments[1]->IsString())
+-                {
+-                    exception = "JSONtoCPP(json, id) expects two string arguments";
+-                    return true;
+-                }
+-
+-                // Send the JSON string to the browser process and return an acknowledgment
+-                std::string id = arguments[0]->GetStringValue();
+-                std::string json = arguments[1]->GetStringValue();
+-                std::string result = DoJSONtoCPP(id, json);
+-                retval = CefV8Value::CreateString(result);
+-
+-                // Indicate we handled the function call, even 
+-                // if there was an error in DoJSONtoCPP
+-                return true;
+-            }
+-
+-            return false;
+-        }
+-
+-    private:
+-        std::string DoJSONtoCPP(const std::string& id, const std::string& json)
+-        {
+-            // Send the JSON string to the browser process via IPC
+-            CefRefPtr<CefProcessMessage> msg = CefProcessMessage::Create("JSONtoCPP_MSG");
+-            CefRefPtr<CefListValue> args = msg->GetArgumentList();
+-            args->SetString(0, id);
+-            args->SetString(1, json);
+-            std::string frame_url = mFrame ? std::string(mFrame->GetURL()) : std::string();
+-            args->SetString(2, frame_url);
+-            mBrowser->GetMainFrame()->SendProcessMessage(PID_BROWSER, msg);
+-
+-            // Acknowledge receipt of the JSON string
+-            return "{\"ACK\": true}";
+-        }
+-
+-        CefRefPtr<CefBrowser> mBrowser;
+-        CefRefPtr<CefFrame> mFrame;
+-        IMPLEMENT_REFCOUNTING(JSONtoCPPHandler);
+-};
+-
+-class MyApp : public CefApp,
+-              public CefRenderProcessHandler
+-{
+-public:
+-    CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override
+-    {
+-        return this;
+-    }
+-
+-    // CefApp override. Runs in every process. Must register the embed://
+-    // scheme with the same flags as the browser process so Chromium's renderer
+-    // treats embed:// documents as a proper (secure) origin.
+-    void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override
+-    {
+-        registrar->AddCustomScheme(kEmbedScheme,
+-                                   CEF_SCHEME_OPTION_STANDARD |
+-                                   CEF_SCHEME_OPTION_SECURE |
+-                                   CEF_SCHEME_OPTION_CORS_ENABLED |
+-                                   CEF_SCHEME_OPTION_FETCH_ENABLED |
+-                                   CEF_SCHEME_OPTION_LOCAL);
+-    }
+-
+-    void OnContextCreated(CefRefPtr<CefBrowser> browser,
+-                          CefRefPtr<CefFrame> frame,
+-                          CefRefPtr<CefV8Context> context) override
+-    {
+-        // Only inject the window.JSONtoCPP bridge on trusted embed:// frames.
+-        std::string url = frame ? std::string(frame->GetURL()) : std::string();
+-        if (!url_is_embed(url))
+-        {
+-            return;
+-        }
+-
+-        CefRefPtr<CefV8Value> global = context->GetGlobal();
+-        CefRefPtr<CefV8Handler> handler = new JSONtoCPPHandler(browser, frame);
+-        CefRefPtr<CefV8Value> func = CefV8Value::CreateFunction("JSONtoCPP", handler);
+-        global->SetValue("JSONtoCPP", func, V8_PROPERTY_ATTRIBUTE_NONE);
+-
+-        // Friendly greeting to the browser process to confirm the context was created
+-        CefRefPtr<CefProcessMessage> msg = CefProcessMessage::Create("JSONtoCPP_MSG");
+-        CefRefPtr<CefListValue> args = msg->GetArgumentList();
+-        args->SetString(0, "INFO");
+-        args->SetString(1, "Hello from the OnContextCreated in the sub-process!");
+-        args->SetString(2, url);
+-        browser->GetMainFrame()->SendProcessMessage(PID_BROWSER, msg);
+-    }
+-
+-private:
+-    IMPLEMENT_REFCOUNTING(MyApp);
+-};
++#include "dullahan_host_app.h"
+ 
+ #ifdef __linux__
+ #if defined(NO_STACK_PROTECTOR)
+@@ -170,7 +35,7 @@ NO_STACK_PROTECTOR
+ int main(int argc, char* argv[])
+ {
+     CefMainArgs main_args(argc, argv);
+-    const CefRefPtr<MyApp> app = new MyApp();
++    const CefRefPtr<dullahan_host_app> app = new dullahan_host_app();
+     return CefExecuteProcess(main_args, app, nullptr);
+ }
+ #endif
+@@ -237,7 +102,7 @@ int CALLBACK WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+ 
+     // Create the CefApp instance in the main function to ensure it is available
+     // to CefExecuteProcess() when the sub-process is launched. Creating the CefApp instance
+-    const CefRefPtr<MyApp> app = new MyApp();
++    const CefRefPtr<dullahan_host_app> app = new dullahan_host_app();
+ 
+     return CefExecuteProcess(args, app, nullptr);
+ }
+@@ -263,7 +128,7 @@ int main(int argc, char* argv[])
+     CefMainArgs args(argc, argv);
+ 
+     // Important: same as Windows, CefApp instance should be created in the main function
+-    const CefRefPtr<MyApp> app = new MyApp();
++    const CefRefPtr<dullahan_host_app> app = new dullahan_host_app();
+ 
+     // Execute the sub-process.
+     return CefExecuteProcess(args, app, nullptr);
+diff --git a/src/host/dullahan_host_app.h b/src/host/dullahan_host_app.h
+new file mode 100644
+index 0000000..4a1b443
+--- /dev/null
++++ b/src/host/dullahan_host_app.h
+@@ -0,0 +1,169 @@
++/*
++    @brief Dullahan - a headless browser rendering engine
++           based around the Chromium Embedded Framework
++    @author Callum Prentice 2017
++
++    Copyright (c) 2017, Linden Research, Inc.
++
++    Permission is hereby granted, free of charge, to any person obtaining a copy
++    of this software and associated documentation files (the "Software"), to deal
++    in the Software without restriction, including without limitation the rights
++    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++    copies of the Software, and to permit persons to whom the Software is
++    furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice shall be included in
++    all copies or substantial portions of the Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++    THE SOFTWARE.
++*/
++
++#ifndef _DULLAHAN_HOST_APP
++#define _DULLAHAN_HOST_APP
++
++// The application every CEF sub-process runs: in dullahan_host, or in the consumer's own
++// executable on Windows (see dullahan::executeProcess)
++
++#include "cef_app.h"
++#include "cef_scheme.h"
++
++#include "../dullahan_embed_scheme.h"
++
++#include <string>
++
++namespace
++{
++    bool url_is_embed(const std::string& url)
++    {
++        static const std::string prefix(kEmbedSchemePrefix);
++        if (url.size() < prefix.size()) return false;
++        // Scheme comparison is case-insensitive.
++        for (size_t i = 0; i < prefix.size(); ++i)
++        {
++            if (ascii_tolower(url[i]) != prefix[i]) return false;
++        }
++        return true;
++    }
++}
++
++class JSONtoCPPHandler : public CefV8Handler
++{
++    public:
++        JSONtoCPPHandler(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame) :
++            // Save the browser + frame references from OnContextCreated()
++            // for later use in IPC communication. The frame reference is used
++            // so the browser process can identify which document originated
++            // each message (for embed:// origin checks).
++            mBrowser(browser),
++            mFrame(frame)
++        {
++        }
++
++        bool Execute(const CefString& name,
++                     CefRefPtr<CefV8Value> object,
++                     const CefV8ValueList& arguments,
++                     CefRefPtr<CefV8Value>& retval,
++                     CefString& exception) override
++        {
++            if (name == "JSONtoCPP")
++            {
++                // Check args
++                if (arguments.size() != 2 || ! arguments[0]->IsString() || ! arguments[1]->IsString())
++                {
++                    exception = "JSONtoCPP(json, id) expects two string arguments";
++                    return true;
++                }
++
++                // Send the JSON string to the browser process and return an acknowledgment
++                std::string id = arguments[0]->GetStringValue();
++                std::string json = arguments[1]->GetStringValue();
++                std::string result = DoJSONtoCPP(id, json);
++                retval = CefV8Value::CreateString(result);
++
++                // Indicate we handled the function call, even 
++                // if there was an error in DoJSONtoCPP
++                return true;
++            }
++
++            return false;
++        }
++
++    private:
++        std::string DoJSONtoCPP(const std::string& id, const std::string& json)
++        {
++            // Send the JSON string to the browser process via IPC
++            CefRefPtr<CefProcessMessage> msg = CefProcessMessage::Create("JSONtoCPP_MSG");
++            CefRefPtr<CefListValue> args = msg->GetArgumentList();
++            args->SetString(0, id);
++            args->SetString(1, json);
++            std::string frame_url = mFrame ? std::string(mFrame->GetURL()) : std::string();
++            args->SetString(2, frame_url);
++            mBrowser->GetMainFrame()->SendProcessMessage(PID_BROWSER, msg);
++
++            // Acknowledge receipt of the JSON string
++            return "{\"ACK\": true}";
++        }
++
++        CefRefPtr<CefBrowser> mBrowser;
++        CefRefPtr<CefFrame> mFrame;
++        IMPLEMENT_REFCOUNTING(JSONtoCPPHandler);
++};
++
++class dullahan_host_app : public CefApp,
++                          public CefRenderProcessHandler
++{
++public:
++    CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override
++    {
++        return this;
++    }
++
++    // CefApp override. Runs in every process. Must register the embed://
++    // scheme with the same flags as the browser process so Chromium's renderer
++    // treats embed:// documents as a proper (secure) origin.
++    void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override
++    {
++        registrar->AddCustomScheme(kEmbedScheme,
++                                   CEF_SCHEME_OPTION_STANDARD |
++                                   CEF_SCHEME_OPTION_SECURE |
++                                   CEF_SCHEME_OPTION_CORS_ENABLED |
++                                   CEF_SCHEME_OPTION_FETCH_ENABLED |
++                                   CEF_SCHEME_OPTION_LOCAL);
++    }
++
++    void OnContextCreated(CefRefPtr<CefBrowser> browser,
++                          CefRefPtr<CefFrame> frame,
++                          CefRefPtr<CefV8Context> context) override
++    {
++        // Only inject the window.JSONtoCPP bridge on trusted embed:// frames.
++        std::string url = frame ? std::string(frame->GetURL()) : std::string();
++        if (!url_is_embed(url))
++        {
++            return;
++        }
++
++        CefRefPtr<CefV8Value> global = context->GetGlobal();
++        CefRefPtr<CefV8Handler> handler = new JSONtoCPPHandler(browser, frame);
++        CefRefPtr<CefV8Value> func = CefV8Value::CreateFunction("JSONtoCPP", handler);
++        global->SetValue("JSONtoCPP", func, V8_PROPERTY_ATTRIBUTE_NONE);
++
++        // Friendly greeting to the browser process to confirm the context was created
++        CefRefPtr<CefProcessMessage> msg = CefProcessMessage::Create("JSONtoCPP_MSG");
++        CefRefPtr<CefListValue> args = msg->GetArgumentList();
++        args->SetString(0, "INFO");
++        args->SetString(1, "Hello from the OnContextCreated in the sub-process!");
++        args->SetString(2, url);
++        browser->GetMainFrame()->SendProcessMessage(PID_BROWSER, msg);
++    }
++
++private:
++    IMPLEMENT_REFCOUNTING(dullahan_host_app);
++};
++
++#endif // _DULLAHAN_HOST_APP

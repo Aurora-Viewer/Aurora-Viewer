@@ -70,6 +70,7 @@ mod external_url;
 mod far_terrain;
 mod fast_hash;
 mod file_watch;
+mod film_memory;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
@@ -119,6 +120,7 @@ mod oiia;
 mod omnifilter;
 mod open_files;
 mod open_path;
+mod openxr_layers;
 mod outside;
 mod overlay_hooks;
 mod own_motion;
@@ -202,6 +204,8 @@ fn main() -> anyhow::Result<()> {
     let vulkan_layers_off = unsafe { aurora_render::vulkan_layers::disable(allow_overlays) };
     // SAFETY: as above, no other thread yet.
     let dozen_off = unsafe { aurora_render::vulkan_drivers::disable() };
+    // SAFETY: as above, no other thread yet.
+    let openxr_layers_off = unsafe { openxr_layers::disable() };
     // the switch to a new version shows the startup splash's window
     // throughout (splash/), handed to the new viewer's own splash
     let mut update_window = splash::UpdateWindow::default();
@@ -312,6 +316,9 @@ fn main() -> anyhow::Result<()> {
             aurora_render::vulkan_drivers::DOZEN_GLOB
         );
     }
+    if !openxr_layers_off.is_empty() {
+        log::info!("{}", openxr_layers::log_line(&openxr_layers_off));
+    }
     // the hooks injected later (Discord's overlay…) cannot be kept out:
     // they are named in the log when they arrive
     overlay_hooks::start();
@@ -386,6 +393,8 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // and the voice's, which are to be on time while the workers fill the PC
+    aurora_voice::set_thread_start(aurora_render::frame_priority::apply);
     // the main and render threads on the cores kept for them on a hybrid
     // processor (sys_probe/cores.rs)
     aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);

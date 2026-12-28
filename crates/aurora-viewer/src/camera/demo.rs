@@ -35,6 +35,10 @@
 //!   no crosshair) with mouse motion from 625 to 640 (the view stays), Alt
 //!   let go at 650 and the same motion from 655 to 670 (the view turns), out
 //!   at 700
+//! - `ml-look`: into mouselook at 600, the view turned from 620 to 660 and
+//!   back past where it began from 700 to 780 by a mouse whose cursor stays
+//!   locked, out at 840: the log gives how far our look-at target is from
+//!   the view (with `AURORA_DEMO_LOOKAT=own`, which allows the target)
 //! - `ground-ml-body-on|off`: ground sit at 520, enter at 600, stand at 760.
 //! - `ml-eyes-on-body-on|ml-eyes-off-body-on`: animate the head with optional
 //!   eye following; prefix `ground-` to exercise ground sitting.
@@ -379,6 +383,23 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             604 | 608 | 612 | 620 | 640 | 704 | 708 | 712 | 720 | 740 => out.push(Step::Log),
             _ => {}
         },
+        "ml-look" => match frame {
+            600 | 840 => out.extend([Step::ToggleMouselook, Step::Log]),
+            620..=660 => {
+                out.push(Step::Drag(8.0, 0.0));
+                if frame == 640 {
+                    out.push(Step::Log);
+                }
+            }
+            700..=780 => {
+                out.push(Step::Drag(-8.0, 0.0));
+                if frame == 740 {
+                    out.push(Step::Log);
+                }
+            }
+            610 | 619 | 662 | 690 | 782 | 830 | 860 | 1000 => out.push(Step::Log),
+            _ => {}
+        },
         // mouselook with the eyes on the floor at our feet, for what the
         // light makes of our own body there, which the view does not draw;
         // a walk from 1500 to 1560 leaves the place it stood on
@@ -717,6 +738,15 @@ mod tests {
         assert!(steps("ml-floor", 700).is_empty());
         assert_eq!(steps("ml-floor", 1500), vec![Step::Walk(true)]);
         assert_eq!(steps("ml-floor", 1560), vec![Step::Walk(false)]);
+    }
+
+    #[test]
+    fn ml_look_scenario_turns_the_view_then_rests() {
+        assert!(steps("ml-look", 600).contains(&Step::ToggleMouselook));
+        assert_eq!(steps("ml-look", 630), vec![Step::Drag(8.0, 0.0)]);
+        assert_eq!(steps("ml-look", 690), vec![Step::Log]);
+        assert_eq!(steps("ml-look", 750), vec![Step::Drag(-8.0, 0.0)]);
+        assert!(steps("ml-look", 840).contains(&Step::ToggleMouselook));
     }
 
     #[test]

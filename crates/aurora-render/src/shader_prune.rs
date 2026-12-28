@@ -897,17 +897,32 @@ pub(crate) fn staged(
     (module.functions.len(), words)
 }
 
-/// The names of the functions one entry point keeps as a backend gets it for
-/// a pipeline that sets `constants` (naga's own preparation).
+/// The names of the functions and of the global variables one entry point keeps
+/// as a backend gets it for a pipeline that sets `constants` (naga's own
+/// preparation).
 #[cfg(test)]
-pub(crate) fn functions_of(module: &naga::Module, stage: naga::ShaderStage, entry: &str, constants: &[(&str, f64)]) -> Vec<String> {
+pub(crate) fn kept_of(
+    module: &naga::Module,
+    stage: naga::ShaderStage,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> (Vec<String>, Vec<String>) {
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(module)
         .unwrap_or_else(|e| panic!("the module is not valid: {e:?}"));
     let constants = constants.iter().map(|(name, value)| (name.to_string(), *value)).collect();
     let (module, _) = naga::back::pipeline_constants::process_overrides(module, &info, Some((stage, entry)), &constants)
         .unwrap_or_else(|e| panic!("{entry}: {e}"));
-    module.functions.iter().filter_map(|(_, f)| f.name.clone()).collect()
+    (
+        module.functions.iter().filter_map(|(_, f)| f.name.clone()).collect(),
+        module.global_variables.iter().filter_map(|(_, v)| v.name.clone()).collect(),
+    )
+}
+
+/// The functions alone of [`kept_of`].
+#[cfg(test)]
+pub(crate) fn functions_of(module: &naga::Module, stage: naga::ShaderStage, entry: &str, constants: &[(&str, f64)]) -> Vec<String> {
+    kept_of(module, stage, entry, constants).0
 }
 
 #[cfg(test)]

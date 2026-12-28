@@ -652,6 +652,28 @@ Before each significant commit, and always before the PR:
   verifies it: a test (`ui/frame_output_guard.rs`) fails on a frame whose
   output is dropped. A call that is right for a reason the test cannot see
   is declared with the comment `// frame-guard: the reason`.
+- **A test passes in every system language.** The tests run in the language
+  of the PC. The CI is in English, and only the merge queue runs the viewer's
+  tests in French too: a text, a number or a width that holds in English only
+  is green on a PC in English, then red in the queue (#3861, #3902, #5106,
+  #6591, #7361). So a test expects what the interface shows through the code
+  that writes it:
+  - a text: `tr!` with its key, never the English words (`"online"`);
+  - a number: `aurora_i18n::number_text("2.0")`, `number` or `integer`,
+    never `"2.0 m"`, which French writes "2,0 m";
+  - a width, a line break or what fits in a row, which follow the length of
+    the words: each language in turn with `aurora_i18n::select`, in a test
+    process of its own, since the language is shared by every test of a run
+    (`ui/scripts.rs`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE`).
+
+  A test that names its language, as those of the catalogues do
+  (`text_in("en", …)`, `format_in`), keeps its words written by hand: they
+  are what it checks.
+
+  No check sees it for Japanese, nor for French before the queue: read your
+  new tests again for this before the PR, and those of a PR you review.
+  `AURORA_SYSTEM_LANGUAGE=fr` runs the tests in French on any PC
+  ([docs/TESTING.md](docs/TESTING.md)).
 - **A helper generic over a closure is a thin shell.** Every closure is a
   type of its own, and the compiler copies a generic function, with the
   generic code it calls, once per closure it is given: in December 2026,
