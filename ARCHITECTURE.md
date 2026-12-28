@@ -4545,6 +4545,10 @@ the extra vertex storage binding keep the regular depth shaders.
 count. The main thread tracks the uploaded joint palettes and sends their
 weather state to the renderer. The first frame with water or snow on an
 avatar uses the full material shader.
+`shade_once.rs` chooses, from the solid triangles in view for each pixel,
+whether the depth prepass also writes what the lighting reads of the
+surface (object.wgsl `fs_thin`), so that one full-screen pass (`fs_once`)
+lights each pixel once in place of the opaque and masked draws.
 
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam
 pose. `backend.rs` reads generic joysticks through gilrs-core and SpaceMouse

@@ -96,8 +96,9 @@ struct CullDraw {
 // visible last frame, by draw record
 @group(0) @binding(15) var<storage, read_write> visibility: array<u32>;
 @group(0) @binding(16) var hiz: texture_2d<f32>;
-// hidden draws this frame: [prepass draws, tested only] (statistics)
-@group(0) @binding(17) var<storage, read_write> hidden: array<atomic<u32>, 2>;
+// hidden this frame: prepass draws, draws tested only (statistics), then the
+// prepass draws' triangles (shade_once.rs)
+@group(0) @binding(17) var<storage, read_write> hidden: array<atomic<u32>, 3>;
 
 fn copy_args(i: u32, instances_1: u32, instances_2: u32) {
     let b = i * 5u;
@@ -144,6 +145,9 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&hidden[min(d.kind, 2u) - 1u], 1u);
     }
     let b = i * 5u;
+    if (!vis && d.kind == 1u) {
+        atomicAdd(&hidden[2], main_args[b] / 3u);
+    }
     main_args[b + 1u] = select(0u, 1u, vis);
     if (d.kind == 1u) {
         // second prepass: visible now, not drawn by the first one

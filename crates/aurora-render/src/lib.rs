@@ -231,6 +231,7 @@ mod rt_shadows;
 pub mod second_view;
 mod selection;
 mod setup_work;
+mod shade_once;
 mod shader_paths;
 pub mod shader_prune;
 pub mod shader_reload;

@@ -1575,6 +1575,9 @@ struct Targets {
     /// pixel (env.wgsl `snow_mask`; the size of `depth_ss`, made on its
     /// first use: `Renderer::snow_mask_wanted`).
     snow_mask: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// What the shade-once pass lights (object.wgsl `ThinOut`), and the
+    /// group it reads them by; made on its first use.
+    thin: Option<Thin>,
     /// The lists of the blended fragments of each pixel
     /// (`RiggedBlendDepth::Exact`, made on its first use).
     blend_exact: Option<crate::blend_exact::Lists>,
@@ -1971,6 +1974,14 @@ struct Pipelines {
     pre_portal_2s: wgpu::RenderPipeline,
     pre_mask: wgpu::RenderPipeline,
     pre_mask_2s: wgpu::RenderPipeline,
+    /// The same four writing what `once` lights (object.wgsl `fs_thin`).
+    /// Alone, then beside the mesh normals.
+    thin: [[wgpu::RenderPipeline; MAIN_BINS]; 2],
+    /// What the forward pass still lights, in the same pass: the terrain.
+    thin_none: [wgpu::RenderPipeline; 2],
+    /// Lights each pixel of `thin` once.
+    once: wgpu::RenderPipeline,
+    once_planes: wgpu::RenderPipeline,
     /// The same four writing GTAO's mesh normals as well
     /// (`gtao::NORMAL_FORMAT`), in the order of the main bins.
     pre_normal: [wgpu::RenderPipeline; MAIN_BINS],
@@ -2934,6 +2945,57 @@ mod mask_depth_tests {
     }
 }
 
+/// The attributes `fs_thin` writes, twice (object.wgsl `ThinOut`).
+const THIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+/// The planes of the faces beside them (`ThinNormalOut::c`).
+const THIN_PLANE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+
+/// The targets of the shade-once pass, and the group it reads them by.
+struct Thin {
+    views: [wgpu::TextureView; 3],
+    group: wgpu::BindGroup,
+    /// The third one has the window's size: the prepass writes the mesh
+    /// normals too (one texel otherwise, nothing reads it).
+    planes: bool,
+}
+
+impl Thin {
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, planes: bool) -> Self {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let (w, h) = (size.width, size.height);
+        let plane = if planes { (w, h) } else { (1, 1) };
+        let views = [
+            ("thin a", THIN_FORMAT, (w, h)),
+            ("thin b", THIN_FORMAT, (w, h)),
+            ("thin planes", THIN_PLANE_FORMAT, plane),
+        ]
+        .map(|(label, format, (w, h))| make_view(device, label, w, h, format, 1, usage).1);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shade once"),
+            layout: &thin_layout(device),
+            entries: &[tex(40, &views[0]), tex(41, &views[1]), tex(42, &views[2])],
+        });
+        Self { views, group, planes }
+    }
+
+    /// Whether a prepass that writes the mesh normals, or not, can use them:
+    /// beside the normals, every target has the window's size.
+    fn serves(&self, normals: bool) -> bool {
+        self.planes || !normals
+    }
+}
+
+fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shade once"),
+        entries: &[
+            tex_entry(40, wgpu::TextureSampleType::Uint),
+            tex_entry(41, wgpu::TextureSampleType::Uint),
+            tex_entry(42, wgpu::TextureSampleType::Uint),
+        ],
+    })
+}
+
 /// AURORA_REFLECT_LATE_MASK=1: the planar reflections light their faces
 /// before the clip plane and the alpha mask, as before (fs_reflect's A/B).
 fn reflect_late_mask() -> bool {
@@ -3376,6 +3438,8 @@ pub(crate) struct Backend {
     /// Since when `Targets::water_copy` has gone unused (the scene dry, no
     /// water drawn): released after `WATER_COPY_IDLE`.
     water_copy_idle: Option<Instant>,
+    /// Whether the frames light each pixel once (shade_once.rs).
+    shade_once: crate::shade_once::Choice,
     surface_srgb: bool,
     egui: EguiSlot,
     /// egui's textures video memory refused, kept to be made again
@@ -5851,7 +5915,16 @@ fn make_pipeline_folded(
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         }));
-        if d.albedo {
+        if d.albedo && format == THIN_FORMAT {
+            // (beside the mesh normals: `ThinNormalOut`)
+            for format in [crate::gtao::NORMAL_FORMAT, THIN_PLANE_FORMAT] {
+                targets.push(Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }));
+            }
+        } else if d.albedo {
             targets.push(Some(wgpu::ColorTargetState {
                 format: ALBEDO_FORMAT,
                 blend: None,
@@ -8342,6 +8415,7 @@ impl Backend {
             target_bytes: None,
             taa_bytes: 0,
             water_copy_idle: None,
+            shade_once: Default::default(),
             surface_srgb,
             egui,
             ui_textures: Default::default(),
@@ -10273,6 +10347,69 @@ impl Backend {
         };
         let blend_under_depth_ss = under_depth("blend under water depth", 1);
         let blend_under_depth_msaa = (samples > 1).then(|| under_depth("blend under water msaa depth", samples));
+        // the shade-once pass (`shade_once`): the depth prepass with the
+        // surface's attributes, then one full-screen triangle
+        let thin = |label: &'static str, vs: &'static str, fs: &'static str, cull: Option<wgpu::Face>, normals: bool| {
+            pipe(PipeDesc {
+                cull,
+                samples: 1,
+                format: Some(THIN_FORMAT),
+                gbuf: Some(THIN_FORMAT),
+                albedo: normals,
+                write_mask: wgpu::ColorWrites::ALL,
+                // (of two faces at the same depth the last drawn shows, as
+                // in the forward pass)
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                ..base(label, vs, fs)
+            })
+        };
+        let back = Some(wgpu::Face::Back);
+        let thin_none = [
+            thin("thin none", "vs_depth", "fs_thin_none", back, false),
+            thin("thin none normals", "vs_depth_normal", "fs_thin_none_n", back, true),
+        ];
+        let thin = [
+            [
+                thin("thin", "vs_thin", "fs_thin", back, false),
+                thin("thin 2s", "vs_thin", "fs_thin", None, false),
+                thin("thin mask", "vs_thin", "fs_thin_mask", back, false),
+                thin("thin mask 2s", "vs_thin", "fs_thin_mask", None, false),
+            ],
+            [
+                thin("thin normals", "vs_thin_n", "fs_thin_n", back, true),
+                thin("thin normals 2s", "vs_thin_n", "fs_thin_n", None, true),
+                thin("thin mask normals", "vs_thin_n", "fs_thin_mask_n", back, true),
+                thin("thin mask normals 2s", "vs_thin_n", "fs_thin_mask_n", None, true),
+            ],
+        ];
+        let once_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shade once"),
+            bind_group_layouts: &[
+                Some(frame_layout),
+                Some(records_layout),
+                Some(tex_layout),
+                Some(&thin_layout(device)),
+            ],
+            immediate_size: 0,
+        });
+        let once_desc = |label, constants| PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Less,
+            constants,
+            ..base(label, "vs_once", "fs_once")
+        };
+        const PLANES: &[(&str, f64)] = &[("ONCE_PLANES", 1.0)];
+        fold.note(pipeline_fold::Slot::Once, &module, &once_pl, once_desc("shade once", &[]));
+        fold.note(
+            pipeline_fold::Slot::OncePlanes,
+            &module,
+            &once_pl,
+            once_desc("shade once planes", PLANES),
+        );
+        let once = batch.add(&module, &once_pl, once_desc("shade once", &[]));
+        let once_planes = batch.add(&module, &once_pl, once_desc("shade once planes", PLANES));
         // the same with GTAO's mesh normals (gtao.rs)
         let pre_n = |label: &'static str, vs: &'static str, fs: &'static str, cull: Option<wgpu::Face>| {
             pipe(PipeDesc {
@@ -10797,6 +10934,10 @@ impl Backend {
             pre_portal_2s: pre_portal_2s.resolve(&mut done),
             pre_mask: pre_mask.resolve(&mut done),
             pre_mask_2s: pre_mask_2s.resolve(&mut done),
+            thin: thin.resolve(&mut done),
+            thin_none: thin_none.resolve(&mut done),
+            once: once.resolve(&mut done),
+            once_planes: once_planes.resolve(&mut done),
             pre_normal: pre_normal.resolve(&mut done),
             pre_normal_portal: pre_normal_portal.resolve(&mut done),
             pre_contact: pre_contact.resolve(&mut done),
@@ -11141,6 +11282,7 @@ impl Backend {
             depth_msaa_tex,
             blend_layers: None,
             snow_mask: None,
+            thin: None,
             blend_exact: None,
             depth_ss,
             water_interface,
@@ -12422,6 +12564,7 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        self.targets.thin = None;
         if self.targets.water_copy.take().is_some() {
             self.groups.b_water = None;
         }
@@ -17228,6 +17371,19 @@ impl Backend {
                 self.remake_frame_groups();
             }
         }
+        let still = snapshot.is_some() || f.photo_tile != Mat4::IDENTITY;
+        if !still && self.targets.thin.is_some() && self.shade_once.lets_go(Instant::now()) {
+            self.targets.thin = None;
+        }
+        let thin_fits = self.targets.thin.as_ref().is_some_and(|t| t.serves(self.motion_now));
+        // (what video memory refuses is tried again later: the forward pass
+        // lights the faces meanwhile)
+        if self.shade_once.makes_targets(crate::shade_once::Mode::from_env()) && !still && !thin_fits {
+            let size = self.targets.depth_ss_tex.size();
+            let planes = self.motion_now;
+            let lost = self.lost.get();
+            self.targets.thin = extra(&mut self.oom, &self.device, lost, "shade once", |d| Thin::new(d, size, planes));
+        }
         let extent = self.water_effects.rain_wet_size as f32 / RAIN_WET_TEXELS_PER_M;
         self.follow_shelter(f.camera_pos);
         self.rain_wet.snow = self.rain_wet.snow.max(f.rain_look.snow_lying.clamp(0.0, 1.0));
@@ -18780,6 +18936,17 @@ impl Backend {
             stats.visible_objects = Some(c.visible_objects);
             stats.gpu_cull = true;
         }
+        // what the next frame's pass is chosen by (shade_once.rs)
+        if !rt_still {
+            let solid = main_lists.iter().filter(|(_, kind)| *kind == crate::occlusion::KIND_PREPASS);
+            let listed: u64 = solid.flat_map(|(list, _)| list.iter()).map(|c| u64::from(c.index_count / 3)).sum();
+            let hidden = if occl { self.occlusion.last_hidden_triangles } else { 0 };
+            let from_cpu = listed.saturating_sub(u64::from(hidden));
+            let from_gpu = if gpu.is_some() { self.cull.last.solid_triangles() } else { 0 };
+            let pixels = u64::from(world_size.0) * u64::from(world_size.1);
+            stats.solid_triangles = from_cpu + from_gpu;
+            self.shade_once.follow(stats.solid_triangles, pixels, Instant::now());
+        }
 
         let mut water_settings = self.settings.water_effects;
         water_settings.enabled &= !f.hide_water;
@@ -19741,7 +19908,51 @@ impl Backend {
                 })
             })
         };
-        let pre_pipes: [&wgpu::RenderPipeline; MAIN_BINS] = if normals.is_some() {
+        // each pixel lit once (`shade_once`): the prepass writes what the
+        // full-screen pass of scene pass A lights
+        let limits = crate::shade_once::Limits {
+            other_targets: self.targets.color_msaa.is_some() || self.targets.gbuf.is_some(),
+            shadows_alone: normals.is_none() && main.params[2] >= 0.5,
+            other_prepass: draw_lists.portal_clipping || snow_in_prepass,
+            wet_avatars: !scene.dry_avatars,
+            terrain_mask: rg.terrain_mask.1 != 0,
+            mip_bias: main.tex_lod[0] != 0.0,
+            derived_tangents: main.light_sets.mode[2] & 0x800 == 0,
+            still: rt_still,
+            records: scene.records.size() / std::mem::size_of::<DrawRecord>() as u64,
+        };
+        let takes_once = self.shade_once.takes(crate::shade_once::Mode::from_env(), limits);
+        // (made without the planes, before a frame it could not light: the
+        // forward pass, until the next one makes them again)
+        let thin_made = self.targets.thin.as_ref().filter(|t| t.serves(normals.is_some()));
+        let once = if takes_once { thin_made } else { None };
+        stats.shade_once = once.is_some();
+        let thin_target = |load: wgpu::LoadOp<wgpu::Color>| -> Vec<Option<wgpu::RenderPassColorAttachment<'_>>> {
+            let kept = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            match once {
+                Some(Thin { views: [a, b, c], .. }) => {
+                    let mut views = vec![kept(a), kept(b)];
+                    if let Some(normal) = normal_target(load) {
+                        views.extend([normal, kept(c)]);
+                    }
+                    views
+                }
+                None => normal_target(load).into_iter().collect(),
+            }
+        };
+        let pre_pipes: [&wgpu::RenderPipeline; MAIN_BINS] = if once.is_some() {
+            self.pipelines.thin[usize::from(normals.is_some())].each_ref()
+        } else if normals.is_some() {
             let mut pipes = self.pipelines.pre_normal.each_ref();
             if draw_lists.portal_clipping {
                 pipes[..2].copy_from_slice(&self.pipelines.pre_normal_portal.each_ref());
@@ -19759,7 +19970,7 @@ impl Backend {
             let ts = if take_first() { ts_begin(&self.timer) } else { None };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
-                color_attachments: normal_target(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)).as_slice(),
+                color_attachments: &thin_target(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.targets.depth_ss,
                     depth_ops: Some(wgpu::Operations {
@@ -19778,8 +19989,13 @@ impl Backend {
             } else {
                 &self.pipelines.pre_terrain
             };
-            draw(&mut pass, pre_pipes[0], rg.terrain);
-            draw(&mut pass, pre_pipes[0], rg.terrain_pbr);
+            let ground = if once.is_some() {
+                &self.pipelines.thin_none[usize::from(normals.is_some())]
+            } else {
+                pre_pipes[0]
+            };
+            draw(&mut pass, ground, rg.terrain);
+            draw(&mut pass, ground, rg.terrain_pbr);
             draw(&mut pass, terrain_pipe, rg.terrain_mask);
             let pre = if occl { &self.occlusion.pre1 } else { &self.indirect };
             draw_from(&mut pass, pre_pipes[0], pre, rg.opaque);
@@ -19883,7 +20099,7 @@ impl Backend {
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass 2"),
-                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                color_attachments: &thin_target(wgpu::LoadOp::Load),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.targets.depth_ss,
                     depth_ops: Some(wgpu::Operations {
@@ -21448,9 +21664,20 @@ impl Backend {
                 (mask, rg.mask),
                 (mask_2s, rg.mask_2s),
             ];
-            for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
-                draw(&mut pass, pipe, r);
-                draw_bin(&mut pass, Some(pipe), b, b);
+            if let Some(Thin { group, .. }) = once {
+                let (generic, folded) = if normals.is_some() {
+                    (&p.once_planes, folded.map(|s| &s.once_planes))
+                } else {
+                    (&p.once, folded.map(|s| &s.once))
+                };
+                pass.set_pipeline(folded.unwrap_or(generic));
+                pass.set_bind_group(3, group, &[]);
+                pass.draw(0..3, 0..1);
+            } else {
+                for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
+                    draw(&mut pass, pipe, r);
+                    draw_bin(&mut pass, Some(pipe), b, b);
+                }
             }
             pass_mark(&mut pass, MARK_OBJECTS_END);
             // impostor cards (last: they rebind vertex buffer 0)

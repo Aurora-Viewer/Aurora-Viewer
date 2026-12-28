@@ -3427,6 +3427,11 @@ pub struct RenderStats {
     /// The frame's blended faces dropped their invisible fragments before
     /// the lighting ([`BlendDiscard`]).
     pub blend_early_discard: bool,
+    /// The frame lit each pixel of its solid faces once (shade_once.rs).
+    pub shade_once: bool,
+    /// Triangles of the solid faces in view and not hidden (a frame or two
+    /// late), which that choice follows.
+    pub solid_triangles: u64,
     /// GPU time of the depth prepasses alone (ms), both part of
     /// [`GpuElement::ShadowsDepth`]: the single-sample prepass with the
     /// occlusion culling, and with MSAA the prepass of the multisampled
