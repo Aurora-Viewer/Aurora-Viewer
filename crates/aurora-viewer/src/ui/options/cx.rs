@@ -1356,6 +1356,58 @@ impl<'a> Cx<'a> {
         self.ui.add_space(2.0);
     }
 
+    /// Whether the row is greyed: by its group, by the switch whose cog it
+    /// is behind, or by an RLVa lock.
+    fn row_off(&self, t: &dyn Track, next: &Next) -> bool {
+        self.greyed || (!next.live && self.parent.as_ref().is_some_and(|p| p.off)) || self.rlva_locked(t)
+    }
+
+    /// The control of the row `id`, in `room`: whether it changed a
+    /// setting, and the size it took.
+    fn draw_control(&mut self, id: egui::Id, room: Rect, off: bool, body: &mut RowBody<'_>) -> (bool, Vec2) {
+        let mut child = self.ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(id)
+                .max_rect(room)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        child.spacing_mut().slider_width = super::SLIDER_W;
+        child.spacing_mut().interact_size.x = self.number_width;
+        if off {
+            child.disable();
+        }
+        let changed = body(&mut child, self.s, self.st, self.r);
+        let used = child.min_rect().size();
+        (changed, vec2(used.x.ceil(), used.y.max(20.0).ceil()))
+    }
+
+    /// The dot of a modified row, at `center`: a click puts the row back to
+    /// its default. True when it did. None under an RLVa lock.
+    fn modified_dot(&mut self, id: egui::Id, t: &dyn Track, center: egui::Pos2) -> bool {
+        if self.rlva_locked(t) {
+            return false;
+        }
+        let p = self.p;
+        let dot = Rect::from_center_size(center, Vec2::splat(16.0));
+        let resp = self
+            .ui
+            .interact(dot, id.with("reset"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(aurora_i18n::tr!("ui-options-modified-reset"));
+        if resp.hovered() {
+            crate::ui::widgets::paint_glyph(self.ui.painter(), "restore", dot.center(), 13.0, p.violet_light);
+        } else {
+            self.ui.painter().circle_filled(dot.center(), 3.0, p.violet_light);
+        }
+        if !resp.clicked() {
+            return false;
+        }
+        t.reset(self.s, self.d);
+        self.st.after_reset(self.page, self.s, self.r);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_row(
         &mut self,
@@ -1379,7 +1431,7 @@ impl<'a> Cx<'a> {
             self.block = Some((top, shape));
         }
         let cell = self.cell(wide);
-        let parent_off = self.greyed || (!next.live && self.parent.as_ref().is_some_and(|p| p.off)) || self.rlva_locked(t);
+        let parent_off = self.row_off(t, next);
         let size_key = id.with("control");
         let control = self
             .st
@@ -1445,21 +1497,7 @@ impl<'a> Cx<'a> {
         } else {
             Rect::from_min_max(control_rect.min, pos2(right, control_rect.max.y))
         };
-        let mut child = self.ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(id)
-                .max_rect(room)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        child.spacing_mut().slider_width = super::SLIDER_W;
-        child.spacing_mut().interact_size.x = self.number_width;
-        if parent_off {
-            child.disable();
-        }
-        let changed = body(&mut child, self.s, self.st, self.r);
-        let used = child.min_rect().size();
-        let measured = vec2(used.x.ceil(), used.y.max(20.0).ceil());
+        let (changed, measured) = self.draw_control(id, room, parent_off, body);
         // a control that does not fit its row, by its stable measure: the
         // frame that measures it lays it out wider for a moment, which must
         // not scroll the page (#4935)
@@ -1584,25 +1622,7 @@ impl<'a> Cx<'a> {
         }
 
         // the modified dot: a click puts the row back to its default
-        let mut reset = false;
-        if modified && !self.rlva_locked(t) {
-            let dot = Rect::from_center_size(pos2(cell.left() + GUTTER / 2.0 + 1.0, label_rect.center().y), Vec2::splat(16.0));
-            let resp = self
-                .ui
-                .interact(dot, id.with("reset"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(aurora_i18n::tr!("ui-options-modified-reset"));
-            if resp.hovered() {
-                crate::ui::widgets::paint_glyph(self.ui.painter(), "restore", dot.center(), 13.0, p.violet_light);
-            } else {
-                self.ui.painter().circle_filled(dot.center(), 3.0, p.violet_light);
-            }
-            reset = resp.clicked();
-        }
-        if reset {
-            t.reset(self.s, self.d);
-            self.st.after_reset(self.page, self.s, self.r);
-        }
+        let reset = modified && self.modified_dot(id, t, pos2(cell.left() + GUTTER / 2.0 + 1.0, label_rect.center().y));
 
         // the row's face: hovered, or lit a moment after "Go to"
         let hovered = self.ui.rect_contains_pointer(row) && self.ui.is_enabled();
