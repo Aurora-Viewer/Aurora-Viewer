@@ -146,7 +146,7 @@ impl Settings {
     }
 
     pub(crate) fn hide_site(&mut self, site: String) -> bool {
-        if self.hidden_sites.iter().any(|saved| crate::link_trust::normalize(saved).as_deref() == Some(site.as_str())) {
+        if self.hidden_sites.contains(&site) {
             return false;
         }
         self.hidden_sites.push(site);
@@ -1523,7 +1523,7 @@ mod tests {
     #[test]
     fn an_explicit_subdomain_stays_hidden_after_removing_its_parent() {
         let mut settings = Settings {
-            hidden_sites: vec!["example.com".into()],
+            hidden_sites: vec!["example.com".into(), "*.a.example.com".into()],
             ..Settings::default()
         };
         assert!(settings.hide_site("a.example.com".into()));
