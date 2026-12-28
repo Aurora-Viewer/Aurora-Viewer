@@ -310,16 +310,16 @@ impl Gate {
     /// While the queue left from the gate being off drains, how long after
     /// its input a frame waits for the GPU at most, on both threads: the
     /// frames' pace before the gate turned on, the GPU's time for a frame
-    /// at least, and a quarter (module comment). None otherwise: the waits end on the news alone. None too
-    /// before that pace is known, and with AURORA_FRAME_PACING=always
-    /// (0.8.4's wait, to compare).
+    /// at least, and a quarter (module comment). None otherwise: the waits
+    /// end on the news alone. None too before that pace is known, and with
+    /// AURORA_FRAME_PACING=always (0.8.4's wait, to compare).
     pub fn period_cap(&self) -> Option<Duration> {
         if self.always || self.draining == 0 {
             return None;
         }
         // (the GPU, which sets the pace now, takes that long a frame: a pace
-        // still learnt from quicker frames, the viewer's first, ended every
-        // wait before it began, and the whole queue was waited for at once
+        // still learnt from quicker frames, the viewer's first, ended the
+        // waits before the queue had drained, and it was waited for at once
         // after DRAIN_FRAMES)
         let p = self.period?.max(self.times.map_or(0.0, |[_, _, gpu]| gpu));
         let ms = p + (p * Self::DRAIN).max(Self::DRAIN_MS);
