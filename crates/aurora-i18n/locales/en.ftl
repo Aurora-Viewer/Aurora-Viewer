@@ -37,7 +37,7 @@ avatar-studio-animation-timeline = Animation timeline
 avatar-studio-animation-timeline-short = Timeline
 avatar-studio-animation-timeline-show = Show the animation timeline
 avatar-studio-lights-tip = Put lights of your own around your avatar: bulbs, spots and softboxes.
-avatar-studio-lights-none = Lights of your own, around the stage. Only you see them. They are here each time you open the Avatar Studio, until you log out.
+avatar-studio-lights-empty = Lights of your own, around the stage. Only you see them. They are here each time you open the Avatar Studio, until you log out, or for good with Keep on.
 avatar-studio-lights-only-hint = Turns off the stage’s own lamps and daylight. With Current environment, the sun and the sky stay.
 avatar-studio-lights-bulb-tip = Shines all round, with no shadow.
 avatar-studio-lights-no-shadows = No shadow: shadows are off in Preferences.
@@ -7430,6 +7430,10 @@ camera-preset-choose-object = Choose the object the camera follows.
 camera-preset-object-gone = That object is no longer in the scene.
 camera-preset-object-away = { $name } is not nearby: the camera stayed where it is.
 camera-preset-too-far = The place of “{ $name }” is { $meters } m away: the camera stayed where it is.
+camera-preset-lights-left-out = { $count ->
+    [one] { $count } studio light of the preset was left out: { $most } at most around you.
+   *[other] { $count } studio lights of the preset were left out: { $most } at most around you.
+    }
 camera-preset-no-region = Not in a region yet.
 camera-preset-locked = Camera presets are locked by RLVa.
 controls-use-preset = Use preset
@@ -9030,7 +9034,7 @@ photo-placed-tilt = Angle, up/down
 photo-placed-turn = Angle, left/right
 photo-placed-texture = Texture
 photo-placed-texture-none = None: a round beam
-photo-placed-picture-tip = Project a picture: a gobo that comes with Aurora, a texture or snapshot you can copy, or an image from your computer. A camera preset does not keep an image from your computer.
+studio-lights-texture-tip = Project a picture: a gobo that comes with Aurora, a texture or snapshot you can copy, or an image from your computer. Camera presets and Keep on do not keep an image from your computer.
 photo-placed-texture-title = Texture of light { $number }
 photo-placed-roll = Texture rotation
 photo-placed-blur = Texture blur
@@ -9043,6 +9047,30 @@ photo-placed-to-camera-tip = Bring the light to the camera, 5 m from the subject
 photo-placed-aim = Aim at subject
 photo-placed-aim-tip = Point straight at the subject in focus, or at your avatar if there is none. The light stays where it is, and its angles go back to 0.
 photo-placed-remove = Remove this light
+studio-lights-none = Lights of your own, around you. Only you see them. They shine while this window or photo mode is open, and at any time with Keep on.
+studio-lights-nearest = More than { $most } are around: of those turned on, the { $most } nearest shine.
+studio-lights-elsewhere = { $count ->
+    [one] { $count } light in another place
+   *[other] { $count } lights in other places
+    }
+studio-lights-elsewhere-remove = Remove them
+studio-lights-elsewhere-ask = { $count ->
+    [one] Remove { $count } light in another place?
+   *[other] Remove { $count } lights in other places?
+    }
+studio-lights-elsewhere-text = Those kept on are removed too. This cannot be undone. The lights around you stay.
+studio-lights-keep = Keep on
+studio-lights-keep-hint = Shines at any time, and is back after you log in again.
+studio-lights-keep-hint-studio = Is still here after you log in again.
+studio-lights-keep-most = { $most } lights at most can be kept on.
+studio-lights-stays = Stays with
+studio-lights-stays-place = This place
+studio-lights-stays-place-tip = It stays where it is when you go away.
+studio-lights-stays-avatar = My avatar
+studio-lights-stays-avatar-tip = It moves and turns with your avatar, in the world and in the Avatar Studio.
+studio-lights-stays-studio-tip = It stays around the podium, each time you open the Avatar Studio.
+studio-lights-softbox-plain = Its shadow is plain here, to stay fast. It is soft in photo mode and the Avatar Studio, or with ray-traced lamps.
+studio-lights-no-projector-shadows = No shadow: projector shadows are off in Preferences.
 photo-dof-enable = Depth of field
 photo-dof-enable-hint = While this window is open; Preferences › Graphics keep their own setting.
 photo-dof-enable-short = In photo mode only

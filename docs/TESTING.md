@@ -781,7 +781,8 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|none[:panel\|:folded\|:picker\|:only]` | With `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or the Avatar Studio's window, open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, and "Only studio lights" on with `only` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|none[:panel\|:folded\|:picker\|:only\|:kept\|:follow]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`; several words after each other |
+| `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1187,7 +1188,8 @@ most lights there can be (eight shadow maps, and eight rows with
 highest shadow quality and eight at the others); the log gives `studio lights
 demo: <n> placed` and `projector shadow maps active: <n>`. `eight` with
 `AURORA_PROJECTOR_SIZE=1` gives these spots the size of a softbox. (Not what
-eight softboxes cost: their beams, 90° and not 40°, light more of the view.)
+eight softboxes cost: their beams, 90° and not 40°, light more of the view.
+`softboxes` is those.)
 `texture` projects a picture on the avatar and a pale wall behind it: an
 arched window, its arch at the top and its blue panes on the right (elsewhere,
 it is projected upside down or mirrored). `texture-turned`
@@ -1220,6 +1222,14 @@ in the world (the log counts the shadow maps again); add
 `AURORA_PROJECTOR_TRACE=1`: the prims' projectors have their maps back, at a fade
 of 1, in the first frame after it. With both
 `AURORA_DEMO_SNAPSHOT=viewfinder` and the Studio, they are in its photo mode.
+With neither, the lights are in the world: `spot` alone lights nothing,
+`spot:panel` while its window is open, `spot:kept` at any time, with the shadows
+of Preferences, and `spot:follow` goes with our avatar as it walks and turns
+(`AURORA_DEMO_RT_WALK=1`). A softbox casts a spot's plain shadow there, but with
+`AURORA_RT_SHADOWS=1` and `AURORA_RT_LIGHTS=1`, and its page says so. `:only`
+changes nothing there: the world's lamps stay, and the window has no such switch.
+With `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>`, those kept on are in the file, and
+back at the next start with `none` or without the variable.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
