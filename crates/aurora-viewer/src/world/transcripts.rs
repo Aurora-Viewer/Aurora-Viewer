@@ -200,13 +200,19 @@ pub(crate) fn resolve_log_senders<'a>(
         if !unresolved_log_sender(line) {
             continue;
         }
-        let id = *found.entry(line.from.clone()).or_insert_with(|| {
-            let legacy = super::names::build_legacy_name(&line.from, trim);
-            match arrived {
-                Some(ids) => names.find_id_by_name_among(&legacy, ids),
-                None => names.find_id_by_name(&legacy),
+        // Not `entry`: it would clone the name of every line.
+        let id = match found.get(&line.from) {
+            Some(&id) => id,
+            None => {
+                let legacy = super::names::build_legacy_name(&line.from, trim);
+                let id = match arrived {
+                    Some(ids) => names.find_id_by_name_among(&legacy, ids),
+                    None => names.find_id_by_name(&legacy),
+                };
+                found.insert(line.from.clone(), id);
+                id
             }
-        });
+        };
         if let Some(id) = id {
             line.source = id;
             count += 1;
