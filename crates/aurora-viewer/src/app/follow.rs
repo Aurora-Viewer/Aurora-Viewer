@@ -57,16 +57,27 @@ pub(super) fn follow_wait_timed_out(now: Instant, since: Option<Instant>) -> boo
 }
 
 impl Recovery {
-    fn step(&self, now: Instant, teleporting: bool, failed: bool, cancelled: bool) -> RecoveryStep {
+    fn step(
+        &self,
+        now: Instant,
+        teleporting: bool,
+        failed: bool,
+        cancelled: bool,
+        auto_accept_enabled: bool,
+    ) -> RecoveryStep {
         // An accepted-lure teleport can stay in progress longer than the
         // 30-second window: while it runs (or its late arrival completes),
-        // the deadline pauses so the follow is not dropped mid-teleport.
-        // Failures and manual cancellation still cancel, "Teleport if stuck"
-        // keeps the bounded deadline, and a lure teleport that ends without
-        // a successful arrival is still bounded by it.
+        // the deadline pauses so the follow is not dropped mid-teleport —
+        // but only while the auto-accept option stays on, the one case that
+        // wants the wait (a disabled option invalidates it, and a late
+        // arrival then resumes the bounded deadline instead of keeping the
+        // recovery alive forever). Failures and manual cancellation still
+        // cancel, "Teleport if stuck" keeps the bounded deadline, and a lure
+        // teleport that ends without a successful arrival is still bounded
+        // by it.
         let arrived = self.arrived && !teleporting;
         let timed_out = now.saturating_duration_since(self.started) >= Duration::from_secs(30)
-            && (!self.accepted_lure || (!teleporting && !arrived));
+            && (!self.accepted_lure || !auto_accept_enabled);
         if cancelled || failed || timed_out {
             RecoveryStep::Cancel
         } else if arrived {
@@ -180,7 +191,13 @@ impl App {
     /// No repeated requests on failures, missing targets or blocked arrivals.
     pub(super) fn resume_follow_recovery(&mut self, cancelled: bool) -> bool {
         let Some(recovery) = &self.follow_recovery else { return false };
-        match recovery.step(Instant::now(), self.world.teleporting, self.world.tp_failed, cancelled) {
+        match recovery.step(
+            Instant::now(),
+            self.world.teleporting,
+            self.world.tp_failed,
+            cancelled,
+            self.settings.follow.auto_accept_teleport_from_followed,
+        ) {
             RecoveryStep::Cancel => self.stop_autopilot(true),
             RecoveryStep::Wait => {}
             RecoveryStep::Resume => {
@@ -204,7 +221,11 @@ impl App {
                         self.follow_recovery = None;
                         self.keep_follow_intent_for_missing_target(leader);
                     }
-                    FollowResume::None => {}
+                    FollowResume::None => {
+                        // Bounded: with the option off (or for "Teleport if
+                        // stuck") the step above ends this recovery at its
+                        // 30-second deadline instead of waiting forever.
+                    }
                 }
             }
         }
@@ -329,20 +350,25 @@ mod tests {
         };
         let late = now + Duration::from_secs(31);
         // Still in progress at 31 seconds: the wait stays alive.
-        assert_eq!(recovery.step(late, true, false, false), RecoveryStep::Wait);
+        assert_eq!(recovery.step(late, true, false, false, true), RecoveryStep::Wait);
         // A failure or a manual cancellation during the wait still cancels.
-        assert_eq!(recovery.step(late, false, true, false), RecoveryStep::Cancel);
-        assert_eq!(recovery.step(late, true, false, true), RecoveryStep::Cancel);
+        assert_eq!(recovery.step(late, false, true, false, true), RecoveryStep::Cancel);
+        assert_eq!(recovery.step(late, true, false, true, true), RecoveryStep::Cancel);
+        // Disabling the option mid-wait ends it: the deadline no longer pauses.
+        assert_eq!(recovery.step(late, true, false, false, false), RecoveryStep::Cancel);
         // The slow arrival after the deadline (AgentMovementComplete marks
-        // it arrived): processed, not expired.
+        // it arrived): processed, not expired, while the option stays on.
         recovery.arrived = true;
-        assert_eq!(recovery.step(late, false, false, false), RecoveryStep::Resume);
+        assert_eq!(recovery.step(late, false, false, false, true), RecoveryStep::Resume);
+        // Option off at arrival: the deadline is restored, so the recovery
+        // ends at its 30-second bound instead of hanging on "recovering".
+        assert_eq!(recovery.step(late, false, false, false, false), RecoveryStep::Cancel);
         // "Teleport if stuck" keeps the bounded deadline while in progress.
         let stuck = Recovery {
             accepted_lure: false,
             ..recovery
         };
-        assert_eq!(stuck.step(late, true, false, false), RecoveryStep::Cancel);
+        assert_eq!(stuck.step(late, true, false, false, true), RecoveryStep::Cancel);
     }
 
     #[test]
@@ -354,15 +380,15 @@ mod tests {
             arrived: false,
             accepted_lure: false,
         };
-        assert_eq!(recovery.step(now, true, false, false), RecoveryStep::Wait);
-        assert_eq!(recovery.step(now, false, false, false), RecoveryStep::Wait);
+        assert_eq!(recovery.step(now, true, false, false, true), RecoveryStep::Wait);
+        assert_eq!(recovery.step(now, false, false, false, true), RecoveryStep::Wait);
         recovery.arrived = true;
-        assert_eq!(recovery.step(now, true, false, false), RecoveryStep::Wait);
-        assert_eq!(recovery.step(now, false, false, false), RecoveryStep::Resume);
-        assert_eq!(recovery.step(now, false, true, false), RecoveryStep::Cancel);
-        assert_eq!(recovery.step(now, true, false, true), RecoveryStep::Cancel);
+        assert_eq!(recovery.step(now, true, false, false, true), RecoveryStep::Wait);
+        assert_eq!(recovery.step(now, false, false, false, true), RecoveryStep::Resume);
+        assert_eq!(recovery.step(now, false, true, false, true), RecoveryStep::Cancel);
+        assert_eq!(recovery.step(now, true, false, true, true), RecoveryStep::Cancel);
         assert_eq!(
-            recovery.step(now + Duration::from_secs(30), false, false, false),
+            recovery.step(now + Duration::from_secs(30), false, false, false, true),
             RecoveryStep::Cancel
         );
     }
