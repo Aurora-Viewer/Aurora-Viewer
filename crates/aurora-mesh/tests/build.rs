@@ -133,6 +133,29 @@ fn sheet(side: u16, seed: u32) -> MeshFace {
     face
 }
 
+/// A corner that is not a number, which nothing draws, takes no other one out of the box: neither those of its face nor those of the
+/// faces before it.
+#[test]
+fn a_lost_corner_leaves_the_others_in_the_box() {
+    let mut lost = sheet(9, 5);
+    lost.positions[40][1] = f32::NAN;
+    for path in PATHS {
+        cpu::force(Some(path));
+        let (mut all, mut sound) = (Bounds::default(), Bounds::default());
+        for face in [&sheet(17, 1), &lost, &sheet(3, 2)] {
+            let mut face = face.clone();
+            let shared = Shared::default();
+            Builder::default().face(&face, &shared, &mut all, true).expect("a face");
+            for p in &mut face.positions {
+                p[1] = if p[1].is_nan() { 0.0 } else { p[1] };
+            }
+            Builder::default().face(&face, &shared, &mut sound, true).expect("a face");
+        }
+        assert_eq!((all.min, all.max), (sound.min, sound.max), "{path:?}");
+    }
+    cpu::force(None);
+}
+
 /// Every path of the processor, a kept builder or a new one, in one call or in two: the same bytes.
 #[test]
 fn every_way_gives_the_same_geometry() {

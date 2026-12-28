@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llfloaterwebcontent.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
 //   newview/llmediactrl.h, newview/llurldispatcher.cpp,
 //   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
@@ -36,6 +39,7 @@
 //! window the sign-up page's commands instead (`join_requests`).
 //! A right click on the page opens its menu (`PageMenu`).
 
+use crate::media::Failure;
 use crate::media::pack::PackState;
 use crate::media::private_profile::PrivateProfile;
 use aurora_media::{BrowserSettings, Cookie, EditCommand, MediaEvent, MediaPlugin, Modifiers, MouseEvent, PluginPaths};
@@ -126,6 +130,67 @@ pub fn plugins_notice(ui: &mut egui::Ui, pal: &crate::theme::Palette) {
     }
 }
 
+fn unavailable(why: String) -> Failure {
+    aurora_i18n::tr!("ui-web-view-web-page-unavailable", e = why).into()
+}
+
+/// Where a page without a browser would show: why, the guide that helps if
+/// there is one, and the button that opens its address in the resident's own
+/// browser.
+fn failed_page(ui: &mut egui::Ui, pal: &crate::theme::Palette, rect: egui::Rect, failure: &Failure, url: &str) {
+    let room = rect.shrink(16.0);
+    let width = room.width().min(360.0);
+    let block = egui::Rect::from_center_size(
+        room.center(),
+        Vec2::new(width, room.height().min(if failure.guide.is_some() { 128.0 } else { 96.0 })),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(block)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(&failure.why).size(12.0).color(pal.muted)).wrap());
+            if let Some(guide) = failure.guide {
+                guide_button(ui, pal, guide);
+            }
+            if crate::media::opens_outside(url) {
+                open_outside_button(ui, pal, url);
+            }
+        },
+    );
+}
+
+/// "How to turn them on", for web pages the system keeps off. The guide opens
+/// in the resident's own browser: Aurora's shows nothing then.
+pub fn guide_button(ui: &mut egui::Ui, pal: &crate::theme::Palette, guide: &'static str) {
+    let open = super::widgets::action_button(
+        ui,
+        pal,
+        "help-circle-filled",
+        aurora_i18n::tr!("media-page-guide"),
+        super::widgets::ActionKind::Flat,
+        Vec2::new(0.0, 26.0),
+    );
+    if open.clicked() {
+        super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(guide.to_owned()));
+    }
+}
+
+/// "Open in your own browser", for a page Aurora does not show.
+pub fn open_outside_button(ui: &mut egui::Ui, pal: &crate::theme::Palette, url: &str) {
+    let open = super::widgets::action_button(
+        ui,
+        pal,
+        "external-link-filled",
+        aurora_i18n::tr!("media-page-open-outside"),
+        super::widgets::ActionKind::Flat,
+        Vec2::new(0.0, 26.0),
+    );
+    if open.clicked() {
+        super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(url.to_owned()));
+    }
+}
+
 #[derive(Default)]
 pub struct WebView {
     // dropped first: the browser stops before its profile is removed
@@ -140,7 +205,7 @@ pub struct WebView {
     url: String,
     nav_pending: bool,
     size: (i32, i32),
-    failed: Option<String>,
+    failed: Option<Failure>,
     /// The page has the keyboard (clicked; a click elsewhere releases it).
     pub focused: bool,
     /// The window of the viewer that had the system's focus at the last
@@ -163,6 +228,9 @@ pub struct WebView {
     /// one instead of closing both (as `ui/text_menu.rs` does).
     menus_opened: u64,
     nav_started: Option<Instant>,
+    /// The browser committed a page since it started: `location` names that
+    /// page until the next one is committed (`asked_location`).
+    committed: bool,
     /// "Load time: N seconds" (LLPanelProfileWeb::handleMediaEvent).
     pub load_secs: Option<f32>,
     cursor: String,
@@ -268,14 +336,14 @@ impl WebView {
 
     pub fn navigate(&mut self, url: &str) {
         if self.url != url {
-            self.url = url.to_owned();
-            self.nav_pending = true;
+            self.navigate_again(url);
         }
     }
 
     /// Stop the browser (window closed).
     pub fn close(&mut self) {
         self.plugin = None;
+        self.failed = None;
         // after the browser: the profile is removed once it lets go
         self.profile = None;
         self.texture = None;
@@ -285,6 +353,7 @@ impl WebView {
         self.menu = None;
         self.cookie_set = false;
         self.document = None;
+        self.committed = false;
         self.folder_commands.clear();
         self.join_requests.clear();
         self.gesture = None;
@@ -293,6 +362,11 @@ impl WebView {
 
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
         self.plugin.as_mut()
+    }
+
+    /// Whether a page arrived: the lock is that of a page on screen.
+    pub fn has_page(&self) -> bool {
+        self.committed
     }
 
     /// The browser a key is sent to, by the app's key handler, when this
@@ -363,6 +437,22 @@ impl WebView {
     pub fn navigate_again(&mut self, url: &str) {
         self.url = url.to_owned();
         self.nav_pending = true;
+        // a page asked after one that failed gets a browser of its own
+        self.failed = None;
+    }
+
+    /// The viewer's media volume, for the page: LLViewerMedia::setVolume gives
+    /// it to every media source, the pages of the interface included, with no
+    /// fade with distance for these (LLViewerMediaImpl::updateVolume, the same
+    /// in the three reference viewers). The browser starts muted
+    /// (MediaPluginCEF::mCurVolume), and its page plays on in a rolled-up
+    /// window or behind another tab: the app calls this every frame, for the
+    /// pages that are not drawn too (`App::sync_web_volume`). It is sent only
+    /// when it changes.
+    pub fn set_volume(&mut self, volume: f32) {
+        if let Some(plugin) = &mut self.plugin {
+            plugin.set_volume_immediate(volume);
+        }
     }
 
     /// Draw the page in `size` points (starting the browser if needed).
@@ -450,21 +540,36 @@ impl WebView {
                     }
                     Err(e) => {
                         log::warn!("web view: cannot start the browser: {e}");
-                        self.failed = Some(e.to_string());
+                        self.failed = Some(match crate::media::page_stop(&e) {
+                            Some(stop) => stop.into(),
+                            None => unavailable(e.to_string()),
+                        });
                     }
                 },
-                None => self.failed = Some(aurora_i18n::tr!("extra-browser-unavailable-slplugin-cef-plugins").into()),
+                None => {
+                    self.failed = Some(unavailable(
+                        aurora_i18n::tr!("extra-browser-unavailable-slplugin-cef-plugins").into(),
+                    ))
+                }
             }
             // no browser, no profile to keep
             if self.plugin.is_none() {
                 self.profile = None;
+                self.loading = false;
             }
         }
         let Some(p) = self.plugin.as_mut() else {
-            let text = match &self.failed {
-                Some(e) => aurora_i18n::tr!("ui-web-view-web-page-unavailable", e = e.to_string()),
-                None => aurora_i18n::tr!("common-loading-2").to_owned(),
-            };
+            if let Some(failure) = &self.failed {
+                // the page shown last, or the one that could not even start
+                let asked = if self.nav_pending || self.location.is_empty() {
+                    &self.url
+                } else {
+                    &self.location
+                };
+                failed_page(ui, pal, rect, failure, &handed_over(asked, self.redact_session));
+                return resp;
+            }
+            let text = aurora_i18n::tr!("common-loading-2").to_owned();
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -492,7 +597,7 @@ impl WebView {
             p.load_uri(&self.url);
             self.nav_started = Some(Instant::now());
             self.load_secs = None;
-            self.location = self.url.clone();
+            asked_location(self.committed, &mut self.location, &self.url);
             self.loading = true;
             // the old document is going away: nothing is trusted until the new one commits
             self.document = None;
@@ -515,7 +620,10 @@ impl WebView {
                 continue;
             }
             if let Some(url) = ev.clicked_url() {
-                super::context::request(ui.ctx(), clicked_link_action(url));
+                super::context::request(
+                    ui.ctx(),
+                    page_action(url, if self.document.is_some() { &self.location } else { "" }),
+                );
                 continue;
             }
             if let MediaEvent::ClickLinkHref { url, target } = &ev {
@@ -539,7 +647,8 @@ impl WebView {
                     }
                     if !uri.is_empty() {
                         commit_document(&mut self.document, &mut self.gesture, &uri);
-                        self.location = uri;
+                        self.location = without_user_name(uri);
+                        self.committed = true;
                     }
                     self.loading = false;
                 }
@@ -550,7 +659,8 @@ impl WebView {
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
                     // reported when the navigation commits
                     commit_document(&mut self.document, &mut self.gesture, &uri);
-                    self.location = uri;
+                    self.location = without_user_name(uri);
+                    self.committed = true;
                 }
                 MediaEvent::CursorChanged(c) => self.cursor = c,
                 MediaEvent::NameChanged(name) => self.title = name,
@@ -558,7 +668,11 @@ impl WebView {
                 MediaEvent::Progress(percent) => self.progress = percent,
                 MediaEvent::PluginFailed(e) => {
                     log::warn!("web view: browser stopped: {e}");
-                    self.failed = Some(e);
+                    self.failed = Some(unavailable(e));
+                }
+                MediaEvent::PageStopped(stop) => {
+                    log::warn!("web view: page ended: {stop}");
+                    self.failed = Some(Failure::ended(p, stop));
                 }
                 _ => {}
             }
@@ -566,6 +680,8 @@ impl WebView {
         if self.failed.is_some() {
             self.plugin = None;
             self.profile = None;
+            // nothing is on its way any more
+            self.loading = false;
             return resp;
         }
         // pixels: whole page when it changed (small windows)
@@ -1096,6 +1212,7 @@ fn trusted_folder_command(event: &MediaEvent, trusted: Option<&str>, document: O
 
 /// Follow the same SLURL and app-link rules as a clicked link in chat
 /// (also used for a link clicked in a page shown on a prim, `media/update.rs`).
+/// What a web page may do of it is `page_action`'s to say.
 pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     use super::context::CtxAction;
     if let Some(place) = crate::slurl::place_link(url) {
@@ -1109,6 +1226,48 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
         CtxAction::AppLink(link)
     } else {
         CtxAction::OpenUrl(url.to_owned())
+    }
+}
+
+/// The commands of `clicked_link_action` a web page has. Second Life's own
+/// pages have them all: their buttons are made of these commands. On the
+/// others:
+///
+/// * a line on a channel asks first (`App::page_chat_question`);
+/// * the commands on a resident (block, conversation, teleport offer,
+///   friendship, payment), Search, Inventory and Preferences are refused, as
+///   `wear_folder` is;
+/// * a teleport and the map show the place's profile, which has both buttons;
+/// * the rest opens a window of the viewer, as from a text.
+///
+/// Stricter than the Second Life viewer, Firestorm and Alchemy, which run them
+/// all after a click in the page (LLCommandHandlerRegistry::dispatch,
+/// indra/newview/llcommandhandler.cpp).
+///
+/// `page`: the page's whole address.
+pub(crate) fn page_action(url: &str, page: &str) -> super::context::CtxAction {
+    use super::context::CtxAction;
+    use crate::slapp::{AppLink, Blocked};
+    let act = clicked_link_action(url);
+    if crate::link_trust::second_life_host(page) && !crate::link_preview::leads_to_script(page) {
+        return act;
+    }
+    match act {
+        CtxAction::AppLink(AppLink::Chat { channel, text }) => CtxAction::PageChat { channel, text },
+        CtxAction::AppLink(
+            AppLink::Agent { .. }
+            | AppLink::Search { .. }
+            | AppLink::AreaSearch(_)
+            | AppLink::Classified(_)
+            | AppLink::Event(_)
+            | AppLink::Inventory { .. }
+            | AppLink::InventoryShow
+            | AppLink::Preferences(_),
+        ) => CtxAction::AppLink(AppLink::Blocked(Blocked::FromPage)),
+        CtxAction::TeleportToPlace(region, pos) | CtxAction::AppLink(AppLink::WorldMap { region, pos }) => {
+            CtxAction::ShowPlaceInfo(region, pos)
+        }
+        act => act,
     }
 }
 
@@ -1169,7 +1328,32 @@ fn begin_document(
         if origin(&uri) != *document {
             *document = None;
         }
-        *location = uri;
+        *location = without_user_name(uri);
+    }
+}
+
+/// The viewer asked the browser for `url`. `location` is the address of the
+/// page on screen, which stays until the browser commits the next one: it
+/// changes then, as in LLFloaterWebContent (MEDIA_EVENT_LOCATION_CHANGED,
+/// indra/newview/llfloaterwebcontent.cpp, the same in the Second Life viewer,
+/// Firestorm and Alchemy). With no page yet, it is the address asked for.
+fn asked_location(committed: bool, location: &mut String, url: &str) {
+    if !committed {
+        *location = url.to_owned();
+    }
+}
+
+/// `uri` as the address field shows it: without the user name and password an
+/// address may carry before its site, as the web browsers show it.
+fn without_user_name(uri: String) -> String {
+    match reqwest::Url::parse(&uri) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            // both fail only for an address without a host
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.into()
+        }
+        _ => uri,
     }
 }
 
@@ -1282,6 +1466,156 @@ mod tests {
 
     fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
         new_window_action(url, target, None)
+    }
+
+    /// The pages kept in the fields of `source` that its `web_pages` does not
+    /// list.
+    fn pages_without_volume(source: &str) -> Vec<&str> {
+        let listed = source
+            .split_once("fn web_pages(&mut self)")
+            .and_then(|(_, rest)| rest.split("\n    }").next())
+            .unwrap_or_default();
+        source
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix(": WebView,")?.rsplit(' ').next())
+            .filter(|page| !listed.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == *page))
+            .collect()
+    }
+
+    #[test]
+    fn a_page_left_out_of_the_volume_list_is_found() {
+        let window = |listed: &str| {
+            format!(
+                "struct Ui {{\n    web: WebView,\n    pub legal_web: WebView,\n}}\n\
+                 impl Ui {{\n    pub fn web_pages(&mut self) -> Pages {{\n        {listed}\n    }}\n\n    \
+                 fn close(&mut self) {{\n        self.web.stop();\n        self.legal_web.stop();\n    }}\n}}\n"
+            )
+        };
+        assert!(pages_without_volume(&window("[&mut self.web, &mut self.legal_web].into_iter()")).is_empty());
+        assert_eq!(pages_without_volume(&window("once(&mut self.web)")), ["legal_web"]);
+        // the end of another name is not the page
+        assert_eq!(pages_without_volume(&window("once(&mut self.legal_web)")), ["web"]);
+        assert_eq!(pages_without_volume("struct Ui {\n    web: WebView,\n}\n"), ["web"]);
+    }
+
+    /// The browser starts muted on Windows, and at the volume of another page
+    /// on Linux: a page the app does not reach (`App::sync_web_volume`) stays
+    /// so, and nothing shows it. Each file that keeps pages lists them all in
+    /// `web_pages`, and one that the app does not call is dead code, which
+    /// clippy refuses.
+    #[test]
+    fn every_window_with_a_page_gives_it_to_the_app_for_its_volume() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        crate::ui::theme_guard::sources(&src, &mut files);
+        let mut windows = 0;
+        for file in files.iter().filter(|file| !file.ends_with("web_view.rs")) {
+            let source = std::fs::read_to_string(file).expect("a source of the viewer is readable");
+            if source.lines().any(|line| line.trim_end().ends_with(": WebView,")) {
+                windows += 1;
+                let forgotten = pages_without_volume(&source);
+                assert!(
+                    forgotten.is_empty(),
+                    "{}: {forgotten:?} gets no volume: list it in `web_pages`, called by App::sync_web_volume",
+                    file.display()
+                );
+            }
+        }
+        assert!(windows >= 8, "the scan finds the windows with a page: {windows}");
+    }
+
+    #[test]
+    fn the_address_names_the_page_on_screen_until_the_next_one_commits() {
+        let (page, asked) = ("http://example.org/page", "https://example.com/other");
+        let mut location = String::new();
+        // nothing on screen yet: the address asked for
+        asked_location(false, &mut location, page);
+        assert_eq!(location, page);
+        // another address asked for, twice
+        asked_location(true, &mut location, asked);
+        asked_location(true, &mut location, asked);
+        assert_eq!(location, page);
+    }
+
+    #[test]
+    fn the_address_is_shown_without_its_user_name() {
+        for (uri, shown) in [
+            ("http://user:8443@example.org:12046/x?a=1", "http://example.org:12046/x?a=1"),
+            ("https://user.name@example.org/", "https://example.org/"),
+            ("https://example.org/a@b", "https://example.org/a@b"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert_eq!(without_user_name(uri.to_owned()), shown);
+        }
+    }
+
+    #[test]
+    fn a_web_page_has_the_commands_of_its_site() {
+        use crate::slapp::{AppLink, Blocked};
+        use crate::ui::context::CtxAction;
+        const OTHER_PAGES: [&str; 5] = [
+            "https://example.org",
+            // a trusted link, not Second Life's
+            "https://www.youtube.com/watch?v=abc",
+            "http://simhost-0123456789abcdef0.agni.secondlife.io:12046",
+            "https://secondlife.com/cap/3d6181b0-6a4b-97ef-18d8-722652995cf1",
+            "",
+        ];
+        let command = |c: &str| format!("secondlife:///app/{c}");
+        for page in OTHER_PAGES {
+            let act = page_action(&command("chat/7/unlock"), page);
+            assert!(matches!(act, CtxAction::PageChat { channel: 7, .. }), "{page}: {act:?}");
+            for verb in [
+                "mute",
+                "unmute",
+                "block/Orb",
+                "im",
+                "pay",
+                "offerteleport",
+                "requestfriend",
+                "removefriend",
+                "reportAbuse",
+            ] {
+                let act = page_action(&command(&format!("agent/0e346d8b-4433-4d66-a6b0-fd37083abc4c/{verb}")), page);
+                assert!(
+                    matches!(act, CtxAction::AppLink(AppLink::Blocked(Blocked::FromPage))),
+                    "{page} {verb}: {act:?}"
+                );
+            }
+            // the windows with a search field
+            for window in [
+                "search/people/x",
+                "inventory/show",
+                "preferences/warn_external_links",
+                "event/1/details",
+                "classified/0e346d8b-4433-4d66-a6b0-fd37083abc4c/about",
+            ] {
+                let act = page_action(&command(window), page);
+                assert!(
+                    matches!(act, CtxAction::AppLink(AppLink::Blocked(Blocked::FromPage))),
+                    "{page} {window}: {act:?}"
+                );
+            }
+            // a teleport and the map: the place's profile
+            for place in ["teleport/Ahern/1/2/3", "worldmap/Ahern/1/2/3"] {
+                let act = page_action(&command(place), page);
+                assert!(
+                    matches!(&act, CtxAction::ShowPlaceInfo(region, _) if region == "Ahern"),
+                    "{page} {place}: {act:?}"
+                );
+            }
+            let act = page_action(&command("group/0e346d8b-4433-4d66-a6b0-fd37083abc4c/about"), page);
+            assert!(matches!(act, CtxAction::AppLink(AppLink::Group(_))), "{page}: {act:?}");
+        }
+        // Second Life's own pages keep theirs
+        let act = page_action(&command("teleport/Ahern/1/2/3"), "https://my.secondlife.com");
+        assert!(matches!(act, CtxAction::TeleportToPlace(..)), "{act:?}");
+        // Second Life's own pages keep their buttons
+        let act = page_action(
+            &command("agent/0e346d8b-4433-4d66-a6b0-fd37083abc4c/im"),
+            "https://my.secondlife.com",
+        );
+        assert!(matches!(act, CtxAction::AppLink(AppLink::Agent { .. })), "{act:?}");
     }
 
     #[test]
@@ -1444,6 +1778,60 @@ mod tests {
             page.key_sent(code, pressed, repeat, sent);
         }
         reaches
+    }
+
+    /// Where a refused page would show, every address its buttons open.
+    fn refused_page_opens(failure: &Failure, size: Vec2) -> Vec<String> {
+        use crate::ui::context::{CtxAction, take_requests};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut opened = Vec::new();
+        // a click every few points down the middle, where the buttons are
+        for y in (0..size.y as i32).step_by(8) {
+            let pos = egui::pos2(size.x / 2.0, y as f32);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+                let input = egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |ui| failed_page(ui, &p, rect, failure, "https://example.org/page")));
+            }
+            for action in take_requests(&ctx) {
+                let CtxAction::OpenUrlExternal(url) = action else {
+                    panic!("only the resident's own browser: {action:?}");
+                };
+                if opened.last() != Some(&url) {
+                    opened.push(url);
+                }
+            }
+        }
+        opened
+    }
+
+    #[test]
+    fn a_refused_page_offers_its_guide_and_the_residents_own_browser() {
+        // the smallest page of the windows, and a large one
+        for size in [Vec2::new(260.0, 200.0), Vec2::new(900.0, 700.0)] {
+            let refused = Failure {
+                why: aurora_i18n::tr!("media-page-no-protection").to_string(),
+                guide: Some(crate::links::LINUX_WEB_PAGES),
+            };
+            assert_eq!(
+                refused_page_opens(&refused, size),
+                [crate::links::LINUX_WEB_PAGES, "https://example.org/page"],
+                "{size}"
+            );
+            let other = Failure { guide: None, ..refused };
+            assert_eq!(refused_page_opens(&other, size), ["https://example.org/page"], "{size}");
+        }
     }
 
     /// Review of PR #5705: a modal dialog takes the keyboard even with no

@@ -1,9 +1,9 @@
-//! The image a studio spot projects (`snapshot::placed_lights`): a white
-//! disc with a soft edge. A projector lights the square of its frustum, so
-//! the plain white texture would give a square beam.
+//! The image a studio spot or softbox projects (`snapshot::placed_lights`): a
+//! white disc with a soft edge. A projector lights the square of its frustum,
+//! so the plain white texture would give a square beam.
 //!
-//! Drawn here at the first spot, not at start; made again on a new renderer
-//! after a GPU loss, like the water's foam (water_foam.rs).
+//! Drawn here at the first of them, not at start; made again on a new
+//! renderer after a GPU loss, like the water's foam (water_foam.rs).
 
 use aurora_render::{MipLevel, Renderer};
 
