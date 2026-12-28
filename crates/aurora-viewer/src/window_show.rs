@@ -428,11 +428,29 @@ mod tests {
         false
     }
 
+    /// Whether Windows shows windows here at all: `plain`, just shown with a
+    /// plain call and none of ours, is visible. A CI runner that runs as a
+    /// service has no desktop: every window stays hidden there, and one coming
+    /// back from the taskbar counts as active whatever was asked.
+    fn shows_windows(plain: HWND) -> bool {
+        // SAFETY: a read-only query on a window of this thread.
+        let shows = unsafe { IsWindowVisible(plain) != 0 };
+        if !shows {
+            eprintln!("skipped: Windows shows no window in this session");
+        }
+        shows
+    }
+
     #[test]
     fn a_window_shown_behind_is_under_the_others_and_not_active() {
         let other = window();
         // SAFETY: shown where it is, without the focus.
         unsafe { ShowWindow(other, SW_SHOWNA) };
+        if !shows_windows(other) {
+            // SAFETY: a window this thread created.
+            unsafe { DestroyWindow(other) };
+            return;
+        }
         // (made after: in front of the other until it is put behind)
         let shown = window();
         assert!(is_below(other, shown));
@@ -458,6 +476,14 @@ mod tests {
         unsafe {
             ShowWindow(other, SW_SHOWNA);
             ShowWindow(back, SW_SHOWMINNOACTIVE);
+        }
+        if !shows_windows(other) {
+            // SAFETY: windows this thread created.
+            unsafe {
+                DestroyWindow(back);
+                DestroyWindow(other);
+            }
+            return;
         }
         // SAFETY: a read-only query on a window of this thread.
         let was_minimized = unsafe { IsIconic(back) != 0 };
