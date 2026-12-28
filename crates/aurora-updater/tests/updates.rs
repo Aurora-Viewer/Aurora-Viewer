@@ -614,6 +614,7 @@ fn pack_zip(with_cef: bool) -> Vec<u8> {
         ),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/SLPlugin.exe", b"launcher"),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_libvlc.dll", b"vlc"),
+        ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.exe", b"web pages"),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/locales/fr.pak", b"fr"),
     ];
     if with_cef {
@@ -684,6 +685,7 @@ fn media_pack_installs_once_and_replaces_what_older_viewers_left() {
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/SLPlugin.exe", b"launcher built again"),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_libvlc.dll", b"vlc"),
         ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.dll", b"cef"),
+        ("Aurora-Media-Plugins-2-windows-x64/llplugin/media_plugin_cef.exe", b"web pages"),
     ]);
     let rebuilt_pack = self::pack(&rebuilt, digest(&rebuilt));
     assert!(media_pack::installed(&root, &rebuilt_pack).is_none());

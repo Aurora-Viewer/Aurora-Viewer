@@ -6,7 +6,12 @@
 //! - `far`: the same rows 30 m further and 30 m to the right (clear of the
 //!   plaza from "80,100"), 56 to 88 m away: within the 96 m draw distance;
 //! - `dense`: about 600 trees of every species and 400 grass tufts over
-//!   the land around and ahead of the start, for the cost of a forest.
+//!   the land around and ahead of the start, for the cost of a forest;
+//! - `hedge[,<turn>]`: a thick bush of needles a step from the eye, on a
+//!   pale plate: from frame `TURN_FROM` the view turns past it for
+//!   `TURN_FOR` frames, by `turn` thousandths of a radian each (11), and the
+//!   plate shows through its gaps, then without it. The view goes by the
+//!   frame's number, so that two runs show the same.
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (an open place:
 //! "80,100"). The species textures are not fetched: stand-ins drawn here
@@ -26,19 +31,30 @@ const FIRST_ID: u32 = 82_000;
 /// Object scale of the demo trees: a mesh scale of 0.05 × |(6, 6, 6)| =
 /// 0.52 (an oak about 4.6 m tall, the tallest pine 19 m).
 pub(super) const TREE_SCALE: f32 = 6.0;
+/// With `hedge`: the plate's size (m), how far the eye stands before the
+/// bush and how far behind it lies the place the view turns about (m), the
+/// eye's height over the plate, and the frames the view turns for.
+const PLATE: Vec3 = Vec3::new(24.0, 24.0, 0.2);
+const BEFORE: f32 = 2.4;
+const BEHIND: f32 = 5.0;
+const EYE: f32 = 1.9;
+const TURN_FROM: u64 = 690;
+const TURN_FOR: u64 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Near,
     Far,
     Dense,
+    Hedge,
 }
 
 fn mode() -> Option<Mode> {
-    match std::env::var("AURORA_DEMO_PLANTS").ok()?.trim() {
+    match std::env::var("AURORA_DEMO_PLANTS").ok()?.split(',').next()?.trim() {
         "1" | "near" => Some(Mode::Near),
         "far" => Some(Mode::Far),
         "dense" => Some(Mode::Dense),
+        "hedge" => Some(Mode::Hedge),
         _ => None,
     }
 }
@@ -73,17 +89,52 @@ fn unit(k: u32, salt: u32) -> f32 {
     (h % 10_000) as f32 / 10_000.0
 }
 
-pub fn events() -> Vec<NetEvent> {
-    let Some(mode) = mode() else {
-        return Vec::new();
-    };
+/// The start of the demo, the way its view looks and that way's left.
+fn start() -> (Vec3, Vec3, Vec3) {
     let look = Vec3::new(0.8, 0.4, 0.0).normalize();
-    let across = Vec3::new(-look.y, look.x, 0.0);
     let eye = std::env::var("AURORA_DEMO_POS")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect::<Vec<_>>())
         .filter(|p| p.len() >= 2)
         .map_or(Vec3::new(132.0, 126.0, 0.0), |p| Vec3::new(p[0], p[1], 0.0));
+    (eye, look, Vec3::new(-look.y, look.x, 0.0))
+}
+
+/// The middle of `hedge`'s plate, on its top and clear of the land under
+/// it, and the plate's axes.
+fn hedge() -> (Vec3, Vec3, Vec3) {
+    let (eye, look, across) = start();
+    let middle = eye + look * 14.0;
+    let top = (-12..=12)
+        .flat_map(|x| (-12..=12).map(move |y| middle + look * x as f32 + across * y as f32))
+        .map(|p| height(p.x, p.y))
+        .fold(0.0, f32::max);
+    (middle.with_z(top + 0.3), look, across)
+}
+
+/// How far `hedge`'s view has turned at `frame` (radians).
+fn turned(turn: f32, frame: u64) -> f32 {
+    turn * 0.001 * frame.saturating_sub(TURN_FROM).min(TURN_FOR) as f32
+}
+
+/// `hedge`'s view at `frame`: its place and what it looks at.
+pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
+    if mode()? != Mode::Hedge {
+        return None;
+    }
+    let asked = std::env::var("AURORA_DEMO_PLANTS").ok()?;
+    let turn = asked.split(',').nth(1).and_then(|t| t.trim().parse::<f32>().ok()).unwrap_or(11.0);
+    let (middle, look, _) = hedge();
+    let about = middle + look * BEHIND;
+    let back = Quat::from_rotation_z(turned(turn, frame)) * -look;
+    Some((about + back * (BEFORE + BEHIND) + Vec3::Z * EYE, about))
+}
+
+pub fn events() -> Vec<NetEvent> {
+    let Some(mode) = mode() else {
+        return Vec::new();
+    };
+    let (eye, look, across) = start();
     let ground = |p: Vec3| Vec3::new(p.x, p.y, height(p.x, p.y));
     let mut objects = Vec::new();
     let mut id = FIRST_ID;
@@ -159,6 +210,43 @@ pub fn events() -> Vec<NetEvent> {
                 }
             }
             log::info!("demo plants: dense, {trees} trees and {} grass tufts", objects.len() - trees);
+        }
+        Mode::Hedge => {
+            let (middle, look, across) = hedge();
+            let top = middle.z;
+            let plate = prim(
+                id,
+                Vec3::new(middle.x, middle.y, top - 0.1),
+                Quat::from_rotation_z(look.y.atan2(look.x)),
+                PLATE,
+                super::shape(
+                    aurora_prim::params::LL_PCODE_PATH_LINE,
+                    aurora_prim::params::LL_PCODE_PROFILE_SQUARE,
+                    100,
+                    0,
+                    0,
+                ),
+                super::te([0.8, 0.82, 0.86, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "Demo plate",
+            );
+            objects.push(plate);
+            id += 1;
+            // small pines, stood in one another at every angle
+            for k in 0..14u32 {
+                let turn = unit(k, 1) * std::f32::consts::TAU;
+                let out = 0.35 * unit(k, 2).sqrt();
+                let p = middle + look * (out * turn.cos()) + across * (out * turn.sin());
+                objects.push(plant(
+                    id,
+                    LL_PCODE_LEGACY_TREE,
+                    [0, 7, 8, 9][k as usize % 4],
+                    Vec3::new(p.x, p.y, top - 0.2 - 0.5 * unit(k, 3)),
+                    Quat::from_rotation_z(unit(k, 4) * std::f32::consts::TAU),
+                    Vec3::splat(1.1 + 0.5 * unit(k, 5)),
+                ));
+                id += 1;
+            }
         }
     }
     if mode != Mode::Dense {
@@ -301,6 +389,14 @@ fn draw(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
 mod tests {
     use super::*;
     use crate::scene::jobs::{AlphaKind, classify_alpha};
+
+    /// The view stands until the scene has settled, turns, and stands again.
+    #[test]
+    fn the_hedges_view_turns_and_stops() {
+        assert_eq!((turned(11.0, 0), turned(11.0, TURN_FROM)), (0.0, 0.0));
+        assert!((turned(11.0, TURN_FROM + 10) - 0.11).abs() < 1e-6);
+        assert_eq!(turned(11.0, TURN_FROM + TURN_FOR), turned(11.0, 5000));
+    }
 
     #[test]
     fn every_species_has_a_masked_stand_in() {

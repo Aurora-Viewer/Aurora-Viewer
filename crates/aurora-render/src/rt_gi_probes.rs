@@ -133,7 +133,7 @@ fn vis_named(name: &str) -> u32 {
 /// `AURORA_GI=0` leaves the probes out whatever the settings say: the hits
 /// take the sky's hemisphere, as before them (docs/TESTING.md).
 fn forced_off_by_env() -> bool {
-    std::env::var("AURORA_GI").is_ok_and(|v| v.trim() == "0")
+    crate::RtTuning::probes_off_from_env()
 }
 
 impl GiProbes {

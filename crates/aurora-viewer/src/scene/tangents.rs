@@ -98,7 +98,8 @@ fn mesh_layout(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Optio
             pack_volume_tangents(vertices, &f.indices);
             Some(Layout::Original)
         }
-        // Running out of work space must never lose a mirrored UV seam.
+        // Past the fast solver's limits a mirrored UV seam is still kept:
+        // the general one goes on, with a much larger limit of its own.
         Err(Limit::Work) => frames::build(f, vertices, bind),
     }
 }
@@ -163,14 +164,6 @@ pub fn pack_volume_tangents(base: &mut [Vertex], corners: &[u16]) {
         };
         point.normal[3] = pack_tangent(point.normal, t.to_array(), h);
     }
-}
-
-/// Cached bytes are in the original triangle order, before reordering.
-pub(super) fn weld_packed(vertices: &[Vertex], indices: &[u16], codes: &[u8]) -> Option<Welded> {
-    if codes.len() != indices.len() {
-        return None;
-    }
-    emit(vertices, indices, codes.iter().map(|&code| code as i8))
 }
 
 // Use source indices even when derivatives are shared across duplicates.

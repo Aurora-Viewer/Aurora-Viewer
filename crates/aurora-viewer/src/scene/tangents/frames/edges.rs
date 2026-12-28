@@ -47,7 +47,7 @@
 //
 
 //! Match opposite directed edges, including at non-manifold ties.
-use super::{Mesh, NONE, Point, Sample, Triangle, next, prev, unit};
+use super::{Mesh, NONE, Point, Sample, Triangle, Work, next, prev, unit};
 use glam::Vec3;
 // Bucket by the lower endpoint and join opposite directions in face
 // order. A non-manifold edge consumes each of its incidences once.
@@ -287,7 +287,9 @@ fn ordering(pts: &[Point], ix: &[u16], triangles: &[Triangle], limits: &[[u32; 2
 
 // At the final vertex the reference triangle convention leaves the
 // outgoing edges in partition order. Reproduce only that final run.
-pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32]) {
+// None when the sort to reproduce looks at its keys too many times: its
+// pivots can be foreseen, and some orders make it look at each for each.
+pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32], work: &mut Work) -> Option<()> {
     let (pts, ix) = (mesh.points, mesh.corners);
     let (limits, floor) = span_info(pts, ix, triangles);
     // Only vertices encountered at/after the lower bound can take part
@@ -304,7 +306,7 @@ pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32])
             }
         }
         if available <= 2 {
-            return;
+            return Some(());
         }
     }
     let ids = ordering(pts, ix, triangles, &limits, floor);
@@ -322,7 +324,7 @@ pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32])
         count += u32::from(rank == hi);
     }
     if count < 3 {
-        return;
+        return Some(());
     }
     // At most a few disputed endpoints can be cheaper to check
     // directly. Otherwise reproduce their exact partition order.
@@ -343,7 +345,7 @@ pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32])
             .into_iter()
             .all(|v| fixed_code(mesh, v, limits[v as usize], triangles, mates, &ids, hi))
         {
-            return;
+            return Some(());
         }
     }
     let ids = if floor > 0 { ordering(pts, ix, triangles, &limits, 0) } else { ids };
@@ -370,7 +372,7 @@ pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32])
         }
     }
     if count < 3 {
-        return;
+        return Some(());
     }
     let mut todo = vec![(0..order.len(), 39871946u32)];
     while let Some((r, random)) = todo.pop() {
@@ -380,6 +382,7 @@ pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32])
             }
             continue;
         }
+        work.take(r.len())?;
         let pick = random.wrapping_add(random.rotate_left(random & 31)).wrapping_add(3);
         let rank = order[r.start + pick as usize % r.len()].0;
         let mut a = r.start;
@@ -433,6 +436,7 @@ pub(super) fn tail_edges(mesh: &Mesh, triangles: &[Triangle], mates: &mut [u32])
         }
         l = r;
     }
+    Some(())
 }
 
 // Try removing all disputed edges. Any final pairing can only join

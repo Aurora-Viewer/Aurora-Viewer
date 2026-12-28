@@ -265,20 +265,19 @@ pub fn legacy_triangle_order(indices: &mut [u16], vertex_count: usize) {
     }
 }
 
-/// Produce the same draw order as [`legacy_triangle_order`]. Returns true
-/// when the native u16 index path handled this face, false for the library fallback
-/// or invalid input. The caller never needs to repeat the sort.
+/// Produce the same draw order as [`legacy_triangle_order`] with Aurora's
+/// own sorter, on the u16 indices. Returns false when the face keeps the
+/// order it has: fewer than two triangles, an index out of range, or
+/// vertices shared by so many triangles that sorting them would take longer
+/// than drawing them ever saves (`aurora_mesh::order`, far past any face met
+/// on the grid). The caller never needs to repeat the sort.
 pub fn adaptive_triangle_order(indices: &mut [u16], vertex_count: usize) -> bool {
-    if order16::reorder(indices, vertex_count) {
-        return true;
-    }
-    legacy_triangle_order(indices, vertex_count);
-    false
+    order16::reorder(indices, vertex_count)
 }
 
 /// Return the native draw order and the source triangle of each output
-/// triangle. A proven identity order can omit the source list. Callers
-/// that need the library fallback use [`adaptive_triangle_order`] on None.
+/// triangle. A proven identity order can omit the source list. None when
+/// the face keeps its order, as in [`adaptive_triangle_order`].
 pub fn try_triangle_order_with_sources(indices: &[u16], vertex_count: usize) -> Option<(Vec<u16>, Vec<u32>)> {
     order16::sorted(indices, vertex_count)
 }

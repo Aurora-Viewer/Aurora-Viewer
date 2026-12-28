@@ -133,7 +133,7 @@ impl MediaManager {
                     } else {
                         "not loaded".into()
                     },
-                    m.failed.as_ref().map(|e| format!(", failed: {e}")).unwrap_or_default()
+                    m.failed.as_ref().map(|e| format!(", failed: {}", e.why)).unwrap_or_default()
                 );
             }
         }
@@ -346,6 +346,11 @@ impl MediaManager {
         // instead of asking again at once and keeping the simulator's rate
         // limit full for every other screen
         let version = entry::media_version(&o.media_url);
+        // an object of the object cache: its page waits for the region to
+        // send it (objcache/visit.rs)
+        if world.objects.is_saved(idx) {
+            return;
+        }
         let need = match (e.fetched_version, version) {
             (None, _) => true,
             (Some(have), Some(v)) => v > have,
@@ -399,7 +404,8 @@ impl MediaManager {
             match got.data {
                 Ok(d) => {
                     // only newer data (updateObjectMediaData)
-                    if e.fetched_version.is_none_or(|v| d.version >= v) {
+                    if e.fetched_version.is_none_or(|v| d.version >= v) && e.local_version.is_none_or(|v| d.version >= v) {
+                        e.local_version = None;
                         log::debug!(
                             "media: {} has media on {} face(s) (version {})",
                             got.object,
@@ -432,7 +438,7 @@ impl MediaManager {
             let Some(data) = om.data.as_ref() else {
                 continue;
             };
-            if !allowed || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
+            if !allowed || world.objects.is_saved(om.idx) || (om.on_other_avatar && (!f.settings.show_on_others || om.hud)) {
                 continue;
             }
             let from_self = om.changed_by == world.agent_id && !om.changed_by.is_nil();
@@ -673,6 +679,7 @@ impl MediaManager {
         let mut navs = Vec::new();
         let mut messages = Vec::new();
         let mut links = Vec::new();
+        let mut no_pages = None;
         let paths = self.paths.clone();
         let browser = browser_settings(f.cache_dir, f.language, f.settings);
         for m in &mut self.impls {
@@ -719,14 +726,14 @@ impl MediaManager {
                 m.nav_pending = true;
             }
             if m.plugin.is_none() {
-                if m.failed.is_some() || now.duration_since(self.last_create) < CREATE_DELAY {
+                if m.failed.is_some() || !m.may_start(self.focus) || now.duration_since(self.last_create) < CREATE_DELAY {
                     continue;
                 }
                 let Some(paths) = paths.as_ref() else {
                     continue;
                 };
                 self.last_create = now;
-                match MediaPlugin::launch_in_world(paths, plugin_name, m.width, m.height, &browser, "") {
+                match MediaPlugin::launch(paths, plugin_name, m.width, m.height, &browser, "") {
                     Ok(mut p) => {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
@@ -736,7 +743,9 @@ impl MediaManager {
                     }
                     Err(e) => {
                         log::warn!("media: cannot start {plugin_name}: {e}");
-                        m.failed = Some(e.to_string());
+                        let stop = page_stop(&e);
+                        no_pages = stop.or(no_pages);
+                        m.failed = Some(stop.map_or_else(|| e.to_string().into(), Failure::from));
                         continue;
                     }
                 }
@@ -762,7 +771,15 @@ impl MediaManager {
             let mut close = false;
             for ev in p.take_events() {
                 if let Some(url) = ev.clicked_url() {
-                    links.push(url.to_owned());
+                    let object = match m.key {
+                        MediaKey::Prim { object, .. } => Some(object),
+                        _ => None,
+                    };
+                    links.push(super::PageLink {
+                        object,
+                        page: m.location.clone(),
+                        url: url.to_owned(),
+                    });
                 }
                 let complete = matches!(ev, MediaEvent::NavigateComplete { .. });
                 match ev {
@@ -813,7 +830,28 @@ impl MediaManager {
                     MediaEvent::CursorChanged(c) => m.cursor = c,
                     MediaEvent::PluginFailed(e) => {
                         log::warn!("media: plugin failed for {}: {e}", sanitize(&m.url));
-                        m.failed = Some(e);
+                        m.failed = Some(e.into());
+                    }
+                    MediaEvent::PageStopped(PageStop::NoSandbox) if p.plugins_too_old() => {
+                        let failure = Failure::ended(p, PageStop::NoSandbox);
+                        log::warn!("media: {} ended: the media plugins switch the sandbox off", sanitize(&m.url));
+                        if !std::mem::replace(&mut self.old_plugins_told, true) {
+                            messages.push(failure.why.clone());
+                        }
+                        m.failed = Some(failure);
+                    }
+                    MediaEvent::PageStopped(stop) => {
+                        log::warn!("media: {} ended: {stop}", sanitize(&m.url));
+                        m.failed = Some(stop.into());
+                        match stop {
+                            PageStop::NoSandbox | PageStop::Administrator | PageStop::OtherPlugins | PageStop::NotStarted => {
+                                no_pages = Some(stop)
+                            }
+                            // nothing on a prim or a HUD says it
+                            PageStop::Memory => {
+                                messages.push(aurora_i18n::tr!("media-page-memory-in-world", page = sanitize(&m.url)));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -829,6 +867,11 @@ impl MediaManager {
             if close {
                 m.wanted = false;
             }
+        }
+        if let Some(stop) = no_pages
+            && !std::mem::replace(&mut self.no_pages_told, true)
+        {
+            messages.push(page_stop_text(stop));
         }
         self.messages.extend(messages);
         self.links.extend(links);
@@ -1130,6 +1173,15 @@ fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -
 }
 
 impl MediaImpl {
+    /// Whether its plugin may start now: a face nobody has seen yet (behind
+    /// the camera, on another floor) starts none, unlike in the Second Life
+    /// viewer, where every page in range costs a browser. Once started, a
+    /// page keeps running out of sight: it may be playing a sound. The
+    /// parcel's media is started by the resident or by its texture in view.
+    fn may_start(&self, focus: Option<MediaKey>) -> bool {
+        self.key == MediaKey::Parcel || self.interest > 0.0 || focus == Some(self.key)
+    }
+
     /// LLViewerMediaImpl::updateVolume: retain per-source mute, volume and
     /// distance attenuation when the global audio override changes.
     fn output_volume(&self, channel_volume: f32) -> f32 {
@@ -1196,6 +1248,22 @@ mod tests {
         );
         apply_entry_to_plugin(&mut running, (1024, 512, true, true), &changed);
         assert_eq!(running.calls, 3, "an unchanged entry must not reconfigure the plugin");
+    }
+
+    #[test]
+    fn a_face_nobody_sees_starts_no_browser() {
+        let key = MediaKey::Prim {
+            object: Uuid::from_u128(1),
+            face: 0,
+        };
+        let mut prim = MediaImpl::new(key, "https://example.invalid/".into(), "text/html".into());
+        assert!(!prim.may_start(None), "behind the camera");
+        assert!(prim.may_start(Some(key)), "clicked");
+        assert!(!prim.may_start(Some(MediaKey::Parcel)));
+        prim.interest = 40.0;
+        assert!(prim.may_start(None), "in view, or on a HUD");
+        let parcel = MediaImpl::new(MediaKey::Parcel, "https://example.invalid/".into(), "text/html".into());
+        assert!(parcel.may_start(None), "started from the top bar, whatever shows it");
     }
 
     #[test]
@@ -1469,6 +1537,35 @@ mod tests {
         assert!(m.client.is_queued(&screen), "newer version: fetched");
     }
 
+    /// A refused change of ours gives way to what the object has, also with
+    /// an older version; one already followed by another stays.
+    #[test]
+    fn a_refused_change_is_given_up_for_the_objects_own_media() {
+        let (mut w, screen) = world();
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        m.client.clear();
+        let data = |version| ObjectMediaData {
+            version,
+            faces: Vec::new(),
+        };
+        if let Some(e) = m.objects.get_mut(&screen) {
+            e.fetched_version = Some(5);
+        }
+        m.set_object_media(screen, data(6), false);
+        m.set_object_media(screen, data(7), false);
+        m.change_refused(&screen, 6);
+        track(&mut m, &mut w);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(7));
+        assert!(!m.client.is_queued(&screen));
+        m.change_refused(&screen, 7);
+        assert_eq!(m.object_media(&screen).map(|d| d.version), Some(0), "out of date");
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
+        let e = &m.objects[&screen];
+        assert!(e.fetched_version.is_none() && e.local_version.is_none(), "any version is taken");
+    }
+
     #[test]
     fn visibility_expiry_demotes_an_already_queued_refresh_below_a_hud_load() {
         let (mut w, screen) = world();
@@ -1715,6 +1812,30 @@ mod tests {
         Arc::make_mut(w.parcel.as_mut().expect("demo parcel")).media.media_id = other;
         track(&mut m, &mut w);
         assert_eq!(listed(&m), users(&w, other));
+    }
+
+    /// The page of an object of the object cache waits for the region to send
+    /// the object.
+    #[test]
+    fn the_page_of_a_saved_object_waits_for_the_region() {
+        let (mut w, screen) = world();
+        let (aurora_net::NetEvent::ObjectUpdates { handle, objects }, ..) = crate::demo::media_screen() else {
+            panic!("object update");
+        };
+        w.objects.remove_idx(w.objects.index_of_uuid(&screen).expect("screen"));
+        w.apply(aurora_net::NetEvent::SavedObjects {
+            handle,
+            objects: objects.clone(),
+        });
+        let saved = |w: &World| w.objects.index_of_uuid(&screen).and_then(|i| w.objects.get(i)).map(|o| o.saved);
+        assert_eq!(saved(&w), Some(true));
+        let mut m = MediaManager::default();
+        track(&mut m, &mut w);
+        assert!(!m.client.is_queued(&screen));
+        w.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
+        assert_eq!(saved(&w), Some(false));
+        track(&mut m, &mut w);
+        assert!(m.client.is_queued(&screen));
     }
 
     #[test]

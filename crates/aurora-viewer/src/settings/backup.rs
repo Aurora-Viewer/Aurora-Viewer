@@ -150,6 +150,25 @@ impl Backup {
                 }
             }
         }
+        if let Some(shots) = value.as_mut().and_then(|v| v.get_mut("camera_shots")).and_then(Value::as_array_mut) {
+            shots.retain_mut(|shot| {
+                let Some(shot) = shot.as_object_mut() else {
+                    return true;
+                };
+                // a camera preset's own environment holds the asset ids of the
+                // settings applied, whatever their rights: they stay out of a
+                // file made to be moved or shared. Without its light, the
+                // preset leaves the light shown as it is; one that held
+                // nothing else is left out, or it would come back as a view
+                if shot.get("light").is_some_and(|light| light["environment"].is_string()) {
+                    shot.remove("light");
+                    return ["anchor", "lens", "looks", "placed"]
+                        .iter()
+                        .any(|part| shot.get(*part).is_some_and(|v| !v.is_null()));
+                }
+                true
+            });
+        }
         Backup {
             format: FORMAT.into(),
             version: VERSION,
@@ -252,6 +271,20 @@ impl Backup {
         Some(restored)
     }
 
+    /// The backup's settings in the place of `current`; false, and nothing
+    /// changed, when they are not readable. This PC's own values stay held
+    /// for the test variables of this launch (test_hold.rs).
+    pub fn restore_settings(&self, current: &mut Settings) -> bool {
+        let mut read = false;
+        current.choose(|s| {
+            if let Some(restored) = self.settings(s) {
+                *s = restored;
+                read = true;
+            }
+        });
+        read
+    }
+
     pub fn layout(&self) -> Option<&str> {
         self.layout.as_deref()
     }
@@ -303,6 +336,7 @@ impl Settings {
     fn keep_this_pc(&mut self, current: &Settings) {
         self.username = current.username.clone();
         self.remember_username = current.remember_username;
+        self.proxy = current.proxy.clone();
         self.last_login = current.last_login.clone();
         self.remember_password = current.remember_password;
         self.grid = current.grid.clone();
@@ -427,6 +461,9 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.proxy.socks_enabled = true;
+        s.proxy.socks_host = "proxy.of.this.pc.test".into();
+        s.proxy.web_host = "proxy.test".into();
         s.select_chat_log_account("agni", Uuid::from_u128(1));
         s.select_chat_log_account("agni", Uuid::from_u128(2));
         s.chat_log_location = "D:\\logs-second".into();
@@ -619,6 +656,37 @@ mod tests {
         let settings = serde_json::to_string(&Settings::default().to_saved()).unwrap();
         assert!(!settings.contains("parcel_environments"), "a settings key");
         let _ = std::fs::remove_dir_all(from);
+    }
+
+    #[test]
+    fn a_camera_presets_environment_stays_out_of_backups() {
+        let asset = Uuid::from_u128(0x5E7_A55E7);
+        let shot = |environment: Option<String>| crate::camera::CameraShot {
+            light: Some(crate::camera::presets::Light {
+                environment,
+                time_of_day: 2,
+            }),
+            ..crate::camera::CameraShot::at_avatar("Window seat".into(), [0.0; 3], [0.0; 3])
+        };
+        let settings = Settings {
+            camera_shots: vec![
+                shot(Some(format!("{{'sky_id':u{asset}}}"))),
+                shot(None),
+                // the light alone: nothing left of it
+                crate::camera::CameraShot {
+                    anchor: None,
+                    ..shot(Some(format!("{{'sky_id':u{asset}}}")))
+                },
+            ],
+            ..Default::default()
+        };
+        let backup = Backup::new(&settings, None);
+        let text = String::from_utf8(backup.to_bytes().unwrap()).unwrap();
+        assert!(!text.contains(&asset.to_string()), "an asset id written in the backup");
+        let back = backup.settings(&Settings::default()).expect("settings");
+        assert_eq!(back.camera_shots.len(), 2, "the presets themselves are kept");
+        assert_eq!(back.camera_shots[0].light, None);
+        assert_eq!(back.camera_shots[1].light, settings.camera_shots[1].light);
     }
 
     #[test]
