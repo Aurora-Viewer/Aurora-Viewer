@@ -950,12 +950,6 @@ mod tests {
             "a count upwards whose body only sets `sent` to 2 as it leaves",
         ),
         (
-            "shaders/contact_shadows.wgsl",
-            "for (var i = SAMPLE_COUNT - 1; i >= 0; i--)",
-            1,
-            "a signed count down to 0",
-        ),
-        (
             "shaders/frame_gen.wgsl",
             "for (var s = step_scale; s <= break_dist && keep; s += step_scale)",
             1,

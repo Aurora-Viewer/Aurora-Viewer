@@ -1,8 +1,9 @@
-//! The photo mode's studio lights ("placed lights" in the code: "studio" is
-//! the Avatar Studio's): up to [`MAX`] lights the photographer puts around
-//! the subject from the viewfinder's Light panel, instead of leaving the
-//! photo mode to rez a prim. They exist in this viewer only: nothing of them
-//! is sent, and no one else sees them.
+//! The studio lights ("placed lights" in the code: "studio" is the Avatar
+//! Studio's): up to [`MAX`] lights the photographer puts around the subject
+//! from the viewfinder's Light panel, instead of leaving the photo mode to
+//! rez a prim. The Avatar Studio has as many of its own, measured from its
+//! podium ([`Space`]). They exist in this viewer only: nothing of them is
+//! sent, and no one else sees them.
 //!
 //! This module is their data and their arithmetic. The app turns them into
 //! the frame's lights (`app::placed_lights`), the scene puts them before the
@@ -18,7 +19,7 @@
 //! kiss-spicoli, the "Only My Lights" of KStorm and K-Aurora (issue #7289),
 //! written anew here (NOTICE.md).
 
-use crate::camera::presets::from_global;
+use crate::camera::presets::{from_global, to_global};
 use aurora_render::{PointLight, Projector};
 use glam::{DVec3, Mat3, Quat, Vec3};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -146,9 +147,65 @@ pub struct FrameLight {
     pub texture: Option<Uuid>,
 }
 
-/// One studio light. The positions are global metres (the region's corner
-/// plus the position in it), as a camera preset's; in a preset, metres in
-/// the frame of what holds its camera.
+/// What the positions of a set of lights are measured in, and where that is
+/// in this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Space {
+    /// The world: global metres (the region's corner plus the position in
+    /// it), as a camera preset's; the main region's corner is at `origin`.
+    World { origin: (u32, u32) },
+    /// The Avatar Studio: metres from the middle of its podium's top (`floor`
+    /// in render space), X the way the avatar faced as the Studio opened
+    /// (radians). So its lights stay on the same side of the avatar wherever
+    /// the Studio is opened again, and go with a seat that moves.
+    Podium { origin: (u32, u32), floor: Vec3, facing: f32 },
+}
+
+impl Space {
+    /// A light's position in render space, the main region's metres.
+    pub fn render(&self, p: [f64; 3]) -> Vec3 {
+        match *self {
+            Space::World { origin } => from_global(origin, p),
+            Space::Podium { floor, .. } => floor + self.turn() * Vec3::from(p.map(|v| v as f32)),
+        }
+    }
+
+    /// A place of the render space, as a light's position.
+    pub fn store(&self, at: Vec3) -> [f64; 3] {
+        match *self {
+            Space::World { origin } => to_global(origin, at),
+            Space::Podium { floor, .. } => (self.turn().inverse() * (at - floor)).as_dvec3().to_array(),
+        }
+    }
+
+    /// A light's position in global metres.
+    pub fn world(&self, p: [f64; 3]) -> [f64; 3] {
+        match *self {
+            Space::World { .. } => p,
+            Space::Podium { origin, .. } => to_global(origin, self.render(p)),
+        }
+    }
+
+    /// Global metres, as a light's position.
+    pub fn store_world(&self, p: [f64; 3]) -> [f64; 3] {
+        match *self {
+            Space::World { .. } => p,
+            Space::Podium { origin, .. } => self.store(from_global(origin, p)),
+        }
+    }
+
+    /// How far its axes are turned from the world's: about the vertical alone,
+    /// so what is upright in one is in the other.
+    fn turn(&self) -> Quat {
+        match *self {
+            Space::World { .. } => Quat::IDENTITY,
+            Space::Podium { facing, .. } => Quat::from_rotation_z(facing),
+        }
+    }
+}
+
+/// One studio light. The positions are in its set's [`Space`]; in a camera
+/// preset, metres in the frame of what holds its camera.
 ///
 /// Read from a file, a light without a place (a damaged settings file) is
 /// nowhere, and `sanitize` drops it: at the zero of its frame it would shine
@@ -345,18 +402,18 @@ impl PlacedLight {
         Quat::from_axis_angle(ahead, self.roll.to_radians()) * upright
     }
 
-    /// The frame's light, the main region's corner at `origin`, a spot
-    /// through `texture`, else the round beam, in texture slot `beam` (the
-    /// scene gives the texture its own slot); None for one that is off or
-    /// gives no light. The arithmetic of a prim's light
+    /// The frame's light, its positions in `space`, a spot through
+    /// `texture`, else the round beam, in texture slot `beam` (the scene
+    /// gives the texture its own slot); None for one that is off or gives
+    /// no light. The arithmetic of a prim's light
     /// (`Scene::light_candidates`): 1.5 times its radius, 3.25 for the PBR
     /// intensity.
-    pub fn frame_light(&self, origin: (u32, u32), beam: u32, texture: Option<Uuid>) -> Option<FrameLight> {
+    pub fn frame_light(&self, space: &Space, beam: u32, texture: Option<Uuid>) -> Option<FrameLight> {
         let color = tint_linear(self.tint) * self.brightness;
         if !self.on || color.max_element() < 0.001 {
             return None;
         }
-        let position = from_global(origin, self.position);
+        let position = space.render(self.position);
         let radius = self.reach * 1.5;
         let texture = texture.filter(|_| self.kind == Kind::Spot);
         let projector = self.kind.beams().then(|| {
@@ -373,7 +430,7 @@ impl PlacedLight {
                 Vec3::splat(SPOT_FACE)
             };
             let params = Vec3::new(angle, SHARP, 0.0);
-            let mut projector = Projector::new(position, self.rotation(), face, radius, params, beam);
+            let mut projector = Projector::new(position, space.turn() * self.rotation(), face, radius, params, beam);
             if softbox {
                 projector.light_radius = self.size * 0.5;
             }
@@ -410,7 +467,8 @@ pub fn is_placed(light: &PointLight) -> bool {
     light.source_id >= SOURCE_ID
 }
 
-/// The photo mode's studio lights and the one its panel shows.
+/// A set of studio lights, the world's or the Avatar Studio's, and the one
+/// its panel shows.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlacedLights {
     pub lights: Vec<PlacedLight>,
@@ -462,12 +520,12 @@ impl PlacedLights {
     }
 
     /// The frame's lights (`PlacedLight::frame_light`): those that shine and
-    /// whose sphere starts within `range` of the camera, at `eye` in the main
+    /// whose sphere starts within `range` of `eye`, the camera, in the main
     /// region, as the world's lights (`Scene::light_candidates`). `texture`
     /// looks up what a spot projects.
     pub fn frame_lights(
         &self,
-        origin: (u32, u32),
+        space: &Space,
         beam: u32,
         eye: Vec3,
         range: f32,
@@ -475,9 +533,38 @@ impl PlacedLights {
     ) -> Vec<FrameLight> {
         let lights = self.lights.iter();
         lights
-            .filter_map(|l| l.frame_light(origin, beam, l.texture.and_then(texture)))
+            .filter_map(|l| l.frame_light(space, beam, l.texture.and_then(texture)))
             .filter(|l| l.light.position.distance(eye) - l.light.radius < range)
             .collect()
+    }
+}
+
+/// The set that is not on screen: the Avatar Studio's while the world is, the
+/// world's while the Studio is. The set shown is where it always was
+/// (`SnapshotUi::placed`), so its page, its handles and the camera presets
+/// need not know which it is.
+#[derive(Debug, Default)]
+pub struct Away {
+    lights: PlacedLights,
+    /// The set shown is the Studio's.
+    studio: bool,
+}
+
+impl Away {
+    /// The stage on screen, the Avatar Studio or the world: `shown` becomes
+    /// its set. True when it was the other's.
+    pub fn show(&mut self, studio: bool, shown: &mut PlacedLights) -> bool {
+        if self.studio == studio {
+            return false;
+        }
+        self.studio = studio;
+        std::mem::swap(&mut self.lights, shown);
+        true
+    }
+
+    /// The session ends: none is left for the next account.
+    pub fn clear(&mut self) {
+        self.lights = PlacedLights::default();
     }
 }
 
@@ -563,6 +650,7 @@ mod tests {
     const SUBJECT: [f64; 3] = [256_128.0, 256_128.0, 25.0];
     const EYE: [f64; 3] = [256_124.0, 256_128.0, 25.0];
     const ORIGIN: (u32, u32) = (256_000, 256_000);
+    const WORLD: Space = Space::World { origin: ORIGIN };
 
     fn one() -> PlacedLight {
         let mut lights = PlacedLights::default();
@@ -571,7 +659,7 @@ mod tests {
     }
 
     fn drawn(l: &PlacedLight) -> Option<PointLight> {
-        l.frame_light(ORIGIN, 7, None).map(|f| f.light)
+        l.frame_light(&WORLD, 7, None).map(|f| f.light)
     }
 
     fn near(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -687,6 +775,44 @@ mod tests {
         assert!(lights.only);
     }
 
+    /// Each stage keeps its lights and the one open, whatever is done to the
+    /// other's: eight each.
+    #[test]
+    fn the_studios_lights_and_the_worlds_do_not_mix() {
+        let (mut shown, mut away) = (PlacedLights::default(), Away::default());
+        for _ in 0..MAX {
+            shown.add(EYE, SUBJECT);
+        }
+        shown.selected = Some(3);
+        let world = shown.clone();
+        assert!(!away.show(false, &mut shown), "it is the world's already");
+        assert!(away.show(true, &mut shown));
+        assert!(shown.lights.is_empty(), "the Studio starts with none");
+        assert_eq!(shown.add([3.0, 0.0, 2.0], [0.0, 0.0, 1.6]), Some(0), "counted apart");
+        assert!(!away.show(true, &mut shown));
+        let studio = shown.clone();
+        assert!(away.show(false, &mut shown));
+        assert_eq!(shown, world);
+        shown.replace(Vec::new());
+        away.show(true, &mut shown);
+        assert_eq!(shown, studio, "back in the Studio");
+        // the logout, from the Studio or the world, with lights in both
+        for studio in [true, false] {
+            for stage in [true, false, studio] {
+                away.show(stage, &mut shown);
+                if shown.lights.is_empty() {
+                    shown.add(EYE, SUBJECT);
+                }
+            }
+            shown = PlacedLights::default();
+            away.clear();
+            for stage in [true, false] {
+                away.show(stage, &mut shown);
+                assert_eq!(shown, PlacedLights::default(), "from the Studio: {studio}, in the Studio: {stage}");
+            }
+        }
+    }
+
     /// What the frame draws, and what asks for a shadow map: not the lights
     /// that are off or dark, nor those left in another place.
     #[test]
@@ -698,7 +824,7 @@ mod tests {
         lights.lights.iter_mut().for_each(|l| l.kind = Kind::Spot);
         let eye = from_global(ORIGIN, EYE);
         let slots = |lights: &PlacedLights, eye: Vec3| {
-            let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &|_| None);
+            let drawn = lights.frame_lights(&WORLD, 7, eye, 128.0, &|_| None);
             drawn.iter().map(|l| l.light.source_id - SOURCE_ID).collect::<Vec<_>>()
         };
         assert_eq!(slots(&lights, eye), [0, 1, 2, 3]);
@@ -709,7 +835,71 @@ mod tests {
         assert_eq!(slots(&lights, eye + Vec3::X * 142.0), [2, 3]);
         assert_eq!(slots(&lights, eye + Vec3::X * 144.0), [0; 0]);
         // seen from the region to the east, 256 m away
-        assert!(lights.frame_lights((256_256, 256_000), 7, eye, 128.0, &|_| None).is_empty());
+        assert!({
+            let east = Space::World {
+                origin: (256_256, 256_000),
+            };
+            lights.frame_lights(&east, 7, eye, 128.0, &|_| None).is_empty()
+        });
+    }
+
+    /// The Avatar Studio's: around the podium, on the same side of the avatar
+    /// whichever way it faced as it came in, beams and textures too.
+    #[test]
+    fn the_studios_lights_turn_and_go_with_the_podium() {
+        let podium = |floor: Vec3, facing: f32| Space::Podium {
+            origin: ORIGIN,
+            floor,
+            facing,
+        };
+        let (here, there) = (Vec3::new(128.0, 128.0, 24.0), Vec3::new(20.0, 200.0, 60.0));
+        let before = podium(here, 0.0);
+        let mut lights = PlacedLights::default();
+        // before the avatar, which faces east, and on its left; at its head
+        let head = before.store(here + Vec3::Z * 1.6);
+        lights.add(before.store(here + Vec3::new(3.0, 1.0, 2.0)), head);
+        let mut l = lights.lights[0];
+        (l.kind, l.tilt, l.turn, l.roll) = (Kind::Spot, -10.0, 15.0, 20.0);
+        let from = l.frame_light(&before, 7, Some(ASSET)).unwrap().light;
+        assert!(from.position.distance(here + Vec3::new(3.0, 1.0, 2.0)) < 1e-4, "{}", from.position);
+        for facing in [0.4, std::f32::consts::FRAC_PI_2, -2.9] {
+            let turned = Quat::from_rotation_z(facing);
+            let to = l.frame_light(&podium(there, facing), 7, Some(ASSET)).unwrap().light;
+            let expected = there + turned * (from.position - here);
+            assert!(to.position.distance(expected) < 1e-4, "{facing}: {} {expected}", to.position);
+            // (the same point of the subject under the same point of the texture)
+            let (a, b) = (from.projector.unwrap(), to.projector.unwrap());
+            assert!(b.direction.distance(turned * a.direction) < 1e-4, "{facing}");
+            for point in [Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.2, -0.1, 1.2)] {
+                let uv = |p: &Projector, at: Vec3| {
+                    let c = p.matrix * at.extend(1.0);
+                    (c.truncate() / c.w).truncate()
+                };
+                let (a, b) = (uv(&a, here + point), uv(&b, there + turned * point));
+                assert!(a.distance(b) < 1e-3, "{facing} {point}: {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_goes_to_a_space_and_back() {
+        let podium = Space::Podium {
+            origin: ORIGIN,
+            floor: Vec3::new(20.0, 200.0, 60.0),
+            facing: 2.2,
+        };
+        for space in [WORLD, podium] {
+            for at in [Vec3::new(19.0, 203.5, 61.0), Vec3::new(0.0, 255.0, 4000.0)] {
+                let stored = space.store(at);
+                assert!(space.render(stored).distance(at) < 1e-2, "{space:?} {at}");
+                let world = space.world(stored);
+                assert!(from_global(ORIGIN, world).distance(at) < 1e-2, "{space:?} {at}");
+                assert!(space.render(space.store_world(world)).distance(at) < 1e-2, "{space:?} {at}");
+            }
+        }
+        // the world's own go through untouched, to the bit
+        let p = [256_128.123_456_789, 256_001.5, 25.25];
+        assert_eq!((WORLD.world(p), WORLD.store_world(p)), (p, p));
     }
 
     /// A light left somewhere else is brought here: at the camera, on the
@@ -796,7 +986,7 @@ mod tests {
     const ASSET: Uuid = Uuid::from_u128(0xA55E7);
 
     fn textured(l: &PlacedLight) -> Projector {
-        let given = l.frame_light(ORIGIN, 7, Some(ASSET)).unwrap();
+        let given = l.frame_light(&WORLD, 7, Some(ASSET)).unwrap();
         assert_eq!(given.texture, Some(ASSET));
         given.light.projector.unwrap()
     }
@@ -887,7 +1077,7 @@ mod tests {
         assert_eq!(blurred(&waiting, 30.0), 0.0);
         // and a bulb has no texture to project
         l.kind = Kind::Bulb;
-        let bulb = l.frame_light(ORIGIN, 7, Some(ASSET)).unwrap();
+        let bulb = l.frame_light(&WORLD, 7, Some(ASSET)).unwrap();
         assert!(bulb.texture.is_none() && bulb.light.projector.is_none());
     }
 
@@ -902,9 +1092,9 @@ mod tests {
         lights.lights[0].texture = Some(LightTexture::Item(item));
         let eye = from_global(ORIGIN, EYE);
         let found = |t: LightTexture| (t == LightTexture::Item(item)).then_some(ASSET);
-        let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &found);
+        let drawn = lights.frame_lights(&WORLD, 7, eye, 128.0, &found);
         assert_eq!(drawn[0].texture, Some(ASSET));
-        let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &|_| None);
+        let drawn = lights.frame_lights(&WORLD, 7, eye, 128.0, &|_| None);
         assert_eq!((drawn.len(), drawn[0].texture), (1, None));
         assert_eq!(drawn[0].light.projector.unwrap().texture, 7);
     }
@@ -951,11 +1141,11 @@ mod tests {
             kind: Kind::Softbox,
             ..one()
         };
-        let drawn = l.frame_light(ORIGIN, 7, Some(Uuid::from_u128(1))).unwrap();
+        let drawn = l.frame_light(&WORLD, 7, Some(Uuid::from_u128(1))).unwrap();
         let p = drawn.light.projector.unwrap();
         assert_eq!((p.light_radius, p.texture, drawn.texture), (0.5, 7, None));
         // half of its size, whatever that is
-        let radius = |l: &PlacedLight| l.frame_light(ORIGIN, 7, None).unwrap().light.projector.unwrap().light_radius;
+        let radius = |l: &PlacedLight| l.frame_light(&WORLD, 7, None).unwrap().light.projector.unwrap().light_radius;
         assert_eq!(radius(&PlacedLight { size: 1.6, ..l }), 0.8);
         // 45 degrees off its axis is the edge of its beam
         let edge = p.matrix * (p.origin + p.direction + Vec3::Z).extend(1.0);
@@ -1020,7 +1210,7 @@ mod tests {
         let eye = from_global(ORIGIN, EYE);
         for (kind, shown) in [(Kind::Spot, Some(ASSET)), (Kind::Softbox, None), (Kind::Spot, Some(ASSET))] {
             lights.lights[0].kind = kind;
-            let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &|_| Some(ASSET));
+            let drawn = lights.frame_lights(&WORLD, 7, eye, 128.0, &|_| Some(ASSET));
             assert_eq!(drawn[0].texture, shown, "{kind:?}");
         }
     }
