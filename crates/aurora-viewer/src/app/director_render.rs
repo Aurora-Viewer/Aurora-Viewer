@@ -267,9 +267,12 @@ impl App {
     /// At the start of a frame, during a render: the world's instant for it
     /// (`snapshot::Hold`), the film's next frame or the window's.
     pub(super) fn director_render_hold(&mut self, now: Instant) -> Option<crate::snapshot::Hold> {
-        let job = self.director.films.job.as_mut()?;
-        job.plan(now);
-        Some(job.hold())
+        let hold = self.director.films.job.as_mut().map(|job| {
+            job.plan(now);
+            job.hold()
+        });
+        self.world.film_now = hold.map(|hold| hold.at);
+        hold
     }
 
     /// The time this frame steps, during a render: one frame of the film,
