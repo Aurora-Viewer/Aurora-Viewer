@@ -2986,14 +2986,20 @@ fn console_panel(
     ui.spacing_mut().item_spacing.y = 0.0;
     // The panel docks flush under the handle and nests into the
     // status bar below: top and side strokes at the bar's own
-    // width, square corners, and the bottom segment covered back
+    // width, rounded top corners, and the bottom segment covered back
     // over below so the bar's top stroke closes it (as the
     // source's top stroke closes a tab). The title aligns with the
     // left inset used by the editor controls.
+    let editor_radius = ui.visuals().window_corner_radius;
+    let output_radius = egui::CornerRadius {
+        nw: editor_radius.sw,
+        ne: editor_radius.se,
+        ..egui::CornerRadius::ZERO
+    };
     let framed = egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
         .stroke(surface_stroke(p))
-        .corner_radius(egui::CornerRadius::ZERO)
+        .corner_radius(output_radius)
         .inner_margin(egui::Margin {
             left: 8,
             right: 8,
