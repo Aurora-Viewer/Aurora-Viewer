@@ -666,12 +666,15 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
     }
 }
 
-/// The conversations in sight in their own windows: drawn, not minimized.
+/// The conversations in sight in their own windows: drawn, not minimized,
+/// no close waiting.
 pub(super) fn in_sight<'a>(ctx: &'a egui::Context, popped: &'a Popped) -> impl Iterator<Item = Option<Uuid>> + 'a {
     popped
         .windows
         .iter()
-        .filter(|w| !w.hidden && !crate::ui::widgets::floater_minimized(ctx, &w.floater))
+        .filter(|w| {
+            !w.hidden && !crate::ui::widgets::floater_minimized(ctx, &w.floater) && !crate::ui::widgets::close_waits(ctx, &w.floater)
+        })
         .map(|w| w.conversation)
 }
 
@@ -1334,11 +1337,22 @@ mod tests {
     #[test]
     fn the_user_brings_back_a_nearby_chat_whose_close_still_waits() {
         type WayIn = fn(&mut Kit, &egui::Context);
-        let ways: [(&str, WayIn); 3] = [
+        let ways: [(&str, WayIn); 5] = [
             ("the shortcut", |kit, ctx| kit.st.toggle_nearby_chat(ctx, &mut kit.main_open)),
             ("the chat island's button", |kit, ctx| kit.st.toggle_nearby_window(ctx)),
             ("the Conversations button", |kit, ctx| {
                 crate::ui::widgets::toggle_floater(ctx, "conversations", &mut kit.main_open);
+            }),
+            ("Enter, back to the last field used", |kit, ctx| {
+                kit.st.bar_mode = crate::settings::ChatBar::ConversationsOnly;
+                kit.st.enter_last_field = true;
+                kit.st.last_field = super::super::ChatField::Conversation(None);
+                kit.st.start_chat(ctx, kit.main_open, |_| true);
+                kit.st.follow_bar_mode(ctx, &mut kit.main_open);
+            }),
+            ("a notification clicked", |kit, _| {
+                kit.world.social.focus_im = Some(Uuid::nil());
+                kit.world.social.focus_im_to_type = true;
             }),
         ];
         for style in STYLES {

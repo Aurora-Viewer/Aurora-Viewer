@@ -4654,6 +4654,10 @@ pub fn show(
             if own_window {
                 // the keyboard asked of the Conversations window goes to its own
                 let focus = std::mem::take(&mut st.conv_focus_request) || take_keyboard;
+                if focus {
+                    // (opened by the user: a close that still waits is over)
+                    super::widgets::drop_close(ctx, &popout::floater_id(conversation));
+                }
                 st.popped.pop_out(conversation, st.members_open, st.stage_mini, focus);
                 // and the Conversations window, opened for it, stays closed
                 // (unless the user opened it too: `select_main` answers)
