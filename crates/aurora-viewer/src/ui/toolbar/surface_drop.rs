@@ -236,6 +236,11 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
             .flatten()
     });
     let Some(drag) = drag else { return };
+    // The Window tray placement item belongs to the whole bar, never to one
+    // button over it: leave its drop to the bar preview.
+    if drag.is_tray() {
+        return;
+    }
     let idle = ctx.data(|data| data.get_temp::<Vec<Target>>(idle_id())).unwrap_or_default();
     let current = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     if drag.members.is_empty()

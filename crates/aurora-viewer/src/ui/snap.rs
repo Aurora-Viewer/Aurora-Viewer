@@ -47,6 +47,66 @@ pub(crate) const MARGIN: f32 = 10.0;
 /// of the margin nor between two neighbors at the same distance.
 const KEEP: f32 = 4.0;
 
+/// How near a pointer must come to an edge of the work area for a
+/// Windows-style drag zone to show.
+pub(crate) const ZONE_MARGIN: f32 = 8.0;
+
+/// A Windows-style edge zone a dragged window can drop into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Zone {
+    Left,
+    Right,
+    Top,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// The zone under `pointer` at an edge or corner of `area`.
+pub(crate) fn zone(area: Rect, pointer: Pos2) -> Option<Zone> {
+    let left = pointer.x <= area.left() + ZONE_MARGIN;
+    let right = pointer.x >= area.right() - ZONE_MARGIN;
+    let top = pointer.y <= area.top() + ZONE_MARGIN;
+    let bottom = pointer.y >= area.bottom() - ZONE_MARGIN;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(Zone::TopLeft),
+        (_, true, true, _) => Some(Zone::TopRight),
+        (true, _, _, true) => Some(Zone::BottomLeft),
+        (_, true, _, true) => Some(Zone::BottomRight),
+        (true, _, _, _) => Some(Zone::Left),
+        (_, true, _, _) => Some(Zone::Right),
+        (_, _, true, _) => Some(Zone::Top),
+        _ => None,
+    }
+}
+
+/// The rect `zone` fills inside `area`. A half or quarter keeps at least
+/// `min_size` where the work area allows it.
+pub(crate) fn target(area: Rect, zone: Zone, min_size: Vec2) -> Rect {
+    if zone == Zone::Top {
+        return area;
+    }
+    let min = Vec2::new(min_size.x.min(area.width()), min_size.y.min(area.height()));
+    let width = (area.width() * 0.5).max(min.x);
+    let height = (area.height() * 0.5).max(min.y);
+    match zone {
+        Zone::Top => area,
+        Zone::Left => Rect::from_min_max(area.min, Pos2::new(area.left() + width, area.bottom())),
+        Zone::Right => Rect::from_min_max(Pos2::new(area.right() - width, area.top()), area.max),
+        Zone::TopLeft => Rect::from_min_max(area.min, Pos2::new(area.left() + width, area.top() + height)),
+        Zone::TopRight => Rect::from_min_max(
+            Pos2::new(area.right() - width, area.top()),
+            Pos2::new(area.right(), area.top() + height),
+        ),
+        Zone::BottomLeft => Rect::from_min_max(
+            Pos2::new(area.left(), area.bottom() - height),
+            Pos2::new(area.left() + width, area.bottom()),
+        ),
+        Zone::BottomRight => Rect::from_min_max(Pos2::new(area.right() - width, area.bottom() - height), area.max),
+    }
+}
+
 /// Two windows are side by side when their facing edges stand at the gap,
 /// give or take this (positions are rounded to pixels), and share more than
 /// this of their length.
@@ -723,6 +783,96 @@ mod tests {
         // a ring ends
         let ring: BTreeSet<Link> = [link(1, 2), link(2, 3), link(3, 1)].into_iter().collect();
         assert_eq!(group(&ring, 1).len(), 3);
+    }
+
+    #[test]
+    fn edge_and_corner_zones_are_offered_near_the_work_area() {
+        let area = AREA;
+        assert_eq!(zone(area, area.center()), None);
+        assert_eq!(zone(area, Pos2::new(area.left() + ZONE_MARGIN, area.center().y)), Some(Zone::Left));
+        assert_eq!(zone(area, Pos2::new(area.left() - 100.0, area.center().y)), Some(Zone::Left));
+        assert_eq!(zone(area, Pos2::new(area.left() + ZONE_MARGIN + 0.1, area.center().y)), None);
+        assert_eq!(
+            zone(area, Pos2::new(area.right() - ZONE_MARGIN, area.center().y)),
+            Some(Zone::Right)
+        );
+        assert_eq!(zone(area, Pos2::new(area.right() - ZONE_MARGIN - 0.1, area.center().y)), None);
+        assert_eq!(zone(area, Pos2::new(area.center().x, area.top() + ZONE_MARGIN)), Some(Zone::Top));
+        assert_eq!(zone(area, Pos2::new(area.center().x, area.top() - 100.0)), Some(Zone::Top));
+        assert_eq!(zone(area, Pos2::new(area.center().x, area.top() + ZONE_MARGIN + 0.1)), None);
+        // The bottom edge alone has no zone, only its corners do.
+        assert_eq!(zone(area, Pos2::new(area.center().x, area.bottom())), None);
+        for (point, expected) in [
+            (Pos2::new(area.left(), area.top()), Zone::TopLeft),
+            (Pos2::new(area.right(), area.top()), Zone::TopRight),
+            (Pos2::new(area.left(), area.bottom()), Zone::BottomLeft),
+            (Pos2::new(area.right(), area.bottom()), Zone::BottomRight),
+        ] {
+            assert_eq!(zone(area, point), Some(expected), "{point:?}");
+        }
+        assert_eq!(zone(area, Pos2::new(area.left() + 20.0, area.top() + 20.0)), None);
+    }
+
+    #[test]
+    fn zones_fill_halves_the_work_area_and_quarters() {
+        let area = AREA;
+        let (mid_x, mid_y) = (area.center().x, area.center().y);
+        let none = Vec2::ZERO;
+        assert_eq!(target(area, Zone::Top, none), area);
+        assert_eq!(
+            target(area, Zone::Left, none),
+            rect(area.left(), area.top(), mid_x - area.left(), area.height())
+        );
+        assert_eq!(
+            target(area, Zone::Right, none),
+            rect(mid_x, area.top(), area.right() - mid_x, area.height())
+        );
+        assert_eq!(
+            target(area, Zone::TopLeft, none),
+            rect(area.left(), area.top(), mid_x - area.left(), mid_y - area.top())
+        );
+        assert_eq!(
+            target(area, Zone::TopRight, none),
+            rect(mid_x, area.top(), area.right() - mid_x, mid_y - area.top())
+        );
+        assert_eq!(
+            target(area, Zone::BottomLeft, none),
+            rect(area.left(), mid_y, mid_x - area.left(), area.bottom() - mid_y)
+        );
+        assert_eq!(
+            target(area, Zone::BottomRight, none),
+            rect(mid_x, mid_y, area.right() - mid_x, area.bottom() - mid_y)
+        );
+    }
+
+    #[test]
+    fn zone_targets_keep_the_minimum_size_and_stay_inside_the_area() {
+        let area = AREA;
+        let min = Vec2::new(900.0, 500.0);
+        // A half wider than the default half starts from its own edge.
+        assert_eq!(
+            target(area, Zone::Left, min),
+            Rect::from_min_max(area.min, Pos2::new(area.left() + 900.0, area.bottom()))
+        );
+        assert_eq!(
+            target(area, Zone::Right, min),
+            Rect::from_min_max(Pos2::new(area.right() - 900.0, area.top()), area.max)
+        );
+        // Quarters grow from their corner, not toward the center.
+        assert_eq!(
+            target(area, Zone::BottomRight, min),
+            Rect::from_min_max(Pos2::new(area.right() - 900.0, area.bottom() - 500.0), area.max)
+        );
+        assert_eq!(
+            target(area, Zone::TopLeft, min),
+            Rect::from_min_max(area.min, Pos2::new(area.left() + 900.0, area.top() + 500.0))
+        );
+        // A minimum larger than the work area never leaves it.
+        let huge = Vec2::splat(5000.0);
+        assert_eq!(target(area, Zone::Left, huge), area);
+        assert_eq!(target(area, Zone::TopLeft, huge), area);
+        // The whole-area zone ignores the minimum size.
+        assert_eq!(target(area, Zone::Top, huge), area);
     }
 
     /// The window dragged stops where its group reaches the edge of the

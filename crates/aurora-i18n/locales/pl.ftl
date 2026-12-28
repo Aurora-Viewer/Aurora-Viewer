@@ -10705,7 +10705,6 @@ ui-chat-snooze-prompt = Czas wyciszenia tego czatu grupy w minutach:
 ui-chat-snooze-invalid = Wpisz całkowitą liczbę minut.
 ui-chat-menu-activate-group = Aktywuj grupę
 ui-options-snap-windows = Przyciąganie okien
-ui-options-snap-windows-help = Przytrzymaj Alt podczas przesuwania okna, aby przyciągnąć je do innego okna, paska lub krawędzi ekranu. Bez Alt przesuwanie niczego nie łączy. Połączone okna poruszają się razem; Alt odłącza przeciągane okno i pozwala dołączyć je w innym miejscu. Zmiana rozmiaru przyciąga automatycznie; Alt wyłącza przyciąganie podczas zmiany rozmiaru.
 ui-options-windows-stop-at-edges = Okna zatrzymują się na krawędziach ekranu
 ui-options-windows-stop-at-edges-help = Zaznaczone: okno pozostaje w całości na ekranie z tej strony. Niezaznaczone: można je przesunąć poza tę krawędź; część paska tytułu zawsze zostaje na ekranie, aby można je było przywrócić. Okno nigdy nie wychodzi ponad górną krawędź ekranu.
 ui-options-reset-windows = Pozycje i rozmiary okien

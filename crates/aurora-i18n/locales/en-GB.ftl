@@ -411,6 +411,9 @@ region-restart-cancelled-text = A manager cancelled the restart of { $elide ->
     }.
 
 region-restart-minimize = Minimise
+window-tray-minimized = Minimised
+window-tray-minimize = Minimise
+window-tray-minimize-all = Minimise all
 
 region-restart-neighbour = Neighbour region: { $region }
 
@@ -952,3 +955,6 @@ ui-options-prompts-requests-hint = Requests to join you appear in the centre of 
 ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
+
+ui-options-minimize-into-toolbar = Minimise windows into toolbar buttons
+ui-options-minimize-into-toolbar-help = Use a window’s toolbar button to restore it when minimised. If the button is unavailable, use the Window tray when it has room.

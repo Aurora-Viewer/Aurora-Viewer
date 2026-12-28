@@ -22,6 +22,8 @@ pub(crate) enum Hint {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Overlay {
     pub guide: Guide,
+    /// The Windows-style edge zone the dragged window will fill.
+    pub zone: Option<Rect>,
     /// The window under the pointer, where it is this frame.
     pub window: Rect,
     pub hint: Option<Hint>,
@@ -43,6 +45,15 @@ pub(crate) fn paint(ctx: &egui::Context, p: &Palette, overlay: &Overlay) {
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("window_snap_guide")));
     let radius = ctx.global_style().visuals.window_corner_radius;
     let accent = p.violet_light;
+    if let Some(zone) = overlay.zone {
+        painter.rect(
+            zone,
+            radius,
+            accent.gamma_multiply(0.14),
+            Stroke::new(2.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     for rect in &overlay.guide.landing {
         painter.rect(
             *rect,
@@ -140,6 +151,7 @@ mod tests {
                 lines,
                 landing: Vec::new(),
             },
+            zone: None,
             window,
             hint: Some(Hint::NoSnap),
             began: 0.0,

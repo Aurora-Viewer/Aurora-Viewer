@@ -79,6 +79,29 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-show-balance-help"),
                     &field!(show_balance),
                 );
+                // the island dock's tray: windows without a button of their own
+                cx.toggle(
+                    tr!("ui-options-window-tray"),
+                    tr!("ui-options-window-tray-help"),
+                    &field!(window_tray),
+                );
+                cx.greyed(!cx.s.window_tray);
+                cx.toggle(
+                    tr!("ui-options-group-tray-windows"),
+                    tr!("ui-options-group-tray-windows-help"),
+                    &field!(group_tray_windows),
+                );
+                cx.toggle(
+                    tr!("ui-options-minimize-into-toolbar"),
+                    tr!("ui-options-minimize-into-toolbar-help"),
+                    &field!(minimize_into_toolbar),
+                );
+                cx.toggle(
+                    tr!("ui-options-window-previews"),
+                    tr!("ui-options-window-button-previews-help"),
+                    &field!(show_window_previews),
+                );
+                cx.greyed(false);
                 // the L$ received and spent under it (#2675), each on its
                 // own; also the balance's right click and the account island's
                 cx.toggle(
@@ -132,7 +155,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 );
                 cx.toggle(
                     tr!("ui-options-snap-windows"),
-                    tr!("ui-options-snap-windows-help"),
+                    tr!("ui-options-snap-windows-zones-help"),
                     &field!(snap_windows),
                 );
                 cx.toggle(

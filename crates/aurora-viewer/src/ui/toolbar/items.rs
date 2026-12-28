@@ -50,7 +50,7 @@
 
 pub mod place;
 
-use super::{Drag, ToolbarSettings, ToolbarUi};
+use super::{Drag, ToolbarSettings, ToolbarUi, structure};
 use crate::ui::skin::ToolButton;
 use crate::world::env_select::SettingsKind;
 use crate::world::inventory::Inventory;
@@ -217,6 +217,28 @@ fn buttons(settings: &ToolbarSettings) -> impl Iterator<Item = &ToolButton> {
 /// command names neither an asset nor a place the bars know (a file
 /// written by hand) is no button, and goes.
 pub(super) fn reconcile(settings: &mut ToolbarSettings) {
+    // one Window tray placement item, on a bar only; a later copy or one
+    // dropped into a drawer or floating block is dropped (the dock's
+    // above-dock fallback stands when it is nowhere)
+    let mut tray_seen = false;
+    let mut keep_tray = |button: &mut ToolButton| {
+        if structure::is_tray(&button.command) {
+            if tray_seen {
+                return false;
+            }
+            tray_seen = true;
+        }
+        true
+    };
+    if let Some(buttons) = settings.buttons.as_mut() {
+        buttons.retain_mut(&mut keep_tray);
+    }
+    for buttons in [&mut settings.top, &mut settings.left, &mut settings.right] {
+        buttons.retain_mut(&mut keep_tray);
+    }
+    for drawer in settings.drawers.values_mut() {
+        drawer.buttons.retain(|button| !structure::is_tray(&button.command));
+    }
     if !buttons(settings).any(|button| is_item(&button.command)) && settings.item_names.is_empty() && settings.item_places.is_empty() {
         return;
     }

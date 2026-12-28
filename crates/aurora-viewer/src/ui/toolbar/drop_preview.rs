@@ -568,6 +568,18 @@ mod tests {
     }
 
     #[test]
+    fn window_tray_can_form_its_own_section() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.0));
+        let target = target(Bar::Top);
+        // Far from the only button, but still on the bar.
+        let far = egui::pos2(target.area.right() - 3.0, target.area.center().y);
+        let (_, preview) = plan(&target, structure::WINDOW_TRAY, far, Vec2::splat(28.0), screen).expect("tray drop on the bar");
+        assert_eq!(preview.bar, Bar::Top);
+        assert_eq!(preview.kind, Kind::Group);
+        assert_eq!(preview.rank, 1);
+    }
+
+    #[test]
     fn hidden_controls_and_existing_gaps_keep_their_saved_indices_and_separators_do_not_auto_split() {
         let mut target = target(Bar::Top);
         target.buttons.extend([

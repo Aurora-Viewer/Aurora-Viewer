@@ -259,7 +259,7 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 
 /// The height left in the menu for a list from `ui`'s cursor on, and the
 /// menu's bottom edge ([`side_room`]).
-fn list_room(ui: &Ui) -> f32 {
+pub(crate) fn list_room(ui: &Ui) -> f32 {
     let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().height(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();
@@ -1431,6 +1431,13 @@ fn track(ui: &Ui, hovered: bool) {
 pub fn item(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> bool {
     let p = &p.window();
     item_if(ui, p, icon, label, true)
+}
+
+/// Enabled entry whose response is handed back, for a row with its own
+/// right-click menu (the tray's overflow list). It does not close the
+/// menu: the caller does what the row stands for, then closes.
+pub fn item_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> egui::Response {
+    row(ui, p, icon, label, true, End::None, false)
 }
 
 /// A toolbar catalogue command with a right-click action to add or remove

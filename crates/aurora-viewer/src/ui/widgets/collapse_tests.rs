@@ -110,6 +110,19 @@ impl Fixture {
         self.ctx.memory(|m| m.area_rect(egui::Id::unique("collapse_fixture")).unwrap())
     }
 
+    /// Minimize with the title bar's own button (a double-click there
+    /// maximizes now, not hides).
+    fn minimize(&mut self) -> egui::Rect {
+        let rect = self
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("floater_minimize", "collapse_fixture"))))
+            .expect("the minimize button");
+        self.show(vec![egui::Event::PointerMoved(rect.center())]);
+        self.button(rect.center(), true);
+        self.button(rect.center(), false);
+        self.show(vec![])
+    }
+
     fn button(&mut self, pos: egui::Pos2, pressed: bool) {
         self.show(vec![egui::Event::PointerButton {
             pos,
@@ -153,7 +166,7 @@ fn inspector_height_follows_content_after_growth_and_title_restoration() {
     let tall = f.show(vec![]);
     assert!(tall.height() > short.height() + 250.0, "{short:?} -> {tall:?}");
     assert!((tall.width() - short.width()).abs() < 1.0);
-    let collapsed = f.double_click(f.title());
+    let collapsed = f.minimize();
     assert!(collapsed.height() < 50.0);
     f.body_height = 80.0;
     for _ in 0..40 {
@@ -167,34 +180,63 @@ fn inspector_height_follows_content_after_growth_and_title_restoration() {
     assert!((restored.size() - short.size()).length() < 1.0, "{short:?} -> {restored:?}");
 }
 
+/// Double-clicking the title bar maximizes (fills the work area) and
+/// double-clicking again restores the free rect; contents keep running
+/// throughout. A fixed window does not maximize.
 #[test]
-fn title_double_click_collapses_and_restores_size_and_contents() {
+fn title_double_click_maximizes_and_restores_size_and_contents() {
     for fixed in [false, true] {
         let mut f = Fixture::new(fixed);
         let expanded = f.show(vec![]);
         let title = f.title();
-        let collapsed = f.double_click(title);
-        assert!(collapsed.height() < 40.0, "{collapsed:?}");
-        assert!((collapsed.width() - MINIMIZED_W).abs() < 1.0, "{collapsed:?}");
+        let maxed = f.double_click(title);
+        if fixed {
+            assert!((maxed.size() - expanded.size()).length() < 1.0, "fixed: {expanded:?} -> {maxed:?}");
+            continue;
+        }
+        let work = crate::ui::layout::work_area(&f.ctx);
+        assert_eq!(maxed, work, "fills the work area");
         let bodies = f.bodies;
         f.show(vec![]);
-        assert_eq!(f.bodies, bodies, "hidden contents must not run");
+        assert!(f.bodies > bodies, "contents keep running maximized");
         // Let the first double click expire before the restoration gesture.
         for _ in 0..40 {
             f.show(vec![]);
         }
         let restored = f.double_click(f.title());
         assert!((restored.size() - expanded.size()).length() < 1.0, "{expanded:?} -> {restored:?}");
+        assert!((restored.min - expanded.min).length() < 1.0, "{expanded:?} -> {restored:?}");
         assert_eq!(f.text, "kept contents");
         assert!(f.open);
     }
+}
+
+/// Dragging a maximized window's title takes its free size back under
+/// the pointer instead of staying pinned to the work area.
+#[test]
+fn dragging_a_maximized_window_restores_its_free_size() {
+    let mut f = Fixture::new(false);
+    let expanded = f.show(vec![]);
+    let maxed = f.double_click(f.title());
+    assert!(maxed.width() > expanded.width(), "maximized first");
+    for _ in 0..40 {
+        f.show(vec![]);
+    }
+    let start = f.title();
+    let delta = egui::vec2(80.0, 60.0);
+    f.show(vec![egui::Event::PointerMoved(start)]);
+    f.button(start, true);
+    f.show(vec![egui::Event::PointerMoved(start + delta)]);
+    f.button(start + delta, false);
+    let restored = f.show(vec![]);
+    assert!((restored.size() - expanded.size()).length() < 1.0, "{expanded:?} -> {restored:?}");
 }
 
 #[test]
 fn minimized_title_can_be_dragged_and_does_not_expand_on_single_click() {
     let mut f = Fixture::new(false);
     let expanded = f.show(vec![]);
-    let collapsed = f.double_click(f.title());
+    let collapsed = f.minimize();
     for _ in 0..40 {
         f.show(vec![]);
     }
@@ -223,7 +265,7 @@ fn inspector_header_restores_geometry_and_preserves_hidden_contents() {
         f.show(vec![]);
     }
     let expanded = f.show(vec![]);
-    let collapsed = f.double_click(f.title());
+    let collapsed = f.minimize();
     assert!(collapsed.height() >= 40.0 && collapsed.height() < 50.0, "{collapsed:?}");
     assert!((collapsed.width() - MINIMIZED_W).abs() < 1.0, "{collapsed:?}");
     let bodies = f.bodies;
@@ -243,7 +285,7 @@ fn inspector_header_restores_geometry_and_preserves_hidden_contents() {
 fn toggling_a_minimized_floater_expands_it_and_a_shown_one_closes() {
     let mut f = Fixture::new(false);
     let expanded = f.show(vec![]);
-    f.double_click(f.title());
+    f.minimize();
     assert!(floater_minimized(&f.ctx, "collapse_fixture"));
     let bodies = f.bodies;
     toggle_floater(&f.ctx, "collapse_fixture", &mut f.open);
@@ -301,6 +343,55 @@ fn the_outside_button_has_a_gap_from_minimize_and_is_hidden_on_the_bar() {
     }
 }
 
+/// A compact-capable window is out of the Window tray in both states:
+/// expanded it records its capability, so the tray's Minimize all never
+/// takes it (minimized in the tray it would drop out as compact, and
+/// Restore all could not reach it). A plain window stays in.
+#[test]
+fn a_compact_capable_window_stays_out_of_the_tray_in_both_states() {
+    let mut f = Fixture::new(false);
+    f.compact = Some(220.0);
+    for _ in 0..4 {
+        f.show(vec![]);
+    }
+    let entries = tray::entries(&f.ctx);
+    let entry = entries
+        .iter()
+        .find(|entry| entry.id == "collapse_fixture")
+        .expect("the expanded window is recorded");
+    assert!(entry.compact && !entry.minimized, "capability recorded while expanded");
+    assert!(
+        tray::orphans(&entries, &std::collections::HashSet::new(), uuid::Uuid::nil()).is_empty(),
+        "expanded: no chicklet"
+    );
+    minimize_floater(&f.ctx, "collapse_fixture");
+    for _ in 0..4 {
+        f.show(vec![]);
+    }
+    let entries = tray::entries(&f.ctx);
+    let entry = entries
+        .iter()
+        .find(|entry| entry.id == "collapse_fixture")
+        .expect("the compact window is still recorded");
+    assert!(entry.compact && entry.minimized, "compact view recorded");
+    assert!(
+        tray::orphans(&entries, &std::collections::HashSet::new(), uuid::Uuid::nil()).is_empty(),
+        "minimized: still no chicklet to lose"
+    );
+
+    // the same window without a compact view is an ordinary tray orphan
+    let mut f = Fixture::new(false);
+    for _ in 0..2 {
+        f.show(vec![]);
+    }
+    let entries = tray::entries(&f.ctx);
+    assert_eq!(
+        tray::orphans(&entries, &std::collections::HashSet::new(), uuid::Uuid::nil()).len(),
+        1,
+        "a plain expanded window keeps its chicklet"
+    );
+}
+
 /// A button that widens or narrows the window does nothing visible on the
 /// minimized bar (the window stays minimized): the bar and its right-click
 /// menu leave it out, as they leave out help and reset; the window's other
@@ -321,7 +412,7 @@ fn the_minimized_bar_leaves_the_size_buttons_out() {
             f.show(vec![]);
         }
         assert!(shown(&f, "arrows-minimize") && shown(&f, "file-export"), "{compact:?}");
-        f.double_click(f.title());
+        f.minimize();
         assert!(floater_minimized(&f.ctx, "collapse_fixture"), "{compact:?}");
         f.ctx.data_mut(|d| {
             for icon in ["arrows-minimize", "file-export"] {
@@ -358,7 +449,7 @@ fn the_minimized_bar_leaves_the_size_buttons_out() {
 #[test]
 fn toggling_a_floater_the_app_opens_closes_it_as_its_cross_does() {
     let mut f = Fixture::new(false);
-    f.double_click(f.title());
+    f.minimize();
     assert!(floater_minimized(&f.ctx, "collapse_fixture"));
     assert!(!toggle_floater_closing(&f.ctx, "collapse_fixture", f.open));
     for _ in 0..8 {
@@ -422,7 +513,7 @@ fn a_floater_closed_minimized_opens_again_expanded() {
     // closed by its own close button
     let mut f = Fixture::new(false);
     let expanded = f.show(vec![]);
-    f.double_click(f.title());
+    f.minimize();
     for _ in 0..40 {
         f.show(vec![]);
     }
@@ -445,7 +536,7 @@ fn a_floater_closed_minimized_opens_again_expanded() {
     // closed from outside (an older layout, a command): opened by a menu entry
     let mut f = Fixture::new(false);
     let expanded = f.show(vec![]);
-    f.double_click(f.title());
+    f.minimize();
     f.open = false;
     f.show(vec![]);
     open_floater(&f.ctx, "collapse_fixture", &mut f.open);
@@ -477,7 +568,7 @@ fn double_click_in_body_does_not_collapse_window() {
 fn expanded_geometry_survives_serialized_layout_and_restoration() {
     let mut f = Fixture::new(false);
     let expanded = f.show(vec![]);
-    f.double_click(f.title());
+    f.minimize();
     let layout = f.ctx.memory(|m| ron::to_string(m).unwrap());
     let memory: egui::Memory = ron::from_str(&layout).unwrap();
     let ctx = egui::Context::default();
@@ -499,7 +590,7 @@ fn placed_floater_takes_the_asked_position_and_size_expanded() {
     let mut f = Fixture::new(false);
     let before = f.show(vec![]);
     // collapsed, as a previous run may have left it
-    f.double_click(f.title());
+    f.minimize();
     assert!(f.show(vec![]).height() < 40.0);
     let bodies = f.bodies;
     let (pos, size) = (egui::pos2(40.0, 60.0), egui::vec2(520.0, 340.0));

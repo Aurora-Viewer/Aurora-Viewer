@@ -44,7 +44,7 @@ const CLASSIC_PAD: f32 = 3.0;
 /// button height and the buttons' width.
 #[cfg(test)]
 pub fn geometry(screen: Rect, room: Rect, bar: Bar, style: Style, natural: impl Fn(f32) -> Vec<f32>) -> (Rect, f32, f32) {
-    let (rect, button, width, _) = geometry_fixed(screen, room, bar, style, natural, &[], &[], &[]);
+    let (rect, button, width, _) = geometry_fixed(screen, room, bar, style, natural, &[], &[], &[], None);
     (rect, button, width)
 }
 
@@ -58,6 +58,7 @@ fn geometry_fixed(
     blocks: &[Option<f32>],
     stretch: &[bool],
     scopes: &[sizing::BlockSizing],
+    tray: Option<(usize, usize)>,
 ) -> (Rect, f32, f32, Vec<f32>) {
     let column = |button: f32| {
         let widths = natural(button);
@@ -69,6 +70,9 @@ fn geometry_fixed(
                 .map(|i| blocks.get(i).copied().flatten().unwrap_or(button))
                 .collect()
         };
+        if let Some((index, count)) = tray {
+            super::dock::reserve_inline_tray(&mut heights, index, count, button, room.height() - V_PAD * 2.0, GAP);
+        }
         if !scopes.is_empty() {
             let fixed: Vec<_> = (0..heights.len())
                 .map(|index| blocks.get(index).is_some_and(Option::is_some))
@@ -239,6 +243,7 @@ fn column(
             })
             .collect()
     };
+    let editing = ToolbarUi::editing(&ctx);
     let blocks: Vec<_> = buttons
         .iter()
         .map(|button| {
@@ -246,6 +251,8 @@ fn column(
                 Some(crate::ui::toolbar::structure::DIVIDER_SIZE)
             } else if crate::ui::toolbar::structure::is_separator(&button.command) {
                 Some(crate::ui::toolbar::structure::style(&ctx, &button.command).size)
+            } else if crate::ui::toolbar::structure::is_tray(&button.command) {
+                (!row.editing).then_some(0.0)
             } else {
                 crate::ui::toolbar::structure::is_block(&button.command).then(|| super::chrome::height(&ctx, &button.command))
             }
@@ -253,8 +260,14 @@ fn column(
         .collect();
     let scopes = sizing::block_styles(&ctx, buttons, style.sizing, style.mode != ButtonMode::IconsOnly);
     let stretch = crate::ui::toolbar::structure::stretch(&ctx, buttons);
-    let place = |room: Rect| geometry_fixed(screen, room, row.bar, style, natural, &blocks, &stretch, &scopes);
-    let editing = ToolbarUi::editing(&ctx);
+    let tray_order = buttons
+        .iter()
+        .position(|button| crate::ui::toolbar::structure::is_tray(&button.command));
+    let tray = tray_order.filter(|_| !row.editing).map(|index| {
+        let count = ctx.data(|d| d.get_temp::<usize>(Id::unique("tray_inline_count")).unwrap_or(0));
+        (index, count)
+    });
+    let place = |room: Rect| geometry_fixed(screen, room, row.bar, style, natural, &blocks, &stretch, &scopes, tray);
     let mut room = room;
     let mut placed = place(room);
     // (being edited, the bar takes its whole room)
@@ -278,56 +291,79 @@ fn column(
         .iter()
         .any(|button| crate::ui::toolbar::structure::is_separator(&button.command))
         || sizing::has_alignment(&ctx, buttons);
-    super::islands::area_surface(&ctx, p, name, island, !split && !row.editing, |ui| {
-        crate::ui::toolbar::edit_mode::region(ui, p, row.bar, island, buttons.is_empty());
-        let target = ui.interact(island, Id::unique(("toolbar_background", name)), Sense::click());
-        toolbar.context(&target, p, row.bar, style, None, row.locked);
-        let inner = contents.shrink2(Vec2::new(PAD, V_PAD));
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(egui::Layout::top_down(if row.bar == Bar::Right {
-                    egui::Align::Max
+    // a bar with nothing visible in it (only the tray item, which takes
+    // no slot outside editing) draws no surface: a padding-high slit
+    super::islands::area_surface(
+        &ctx,
+        p,
+        name,
+        island,
+        !split && !row.editing && heights.iter().any(|h| *h > 0.0),
+        |ui| {
+            crate::ui::toolbar::edit_mode::region(ui, p, row.bar, island, buttons.is_empty());
+            let target = ui.interact(island, Id::unique(("toolbar_background", name)), Sense::click());
+            toolbar.context(&target, p, row.bar, style, None, row.locked);
+            let inner = contents.shrink2(Vec2::new(PAD, V_PAD));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::top_down(if row.bar == Bar::Right {
+                        egui::Align::Max
+                    } else {
+                        egui::Align::Min
+                    })),
+            );
+            child.spacing_mut().item_spacing.y = GAP;
+            let look = |b: &ToolButton| ButtonLook {
+                size: Vec2::new(
+                    buttons
+                        .iter()
+                        .position(|candidate| candidate.command == b.command)
+                        .and_then(|index| widths.get(index))
+                        .copied()
+                        .unwrap_or(width),
+                    buttons
+                        .iter()
+                        .position(|candidate| candidate.command == b.command)
+                        .and_then(|index| heights.get(index))
+                        .copied()
+                        .unwrap_or(button),
+                ),
+                icon: BUTTON_ICON.min(button - 6.0),
+                dock: true,
+                mode: style.mode,
+                left: true,
+                opens: opens(row.bar),
+                editing: row.editing,
+            };
+            let rects = toolbar_row(&mut child, p, icons, buttons, look, toolbar, panels, mic, row, action);
+            if let Some(order) = buttons
+                .iter()
+                .position(|button| crate::ui::toolbar::structure::is_tray(&button.command))
+            {
+                super::dock::record_side_tray_anchor(
+                    ui.ctx(),
+                    row.bar,
+                    order,
+                    &rects,
+                    island,
+                    button,
+                    !editing && heights.iter().all(|h| *h <= 0.0),
+                );
+            }
+            // a button dropped a little past either end still lands in the bar
+            let drop = ui.interact(
+                if row.editing {
+                    island
                 } else {
-                    egui::Align::Min
-                })),
-        );
-        child.spacing_mut().item_spacing.y = GAP;
-        let look = |b: &ToolButton| ButtonLook {
-            size: Vec2::new(
-                buttons
-                    .iter()
-                    .position(|candidate| candidate.command == b.command)
-                    .and_then(|index| widths.get(index))
-                    .copied()
-                    .unwrap_or(width),
-                buttons
-                    .iter()
-                    .position(|candidate| candidate.command == b.command)
-                    .and_then(|index| heights.get(index))
-                    .copied()
-                    .unwrap_or(button),
-            ),
-            icon: BUTTON_ICON.min(button - 6.0),
-            dock: true,
-            mode: style.mode,
-            left: true,
-            opens: opens(row.bar),
-            editing: row.editing,
-        };
-        let rects = toolbar_row(&mut child, p, icons, buttons, look, toolbar, panels, mic, row, action);
-        // a button dropped a little past either end still lands in the bar
-        let drop = ui.interact(
-            if row.editing {
-                island
-            } else {
-                inner.expand2(Vec2::new(PAD, button))
-            },
-            Id::unique(("toolbar_drop", name)),
-            Sense::hover(),
-        );
-        toolbar.drop_bar(&drop, row.bar, display.original(), &display.full_rects(&rects), row.locked);
-    });
+                    inner.expand2(Vec2::new(PAD, button))
+                },
+                Id::unique(("toolbar_drop", name)),
+                Sense::hover(),
+            );
+            toolbar.drop_bar(&drop, row.bar, display.original(), &display.full_rects(&rects), row.locked);
+        },
+    );
     island
 }
 
@@ -418,11 +454,21 @@ fn classic(
                         crate::ui::toolbar::structure::style(ui.ctx(), &button.command).size
                     } else if crate::ui::toolbar::structure::is_block(&button.command) {
                         super::chrome::height(ui.ctx(), &button.command)
+                    } else if crate::ui::toolbar::structure::is_tray(&button.command) && !row.editing {
+                        0.0
                     } else {
                         CLASSIC_H
                     }
                 })
                 .collect();
+            if !row.editing
+                && let Some(index) = buttons
+                    .iter()
+                    .position(|button| crate::ui::toolbar::structure::is_tray(&button.command))
+            {
+                let count = ui.ctx().data(|d| d.get_temp::<usize>(Id::unique("tray_inline_count")).unwrap_or(0));
+                super::dock::reserve_inline_tray(&mut heights, index, count, CLASSIC_H, zone.height(), GAP);
+            }
             heights = sizing::fit_blocks(
                 &heights,
                 &buttons
@@ -447,7 +493,9 @@ fn classic(
                 || sizing::place(style.align, zone.top(), zone.bottom(), height),
                 |lead| zone.top() + lead,
             );
-            if !buttons.is_empty() {
+            // nothing visible in the bar (only the tray item): no backing
+            // slit either, the tray column takes the edge instead
+            if !buttons.is_empty() && (row.editing || heights.iter().any(|h| *h > 0.0)) {
                 backing = Some(Rect::from_min_max(
                     Pos2::new(zone.left() - CLASSIC_PAD, top - CLASSIC_PAD),
                     Pos2::new(zone.right() + CLASSIC_PAD, top + height + CLASSIC_PAD),
@@ -486,6 +534,20 @@ fn classic(
                 editing: row.editing,
             };
             let rects = toolbar_row(&mut child, p, icons, buttons, look, toolbar, panels, mic, row, action);
+            if let Some(order) = buttons
+                .iter()
+                .position(|button| crate::ui::toolbar::structure::is_tray(&button.command))
+            {
+                super::dock::record_side_tray_anchor(
+                    ui.ctx(),
+                    row.bar,
+                    order,
+                    &rects,
+                    backing.unwrap_or(zone),
+                    CLASSIC_H,
+                    !row.editing && heights.iter().all(|h| *h <= 0.0),
+                );
+            }
             toolbar.drop_bar(&target, row.bar, display.original(), &display.full_rects(&rects), row.locked);
         });
     if let Some(((painter, slot), backing)) = glass.zip(backing).filter(|_| !row.editing) {
@@ -515,6 +577,7 @@ mod tests {
             &fixed,
             &[],
             &[],
+            None,
         );
         assert_eq!(width, 34.0);
         assert_eq!(heights, [34.0, 64.0, 34.0, 12.0]);
@@ -527,6 +590,7 @@ mod tests {
             &fixed,
             &[false, false, false, true],
             &[],
+            None,
         );
         assert_eq!(wide, width);
         assert_eq!(expanded.height(), room.height());

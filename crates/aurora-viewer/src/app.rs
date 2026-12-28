@@ -22308,6 +22308,7 @@ impl App {
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     ui::widgets::floaters_held(&ctx);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -22324,6 +22325,7 @@ impl App {
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
                     ui::widgets::floaters_held(&ctx);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -22371,6 +22373,7 @@ impl App {
                     // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
                     ui::widgets::floaters_held(&ctx);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows
@@ -23066,6 +23069,25 @@ impl App {
                     toolbar_migrated |= toolbar_settings.ensure_import_bar(bar_layout);
                     toolbar_migrated |= toolbar_settings.single_gaps();
                 }
+                let tray_enabled = self.settings.window_tray && !self.toolbar_ui.open;
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("group_tray_windows"), self.settings.group_tray_windows));
+                ui::widgets::tray::begin_toolbar(
+                    &ctx,
+                    self.world.agent_id,
+                    tray_enabled && self.settings.minimize_into_toolbar,
+                    tray_enabled && self.settings.show_window_previews,
+                );
+                let tray_snapshot = ui::widgets::tray::entries(&ctx);
+                let commands = ui::widgets::tray::bar_commands(toolbar_settings, bar_layout);
+                let candidates = ui::widgets::tray::tray_candidates(&ctx, &tray_snapshot, &commands, self.world.agent_id);
+                let tray_count = if !tray_enabled {
+                    0
+                } else if self.settings.group_tray_windows {
+                    ui::widgets::tray::grouped(candidates).len()
+                } else {
+                    candidates.len()
+                };
+                ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tray_inline_count"), tray_count));
                 // the interface edited: its lock set aside for this frame,
                 // put back below before anything is saved
                 let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings);
@@ -23189,6 +23211,9 @@ impl App {
                             !classic_bars,
                             Some(&mut self.emoji),
                             &favorites,
+                            self.settings.window_tray,
+                            self.settings.show_window_previews,
+                            self.world.agent_id,
                         );
                         (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
                     })
@@ -23353,6 +23378,7 @@ impl App {
                 if !matches!(floating_action, BarAction::None) {
                     a.bar = floating_action;
                 }
+                ui::bar_scale::scope(&ctx, || ui::bars::dock::show_toolbar_preview(ui, &p, icons));
                 if ui::toolbar::ToolbarUi::intercepting(&ctx) {
                     self.audio_ui.media_button = None;
                     self.audio_ui.media_button_hovered = false;
@@ -23446,6 +23472,9 @@ impl App {
                     |settings: &ui::toolbar::ToolbarSettings| settings.command_placement("bar_conversations", bar_layout);
                 let previous_conversations = conversation_slot(toolbar_settings);
                 let mut toolbar_changed = self.toolbar_ui.commit_with_menus(ui.ctx(), bar_layout, toolbar_settings);
+                if ui::toolbar::take_window_tray_reset(ui.ctx()) && toolbar_settings.remove_window_tray() {
+                    toolbar_changed = true;
+                }
                 // a shortcut whose button was not drawn this frame
                 match ui::toolbar::shortcuts::fallback(ui.ctx(), toolbar_settings) {
                     ui::toolbar::shortcuts::Fallback::None => {}

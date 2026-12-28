@@ -10549,7 +10549,6 @@ ui-chat-snooze-prompt = Tempo, em minutos, durante o qual suspender este chat de
 ui-chat-snooze-invalid = Introduza um número inteiro de minutos.
 ui-chat-menu-activate-group = Ativar o grupo
 ui-options-snap-windows = Encaixar as janelas
-ui-options-snap-windows-help = Mantenha premida a tecla Alt ao mover uma janela para a encaixar noutra janela, numa barra ou num limite do ecrã. Sem Alt, mover não cria nenhuma ligação. As janelas ligadas movem-se juntas; Alt separa a janela que arrasta e permite ligá-la noutro sítio. O redimensionamento encaixa automaticamente; Alt desativa o encaixe durante um redimensionamento.
 ui-options-windows-stop-at-edges = As janelas param nos limites do ecrã
 ui-options-windows-stop-at-edges-help = Marcado, uma janela fica inteira no ecrã desse lado. Desmarcado, pode ser movida para lá desse limite; uma parte da sua barra de título fica sempre no ecrã para a trazer de volta. Uma janela nunca passa acima do topo do ecrã.
 ui-options-reset-windows = Posições e tamanhos das janelas

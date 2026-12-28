@@ -203,6 +203,12 @@ pub fn show(
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    if !row.editing
+                        && let Some(index) = buttons.iter().position(|b| crate::ui::toolbar::structure::is_tray(&b.command))
+                    {
+                        let count = ui.ctx().data(|d| d.get_temp::<usize>(Id::unique("tray_inline_count")).unwrap_or(0));
+                        super::dock::reserve_inline_tray(&mut natural, index, count, islands::SLOT, zone.width(), islands::GAP);
+                    }
                     // the place's name whole before stretch spaces share the
                     // rest (#5338); a bar without one is left as it was
                     sizing::grow_navigation(ui.ctx(), buttons, &mut natural, zone.width(), islands::GAP);
@@ -357,6 +363,19 @@ fn composed(
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    if !row.editing
+                        && let Some(index) = buttons.iter().position(|b| crate::ui::toolbar::structure::is_tray(&b.command))
+                    {
+                        let count = ui.ctx().data(|d| d.get_temp::<usize>(Id::unique("tray_inline_count")).unwrap_or(0));
+                        super::dock::reserve_inline_tray(
+                            &mut natural,
+                            index,
+                            count,
+                            islands::SLOT,
+                            rect.width() - islands::PAD * 2.0,
+                            islands::GAP,
+                        );
+                    }
                     // the place's name whole before stretch spaces share the
                     // rest (#5338); a bar without one is left as it was
                     sizing::grow_navigation(ui.ctx(), buttons, &mut natural, rect.width() - islands::PAD * 2.0, islands::GAP);

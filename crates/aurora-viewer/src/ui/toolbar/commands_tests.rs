@@ -2535,6 +2535,9 @@ impl Bench {
                     !self.classic,
                     None,
                     &favorites,
+                    true,
+                    true,
+                    uuid::Uuid::nil(),
                 );
                 bars::side::bars(
                     ui,
@@ -5412,6 +5415,78 @@ fn the_interfaces_block_is_a_drawer_of_the_presets_its_eyes_keep() {
     settings.drawers.get_mut(drawers::INTERFACES).expect("drawer").buttons = vec![tests::button("people")];
     settings.sanitize();
     assert!(settings.drawers[drawers::INTERFACES].buttons.is_empty());
+}
+
+#[test]
+fn window_tray_is_refused_by_drawers_and_floating_blocks() {
+    let drag = Drag {
+        button: tests::button(structure::WINDOW_TRAY),
+        from: Some(Bar::Bottom),
+        members: Vec::new(),
+    };
+    assert!(drawers::insertion_edit("drawer", 0, &drag).is_none());
+    assert!(drawers::insertion_edit(drawers::FLOATING_PREVIEW, 0, &drag).is_none());
+    let group = Drag {
+        button: tests::button("people"),
+        from: Some(Bar::Top),
+        members: vec![tests::button("people"), tests::button(structure::WINDOW_TRAY)],
+    };
+    assert!(drawers::insertion_edit("drawer", 0, &group).is_none());
+}
+
+/// A Window tray drag over a bar button belongs to the bar preview, not the
+/// button drop path.
+#[test]
+fn window_tray_dropped_on_a_bar_button_is_handled_by_the_bar_preview() {
+    for classic in [false, true] {
+        let mut bench = Bench {
+            native_top: true,
+            classic,
+            screen: Vec2::new(1600.0, 900.0),
+            ..Default::default()
+        };
+        bench.settings.composed = true;
+        bench.settings.top = vec![tests::button("report_bug"), tests::button("people")];
+        bench.settings.buttons = Some(Vec::new());
+        bench.state.open = true;
+        bench.state.search = catalogue::find(structure::WINDOW_TRAY)
+            .expect("window tray catalogue entry")
+            .label()
+            .into();
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let source = bench
+            .ctx
+            .data(|data| data.get_temp::<Rect>(Id::unique(("toolbar_catalogue", structure::WINDOW_TRAY))))
+            .expect("window tray tile")
+            .center();
+        let target = bench
+            .ctx
+            .read_response(bars::tool_button_id("report_bug"))
+            .expect("bar button")
+            .rect
+            .center();
+        bench.pointer(source, Some(true));
+        bench.pointer(source + Vec2::new(12.0, 0.0), None);
+        assert!(ToolbarUi::dragging(&bench.ctx), "classic={classic}");
+        for _ in 0..4 {
+            bench.pointer(target, None);
+        }
+        let preview = drop_preview::current(&bench.ctx).expect("bar preview");
+        assert_eq!(preview.bar, Bar::Top, "classic={classic}");
+        assert!(!surface_drop::claimed(&bench.ctx, "report_bug"), "classic={classic}");
+        assert!(!surface_drop::claimed(&bench.ctx, "people"), "classic={classic}");
+        bench.pointer(target, Some(false));
+        bench.frame(Vec::new());
+        assert_eq!(
+            bench.settings.location(structure::WINDOW_TRAY, &Layout::default()),
+            Some(Bar::Top),
+            "classic={classic}"
+        );
+        assert_eq!(bench.settings.location("report_bug", &Layout::default()), Some(Bar::Top));
+        assert_eq!(bench.settings.location("people", &Layout::default()), Some(Bar::Top));
+    }
 }
 
 /// "Interfaces" sits before "Separator" in the window, out of the searched

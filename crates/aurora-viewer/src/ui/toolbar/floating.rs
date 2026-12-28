@@ -264,6 +264,7 @@ pub fn show(
                     let target = ui.interact(zone, Id::unique(("floating_drop", id)), egui::Sense::hover());
                     super::drop_preview::protect(ctx, zone, ui.layer_id());
                     if !settings.locked
+                        && !ToolbarUi::tray_refused(ctx, &target)
                         && let Some(drag) = ToolbarUi::released_on(&target)
                     {
                         ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));

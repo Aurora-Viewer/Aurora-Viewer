@@ -10482,7 +10482,6 @@ ui-chat-snooze-prompt = 忽略此群組聊天的分鐘數：
 ui-chat-snooze-invalid = 請輸入整數分鐘數。
 ui-chat-menu-activate-group = 啟用群組
 ui-options-snap-windows = 視窗吸附
-ui-options-snap-windows-help = 移動視窗時按住 Alt 可吸附到其他視窗、工具列或螢幕邊緣。不按 Alt 時，移動不會產生吸附關係。吸附的視窗會一起移動；按 Alt 可分離所拖動的視窗並吸附到別處。調整大小時會自動吸附；調整大小時按住 Alt 可停用吸附。
 ui-options-windows-stop-at-edges = 視窗在螢幕邊緣停靠
 ui-options-windows-stop-at-edges-help =  勾選後，視窗移動到該側時會完全保留在螢幕內。取消勾選後，視窗可以移出該邊緣，但其標題欄的一部分會始終保留在螢幕內以便將其拖回。視窗絕不會超出螢幕頂部。
 ui-options-reset-windows = 視窗位置與大小
