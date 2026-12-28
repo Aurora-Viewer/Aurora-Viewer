@@ -3748,7 +3748,7 @@ pub(crate) struct Backend {
     depth_pick: crate::pick::DepthPick,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
-    pick_bounds: pick_bounds::Cache,
+    pick_bounds: Option<pick_bounds::Cache>,
     /// The poser's part under the cursor (part_pick.rs), and this frame's
     /// pixel to read; whether the part overlay draws this frame (a part is
     /// lit: the subject's faces are also listed for the pick alone).
@@ -8359,6 +8359,7 @@ impl Backend {
         });
         let depth_pick = crate::pick::DepthPick::new(&device);
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
+        let pick_bounds = gpu_cull.then(|| pick_bounds::Cache::new(&device));
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
@@ -8572,7 +8573,7 @@ impl Backend {
             gpu_cull,
             depth_pick,
             drawn_pick,
-            pick_bounds: pick_bounds::Cache::default(),
+            pick_bounds,
             part_pick,
             part_pick_px: None,
             part_lit: false,
@@ -19186,10 +19187,10 @@ impl Backend {
             }
         };
 
-        // ---- faces drawn under a clicked pixel: opaque and masked, then
-        // blended ones in front of them (only in the frame of a click)
+        // ---- faces drawn under a requested pixel: opaque and masked, then
+        // blended ones in front of them. Only hover uses the filtered copy.
         let pick_commands = pick_projection.filter(|_| gpu_on).and_then(|projection| {
-            self.pick_bounds.prepare(
+            self.pick_bounds.as_mut()?.prepare(
                 &self.device,
                 &self.queue,
                 pick_bounds::View {

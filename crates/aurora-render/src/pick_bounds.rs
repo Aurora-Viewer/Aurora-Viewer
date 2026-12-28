@@ -48,9 +48,9 @@ fn sides(clip: Mat4) -> Option<[[f32; 4]; 4]> {
     Some(planes.map(|p| p.to_array()))
 }
 
-#[derive(Default)]
 pub(super) struct Cache {
-    setup: Option<(wgpu::ComputePipeline, Buffer)>,
+    pipeline: wgpu::ComputePipeline,
+    uniform: Buffer,
     out: Option<Buffer>,
     retry: Backoff,
 }
@@ -100,13 +100,41 @@ impl Filter {
 }
 
 impl Cache {
+    /// Build with the other picking pipelines, before the first frame.
+    /// Only the size of the indirect output depends on the scene.
+    pub fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some("drawn pick bounds"),
+            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("drawn pick bounds"),
+            layout: None,
+            module: &module,
+            entry_point: Some("trim_pick"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("drawn pick sides"),
+            size: std::mem::size_of::<Bounds>() as u64,
+            usage: U::UNIFORM | U::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipeline,
+            uniform,
+            out: None,
+            retry: Backoff::default(),
+        }
+    }
+
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, v: View<'_>) -> Option<Filter> {
         let c = v.cull;
         let limits = device.limits();
         let storage = limits.max_storage_buffer_binding_size;
         let inputs = [c.faces, c.table, c.spheres, c.bins, c.counts, v.commands];
         if inputs.iter().any(|b| b.size() > storage || !b.usage().contains(U::STORAGE))
-            || limits.max_storage_buffers_per_shader_stage < 7
             || c.slots == 0
             || c.slots > c.cap
             || c.objects == 0
@@ -163,40 +191,19 @@ impl Cache {
             }
         }
         let out = self.out.as_ref()?;
-        let (pipeline, uniform) = self.setup.get_or_insert_with(|| {
-            let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
-                label: Some("drawn pick bounds"),
-                source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
-            });
-            let pipe = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-                label: Some("drawn pick bounds"),
-                layout: None,
-                module: &module,
-                entry_point: Some("trim_pick"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("drawn pick sides"),
-                size: std::mem::size_of::<Bounds>() as u64,
-                usage: U::UNIFORM | U::COPY_DST,
-                mapped_at_creation: false,
-            });
-            (pipe, uniform)
-        });
-        queue.write_buffer(uniform, 0, bytemuck::bytes_of(&params));
-        let buffers = [&*uniform, c.faces, c.table, c.spheres, c.bins, c.counts, v.commands, out];
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
+        let buffers = [&self.uniform, c.faces, c.table, c.spheres, c.bins, c.counts, v.commands, out];
         let entries = std::array::from_fn::<_, 8, _>(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: buffers[i].as_entire_binding(),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("drawn pick bounds"),
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &self.pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
         Some(Filter {
-            pipeline: pipeline.clone(),
+            pipeline: self.pipeline.clone(),
             group,
             buffer: out.clone(),
             cap,
@@ -328,7 +335,9 @@ mod tests {
         let spheres = upload(bytemuck::cast_slice(&spheres));
         let faces = upload(bytemuck::cast_slice(&faces));
         let blend = upload(bytemuck::cast_slice(&draws));
-        let sel = Cache::default()
+        let mut cache = Cache::new(&device);
+        assert!(cache.out.is_none());
+        let sel = cache
             .prepare(
                 &device,
                 &queue,
