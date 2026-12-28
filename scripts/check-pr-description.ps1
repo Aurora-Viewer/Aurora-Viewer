@@ -70,6 +70,14 @@ function Invoke-Gh {
     if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed." }
     $output
 }
+# Deletes a comment or a label. Already gone (HTTP 404) is as good: another
+# run of the workflow, or a maintainer, was faster.
+function Remove-FromPr([string]$Path) {
+    # gh writes its error to stderr: read it without stopping on it
+    $ErrorActionPreference = 'Continue'
+    $out = @(& gh api -X DELETE $Path 2>&1 | ForEach-Object { "$_" }) -join ' '
+    if ($LASTEXITCODE -ne 0 -and $out -notmatch 'HTTP 404') { throw "gh api -X DELETE $Path failed: $out" }
+}
 # A body goes to the API through a file: never through a command line.
 function Send-Body([string]$Method, [string]$Path, [string]$Body) {
     if ($DryRun) { Write-Host "  would $Method $Path"; Write-Host ($Body -replace '(?m)^', '  | '); return }
@@ -92,7 +100,7 @@ function Get-CheckComments([int]$Number) {
 }
 function Remove-Comment($Comment) {
     if ($DryRun) { Write-Host "  would delete the comment $($Comment.id)"; return }
-    Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($Comment.id)" | Out-Null
+    Remove-FromPr "repos/$repo/issues/comments/$($Comment.id)"
 }
 function Close-Pr([int]$Number) {
     if ($DryRun) { Write-Host "  would close #$Number"; return }
@@ -110,7 +118,7 @@ function Set-Label([int]$Number, [bool]$On, $Labels, [string]$Label) {
         }
         Invoke-Gh api -X POST "repos/$repo/issues/$Number/labels" -f "labels[]=$Label" | Out-Null
     } else {
-        Invoke-Gh api -X DELETE "repos/$repo/issues/$Number/labels/$Label" | Out-Null
+        Remove-FromPr "repos/$repo/issues/$Number/labels/$Label"
     }
 }
 # The team is never given a date nor closed. The workflow's token does not see
@@ -172,10 +180,15 @@ function Update-Description($Data, $Comment, [bool]$MayClose) {
 
 # The viewer test check of one open PR (scripts/tools/pr-viewer-test.ps1).
 # A draft or a PR on hold is not asked, and a comment it already had goes:
-# its date starts again once the PR is ready. An incomplete description comes
-# first: one request at a time.
-function Update-ViewerTest($Data, $Comment, [bool]$Described, [bool]$MayClose) {
+# its date starts again once the PR is ready. An incomplete description is
+# asked for first; a viewer test already asked for keeps its date, whatever
+# happens to the description afterwards.
+function Update-ViewerTest($Data, $Comments, [bool]$Described, [bool]$MayClose) {
     $number = [int]$Data.number
+    # two runs at once (an event and the sweep) can each have posted a
+    # request: the oldest one stays, with its date
+    $Comment = $Comments | Select-Object -First 1
+    $Comments | Select-Object -Skip 1 | ForEach-Object { Remove-Comment $_ }
     $paused = $Data.draft -or [bool]@($Data.labels | Where-Object { $_.name -eq 'on-hold' }).Count
     $problem = $null
     if (-not $paused -and (Test-PrViewerTestDue $Data.created_at)) { $problem = Get-PrViewerTestProblem ([string]$Data.body) }
@@ -194,11 +207,18 @@ function Update-ViewerTest($Data, $Comment, [bool]$Described, [bool]$MayClose) {
     Set-Label $number $true $Data.labels $PrViewerTestLabel
     Write-Host "#${number} ($($Data.user.login), $($Data.author_association)): $problem"
     if ($MayClose -and -not $team -and $Comment -and [datetime]::UtcNow -gt $deadline) {
+        # completed, or made a draft, since it was read above: left alone
+        $now = Invoke-Gh api "repos/$repo/pulls/$number" | Out-String | ConvertFrom-Json
+        if ($now.state -ne 'open' -or $now.draft -or [string]$now.body -cne [string]$Data.body) {
+            Write-Host "#${number}: changed in the meantime, not closed."
+            return
+        }
+        # The old request goes first: a PR reopened without its test then gets
+        # a new one and a new date, instead of being closed again at the next
+        # sweep, and so does one that a failure below leaves open.
+        Remove-Comment $Comment
         Send-Body POST "repos/$repo/issues/$number/comments" (Format-PrViewerTestClose $templateUrl $Data.user.login)
         Close-Pr $number
-        # so that a PR reopened without its test gets a new comment and a new
-        # date, instead of being closed again at the next sweep
-        Remove-Comment $Comment
         Write-Host "#${number}: closed, still without its viewer test."
     }
 }
@@ -208,7 +228,7 @@ function Update-Pr([int]$Number, [bool]$MayClose) {
     if ($data.state -ne 'open') { Write-Host "#${Number}: $($data.state), nothing to do."; return }
     if ($data.user.type -eq 'Bot') { Write-Host "#${Number}: opened by $($data.user.login), not checked."; return }
     $comments = @(Get-CheckComments $Number)
-    $viewerComment = $comments | Where-Object { $_.body.Contains($PrViewerTestMarker) } | Select-Object -First 1
+    $viewerComments = @($comments | Where-Object { $_.body.Contains($PrViewerTestMarker) })
     $described = 'complete'
     if ($data.draft) {
         Write-Host "#${Number}: draft, its description is checked once it is ready for review."
@@ -216,7 +236,7 @@ function Update-Pr([int]$Number, [bool]$MayClose) {
         $comment = $comments | Where-Object { $_.body.Contains($PrDescriptionMarker) } | Select-Object -First 1
         $described = Update-Description $data $comment $MayClose
     }
-    if ($described -ne 'closed') { Update-ViewerTest $data $viewerComment ($described -eq 'complete') $MayClose }
+    if ($described -ne 'closed') { Update-ViewerTest $data $viewerComments ($described -eq 'complete') $MayClose }
 }
 
 if ($Pr) { Update-Pr $Pr $false; exit 0 }
@@ -233,3 +253,4 @@ foreach ($n in ($numbers | Where-Object { $_ })) {
     try { Update-Pr ([int]$n) $true } catch { $failed++; Write-Warning "#${n}: $($_.Exception.Message)" }
 }
 if ($failed) { exit 1 }
+exit 0   # not the exit code of a deletion that found nothing

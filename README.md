@@ -1461,9 +1461,10 @@ whose How to test section gives the testers their steps. A check lists what
 a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
-complete. The description also says that its author tried the change in a
-viewer, on what date and how; without it, the pull request waits, and an
-outside contributor's is closed after 7 days, until they have tried it.
+complete. The description also says that a person tried the change in a
+viewer, on what date and how, or why it needs no test; without it, the pull
+request waits, and an outside contributor's is closed after 7 days and can be
+reopened once it was tried.
 Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.

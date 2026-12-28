@@ -91,7 +91,8 @@ $PrTestVerb = '(?i)\b(?:tested|tried|checked|validated|validation|verified|confi
 $PrViewerPlace = '(?i)\b(?:grid|in[- ]?world|demo|viewer|headset|agni|aditi|second life|opensim)\b'
 
 $PrMonth = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?'
-$PrDate = "(?i)(?:\b20\d\d-\d\d?-\d\d?|\b\d{1,2}[/.]\d{1,2}[/.](?:20)?\d\d\b|\b$PrMonth\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+20\d\d)?|\b$PrMonth\s+20\d\d\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?$PrMonth\b(?:,?\s+20\d\d)?)"
+# with dots, the year has four digits: "0.9.14" is a version
+$PrDate = "(?i)(?:\b20\d\d-\d\d?-\d\d?|\b\d{1,2}[/.]\d{1,2}[/.]20\d\d\b|\b\d{1,2}/\d{1,2}/\d\d\b|\b$PrMonth\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+20\d\d)?|\b$PrMonth\s+20\d\d\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?$PrMonth\b(?:,?\s+20\d\d)?)"
 # The ways authors say that the test is still to come.
 $PrTestToCome = '(?i)(?:\bnot\s+(?:been\s+|yet\s+|manually\s+|human[- ])*(?:yet|tested|tried|validated|checked|verified|done|run)\b|\b(?:pending|awaiting|untested|to\s?do)\b|\bto\s+be\s+(?:done|tested|tried|checked|validated|verified)\b|\bstill\s+(?:needs?|to)\b|\bcould\s+(?:some|any)(?:one|body)\b)'
 $PrNotApplicable = '(?i)(?:\bnot\s+applicable\b|\bn/a\b)'
@@ -113,10 +114,19 @@ function Get-PrEntryState($Entry) {
     $date = [regex]::Match($text, $PrDate)
     $toCome = [regex]::Match($text, $PrTestToCome)
     if ($toCome.Success) {
-        # An unticked box that says "pending" is still to do. Otherwise what
-        # follows the date only limits it: "2026-12-28, in demo mode; not
-        # tested on the grid" was tried.
-        if ($Entry.Box -eq ' ' -or -not $date.Success -or $toCome.Index -lt $date.Index) { return 'ToCome' }
+        # An unticked box that says "pending" is still to do. Otherwise the
+        # words only limit a test when they follow its date ("2026-12-28, in
+        # demo mode; not tested on the grid") or, in a ticked box, the place
+        # it was done ("demo mode (not yet on the grid), 2026-12-28"). "Not
+        # yet tested as of 2026-12-28" is still to do, ticked or not.
+        if (-not $date.Success -or $Entry.Box -eq ' ') { return 'ToCome' }
+        if ($toCome.Index -lt $date.Index) {
+            $before = $text.Substring(0, $toCome.Index)
+            # the line's own label ("Validated in-world:") names no place
+            $label = [regex]::Match($before, '^[^:]*:').Value
+            if ($label -match $PrPersonTest -or $label -match $PrTestVerb) { $before = $before.Substring($label.Length) }
+            if (-not $Entry.Box -or $before -notmatch $PrViewerPlace) { return 'ToCome' }
+        }
     }
     if (-not $date.Success) {
         if ($Entry.Box -eq ' ') { return 'ToCome' }

@@ -984,9 +984,9 @@ change to the interface:
    A PR with no effect on the viewer (documentation, CI, scripts) skips this
    step: simply tell the human what is going to change.
 
-   The PR's description says what the human tried (section 9, "Tests"): a PR
-   that does not is not reviewed, whoever wrote it. Never write that a test
-   took place when it did not.
+   The PR's description says what the human tried, or why there was nothing
+   to try (section 9, "Tests"): a PR that says neither is not reviewed,
+   whoever wrote it. Never write that a test took place when it did not.
 6. **Warn if something is left**: if a part is not finished, tell the human
    and ask whether they want a PR now or prefer to wait.
 7. **Open the PR** (section 9) — one PR per finished and validated task,
@@ -1327,10 +1327,11 @@ Then post the review as a comment (`gh pr comment <n> --body-file …`). The
 file given to `--body-file` (like the one of the PR description) is a draft
 in `.scratch/`, never committed: the review lives in the PR comment, not in
 the repository. **Someone else's PR** is reviewed only once its description
-is complete and its author tried it in a viewer (no `needs-description` nor
-`needs-viewer-test` label) and its PR CI is green: an
-outside contributor's CI waits for a maintainer's "Approve and run", so ask
-your human to approve it, and do not read the code before. When you ask the
+is complete and says that a person tried it in a viewer, or why it needs no
+test (no `needs-description` nor `needs-viewer-test` label), and its PR CI is
+green: an outside contributor's CI waits for a maintainer's "Approve and
+run", so ask your human to approve it, and do not read the code before. When
+you ask the
 author of someone else's PR for changes,
 open that comment with `## Changes requested`: the PR tracking of
 `aurora-tools.cmd` lists the PR as waiting on its author until a new
