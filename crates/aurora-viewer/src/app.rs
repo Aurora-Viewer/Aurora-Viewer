@@ -4777,6 +4777,14 @@ impl App {
         if self.login_cancel_event(&ev) {
             return;
         }
+        // Folders created inside colored ones take their color, whoever made
+        // them: RLVa's replies and the other early handlers below return before
+        // the general InventoryEdited handler.
+        if let NetEvent::InventoryEdited { result: Ok(reply), .. } = &ev
+            && ui::inventory::folder_colors_inherit(&mut self.settings.inventory, &reply.folders)
+        {
+            self.inventory_ui.preferences_dirty = true;
+        }
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
             && let Some(recovery) = &mut self.follow_recovery
         {
@@ -5069,12 +5077,6 @@ impl App {
             return;
         }
         if let NetEvent::InventoryEdited { request, result } = ev {
-            // folders it created inside colored ones take their color, whoever made them
-            if let Ok(reply) = &result
-                && ui::inventory::folder_colors_inherit(&mut self.settings.inventory, &reply.folders)
-            {
-                self.inventory_ui.preferences_dirty = true;
-            }
             if self.toolbar_ui.notecards.folders_created(request, &result) {
                 if let Ok(reply) = result {
                     self.world.inventory.remove(&reply.removed);
