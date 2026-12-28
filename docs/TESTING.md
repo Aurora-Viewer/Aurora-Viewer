@@ -58,6 +58,11 @@ cargo test --workspace --bin aurora-viewer
 Remove-Item Env:AURORA_SYSTEM_LANGUAGE
 ```
 
+The French pass leaves out what cannot run on the team's Windows runner, a
+service: the modules named `desktop_tests` (tests on real windows, which a
+service's session never shows) and the tests of the `secondlife://` pipe. The
+queue runs both in English, on GitHub's runner.
+
 **Keyboard focus**: in demo mode, `AURORA_DEMO_OPTIONS=1` opens Preferences.
 Click its search field, then use Tab and Shift+Tab: the focused field,
 navigation entry, button or switch has a contrasting outline. Enter and
