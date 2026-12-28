@@ -1,0 +1,393 @@
+//! How well an entry of the command palette fits what is typed. Every
+//! entry falls in one [`Tier`], a better one always wins; use and the length
+//! of the name only order the entries of one tier.
+//!
+//! All matching goes through [`Query::fit`]: another way to find an entry
+//! (its other names, a word with a wrong letter) is one more tier there.
+
+use crate::ui::options::cx::{anywhere, fold};
+use std::ops::Range;
+
+/// How an entry was found, the best first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Tier {
+    /// The name is what was typed.
+    Equals,
+    /// The name starts with it.
+    Starts,
+    /// Every word typed starts a word of the name.
+    Words,
+    /// Every word is somewhere in the name.
+    Inside,
+    /// Every word is in the name or in where the entry lives.
+    Place,
+    /// Every word starts one of the name, the place, the help, the choices
+    /// or the keys.
+    More,
+    /// The letters typed come in this order in the name ("drdist": Draw
+    /// distance).
+    Letters,
+}
+
+/// How well an entry fits: its tier, then (letters only) how scattered the
+/// letters are. Smaller is better.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct Fit {
+    pub tier: Tier,
+    pub scattered: u16,
+}
+
+/// What the search reads of an entry, folded once (`cx::fold`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Text {
+    name: String,
+    place: String,
+    more: String,
+}
+
+impl Text {
+    pub(crate) fn new(name: &str, place: &str, more: &str) -> Self {
+        Self {
+            name: fold(name.trim()),
+            place: fold(place),
+            more: fold(more),
+        }
+    }
+
+    /// The length of the name: of two entries that fit alike, the shorter
+    /// name is the closer one.
+    pub(crate) fn len(&self) -> usize {
+        self.name.chars().count()
+    }
+}
+
+/// Letters are tried from this many on: two are in half of all names.
+const FEWEST_LETTERS: usize = 3;
+/// The share of the letters that follow the one before them, or start a
+/// word, for the letters in order to count: "drdist" is no "Dark red disc".
+const TOGETHER: f32 = 0.6;
+
+/// What the search did on this thread, for the tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) struct Work {
+    /// Entries looked at for a query.
+    pub matched: usize,
+    /// Names written, with the part found lit.
+    pub written: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work { matched: 0, written: 0 }) };
+}
+
+/// The work since the last call.
+#[cfg(test)]
+pub(super) fn take_work() -> Work {
+    WORK.take()
+}
+
+/// What is typed, folded.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Query {
+    /// Its words joined by one space.
+    whole: String,
+    words: Vec<String>,
+    letters: Vec<char>,
+}
+
+impl Query {
+    pub(crate) fn new(text: &str) -> Self {
+        let words: Vec<String> = fold(text).split_whitespace().map(str::to_owned).collect();
+        Self {
+            whole: words.join(" "),
+            letters: words.iter().flat_map(|w| w.chars()).collect(),
+            words,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// How `text` fits, `None` when it does not. The letters in order are
+    /// not tried: they are for a query that finds next to nothing
+    /// ([`Self::letters_fit`]).
+    pub(crate) fn fit(&self, text: &Text) -> Option<Fit> {
+        #[cfg(test)]
+        WORK.set(Work {
+            matched: WORK.get().matched + 1,
+            ..WORK.get()
+        });
+        if self.is_empty() {
+            return None;
+        }
+        let every = |test: &dyn Fn(&str) -> bool| self.words.iter().all(|w| test(w));
+        // most entries end here
+        if !every(&|w| text.name.contains(w) || text.place.contains(w) || text.more.contains(w)) {
+            return None;
+        }
+        let tier = if text.name == self.whole {
+            Tier::Equals
+        } else if text.name.starts_with(&self.whole) {
+            Tier::Starts
+        } else if every(&|w| starts_word(&text.name, w)) {
+            Tier::Words
+        } else if every(&|w| text.name.contains(w)) {
+            Tier::Inside
+        } else if every(&|w| text.name.contains(w) || text.place.contains(w)) {
+            Tier::Place
+        } else if every(&|w| starts_word(&text.name, w) || starts_word(&text.place, w) || starts_word(&text.more, w)) {
+            Tier::More
+        } else {
+            return None;
+        };
+        Some(Fit { tier, scattered: 0 })
+    }
+
+    /// How `text` fits by the letters typed, in order in its name: the first
+    /// one starts a word, and most of the others follow the one before or
+    /// start a word themselves.
+    pub(crate) fn letters_fit(&self, text: &Text) -> Option<Fit> {
+        #[cfg(test)]
+        WORK.set(Work {
+            matched: WORK.get().matched + 1,
+            ..WORK.get()
+        });
+        if self.letters.len() < FEWEST_LETTERS {
+            return None;
+        }
+        // most entries end here
+        let mut chars = text.name.chars();
+        if !self.letters.iter().all(|letter| chars.any(|c| c == *letter)) {
+            return None;
+        }
+        let together = most_together(&text.name, &self.letters)?;
+        (together as f32 >= TOGETHER * self.letters.len() as f32).then(|| Fit {
+            tier: Tier::Letters,
+            scattered: (self.letters.len() - together).min(usize::from(u16::MAX)) as u16,
+        })
+    }
+
+    /// The parts of `name` to light: its words found, else its letters.
+    pub(crate) fn lit(&self, name: &str) -> Vec<Range<usize>> {
+        #[cfg(test)]
+        WORK.set(Work {
+            written: WORK.get().written + 1,
+            ..WORK.get()
+        });
+        // each folded character with the part of the name it comes from (a
+        // ligature is two)
+        let mut folded = Vec::new();
+        for (at, c) in name.char_indices() {
+            let source = at..at + c.len_utf8();
+            folded.extend(fold(c.encode_utf8(&mut [0; 4])).chars().map(|f| (f, source.clone())));
+        }
+        let chars: Vec<char> = folded.iter().map(|(c, _)| *c).collect();
+        let mut lit = vec![false; chars.len()];
+        let mut any = false;
+        for word in &self.words {
+            let w: Vec<char> = word.chars().collect();
+            let found = |start_only: bool| {
+                (0..chars.len()).find(|&i| {
+                    (!start_only || starts(&chars, i) || anywhere(word)) && chars.get(i..i + w.len()).is_some_and(|s| s == w.as_slice())
+                })
+            };
+            if let Some(i) = found(true).or_else(|| found(false)) {
+                lit[i..i + w.len()].fill(true);
+                any = true;
+            }
+        }
+        if !any && let Some(places) = places_together(&chars, &self.letters) {
+            places.into_iter().for_each(|i| lit[i] = true);
+        }
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for (on, (_, source)) in lit.iter().zip(&folded) {
+            match out.last_mut() {
+                _ if !on => {}
+                Some(last) if last.end >= source.start => last.end = last.end.max(source.end),
+                _ => out.push(source.clone()),
+            }
+        }
+        out
+    }
+}
+
+/// Whether `word` starts a word of `text`; in a script written without
+/// spaces, whether it is in it (`cx::anywhere`).
+fn starts_word(text: &str, word: &str) -> bool {
+    let inside = anywhere(word);
+    text.match_indices(word)
+        .any(|(at, _)| inside || text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric()))
+}
+
+/// Whether the character `i` starts a word: after a space or a sign, and in
+/// a script written without spaces, every one does.
+fn starts(chars: &[char], i: usize) -> bool {
+    i == 0 || !chars[i - 1].is_alphanumeric() || anywhere(chars[i].encode_utf8(&mut [0; 4]))
+}
+
+fn most_together(name: &str, letters: &[char]) -> Option<usize> {
+    let chars: Vec<char> = name.chars().collect();
+    let table = together_table(&chars, letters)?;
+    table.last()?.iter().flatten().max().copied()
+}
+
+/// For each letter typed, and each character of the name it may stand on:
+/// the most letters up to it that follow the one before or start a word.
+/// `None` when the letters are not in the name in this order.
+fn together_table(chars: &[char], letters: &[char]) -> Option<Vec<Vec<Option<usize>>>> {
+    let mut table: Vec<Vec<Option<usize>>> = Vec::with_capacity(letters.len());
+    for (n, letter) in letters.iter().enumerate() {
+        let mut row = vec![None; chars.len()];
+        // the best of the line above, left of the character looked at
+        let mut before: Option<usize> = None;
+        for i in 0..chars.len() {
+            if chars[i] == *letter {
+                let start = starts(chars, i);
+                row[i] = match table.last() {
+                    None => start.then_some(1),
+                    Some(above) => {
+                        let next_to = i.checked_sub(1).and_then(|p| above[p]).map(|t| t + 1);
+                        let further = before.map(|t| t + usize::from(start));
+                        next_to.max(further)
+                    }
+                };
+            }
+            if let Some(above) = table.last() {
+                before = before.max(above[i]);
+            }
+        }
+        if row.iter().all(Option::is_none) {
+            return None;
+        }
+        debug_assert_eq!(table.len(), n);
+        table.push(row);
+    }
+    Some(table)
+}
+
+/// The characters the letters stand on in the best way to place them.
+fn places_together(chars: &[char], letters: &[char]) -> Option<Vec<usize>> {
+    let table = together_table(chars, letters)?;
+    let mut places = Vec::with_capacity(letters.len());
+    let last = table.last()?;
+    let mut at = (0..chars.len())
+        .filter(|&i| last[i].is_some())
+        .max_by_key(|&i| (last[i], std::cmp::Reverse(i)))?;
+    places.push(at);
+    for n in (1..table.len()).rev() {
+        let here = table[n][at]?;
+        let above = &table[n - 1];
+        at = match at.checked_sub(1).filter(|&p| above[p].is_some_and(|t| t + 1 == here)) {
+            Some(p) => p,
+            None => (0..at).rev().filter(|&i| above[i].is_some()).max_by_key(|&i| above[i])?,
+        };
+        places.push(at);
+    }
+    places.reverse();
+    Some(places)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tier(query: &str, name: &str, place: &str, more: &str) -> Option<Tier> {
+        let (query, text) = (Query::new(query), Text::new(name, place, more));
+        query.fit(&text).or_else(|| query.letters_fit(&text)).map(|fit| fit.tier)
+    }
+
+    #[test]
+    fn each_way_to_find_an_entry_has_its_tier() {
+        let world_map = |query| tier(query, "World map", "World", "Ctrl+M\nregions and friends");
+        assert_eq!(world_map("  WORLD  map "), Some(Tier::Equals));
+        assert_eq!(world_map("wor"), Some(Tier::Starts));
+        assert_eq!(world_map("map wor"), Some(Tier::Words));
+        assert_eq!(world_map("orld"), Some(Tier::Inside));
+        assert_eq!(tier("graphics draw", "Draw distance", "Graphics", ""), Some(Tier::Place));
+        assert_eq!(world_map("ctrl+m"), Some(Tier::More));
+        assert_eq!(world_map("friend"), Some(Tier::More));
+        // the help is found by the start of its words only
+        assert_eq!(world_map("riend"), None);
+        assert_eq!(world_map("wmap"), Some(Tier::Letters));
+        assert_eq!(world_map(""), None);
+        let mut tiers = [
+            Tier::Letters,
+            Tier::More,
+            Tier::Place,
+            Tier::Inside,
+            Tier::Words,
+            Tier::Starts,
+            Tier::Equals,
+        ];
+        tiers.sort();
+        assert_eq!(tiers[0], Tier::Equals);
+        assert_eq!(tiers[6], Tier::Letters);
+    }
+
+    #[test]
+    fn a_few_letters_in_order_find_a_name() {
+        for (query, name) in [
+            ("drdist", "Draw distance"),
+            ("drwdst", "Draw distance"),
+            ("uiscl", "UI scale"),
+            ("shdq", "Shadow quality"),
+            ("dop", "Depth of precision"),
+            ("qual omb", "Qualité des ombres"),
+            ("影品質", "影の品質"),
+        ] {
+            let found = tier(query, name, "", "");
+            assert!(found.is_some(), "{query} does not find {name}");
+        }
+        for (query, name) in [
+            // the first letter starts a word
+            ("rwl", "Draw later"),
+            // too scattered to be meant
+            ("lamtng", "Loaded armature editing"),
+            // two letters are in every other name
+            ("dd", "Draw distance"),
+            // out of order
+            ("distdr", "Draw distance"),
+        ] {
+            assert_eq!(tier(query, name, "", ""), None, "{query} finds {name}");
+        }
+    }
+
+    #[test]
+    fn letters_together_come_before_scattered_ones() {
+        let fit = |name: &str| Query::new("shaq").letters_fit(&Text::new(name, "", "")).map(|f| f.scattered);
+        assert_eq!(fit("Shadow quality"), Some(0));
+        assert!(fit("Share a quick note") <= fit("Sort the area query"));
+    }
+
+    #[test]
+    fn the_part_found_is_lit_in_the_name_as_written() {
+        let lit =
+            |query: &str, name: &str| -> Vec<String> { Query::new(query).lit(name).into_iter().map(|r| name[r].to_owned()).collect() };
+        assert_eq!(lit("ecume", "Écume des vagues"), ["Écume"]);
+        assert_eq!(lit("drdist", "Draw distance"), ["Dr", "dist"]);
+        assert_eq!(lit("dist draw", "Draw distance"), ["Draw", "dist"]);
+        // a ligature is lit whole, and what follows it stays in place
+        assert_eq!(lit("oeuv", "Œuvre"), ["Œuv"]);
+        assert_eq!(lit("区画", "常に表示する区画"), ["区画"]);
+        assert!(lit("zz", "Draw distance").is_empty());
+        assert!(lit("", "Draw distance").is_empty());
+    }
+
+    /// The table takes the name and the query as they come: nothing typed or
+    /// named may panic.
+    #[test]
+    fn any_text_is_taken() {
+        for name in ["", " ", "a", "ß", "Œ", "é\u{301}", "👩‍🚀 suit", "L$ 1,000"] {
+            for query in ["", " ", "a", "ssss", "oe", "🚀", "l$", "1000", "aaaaaaaaaaaaaaaaaaaaaaaa"] {
+                let (q, t) = (Query::new(query), Text::new(name, name, name));
+                let _ = (q.fit(&t), q.letters_fit(&t));
+                for range in q.lit(name) {
+                    let _ = &name[range];
+                }
+            }
+        }
+    }
+}

@@ -26,6 +26,7 @@ use crate::settings::Settings;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
+use std::collections::HashSet;
 
 /// The control a row of Preferences draws (`Cx::row_with`): true when it
 /// changed a setting.
@@ -330,7 +331,7 @@ pub(super) fn found(text: &str, words: &[String]) -> bool {
 }
 
 /// Scripts for which a search term may start inside a word.
-fn anywhere(word: &str) -> bool {
+pub(crate) fn anywhere(word: &str) -> bool {
     word.chars().any(|c| {
         matches!(c,
             '\u{3040}'..='\u{30FF}' // hiragana, katakana
@@ -418,7 +419,64 @@ struct Next {
     /// Only opens another page or row (`link`, `link_setting`): a pointer,
     /// not a row a link has to reach.
     jump: bool,
+    /// Its control works outside the Preferences window too (`anywhere`).
+    anywhere: bool,
     keywords: String,
+}
+
+/// A row of Preferences as the command palette knows it ahead of time
+/// (`Mode::Collect`), in the interface's language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingRow {
+    pub page: Page,
+    pub tab: usize,
+    /// The row, on its page and tab (`Cx::row_id`).
+    pub id: egui::Id,
+    /// The cogs it is behind, outermost first.
+    pub cogs: Vec<egui::Id>,
+    pub label: String,
+    pub hint: String,
+    /// Where it lives: its page, tab, group and the row whose cog it is
+    /// behind.
+    pub place: Vec<String>,
+    /// The names of its choices and the like (`Cx::keywords`).
+    pub keywords: String,
+    /// What names it in every language: its link id, else where it stands.
+    pub key: String,
+    /// Its control can be drawn outside the Preferences window: it only
+    /// touches the settings, or needs nothing the window alone has.
+    pub inline: bool,
+}
+
+/// Where the command palette draws the control of a row, and what the row
+/// says of itself this frame.
+#[derive(Clone, Debug)]
+pub(crate) struct Slot {
+    pub page: Page,
+    pub tab: usize,
+    pub id: egui::Id,
+    /// The room of the control, `None`: only asked about.
+    pub room: Option<Rect>,
+    /// Where the dot of a modified row goes.
+    pub dot: egui::Pos2,
+    /// The row is there (answered, as what follows).
+    pub shown: bool,
+    /// It is greyed: by another setting, or by an RLVa lock.
+    pub off: bool,
+    pub changed: bool,
+    pub size: Vec2,
+    /// The parts of the control the keyboard can reach, and whether the
+    /// first one is only ever clicked (a switch, a list's button).
+    pub parts: Vec<(egui::Id, bool)>,
+    /// The dot that puts a modified row back.
+    pub reset: Option<egui::Id>,
+}
+
+/// The rows the command palette asks for, and those met on the tabs it had
+/// to run through for them.
+pub(super) struct Slots<'a> {
+    pub wanted: &'a mut [Slot],
+    pub met: &'a mut HashSet<egui::Id>,
 }
 
 /// Room between the two columns, and the width under which there is one.
@@ -431,6 +489,11 @@ const SUB_INDENT: f32 = 18.0;
 /// Width of a row's cog.
 const COG_W: f32 = 40.0;
 const ROW_MIN_H: f32 = 34.0;
+
+/// The dot of the modified row `id`.
+fn reset_id(id: egui::Id) -> egui::Id {
+    id.with("reset")
+}
 
 /// The rows laid out so far: the current line of the two columns.
 #[derive(Default)]
@@ -507,6 +570,11 @@ pub(super) struct Cx<'a> {
     /// can take (`linked`'s, empty: none), for the test that every row has
     /// one.
     pub link_rows: Vec<(Page, String, Vec<(String, bool)>)>,
+    /// `Mode::Collect`: every row but the ones that only lead to another.
+    pub rows: Vec<SettingRow>,
+    /// Only the rows the command palette asks for are drawn, each in its
+    /// slot (`Mode::Search`).
+    pub slots: Option<Slots<'a>>,
     /// A setting changed (the app saves and applies them).
     pub changed: bool,
 }
@@ -586,6 +654,8 @@ impl<'a> Cx<'a> {
             described: Vec::new(),
             linked: Vec::new(),
             link_rows: Vec::new(),
+            rows: Vec::new(),
+            slots: None,
             changed: false,
         }
     }
@@ -636,6 +706,15 @@ impl<'a> Cx<'a> {
     /// also tints the friends' plates).
     pub fn live(&mut self, on: bool) -> &mut Self {
         self.next.live = on;
+        self
+    }
+
+    /// The control of the next row works outside the Preferences window: it
+    /// uses the state and the result every frame has (`row_with`), but no
+    /// dialog, typed text or list of the window's own. The command palette
+    /// then draws it in place; the controls of `row` always do.
+    pub fn anywhere(&mut self) -> &mut Self {
+        self.next.anywhere = true;
         self
     }
 
@@ -891,7 +970,7 @@ impl<'a> Cx<'a> {
     /// `body` draws on the right; `t` the settings it edits. True when the
     /// body reports a change.
     pub fn row(&mut self, label: &str, hint: &str, t: &dyn Track, body: impl FnOnce(&mut egui::Ui, &mut Settings) -> bool) -> bool {
-        self.row_with(label, hint, t, |ui, s, _, _| body(ui, s))
+        self.anywhere().row_with(label, hint, t, |ui, s, _, _| body(ui, s))
     }
 
     /// `row` whose control also needs the window's state or its result.
@@ -924,6 +1003,9 @@ impl<'a> Cx<'a> {
                 return false;
             }
         }
+        if self.slots.is_some() {
+            return self.slot_row(id, t, &next, body);
+        }
         let modified = t.modified(self.s, self.d);
         match self.mode {
             Mode::Reset => {
@@ -953,6 +1035,10 @@ impl<'a> Cx<'a> {
                 if !next.section_body && !next.jump {
                     let links = self.linked[first..].iter().map(|(id, _, sole)| (id.clone(), *sole)).collect();
                     self.link_rows.push((self.page, label.to_owned(), links));
+                }
+                if !next.jump {
+                    let link = self.linked.get(first).map(|(link, _, _)| link.clone());
+                    self.collect_row(id, label, hint, &next, link);
                 }
                 self.collected.extend(paths.into_iter().map(|p| (self.page, p)));
                 return false;
@@ -1010,6 +1096,75 @@ impl<'a> Cx<'a> {
         }
         self.drawn += 1;
         let changed = self.draw_row(id, label, hint, t, modified, &next, body);
+        self.changed |= changed;
+        changed
+    }
+
+    fn collect_row(&mut self, id: egui::Id, label: &str, hint: &str, next: &Next, link: Option<String>) {
+        let tabs = self.page.tabs();
+        let tab = tabs.get(self.tab).filter(|_| tabs.len() > 1).copied().unwrap_or_default();
+        let parent = self.parent.as_ref().map_or("", |p| p.label.as_str());
+        let mut place: Vec<String> = Vec::new();
+        for part in [self.page.name(), tab, self.group.as_str(), parent] {
+            if !part.is_empty() && place.last().is_none_or(|last| last != part) {
+                place.push(part.to_owned());
+            }
+        }
+        // a setting shown on two pages is two rows with one link
+        let what = link.unwrap_or_else(|| aurora_i18n::key_of(label).map_or_else(|| label.to_owned(), str::to_owned));
+        self.rows.push(SettingRow {
+            page: self.page,
+            tab: self.tab,
+            id,
+            cogs: self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default(),
+            label: label.to_owned(),
+            hint: hint.to_owned(),
+            place,
+            keywords: next.keywords.trim().to_owned(),
+            key: format!("{}.{}:{what}", self.page.key(), self.tab),
+            inline: next.anywhere && !next.below && !next.section_body,
+        });
+    }
+
+    /// A row while the command palette draws: its control in the slot asked
+    /// for it, as `draw_row` draws it on the page; nothing for the others.
+    fn slot_row(&mut self, id: egui::Id, t: &dyn Track, next: &Next, body: &mut RowBody<'_>) -> bool {
+        if self.unsupported {
+            return false;
+        }
+        let Some(slots) = self.slots.take() else { return false };
+        // (two branches of a page may declare the same row: the first one
+        // the page shows is the row)
+        let slot = slots
+            .wanted
+            .iter_mut()
+            .find(|slot| slot.id == id && slot.page == self.page && slot.tab == self.tab && !slot.shown);
+        slots.met.insert(id);
+        let mut changed = false;
+        if let Some(slot) = slot {
+            slot.shown = true;
+            slot.off = self.row_off(t, next);
+            if let Some(room) = slot.room {
+                let own = id.with("palette");
+                let layer = self.ui.layer_id();
+                let drawn = |ui: &egui::Ui| ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+                let before = drawn(self.ui);
+                // (its own id, not one counted from the palette's: the list
+                // around it changes while it is used)
+                (changed, slot.size) = self.draw_control(egui::UiBuilder::new().scope_id(own), room, slot.off, body);
+                slot.parts = self.ui.ctx().viewport(|v| {
+                    let parts = v.this_pass.widgets.get_layer(layer).skip(before);
+                    let reached = parts.filter(|w| w.enabled && w.sense.is_focusable());
+                    reached.map(|w| (w.id, !w.sense.senses_drag())).collect()
+                });
+                if t.modified(self.s, self.d) {
+                    slot.reset = (!self.rlva_locked(t)).then(|| reset_id(own));
+                    changed |= self.modified_dot(own, t, slot.dot);
+                }
+                slot.changed = changed;
+            }
+        }
+        self.slots = Some(slots);
         self.changed |= changed;
         changed
     }
@@ -1362,15 +1517,12 @@ impl<'a> Cx<'a> {
         self.greyed || (!next.live && self.parent.as_ref().is_some_and(|p| p.off)) || self.rlva_locked(t)
     }
 
-    /// The control of the row `id`, in `room`: whether it changed a
-    /// setting, and the size it took.
-    fn draw_control(&mut self, id: egui::Id, room: Rect, off: bool, body: &mut RowBody<'_>) -> (bool, Vec2) {
-        let mut child = self.ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(id)
-                .max_rect(room)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+    /// The control of a row, in `room`, its id in `place`: whether it changed
+    /// a setting, and the size it took.
+    fn draw_control(&mut self, place: egui::UiBuilder, room: Rect, off: bool, body: &mut RowBody<'_>) -> (bool, Vec2) {
+        let mut child = self
+            .ui
+            .new_child(place.max_rect(room).layout(egui::Layout::left_to_right(egui::Align::Center)));
         child.spacing_mut().item_spacing = vec2(8.0, 6.0);
         child.spacing_mut().slider_width = super::SLIDER_W;
         child.spacing_mut().interact_size.x = self.number_width;
@@ -1392,7 +1544,7 @@ impl<'a> Cx<'a> {
         let dot = Rect::from_center_size(center, Vec2::splat(16.0));
         let resp = self
             .ui
-            .interact(dot, id.with("reset"), Sense::click())
+            .interact(dot, reset_id(id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(aurora_i18n::tr!("ui-options-modified-reset"));
         if resp.hovered() {
@@ -1497,7 +1649,7 @@ impl<'a> Cx<'a> {
         } else {
             Rect::from_min_max(control_rect.min, pos2(right, control_rect.max.y))
         };
-        let (changed, measured) = self.draw_control(id, room, parent_off, body);
+        let (changed, measured) = self.draw_control(egui::UiBuilder::new().id_salt(id), room, parent_off, body);
         // a control that does not fit its row, by its stable measure: the
         // frame that measures it lays it out wider for a moment, which must
         // not scroll the page (#4935)

@@ -88,7 +88,7 @@ fn volumes(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-devices"), |cx| {
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-audio-output"),
             tr!("ui-options-speakers-or-headset-used-by-the-viewer"),
             &field!(audio.output_device),
@@ -104,7 +104,7 @@ fn volumes(cx: &mut Cx) {
                 .0
             },
         );
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-voice-output"),
             tr!("ui-options-voice-output-used-for-voice-chat"),
             &field!(audio.voice_output_device),
@@ -121,7 +121,7 @@ fn volumes(cx: &mut Cx) {
                 .0
             },
         );
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-microphone"),
             tr!("ui-options-input-used-for-voice"),
             &field!(audio.input_device),
@@ -523,7 +523,7 @@ fn voice(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("common-voice"), |cx| {
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-enable-voice"),
             tr!("ui-options-connect-to-regional-voice-chat-webrtc"),
             &field!(audio.voice_enabled),

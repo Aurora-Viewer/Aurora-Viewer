@@ -650,7 +650,7 @@ fn graphics_card(cx: &mut Cx) {
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
-        cx.row_with(
+        cx.anywhere().row_with(
             tr!("ui-options-graphics-card-choice"),
             &hint,
             &field!(gpu_adapter),
