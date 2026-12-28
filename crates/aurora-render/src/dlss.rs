@@ -2848,13 +2848,14 @@ mod imp {
                 // exits 4 without touching the log of the run under way)
                 let log_path = dir.join("update.log");
                 let started = std::time::SystemTime::now();
-                let run = std::process::Command::new("bash")
+                let mut command = std::process::Command::new("bash");
+                command
                     .arg(&script)
                     .arg("--update")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                    .stderr(std::process::Stdio::null());
+                let run = aurora_child::status(&mut command);
                 // its last line, when this run wrote it
                 let last = std::fs::metadata(&log_path)
                     .and_then(|m| m.modified())

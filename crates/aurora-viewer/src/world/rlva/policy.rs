@@ -616,6 +616,14 @@ impl World {
         }
     }
 
+    /// LLAgent::setFlying (llagent.cpp, with RLVa's canFly): `@fly=n` refuses
+    /// a take-off, whatever asks for it, and leaves a flight as it is.
+    pub fn set_flying(&mut self, flying: bool) {
+        if !flying || !self.rlva.has("fly") {
+            self.agent.flying = flying;
+        }
+    }
+
     /// RlvUIEnabler::onToggleMovement (rlvui.cpp): when @fly, @alwaysrun or
     /// @temprun comes or goes, a flight under way lands under @fly. Only
     /// then: a flight the issuer of @fly forced itself (@fly:true=force)

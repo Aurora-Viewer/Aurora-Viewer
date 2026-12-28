@@ -216,12 +216,17 @@ fn spawn_helper(dir: &Path, mode: &str) -> std::io::Result<std::process::Child> 
         .env_remove("AURORA_DEMO_CRASH")
         .env_remove("AURORA_CAPTURE")
         .env_remove("AURORA_CAPTURE_EXIT");
+    // the crash window of a test comes no more in front than the test's own
+    // (its capture's variable is gone from here)
+    if crate::window_show::leaves_front() {
+        command.env(crate::window_show::NO_FOCUS, "1");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    command.spawn()
+    aurora_child::spawn(&mut command)
 }
 
 /// Best effort: failure to start crash recovery must not prevent startup.
@@ -267,7 +272,7 @@ fn start_inner() -> anyhow::Result<()> {
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
-    if record.demo && crate::cli::get().title.as_deref().is_some_and(automation_title) {
+    if record.demo && crate::cli::get().title.as_deref().is_some_and(crate::cli::automation_title) {
         // best effort: without it a forced kill is reported like any other
         let _ = std::fs::write(dir.join(AUTOMATION), []);
     }
@@ -1000,17 +1005,9 @@ fn ended_by_update(dir: &Path, exit_code: u32, ended: impl FnOnce() -> bool) -> 
 }
 
 /// Left in the session of an offline demo started for an automated test (a
-/// title with the [`AUTOMATION_TAG`], docs/TESTING.md): the watcher then reads
+/// title with the [`crate::cli::AUTOMATION_TAG`], docs/TESTING.md): the watcher then reads
 /// the viewer's forced end as the test's own ([`killed_by_test_harness`]).
 const AUTOMATION: &str = "automation";
-
-/// The tag an automated test window carries in its title
-/// (`scripts/automation-window-border.ps1` looks for the same text).
-const AUTOMATION_TAG: &str = "[AUTOMATION - DO NOT TOUCH]";
-
-fn automation_title(title: &str) -> bool {
-    title.contains(AUTOMATION_TAG)
-}
 
 /// A demo viewer of an automated test that the harness ended from outside
 /// (`Stop-Process`, `Process.Kill`: `TerminateProcess` leaves 0xFFFFFFFF, and
@@ -2117,6 +2114,11 @@ mod tests {
         }
         prune_shown(&root, now + KEEP_FOR * 2);
         assert_eq!(left(), shown.len(), "their windows are open");
+        // Unlocked, not only closed: a process another test starts at this
+        // moment holds a copy of each file, and its lock, until it runs.
+        for lock in &locks {
+            lock.unlock().unwrap();
+        }
         drop(locks);
         prune_shown(&root, now + KEEP_FOR * 2);
         assert_eq!(left(), KEEP_NEWEST);
@@ -2551,9 +2553,6 @@ mod tests {
     fn only_a_forced_end_of_an_automated_test_viewer_is_kept_from_the_reports() {
         let dir = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        // the tag of docs/TESTING.md, anywhere in the title
-        assert!(automation_title("Test my-task [AUTOMATION - DO NOT TOUCH]"));
-        assert!(!automation_title("Test my-task"));
         // not an automated test: the same kill is reported
         for code in [1, 0xFFFF_FFFF] {
             assert!(should_report(&dir, code) && !killed_by_test_harness(&dir, code));
