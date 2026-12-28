@@ -294,6 +294,9 @@ struct FrameU {
     projectors: [ProjectorU; MAX_LIGHTS],
     /// Bit `i` (low word, then high word): light `i` is a projector.
     light_projectors: [u32; 4],
+    /// The share of its shadow each light casts in the traced share
+    /// (lamp_casters.rs); read with `LOCAL_TRACED` only.
+    light_casts: [[f32; 4]; MAX_LIGHTS / 4],
     /// World to the clip space of each projector shadow map.
     spot_vp: [[[f32; 4]; 4]; SPOT_SHADOWS],
     /// Light of each projector shadow map (-1: none).
@@ -742,17 +745,17 @@ fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize, clo
 /// The projector shadow maps of a frame: each projector of the frame's list
 /// that casts shadows, with the view-projection of its map. None without
 /// shadows (reflections, probe faces and impostor pictures draw none), nor
-/// for a projector among the first `traced` lights, whose shadows the
-/// traced lights' pass draws (`Renderer::traced_projectors`).
+/// for a projector whose shadow the traced lights' pass draws whole
+/// (`cast`, `Renderer::projector_cast`).
 fn spot_shadow_views(
     f: &FrameParams,
     limit: usize,
     shelter: Option<(usize, Mat4)>,
-    traced: usize,
+    cast: impl Fn(u32) -> f32,
 ) -> [Option<(SpotShadow, Mat4)>; SPOT_SHADOWS] {
     let mut views: [Option<(SpotShadow, Mat4)>; SPOT_SHADOWS] = std::array::from_fn(|k| {
         let s = f.spot_shadows[k].filter(|_| k < limit);
-        let s = s.filter(|s| f.shadows && projector_map_drawn(s.light, traced))?;
+        let s = s.filter(|s| f.shadows && projector_map_drawn(cast(s.light)))?;
         let light = f.lights.get(s.light as usize).filter(|_| (s.light as usize) < MAX_LIGHTS)?;
         Some((s, light.projector?.shadow_matrix))
     });
@@ -783,10 +786,11 @@ fn traced_light_up(sun_dir: Vec3) -> bool {
     sun_dir.z > 0.0
 }
 
-/// Whether the shadow map of the projector at `light` in the frame's list is
-/// drawn while the first `traced` lights are traced: only past them.
-fn projector_map_drawn(light: u32, traced: usize) -> bool {
-    light as usize >= traced
+/// Whether the shadow map of a projector is drawn while `cast` of its shadow
+/// is traced (lamp_casters.rs): its map gives the rest (common.wgsl
+/// `projector_at`).
+fn projector_map_drawn(cast: f32) -> bool {
+    cast < 1.0
 }
 
 /// With the shadows off, how long the shelter map drawn alone is kept while
@@ -3708,6 +3712,8 @@ pub(crate) struct Backend {
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
     skin_products: crate::skin_products::Prepare,
+    /// Which lamps cast traced shadows, and how much.
+    lamp_casters: crate::lamp_casters::LampCasters,
     /// The scene moved as a whole (`FramePacket::motion_cut`) and no frame
     /// was submitted since: the next one takes its matrices as the previous.
     motion_cut: bool,
@@ -5541,20 +5547,24 @@ impl Backend {
                 || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some()))
     }
 
-    /// How many of the frame's first lights have their projector shadows
+    /// How much of its shadow the projector at `light` in the frame's list has
     /// traced this frame (common.wgsl `projector_at`, `PROJECTORS_TRACED`):
-    /// their shadow maps are not drawn. The faces the traced pass does not
+    /// whole, its shadow map is not drawn. The faces the traced pass does not
     /// see read the maps: without them a blended face takes such a
     /// projector unshadowed, as the Legacy Viewer's (alphaF.glsl
     /// `calcPointLightOrSpotLight`, only spotLightF.glsl reads the maps),
     /// and so do the reflections. 0 while the lights are not traced.
-    fn traced_projectors(&self) -> usize {
-        let tuning = self.settings.rt_tuning;
-        let traced = self.rt_now
-            && tuning.projectors
-            && self.rt.as_ref().is_some_and(|r| r.traces_lights())
-            && self.targets.rt.as_ref().is_some_and(|t| t.lights.is_some());
-        if traced { crate::rt_shadows::traced_count(tuning) } else { 0 }
+    fn projector_cast(&self, light: u32) -> f32 {
+        if self.settings.rt_tuning.projectors && self.traces_lamps() {
+            self.lamp_casters.cast(light as usize)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the point lights' shadows are traced this frame.
+    fn traces_lamps(&self) -> bool {
+        self.rt_now && self.rt.as_ref().is_some_and(|r| r.traces_lights()) && self.targets.rt.as_ref().is_some_and(|t| t.lights.is_some())
     }
 
     /// The projector map the shelter is drawn into this frame, if it is,
@@ -8408,6 +8418,7 @@ impl Backend {
             motion_history,
             skin_products,
             motion_cut: true,
+            lamp_casters: crate::lamp_casters::LampCasters::default(),
             motion_kept: false,
             cull_cpu: Vec::new(),
             particle_buffer,
@@ -14671,10 +14682,12 @@ impl Backend {
             }
         }
         u.spot_lights = [[-1; 4]; SPOT_SHADOWS / 4];
-        for (k, (spot, vp)) in spot_shadow_views(f, self.shadow_count as usize, self.rain_shelter_map(f), self.traced_projectors())
-            .into_iter()
-            .enumerate()
-            .filter_map(|(k, v)| Some((k, v?)))
+        for (k, (spot, vp)) in spot_shadow_views(f, self.shadow_count as usize, self.rain_shelter_map(f), |light| {
+            self.projector_cast(light)
+        })
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, v)| Some((k, v?)))
         {
             u.spot_vp[k] = vp.to_cols_array_2d();
             u.spot_fade[k / 4][k % 4] = 1.0 - spot.fade.clamp(0.0, 1.0);
@@ -17201,6 +17214,19 @@ impl Backend {
         } else {
             self.snow_trail.plan = TrailPlan::default();
         }
+        // which lamps cast traced shadows, before the uniforms and the
+        // projectors' maps ask
+        if self.traces_lamps() {
+            let most = crate::rt_shadows::traced_count(self.settings.rt_tuning);
+            if (snapshot.is_some() || f.photo_tile != Mat4::IDENTITY) && f.film_job.is_none() {
+                self.lamp_casters.still(f.lights.len(), most);
+            } else {
+                let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
+                self.lamp_casters.update(&f.lights, most, &planes, Instant::now());
+            }
+        } else {
+            self.lamp_casters.clear();
+        }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
         // the optional shader paths the passes below take (`paths_used`);
@@ -17320,9 +17346,7 @@ impl Backend {
             && self.rt.as_ref().is_some_and(|r| r.lights_indirectly())
             && self.targets.rt.as_ref().is_some_and(|t| t.gi.is_some());
         // the point lights' traced share, in the traced mask's `.b`
-        let rt_lights_now = self.rt_now
-            && self.rt.as_ref().is_some_and(|r| r.traces_lights())
-            && self.targets.rt.as_ref().is_some_and(|t| t.lights.is_some());
+        let rt_lights_now = self.traces_lamps();
         if let Some(m) = &mirror {
             let n = m.normal.normalize_or(Vec3::Z);
             main.mirror_plane = n.extend(-n.dot(m.point)).to_array();
@@ -17572,10 +17596,10 @@ impl Backend {
         }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
-            let tuning = self.settings.rt_tuning;
-            let lights = crate::rt_shadows::traced_count(tuning) as u32;
+            let lights = self.lamp_casters.listed().max(1) as u32;
+            main.light_casts = self.lamp_casters.uniform();
             main.light_sets.mode[2] |= 0x100_0000 | (lights - 1) << 25;
-            if tuning.projectors {
+            if self.settings.rt_tuning.projectors {
                 main.light_sets.mode[2] |= 0x8000_0000;
             }
         }
@@ -17873,6 +17897,7 @@ impl Backend {
         if let Some(c) = &capture {
             let mut cf = f.clone();
             cf.shadows = false;
+            cf.lights.clone_from(&f.probes.lights);
             // RenderReflectionProbeDrawDistance only culls: setup3DRender keeps
             // the far clip at MAX_FAR_CLIP * 2, so the terrain goes on past it.
             // The objects stop at the probe's reach (below)
@@ -17927,7 +17952,7 @@ impl Backend {
                 } else {
                     0.0
                 };
-                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS), cloud_ambient);
+                irradiance_pass_uniforms(&mut u, c.light_scale, cf.lights.len().min(MAX_LIGHTS), cloud_ambient);
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
@@ -18006,7 +18031,7 @@ impl Backend {
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
-            spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors()).map(|v| v.map(|(_, m)| m));
+            spot_shadow_views(f, self.shadow_count as usize, shelter_map, |light| self.projector_cast(light)).map(|v| v.map(|(_, m)| m));
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
             let Some(m) = m else { continue };
             let u = ShadowU {
@@ -18153,7 +18178,12 @@ impl Backend {
             // with (jittered under TAA)
             let light = crate::contact_shadows::light_projection(fu.proj * fu.view, f.sun_dir);
             // a photo larger than the viewfinder marches as much further
-            self.contact.write(&self.device, &self.queue, t, light, fu.proj, f.photo_scale);
+            let view = crate::contact_shadows::View {
+                proj: fu.proj,
+                scale: f.photo_scale,
+                traced: self.rt_now,
+            };
+            self.contact.write(&self.device, &self.queue, t, light, view);
         }
         // what the traced reflections read after the scene copy
         let rt_clip_from_world = fu.proj * fu.view;
@@ -18553,7 +18583,12 @@ impl Backend {
         }
         if let Some(vp) = &probe_shadow_now {
             let inside = |c: &&ShadowCaster| crate::gpu_cull::in_cascade(vp, c.center, c.radius);
-            let casters: Vec<DrawCmd> = lists.shadow_casters.iter().filter(inside).map(|c| c.cmd).collect();
+            // what the capture draws, not what casts around the camera (cull.wgsl)
+            let casters: Vec<DrawCmd> = (lists.probe.iter().chain(&lists.probe_blend))
+                .filter(|c| c.radius >= crate::probes::CASTER_MIN)
+                .filter(inside)
+                .map(|c| c.cmd)
+                .collect();
             let terrain: Vec<DrawCmd> = lists.terrain_shadow_casters.iter().filter(inside).map(|c| c.cmd).collect();
             rg.probe_shadow = push(cpu, &casters);
             rg.probe_shadow_terrain = push(cpu, &terrain);
@@ -20245,6 +20280,7 @@ impl Backend {
                     t,
                     &light,
                     &f.lights,
+                    &self.lamp_casters,
                     rt_mask_depth,
                     layer.is_some() && rt_blend_receiver,
                     if self.targets.ao.is_some() && !self.targets.gtao_shown {
@@ -25616,11 +25652,9 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn a_traced_projector_draws_no_shadow_map() {
-        // nothing traced: every projector keeps its map
-        assert!(projector_map_drawn(0, 0) && projector_map_drawn(5, 0));
-        // the first 4 lights traced: theirs go, the ones past them stay
-        assert!(!projector_map_drawn(0, 4) && !projector_map_drawn(3, 4));
-        assert!(projector_map_drawn(4, 4) && projector_map_drawn(63, 4));
+        // not traced, or in part: the map gives the rest
+        assert!(projector_map_drawn(0.0) && projector_map_drawn(0.75));
+        assert!(!projector_map_drawn(1.0));
     }
 
     #[test]
