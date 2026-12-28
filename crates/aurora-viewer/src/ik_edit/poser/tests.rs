@@ -370,6 +370,13 @@ fn a_switched_off_joint_keeps_its_pose_through_whole_pose_changes() {
         if step == "reset" {
             assert!(!editor.reset_available(true), "nothing is left to reset");
         }
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        session.set_joints_enabled([finger], true);
+        let pose = &session.pose;
+        assert!(pose.enabled[finger], "{step}: on again");
+        assert!(near(pose.rotations[finger], own), "{step}: its pose is back");
+        assert_eq!(pose.origin[finger], before.origin[finger], "{step}");
+        assert_eq!(pose.hold_rotation[finger], before.hold_rotation[finger], "{step}");
     }
 }
 /// A selective load fits a whole place without turning the joints above it
