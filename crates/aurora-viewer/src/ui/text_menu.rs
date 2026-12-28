@@ -253,8 +253,9 @@ impl TextMenu {
         self.open.is_some()
     }
 
-    /// Screen rect of the open menu once laid out (tests and callers that
-    /// click a row without knowing its serial).
+    /// Screen rect of the open menu once laid out (tests that click a row
+    /// without knowing its serial).
+    #[cfg(test)]
     pub(crate) fn open_rect(&self, ctx: &Context) -> Option<egui::Rect> {
         let open = self.open.as_ref()?;
         ctx.memory(|m| m.area_rect(Id::unique("text_field_menu").with((ctx.viewport_id(), open.serial))))

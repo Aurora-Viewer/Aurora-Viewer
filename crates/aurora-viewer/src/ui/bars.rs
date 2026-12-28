@@ -2833,9 +2833,12 @@ fn location_field_scoped(
             == Some(egui::LayerId::new(egui::Order::Foreground, list_id));
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     // A right-click Paste takes the keyboard for a frame. The text menu uses
-    // open_bool, so Popup::is_any_open never sees it: also ask text_menu.
-    let popup_open = egui::Popup::is_any_open(ui.ctx()) || crate::ui::text_menu::holds_field(ui.ctx(), id);
-    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !popup_open;
+    // open_bool, so Popup::is_any_open never sees it: also ask text_menu for
+    // focus-loss dismissal. Escape still dismisses while that hold is active
+    // (and surrenders focus: the menu must not put it back on Escape alone).
+    let text_menu_hold = crate::ui::text_menu::holds_field(ui.ctx(), id);
+    let popup_open = egui::Popup::is_any_open(ui.ctx()) || text_menu_hold;
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
     if enter {
         let typed = std::mem::take(text);
         panels.nav_edit = None;

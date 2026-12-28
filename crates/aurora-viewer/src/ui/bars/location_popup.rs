@@ -177,9 +177,10 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Sta
                 });
             });
         });
-    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape))
-        && !egui::Popup::is_any_open(&ctx)
-        && !crate::ui::text_menu::holds_field(&ctx, field_id());
+    // Escape dismisses the editor even while the text-menu hold is active
+    // (the previous frame's hold used to leave the editor open after Escape
+    // only closed the menu). Other egui popups still take Escape first.
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(&ctx);
     let outside = ctx.input(|input| input.pointer.any_pressed())
         && crate::ui::bar_scale::pointer(&ctx).is_some_and(|pos| {
             !shown.response.rect.contains(pos)
@@ -409,6 +410,34 @@ mod tests {
         let mut b = Bench::new();
         b.click(Pos2::new(900.0, 600.0), PointerButton::Primary);
         assert!(!is_open(&b.ctx), "a click outside closes the editor");
+    }
+
+    /// Escape must dismiss the SLURL editor even when the text-menu hold from
+    /// the previous frame is still published (closing only the menu used to
+    /// leave the editor open).
+    #[test]
+    fn escape_dismisses_the_slurl_editor_while_its_text_menu_is_open() {
+        let mut b = Bench::new();
+        b.click(b.field_center(), PointerButton::Secondary);
+        assert!(b.menu.is_open(), "context menu on the SLURL field");
+        assert!(is_open(&b.ctx), "editor stays open under the menu");
+        assert!(
+            crate::ui::text_menu::holds_field(&b.ctx, field_id()),
+            "previous frame published the text-menu hold"
+        );
+        b.frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(!is_open(&b.ctx), "Escape closes the editor while the menu hold is active");
+        assert!(!b.menu.is_open(), "and the text menu is gone with it");
+        assert!(
+            !b.ctx.memory(|m| m.has_focus(field_id())),
+            "Escape does not restore focus to the closed field"
+        );
     }
 
     /// When bar scale differs from the window scale, the TextMenu rect is in
