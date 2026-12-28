@@ -16,7 +16,7 @@ use crate::theme::Palette;
 use crate::ui::menu;
 use crate::ui::snapshot::SnapshotUi;
 use aurora_i18n::tr;
-use egui::{Align2, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::borrow::Cow;
 
 /// The dock's Inventory and Edit buttons (app/photo_inventory.rs,
@@ -239,12 +239,16 @@ impl Viewfinder {
             .response;
         let mut asked = right_clicked(&first);
         if !one {
-            // (their tops in line)
+            let buttons = 1 + DockButton::ALL[ABOVE..]
+                .iter()
+                .filter(|&&b| shown(b, &s.viewfinder, tools.inventory, tools.edit))
+                .count();
+            let top = second_top(screen, first.rect.top(), buttons);
             let second = egui::Area::new(Id::unique("vf_dock_scene"))
                 .order(Order::Foreground)
                 .fade_in(false)
                 .pivot(Align2::RIGHT_TOP)
-                .fixed_pos(Pos2::new(screen.right() - 20.0 - SHUTTER_SIDE - DOCK_GAP, first.rect.top()))
+                .fixed_pos(Pos2::new(screen.right() - 20.0 - SHUTTER_SIDE - DOCK_GAP, top))
                 .show(ctx, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = DOCK_GAP;
@@ -261,7 +265,7 @@ impl Viewfinder {
             self.dock_menu = Some(Pos2::new(dock_left(screen, self.columns), at.y));
             ctx.request_repaint();
         } else {
-            self.dock_menu(ctx, p, s, panel, tools, out);
+            self.dock_menu(ctx, p, screen, s, panel, tools, out);
         }
     }
 
@@ -390,19 +394,32 @@ impl Viewfinder {
 
     /// The dock's right-click menu: each button's name, which presses it,
     /// and a switch that shows or hides it. It stays where it opened while
-    /// the dock changes beside it, and open under its switches.
-    fn dock_menu(&mut self, ctx: &egui::Context, p: &Palette, s: &mut Settings, panel: &mut SnapshotUi, tools: &Tools, out: &mut Vec<Out>) {
+    /// the dock changes beside it (moved clear when a second column comes
+    /// back under it), and open under its switches.
+    #[allow(clippy::too_many_arguments)]
+    fn dock_menu(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        screen: Rect,
+        s: &mut Settings,
+        panel: &mut SnapshotUi,
+        tools: &Tools,
+        out: &mut Vec<Out>,
+    ) {
         let Some(at) = self.dock_menu else {
             return;
         };
         let rows: Vec<DockButton> = DockButton::ALL.into_iter().filter(|&b| tools.tool(b) != DockTool::Absent).collect();
         let width = menu::switch_width(ctx, rows.iter().map(|b| b.name()));
         // (the menu's own margins, and a gap before the dock)
-        let pos = Pos2::new(at.x - width - 16.0, at.y);
+        let right = at.x.min(dock_left(screen, self.columns));
+        let pos = Pos2::new(right - width - 16.0, at.y);
         let mut open = true;
         let mut pressed = None;
         let prefs = &mut s.viewfinder;
-        menu::popup_at(ctx, Id::unique("vf_dock_menu"), pos, &mut open, p, |ui| {
+        let id = Id::unique("vf_dock_menu");
+        menu::popup_at(ctx, id, pos, &mut open, p, |ui| {
             menu::fixed_width(ui, width, |ui| {
                 for &b in &rows {
                     let blocked = tools.tool(b) == DockTool::Blocked;
@@ -429,6 +446,15 @@ impl Viewfinder {
                 }
             });
         });
+        // the arrow keys give the keyboard to a menu's rows: here they move
+        // the avatar and the camera, and Enter is the shutter
+        if let Some(row) = ctx.memory(|m| m.focused())
+            && ctx
+                .read_response(row)
+                .is_some_and(|r| r.layer_id == LayerId::new(Order::Foreground, id))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(row));
+        }
         if let Some(b) = pressed {
             open = false;
             self.press(b, s, panel, out);
@@ -437,14 +463,37 @@ impl Viewfinder {
             self.dock_menu = None;
         }
     }
+
+    /// Escape closes the dock's menu, and nothing else: the press is taken
+    /// out of the `events` egui is about to give the build tools and their
+    /// pickers too. True when it was open.
+    pub fn escape_dock_menu(&mut self, events: Option<&mut Vec<egui::Event>>) -> bool {
+        let open = self.dock_menu.take().is_some();
+        if open && let Some(events) = events {
+            events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+        }
+        open
+    }
 }
 
 /// Where a right click landed on this part of the dock, whatever is under it
 /// there: a button, a greyed one, the shutter, or the gap between two.
 fn right_clicked(area: &egui::Response) -> Option<Pos2> {
-    let at = area
-        .ctx
-        .input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten())?;
+    // (not while the left button holds the shutter)
+    let at = area.ctx.input(|i| {
+        (i.pointer.secondary_clicked() && !i.pointer.primary_down())
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    })?;
     // (not through the menu, or a window over the dock)
     (area.rect.contains(at) && area.ctx.layer_id_at(at) == Some(area.layer_id)).then_some(at)
 }
@@ -471,6 +520,14 @@ const DOCK_CLEAR: f32 = 58.0;
 fn dock_columns(room: f32, buttons: usize) -> usize {
     let height = buttons as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM;
     if height <= room { 1 } else { 2 }
+}
+
+/// The top of the second column of `buttons`: in line with the first one's
+/// (`first`), higher when that one, short of hidden buttons, starts too low
+/// for it.
+fn second_top(screen: Rect, first: f32, buttons: usize) -> f32 {
+    let height = buttons as f32 * (DOCK_SIDE + DOCK_GAP) - DOCK_GAP;
+    first.min(screen.bottom() - DOCK_CLEAR - height)
 }
 
 /// Left of the dock: where its panels open and the windows over the picture

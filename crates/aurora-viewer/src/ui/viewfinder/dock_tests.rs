@@ -328,6 +328,105 @@ fn only_the_left_button_presses_the_shutter() {
     assert_eq!(run.out, [Out::HalfPress, Out::Release]);
 }
 
+/// The left button holds the shutter, focusing: a right click meanwhile
+/// neither takes the photo nor opens the menu.
+#[test]
+fn a_right_click_leaves_the_held_shutter_alone() {
+    let mut run = Run::new(Prefs::default());
+    let at = run.shutter();
+    let button = |button, pressed| {
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    run.frame(vec![egui::Event::PointerMoved(at)]);
+    run.frame(button(egui::PointerButton::Primary, true));
+    run.idle();
+    run.right(at);
+    assert_eq!(run.out, [Out::HalfPress]);
+    assert!(run.v.dock_menu.is_none());
+    run.frame(button(egui::PointerButton::Primary, false));
+    run.idle();
+    assert_eq!(run.out, [Out::HalfPress, Out::Release]);
+}
+
+/// 864 points high, two buttons hidden: one column. All shown again, the
+/// second one comes back where the menu stood: the menu moves clear of it.
+#[test]
+fn the_menu_moves_clear_of_a_second_column_that_comes_back() {
+    let mut run = Run::new(hiding(&[DockButton::Pad, DockButton::Poser]));
+    run.screen = screen(864.0);
+    run.idle();
+    run.right(run.slot(0));
+    assert_eq!(run.v.columns, 1);
+    run.left(run.text(tr!("photo-vf-dock-show-all")).expect("listed"));
+    assert_eq!(run.v.columns, 2);
+    let place = |id| run.ctx.memory(|m| m.area_rect(Id::unique(id))).expect("drawn");
+    let (menu, second) = (place("vf_dock_menu"), place("vf_dock_scene"));
+    assert!(menu.right() <= second.left(), "{menu:?} {second:?}");
+}
+
+/// The first column short of its buttons starts lower: the second one, whole,
+/// still ends above the bottom bar.
+#[test]
+fn the_second_column_stays_above_the_bottom_bar() {
+    for (height, hidden) in [(720.0, 4), (640.0, 5), (620.0, 6), (640.0, 0)] {
+        let mut run = Run::new(hiding(&DockButton::ALL[..hidden]));
+        run.screen = screen(height);
+        run.idle();
+        assert_eq!(run.v.columns, 2, "{height}, {hidden} hidden");
+        let second = run.ctx.memory(|m| m.area_rect(Id::unique("vf_dock_scene"))).expect("two columns");
+        assert!(
+            second.bottom() <= height - DOCK_CLEAR && second.top() >= DOCK_CLEAR,
+            "{height}: {second:?}"
+        );
+    }
+}
+
+/// Escape is the menu's alone, Edit on or off: what reads it from egui (a
+/// placement, a picker) does not see that press.
+#[test]
+fn escape_closes_the_menu_first() {
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut run = Run::new(Prefs::default());
+    run.right(run.slot(0));
+    let mut events = vec![key(egui::Key::Escape), key(egui::Key::A)];
+    assert!(run.v.escape_dock_menu(Some(&mut events)));
+    assert_eq!(events, [key(egui::Key::A)]);
+    assert!(run.v.dock_menu.is_none());
+    // the next one is photo mode's
+    let mut events = vec![key(egui::Key::Escape)];
+    assert!(!run.v.escape_dock_menu(Some(&mut events)));
+    assert_eq!(events.len(), 1);
+}
+
+#[test]
+fn the_arrow_keys_leave_the_keyboard_to_the_shutter() {
+    let mut run = Run::new(Prefs::default());
+    run.right(run.slot(0));
+    for key in [egui::Key::ArrowDown, egui::Key::ArrowUp] {
+        run.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        run.idle();
+        assert!(run.ctx.memory(|m| m.focused()).is_none(), "{key:?}");
+    }
+    assert!(run.v.dock_menu.is_some());
+}
+
 #[test]
 fn a_switch_hides_its_button_and_the_menu_stays() {
     let mut run = Run::new(Prefs::default());

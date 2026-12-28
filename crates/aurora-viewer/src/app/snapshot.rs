@@ -3776,8 +3776,11 @@ LUT_3D_SIZE {n}
     /// the free camera comes
     /// back, the first person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
-        if self.viewfinder_on() && self.snapshots.vf.dock_menu.take().is_some() {
-            return true;
+        if self.viewfinder_on() {
+            let events = self.gfx.as_mut().map(|g| &mut g.egui_state.egui_input_mut().events);
+            if self.snapshots.vf.escape_dock_menu(events) {
+                return true;
+            }
         }
         if self.photo_edit_asks() {
             return true;

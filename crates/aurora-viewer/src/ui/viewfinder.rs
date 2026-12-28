@@ -1947,7 +1947,10 @@ impl Viewfinder {
     /// the dock's menu.
     fn shutter_button(&mut self, ui: &mut egui::Ui, p: &Palette, out: &mut Vec<Out>) {
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SHUTTER_SIDE), Sense::click_and_drag());
-        let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        // (held, it is the button alone that lets go: egui forgets what is
+        // pressed at any button's release, a right click's included)
+        let primary = ui.input(|i| i.pointer.primary_down());
+        let down = primary && (self.mouse_down || resp.is_pointer_button_down_on());
         if down && !self.mouse_down {
             self.mouse_down = true;
             out.push(Out::HalfPress);
