@@ -267,7 +267,13 @@ impl Inventory {
             let since = *self.unresolved_folder_since.entry(id).or_insert(now);
             if now.duration_since(since) < crate::world::inventory::FOLDER_METADATA_WAIT {
                 // Give BulkUpdateInventory / a parent re-list a chance before
-                // moving the folder on the server.
+                // moving the folder on the server. While a root read is
+                // already in flight, defer: mark_unread would reset Fetching
+                // and queue a duplicate listing. Leave recovery_asked clear
+                // so a later poll can still queue once that read finishes.
+                if self.folders.get(&self.root).is_some_and(|f| f.state == FetchState::Fetching) {
+                    continue;
+                }
                 if self.unresolved_folder_recovery_asked.insert(id) {
                     ask_root = true;
                 }
@@ -729,6 +735,88 @@ mod tests {
         assert!(!inv.unresolved_folder_metadata.contains(&bought));
         assert!(
             matches!(&change.operations[..], [Operation::Patch { id: folder, folder: true, body }] if *folder == bought && body["parent_id"].as_uuid() == id(2))
+        );
+    }
+
+    /// While a root listing is already Fetching, metadata recovery must not
+    /// reset it and queue a duplicate read, and must leave recovery_asked
+    /// clear so a later poll can still queue once that in-flight read finishes
+    /// without resolving the folder.
+    #[test]
+    fn unresolved_folder_recovery_defers_while_root_is_fetching() {
+        let mut inv = fixture(FetchState::Fetched);
+        inv.hierarchy_repaired = true;
+        let bought = id(40);
+        let item = object(20, bought);
+        inv.descendents_updated(bought, 1, Vec::new(), vec![item.clone()]);
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: bought,
+                owner_id: inv.owner,
+                version: 1,
+                folders: Vec::new(),
+                items: vec![item],
+            }],
+            true,
+        );
+        assert!(inv.unresolved_folder_metadata.contains(&bought));
+
+        // An unrelated root read is already in flight.
+        inv.mark_unread([inv.root]);
+        inv.request(inv.root);
+        assert_eq!(inv.folders[&inv.root].state, FetchState::Fetching);
+        inv.queue.clear();
+
+        assert!(inv.take_parent_repairs().is_none(), "still within the wait window");
+        assert!(inv.queue.is_empty(), "must not queue a duplicate root listing: {:?}", inv.queue);
+        assert!(
+            !inv.unresolved_folder_recovery_asked.contains(&bought),
+            "recovery_asked only when a recovery read is queued"
+        );
+        assert_eq!(inv.folders[&inv.root].state, FetchState::Fetching);
+
+        // Root completes without naming or parenting the unresolved folder.
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: inv.root,
+                owner_id: inv.owner,
+                version: 6,
+                folders: vec![
+                    InvFolder {
+                        id: id(2),
+                        parent: inv.root,
+                        name: "Lost And Found".into(),
+                        type_default: 16,
+                        version: 5,
+                        ..Default::default()
+                    },
+                    InvFolder {
+                        id: id(3),
+                        parent: inv.root,
+                        name: "Trash".into(),
+                        type_default: 6,
+                        version: 5,
+                        ..Default::default()
+                    },
+                ],
+                items: Vec::new(),
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&inv.root].state, FetchState::Fetched);
+        assert!(inv.unresolved_folder_metadata.contains(&bought));
+        inv.queue.clear();
+
+        assert!(inv.take_parent_repairs().is_none(), "still within the wait window");
+        assert!(
+            inv.unresolved_folder_recovery_asked.contains(&bought),
+            "eligible again once the in-flight root read finished"
+        );
+        assert_eq!(inv.folders[&inv.root].state, FetchState::Fetching, "recovery read queued");
+        assert!(
+            inv.queue.iter().any(|(id, _)| *id == inv.root),
+            "recovery queues the root listing: {:?}",
+            inv.queue
         );
     }
 

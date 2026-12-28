@@ -453,7 +453,10 @@ impl Inventory {
 
     /// Complete UDP InventoryDescendents snapshot. Rejects with the same
     /// stale-listing rule as partial UDP records, including while Fetching,
-    /// without changing HTTP refetch behaviour on [`Self::apply_snapshots`].
+    /// without consuming HTTP's [`Self::changed_while_read`] invalidation:
+    /// a matching InventoryUdpContents must still apply after a newer
+    /// Descendents listing marked the in-flight HTTP read, and that read
+    /// keeps the flag so its older reply is rejected.
     pub(super) fn apply_udp_snapshots(&mut self, contents: Vec<FolderContents>, acknowledge: bool) -> Vec<Uuid> {
         let mut kept = Vec::with_capacity(contents.len());
         let mut stale = Vec::new();
@@ -464,7 +467,18 @@ impl Inventory {
             }
             kept.push(c);
         }
+        // Hold HTTP invalidation aside while the complete UDP snapshot
+        // applies. apply_snapshots owns changed_while_read for HTTP replies;
+        // restoring the flag keeps the pending older reply rejected.
+        let held: Vec<Uuid> = kept
+            .iter()
+            .map(|c| c.folder_id)
+            .filter(|id| self.changed_while_read.remove(id))
+            .collect();
         let mut queued = self.apply_snapshots(kept, acknowledge);
+        for id in held {
+            self.changed_while_read.insert(id);
+        }
         for id in stale {
             if !queued.contains(&id) {
                 queued.push(id);
@@ -2972,6 +2986,96 @@ mod tests {
         assert!(inv.items.contains_key(&Uuid::from_u128(9882)));
         assert_eq!(inv.folders[&folder].state, FetchState::Fetching, "reread queued");
         assert!(!inv.changed_while_read.contains(&folder));
+    }
+
+    /// A complete UDP packet (InventoryDescendents then InventoryUdpContents)
+    /// while Fetching must apply without consuming the pending HTTP read's
+    /// changed_while_read flag, so the older HTTP reply is still rejected and
+    /// cannot wipe the newer membership.
+    #[test]
+    fn complete_udp_while_fetching_keeps_http_invalidation() {
+        let mut inv = fixture();
+        inv.owner = Uuid::from_u128(1);
+        let owner = inv.owner;
+        let folder = Uuid::from_u128(9885);
+        let mk = |n: u128, name: &str| InvItem {
+            id: Uuid::from_u128(n),
+            parent: folder,
+            name: name.into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner,
+            ..Default::default()
+        };
+        inv.descendents_updated(
+            inv.root,
+            5,
+            vec![InvFolder {
+                id: folder,
+                parent: inv.root,
+                name: "Bought".into(),
+                type_default: -1,
+                version: -1,
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+        inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9886, "One")],
+            }],
+            true,
+        );
+        assert_eq!(inv.folders[&folder].info.version, 5);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+
+        inv.mark_unread([folder]);
+        inv.request(folder);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetching);
+
+        // Complete UDP: Descendents (partial records) then InventoryUdpContents.
+        inv.descendents_updated(folder, 6, Vec::new(), vec![mk(9887, "Two")]);
+        assert!(inv.changed_while_read.contains(&folder));
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
+        assert!(
+            inv.apply_udp_snapshots(
+                vec![FolderContents {
+                    folder_id: folder,
+                    owner_id: inv.owner,
+                    version: 6,
+                    folders: Vec::new(),
+                    items: vec![mk(9886, "One"), mk(9887, "Two")],
+                }],
+                true,
+            )
+            .is_empty(),
+            "complete UDP must apply while Fetching"
+        );
+        assert_eq!(inv.folders[&folder].info.version, 6);
+        assert_eq!(inv.folders[&folder].state, FetchState::Fetched);
+        assert!(
+            inv.changed_while_read.contains(&folder),
+            "UDP must leave HTTP invalidation for the pending reply"
+        );
+        assert!(inv.items.contains_key(&Uuid::from_u128(9887)));
+
+        let stale = inv.apply_snapshots(
+            vec![FolderContents {
+                folder_id: folder,
+                owner_id: inv.owner,
+                version: 5,
+                folders: Vec::new(),
+                items: vec![mk(9886, "One")],
+            }],
+            true,
+        );
+        assert_eq!(stale, vec![folder], "older HTTP must not wipe the UDP membership");
+        assert!(inv.items.contains_key(&Uuid::from_u128(9887)));
+        assert_eq!(inv.listing_versions.get(&folder), Some(&6));
     }
 
     /// A delayed older InventoryDescendents listing must not apply folder or
