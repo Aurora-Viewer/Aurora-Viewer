@@ -3064,6 +3064,15 @@ pub struct DepthOfField {
     /// Focus peaking (the photo viewfinder's manual focus): the sharp
     /// edges painted this linear colour.
     pub peaking: Option<[f32; 3]>,
+    /// How strongly small bright points out of focus become discs of light
+    /// (bokeh.rs), 0 (none) to 1.
+    pub highlights: f32,
+    /// The sides of the lens's opening, which what is out of focus takes the
+    /// shape of: under 3, round.
+    pub blades: u32,
+    /// The rim of what is out of focus: -1 a soft edge, 0 even, 1 a bright
+    /// ring.
+    pub rim: f32,
 }
 
 /// The motion blur of a frame, worked out by the viewer (motion_blur.rs).

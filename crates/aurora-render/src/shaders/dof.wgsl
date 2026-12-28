@@ -1,11 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   newview/app_settings/shaders/class1/deferred/cofF.glsl,
 //   newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2007-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Alchemy] newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Zanibar (shaped aperture, spherical aberration)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -19,7 +24,9 @@
 // that only takes samples whose own disk reaches the pixel, so a sharp
 // subject never smears into the blurred background), the near field
 // spread over what is behind it from a dilated tile map of its blur, then
-// both laid over the sharp image at full resolution.
+// both laid over the sharp image at full resolution. The disk has the shape
+// of the lens's opening and its rim (iris.wgsl, joined before this file), as
+// Alchemy's; its small bright points are drawn apart (bokeh.wgsl).
 
 @group(0) @binding(0) var t_a: texture_2d<f32>;
 @group(0) @binding(1) var t_depth: texture_depth_2d;
@@ -44,8 +51,11 @@ struct Dof {
     // in a photo drawn at three times its rows). The circles too small to
     // be drawn are told in the window's pixels: told in the image's, a
     // photo blurred what its viewfinder had shown sharp;
-    // z: the tiles around each one its near blur is looked for in
+    // z: the tiles around each one its near blur is looked for in;
+    // w: the lens's rim (iris_light)
     band: vec4<f32>,
+    // the lens's opening (iris_edge)
+    iris: vec4<f32>,
 };
 @group(0) @binding(5) var<uniform> dof: Dof;
 
@@ -271,14 +281,17 @@ fn fs_blur(in: Out) -> Fields {
     for (var i = 0; i < n; i++) {
         let out = sqrt((f32(i) + 0.5) / f32(n));
         let a = f32(i) * GOLDEN_ANGLE + turn;
-        let dir = vec2<f32>(cos(a), sin(a)) * out;
+        // The disk drawn in to the lens's opening. A pixel gathers what a point
+        // sends it: seen from the pixel, the opening is turned half around.
+        let dir = vec2<f32>(cos(a), sin(a)) * (out * iris_edge(dof.iris, a + 3.14159265));
         // whole texels: a filtered sample would blend a sharp edge's circle
         // with the background's and carry its colour into the blur
         if (gather_far) {
             let q = clamp(vec2<i32>(floor(in.clip.xy + dir * own)), vec2<i32>(0), last);
             let s = textureLoad(t_a, q, 0);
             // a sample counts when its own disk reaches this pixel
-            let wf = clamp(max(-s.a * 0.5, 0.0) - out * own + 1.0, 0.0, 1.0);
+            let sf = max(-s.a * 0.5, 0.0);
+            let wf = clamp(sf - out * own + 1.0, 0.0, 1.0) * iris_light(dof.band.w, min(out * own / max(sf, 0.5), 1.0));
             mine += s.rgb * wf;
             mine_w += wf;
         }
@@ -311,7 +324,7 @@ fn fs_blur(in: Out) -> Fields {
             let wn = clamp(sn - out * reach + 0.5, 0.0, 1.0);
             // its light spread over its disk: the share that falls here (only
             // what is really out of focus covers what is behind it)
-            var e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px);
+            var e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px) * iris_light(dof.band.w, min(out * reach / max(sn, 0.5), 1.0));
             if (c0 > 0.0) {
                 e *= in_front(sn, c0);
             }

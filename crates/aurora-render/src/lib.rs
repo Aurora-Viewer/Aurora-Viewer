@@ -142,6 +142,7 @@ pub use device_lost::{
     GPU_WORK_NONE, GPU_WORK_VERDICTS, ever_lost, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload,
     is_drop_loss_panic, is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
 };
+mod bokeh;
 mod dof;
 mod drawn_pick;
 mod equirect;

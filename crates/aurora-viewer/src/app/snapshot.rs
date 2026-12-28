@@ -2140,9 +2140,7 @@ impl App {
     /// interface or the HUDs (`photo_overlays`).
     fn photo_tiles(&self, renderer: &Renderer, size: (u32, u32), overlaid: bool) -> Vec<snapshot::TilePass> {
         let bloom = if self.settings.bloom { self.settings.bloom_strength } else { 0.0 };
-        let dof = self
-            .photo_dof_max_coc(size, renderer.size())
-            .map_or(0, aurora_render::dof_tile_reach);
+        let dof = self.photo_dof_reach(size, renderer.size());
         let scale = snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent);
         let contact = aurora_render::contact_tile_reach(self.settings.contact_shadows, scale);
         let soft = aurora_render::soft_shadow_tile_reach(self.settings.soft_shadows);
@@ -4484,9 +4482,10 @@ LUT_3D_SIZE {n}
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
-                // dof[:<f-number>[:<largest blur>[:<quality>]]]
+                // dof[:<f-number>[:<largest blur>[:<quality>[:<bokeh>]]]]
                 dof: (kind.ends_with("dof") && kind != "prefs-dof").then(|| {
                     let mut lens = mode.split(':').skip(1).map(|v| v.trim().parse::<f32>().ok());
+                    let bokeh = mode.split(':').nth(4).map_or_else(Default::default, super::dof::parse_bokeh);
                     let mut dof = crate::dof::PhotoDof {
                         enabled: true,
                         f_number: lens.next().flatten().unwrap_or(1.4),
@@ -4494,6 +4493,7 @@ LUT_3D_SIZE {n}
                         distance: 3.3,
                         max_coc: lens.next().flatten(),
                         quality: lens.next().flatten(),
+                        bokeh,
                     };
                     dof.sanitize();
                     dof

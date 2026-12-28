@@ -6355,16 +6355,17 @@ fn dof_targets(
     device: &wgpu::Device,
     post: &crate::dof::PostInputs,
     size: (u32, u32),
+    (lens, cutout): (&crate::DepthOfField, bool),
     lost: bool,
 ) -> bool {
     let d = dof.get_or_insert_with(|| crate::dof::Dof::new(device, HDR_FORMAT));
-    if d.has_targets(size) {
+    if d.has_targets(size, lens, cutout) {
         return true;
     }
     if !oom.extras_ready(Instant::now()) {
         return false;
     }
-    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, HDR_FORMAT, post));
+    let (_, refused) = crate::gpu_alloc::scoped(device, || d.ensure_targets(device, size, lens, cutout, HDR_FORMAT, post));
     if first_use(oom, "depth of field", false, refused && !lost) {
         d.release();
         return false;
@@ -23122,6 +23123,7 @@ impl Backend {
                         glow: &self.glow.views[1],
                     },
                     post_size,
+                    (params, f.cutout),
                     self.lost.get(),
                 ) =>
             {
