@@ -3366,6 +3366,8 @@ pub(crate) struct Backend {
     film_dlss_retried: bool,
     /// `SnapshotSpec::id` of the snapshot `snapshot_window` stands for.
     snapshot_id: u32,
+    /// `SnapshotSpec::preview` of it.
+    snapshot_preview: bool,
     /// Video memory the size-dependent render targets took when last made,
     /// and their pixels (`RenderStats::target_bytes_per_pixel`); the TAA
     /// history, made apart, in `taa_bytes`.
@@ -6067,6 +6069,95 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     refused
 }
 
+/// What a frame that draws the blended faces is for, see [`blend_target`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlendFrame {
+    Window,
+    /// A photo's preview (`SnapshotSpec::preview`).
+    Preview,
+    /// A photo, a 360° face or a film frame.
+    Photo,
+}
+
+/// A target of the blended faces' order made on its first use with `make`,
+/// checked: `None` while refused or waiting, and the frame draws them
+/// without it ([`blend_outcome`]). Only the window waits between its tries.
+fn blend_target<T>(
+    oom: &mut crate::gpu_alloc::Refusals,
+    device: &wgpu::Device,
+    lost: bool,
+    frame: BlendFrame,
+    exact: bool,
+    make: impl FnOnce(&wgpu::Device) -> T,
+) -> Option<T> {
+    let now = Instant::now();
+    if frame == BlendFrame::Window && !oom.blend_ready(exact, now, WATER_COPY_IDLE) {
+        return None;
+    }
+    let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
+    // (a lost device's refusals are the device-loss path's, `lost`)
+    let refused = (refused && !lost) || crate::gpu_alloc::first_use_refused();
+    blend_outcome(oom, frame, exact, refused, now).then_some(made)
+}
+
+/// The outcome of that target; whether the frame draws into it. A photo keeps
+/// the order its faces came in: refused, its frame is lost, as for the render
+/// targets. A preview is drawn without it, and leaves the window's waits as
+/// they are: its size is not the window's.
+fn blend_outcome(oom: &mut crate::gpu_alloc::Refusals, frame: BlendFrame, exact: bool, refused: bool, now: Instant) -> bool {
+    let what = if exact { "blend order fronts" } else { "rigged blend layers depth" };
+    match frame {
+        BlendFrame::Photo => {
+            first_use(oom, what, true, refused);
+            true
+        }
+        BlendFrame::Preview => !refused,
+        BlendFrame::Window => {
+            if oom.blend(exact, refused, now) {
+                let without = if exact { "in another order" } else { "drawn without it" };
+                log::warn!("{what}: out of video memory, the transparent surfaces {without} for now");
+            }
+            !refused
+        }
+    }
+}
+
+/// The order the rigged blended faces are drawn in when `mode` is asked,
+/// without the copy of the depth `Layered` draws into (`made`,
+/// `Targets::blend_layers`): the one that draws them the same way into the
+/// scene depth itself. (`Layers` does so in its own arm: `Split`, close to
+/// it, has a body add-on show in speckles through a sheer dress, #1300.)
+fn blend_order_of(mode: RiggedBlendDepth, made: bool) -> RiggedBlendDepth {
+    match mode {
+        RiggedBlendDepth::Layered if !made => RiggedBlendDepth::Write,
+        mode => mode,
+    }
+}
+
+/// The blended faces `from..to` in the calls that draw them back to front:
+/// `draw(first, count, glow)`, `glow` when the last of them adds its glow
+/// (`glows`), before the next. `turned`: the faces are given nearest first,
+/// for `RiggedBlendDepth::Exact`, and are drawn without it: one by one from
+/// the last, until the viewer gives them sorted (the window's from its next
+/// frame or two, `RenderStats::blend_exact_refused`; the second camera's
+/// and a photo's preview's never, #7166).
+fn blend_calls(from: u32, to: u32, turned: bool, glows: impl Fn(u32) -> bool, mut draw: impl FnMut(u32, u32, bool)) {
+    if turned {
+        for i in (from..to).rev() {
+            draw(i, 1, glows(i));
+        }
+        return;
+    }
+    let mut start = from;
+    for i in from..to {
+        if glows(i) {
+            draw(start, i + 1 - start, true);
+            start = i + 1;
+        }
+    }
+    draw(start, to - start, false);
+}
+
 /// How long `Targets::water_copy` is kept unused before it is let go: a
 /// shower that stops and starts again does not make it anew each time. Also
 /// how long the large sets that can wait do so after a required target was
@@ -8247,6 +8338,7 @@ impl Backend {
             aside: None,
             film_dlss_retried: false,
             snapshot_id: 0,
+            snapshot_preview: false,
             target_bytes: None,
             taa_bytes: 0,
             water_copy_idle: None,
@@ -14846,9 +14938,12 @@ impl Backend {
     fn begin_snapshot(&mut self, s: SnapshotSpec, film: bool) {
         let held = self.cube_hold && self.snapshot_window.is_some();
         self.snapshot_id = s.id;
+        self.snapshot_preview = s.preview;
         if !held {
             self.snapshot_window = Some((self.config.width, self.config.height));
         }
+        // (a film's targets are made beside the window's, which wait then)
+        self.oom.photo = !film;
         let same = held && (self.config.width, self.config.height) == (s.width, s.height);
         // the stochastic transparency's targets go before the photo's memory
         // is taken: its tiles (and the 360° faces) draw the sorted order
@@ -15108,6 +15203,7 @@ impl Backend {
         let Some((w, h)) = self.snapshot_window.take() else {
             return;
         };
+        self.oom.photo = false;
         // the video memory at the photo's peak (its targets still alive)
         let live = self.device.get_internal_counters().hal;
         log::info!(
@@ -15432,9 +15528,12 @@ impl Backend {
         packet.drawn.clear();
         let mirror_size = desktop_size;
         let mut first = world.backends[0].render_view(packet);
-        let _second = world.backends[1].render_view(other);
+        let second = world.backends[1].render_view(other);
         world.drew = true;
         first.stats = with_eye_probes(first.stats, &world.backends);
+        // (one eye without memory for the exact order: both come sorted, so
+        // that they show the same)
+        first.stats.blend_exact_refused |= second.stats.blend_exact_refused;
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
@@ -16589,6 +16688,7 @@ impl Backend {
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
+        stats.blend_exact_refused = self.oom.exact_refused;
         stats.window_refused = self.first_configuration.given_up();
         // (nor the Weather window's buttons, sent with this frame alone: the
         // window may be outside, in use, while the viewer's takes no frames)
@@ -21683,12 +21783,19 @@ impl Backend {
             RiggedBlendDepth::Layered | RiggedBlendDepth::Layers => lists.blend_depth > 0,
             _ => false,
         };
+        let photo = self.snapshot_window.is_some();
+        let frame = match (photo, self.snapshot_preview) {
+            (false, _) => BlendFrame::Window,
+            (true, true) => BlendFrame::Preview,
+            (true, false) => BlendFrame::Photo,
+        };
         if layers_wanted && self.targets.blend_layers.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
-            let (layers, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lost = self.lost.get();
+            self.targets.blend_layers = blend_target(&mut self.oom, &self.device, lost, frame, false, |device| {
                 make_view(
-                    &self.device,
+                    device,
                     "rigged blend layers depth",
                     size.width,
                     size.height,
@@ -21697,21 +21804,37 @@ impl Backend {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 )
             });
-            self.targets.blend_layers = Some(layers);
-            // refused, this frame is lost; the next ones make every target
-            // again
-            first_use(&mut self.oom, "rigged blend layers depth", true, refused && !self.lost.get());
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
         // (the size of the scene depth)
-        if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
+        // (refused, the viewer gives the faces sorted from its next frames,
+        // `RenderStats::blend_exact_refused`: the fronts are then tried here,
+        // for as long as that order is the one asked. Not during a film rendered
+        // to files, which keeps the order it began in: nothing would use them)
+        let exact_wanted = exact_mode || (lists.blend_exact_held && !photo && f.film_job.is_none());
+        if exact_wanted && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
-            let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                crate::blend_exact::Lists::new(&self.device, (size.width, size.height), DEPTH_FORMAT)
-            });
+            let lost = self.lost.get();
+            let ready = self.oom.blend_ready(true, Instant::now(), WATER_COPY_IDLE);
+            let order = blend_target(&mut self.oom, &self.device, lost, frame, true, |device| {
+                crate::blend_exact::Lists::new(device, (size.width, size.height), DEPTH_FORMAT)
+            })
+            .flatten();
+            if !photo {
+                // (a window too large for them is no lack of memory: the
+                // faces come as asked, for a photo of another size)
+                let max = self.device.limits().max_storage_buffer_binding_size;
+                let refused = crate::blend_exact::out_of_memory(order.is_some(), (size.width, size.height), max);
+                if self.oom.exact_outcome(refused, ready) {
+                    log::info!(
+                        "blend order fronts: a target the frames need was refused: the transparent surfaces in another order for {} s from then",
+                        WATER_COPY_IDLE.as_secs()
+                    );
+                }
+            }
             self.targets.blend_exact = order;
-            first_use(&mut self.oom, "blend order fronts", true, refused && !self.lost.get());
         }
+        stats.blend_exact_refused = self.oom.exact_refused;
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
         // views until the larger one is there mix what found no page.)
@@ -21848,17 +21971,16 @@ impl Backend {
         };
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
+        let turned = exact_mode && exact.is_none();
+        let glows = |i: u32| glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false);
         let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
-            let mut start = from;
-            for i in from..to {
-                if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
-                    continue;
+            blend_calls(from, to, turned, glows, |first, count, glow| {
+                draw_covered(pass, pipe, (b0 + first as u64 * stride, count), first, test);
+                if glow {
+                    let last = first + count - 1;
+                    draw(pass, &self.pipelines.glow_water, (b0 + last as u64 * stride, 1));
                 }
-                draw_covered(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start, test);
-                draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
-                start = i + 1;
-            }
-            draw_covered(pass, pipe, (b0 + start as u64 * stride, to - start), start, test);
+            });
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -22356,7 +22478,7 @@ impl Backend {
             // (the frame group without the scene copy and the depth: the
             // depth is written here, and fs_blend reads neither; with the
             // occlusion's depth, which is not written here)
-            match lists.blend_depth_mode {
+            match blend_order_of(lists.blend_depth_mode, self.targets.blend_layers.is_some()) {
                 // the lists could not be made: as the Legacy Viewer
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
@@ -22408,43 +22530,48 @@ impl Backend {
                 RiggedBlendDepth::Layers => {
                     // object by object as `Split`, on a copy of the depth,
                     // each object's fringes then hiding behind them what is
-                    // drawn after them (#1300)...
+                    // drawn after them (#1300)... (Without room for the
+                    // copy, on the scene depth itself: the faces look the
+                    // same, and their fringes may hide the glass, water and
+                    // particles drawn after them, #7166.)
                     let t = &self.targets;
-                    if let Some((layers_tex, layers)) = &t.blend_layers {
+                    let mut pass = if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass =
-                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
-                        bind_mesh(&mut pass, &self.groups.blend);
-                        let mut from = 0;
-                        for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
-                            if end <= from {
-                                continue;
-                            }
-                            let run = (b0 + from as u64 * stride, end - from);
-                            if lists.blend_depth_quiet.binary_search(&end).is_ok() {
-                                // eyelashes and brows, drawn before the hair:
-                                // their depth where nearly opaque only (a
-                                // lash itself, in front of a strand), then
-                                // their colour, so that neither their
-                                // card's nearly empty part nor their lashes
-                                // blurred into a band by the mipmaps cut
-                                // the hair drawn after them in straight
-                                // edges (#2121)
-                                draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
-                                blended(&mut pass, colour, from, end, Coverage::All);
-                            } else {
-                                blended(&mut pass, solid, from, end, Coverage::Half);
-                                draw_covered(&mut pass, fringe, run, from, fringe_test);
-                                // Only subsequent runs read this temporary
-                                // depth. The last one's colour is complete.
-                                if end < n_depth {
-                                    draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
-                                }
-                            }
-                            from = end;
+                        begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers)
+                    } else {
+                        begin_scene_b(&mut encoder, t, "scene b rigged blend", false, true)
+                    };
+                    bind_mesh(&mut pass, &self.groups.blend);
+                    let mut from = 0;
+                    for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
+                        if end <= from {
+                            continue;
                         }
+                        let run = (b0 + from as u64 * stride, end - from);
+                        if lists.blend_depth_quiet.binary_search(&end).is_ok() {
+                            // eyelashes and brows, drawn before the hair:
+                            // their depth where nearly opaque only (a
+                            // lash itself, in front of a strand), then
+                            // their colour, so that neither their
+                            // card's nearly empty part nor their lashes
+                            // blurred into a band by the mipmaps cut
+                            // the hair drawn after them in straight
+                            // edges (#2121)
+                            draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
+                            blended(&mut pass, colour, from, end, Coverage::All);
+                        } else {
+                            blended(&mut pass, solid, from, end, Coverage::Half);
+                            draw_covered(&mut pass, fringe, run, from, fringe_test);
+                            // For the runs after this one: the last one's
+                            // colour is complete.
+                            if end < n_depth {
+                                draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
+                            }
+                        }
+                        from = end;
                     }
+                    drop(pass);
                     // ...and in the scene depth only where at least half
                     // covered, for what is drawn after them (#556)
                     let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
@@ -24852,6 +24979,73 @@ mod tests {
         ] {
             assert!(!made_again.serves(), "{why}");
         }
+    }
+
+    /// #7166: the arm of `Layered` draws nothing but a depth without the
+    /// copy it draws into, so the faces go to another. `Layers` stays: its
+    /// arm draws on the scene depth then.
+    #[test]
+    fn the_rigged_blended_faces_are_drawn_without_the_copy_of_the_depth() {
+        use RiggedBlendDepth as Order;
+        assert_eq!(blend_order_of(Order::Layered, false), Order::Write);
+        for order in [
+            Order::Write,
+            Order::HalfCovered,
+            Order::Runs,
+            Order::Split,
+            Order::Exact,
+            Order::Layers,
+        ] {
+            assert_eq!(blend_order_of(order, false), order, "needs no copy");
+        }
+        for order in [Order::Layers, Order::Layered] {
+            assert_eq!(blend_order_of(order, true), order);
+        }
+    }
+
+    /// #7166: a preview without room for the order's targets is drawn without
+    /// them. Lost as a photo is, it took the world with it for a moment, and
+    /// kept the window without them for another minute.
+    #[test]
+    fn a_preview_refused_the_blend_order_is_drawn_and_leaves_the_window_as_it_is() {
+        let now = Instant::now();
+        let later = |seconds| now + std::time::Duration::from_secs(seconds);
+        for exact in [false, true] {
+            let ready = |oom: &crate::gpu_alloc::Refusals, at| oom.blend_ready(exact, at, WATER_COPY_IDLE);
+            let mut oom = crate::gpu_alloc::Refusals::default();
+            assert!(!blend_outcome(&mut oom, BlendFrame::Preview, exact, true, now), "drawn without it");
+            assert!(!oom.targets, "the world stays");
+            assert!(ready(&oom, now), "the window tries as soon as before");
+
+            // nor does it end the window's own wait, refused or not
+            assert!(!blend_outcome(&mut oom, BlendFrame::Window, exact, true, now));
+            for refused in [true, false] {
+                assert_eq!(blend_outcome(&mut oom, BlendFrame::Preview, exact, refused, now), !refused);
+                assert!(!ready(&oom, later(1)) && ready(&oom, later(2)));
+            }
+            assert!(!oom.targets);
+
+            // a photo is given up instead of drawn in another order
+            oom.photo = true;
+            assert!(blend_outcome(&mut oom, BlendFrame::Photo, exact, true, now));
+            assert!(oom.targets);
+            // (the window, back after it, has its own wait alone)
+            oom.photo = false;
+            assert!(!ready(&oom, later(1)) && ready(&oom, later(2)));
+        }
+    }
+
+    /// #7166: faces given nearest first and drawn without the exact order are
+    /// drawn from the last, each glow still right after its face.
+    #[test]
+    fn faces_given_nearest_first_are_drawn_from_the_last_without_the_exact_order() {
+        let calls = |turned| {
+            let mut calls = Vec::new();
+            blend_calls(2, 6, turned, |i| i == 3, |first, count, glow| calls.push((first, count, glow)));
+            calls
+        };
+        assert_eq!(calls(false), [(2, 2, true), (4, 2, false)]);
+        assert_eq!(calls(true), [(5, 1, false), (4, 1, false), (3, 1, true), (2, 1, false)]);
     }
 
     #[test]
