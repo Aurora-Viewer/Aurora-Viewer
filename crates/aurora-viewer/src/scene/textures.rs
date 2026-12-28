@@ -16314,6 +16314,7 @@ mod tests {
         let me = Uuid::from_u128(0xA1);
         b.s.set_agent(&me);
         let id = Uuid::from_u128(0x2864);
+        b.s.entries.insert(id, entry(None, 100.0));
         assert!(b.s.acquire_known(&mut Slots::default(), id, &host(0xA1), ReadAs::Color).is_some());
         assert!(b.s.host_bakes.contains(&id) && b.s.entries[&id].urgent);
         let TexSource::Host { region, .. } = b.s.entries[&id].source else {
