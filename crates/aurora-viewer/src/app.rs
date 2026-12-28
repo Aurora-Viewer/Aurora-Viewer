@@ -9074,8 +9074,9 @@ impl App {
         if closing(&ui::chat::popout::floater_id(None)) && self.settings.nearby_chat_window == crate::settings::NearbyChatWindow::Detached {
             self.settings.nearby_chat_window = crate::settings::NearbyChatWindow::Hidden;
         }
-        let contacts = self.panels.contacts && !closing("contacts");
-        self.settings.contacts.remember_window(contacts);
+        // (nor may the next session open it again: the panels outlive a logout)
+        self.panels.contacts &= !closing("contacts");
+        self.settings.contacts.remember_window(self.panels.contacts);
     }
 
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
