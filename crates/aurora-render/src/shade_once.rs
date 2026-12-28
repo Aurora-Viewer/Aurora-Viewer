@@ -285,6 +285,38 @@ mod tests {
         assert!(object.contains(&format!("const ONCE_FRONT: u32 = {RECORDS:#x}u;")));
     }
 
+    /// The normal the prepass stores for a pixel, read back by the lighting
+    /// pass, both through their production functions: exact along the axes,
+    /// a hair away elsewhere. A Mac read every one as straight up.
+    #[test]
+    fn a_stored_normal_comes_back_as_it_was_gpu() {
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let functions: String = ["oct_encode", "once_oct_decode", "once_normal_bits", "once_normal"]
+            .map(|name| crate::blend_tests::shader_function(&object, name, &[]))
+            .concat();
+        let source = format!("{functions}fn rule(v: vec4<f32>) -> f32 {{ return once_normal(once_normal_bits(v.xyz))[u32(v.w)]; }}");
+        let mut normals = Vec::new();
+        for x in -4..=4 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    if (x, y, z) != (0, 0, 0) {
+                        normals.push(glam::Vec3::new(x as f32, y as f32, z as f32).normalize());
+                    }
+                }
+            }
+        }
+        let inputs: Vec<[f32; 4]> = normals.iter().flat_map(|n| [0.0, 1.0, 2.0].map(|axis| [n.x, n.y, n.z, axis])).collect();
+        let Some(values) = crate::blend_tests::evaluate(&source, &inputs) else {
+            return;
+        };
+        for (n, back) in normals.iter().zip(values.chunks_exact(3)) {
+            let back = glam::Vec3::from_slice(back);
+            let along_an_axis = n.abs().max_element() == 1.0;
+            let allowed = if along_an_axis { 0.0 } else { 1e-4 };
+            assert!((back - *n).length() <= allowed, "{n} came back as {back}");
+        }
+    }
+
     #[test]
     fn the_targets_are_made_only_where_the_pass_can_light() {
         let fits = Limits::default();
