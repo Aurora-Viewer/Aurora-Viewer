@@ -6436,18 +6436,23 @@ impl App {
     fn escape_reset_camera_view(&mut self) {
         if self.vr_mode.is_none() {
             self.world.cancel_friend_join();
-            if self.autopilot.is_some() || self.follow_recovery.is_some() {
+            if self.autopilot.is_some() || self.follow_recovery.is_some() || self.world.following_avatar.is_some() {
                 if self.camera.on_avatar() {
                     self.stop_autopilot(true);
                     return;
                 }
                 if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
                     self.stop_autopilot(true);
-                } else if self.camera.settled_except_animation() {
+                } else if self.camera.settled_except_animation() && (self.autopilot.is_some() || self.follow_recovery.is_some()) {
                     // A reset glide is still running toward the avatar:
                     // leave it to finish (the next Escape, once landed,
                     // cancels) instead of restarting it, which repeated
                     // presses would prolong indefinitely.
+                    return;
+                }
+                if self.autopilot.is_none() && self.follow_recovery.is_none() {
+                    // Waiting follow with no active pilot/recovery: stop intent.
+                    self.stop_autopilot(true);
                     return;
                 }
             }
@@ -13542,6 +13547,7 @@ impl App {
             self.input = input;
         }
         self.update_autopilot(dt);
+        self.process_follow_lure_auto_accept();
         self.update_selection_turn(dt);
         self.vr_update_body_follow(typing, dt);
         if self.in_world() && self.settings.automatic_land {

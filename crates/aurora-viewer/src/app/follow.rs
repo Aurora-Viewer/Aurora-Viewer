@@ -6,6 +6,7 @@ pub(super) struct Recovery {
     leader: uuid::Uuid,
     started: Instant,
     pub arrived: bool,
+    accepted_lure: bool,
 }
 
 /// Where a recovery teleport beside the leader would go.
@@ -76,7 +77,6 @@ impl App {
         if actions.save {
             self.settings.save();
         }
-        self.process_follow_lure_auto_accept();
     }
 
     pub(super) fn recover_blocked_follow(&mut self) -> bool {
@@ -116,6 +116,7 @@ impl App {
             leader,
             started: Instant::now(),
             arrived: !self.world.teleporting,
+            accepted_lure: false,
         });
         self.world.following_avatar = Some(leader);
         self.follow_ui.open = true;
@@ -160,6 +161,10 @@ impl App {
                             self.world.agent.position
                         });
                     }
+                } else if recovery.accepted_lure && self.settings.follow.auto_accept_teleport_from_followed {
+                    // Arrived, but leader not targetable yet: wait for reappearance.
+                    self.follow_recovery = None;
+                    self.keep_follow_intent_for_missing_target(leader);
                 }
             }
         }
@@ -229,6 +234,7 @@ impl App {
             leader,
             started: Instant::now(),
             arrived: !self.world.teleporting,
+            accepted_lure: false,
         });
         self.world.following_avatar = Some(leader);
         self.follow_ui.open = true;
@@ -255,6 +261,7 @@ mod tests {
             leader: uuid::Uuid::from_u128(7),
             started: now,
             arrived: false,
+            accepted_lure: false,
         };
         assert_eq!(recovery.step(now, true, false, false), RecoveryStep::Wait);
         assert_eq!(recovery.step(now, false, false, false), RecoveryStep::Wait);

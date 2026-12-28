@@ -244,12 +244,20 @@ impl App {
             pilot.set_follow_distance(self.settings.follow.bounded_distance(), agent.position);
         }
         pilot.observe_avatar(target, agent.position);
+        let resume_same_follow = follow && self.world.following_avatar == Some(id) && self.follow_ui.target_missing;
+        let pending_follow_lure = self.world.teleport_invites.pending_follow_lure;
+        let follow_session = self.world.teleport_invites.follow_session;
         self.stop_autopilot(true);
         self.world.following_avatar = pilot.leader;
         if follow {
             ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
-            self.world.teleport_invites.follow_session = self.world.teleport_invites.follow_session.wrapping_add(1);
-            self.world.teleport_invites.clear_pending_follow_lure();
+            if resume_same_follow {
+                self.world.teleport_invites.follow_session = follow_session;
+                self.world.teleport_invites.pending_follow_lure = pending_follow_lure;
+            } else {
+                self.world.teleport_invites.follow_session = follow_session.wrapping_add(1);
+                self.world.teleport_invites.clear_pending_follow_lure();
+            }
         }
         self.follow_ui.target_missing = false;
         self.follow_ui.target_missing_since = None;
@@ -262,11 +270,12 @@ impl App {
         }
     }
 
-    fn keep_follow_intent_for_missing_target(&mut self, id: uuid::Uuid) {
+    pub(super) fn keep_follow_intent_for_missing_target(&mut self, id: uuid::Uuid) {
         if self.world.following_avatar != Some(id) || !self.follow_ui.target_missing {
             log::info!("autopilot: follow target missing, keeping intent for teleport auto-accept");
             self.follow_ui.target_missing_since = Some(Instant::now());
         }
+        let was_running = self.autopilot.as_ref().is_some_and(|ap| ap.run);
         self.autopilot = None;
         self.autopilot_flags = control::STOP;
         self.autopilot_stop_pending = true;
@@ -275,6 +284,9 @@ impl App {
         self.follow_ui.target_missing = true;
         self.follow_ui.target_missing_since.get_or_insert_with(Instant::now);
         ui::widgets::open_floater(&self.egui_ctx, "follow", &mut self.follow_ui.open);
+        if was_running {
+            self.sync_run();
+        }
     }
 
     /// The demo feeds the pilot's flags into local physics as keys. Remove
