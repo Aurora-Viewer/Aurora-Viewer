@@ -12779,8 +12779,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   each object's line on one small row (cube, name, muted text), the notices
   with the icon of their kind; the nearby chat's unread count counts the
   two residents' lines only. Compare a run without `:on`: the same lines in
-  the style's usual look. Hover a cube: the object's name; click it or the
-  name: the object's inspector (its menu: inspect, ignore). `:inspect` opens
+  the style's usual look, the objects' lines counted too, the notices never.
+  Hover a cube: the object's name; click it or the name: the object's
+  inspector (its menu: inspect, ignore). `:inspect` opens
   the first object's information window automatically: fixed title, Object/name,
   owner and location, with Show on map, Block object, Block owner and Close.
   Use `compact:on:inspect` with `--language en`, `fr` or `ja` to compare labels
