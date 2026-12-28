@@ -37,6 +37,8 @@ impl Imports {
     /// A file of a drag was dropped on a window.
     pub fn drop_file(&mut self, path: PathBuf) {
         self.dropped.hovered = 0;
+        // a new drop shows the window again
+        self.dropped.shown = false;
         self.dropped.paths.push(path);
     }
 
@@ -64,8 +66,10 @@ impl Imports {
             }
             return;
         }
-        self.dropped.shown = false;
+        // files that waited load into the window as the user left it
+        let closed = std::mem::take(&mut self.dropped.shown) && !self.open;
         self.open_folder_import(ctx);
+        self.open &= !closed;
         let paths = std::mem::take(&mut self.dropped.paths);
         log::info!("dropped files to import: {}", paths.len());
         self.load_files(jobs, ctx, options, Choice::Bulk, false, Selection::Paths(paths));
@@ -110,6 +114,10 @@ mod tests {
         imports.open = false;
         imports.load_dropped(&jobs, &ctx, Default::default());
         assert!(!imports.open, "the window opens once for files that wait");
+        // a new drop shows it again
+        imports.drop_file("d.png".into());
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        assert!(imports.open);
         imports.confirm = false;
         imports.load_dropped(&jobs, &ctx, Default::default());
         assert!(imports.open);
@@ -117,5 +125,23 @@ mod tests {
         assert!(imports.dropped.paths.is_empty());
         assert_eq!(imports.choice, Choice::Bulk);
         assert_eq!(imports.tab, ui::Tab::Batch);
+    }
+
+    #[test]
+    fn a_window_closed_while_files_wait_stays_closed() {
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let ctx = egui::Context::default();
+        let mut imports = Imports {
+            confirm: true,
+            ..Default::default()
+        };
+        imports.drop_file("a.png".into());
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        assert!(imports.open);
+        imports.open = false;
+        imports.window_closed();
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        assert!(!imports.open);
+        assert!(imports.pending_files.is_some(), "the files still load");
     }
 }
