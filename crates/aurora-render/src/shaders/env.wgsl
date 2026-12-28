@@ -1724,6 +1724,25 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
+// The picture under the water at `uv`, whose depth `depth` was read from one
+// pixel. The filter mixes four: at the edge of a seabed with nothing behind
+// it, one of them can be the bare sky, which the water then took for seabed
+// and laid no fog over, a dotted line of bright pixels along the region's
+// edge. There the picture comes from the depth's own pixel.
+fn water_scene_under(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let last = size - vec2<i32>(1);
+    let at = uv * vec2<f32>(size);
+    let corner = vec2<i32>(floor(at - 0.5));
+    for (var i = 0; i < 4; i++) {
+        let beside = textureLoad(depth_tex, clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last), 0);
+        if ((beside > 0.0) != (depth > 0.0)) {
+            return textureLoad(scene_tex, clamp(vec2<i32>(at), vec2<i32>(0), last), 0).rgb;
+        }
+    }
+    return textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
+}
+
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
     if(water_fx_on(1u) || water_fx_on(16u)) {
@@ -2215,7 +2234,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         d1 = d0;
         ref_pos = frame.camera_pos.xyz + view_vec * refr_dist;
     }
-    var fb = textureSampleLevel(scene_tex, lin_clamp, distort2, 0.0).rgb;
+    var fb = water_scene_under(distort2, d1);
     // Fog of the water volume between the surface and the refracted point.
     if (water_fx_on(256u)) {
         let source_fog=water_source_fog(ref_pos);
