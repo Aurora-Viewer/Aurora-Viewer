@@ -811,7 +811,7 @@ impl App {
                 };
                 self.handle_mcp_prim_set_material(
                     local_id,
-                    op.get("face").and_then(Value::as_i64).map(|v| v as i32),
+                    parse_tx_face_i32(op.get("face"))?,
                     op.get("texture_id").map(|v| parse_uuid_value(v, "texture_id")).transpose()?,
                     op.get("material_id").map(|v| parse_uuid_value(v, "material_id")).transpose()?,
                     json_f32_4(op.get("color"), "color")?,
@@ -826,7 +826,7 @@ impl App {
             }
             "gltf_material" => self.handle_mcp_prim_set_gltf_material(
                 local_id,
-                op.get("face").and_then(Value::as_i64).map(|v| v as i32),
+                parse_tx_face_i32(op.get("face"))?,
                 op.get("asset_id")
                     .or_else(|| op.get("material_id"))
                     .map(|v| parse_uuid_value(v, "asset_id"))
@@ -904,7 +904,7 @@ impl App {
             }
             "prim_media" => self.handle_mcp_prim_set_media(
                 local_id,
-                op.get("face").and_then(Value::as_u64).unwrap_or(0) as u8,
+                parse_tx_face_u8(op.get("face"))?,
                 op.get("clear").and_then(Value::as_bool).unwrap_or(false),
                 op,
             )?,
@@ -1762,6 +1762,31 @@ impl App {
     }
 }
 
+fn parse_tx_face_i32(v: Option<&Value>) -> Result<Option<i32>, McpError> {
+    let Some(val) = v.filter(|x| !x.is_null()) else {
+        return Ok(None);
+    };
+    let n = val
+        .as_i64()
+        .ok_or_else(|| McpError::InvalidParams("'face' must be an integer (-1 for all faces or 0..=255)".into()))?;
+    if !(-1..=255).contains(&n) {
+        return Err(McpError::InvalidParams(format!(
+            "'face' out of range (expected -1 or 0..=255, got {n})"
+        )));
+    }
+    Ok(Some(n as i32))
+}
+
+fn parse_tx_face_u8(v: Option<&Value>) -> Result<u8, McpError> {
+    let Some(val) = v.filter(|x| !x.is_null()) else {
+        return Ok(0);
+    };
+    let n = val
+        .as_i64()
+        .ok_or_else(|| McpError::InvalidParams("'face' must be an integer 0..=255".into()))?;
+    u8::try_from(n).map_err(|_| McpError::InvalidParams(format!("'face' out of range (expected 0..=255, got {n})")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1780,5 +1805,24 @@ mod tests {
         assert!(json_f32_4(Some(&json!([1, 2, null, 4])), "color").is_err());
         assert!(json_f32_3(Some(&json!([1e308, 0.0, 0.0])), "position").is_err());
         assert!(json_f32_4(Some(&json!([0.0, 0.0, 0.0, 1e308])), "rotation_quat").is_err());
+    }
+
+    #[test]
+    fn mcp_tx_face_parsers_reject_out_of_range_and_non_integers() {
+        assert_eq!(parse_tx_face_i32(None).unwrap(), None);
+        assert_eq!(parse_tx_face_i32(Some(&Value::Null)).unwrap(), None);
+        assert_eq!(parse_tx_face_i32(Some(&json!(-1))).unwrap(), Some(-1));
+        assert_eq!(parse_tx_face_i32(Some(&json!(0))).unwrap(), Some(0));
+        assert_eq!(parse_tx_face_i32(Some(&json!(255))).unwrap(), Some(255));
+        assert!(parse_tx_face_i32(Some(&json!(-2))).is_err());
+        assert!(parse_tx_face_i32(Some(&json!(256))).is_err());
+        assert!(parse_tx_face_i32(Some(&json!("0"))).is_err());
+
+        assert_eq!(parse_tx_face_u8(None).unwrap(), 0);
+        assert_eq!(parse_tx_face_u8(Some(&Value::Null)).unwrap(), 0);
+        assert_eq!(parse_tx_face_u8(Some(&json!(3))).unwrap(), 3);
+        assert!(parse_tx_face_u8(Some(&json!(-1))).is_err());
+        assert!(parse_tx_face_u8(Some(&json!(256))).is_err());
+        assert!(parse_tx_face_u8(Some(&json!(1.5))).is_err());
     }
 }

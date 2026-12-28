@@ -122,6 +122,9 @@ impl App {
     /// what the photo will hold; none while the Director's track plays
     /// with "Hide HUDs" (a HUD locked by RLVa still shows).
     pub(super) fn huds_shown(&self) -> bool {
+        if let Some(override_hud) = self.mcp_capture_hud_override() {
+            return override_hud;
+        }
         (self.huds_wanted() || self.world.rlva_has_locked_hud())
             && (!self.viewfinder_on() || self.settings.snapshot.huds)
             && !self.director_hides_huds()

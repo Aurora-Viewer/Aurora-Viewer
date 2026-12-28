@@ -1299,11 +1299,12 @@ impl McpRouter {
                     .or_else(|| args.get("layer"))
                     .and_then(Value::as_str)
                     .unwrap_or("ColorRgb")
+                    .trim()
                     .to_ascii_lowercase();
-                let buffer_type = if layer_str.contains("depth") {
-                    CaptureBufferType::DepthNormalized
-                } else {
-                    CaptureBufferType::ColorRgb
+                let buffer_type = match layer_str.as_str() {
+                    "depthapprox" | "depth_approx" | "approx_depth" => CaptureBufferType::DepthApprox,
+                    s if s.contains("depth") => CaptureBufferType::DepthNormalized,
+                    _ => CaptureBufferType::ColorRgb,
                 };
                 let include_ui = args
                     .get("include_ui")
@@ -5741,11 +5742,11 @@ fn all_tool_definitions_with_hints(destructive_hints: bool) -> Vec<ToolDefinitio
         // Phase 3: Vision / Viewport Capture
         ToolDefinition {
             name: "viewport_capture".into(),
-            description: "Non-blocking GPU readback of the rendered viewport (ColorRgb or linearized DepthNormalized) returned as an MCP PNG image + metadata.".into(),
+            description: "Non-blocking GPU readback of the rendered viewport (ColorRgb, coarse CPU bounding-sphere DepthApprox, or rendered DepthNormalized when supported) returned as an MCP PNG image + metadata.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "buffer_type": { "type": "string", "enum": ["ColorRgb", "DepthNormalized"], "default": "ColorRgb" },
+                    "buffer_type": { "type": "string", "enum": ["ColorRgb", "DepthApprox", "DepthNormalized"], "default": "ColorRgb" },
                     "include_ui": { "type": "boolean", "default": false },
                     "include_hud": { "type": "boolean", "default": false },
                     "max_width": { "type": "integer", "default": 1024 },
@@ -5759,13 +5760,13 @@ fn all_tool_definitions_with_hints(destructive_hints: bool) -> Vec<ToolDefinitio
         },
         ToolDefinition {
             name: "snapshot".into(),
-            description: "Capture rendered viewport image (COLOR or DEPTH) and return MCP image + saved PNG path and SHA256 (Legacy Viewer MCP compatible).".into(),
+            description: "Capture rendered viewport image (COLOR, coarse CPU DEPTH_APPROX, or rendered DEPTH when supported) and return MCP image + saved PNG path and SHA256 (Legacy Viewer MCP compatible).".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "width": { "type": "integer", "default": 1280 },
                     "height": { "type": "integer", "default": 720 },
-                    "layer": { "type": "string", "enum": ["COLOR", "DEPTH"], "default": "COLOR" },
+                    "layer": { "type": "string", "enum": ["COLOR", "DEPTH_APPROX", "DEPTH"], "default": "COLOR" },
                     "show_ui": { "type": "boolean", "default": false },
                     "show_hud": { "type": "boolean", "default": false },
                     "label": { "type": "string", "default": "snapshot" }
@@ -9331,5 +9332,50 @@ mod tests {
 
         drop(router);
         let _ = responder.await;
+    }
+
+    #[tokio::test]
+    async fn viewport_capture_distinguishes_depth_approx_and_depth_normalized() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let router = McpRouter::new(tx, McpProfile::All).with_rate_limiter(Arc::new(RateLimiter::disabled()));
+
+        let responder = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some(env) = rx.recv().await {
+                if let ViewerRequest::ViewportCapture { buffer_type, .. } = env.request {
+                    seen.push(buffer_type);
+                    let reply = match buffer_type {
+                        CaptureBufferType::DepthNormalized => Err(McpError::NotImplemented("depth not implemented".into())),
+                        other => Ok(ViewerResponse::FrameCaptured(crate::bridge::RawCapturedFrame {
+                            width: 4,
+                            height: 4,
+                            buffer_type: other,
+                            rgba_bytes: vec![128u8; 4 * 4 * 4],
+                            near_clip: 0.1,
+                            far_clip: 128.0,
+                            camera_position: [0.0; 3],
+                            camera_focus: [1.0, 0.0, 0.0],
+                            in_demo_mode: true,
+                        })),
+                    };
+                    let _ = env.reply_tx.send(reply);
+                }
+            }
+            seen
+        });
+
+        let approx = router
+            .call_tool("viewport_capture", json!({ "buffer_type": "DepthApprox", "label": "approx" }))
+            .await;
+        assert_ne!(approx["isError"], json!(true), "{approx}");
+
+        let norm = router
+            .call_tool("viewport_capture", json!({ "buffer_type": "DepthNormalized", "label": "norm" }))
+            .await;
+        assert_eq!(norm["isError"], json!(true), "{norm}");
+
+        drop(router);
+        let seen = responder.await.unwrap();
+        assert_eq!(seen, vec![CaptureBufferType::DepthApprox, CaptureBufferType::DepthNormalized]);
     }
 }

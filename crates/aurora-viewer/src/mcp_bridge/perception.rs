@@ -469,21 +469,34 @@ impl App {
             }
         };
 
+        let is_hud = |world: &World, idx: usize, obj: &crate::world::objects::Object| {
+            world.hud_root(idx).is_some() || (31..=38).contains(&obj.attachment_point())
+        };
+
         // 1. Triangle-accurate GPU/CPU scene raycast when populated.
         let mut scene_candidates = Vec::new();
         self.scene.pick.ray_candidates((origin, dir), &mut scene_candidates);
         let mut tested_slots = HashSet::new();
         for idx in scene_candidates {
             let Some(obj) = self.world.objects.get(idx) else { continue };
-            if obj.is_avatar() || (!include_phantom && (obj.update_flags & crate::build::edits::FLAGS_PHANTOM) != 0) {
+            if obj.is_avatar()
+                || is_hud(&self.world, idx, obj)
+                || (!include_phantom && (obj.update_flags & crate::build::edits::FLAGS_PHANTOM) != 0)
+            {
                 continue;
             }
+            // Only mark as definitively exact-tested when CPU triangle picking can
+            // inspect this object; rigged meshes / unloaded geometry stay eligible
+            // for the coarse OBB fallback below.
+            if !self.scene.can_exact_pick(idx) {
+                continue;
+            }
+            tested_slots.insert(idx);
             if let Some(surface) = self
                 .scene
                 .edit_touch_surface(&self.world, idx, (origin, dir))
                 .or_else(|| self.scene.touch_surface(&self.world, idx, (origin, dir)))
             {
-                tested_slots.insert(idx);
                 let reg_off = self.world.region_offset(obj.key.region).unwrap_or(Vec3::ZERO);
                 let hit_pos = surface.position + reg_off;
                 let dist = (hit_pos - origin).dot(dir);
@@ -546,9 +559,13 @@ impl App {
             }
         }
 
-        // 2b. OBB fallback over unindexed world objects (headless/DemoSim + not yet in PickIndex).
+        // 2b. OBB fallback over unindexed or non-exact-pickable world objects (excluding HUD attachments).
         for (idx, obj) in self.world.objects.iter() {
-            if obj.is_avatar() || tested_slots.contains(&idx) || self.scene.pick.is_indexed(idx) {
+            if obj.is_avatar()
+                || is_hud(&self.world, idx, obj)
+                || tested_slots.contains(&idx)
+                || (self.scene.pick.is_indexed(idx) && self.scene.can_exact_pick(idx))
+            {
                 continue;
             }
             if !include_phantom && (obj.update_flags & crate::build::edits::FLAGS_PHANTOM) != 0 {
@@ -910,11 +927,18 @@ impl App {
                 self.send(cmd);
             }
             let found: Vec<Value> = if let Some(ref q) = p.name {
-                self.world
+                let q_lower = q.to_ascii_lowercase();
+                let mut matches: Vec<((u32, u32), &crate::world::worldmap::SimInfo)> = self
+                    .world
                     .map
-                    .search_results()
+                    .sims
+                    .iter()
+                    .filter(|(_, s)| s.name.eq_ignore_ascii_case(q) || s.name.to_ascii_lowercase().contains(&q_lower))
+                    .map(|(k, s)| (*k, s))
+                    .collect();
+                matches.sort_by_key(|a| crate::natural_order::key(&a.1.name));
+                matches
                     .into_iter()
-                    .filter(|(_, s)| s.name.eq_ignore_ascii_case(q) || s.name.to_ascii_lowercase().contains(&q.to_ascii_lowercase()))
                     .take(25)
                     .map(|((gx, gy), s)| {
                         let handle: RegionHandle = ((u64::from(gx) * 256) << 32) | (u64::from(gy) * 256);
@@ -1255,13 +1279,19 @@ impl App {
         timeout_ms: u64,
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
+        let object_has_media = |o: &crate::world::objects::Object| {
+            !o.media_url.is_empty()
+                || o.te
+                    .as_ref()
+                    .is_some_and(|te| te.faces.iter().any(|f| f.media_flags & crate::build::materials::MF_HAS_MEDIA != 0))
+        };
         let resolved = if let Some(lid) = local_id {
             match self.resolve_prim_by_local_id(lid) {
                 Ok((idx, _)) => self
                     .world
                     .objects
                     .get(idx)
-                    .map(|o| (idx, o.key.local_id, o.full_id, !o.media_url.is_empty())),
+                    .map(|o| (idx, o.key.local_id, o.full_id, object_has_media(o))),
                 Err(e) => {
                     let _ = reply_tx.send(Err(e));
                     return;
@@ -1273,7 +1303,7 @@ impl App {
                     .world
                     .objects
                     .get(idx)
-                    .map(|o| (idx, o.key.local_id, o.full_id, !o.media_url.is_empty())),
+                    .map(|o| (idx, o.key.local_id, o.full_id, object_has_media(o))),
                 None => {
                     let _ = reply_tx.send(Err(McpError::InvalidParams(format!("Object {uid} not found"))));
                     return;
@@ -1283,8 +1313,8 @@ impl App {
             None
         };
 
-        if let Some((idx, _, full_id, has_url)) = resolved
-            && has_url
+        if let Some((idx, _, full_id, has_media)) = resolved
+            && has_media
             && self.build.object_media(&self.media, &full_id).is_none()
         {
             self.build.media_get(&self.world, idx);
@@ -1308,10 +1338,12 @@ impl App {
         let now = Instant::now();
         for p in std::mem::take(&mut self.mcp_bridge.pending_media_info) {
             let ready = p.object_uuid.is_none_or(|id| self.build.object_media(&self.media, &id).is_some());
-            if ready || now.duration_since(p.started) >= p.deadline {
+            if ready {
                 let _ = p
                     .reply_tx
                     .send(Ok(ViewerResponse::Json(self.build_media_info_json(p.local_id, p.object_uuid))));
+            } else if now.duration_since(p.started) >= p.deadline {
+                let _ = p.reply_tx.send(Err(McpError::Timeout(p.deadline.as_millis() as u64)));
             } else {
                 self.mcp_bridge.pending_media_info.push_back(p);
             }

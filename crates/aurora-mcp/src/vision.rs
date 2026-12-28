@@ -247,6 +247,7 @@ pub fn encode_captured_frame(mut raw: RawCapturedFrame, max_dimensions: (u32, u3
         if safe_label.is_empty() { "capture" } else { &safe_label },
         match raw.buffer_type {
             CaptureBufferType::ColorRgb => "color",
+            CaptureBufferType::DepthApprox => "depth_approx",
             CaptureBufferType::DepthNormalized => "depth",
         },
         &sha256[..12],
@@ -266,6 +267,7 @@ pub fn encode_captured_frame(mut raw: RawCapturedFrame, max_dimensions: (u32, u3
         base64_png,
         buffer_type: match raw.buffer_type {
             CaptureBufferType::ColorRgb => "COLOR".into(),
+            CaptureBufferType::DepthApprox => "DEPTH_APPROX".into(),
             CaptureBufferType::DepthNormalized => "DEPTH".into(),
         },
         near_clip: raw.near_clip,

@@ -129,6 +129,7 @@ pub enum CameraCommand {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CaptureBufferType {
     ColorRgb,
+    DepthApprox,
     DepthNormalized,
 }
 

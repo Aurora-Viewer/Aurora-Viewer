@@ -460,7 +460,9 @@ impl App {
         }
         Ok(ViewerResponse::Json(json!({
             "ok": true,
-            "copied_count": ids.len(),
+            "status": "submitted",
+            "verified": false,
+            "submitted_count": ids.len(),
             "target_folder_id": target.to_string(),
             "target_path": self.inventory_folder_path(target),
             "as_links": as_links,

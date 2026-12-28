@@ -1879,6 +1879,16 @@ impl Scene {
         }
     }
 
+    /// Whether CPU exact picking (`touch_surface` / `edit_touch_surface`) can
+    /// test `idx` directly (false for rigged meshes, unloaded geometry, or non-GPU objects).
+    pub fn can_exact_pick(&self, idx: usize) -> bool {
+        let Some(g) = self.gpu.get(idx) else { return false };
+        if !g.hud && g.rigged {
+            return false;
+        }
+        g.geom.is_some_and(|key| self.geom_ready(&key).is_some())
+    }
+
     pub fn touch_surface(&self, world: &World, idx: usize, ray: (Vec3, Vec3)) -> Option<TouchSurface> {
         self.touch_surface_mode(world, idx, ray, FacePick::Surface)
     }

@@ -209,6 +209,31 @@ impl McpBridge {
             self.early_copied_folders.insert(request_id, Err(reason));
         }
     }
+
+    pub(crate) fn record_contents_notecard_saved(&mut self, request_id: Uuid, result: Result<Uuid, String>) -> bool {
+        for p in &mut self.pending_contents {
+            if let Stage::NotecardMade {
+                request_id: rid,
+                created_item,
+                create_error,
+                ..
+            } = &mut p.stage
+                && *rid == request_id
+            {
+                self.mcp_owned_notecard_requests.remove(&request_id);
+                match result {
+                    Ok(item_id) => *created_item = Some(item_id),
+                    Err(err) => *create_error = Some(err),
+                }
+                return true;
+            }
+        }
+        if self.mcp_owned_notecard_requests.remove(&request_id) {
+            self.early_notecard_saves.insert(request_id, result);
+            return true;
+        }
+        false
+    }
 }
 
 fn masks(m: u32) -> Value {
@@ -342,23 +367,7 @@ impl App {
     /// Correlates a `NetEvent::InventoryContentSaved` reply for a task notecard
     /// creation directly by its request id (never by scanning inventory by name).
     pub(crate) fn mcp_on_contents_notecard_saved(&mut self, request_id: Uuid, result: Result<Uuid, String>) -> bool {
-        for p in &mut self.mcp_bridge.pending_contents {
-            if let Stage::NotecardMade {
-                request_id: rid,
-                created_item,
-                create_error,
-                ..
-            } = &mut p.stage
-                && *rid == request_id
-            {
-                match result {
-                    Ok(item_id) => *created_item = Some(item_id),
-                    Err(err) => *create_error = Some(err),
-                }
-                return true;
-            }
-        }
-        false
+        self.mcp_bridge.record_contents_notecard_saved(request_id, result)
     }
 
     /// Every frame: move each contents request on.
@@ -373,9 +382,16 @@ impl App {
                 DEADLINE
             };
             if now.duration_since(p.started) > deadline {
-                if let Stage::Copied { request_id, .. } = &p.stage {
-                    self.mcp_bridge.mcp_owned_copy_requests.remove(request_id);
-                    self.mcp_bridge.early_copied_folders.remove(request_id);
+                match &p.stage {
+                    Stage::Copied { request_id, .. } => {
+                        self.mcp_bridge.mcp_owned_copy_requests.remove(request_id);
+                        self.mcp_bridge.early_copied_folders.remove(request_id);
+                    }
+                    Stage::NotecardMade { request_id, .. } => {
+                        self.mcp_bridge.mcp_owned_notecard_requests.remove(request_id);
+                        self.mcp_bridge.early_notecard_saves.remove(request_id);
+                    }
+                    _ => {}
                 }
                 let what = match &p.stage {
                     Stage::Fetch { .. } => "the object's contents never arrived",
@@ -540,8 +556,13 @@ impl App {
                     return Some(Err(McpError::Internal(format!("Failed to create notecard: {err}"))));
                 }
                 let made = (*created_item)?;
+                let Some(items) = self.listing(p.object_uuid).map(<[TaskItem]>::to_vec) else {
+                    if !self.build.contents.objects.get(&p.object_uuid).is_some_and(|inv| inv.loading) {
+                        self.relist(p.object_uuid);
+                    }
+                    return None;
+                };
                 let (name, bytes, replace) = (name.clone(), *bytes, *replace);
-                let items = self.listing(p.object_uuid).map(<[TaskItem]>::to_vec).unwrap_or_default();
                 let note = json!({ "name": name, "bytes": bytes, "inventory_copy": made.to_string() });
                 self.add_item(p, made, false, replace, items, note, now)
             }
@@ -779,6 +800,7 @@ impl App {
                     .find(|f| !f.library && f.info.type_default == 7)
                     .map_or(self.world.inventory.root, |f| f.info.id);
                 let request_id = Uuid::new_v4();
+                self.mcp_bridge.mcp_owned_notecard_requests.insert(request_id);
                 self.send(NetCommand::CreateNotecardItem {
                     request: request_id,
                     parent,
@@ -786,13 +808,18 @@ impl App {
                     data: encoded.clone(),
                     permissions: None,
                 });
+                let (created_item, create_error) = match self.mcp_bridge.early_notecard_saves.remove(&request_id) {
+                    Some(Ok(id)) => (Some(id), None),
+                    Some(Err(err)) => (None, Some(err)),
+                    None => (None, None),
+                };
                 p.stage = Stage::NotecardMade {
                     request_id,
                     name,
                     bytes: encoded.len(),
                     replace,
-                    created_item: None,
-                    create_error: None,
+                    created_item,
+                    create_error,
                 };
                 None
             }
